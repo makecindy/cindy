@@ -10,7 +10,9 @@ import type { AbsFileStat } from './absFile.js';
 
 export const FILE_SERVICE_SCHEMA_VERSION = 6;
 
-export const FILE_SERVICE_BUNDLE_VERSION = '0.2.13';
+export const FILE_SERVICE_BUNDLE_VERSION = '0.2.23';
+
+export const SLACK_UPLOAD_TIMEOUT_MS = 15 * 60_000;
 
 export interface FsRpcRequest {
   id: number;
@@ -190,7 +192,7 @@ export type FsRpcMethodName = keyof FsRpcMethods;
 
 export interface FsRpcEvents {
   search: SearchEvent;
-  fileTree: { workdir: string; type: 'add' | 'change' | 'unlink'; relPath: string };
+  fileTree: { workdir: string; type: 'add' | 'change' | 'unlink' | 'rescan'; relPath: string };
 }
 
 export type FsRpcEventName = keyof FsRpcEvents;

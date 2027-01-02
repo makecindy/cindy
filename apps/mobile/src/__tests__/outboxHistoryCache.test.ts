@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { cacheOutboxHistory, hasObservedOutboxHistory, observedOutboxHistory } from '@/session/outboxHistoryCache';
+import { cacheOutboxHistory, hasObservedOutboxHistory, historySnapshotAgedOutAnchor, observedOutboxHistory } from '@/session/outboxHistoryCache';
 import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheSessionMessagesIfCurrent, captureSessionMessageCacheWriteAuthority, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { remoteSessionStore, useSessionMessages } from '@/session/remoteSessionStore';
@@ -181,6 +181,13 @@ describe('outbox to offline history handoff', () => {
     expect(observedOutboxHistory('d', 's', 'sent')).toEqual({ createdAt: sent.createdAt, rowid: 2 });
     expect(observedOutboxHistory('d', 's', 'missing')).toBe(false);
   });
+  it('prefers the persisted historyView anchor when remoteSessionStore only holds an unanchored live echo', async () => {
+    const sent = row('sent', 2);
+    vi.spyOn(remoteSessionStore, 'getSessionDeviceId').mockReturnValue('d');
+    state.rows = [{ ...sent, rowid: undefined }];
+    await opened([sent]);
+    expect(observedOutboxHistory('d', 's', 'sent')).toEqual({ createdAt: sent.createdAt, rowid: 2 });
+  });
   it('keeps a new send when older history was imported with larger rowids', async () => {
     await opened([{ ...row('imported', 1), rowid: 100 }]);
     expect(await save()).toBe(false);
@@ -341,5 +348,51 @@ describe('outbox to offline history handoff', () => {
     expect(persisted?.items).toHaveLength(13);
     expect(persisted?.items[0]?.key).toBe('p-1');
     expect(persisted?.items.at(-1)?.key).toBe('sent');
+  });
+  it('does not treat a send inside an earlier retained window as aged out', () => {
+    const item = (key: string, n: number) => ({ type: 'messages' as const, key, messages: [row(key, n)] });
+    const snapshot = {
+      items: [item('latest', 20)], details: new Map(), expanded: new Set<string>(), nextCursor: 'c', hasMore: true,
+      loading: false, ready: true, error: null,
+      earlier: { windows: [{ items: [item('read', 3), item('read-2', 5)], hasMore: true, nextCursor: 'c' }], loading: false },
+    };
+    const inside = { createdAt: row('sent', 4).createdAt, rowid: 4 };
+    const before = { createdAt: row('sent', 1).createdAt, rowid: 1 };
+    expect(historySnapshotAgedOutAnchor(snapshot as never, inside)).toBe(false);
+    expect(historySnapshotAgedOutAnchor(snapshot as never, before)).toBe(true);
+  });
+  it('finishes the cache handoff for a send held in an earlier window, and keeps one that lies after earlier work', async () => {
+    state.rows = [];
+    const { entry } = await opened([row('latest', 20)]);
+    const base = entry.view.getSnapshot();
+    const messages = (id: string, n: number) => ({ type: 'messages' as const, key: id, messages: [row(id, n)] });
+    const startedAtMs = row('w', 4).createdAt;
+    const work = { type: 'work' as const, key: 'w', summary: { key: 'w', firstMessageId: 'a', lastMessageId: 'b', startedAtMs: Date.parse(startedAtMs),
+      endedAtMs: Date.parse(startedAtMs) + 1000, isStreaming: false, messageCount: 1, toolCount: 1, revision: 'r' } };
+    const withWindow = (windowItems: unknown[]) => ({ ...base, earlier: { windows: [{ items: windowItems, hasMore: true, nextCursor: 'c' }], loading: false } });
+    const held = withWindow([messages('sent', 5)]);
+    const inWindow = { createdAt: row('sent', 5).createdAt, rowid: 5 };
+    vi.spyOn(entry.view, 'getSnapshot').mockReturnValue(held as never);
+    expect(historySnapshotAgedOutAnchor(held as never, inWindow)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, inWindow)).toBe(true);
+    expect(await cacheOutboxHistory('d', 's', 'other', () => true, { createdAt: row('other', 6).createdAt, rowid: 6 })).toBe(false);
+    const afterWork = { createdAt: row('sent', 6).createdAt, rowid: 6 };
+    expect(historySnapshotAgedOutAnchor(withWindow([work, messages('later', 9)]) as never, afterWork)).toBe(false);
+    expect(historySnapshotAgedOutAnchor(withWindow([work, messages('later', 9)]) as never, { createdAt: row('s', 1).createdAt, rowid: 1 })).toBe(true);
+  });
+  it('recognizes an aged-out send against a work-only snapshot strictly newer than its anchor', async () => {
+    state.rows = [];
+    const { entry } = await opened([
+      { ...row('work-1', 10), role: 'thinking', content: 'working' },
+      { ...row('work-2', 11), role: 'thinking', content: 'still working' },
+    ]);
+    const snapshot = entry.view.getSnapshot();
+    expect(snapshot.items.every(item => item.type === 'work')).toBe(true);
+    const olderAnchor = { createdAt: row('sent', 2).createdAt, rowid: 2 };
+    const equalOrNewerAnchor = { createdAt: row('sent', 10).createdAt, rowid: 1 };
+    expect(historySnapshotAgedOutAnchor(snapshot, olderAnchor)).toBe(true);
+    expect(historySnapshotAgedOutAnchor(snapshot, equalOrNewerAnchor)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, equalOrNewerAnchor)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, olderAnchor)).toBe(true);
   });
 });

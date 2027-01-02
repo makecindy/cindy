@@ -35,6 +35,7 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
       setState({ kind: 'idle' });
       return;
     }
+    if (acting) return;
     let cancelled = false;
     setState({ kind: 'loading' });
     learnApiFor(contextSessionId)
@@ -50,7 +51,7 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
     return () => {
       cancelled = true;
     };
-  }, [open, run.runId, run.proposalFingerprint, contextSessionId]);
+  }, [open, acting, run.runId, run.proposalFingerprint, run.updatedAt, contextSessionId]);
 
   const totals = useMemo(() => {
     if (state.kind !== 'ready') return null;

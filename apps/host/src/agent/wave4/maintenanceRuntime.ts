@@ -1,11 +1,12 @@
 import { realpathSync } from 'node:fs';
-import type { Maker } from '@cindy/maker-core';
+import type { Maker, Session } from '@cindy/maker-core';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import type { CompanionHomeRegistry } from '../../../../desktop/src/main/companion-cloud/homes.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { readDefaultSubscriptionPoolModelAvailability } from '../../device-link-usage-plugins.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { getWorktreeAutoCleanupPolicy } from '../../../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
 import { createWorkspaceMaintenance } from '../../assembly/maintenance-import-stage5.js';
@@ -22,8 +23,10 @@ import type { HostTaskWriteAdmissionDeps } from '../provisional-session-commit.j
 type Lease = AdmissionLease & { assertDeliveryCurrent?(): void };
 type Call = Pick<HostIpcHandlerContext, 'caller' | 'callerDocument' | 'owner' | 'signal' | 'assertCallerAuthorized'>;
 type LeafPorts = Parameters<typeof createHostMaintenanceLeafCommands>[0];
+type AgentSession = Pick<Session, 'isTurnRunning'>
+  & Partial<Pick<Session, 'listBackgroundTasks' | 'getTurnControlSnapshot'>>;
 type Agent = NonNullable<ReturnType<SessionRestoreSources['getMaker']>> & {
-  getSession(sessionId: string): { isTurnRunning(): boolean } | undefined;
+  getSession(sessionId: string): AgentSession | undefined;
 };
 
 export interface MaintenanceRuntimePorts {
@@ -35,7 +38,7 @@ export interface MaintenanceRuntimePorts {
   hasBackgroundActivity(sessionId: string): boolean;
   documentRole(documentId: string): string | null;
   idleMaintenance(): { rescan(): void } | null;
-  tidy: Omit<LeafPorts, 'policyChanged'>;
+  tidy: Omit<LeafPorts, 'policyChanged' | 'readSubscriptionPoolModelAvailability'>;
 }
 
 function unavailable(reason: string): never {
@@ -85,6 +88,21 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
   const policyStore = worktreeMaintenancePolicyStore(userData);
   const leaf = createHostMaintenanceLeafCommands({
     ...ports.tidy,
+    getRunningSessionChecker: ports.tidy.getRunningSessionChecker ?? (() => {
+      const maker = ports.agent();
+      if (!maker) return null;
+      return (sessionId: string) => {
+        const session = maker.getSession(sessionId);
+        return session?.isTurnRunning() === true
+          || session?.getTurnControlSnapshot?.().active === true
+          || (session?.listBackgroundTasks?.().length ?? 0) > 0
+          || ports.queue.isTurnRunning(sessionId)
+          || ports.queue.isTurnRecovering(sessionId)
+          || ports.hasBackgroundActivity(sessionId);
+      };
+    }),
+    readSubscriptionPoolModelAvailability: (providerId, model) =>
+      readDefaultSubscriptionPoolModelAvailability(providerId, model),
     policyChanged: () => ports.idleMaintenance()?.rescan(),
   });
   const restore = bindSessionRestoreAuthority(() => ({
@@ -131,6 +149,12 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
           return leaf['worktree:set-auto-cleanup-policy'](grant, input);
         },
         tidyStatus: () => leaf['maker:memory:tidy-status'](grant),
+        tidyRunDetail: (runId: unknown) => leaf['maker:memory:tidy-run-detail'](grant, runId),
+        tidyRunUndo: (runId: unknown) => leaf['maker:memory:tidy-run-undo'](grant, runId),
+        async tidyRun() {
+          if (!tidyRunning) unavailable('Memory tidy scheduler unavailable');
+          return leaf['maker:memory:tidy-run'](grant);
+        },
         async tidyCadence(cadence: unknown) {
           if (!tidyRunning) unavailable('Memory tidy scheduler unavailable');
           return leaf['maker:memory:tidy-set-cadence'](grant, cadence);
@@ -158,6 +182,7 @@ export interface DbWorkspaceMaintenancePorts {
   queueBusy(sessionId: string): boolean;
   homes(): CompanionHomeRegistry | null;
   documentRole(documentId: string): string | null;
+  canSchedule?(): boolean;
   recycleCredentials?: WorktreeRecycleRuntimePorts['credentials'];
   recycleMaintenance?: WorktreeRecycleRuntimePorts['maintenance'];
   publishWorktreeChanged?: WorktreeRecycleRuntimePorts['onRecycleChanged'];
@@ -189,12 +214,13 @@ export function createDbWorkspaceMaintenancePorts(ports: DbWorkspaceMaintenanceP
     return [profileDir, view, ports.taskWriteAdmission, caller] as const;
   }
   const refuse = (action: string) => throwIpcError('UNSUPPORTED_CAPABILITY', `${action} is not available on the Host`);
+  const canSchedule = ports.canSchedule ?? (() => false);
   return {
     async lastResult(request: HostIpcHandlerContext) {
       return captureDbWorkspaceMaintenance(...original(request)).lastResult();
     },
     async status(request: HostIpcHandlerContext, botId: unknown) {
-      return captureDbWorkspaceMaintenance(...original(request)).status(botId, ports.homes);
+      return captureDbWorkspaceMaintenance(...original(request)).status(botId, ports.homes, canSchedule);
     },
     async cleanupIdle(request: HostIpcHandlerContext, input: unknown) {
       const capture = captureMaintenanceRequest(...original(request));
@@ -229,8 +255,8 @@ export function createDbWorkspaceMaintenancePorts(ports: DbWorkspaceMaintenanceP
       const workspace = createWorkspaceMaintenance(capture.scope, {
         captureOwner: () => owner,
         isOwnerCurrent: captured => captured === owner && ports.homes() === registrar,
-        canSchedule: () => false,
-        async assertLocalBuddy(id) { await capture.status(id, () => registrar); },
+        canSchedule,
+        async assertLocalBuddy(id) { await capture.status(id, () => registrar, canSchedule); },
         selectTargetParentDirectory: async () => refuse('Choosing a folder'),
         relaunch: () => refuse('Restarting Cindy'),
         bindMaintenance: async () => refuse('Scheduling a workspace move'),

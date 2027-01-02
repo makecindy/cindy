@@ -6,9 +6,11 @@ import type { Maker } from '@cindy/maker-core';
 import { botGroupLiveTaskStateOfPhase } from '@cindy/maker-shared/botGroupChat';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import { listPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { recordSessionTurnDeliveredElsewhere } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
 import { openSession, type SessionOpenBody } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotGroupWorkDir } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
@@ -17,9 +19,9 @@ import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botPro
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { markGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCollaborationSkill.js';
 import { refineGroupTopic } from '../../../desktop/src/main/maker-ipc/groupTaskNaming.js';
-import { findRepositoryFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
+import { findRepositoriesFolders, findRepositoryFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
 import { prepareHandoffWorktree, type HandoffWorktreeDeps } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
-import { SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { SessionEffortUnsupportedError, SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { listVisibleRegisteredProjectPaths, projectForNewTask, registeredTaskProject, validateGroupProjectDir } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { hostHandoffSourceResolvers } from './handoff-source-resolvers.js';
 import { gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
@@ -36,6 +38,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   input: {
     dispatchGroup(input: Parameters<Runtime['dispatch']>[0], current: () => void): ReturnType<Runtime['dispatch']>;
     isGroupInputLive(id: string, clientId: string): boolean;
+    hasQueuedItems?(id: string): boolean;
     stopGroupInput(id: string, clientId: string): Promise<void>;
     closeRuntime(id: string): Promise<void>;
   };
@@ -44,8 +47,9 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   readPrimaryRoute: Parameters<typeof createHostGroupExecutionLocal>[0]['lane']['readPrimaryRoute'];
   openDefaults(fallback?: boolean): Promise<SessionOpenBody>;
   sessionCreated(id: string): void;
-  sessionPatched(id: string, patch: Record<string, unknown>): void;
+  sessionPatched(id: string, patch: Record<string, unknown>, ownerStamp?: DataOwnerPushStamp): void;
   pendingInteraction(id: string): boolean;
+  acknowledgeAttention?(id: string): Promise<void>;
   readLocalActivity(id: string): Promise<SessionActivitySnapshot>;
   worktree: HostWorktreeLifecycle;
   authority: ReturnType<typeof createHostGroupToolAuthority>;
@@ -65,6 +69,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   });
   const local = createHostGroupExecutionLocal({
     ...scope, userDataDir: root, translate: ports.translate, authority: ports.authority, registeredProject: registeredTaskProject,
+    log: ports.log, announceArchived: (id, ownerStamp) => ports.sessionPatched(id, { status: 'archived' }, ownerStamp),
     lane: {
       readPrimaryRoute: ports.readPrimaryRoute, syncLanePermission: syncBotLanePermission, syncLinkedPermissions: syncBotLinkedLanePermissions,
       sessionCreated: ports.sessionCreated,
@@ -92,7 +97,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       assertCurrent();
       return prepared.ok ? { ok: true, sessionId: prepared.sessionId, workingDir: prepared.meta.path, branch: prepared.meta.branch } : prepared;
     },
-    git: async (args, cwd) => (await gitExec(args, cwd, { timeoutMs: 10_000 })).stdout,
+    git: async (args, cwd) => (await gitExec(args, cwd, { timeoutMs: 10_000, repairSafeDirectory: false })).stdout,
     async trashItem() { throw new Error('CLOUD_GROUP_FOLDER_TRASH_UNAVAILABLE'); },
   });
   const readTask = async (id: string) => {
@@ -123,6 +128,20 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
     },
     isGroupInputLive: ports.input.isGroupInputLive,
     hasPendingInteraction: ports.pendingInteraction,
+    onGroupAssistantReplyDelivered: async (sessionId) => {
+      assertCurrent();
+      if (
+        ports.maker()?.getSession(sessionId)?.isTurnRunning() ||
+        ports.pendingInteraction(sessionId) ||
+        ports.input.hasQueuedItems?.(sessionId)
+      ) {
+        return;
+      }
+      const handledAt = Date.now();
+      await ports.acknowledgeAttention?.(sessionId).catch(() => undefined);
+      assertCurrent();
+      await recordSessionTurnDeliveredElsewhere(sessionId, handledAt);
+    },
     projectOfWorkDir: async dir => (await projectForNewTask(dir)).projectDir,
     async ensureGroupAssistantSession({ sessionId, title, projectDir }) {
       try {
@@ -130,12 +149,16 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
         const stored = row?.workspaceKind === 'project' ? row.projectDir ?? row.workingDir : null;
         if (row?.status === 'active' && stored === projectDir && !row.remoteHostId && !row.agentDeviceId)
           return { ok: true, sessionId: row.id, created: false };
-        const open = async (fallback = false) => openSession({ assertCurrent, body: {
-          ...(await ports.openDefaults(fallback)), title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue',
+        const open = async (fallback = false, omitEffort = false) => openSession({ assertCurrent, body: {
+          ...(await ports.openDefaults(fallback)), ...(omitEffort ? { effort: undefined } : {}),
+          title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue',
           workingDir: projectDir ?? undefined,
         } });
         let modelFallback: { name?: string } | undefined;
-        const { row: created } = await open().catch(async error => {
+        const { row: created } = await open().catch(error => {
+          if (error instanceof SessionEffortUnsupportedError) return open(false, true);
+          throw error;
+        }).catch(async error => {
           if (!(error instanceof SessionModelUnavailableError)) throw error;
           const fallback = await open(true);
           modelFallback = { name: fallback.row.model };
@@ -175,6 +198,16 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
         const registered = await listVisibleRegisteredProjectPaths();
         if (!registered.ok) throw new Error(registered.message);
         return findRepositoryFolders(registered.paths, repository, {
+          remotes: async dir => (await runGit(['config', '--get-regexp', '^remote\\..*\\.url$'],
+            { cwd: dir, timeoutMs: 3_000, allowedExitCodes: [0, 1, 128] })).stdout.split('\n').map(line => line.trim().split(/\s+/)[1] ?? '').filter(Boolean),
+          isMainCheckout: async dir => (await stat(path.join(dir, '.git'))).isDirectory(),
+        });
+      },
+      async findRegisteredMany(repositories) {
+        assertCurrent();
+        const registered = await listVisibleRegisteredProjectPaths();
+        if (!registered.ok) throw new Error(registered.message);
+        return findRepositoriesFolders(registered.paths, repositories, {
           remotes: async dir => (await runGit(['config', '--get-regexp', '^remote\\..*\\.url$'],
             { cwd: dir, timeoutMs: 3_000, allowedExitCodes: [0, 1, 128] })).stdout.split('\n').map(line => line.trim().split(/\s+/)[1] ?? '').filter(Boolean),
           isMainCheckout: async dir => (await stat(path.join(dir, '.git'))).isDirectory(),

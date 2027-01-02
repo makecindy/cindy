@@ -8,10 +8,12 @@ import type {
 } from '@cindy/maker-core';
 import type { ProviderSection } from '@cindy/model-providers';
 import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
-import type { InteractiveCardSpec } from '@cindy/im';
+import type { InteractiveCardSpec, InteractiveCardVerbatim } from '@cindy/im';
 
-import { describePermissionAction } from '@cindy/maker-shared/interaction';
+import { describePermissionAction, permissionPreviewText, type PermissionPreviewSource } from '@cindy/maker-shared/interaction';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from './autoReviewUnavailablePrompt';
+import type { PermissionCardContent } from './pendingInteractions';
+import { permissionPreviewLocalizer } from './permissionPreviewLocalizer';
 import type { ImUiTextPack } from './types';
 import {
   composeInteractionModel,
@@ -31,11 +33,19 @@ import { projectToken } from './projectToken';
 
 const truncate = truncateBlock;
 
-function previewInput(input: Record<string, unknown>): string {
+function previewPermission(source: PermissionPreviewSource): InteractiveCardVerbatim {
+  const render = (maxLength: number) => permissionPreviewText(source, {
+    maxLength,
+    localizer: permissionPreviewLocalizer,
+  });
+  return { text: render(IM_PERMISSION_INPUT_PREVIEW_MAX), full: render(Number.POSITIVE_INFINITY) };
+}
+
+function previewInput(input: Record<string, unknown>): InteractiveCardVerbatim {
   try {
-    return truncate(JSON.stringify(input, null, 2), IM_PERMISSION_INPUT_PREVIEW_MAX);
+    return previewPermission({ preview: JSON.stringify(input, null, 2) });
   } catch {
-    return '<unserializable>';
+    return { text: '<unserializable>', full: '<unserializable>' };
   }
 }
 
@@ -111,7 +121,7 @@ export interface ImCardBuilders {
     sessionTitle: string;
   }): InteractiveCardSpec;
   buildResolvedPermissionCard(
-    original: { title: string; body: string },
+    original: PermissionCardContent,
     label: string,
   ): InteractiveCardSpec;
 }
@@ -170,13 +180,13 @@ export function createCardBuilders(
     buildPermissionCard(req) {
       const model = composeInteractionModel(req);
       const action = describePermissionAction(model.toolName, model.input);
-      const params = action.kind === 'tool'
-        ? `${ui.cards.permission.paramsLabel}\n\`\`\`json\n${previewInput(model.input)}\n\`\`\``
-        : `${ui.cards.permission.paramsLabel}\n\`\`\`\n${truncate(action.preview, IM_PERMISSION_INPUT_PREVIEW_MAX)}\n\`\`\``;
+      const verbatim = action.kind === 'tool' ? previewInput(model.input) : previewPermission(action);
+      const params = `${ui.cards.permission.paramsLabel}\n\`\`\`${action.kind === 'tool' ? 'json' : ''}\n${verbatim.text}\n\`\`\``;
       const unavailable = autoReviewUnavailablePromptLine(req);
       return {
         title: ui.cards.permission.title(model.toolName),
         body: [permissionPromptDescription(req), unavailable, params].filter(Boolean).join('\n\n'),
+        verbatim,
         buttons: [
           {
             id: 'permission:allow:once',
@@ -585,11 +595,12 @@ export function createCardBuilders(
     },
 
     buildResolvedPermissionCard(
-      original: { title: string; body: string },
+      original: PermissionCardContent,
       label: string,
     ): InteractiveCardSpec {
       return {
         title: original.title,
+        verbatim: original.verbatim,
         body: `${original.body}\n\n${label}`,
         buttons: [],
       };

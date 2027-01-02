@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { makeInteractionRequest, makeInteractionCancel, type HookMessage } from '@cindy/slack-hook-protocol';
 import type { InteractionDecision } from '@cindy/maker-core';
 import type { QuestionControls } from '../maker-ipc/interactionRouter';
-import { createQuestionCard, type QuestionCardLook, type QuestionRequest } from '../im/shared/questionCard';
+import { createQuestionCard, needsQuestionSubmitButton, type QuestionCardLook, type QuestionRequest } from '../im/shared/questionCard';
 import { imText } from '../im/shared/imText';
 
 type Question = QuestionRequest['questions'][number];
@@ -58,8 +58,7 @@ export function createHookQuestionPublisher(deps: {
 
   const stepHint = (question: Question, code: string, last: boolean): string => {
     if (!question.options?.length) return imText('imBot.text.questions.stepTextHint', { code });
-    const needsSubmit = question.multiSelect === true || question.answerConstraints?.required === false;
-    return needsSubmit
+    return needsQuestionSubmitButton(question)
       ? imText('imBot.text.questions.stepSubmitHint', { code, action: nextLabel(last) })
       : imText('imBot.text.questions.stepHint', { code });
   };

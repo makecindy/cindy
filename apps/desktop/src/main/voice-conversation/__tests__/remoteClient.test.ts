@@ -156,6 +156,70 @@ describe('DesktopRemoteVoiceClient', () => {
     expect(events).toEqual([]);
   });
 
+  it('returns the server-confirmed realtime model from remote start and relays model updates', async () => {
+    const fake = createFakeTransport();
+    fake.invoke.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        callId: 'call-model',
+        inputGeneration: 0,
+        mode: 'realtime',
+        protocol: 'openai-realtime',
+        modelName: 'Cindy Realtime',
+        voice: 'marin',
+        serverModel: 'gpt-realtime-2-2026-09-01',
+      },
+    });
+    const events: VoiceConversationEvent[] = [];
+    const client = new DesktopRemoteVoiceClient({
+      getTransport: () => fake.transport,
+      hasDictation: () => false,
+      isBusy: () => false,
+      isAccountChanging: () => false,
+      owner: () => 'owner-1',
+      emit: (_sender, event) => events.push(event),
+      pingIntervalMs: 60_000,
+    });
+    clients.push(client);
+
+    const started = await client.start(1, {
+      remote: true,
+      deviceId: 'mac-studio',
+      callId: 'call-model',
+      sessionId: 'sess-1',
+    });
+    expect(started).toMatchObject({
+      callId: 'call-model',
+      mode: 'realtime',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+    });
+
+    fake.pushEvent('mac-studio', {
+      callId: 'call-model',
+      inputGeneration: 1,
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' },
+    });
+    expect(events.at(-1)).toEqual({
+      callId: 'call-model',
+      inputGeneration: 1,
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' },
+    });
+
+    fake.pushEvent('mac-studio', {
+      callId: 'call-model',
+      inputGeneration: 2,
+      event: { type: 'realtime-model' },
+    });
+    expect(events.at(-1)).toEqual({
+      callId: 'call-model',
+      inputGeneration: 2,
+      event: { type: 'realtime-model' },
+    });
+
+    fake.invoke.mockResolvedValueOnce({ ok: true, result: { ok: true } });
+    await client.end(1, 'call-model');
+  });
+
   it('rejects scoped peers, busy state, and account transitions without touching transport', async () => {
     const fake = createFakeTransport();
     let changing = false;
@@ -824,7 +888,10 @@ describe('DesktopRemoteVoiceClient', () => {
         const msg = JSON.parse(String(data)) as Record<string, unknown>;
         upstreamMessages.push(msg);
         if (msg.type === 'session.update') {
-          ws.send(JSON.stringify({ type: 'session.updated' }));
+          ws.send(JSON.stringify({
+            type: 'session.updated',
+            session: { ...(msg.session as Record<string, unknown>), model: 'gpt-realtime-2-2026-09-01' },
+          }));
         }
       });
     });
@@ -966,7 +1033,11 @@ describe('DesktopRemoteVoiceClient', () => {
       sessionId: 'ordinary-session-1',
       locale: 'zh-CN',
     });
-    expect(started).toMatchObject({ mode: 'realtime', submitRetainedText: true });
+    expect(started).toMatchObject({
+      mode: 'realtime',
+      submitRetainedText: true,
+      serverModel: 'gpt-realtime-2-2026-09-01',
+    });
     expect(hostService.isBusy()).toBe(true);
 
     caller.audio(1, 'loopback-rt', makePcm(3_200, 0x33), started.inputGeneration ?? 0);

@@ -6,14 +6,37 @@ import path from 'node:path';
 const paths = vi.hoisted(() => ({ userData: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => paths.userData } }));
 
+import { configureUserDataDir, getUserDataDir } from '../userDataPath.js';
+import { setHostClientMode } from '../host-client-mode.js';
 import {
-  __testing, readBrowserBackendSettingsState, resetBrowserBackendSettings,
+  browserBackendPortableSettings, __testing, readBrowserBackendSettingsState, resetBrowserBackendSettings,
   writeBrowserBackendKind, writeBrowserUseRealProfile,
 } from '../browser-backend-settings-store.desktop.js';
 
 describe('browser-backend explicit preferences', () => {
   beforeEach(() => { paths.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-settings-')); });
   afterEach(() => { fs.rmSync(paths.userData, { recursive: true, force: true }); });
+
+  it('previews only the shared browser kind in an attached client and refuses Desktop publication', async () => {
+    const previous = getUserDataDir();
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-browser-'));
+    const name = 'browser-backend-settings.json';
+    const file = path.join(shared, name);
+    const original = '{"kind":"rsb-webview","useRealProfile":true}';
+    try {
+      configureUserDataDir(shared);
+      fs.writeFileSync(file, original);
+      setHostClientMode(true);
+      expect(browserBackendPortableSettings.readCustomized()).toEqual({ kind: 'rsb-webview' });
+      await expect(browserBackendPortableSettings.applyPatch(() => ({ kind: 'external' }))).rejects.toThrow(/Host/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+      expect(fs.existsSync(path.join(paths.userData, name))).toBe(false);
+    } finally {
+      setHostClientMode(false);
+      configureUserDataDir(previous);
+      fs.rmSync(shared, { recursive: true, force: true });
+    }
+  });
 
   it('preserves an explicit default and other preferences until reset', () => {
     writeBrowserUseRealProfile(true);

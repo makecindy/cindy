@@ -9,11 +9,12 @@ import {
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
+import { compareSessionListStrings } from '@cindy/maker-shared/session-list';
 import {
-  getRemoteSessionActivity,
   getRemoteTurnInboxPolicy,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
 import {
@@ -24,6 +25,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
+import { SessionRenameEditingContext } from '../SessionRenameInput';
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
 import { TASK_INBOX_SECTIONS, TaskInboxRowDetails, TaskInboxSectionList, taskInboxSectionsClassName, useTaskInboxSectionExpansion } from './TaskInboxSectionList';
 import { sessionRowKey } from './sessionRowKey';
@@ -34,10 +36,11 @@ import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environm
 import {
   sessionNaturalPriorityRank,
   sessionPriorityRank,
-  sortSessionsForMainList,
   type MainListPriorityContext,
 } from '../lib/mainListModel';
-import { sidebarPriorityContext } from '../lib/sidebarPriorityContext';
+import { sessionInboxActivityMs } from '../lib/dateSessionGrouping';
+import { remoteInboxPhase, sidebarPriorityContext, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
+import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 
 export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
   localUrgentSessionIds?: ReadonlySet<string>;
@@ -126,21 +129,25 @@ export function TaskInbox({
   const { t } = useTranslation();
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const autoRunsFor = useInboxAutoRuns();
   const localInboxPolicies = useLocalTurnInboxPolicies();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
   );
+  const runningScheduleRows = useRemoteRunningScheduleRows();
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const pendingInteractions = useSyncExternalStore(makerChatStore.subscribeAll, pendingInteractionKey);
   const inboxContext = useMemo(() => {
     const waiting = new Set(priorityContext.waitingSessionIds);
-    for (const id of pendingInteractions ? pendingInteractions.split('\n') : []) waiting.add(id);
+    const pending = new Set(pendingInteractions ? pendingInteractions.split('\n') : []);
+    for (const id of pending) waiting.add(id);
     return sidebarPriorityContext({ ...priorityContext, waitingSessionIds: waiting }, sessions,
-      (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
+      (session) => remoteInboxPhase(session, runningScheduleRows, pending.has(session.id)),
       { projectRemotePhasesById: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
-  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision]);
+  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision, runningScheduleRows, remoteWorkerLinks]);
   const localSettlement = useTaskInboxSettlement(rows.activeSessionId);
   const { settledWhileOpen, explicitMoves, setExplicitMoves, settleMarkedRead } = completionSettlement ?? localSettlement;
   const [completing, setCompleting] = useState<ReadonlySet<string>>(EMPTY_KEYS);
@@ -168,24 +175,12 @@ export function TaskInbox({
     }
   }, [settleMarkedRead]);
   const expansion = useTaskInboxSectionExpansion();
-  const runningRecencyContext = useMemo<MainListPriorityContext | undefined>(() => {
-    if (!inboxContext.runningActivityAtByRow?.size) return undefined;
-    return {
-      runningSessionIds: inboxContext.runningSessionIds,
-      remoteRunningRows: inboxContext.remoteRunningRows,
-      remotePriorityByRow: inboxContext.remotePriorityByRow,
-      runningActivityAtByRow: inboxContext.runningActivityAtByRow,
-      attentionSessionIds: new Set<string>(),
-    };
-  }, [
-    inboxContext.runningSessionIds,
-    inboxContext.remoteRunningRows,
-    inboxContext.remotePriorityByRow,
-    inboxContext.runningActivityAtByRow,
-  ]);
   const sortedSessions = useMemo(
-    () => sortSessionsForMainList(sessions, 'recency', runningRecencyContext),
-    [sessions, runningRecencyContext],
+    () => sessions
+      .map((session) => ({ session, activityAt: sessionInboxActivityMs(session) }))
+      .sort((a, b) => b.activityAt - a.activityAt || compareSessionListStrings(a.session.id, b.session.id))
+      .map(({ session }) => session),
+    [sessions],
   );
   const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(TASK_INBOX_SECTIONS.map((key) => [key, []]));
@@ -211,6 +206,7 @@ export function TaskInbox({
           projectMuted: isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
             localSnapshot: localProjectInfo,
           }),
+          autoRuns: autoRunsFor(session),
         },
         now,
       );
@@ -220,7 +216,7 @@ export function TaskInbox({
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
     return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
+  }, [sortedSessions, inboxContext, now, followingSessions, autoRunsFor, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});
@@ -241,11 +237,35 @@ export function TaskInbox({
     lastPendingCount.current = pendingCount;
   }, [pendingCount]);
   const rootRef = useRef<HTMLDivElement>(null);
+  const liveRowsRef = useRef(new Map<string, { section: TaskInboxSection; index: number }>());
+  liveRowsRef.current = new Map([...groups].flatMap(([section, items]) => items.map((session, index) => [sessionRowKey(session), { section, index }] as const)));
+  const [renamingRows, setRenamingRows] = useState<ReadonlyMap<string, { section: TaskInboxSection; index: number }>>(() => new Map());
+  const reportRenameEditing = useCallback((rowKey: string, editing: boolean) => {
+    const placement = liveRowsRef.current.get(rowKey);
+    setRenamingRows(previous => {
+      if (!editing) return previous.has(rowKey) ? new Map([...previous].filter(([key]) => key !== rowKey)) : previous;
+      return placement && !previous.has(rowKey) ? new Map(previous).set(rowKey, placement) : previous;
+    });
+  }, []);
+  const placedGroups = useMemo(() => {
+    if (!renamingRows.size) return groups;
+    const result = new Map([...groups].map(([key, items]) => [key, [...items]]));
+    for (const [rowKey, { section: targetSection, index }] of renamingRows) {
+      for (const [section, items] of result) {
+        const at = items.findIndex(item => sessionRowKey(item) === rowKey);
+        if (at < 0 || section === targetSection || section === 'archived' || section === 'snoozed') continue;
+        const target = result.get(targetSection)!;
+        target.splice(Math.min(index, target.length), 0, ...items.splice(at, 1));
+        break;
+      }
+    }
+    return result;
+  }, [groups, renamingRows]);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
   const shown = useMemo(
-    () => (frozen ? freezeInboxLayout(groups, sessionRowKey, frozen, explicitMoves) : groups),
-    [groups, frozen, explicitMoves],
+    () => (frozen ? freezeInboxLayout(placedGroups, sessionRowKey, frozen, explicitMoves) : placedGroups),
+    [placedGroups, frozen, explicitMoves],
   );
   useEffect(() => {
     if (!frozen) {
@@ -339,5 +359,5 @@ export function TaskInbox({
       })}
     </div>
   );
-  return <SessionAttentionUrgencyProvider urgentSessionIds={localUrgentSessionIds}>{content}</SessionAttentionUrgencyProvider>;
+  return <SessionRenameEditingContext.Provider value={reportRenameEditing}><SessionAttentionUrgencyProvider urgentSessionIds={localUrgentSessionIds}>{content}</SessionAttentionUrgencyProvider></SessionRenameEditingContext.Provider>;
 }

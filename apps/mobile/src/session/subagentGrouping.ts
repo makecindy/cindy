@@ -4,6 +4,7 @@ import {
   type MessageRenderOptions,
 } from '@cindy/maker-shared/message-render';
 import { isSubagentResultError } from '@cindy/maker-shared/agent-task';
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type { RemoteMessage } from '@/session/types';
@@ -94,7 +95,7 @@ export function buildSubagentAwareRenderItems(
   });
   if (leftover.length > 0) {
     if (!options.preserveSourceOrder) leftover.sort(compareByCreatedAt);
-    out.push(...buildMessageRenderItems(leftover, options));
+    for (const item of buildMessageRenderItems(leftover, options)) out.push(item);
   }
   return out;
 }
@@ -117,11 +118,11 @@ function buildLevel(
       && (level[nextUserIndex].kind !== 'user' || isSteerUserRow(level[nextUserIndex].source))) nextUserIndex++;
     const boundary = level[nextUserIndex];
     if (boundary && isContinuationMessage(boundary.source)) {
-      out.push(...buildMessageRenderItems([...run, boundary], options).filter(
-        item => !(item.type === 'message' && item.message === boundary),
-      ));
+      for (const item of buildMessageRenderItems([...run, boundary], options)) {
+        if (!(item.type === 'message' && item.message === boundary)) out.push(item);
+      }
     } else {
-      out.push(...buildMessageRenderItems(run, options));
+      for (const item of buildMessageRenderItems(run, options)) out.push(item);
     }
     run = [];
   };
@@ -196,7 +197,8 @@ function computeStatus(
 }
 
 function isAgentToolUse(message: NormalizedRemoteMessage): boolean {
-  return message.kind === 'tool' && message.label === SUBAGENT_TOOL_NAME;
+  return message.kind === 'tool' && message.label === SUBAGENT_TOOL_NAME
+    && isAgentTaskToolCall(message.label, message.source);
 }
 
 function parentUuidOf(message: NormalizedRemoteMessage): string | null {

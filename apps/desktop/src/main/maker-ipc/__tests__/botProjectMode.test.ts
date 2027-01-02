@@ -250,6 +250,21 @@ describe('prepareBotProjectWorkspace', () => {
     await expect(fs.readFile(path.join(skill, 'checklist.md'), 'utf8')).resolves.toBe('company checklist');
   });
 
+  it('opens a workspace whose rules files are GBK, on every start, without changing them', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-gbk-rules-'));
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    await fs.mkdir(workspace, { recursive: true });
+    const original = Buffer.from('bcbcc4dccbb5c3f70a', 'hex');
+    for (const name of ['AGENTS.md', 'CLAUDE.md']) await fs.writeFile(path.join(workspace, name), original);
+    for (let start = 0; start < 2; start++) {
+      const { workingDir } = await prepareBotProjectWorkspace({ botId: 'bot_mia', displayName: 'Mia', ownerRoot: root });
+      expect(workingDir).toBe(workspace);
+      for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+        expect((await fs.readFile(path.join(workspace, name))).toString('hex')).toBe(original.toString('hex'));
+      }
+    }
+  });
+
   it.each([true, false])('adopts imported hand-off rules and keeps its enabled=%s choice on restart', async enabled => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-import-settings-'));
     const botId = 'imported';

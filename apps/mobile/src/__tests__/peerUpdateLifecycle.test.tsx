@@ -26,7 +26,7 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' },
+  Platform: { OS: 'ios', Version: '27.3' },
   AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => fixture.link }));
@@ -99,7 +99,9 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
     lineLimit: modifier,
     listRowBackground: modifier,
     listRowInsets: modifier,
+    listSectionMargins: modifier,
     listSectionSpacing: modifier,
+    padding: modifier,
     listStyle: modifier,
     monospacedDigit: modifier,
     pickerStyle: modifier,
@@ -308,7 +310,6 @@ async function renderNativeUpdateSection(
         value: '2.3.1',
         eligible: true,
         entry,
-        onCheckAgain,
         onRequestUpdate: vi.fn(),
       },
       fields: [],

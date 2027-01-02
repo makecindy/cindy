@@ -149,7 +149,13 @@ describe('session group bulk lifecycle', () => {
       expect(makerChatStore.purgeSession).not.toHaveBeenCalledWith('eligible');
       expect(view.options.patchLocal).not.toHaveBeenCalledWith('eligible', expect.anything());
       expect(view.options.navigate).not.toHaveBeenCalled();
-      expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
+      expect(toast.success).toHaveBeenCalledWith(
+        'ccAgent.sidebar.archiveAll.archived:{"count":1}',
+        expect.objectContaining({
+          duration: 8000,
+          action: expect.objectContaining({ label: 'taskManagement.undo' }),
+        }),
+      );
       if ('pinnedAt' in patch && patch.pinnedAt) {
         expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('skipPinned'));
       }
@@ -175,7 +181,13 @@ describe('session group bulk lifecycle', () => {
     expect(view.writes.get('eligible')?.pinnedAt).toBe('2026-10-27');
     expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
-    expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
+    expect(toast.success).toHaveBeenCalledWith(
+      'ccAgent.sidebar.archiveAll.archived:{"count":1}',
+      expect.objectContaining({
+        duration: 8000,
+        action: expect.objectContaining({ label: 'taskManagement.undo' }),
+      }),
+    );
   });
 
   it('preserves a run that starts during the final metadata read', async () => {
@@ -220,6 +232,10 @@ describe('session group bulk lifecycle', () => {
         expect(view.options.confirmDialog.mock.calls[0][0].description).toContain('skipAttached');
         expect(toast.success).toHaveBeenCalledWith(
           'ccAgent.sidebar.archiveAll.archived:{"count":1}',
+          expect.objectContaining({
+            duration: 8000,
+            action: expect.objectContaining({ label: 'taskManagement.undo' }),
+          }),
         );
       }
     },
@@ -260,7 +276,13 @@ describe('session group bulk lifecycle', () => {
       expect(makerChatStore.closeSessionQuery).not.toHaveBeenCalledWith('eligible');
       expect(makerChatStore.purgeSession).not.toHaveBeenCalledWith('eligible');
       expect(view.options.navigate).not.toHaveBeenCalled();
-      expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
+      expect(toast.success).toHaveBeenCalledWith(
+        'ccAgent.sidebar.archiveAll.archived:{"count":1}',
+        expect.objectContaining({
+          duration: 8000,
+          action: expect.objectContaining({ label: 'taskManagement.undo' }),
+        }),
+      );
       expect(toast.warning).toHaveBeenCalledWith(
         expect.stringContaining(change === 'running' ? 'skipRunning' : 'skipAttached'),
       );
@@ -312,7 +334,13 @@ describe('session group bulk lifecycle', () => {
     expect(view.writes.get('eligible')?.status).toBe('active');
     expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
-    expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
+    expect(toast.success).toHaveBeenCalledWith(
+      'ccAgent.sidebar.archiveAll.archived:{"count":1}',
+      expect.objectContaining({
+        duration: 8000,
+        action: expect.objectContaining({ label: 'taskManagement.undo' }),
+      }),
+    );
   });
 
   it('archives the whole automation by identity, including hidden runs, without restoring archived runs', async () => {
@@ -525,6 +553,49 @@ describe('session group bulk lifecycle', () => {
     },
   );
 
+  it.each(['active', 'archived'] as const)('verifies remote members outside the cache before applying a %s project action', async status => {
+    const view = mount([], status);
+    const project = { scope: 'remote', projectKey: 'device:studio:/repo', workingDir: '/repo',
+      displayName: 'Demo', deviceLinkDeviceId: 'studio', deviceLinkDeviceName: 'Studio',
+      remoteMachineIdentity: { kind: 'device-link', label: 'Studio', displayLabel: 'Studio' },
+    } as ProjectNode;
+    const remoteIds = ['ordinary', 'bound', 'unreachable', 'other'];
+    const apply = vi.fn();
+    const invoke = vi.fn(async (device, channel, [request]) => {
+      expect(device).toBe('studio');
+      if (channel === 'maker:schedule:list') return [];
+      if (channel === 'local-db:sessions:get') {
+        if (request === 'unreachable') throw new Error('offline');
+        if (request === 'other') return null;
+        return session(request, { status, orcaRole: null, orcaRemoteLead: request === 'bound'
+          ? { leadDeviceId: 'a', leadDeviceName: 'A', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' }
+          : null });
+      }
+      expect(channel).toBe('local-db:sessions:project-archive');
+      expect(request.action).toBe(status === 'active' ? 'archive' : 'unarchive');
+      if (request.operation === 'preview') return remoteIds.map(id => ({ id, blocked: null, hasWorktree: false }));
+      apply(request.sessionId);
+      return 'updated';
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    await act(async () => { await view.result.current({ kind: 'project', project }); });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get').map(([, , args]) => args[0])).toEqual(remoteIds);
+    expect(apply).toHaveBeenCalledExactlyOnceWith('ordinary');
+    if (status === 'active') {
+      expect(toast.error).toHaveBeenCalledWith(
+        'ccAgent.sidebar.archiveAll.partialFailure:{"ok":1,"fail":2}',
+        expect.objectContaining({
+          duration: 8000,
+          action: expect.objectContaining({ label: 'taskManagement.undo' }),
+        }),
+      );
+    } else {
+      expect(toast.error).toHaveBeenCalledWith(
+        'ccAgent.sidebar.unarchiveAll.partialFailure:{"ok":1,"fail":2}',
+      );
+    }
+  });
+
   it.each([false, true])('honours remote project confirmation (%s) on the selected device', async confirmed => {
     const view = mount([session('same')]);
     const project = { scope: 'remote', projectKey: 'device:studio:/repo', workingDir: '/repo',
@@ -535,6 +606,7 @@ describe('session group bulk lifecycle', () => {
     const invoke = vi.fn(async (device, channel, [request]) => {
       expect(device).toBe('studio');
       if (channel === 'maker:schedule:list') return [];
+      if (channel === 'local-db:sessions:get') return session(request);
       expect(channel).toBe('local-db:sessions:project-archive');
       expect(request.directory).toBe('/repo');
       if (request.operation === 'preview') return [
@@ -655,7 +727,13 @@ describe('session group bulk lifecycle', () => {
         );
       } else {
         expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
-        expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
+        expect(toast.success).toHaveBeenCalledWith(
+        'ccAgent.sidebar.archiveAll.archived:{"count":1}',
+        expect.objectContaining({
+          duration: 8000,
+          action: expect.objectContaining({ label: 'taskManagement.undo' }),
+        }),
+      );
         expect(logToMain).toHaveBeenCalledWith(
           'error',
           'SessionGroupArchive',

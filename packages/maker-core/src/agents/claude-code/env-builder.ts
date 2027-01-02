@@ -21,6 +21,7 @@ interface ClaudeEnvBuildOptions {
   sessionProviderId?: string | null;
   smallFastModel?: string;
   subagentModel?: string | null;
+  preResolvedLocalEndpoint?: string;
 }
 
 function serializeModelContextWindows(
@@ -180,22 +181,6 @@ export async function buildClaudeEnv(
   if (behaviorFlags) {
     Object.assign(env, behaviorFlags);
   }
-  if (runtimeConfig.resolveClaudeToolSearch) {
-    env.ENABLE_TOOL_SEARCH = await runtimeConfig.resolveClaudeToolSearch({
-      credentialMode: options.credentialMode, sessionProviderId: options.sessionProviderId, spawnMode: mode,
-    });
-  }
-  const endpoint = nativeCliAuth ? undefined
-    : mode === 'local' && runtimeConfig.resolveLocalEndpoint
-      ? await runtimeConfig.resolveLocalEndpoint()
-      : mode === 'remote' && runtimeConfig.remoteEndpoint
-      ? runtimeConfig.remoteEndpoint
-      : runtimeConfig.endpoint;
-  if (nativeCliAuth) {
-    delete env.ANTHROPIC_BASE_URL;
-  } else if (endpoint) {
-    env.ANTHROPIC_BASE_URL = endpoint;
-  }
   const authOptions = options.credentialMode
     ? {
         credentialMode: options.credentialMode,
@@ -206,11 +191,49 @@ export async function buildClaudeEnv(
     : options.authModel
       ? { model: options.authModel }
       : undefined;
-  const authEnv = { ...(await auth.getAuthEnv({
-    ...authOptions,
-    ...(mode === 'local' && nativeCliAuth && options.nativeSubscriptionAccount
-      ? { nativeSubscriptionAccount: options.nativeSubscriptionAccount } : {}),
-  })) };
+  const [toolSearchResult, endpointResult, authEnvResult] = await Promise.allSettled([
+    Promise.resolve().then(() =>
+      runtimeConfig.resolveClaudeToolSearch
+        ? runtimeConfig.resolveClaudeToolSearch({
+            credentialMode: options.credentialMode,
+            sessionProviderId: options.sessionProviderId,
+            spawnMode: mode,
+          })
+        : undefined,
+    ),
+    Promise.resolve().then(() =>
+      nativeCliAuth
+        ? undefined
+        : mode === 'local' && options.preResolvedLocalEndpoint !== undefined
+          ? options.preResolvedLocalEndpoint
+          : mode === 'local' && runtimeConfig.resolveLocalEndpoint
+            ? runtimeConfig.resolveLocalEndpoint()
+            : mode === 'remote' && runtimeConfig.remoteEndpoint
+              ? runtimeConfig.remoteEndpoint
+              : runtimeConfig.endpoint,
+    ),
+    Promise.resolve().then(() =>
+      auth.getAuthEnv({
+        ...authOptions,
+        ...(mode === 'local' && nativeCliAuth && options.nativeSubscriptionAccount
+          ? { nativeSubscriptionAccount: options.nativeSubscriptionAccount }
+          : {}),
+      }),
+    ),
+  ]);
+  if (toolSearchResult.status === 'rejected') throw toolSearchResult.reason;
+  if (endpointResult.status === 'rejected') throw endpointResult.reason;
+  if (authEnvResult.status === 'rejected') throw authEnvResult.reason;
+  if (toolSearchResult.value !== undefined) {
+    env.ENABLE_TOOL_SEARCH = toolSearchResult.value;
+  }
+  const endpoint = endpointResult.value;
+  if (nativeCliAuth) {
+    delete env.ANTHROPIC_BASE_URL;
+  } else if (endpoint) {
+    env.ANTHROPIC_BASE_URL = endpoint;
+  }
+  const authEnv = { ...authEnvResult.value };
   if (mode === 'remote') {
     delete authEnv.CLAUDE_CONFIG_DIR;
   }
@@ -276,8 +299,10 @@ export async function buildClaudeEnv(
   if (env.CLAUDE_STREAM_IDLE_TIMEOUT_MS === undefined) env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '300000';
   if (env.API_TIMEOUT_MS === undefined) env.API_TIMEOUT_MS = '900000';
 
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'ANTHROPIC_LOG') delete env[key];
+  }
   if (process.env.XDT_CC_DEBUG_NET === '1') {
-    env.ANTHROPIC_LOG = process.env.ANTHROPIC_LOG ?? 'debug';
     env.NODE_DEBUG = process.env.NODE_DEBUG ?? 'http,https,net,tls';
   }
 
@@ -306,6 +331,13 @@ export function applyClaudeContextWindow(
     const windowScale = activeContextWindow !== undefined && activeContextWindow > 0
       ? Math.min(1, activeContextWindow / 100_000) : 1;
     env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(configuredCompactPct * windowScale);
+  } else if (
+    activeContextWindow !== undefined
+    && Number.isFinite(activeContextWindow)
+    && activeContextWindow > 0
+    && activeContextWindow < 100_000
+  ) {
+    env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(Math.max(1, Math.round((activeContextWindow / 100_000) * 100)));
   } else {
     delete env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE;
   }

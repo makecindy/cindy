@@ -6,7 +6,7 @@ import type { Readable } from 'node:stream';
 import type { IMAttachment } from '../types.js';
 import { getHost, getLog } from './moduleScope.js';
 import { audioVideoMimeOf, classifyInboundAttachment, type InboundKind } from '../inboundKind.js';
-import { mimeFromHeaders, streamToBuffer } from './mediaStore.js';
+import { mimeFromHeaders, streamToBuffer, VideoSizeLimitError } from './mediaStore.js';
 import type {
   AttachmentRef,
   UnsupportedEntry,
@@ -54,6 +54,10 @@ export async function downloadAttachments(
       if ('attachment' in one) attachments.push(one.attachment);
       else unsupported.push(one.unsupported);
     } catch (err) {
+      if (err instanceof VideoSizeLimitError) {
+        unsupported.push({ type: 'oversize', label: '视频超过 30 MB' });
+        continue;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       const label =
         ref.kind === 'file'
@@ -148,7 +152,7 @@ async function downloadOne(
   if (ref.fileSize !== undefined && ref.fileSize > MAX_FILE_SIZE) {
     return { unsupported: oversizeEntry(label, ref.fileSize)! };
   }
-  const { buffer, mimeType } = await fetchMessageResource(client, messageId, ref.fileKey, 'file');
+  const { buffer, mimeType } = await fetchMessageResource(client, messageId, ref.fileKey, 'file', ref.video);
   const oversize = oversizeEntry(label, buffer.byteLength);
   if (oversize) return { unsupported: oversize };
   const classified: InboundKind = ref.video
@@ -231,6 +235,7 @@ async function fetchMessageResource(
   messageId: string,
   fileKey: string,
   type: 'image' | 'file',
+  video?: boolean,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   const res = (await client.im.v1.messageResource.get({
     path: { message_id: messageId, file_key: fileKey },
@@ -240,7 +245,7 @@ async function fetchMessageResource(
     headers?: Record<string, unknown>;
   };
 
-  const buffer = await streamToBuffer(res.getReadableStream());
+  const buffer = await streamToBuffer(res.getReadableStream(), video ? MAX_FILE_SIZE : undefined);
   const mimeType = mimeFromHeaders(res.headers);
   return { buffer, mimeType };
 }

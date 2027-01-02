@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { RemoteSchedule } from '@cindy/maker-shared/schedule-types';
 import {
   applyCadenceToScheduleDraft,
+  applyScheduleDesktopNotificationCapability,
   applyTimingPatchToSchedule,
   automationItemKey,
   buildValidatedAutomationWriteInput,
   countHostedAutomationsByStatus,
   createInitialAutomationFormState,
   deriveAutomationCadenceState,
+  isAutomationFormDirty,
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
   selectHostedAutomations,
@@ -46,7 +48,7 @@ function makeHostedItem(
 }
 
 describe('automationsModel', () => {
-  it('filters by computer, status, and query while sorting active/expired above paused by lastFiredAt desc', () => {
+  it('filters by computer, status, and query with expired history last and excluded from active counts', () => {
     const items: HostedAutomationItem[] = [
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'paused-recent', name: 'Nightly', status: 'paused', lastFiredAt: 9_000 })),
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'active-old', name: 'Morning PR', status: 'active', lastFiredAt: 2_000 })),
@@ -57,12 +59,14 @@ describe('automationsModel', () => {
     const allSorted = selectHostedAutomations({ items, deviceId: '', statusFilter: 'all', query: '' });
     expect(allSorted.map((item) => item.schedule.id)).toEqual([
       'active-new',
-      'expired-mid',
       'active-old',
       'paused-recent',
+      'expired-mid',
     ]);
 
-    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 3, paused: 1 });
+    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 2, paused: 1 });
+    const active = selectHostedAutomations({ items, deviceId: '', statusFilter: 'active', query: '' });
+    expect(active.map(item => item.schedule.id)).toEqual(['active-new', 'active-old']);
     expect(countHostedAutomationsByStatus(items, 'mac')).toEqual({ all: 2, active: 1, paused: 1 });
 
     const pausedOnly = selectHostedAutomations({ items, deviceId: '', statusFilter: 'paused', query: '' });
@@ -126,6 +130,24 @@ describe('automationsModel', () => {
     }
   });
 
+  it.each([90_000, 84_000])(
+    'preserves a sub-minute interval when editing other fields on mobile: %sms',
+    (intervalMs) => {
+      const schedule = makeSchedule({ id: `sub-minute-${intervalMs}`, intervalMs });
+      const initial = createInitialAutomationFormState(schedule);
+      const built = buildValidatedAutomationWriteInput({
+        draft: { ...initial.draft, name: 'Renamed on mobile' },
+        cadence: initial.cadence,
+        cadenceTouched: false,
+        invalidClockMessage: 'Invalid time',
+      });
+      expect(built.ok).toBe(true);
+      if (!built.ok) return;
+      expect(built.payload.name).toBe('Renamed on mobile');
+      expect(built.payload.intervalMs).toBe(intervalMs);
+    },
+  );
+
   it('validates daily/weekdays clock format and builds clean payloads for interval and manual modes', () => {
     const initial = createInitialAutomationFormState(null);
     const badClock = buildValidatedAutomationWriteInput({
@@ -154,6 +176,39 @@ describe('automationsModel', () => {
       true,
     );
     expect(manualDraft.runMode).toBe('manual');
+  });
+
+  it('treats only real user input as dirt in the automation form', () => {
+    const pristineCreate = createInitialAutomationFormState(null);
+    expect(isAutomationFormDirty(null, pristineCreate.draft, pristineCreate.cadence, false)).toBe(false);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, name: '   ' }, pristineCreate.cadence, false),
+    ).toBe(false);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, prompt: 'Check CI' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, workingDir: '/repo' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, model: 'gpt-5.5' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(isAutomationFormDirty(null, pristineCreate.draft, pristineCreate.cadence, true)).toBe(true);
+
+    const editInitial = createInitialAutomationFormState(makeSchedule({ id: 'edit-1' }));
+    expect(isAutomationFormDirty(editInitial, editInitial.draft, editInitial.cadence, false)).toBe(false);
+    expect(
+      isAutomationFormDirty(editInitial, { ...editInitial.draft, name: 'Renamed' }, editInitial.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(
+        editInitial,
+        editInitial.draft,
+        { ...editInitial.cadence, clock: '07:45' },
+        false,
+      ),
+    ).toBe(true);
+    expect(isAutomationFormDirty(editInitial, editInitial.draft, editInitial.cadence, true)).toBe(true);
   });
 
   it('ranks 2,000 cross-computer automations accurately and merges hydrated detail with live status/timings', () => {
@@ -306,5 +361,84 @@ describe('automationsModel', () => {
     const mergedFresh = mergeHydratedSchedule(newerSummary, freshDetail);
     expect(mergedFresh.schedule.summaryOnly).toBeUndefined();
     expect(mergedFresh.schedule.prompt).toBe('Fresh desktop prompt');
+  });
+
+  it('sets notify.desktop to false only when supportsScheduleDesktopNotification is explicitly false', () => {
+    const initial = createInitialAutomationFormState(null);
+    const baseDraft = { ...initial.draft, name: 'Standalone Job', prompt: 'Run check' };
+    const validated = buildValidatedAutomationWriteInput({
+      draft: baseDraft,
+      cadence: initial.cadence,
+      cadenceTouched: false,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const standalone = applyScheduleDesktopNotificationCapability(validated.payload, false);
+    expect(standalone.notify?.desktop).toBe(false);
+
+    const desktop = applyScheduleDesktopNotificationCapability(validated.payload, true);
+    expect(desktop.notify?.desktop).toBe(true);
+
+    const unknown = applyScheduleDesktopNotificationCapability(validated.payload, undefined);
+    expect(unknown.notify?.desktop).toBe(true);
+
+    const editMissingNotify = createInitialAutomationFormState(
+      makeSchedule({ id: 'legacy-host', notify: undefined }),
+    );
+    const edited = buildValidatedAutomationWriteInput({
+      draft: { ...editMissingNotify.draft, prompt: 'Updated on host' },
+      cadence: editMissingNotify.cadence,
+      cadenceTouched: false,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(applyScheduleDesktopNotificationCapability(edited.payload, false).notify?.desktop).toBe(false);
+    expect(applyScheduleDesktopNotificationCapability(edited.payload, true).notify?.desktop).toBe(true);
+  });
+
+  const kept = { targetSessionId: 'persist-1' };
+  it.each([
+    { name: 'turning reuse off unbinds the task', toggles: [false], expected: {
+      targetSessionId: null, persistentSession: false, agentKind: 'codex', modelAgentKind: 'codex',
+      model: 'gpt-5.5', providerId: 'openai', effort: 'high', workingDir: '/repo/example' } },
+    { name: 'turning reuse off while clearing the model', toggles: [false],
+      patch: { model: '', providerId: '', modelAgentKind: undefined, effort: '' },
+      expected: { targetSessionId: null, model: null, providerId: null, modelAgentKind: null, effort: null } },
+    { name: 'off then on again', toggles: [false, true], expected: { ...kept, persistentSession: true } },
+    { name: 'renaming only', patch: { name: 'Renamed' }, expected: { ...kept, persistentSession: true } },
+    { name: 'an existing-task binding', stored: { persistentSession: false }, expected: kept },
+    { name: 'a script task', stored: { persistentSession: false, executionMode: 'script' as const }, expected: kept },
+    { name: 'turning reuse off for a script', stored: { executionMode: 'script' as const }, toggles: [false], expected: kept },
+    { name: 'reuse with no task yet', stored: { targetSessionId: undefined }, toggles: [false],
+      expected: { persistentSession: false, targetSessionId: null }, unbound: true },
+  ])('saves the reuse binding: $name', ({ stored, toggles = [], patch, expected, unbound }) => {
+    const schedule = makeSchedule({
+      id: 'reuse', workspaceKind: 'project', workingDir: '/repo/example', persistentSession: true,
+      targetSessionId: 'persist-1', modelAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai',
+      effort: 'high', ...stored,
+    });
+    const initial = createInitialAutomationFormState(schedule);
+    const result = buildValidatedAutomationWriteInput({
+      draft: toggles.reduce((draft, persistentSession) => ({ ...draft, persistentSession }),
+        { ...initial.draft, ...patch }),
+      cadence: initial.cadence, cadenceTouched: false, invalidClockMessage: 'clock', initialSchedule: schedule,
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(result.payload).toMatchObject(expected);
+    if (unbound) expect(result.payload.targetSessionId ?? null).toBeNull();
+    if (!toggles.includes(false) || toggles.at(-1) || stored?.executionMode === 'script') expect(result.payload.targetSessionId).not.toBeNull();
+  });
+
+  it('does not clear a binding when creating a task', () => {
+    const initial = createInitialAutomationFormState(null);
+    const result = buildValidatedAutomationWriteInput({
+      draft: { ...initial.draft, name: 'New', prompt: 'Run', targetSessionId: 'existing', persistentSession: false },
+      cadence: initial.cadence, cadenceTouched: false, invalidClockMessage: 'clock',
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(result.payload.targetSessionId).toBe('existing');
   });
 });

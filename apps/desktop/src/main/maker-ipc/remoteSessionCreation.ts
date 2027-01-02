@@ -5,10 +5,17 @@ import type { TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import type { RemoteSessionCreation, RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
 import { resolveSessionExecutionSelection, type SessionExecutionSelection } from './sessionExecutionSelection.js';
 import { resolveSendToSessionPluginEngineConfig } from './sendToSessionExecutionConfig.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import {
+  isPluginEngineKind,
+  pluginEngineKeyFromProviderId,
+  resolveInheritedPluginEngineSelection,
+  type PluginEngineCatalogCandidate,
+  type PluginEngineView,
+} from '../../shared/pluginEngines.js';
 import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 import { runCancellableHandoffWorktree } from './handoffWorktree.js';
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
 
@@ -21,13 +28,115 @@ type Execution = Pick<RemoteSessionCreated, 'agentKind' | 'model' | 'fastMode'>
     permissionMode?: RemoteSessionCreation['permissionMode'];
   };
 
+export function resolveInheritedRemoteAcpCreation(params: {
+  source: {
+    agentKind?: string | null;
+    providerId?: string | null;
+    model?: string | null;
+    effort?: string | null;
+  };
+  overrides?: {
+    agentKind?: unknown;
+    model?: unknown;
+    providerId?: unknown;
+    modelGroup?: unknown;
+    agentDeviceId?: unknown;
+    effort?: RemoteSessionCreation['effort'];
+    fast?: RemoteSessionCreation['fast'];
+  };
+  pluginEngines: readonly PluginEngineCatalogCandidate[];
+}): Pick<RemoteSessionCreation, 'agentKind' | 'providerId' | 'model' | 'effort'> | undefined {
+  const { source, overrides, pluginEngines } = params;
+  if (
+    overrides?.agentKind !== undefined
+    || overrides?.model !== undefined
+    || overrides?.providerId !== undefined
+    || overrides?.modelGroup !== undefined
+    || overrides?.agentDeviceId !== undefined
+  ) {
+    return undefined;
+  }
+  if (!isPluginEngineKind(source.agentKind) || !pluginEngineKeyFromProviderId(source.providerId)) {
+    return undefined;
+  }
+  const resolved = resolveInheritedPluginEngineSelection({
+    callerProviderId: source.providerId,
+    callerModel: source.model,
+    callerEffort: source.effort,
+    requestedEffort: overrides?.effort,
+    requestedFast: overrides?.fast,
+    requireSupportedEffort: true,
+    requireSupportedFast: true,
+    candidates: pluginEngines,
+    allowFallbackKey: true,
+  });
+  if (!resolved || resolved.providerId.length > 256 || resolved.model.length > 512) return undefined;
+  return {
+    agentKind: 'acp',
+    providerId: resolved.providerId,
+    model: resolved.model,
+    ...(resolved.effort ? { effort: resolved.effort } : {}),
+  };
+}
+
+export async function probeInheritedRemoteAcpCreation(params: {
+  source: {
+    agentKind?: string | null;
+    providerId?: string | null;
+    model?: string | null;
+    effort?: string | null;
+  } | undefined;
+  overrides?: {
+    agentKind?: unknown;
+    model?: unknown;
+    providerId?: unknown;
+    modelGroup?: unknown;
+    agentDeviceId?: unknown;
+    effort?: RemoteSessionCreation['effort'];
+    fast?: RemoteSessionCreation['fast'];
+  };
+  readRemotePluginEngines: (options: { snapshotOnly: boolean }) => Promise<{
+    ok: boolean;
+    errorCode?: string;
+    pluginEngineCatalogUnavailable?: boolean;
+    pluginEngines?: readonly PluginEngineCatalogCandidate[];
+  }>;
+}): Promise<Pick<RemoteSessionCreation, 'agentKind' | 'providerId' | 'model' | 'effort'> | undefined> {
+  const { source, overrides, readRemotePluginEngines } = params;
+  if (
+    !source
+    || !isPluginEngineKind(source.agentKind)
+    || !pluginEngineKeyFromProviderId(source.providerId)
+    || overrides?.agentKind !== undefined
+    || overrides?.model !== undefined
+    || overrides?.providerId !== undefined
+    || overrides?.modelGroup !== undefined
+    || overrides?.agentDeviceId !== undefined
+  ) {
+    return undefined;
+  }
+  let catalog = await readRemotePluginEngines({ snapshotOnly: true });
+  if (!catalog.ok && catalog.errorCode === 'UNSUPPORTED_CAPABILITY') {
+    catalog = await readRemotePluginEngines({ snapshotOnly: false });
+  }
+  if (!catalog.ok || catalog.pluginEngineCatalogUnavailable || !catalog.pluginEngines?.length) {
+    return undefined;
+  }
+  return resolveInheritedRemoteAcpCreation({
+    source,
+    overrides,
+    pluginEngines: catalog.pluginEngines,
+  });
+}
+
 export function createRemoteSessionExecutionResolver(deps: {
   isSelfDeviceId(id: string): boolean;
   resolveLocal(input: RemoteSessionCreation): Promise<Execution>;
   readDefault(): SessionExecutionSelection | undefined;
   readRemoteRouting(deviceId: string, agent: AgentKind): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
-  readLocalPluginEngines?: () => readonly PluginEngineView[];
+  readLocalPluginEngines?: (providerId?: string | null, model?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
   readRemotePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+  readLocalPluginEngineSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
 }) {
   return async (input: RemoteSessionCreation): Promise<Execution> => {
     const deviceId = input.agentDeviceId && !deps.isSelfDeviceId(input.agentDeviceId) ? input.agentDeviceId : null;
@@ -40,7 +149,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         if (!deps.readLocalPluginEngines) {
           throw Object.assign(new Error('Plugin engines are not supported on this computer'), { code: 'UNSUPPORTED_CAPABILITY' });
         }
-        engines = deps.readLocalPluginEngines();
+        engines = await deps.readLocalPluginEngines(input.providerId?.trim(), input.model);
       } else {
         if (!deps.readRemotePluginEngines) {
           throw Object.assign(new Error(`Cannot read plugin engines of provider_device_id "${deviceId}"`), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
@@ -66,6 +175,9 @@ export function createRemoteSessionExecutionResolver(deps: {
         engines,
         agentDeviceId: deviceId,
         locationChanged: Boolean(deviceId),
+        ...(!deviceId && deps.readLocalPluginEngineSettings
+          ? { localPluginEngineSettingsOf: deps.readLocalPluginEngineSettings }
+          : {}),
       });
       if (!resolved.ok) throw Object.assign(new Error(resolved.message), { code: resolved.errorCode });
       return {
@@ -73,7 +185,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         model: resolved.config.model,
         providerId: resolved.config.providerId ?? null,
         effort: resolved.config.effort ?? null,
-        fastMode: false,
+        fastMode: resolved.config.fastMode,
         agentDeviceId: deviceId,
         ...(resolved.config.permissionMode ? { permissionMode: resolved.config.permissionMode } : {}),
       };
@@ -113,29 +225,31 @@ export function createRemoteSessionOpener(deps: {
   resolveExecution(options: RemoteSessionCreation): Promise<Execution>;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   localOnlyModelGroup?: boolean;
-  prepareWorktree(id: string, directory: string, baseRef?: string, signal?: AbortSignal): Promise<
-    { ok: true; path: string; baseRef?: string; staleBaseReason?: string } | Failure>;
+  prepareWorktree(id: string, directory: string, baseRef?: string, signal?: AbortSignal, sparseProfile?: string): Promise<
+    { ok: true; path: string; baseRef?: string; sparseProfile?: string; staleBaseReason?: string } | Failure>;
   discardWorktree(id: string, path: string, assertOwner: () => void): Promise<unknown>;
-  preflightWorktree?: (directory: string) => Promise<{ ok: true; baseRepo: string } | Failure>;
+  preflightWorktree?: (directory: string, sparseProfile?: string) => Promise<{ ok: true; baseRepo: string } | Failure>;
   beginAsyncWorktree?: (input: {
     sessionId: string;
     baseRepo: string;
     workingDir: string;
     sourceRef?: string;
+    sparseProfile?: string;
     signal?: AbortSignal;
   }) => Promise<
-    | { state: 'ready'; path: string; baseRef?: string; staleBaseReason?: string }
+    | { state: 'ready'; path: string; baseRef?: string; sparseProfile?: string; staleBaseReason?: string }
     | { state: 'failed'; message: string; cancelled?: true }
     | { state: 'provisioning' }
   >;
-  rollbackUnsentSession?: (id: string) => Promise<void>;
+  rollbackUnsentSession?: (id: string) => Promise<boolean>;
   broadcastCreated(id: string, options?: { silentPendingArchive?: boolean }): void;
 }) {
   return async (
     id: string,
     input: RemoteSessionCreation,
     guard: TaskActionDeliveryGuard,
-    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal },
+    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal;
+      onLocalSessionAllocationChanged?: (sessionId: string | null) => void },
   ): Promise<({ ok: true } & RemoteSessionCreated) | Failure> => {
     const signal = options?.signal;
     const cancelledFailure = (): Failure => ({
@@ -154,6 +268,9 @@ export function createRemoteSessionOpener(deps: {
       const checkedBase = checkWorktreeBaseRefArg(input.baseRef, input.useWorktree);
       if (!checkedBase.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: checkedBase.message };
       const baseRef = checkedBase.value;
+      const { sparseProfile } = input;
+      const profileFailure = checkWorktreeSparseProfileArg(sparseProfile, input.useWorktree);
+      if (profileFailure) return profileFailure;
       const project = await deps.resolveProject(input);
       await check();
       if (!project.ok) return project;
@@ -205,7 +322,7 @@ export function createRemoteSessionOpener(deps: {
           model: route.model,
           providerId: route.providerId,
           effort: (route.effort ?? null) as RemoteSessionCreated['effort'],
-          fastMode: route.agentKind === 'acp' ? false : (input.fast ?? route.fastMode ?? false),
+          fastMode: input.fast ?? route.fastMode ?? false,
           agentDeviceId: route.agentDeviceId ?? null,
         };
       } else {
@@ -213,6 +330,7 @@ export function createRemoteSessionOpener(deps: {
         await check();
       }
       let worktreePath: string | null = null;
+      let worktreeSparseProfile: string | undefined;
       let worktreeBase: { worktreeBaseRef?: string; worktreeBaseStaleReason?: string } = {};
       let worktreeStatus: 'provisioning' | undefined;
       let persistenceStarted = false;
@@ -225,15 +343,15 @@ export function createRemoteSessionOpener(deps: {
         if (input.useWorktree) {
           if (!workingDir) return { ok: false, errorCode: 'INVALID_ARGS', message: 'use_worktree requires a project or working_dir on the destination.' };
           if (useAsyncWorktree) {
-            const preflight = await deps.preflightWorktree!(workingDir);
+            const preflight = await deps.preflightWorktree!(workingDir, sparseProfile);
             await check();
             if (signal?.aborted) return cancelledFailure();
             if (!preflight.ok) return preflight;
             asyncBaseRepo = preflight.baseRepo;
           } else {
             const prepared = await runCancellableHandoffWorktree(
-              () => signal
-                ? deps.prepareWorktree(id, workingDir!, baseRef, signal)
+              () => signal || sparseProfile
+                ? deps.prepareWorktree(id, workingDir!, baseRef, signal, sparseProfile)
                 : deps.prepareWorktree(id, workingDir!, baseRef),
               signal,
               (late) => deps.discardWorktree(id, late.path, assertOwner),
@@ -243,6 +361,7 @@ export function createRemoteSessionOpener(deps: {
             if (!tree.ok) return baseRef === undefined ? tree
               : { ...tree, message: `Could not create the worktree from base_ref "${baseRef}": ${tree.message}` };
             worktreePath = tree.path;
+            worktreeSparseProfile = tree.sparseProfile;
             worktreeBase = {
               ...(tree.baseRef ? { worktreeBaseRef: tree.baseRef } : {}),
               ...(tree.staleBaseReason ? { worktreeBaseStaleReason: tree.staleBaseReason } : {}),
@@ -273,7 +392,9 @@ export function createRemoteSessionOpener(deps: {
             agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind,
             model: execution.model, providerId: execution.providerId,
             agentDeviceId: execution.agentDeviceId ?? null,
-            effort: execution.effort ?? '', fastMode: execution.fastMode,
+            effort: execution.effort ?? '',
+            ...(preparedModelGroup && execution.agentKind === 'acp'
+              ? { carriedFastMode: execution.fastMode } : { fastMode: execution.fastMode }),
             permissionMode: execution.permissionMode ?? input.permissionMode,
             ...(options?.createdBySession ? { createdBySession: options.createdBySession } : {}),
           },
@@ -282,6 +403,7 @@ export function createRemoteSessionOpener(deps: {
           if (signal?.aborted) throw Object.assign(new Error('Task creation cancelled by caller.'), { code: 'REQUEST_CANCELLED' });
           persistenceStarted = true;
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
+          options?.onLocalSessionAllocationChanged?.(row.id);
           if (preparedModelGroup) {
             deps.modelGroupStart?.attach(row.id, preparedModelGroup.token);
           }
@@ -289,8 +411,12 @@ export function createRemoteSessionOpener(deps: {
         assertOwner();
         let finalWorkingDir = row.workingDir ?? '';
         if (useAsyncWorktree && asyncBaseRepo) {
+          const rollback = async () => {
+            assertOwner();
+            if (await deps.rollbackUnsentSession?.(id)) options?.onLocalSessionAllocationChanged?.(null);
+          };
           if (signal?.aborted) {
-            await deps.rollbackUnsentSession?.(id).catch(() => undefined);
+            await rollback().catch(() => undefined);
             return cancelledFailure();
           }
           const outcome = await deps.beginAsyncWorktree!({
@@ -298,12 +424,11 @@ export function createRemoteSessionOpener(deps: {
             baseRepo: asyncBaseRepo,
             workingDir: workingDir!,
             ...(baseRef ? { sourceRef: baseRef } : {}),
+            ...(sparseProfile ? { sparseProfile } : {}),
             ...(signal ? { signal } : {}),
           });
           if (outcome.state === 'failed') {
-            if (deps.rollbackUnsentSession) {
-              await deps.rollbackUnsentSession(id);
-            }
+            await rollback();
             if (outcome.cancelled) return cancelledFailure();
             return {
               ok: false,
@@ -315,10 +440,12 @@ export function createRemoteSessionOpener(deps: {
           }
           if (outcome.state === 'ready') {
             worktreePath = outcome.path;
+            worktreeSparseProfile = outcome.sparseProfile;
             worktreeBase = { worktreeBaseRef: outcome.baseRef, worktreeBaseStaleReason: outcome.staleBaseReason };
             finalWorkingDir = outcome.path;
           } else {
             worktreeStatus = 'provisioning';
+            worktreeSparseProfile = sparseProfile;
           }
         }
         assertOwner();
@@ -333,6 +460,7 @@ export function createRemoteSessionOpener(deps: {
           effort: (row.effort || null) as RemoteSessionCreated['effort'], fastMode: row.fastMode ?? false,
           projectDir: project.projectDir, workspaceKind: row.workspaceKind ?? (project.projectDir === null ? 'dialogue' : 'project'),
           workingDir: finalWorkingDir, worktreePath, ...worktreeBase,
+          ...(worktreeSparseProfile ? { worktreeSparseProfile } : {}),
           ...(worktreeStatus ? { worktreeStatus } : {}),
           agentDeviceId: row.agentDeviceId ?? null };
       } catch (error) {
@@ -346,7 +474,7 @@ export function createRemoteSessionOpener(deps: {
       }
     }); } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-      return { ok: false, errorCode: code === 'PROVIDER_ROUTE_UNAVAILABLE' || code === 'BUDGET_MODEL_REQUIRES_API_MODE' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INVALID_ARGS',
+      return { ok: false, errorCode: code === 'PROVIDER_ROUTE_UNAVAILABLE' || code === 'BUDGET_MODEL_REQUIRES_API_MODE' || code === 'MODEL_CATALOG_UNCONFIRMED' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INVALID_ARGS',
         message: error instanceof Error ? error.message : 'Task creation validation failed' };
     }
   };

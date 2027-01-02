@@ -7,7 +7,7 @@ export function isLiveBlackCatAvatar(value: string | null | undefined): boolean 
   return value.trim().toLowerCase() === LIVE_BLACK_CAT_AVATAR;
 }
 
-const MANAGED_BOT_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/;
+const MANAGED_BOT_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp|gif)$/;
 const CINDY_BOT_AVATAR_RE = /^cindy:\/\/avatar\/[a-z0-9](?:[a-z0-9/-]{0,79})$/;
 
 export function isManagedBotAvatarUrl(value: unknown): value is string {

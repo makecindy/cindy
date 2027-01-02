@@ -1,6 +1,8 @@
+import { RelaySettings } from './relaySettings';
+import { ComputerSettings } from './computerSettings';
 import { accountUrl, request } from './platform';
 import { openControllerLink } from './controllerLink';
-import { feedbackError } from './interfaceFeedback';
+import { feedbackError, feedbackText } from './interfaceFeedback';
 import { managementText } from './homeManagement';
 import {
   giftCardAmountLabel,
@@ -9,6 +11,8 @@ import {
   giftCardFaceName,
   projectGiftCardPreview,
   projectGiftCardRedemption,
+  formatShareExpiry,
+  shareableProviders,
 } from './protocol.generated';
 
 const VOICE_DICT_MUTATE = 'device-link:voice:dictionary:mutate';
@@ -39,12 +43,79 @@ function cleanAliases(raw) {
   return out;
 }
 
+const LINK_ID = /^[a-f0-9]{64}$/;
+
+function unusedLinks(links) {
+  if (!Array.isArray(links)) return [];
+  const valid = new Map();
+  for (const row of links) {
+    if (typeof row?.linkId !== 'string' || !LINK_ID.test(row.linkId) ||
+        typeof row.createdAt !== 'string' || typeof row.expiresAt !== 'string') continue;
+    const createdAt = Date.parse(row.createdAt), expiresAt = Date.parse(row.expiresAt);
+    if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= createdAt) continue;
+    valid.set(row.linkId, { linkId: row.linkId, createdAt, expiresAt });
+  }
+  return [...valid.values()].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function shareExpiry(locale, remaining) {
+  return formatShareExpiry(remaining, (key, values) => managementText(locale, key, values));
+}
+
 export class SettingsService {
   constructor(app) {
+    this.relays = new RelaySettings(app);
     this.app = app;
+    this.events = [];
   }
 
+  setDiagnostics(enabled) {
+    if (this.diagnostics === enabled) return;
+    this.diagnostics = enabled;
+    if (enabled) this.recordChanges({}, this.app.state);
+  }
+
+  currentEvents() {
+    if (this.logEpoch !== this.app.authEpoch || this.logOwner !== this.app.session?.id) {
+      this.events = [];
+      this.logEpoch = this.app.authEpoch;
+      this.logOwner = this.app.session?.id;
+    }
+    return this.events;
+  }
+
+  recordChanges(previous, patch) {
+    if (!this.diagnostics) return;
+    const events = this.currentEvents();
+    if (!this.logOwner) return;
+    const add = code => {
+      const last = events.at(-1);
+      const time = Date.now();
+      if (last?.code === code && time - last.time < 1000) return;
+      events.push({ time, code });
+      if (events.length > 64) events.shift();
+    };
+    if (patch.relay !== previous.relay && ['online', 'connecting', 'offline'].includes(patch.relay)) add('relay.' + patch.relay);
+    if (typeof patch.linked === 'boolean' && patch.linked !== previous.linked) add(patch.linked ? 'host.connected' : 'host.disconnected');
+    if (typeof patch.backgrounded === 'boolean' && patch.backgrounded !== previous.backgrounded) add(patch.backgrounded ? 'app.background' : 'app.foreground');
+    if (patch.pushStatus && patch.pushStatus !== previous.pushStatus) {
+      add(['push_enabled','push_chat_only','push_task_only','push_permission','push_token','push_unconfigured','push_signature']
+        .includes(patch.pushStatus) ? patch.pushStatus : 'push.unavailable');
+    }
+    if (patch.error && patch.error !== previous.error) add('operation.failed');
+  }
+
+  diagnosticLog() {
+    return this.currentEvents().map(event => new Date(event.time).toISOString() + ' ' + event.code).join('\n');
+  }
+
+  clearDiagnostics() { this.events = []; }
+
   async invokePeer(hostId, channel, args) {
+    return this.invokePeerWithOptions(hostId, channel, args, {});
+  }
+
+  async invokePeerWithOptions(hostId, channel, args, options) {
     const app = this.app;
     if (!app.session || !app.client || !hostId || !app.available(hostId)) {
       throw feedbackError('action_unavailable');
@@ -59,7 +130,10 @@ export class SettingsService {
     };
     if (!client.isLinkReady?.(hostId)) await openControllerLink(client, hostId);
     guard();
-    const reply = await client.invoke(hostId, { channel, args }, undefined, { beforeDispatch: guard });
+    const reply = await client.invoke(hostId, { channel, args }, undefined, {
+      preSend: options.preSend, noResultCache: options.noResultCache, onRequestWritten: options.onRequestWritten,
+      beforeDispatch: () => { guard(); options.preSend?.(); }
+    });
     guard();
     if (!reply?.ok) {
       const err = new Error(reply?.error?.message || '请求失败');
@@ -67,6 +141,10 @@ export class SettingsService {
       throw err;
     }
     return reply.result;
+  }
+
+  computerSettings() {
+    return new ComputerSettings(this);
   }
 
   onlineHosts() {
@@ -109,7 +187,9 @@ export class SettingsService {
     }
     const res = await this.invokePeer(target, VOICE_DICT_MUTATE, [payload]);
     if (res && res.ok === false) throw new Error(res.error || '保存词条失败');
-    return this.app.voiceDictionary();
+    return this.app.voiceDictionary(
+      res?.snapshot?.ok && Array.isArray(res.snapshot.entries) ? { id: target, snapshot: res.snapshot } : undefined,
+    );
   }
 
   async accountDeletionAvailability() {
@@ -214,14 +294,15 @@ export class SettingsService {
           { action: 'manage-share', command: { action: 'owned', range: '7d', includeUsage: false } },
         ]);
         const owned = reply?.result || reply;
-        const rawShares = Array.isArray(owned?.shares) ? owned.shares : [];
-        const shares = rawShares.map(s => ({
+        if (owned?.ready === false || !Array.isArray(owned?.shares)) throw feedbackError('network_retry');
+        const shares = owned.shares.map(s => ({
           deviceId: host.id,
           deviceName: host.name,
           shareId: String(s.shareId || s.id || ''),
           providerId: String(s.providerId || ''),
           providerName: String(s.providerName || s.providerLabel || s.providerId || ''),
           status: String(s.status || 'active'),
+          links: unusedLinks(s.links),
           members: Array.isArray(s.members)
             ? s.members.map(m => ({
                 id: String(m.memberId || m.id || ''),
@@ -240,8 +321,10 @@ export class SettingsService {
         })).filter(s => !!s.shareId);
         groups.push({ deviceId: host.id, deviceName: host.name, shares, unsupported: false });
       } catch (err) {
-        const unsupported = ['CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'].includes(err?.code);
-        groups.push({ deviceId: host.id, deviceName: host.name, shares: [], unsupported });
+        const reason = `${err?.code} ${err?.message}`;
+        const unsupported = /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|unknown provider group action|\[INVALID_PARAMS\] Unknown command/.test(reason);
+        const error = unsupported ? '' : feedbackText(reason.includes('[PERMISSION_DENIED]') ? 'action_unavailable' : 'network_retry');
+        groups.push({ deviceId: host.id, deviceName: host.name, shares: [], unsupported, error });
       }
     }
     return groups;
@@ -250,14 +333,57 @@ export class SettingsService {
   async listShareableProviders(deviceId) {
     const raw = await this.invokePeer(deviceId, 'maker:provider:list', []);
     const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.providers) ? raw.providers : []);
-    return list
-      .filter(p => p && typeof p.id === 'string' && p.id)
+    return shareableProviders(list.filter(p => p && typeof p.id === 'string' && p.id))
       .map(p => ({
         id: String(p.id),
-        name: String(p.name || p.label || p.id),
-        kind: String(p.kind || p.type || ''),
-        enabled: p.enabled !== false,
+        name: String(p.name || p.id),
       }));
+  }
+
+  createProviderSharePicker() {
+    let seq = 0;
+    let activeToken = 0;
+    let disposed = false;
+    const stale = (empty) => ({ current: false, ...empty, error: '' });
+    const isCurrent = (token, owner, epoch) =>
+      !disposed && token === seq && this.app.session?.id === owner && this.app.authEpoch === epoch;
+    const cancel = () => { seq += 1; const was = activeToken !== 0; activeToken = 0; return was; };
+    const dispose = () => { disposed = true; return cancel(); };
+    const run = async (empty, task) => {
+      const token = ++seq;
+      const owner = this.app.session?.id;
+      const epoch = this.app.authEpoch;
+      activeToken = token;
+      const current = () => isCurrent(token, owner, epoch);
+      try {
+        const out = await task(current);
+        return out && current() ? { current: true, ...out, error: '' } : stale(empty);
+      } catch (err) {
+        return current() ? { current: true, ...empty, error: String(err?.message || '') } : stale(empty);
+      } finally {
+        if (activeToken === token) activeToken = 0;
+      }
+    };
+    const load = (deviceId) => (disposed
+      ? Promise.resolve(stale({ providers: [] }))
+      : run({ providers: [] }, async () => ({ providers: await this.listShareableProviders(deviceId) })));
+    const createLink = (deviceId, providerId, effects) => (disposed || activeToken !== 0 || !deviceId
+      ? Promise.resolve(stale({ link: '' }))
+      : run({ link: '' }, async (current) => {
+        const res = await this.createProviderShareLink(deviceId, providerId);
+        if (!current()) return null;
+        const expiresAt = res.expiresAt ? Date.parse(res.expiresAt) : 0;
+        if (res.expiresAt && (!Number.isFinite(expiresAt) || expiresAt <= 0)) throw feedbackError('network_retry');
+        const expired = expiresAt > 0 && expiresAt <= Date.now();
+        effects?.onLink?.(expired ? '' : res.link, expiresAt);
+        if (expired) return { link: '' };
+        if (effects?.copyLink) await effects.copyLink(res.link);
+        if (!current()) return null;
+        effects?.onCopied?.();
+        if (effects?.refresh) await effects.refresh();
+        return current() ? { link: res.link } : null;
+      }));
+    return { load, createLink, cancel, dispose };
   }
 
   async createProviderShareLink(deviceId, providerId) {
@@ -265,23 +391,30 @@ export class SettingsService {
       { action: 'manage-share', command: { action: 'create-link', providerId } },
     ]);
     const res = reply?.result || reply;
-    if (!res?.link) throw new Error('未能生成分享链接');
+    if (res?.ok === false || typeof res?.link !== 'string' || !res.link) throw feedbackError('network_retry');
     return { link: String(res.link), linkId: String(res.linkId || ''), expiresAt: String(res.expiresAt || '') };
   }
 
+  async changeShare(deviceId, command) {
+    const reply = await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [{ action: 'manage-share', command }]);
+    if (reply?.result?.ok !== true) throw feedbackError('network_retry');
+  }
+
+  async revokeProviderShareLink(deviceId, linkId) {
+    if (typeof linkId !== 'string' || !LINK_ID.test(linkId)) throw feedbackError('action_unavailable');
+    await this.changeShare(deviceId, { action: 'revoke-link', linkId });
+  }
+
   async decideProviderShareRequest(deviceId, requestId, decision) {
-    await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
-      { action: 'manage-share', command: { action: decision === 'approve' ? 'approve' : 'reject', requestId } },
-    ]);
+    if (!requestId || !['approve', 'reject'].includes(decision)) throw feedbackError('action_unavailable');
+    await this.changeShare(deviceId, { action: decision, requestId });
   }
 
   async updateProviderShareMember(deviceId, shareId, memberId, action) {
     const statusMap = { 'pause-member': 'pause', 'resume-member': 'resume', 'remove-member': 'remove' };
     const status = statusMap[action];
-    if (!status) throw feedbackError('action_unavailable');
-    await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
-      { action: 'manage-share', command: { action: 'set-member', memberId, status } },
-    ]);
+    if (!shareId || !memberId || typeof status !== 'string') throw feedbackError('action_unavailable');
+    await this.changeShare(deviceId, { action: 'set-member', memberId, status });
   }
 
   diagnosticSummary() {
@@ -298,8 +431,7 @@ export class SettingsService {
 
   async clearLocalCache() {
     const owner = this.app.session?.id;
-    if (owner && this.app.cache?.forget) {
-      await this.app.cache.forget(owner);
-    }
+    if (!owner || !this.app.cache) throw feedbackError('action_unavailable');
+    await this.app.cache.clearRebuildable(owner);
   }
 }

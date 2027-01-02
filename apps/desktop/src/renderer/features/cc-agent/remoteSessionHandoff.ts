@@ -7,6 +7,7 @@ import {
   isExplicitRemoteNotFoundError,
   isRemotePrecreatedWorktreeCleanupPendingError,
   precreateRemoteDraftWorktree,
+  releaseActiveRemotePrecreatedWorktree,
 } from './remotePrecreatedWorktree';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
@@ -15,7 +16,7 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, type CreationPreview } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
 import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
 import {
@@ -271,14 +272,18 @@ export function remoteCreationRetryId(composerKey: string, deviceId: string, arg
 
 type RetryableRemoteCreationError = (error: unknown) => boolean | Promise<boolean>;
 
-async function isLocalDeviceLinkOwnershipPending(error: unknown): Promise<boolean> {
-  if (!formatRemoteError(error).includes('DEVICE_LINK_STANDBY')) return false;
+async function readLocalDeviceLinkStandby(): Promise<boolean | undefined> {
   try {
     const state = await window.electronAPI?.deviceLink?.getState?.();
-    return state?.standby === false;
+    return typeof state?.standby === 'boolean' ? state.standby : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+async function isLocalDeviceLinkOwnershipPending(error: unknown): Promise<boolean> {
+  if (!formatRemoteError(error).includes('DEVICE_LINK_STANDBY')) return false;
+  return (await readLocalDeviceLinkStandby()) === false;
 }
 
 async function isRetryableResumedCreationError(error: unknown): Promise<boolean> {
@@ -382,15 +387,27 @@ export async function resumePersistedRemoteCreation(
         }
       : {}),
   };
+  const workDir = record.worktree?.createdPath ?? record.firstMessage.workingDir ?? effectiveCreateArgs.workingDir;
+  if (record.state === 'failed') {
+    const preview = buildTaskCreationPreview(record.sessionId, workDir, effectiveCreateArgs, nowIso, record.title || null, message, files);
+    remoteProjectsStore.pinSessionOrigin(record.deviceId, record.sessionId);
+    showFailedPreview({
+      ...preview,
+      row: {
+        ...preview.row,
+        deviceLinkDeviceId: record.deviceId,
+        deviceLinkDeviceName: record.deviceName,
+        deviceLinkConnectionStatus: remoteProjectsStore.getDeviceIds().includes(record.deviceId) ? 'connected' : 'disconnected',
+      },
+    });
+    return;
+  }
   await previewRemoteCreation(
     {
       deviceId: record.deviceId,
       deviceName: record.deviceName,
       remoteSessionId: record.sessionId,
-      workDir:
-        record.worktree?.createdPath ??
-        record.firstMessage.workingDir ??
-        effectiveCreateArgs.workingDir,
+      workDir,
       createArgs: effectiveCreateArgs,
       nowIso,
       logTag: 'resumed remote outbox creation',
@@ -415,9 +432,12 @@ export async function resumePersistedRemoteCreation(
     return invoke(record.deviceId, channel, args);
   };
 
-  const isRetryableWorktreeError = async (error: unknown): Promise<boolean> =>
-    (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline') ||
-    await isRetryableResumedCreationError(error);
+  const isRetryableWorktreeError = async (error: unknown): Promise<boolean> => {
+    if (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline') {
+      return (await readLocalDeviceLinkStandby()) !== true;
+    }
+    return await isRetryableResumedCreationError(error);
+  };
 
   const createWithPrecreatedWorktreeWithRetry = async (
     worktreePath: string,
@@ -563,18 +583,26 @@ export async function resumePersistedRemoteCreation(
             throw err;
           }
         }
-        effectiveCreateArgs.workingDir = precreated.path;
-        updateRemoteCreationPrecreatedWorktree(record.sessionId, {
-          createdPath: precreated.path,
-          recoveryKey: precreated.recoveryKey,
-          createdAt: precreated.createdAt,
-          createArgs: effectiveCreateArgs,
-        });
-        created = await createWithPrecreatedWorktreeWithRetry(
-          precreated.path,
-          precreated.recoveryKey,
-          precreated.createdAt,
-        );
+        try {
+          effectiveCreateArgs.workingDir = precreated.path;
+          updateRemoteCreationPrecreatedWorktree(record.sessionId, {
+            createdPath: precreated.path,
+            recoveryKey: precreated.recoveryKey,
+            createdAt: precreated.createdAt,
+            createArgs: effectiveCreateArgs,
+          });
+          created = await createWithPrecreatedWorktreeWithRetry(
+            precreated.path,
+            precreated.recoveryKey,
+            precreated.createdAt,
+          );
+        } finally {
+          releaseActiveRemotePrecreatedWorktree({
+            deviceId: record.deviceId,
+            sessionId: record.sessionId,
+            ...(owner.dataOwnerId ? { dataOwnerId: owner.dataOwnerId } : {}),
+          });
+        }
       } else {
         throw new Error('Worktree creation cannot resume automatically without precreation support');
       }
@@ -658,10 +686,14 @@ export async function resumePersistedRemoteCreation(
       failPendingRemoteCreation(record.sessionId);
       return;
     }
+    showFailedPreview(preview);
+  }
+
+  function showFailedPreview(preview: CreationPreview): void {
     const editAfterFailure = () => {
       if (
         !isDataOwnerGenerationCurrent(owner) ||
-        !remoteProjectsStore.getCreationPreview(record.sessionId)
+        remoteProjectsStore.getCreationPreview(record.sessionId)?.editAfterFailure !== editAfterFailure
       ) {
         return;
       }

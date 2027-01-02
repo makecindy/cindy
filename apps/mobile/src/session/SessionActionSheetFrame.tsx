@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Easing, Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
+import { Animated, Easing, Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { GestureHandlerRootView } from "@/platform/gestureHandler";
 import { BlurBackdrop } from "@/session/BlurBackdrop";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import { motionDuration, motionEasing, spacing } from "@/theme/tokens";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 
@@ -26,6 +27,12 @@ export function SessionActionSheetFrame({
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const [mounted, setMounted] = useState(visible);
+  const presentation = useNativeSheetPresentation({
+    kind: "sheet-modal",
+    name: "session-action-sheet",
+    visible: mounted,
+    awaitDismiss: Platform.OS === "ios",
+  });
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const animate = useReduceMotionEnabled() === false;
 
@@ -81,7 +88,9 @@ export function SessionActionSheetFrame({
         "landscape-right",
       ]}
       animationType="none"
+      onDismiss={Platform.OS === "ios" ? presentation.markDismissed : undefined}
       onRequestClose={onClose}
+      onShow={presentation.markShown}
       transparent
       visible={mounted}
     >

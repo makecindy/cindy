@@ -174,4 +174,33 @@ describe('shared Select interaction', () => {
     await waitFor(() => expect(document.activeElement).toBe(custom));
     await waitFor(() => expect(layer.dataset.visible).toBeUndefined());
   });
+
+  it('auto-sizes menu width when trigger width is unconstrained and preserves fixed width when truncated', async () => {
+    const change = vi.fn();
+    const { rerender } = render(
+      <Select size="compact" label="Notifications" value="a" options={options} onValueChange={change} />,
+    );
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+    const autoListbox = await screen.findByRole('listbox');
+    expect(autoListbox.classList.contains('w-max')).toBe(true);
+    expect(autoListbox.classList.contains('min-w-[var(--radix-select-trigger-width)]')).toBe(true);
+    expect(autoListbox.classList.contains('w-[var(--radix-select-trigger-width)]')).toBe(false);
+    fireEvent.keyDown(autoListbox, { key: 'Escape' });
+
+    rerender(
+      <Select
+        size="compact"
+        width="sm"
+        truncateOptions
+        label="Computer"
+        value="a"
+        options={options}
+        onValueChange={change}
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+    const fixedListbox = await screen.findByRole('listbox');
+    expect(fixedListbox.classList.contains('w-[var(--radix-select-trigger-width)]')).toBe(true);
+    expect(fixedListbox.classList.contains('w-max')).toBe(false);
+  });
 });

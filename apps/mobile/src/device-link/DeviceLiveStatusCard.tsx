@@ -5,7 +5,6 @@ import {
   Cpu,
   HardDrive,
   MemoryStick,
-  RefreshCw,
 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
@@ -15,6 +14,7 @@ import {
   StatusDot,
 } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import { deviceInformationCardBorder } from '@/device-link/deviceInformationStyles';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
   fontWeight,
@@ -35,57 +35,28 @@ import {
 import type { MachineStatusEntry } from './machineStatusStore';
 import type { PeerUpdateEntry } from './peerAppUpdateStore';
 
-const REFRESH_HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 };
-
 export function DeviceLiveStatusSection({
   cpuModel,
   entry,
   refreshing,
-  onRefresh,
+  onRetry,
   showHeader = true,
 }: {
   cpuModel?: string | null;
   entry: MachineStatusEntry | undefined;
   refreshing: boolean;
-  onRefresh(): void;
+  onRetry?(): void;
   showHeader?: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
-  const canRefresh = entry?.kind !== 'update-required';
-
   const header = showHeader ? (
     <View style={styles.sectionHeader}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>
         {t('devices.management.liveStatus.sectionTitle')}
       </Text>
-      {canRefresh ? (
-        <Pressable
-          accessibilityLabel={t('devices.management.liveStatus.refreshA11y')}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: refreshing }}
-          disabled={refreshing}
-          hitSlop={REFRESH_HIT_SLOP}
-          onPress={onRefresh}
-          style={({ pressed }) => [styles.refreshPill, pressed && mobileInteractionStyles.pressed]}
-          testID="deviceInformation.liveStatus.refresh"
-        >
-          {refreshing ? (
-            <ActivityIndicator color={colors.textSecondary} size="small" />
-          ) : (
-            <RefreshCw
-              color={colors.textSecondary}
-              size={iconSize.xs}
-              strokeWidth={iconStroke.regular}
-            />
-          )}
-          <Text style={styles.refreshLabel}>
-            {t('devices.management.liveStatus.refreshShort')}
-          </Text>
-        </Pressable>
-      ) : null}
     </View>
   ) : null;
 
@@ -122,13 +93,18 @@ export function DeviceLiveStatusSection({
         {header}
         <View style={styles.unavailableCard} testID="deviceInformation.liveStatus.unavailable">
           <Text style={[styles.stateMessage, styles.flexOne]}>
-            {t('devices.management.liveStatus.unavailable')}
+            {refreshing ? t('devices.management.liveStatus.loading') : t('devices.management.liveStatus.unavailable')}
           </Text>
-          <MainWindowOptionButton
-            label={t('devices.management.retry')}
-            onPress={onRefresh}
-            testID="deviceInformation.liveStatus.retry"
-          />
+          {onRetry ? (
+            <MainWindowOptionButton
+              accessibilityLabel={t('devices.management.liveStatus.refreshA11y')}
+              accessibilityState={{ busy: refreshing }}
+              disabled={refreshing}
+              label={t('devices.management.retry')}
+              onPress={onRetry}
+              testID="deviceInformation.liveStatus.retry"
+            />
+          ) : null}
         </View>
       </View>
     );
@@ -432,14 +408,14 @@ export function DeviceAppVersionRow({
   appVersion: string;
   entry: PeerUpdateEntry | undefined;
   eligible: boolean;
-  onCheckAgain(): void;
+  onCheckAgain?(): void;
   onRequestUpdate(): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
-  const canTapRecheck = eligible && (entry?.kind === 'up-to-date' || entry?.kind === 'unavailable');
+  const canTapRecheck = eligible && !!onCheckAgain && (entry?.kind === 'up-to-date' || entry?.kind === 'unavailable');
   const canTapUpdate = eligible && entry?.kind === 'available';
 
   const statusContent = !eligible || !entry || entry.kind === 'unsupported' ? (
@@ -485,7 +461,7 @@ export function DeviceAppVersionRow({
   ) : (
     <View style={styles.versionStatusRight} testID="deviceInformation.peerUpdate.unavailable">
       <Text numberOfLines={1} style={styles.specValue}>
-        {`${appVersion} · ${t('devices.management.retry')}`}
+        {canTapRecheck ? `${appVersion} · ${t('devices.management.retry')}` : appVersion}
       </Text>
     </View>
   );
@@ -534,27 +510,10 @@ const makeStyles = (colors: ThemeColors) =>
       fontWeight: fontWeight.semibold,
       lineHeight: lineHeight.caption,
     },
-    refreshPill: {
-      alignItems: 'center',
-      backgroundColor: colors.surfaceChip,
-      borderRadius: radius.pill,
-      flexDirection: 'row',
-      gap: spacing.xs,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
-    },
-    refreshLabel: {
-      color: colors.textSecondary,
-      fontSize: typeScale.caption,
-      fontWeight: fontWeight.medium,
-      lineHeight: lineHeight.caption,
-    },
     stateCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flexDirection: 'row',
       gap: spacing.sm,
       minHeight: 56,
@@ -564,9 +523,7 @@ const makeStyles = (colors: ThemeColors) =>
     unavailableCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flexDirection: 'row',
       gap: spacing.md,
       minHeight: 56,
@@ -584,9 +541,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     cpuCard: {
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       gap: spacing.md,
       padding: spacing.lg,
     },
@@ -671,9 +626,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     halfCard: {
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flex: 1,
       gap: spacing.sm,
       minWidth: 0,
@@ -712,9 +665,7 @@ const makeStyles = (colors: ThemeColors) =>
     updateBannerCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flexDirection: 'row',
       gap: spacing.md,
       justifyContent: 'space-between',

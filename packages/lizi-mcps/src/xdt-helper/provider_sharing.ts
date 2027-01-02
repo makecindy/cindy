@@ -42,13 +42,13 @@ export function registerProviderSharingTools(registry: XdtHelperToolRegistry,
     }
   };
   registry.register({ name: 'list_provider_share_members', category: 'settings',
-    description: '只读列出当前账号在本机拥有的供应商分享成员（shareId、providerId、memberId、name、status）。providerId 可筛选；device 可显式选择同账号已授权的另一台电脑。不包括分享给我的供应商，不赋予受邀者管理权。',
+    description: '只读列出当前账号在本机拥有的供应商分享成员（shareId、providerId、memberId、name、status）。providerId 可筛选；device 可传 host_devices 返回的同账号已授权电脑 deviceId。不包括分享给我的供应商，不赋予受邀者管理权。',
     inputShape: providerShareMembersInputSchema.shape, handler: input => invoke({ action: 'members', ...input }) });
   registry.register({ name: 'set_provider_share_member_status', category: 'settings',
     description: '暂停或恢复自己分享的指定成员；先查询精确 memberId。暂停立即打断此人运行中的任务，成功回执不等待全部实例关停完成；恢复只允许后续消息，不自动续跑。默认本机，device 可指定同账号已授权电脑。',
     inputShape: { device, memberId: id, status: z.enum(['pause', 'resume']) }, handler: input => invoke({ action: 'status', ...input }) });
   registry.register({ name: 'get_provider_share_model_access', category: 'settings',
-    description: '读取自己分享的指定成员可用模型、供应商模型范围和当前型号目录。默认本机，device 可指定同账号已授权电脑；null 跟随全部，空数组不允许任何模型。',
+    description: '读取自己分享的指定成员可用模型、供应商模型范围和当前型号目录。默认本机，device 可传 host_devices 返回的同账号已授权电脑 deviceId；null 跟随全部，空数组不允许任何模型。',
     inputShape: member, handler: input => invoke({ action: 'get-models', ...input }) });
   registry.register({ name: 'set_provider_share_model_access', category: 'settings',
     description: '修改自己分享的指定成员可用模型，复用设置页生效流程。先 get 取准确模型 id，再提交完整名单；models=null 跟随供应商范围，[] 全部禁止。保留未指定的成员预算等配置。默认本机，device 可指定同账号已授权电脑。',

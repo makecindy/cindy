@@ -1,3 +1,4 @@
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { creationOperation, remoteSessionCreationSchema, type RemoteSessionCreation, type RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
 import type { CapturedAgentRequest } from '../maker-ipc/forwardedRequest.js';
@@ -33,7 +34,7 @@ export interface RemoteSessionHandoffRequest {
   create?: RemoteSessionCreation;
   message: string;
   delivery?: SessionHandoffDelivery;
-  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
+  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true; sessionRole?: 'group'; groupReplyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
   taskActionLease?: typeof TASK_ACTION_LEASE_VERSION;
@@ -90,6 +91,7 @@ export type RemoteSessionHandoffErrorCode =
   | 'WORKTREE_UNAVAILABLE'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'MODEL_CATALOG_UNCONFIRMED'
   | 'PERMISSION_DENIED'
   | 'TASK_MOVED'
   | 'TASK_MOVING';
@@ -106,6 +108,7 @@ const TARGET_REJECTIONS = new Set<string>([
   'WORKTREE_UNAVAILABLE',
   'BUDGET_MODEL_REQUIRES_API_MODE',
   'PROVIDER_ROUTE_UNAVAILABLE',
+  'MODEL_CATALOG_UNCONFIRMED',
   'PERMISSION_DENIED',
 ]);
 const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi', 'acp']);
@@ -190,6 +193,7 @@ export function createRemoteSessionHandoff(deps: {
       delivery?: SessionHandoffDelivery;
       sender(): Promise<RemoteSessionHandoffRequest['sender']>;
       create?(): Promise<RemoteSessionCreation>;
+      resolveInheritedAcpCreation?(): Promise<Partial<RemoteSessionCreation> | undefined>;
       silent?: boolean;
     },
   ): Promise<RemoteSessionHandoffResult> => {
@@ -205,7 +209,12 @@ export function createRemoteSessionHandoff(deps: {
     try {
       assertCurrent = deps.captureAccess();
       sender = await request.sender();
-      if (request.create) creation = remoteSessionCreationSchema.parse(await request.create());
+      if (request.create) {
+        const input = await request.create();
+        const failure = checkWorktreeSparseProfileArg(input.sparseProfile, input.useWorktree);
+        if (failure) return failure;
+        creation = remoteSessionCreationSchema.parse(input);
+      }
       if ('sessionId' in sender) captured = await deps.captureRequest?.(sender.sessionId, request.message, { sessionId: target.sessionId });
       assertCurrent();
     } catch {
@@ -216,7 +225,7 @@ export function createRemoteSessionHandoff(deps: {
     let replyAccess: ReplyAccessBlock | undefined;
     let supportsRemoteSteer = false;
     let mutationStarted = false;
-    let actionExpiredBeforeSend = false;
+    let preSendRejection: 'account' | 'action' | undefined;
     let requestWritten = false;
     let continuedAfterWrite = false;
     const assertActionSync = captureTaskActionSyncGuard();
@@ -232,29 +241,50 @@ export function createRemoteSessionHandoff(deps: {
     };
     const capabilityProbeFailure = (code: string, message: string) => {
       const failure = transportFailure(code, message);
-      return creation && failure.errorCode === 'DELIVERY_UNKNOWN'
+      if (failure.errorCode !== 'DELIVERY_UNKNOWN') return failure;
+      return creation
         ? { ok: false as const, errorCode: 'REMOTE_UNAVAILABLE' as const, message: 'Could not check the destination capability. No creation request was sent.' }
-        : failure;
+        : transportFailure('NOT_CONNECTED', '');
     };
+    let checkingCapability = true;
     try {
       const support = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL,
         [{ action: 'task-action-capability', sessionId: target.sessionId }], { preSend: assertCurrent });
+      checkingCapability = false;
       if (!support.ok) return capabilityProbeFailure(support.error.code, support.error.message);
       const capability = support.result as {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
         ordinaryCreatePluginEngine?: unknown; ordinaryCreateModelGroup?: unknown;
         ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
-        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown; steerDelivery?: unknown;
+        ordinaryCreateBaseRef?: unknown; ordinaryCreateSparseProfile?: unknown; silentDelivery?: unknown; steerDelivery?: unknown;
         taskActionLease?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
       if (creation && capability.ordinaryCreateVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support ordinary task creation. No task was created.' };
+      if (creation && capability.ordinaryCreatePluginEngine === 1 && request.resolveInheritedAcpCreation) {
+        let inherited: Partial<RemoteSessionCreation> | undefined;
+        try {
+          inherited = await request.resolveInheritedAcpCreation();
+        } catch {
+          inherited = undefined;
+        }
+        try {
+          assertCurrent();
+        } catch {
+          return notSent();
+        }
+        if (inherited) {
+          creation = remoteSessionCreationSchema.parse({ ...creation, ...inherited });
+        }
+      }
       if (creation && (creation.agentKind === 'acp' || creation.providerId !== undefined) && capability.ordinaryCreatePluginEngine !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support plugin-engine task creation. No task was created.' };
       if (creation?.modelGroup !== undefined && capability.ordinaryCreateModelGroup !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support custom routes / model_group for new tasks. No task was created.' };
+      if (creation?.sparseProfile !== undefined && capability.ordinaryCreateSparseProfile !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support sparse_profile. No task was created.' };
       if (creation?.baseRef !== undefined && capability.ordinaryCreateBaseRef !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support base_ref for new task worktrees. No task was created.' };
       if (request.silent === true && capability.silentDelivery !== 1)
@@ -267,7 +297,16 @@ export function createRemoteSessionHandoff(deps: {
       if (!lease && replyAccess)
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess };
       if (replyAccess && 'sessionId' in sender) sender = { ...sender, replyUnavailable: true };
-      assertCurrent();
+      if ('sessionId' in sender && (sender.sessionRole !== undefined || sender.groupReplyUnavailable === true)) {
+        const { sessionRole, groupReplyUnavailable, ...rest } = sender;
+        sender = { ...rest, ...(!creation && (sessionRole === 'group' || groupReplyUnavailable === true)
+          ? { groupReplyUnavailable: true as const } : {}) };
+      }
+      try {
+        assertCurrent();
+      } catch {
+        return notSent();
+      }
       const delivered = capability.plainRequestBody === 1 || !captured?.legacy ? captured : { ...captured, ...captured.legacy };
       const body = delivered?.message ?? request.message;
       const source = delivered?.autoReviewUserText.request;
@@ -302,11 +341,16 @@ export function createRemoteSessionHandoff(deps: {
         onRequestWritten: () => { requestWritten = true; },
         preSend: () => {
           if (requestWritten) continuedAfterWrite = true;
-          assertCurrent();
+          try {
+            assertCurrent();
+          } catch (error) {
+            preSendRejection = 'account';
+            throw error;
+          }
           try {
             assertActionSync?.();
           } catch (error) {
-            actionExpiredBeforeSend = true;
+            preSendRejection = 'action';
             throw error;
           }
         },
@@ -315,11 +359,12 @@ export function createRemoteSessionHandoff(deps: {
       if (mutationStarted && (requestWritten || (error instanceof DeviceLinkError && error.inFlight === true))) {
         return transportFailure('UNKNOWN', '');
       }
-      if (actionExpiredBeforeSend) {
+      if (preSendRejection) {
         releaseReceipt();
+        if (preSendRejection === 'account') return notSent();
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
       }
-      if (creation && !mutationStarted) {
+      if (checkingCapability || (creation && !mutationStarted)) {
         return error instanceof DeviceLinkError ? capabilityProbeFailure(error.code, error.message)
           : capabilityProbeFailure('IPC_ERROR', error instanceof Error ? error.message : '');
       }
@@ -360,6 +405,7 @@ export function createRemoteSessionHandoff(deps: {
     }
     if (
       result.ok !== true ||
+      (creation?.sparseProfile !== undefined && creation.sparseProfile !== result.worktreeSparseProfile) ||
       !AGENT_KINDS.has(String(result.agentKind)) ||
       !(creation ? result.wakeKind === 'created' && result.targetSessionId === target.sessionId : WAKE_KINDS.has(String(result.wakeKind)))
     ) {
@@ -389,6 +435,7 @@ export function createRemoteSessionHandoff(deps: {
         workspaceKind: result.workspaceKind === 'project' ? 'project' as const : 'dialogue' as const,
         workingDir: typeof result.workingDir === 'string' ? result.workingDir : '',
         worktreePath: typeof result.worktreePath === 'string' ? result.worktreePath : null,
+        ...(creation.sparseProfile ? { worktreeSparseProfile: creation.sparseProfile } : {}),
         ...(typeof result.worktreeBaseRef === 'string' && result.worktreeBaseRef
           ? { worktreeBaseRef: result.worktreeBaseRef.slice(0, 1024) } : {}),
         ...(typeof result.worktreeBaseStaleReason === 'string' && result.worktreeBaseStaleReason

@@ -291,9 +291,13 @@ export function buildConversationShareSvgLayout({
       }
     }
     let needsRedaction = false;
-    const bodyParts = conversationShareBodyParts(message, () => {
-      needsRedaction = true;
-    });
+    const bodyParts = conversationShareBodyParts(
+      message,
+      () => {
+        needsRedaction = true;
+      },
+      textWidth,
+    );
     const finishMessage = () => {
       if (showAuthor) {
         cursorY = Math.max(cursorY, messageTopY + AVATAR_SIZE + MESSAGE_GAP);
@@ -414,6 +418,7 @@ type ShareBodyPart = { text: string } | { image: ConversationShareImage };
 function conversationShareBodyParts(
   message: ConversationShareMessage,
   onRedaction?: () => void,
+  width?: number,
 ): ShareBodyPart[] {
   const parts: ShareBodyPart[] = [];
   const append = (part: ShareBodyPart) => {
@@ -423,7 +428,7 @@ function conversationShareBodyParts(
   };
   const markdown = (text: string) => {
     for (const block of parseMobileMarkdown(
-      conversationShareReadableBody(message, text),
+      conversationShareReadableBody(message, text, width),
     )) {
       for (const part of markdownBlockParts(block, message.images))
         append(part);

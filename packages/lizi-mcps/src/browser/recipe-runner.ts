@@ -3,7 +3,6 @@ import type { BrowserControlRequest, BrowserControlResult } from '@cindy/browser
 import { buildExtractFnSource, type ExtractSpec } from './extract.js';
 import type { Recipe, RecipeStep } from './recipe-loader.js';
 import { isHttpUrl } from './url-guard.js';
-import { runOpenCliAdapter } from './opencli-page.js';
 import type { RecipeFiles } from '@jackwener/opencli/cindy';
 
 export interface RecipeRunDeps {
@@ -217,6 +216,12 @@ function expectationError(expectation: RecipeStep['expect'], value: unknown): st
   return undefined;
 }
 
+function isAdapterArgumentError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const candidate = error as { code?: unknown; exitCode?: unknown };
+  return candidate.code === 'ARGUMENT' && candidate.exitCode === 2;
+}
+
 export async function runRecipe(
   recipe: Recipe,
   inputs: Record<string, unknown> | undefined,
@@ -229,15 +234,22 @@ export async function runRecipe(
       for (const [from, to] of Object.entries(recipe.adapterInputMap ?? {})) {
         if (Object.hasOwn(args, from)) { args[to] = args[from]; if (from !== to) delete args[from]; }
       }
+      const { runOpenCliAdapter } = await import('./opencli-page.js');
       const output = await runOpenCliAdapter(recipe.adapter, args, {
         ...deps,
         onExecutionStart: () => { started = true; },
       });
       return { ok: true, recipe: recipe.id, steps: [{ action: 'adapter', ok: true }], output };
     } catch (error) {
-      return { ok: false, recipe: recipe.id, steps: started ? [{ action: 'adapter', ok: false }] : [],
-        ...(started ? { failedStep: 0, failedAction: 'adapter' } : {}),
-        failureKind: started ? 'action' : 'input', message: error instanceof Error ? error.message : String(error) };
+      const inputFailure = !started || isAdapterArgumentError(error);
+      return {
+        ok: false,
+        recipe: recipe.id,
+        steps: inputFailure ? [] : [{ action: 'adapter', ok: false }],
+        ...(inputFailure ? {} : { failedStep: 0, failedAction: 'adapter' }),
+        failureKind: inputFailure ? 'input' : 'action',
+        message: error instanceof Error ? error.message : String(error),
+      };
     }
   }
   const vars: Record<string, unknown> = { ...(inputs ?? {}) };

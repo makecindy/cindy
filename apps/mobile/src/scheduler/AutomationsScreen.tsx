@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   StyleSheet,
@@ -16,6 +16,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
 import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
+import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { NewTaskSelectionRow } from '@/session/NewTaskSelectionRow';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
@@ -55,6 +56,7 @@ import {
   countHostedAutomationsByStatus,
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
+  withPendingStatus,
   selectHostedAutomations,
   type AutomationsStatusFilter,
   type HostedAutomationItem,
@@ -84,6 +86,8 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -136,9 +140,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
 
   useEffect(() => {
     if (!focused) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), NOW_TICK_INTERVAL_MS);
-    return () => clearInterval(timer);
+    return startForegroundInterval(() => setNowMs(Date.now()), NOW_TICK_INTERVAL_MS);
   }, [focused]);
 
   useEffect(() => {
@@ -176,17 +178,31 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
     [visibleItems, visibleLimit],
   );
   const hasMoreListItems = visibleItems.length > pagedItems.length;
+  const shownItems = useMemo(
+    () => data.pendingStatuses.size === 0
+      ? pagedItems : pagedItems.map((item) => withPendingStatus(item, data.pendingStatuses)),
+    [data.pendingStatuses, pagedItems],
+  );
 
   const rawSelectedItem = useMemo(
     () => data.items.find((item) => item.key === selectedKey) ?? null,
     [data.items, selectedKey],
   );
 
+  const editGeneration = useRef(0);
+  const selectedAutomationKey = rawSelectedItem?.key;
+  useLayoutEffect(() => () => {
+    editGeneration.current += 1;
+  }, [focused, selectedAutomationKey]);
+
   const selectedDetailState = rawSelectedItem ? data.detailByKey[rawSelectedItem.key] : undefined;
 
   const selectedItem = useMemo(
-    () => (rawSelectedItem ? mergeHydratedSchedule(rawSelectedItem, selectedDetailState?.schedule) : null),
-    [rawSelectedItem, selectedDetailState?.schedule],
+    () => withPendingStatus(
+      rawSelectedItem ? mergeHydratedSchedule(rawSelectedItem, selectedDetailState?.schedule) : null,
+      data.pendingStatuses,
+    ),
+    [data.pendingStatuses, rawSelectedItem, selectedDetailState?.schedule],
   );
 
   useEffect(() => {
@@ -419,11 +435,14 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
 
   const handleOpenEdit = useCallback(
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
+      const generation = ++editGeneration.current;
       let resolved = target;
       if (target.schedule.summaryOnly) {
         let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (generation !== editGeneration.current) return;
         if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
           hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+          if (generation !== editGeneration.current) return;
         }
         if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));
@@ -524,9 +543,12 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const handleSelectedDeleteRun = useCallback(
     (runId: string) => {
       if (!activeModalItem) return;
-      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId);
+      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId).catch((err) => {
+        if (!focusedRef.current) return;
+        Alert.alert(t('automations.title'), humanizeRemoteError(err));
+      });
     },
-    [activeModalItem, deleteRun],
+    [activeModalItem, deleteRun, t],
   );
   const handleSelectedLoadMoreRuns = useCallback(() => {
     if (!activeModalItem) return;
@@ -557,12 +579,13 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   );
 
   const handleOpenCreate = useCallback(() => {
+    editGeneration.current += 1;
     setFormState({ mode: 'create' });
   }, []);
 
   const handleOpenConnectComputer = useCallback(() => {
-    router.push('/devices/manage');
-  }, [router]);
+    guardedPush('/devices/manage');
+  }, [guardedPush]);
 
   const handleOpenComputerPicker = useCallback(() => {
     setDevicePickerSnap('half');
@@ -617,7 +640,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
           statusFilter={statusFilter}
           counts={counts}
           query={query}
-          pagedItems={pagedItems}
+          pagedItems={shownItems}
           totalFilteredCount={visibleItems.length}
           hasMoreListItems={hasMoreListItems}
           scopedTotalItems={scopedTotalItems}

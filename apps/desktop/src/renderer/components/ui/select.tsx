@@ -45,7 +45,7 @@ const SELECT_BUTTON_SIZES = { default: 'lg', compact: 'md', inline: 'xs' } as co
 const SELECT_INLINE_TRIGGER =
   'w-fit gap-1 px-1.5 text-inherit [--button-face-bg:transparent] [--button-face-border:transparent]';
 
-const SELECT_INLINE_CONTENT =
+const SELECT_AUTO_WIDTH_CONTENT =
   'w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(18rem,var(--radix-select-content-available-width))]';
 
 export function Select({
@@ -73,6 +73,7 @@ export function Select({
 }: SelectProps) {
   const allOptions = groups ? groups.flatMap((group) => group.options) : options ?? [];
   const selected = allOptions.find((option) => option.value === value);
+  const autoWidthContent = size === 'inline' || (!width && !truncateOptions);
   const renderItem = (option: SelectOption) => (
     <SelectPrimitive.Item
       key={option.value}
@@ -148,7 +149,7 @@ export function Select({
           collisionPadding={8}
           className={cn(
             'z-dropdown w-[var(--radix-select-trigger-width)] max-h-[var(--radix-select-content-available-height)] overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 text-13 text-[var(--text-primary)] [-webkit-app-region:no-drag]',
-            size === 'inline' && SELECT_INLINE_CONTENT,
+            autoWidthContent && SELECT_AUTO_WIDTH_CONTENT,
             contentClassName,
           )}
         >

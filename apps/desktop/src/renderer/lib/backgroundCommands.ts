@@ -1,3 +1,5 @@
+import { backgroundBashResultIndicatesRunning } from '@cindy/maker-shared/agent-task';
+
 import type { AgentTaskUpdate, ChatMessage } from './makerChatStore';
 
 export const BACKGROUND_COMMAND_STALL_MS = 5 * 60_000;
@@ -43,14 +45,23 @@ function parseTimestamp(value: string | undefined): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+type BackgroundCommandCall = ChatMessage & { launchReceiptAtMs?: number };
+
 export function findToolCallByToolUseId(
   messages: readonly ChatMessage[],
   toolUseId: string | undefined,
-): ChatMessage | undefined {
+): BackgroundCommandCall | undefined {
   if (!toolUseId) return undefined;
+  let result: ChatMessage | undefined;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role === 'tool_use' && message.toolUseId === toolUseId) return message;
+    if (message.toolUseId !== toolUseId) continue;
+    if (message.role === 'tool_result') result = message;
+    if (message.role !== 'tool_use') continue;
+    if (result && backgroundBashResultIndicatesRunning(message.toolName, message.toolInput, result.content)) {
+      return { ...message, launchReceiptAtMs: parseTimestamp(result.createdAt) };
+    }
+    return message;
   }
   return undefined;
 }
@@ -66,13 +77,18 @@ export function resolveBackgroundCommandText(
 }
 
 export function resolveBackgroundCommandStartedAtMs(
-  toolCall: ChatMessage | undefined,
+  toolCall: BackgroundCommandCall | undefined,
   update: AgentTaskUpdate | undefined,
   remote: boolean,
 ): number | undefined {
   const fromToolCall = parseTimestamp(toolCall?.createdAt);
   const fromUpdate = parseTimestamp(update?.createdAt);
-  return remote ? fromUpdate ?? fromToolCall : fromToolCall ?? fromUpdate;
+  if (remote) return fromUpdate ?? fromToolCall;
+  if (toolCall?.launchReceiptAtMs !== undefined) {
+    return fromUpdate === undefined ? toolCall.launchReceiptAtMs : Math.min(fromUpdate, toolCall.launchReceiptAtMs);
+  }
+  if (isRecord(toolCall?.toolInput) && toolCall.toolInput.run_in_background === true) return fromUpdate ?? fromToolCall;
+  return fromToolCall ?? fromUpdate;
 }
 
 export function buildBackgroundCommandEntries(input: {

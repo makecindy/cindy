@@ -79,6 +79,7 @@ class FakeServer {
   rejectDeletes = false;
   rejectUpsert = false;
   dropNextUpsertResponse = false;
+  suppressWelcome = false;
   private readonly created = new Map<string, number>();
   validToken = 'token-1';
   private readonly http: Server;
@@ -99,7 +100,7 @@ class FakeServer {
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.sockets.push(ws);
         ws.on('message', (raw) => this.frames.push(JSON.parse(String(raw)) as Record<string, unknown>));
-        ws.send(JSON.stringify({ type: 'welcome', version: 1 }));
+        if (!this.suppressWelcome) ws.send(JSON.stringify({ type: 'welcome', version: 1 }));
       });
     });
   }
@@ -568,11 +569,56 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(fs.existsSync(path.join(dirs.root, 'schedule-webhooks', 'secrets'))).toBe(false);
   });
 
+  it('preserves another instance’s address and retries cleanup of its own task after restart', async () => {
+    const originalRoot = dirs.root;
+    const originalTask = schedule('s1');
+    await start([originalTask]);
+    const { secret } = await host.setSecret(originalTask);
+    const originalEndpoint = { url: host.status(originalTask)?.url, hasSecret: true };
+    const originalHost = host;
+
+    dirs.root = path.join(originalRoot, 'other-instance');
+    scheduler = new FakeScheduler();
+    try {
+      await start([], serverUrl);
+      expect(server.endpoints.get('s1')).toMatchObject(originalEndpoint);
+      const otherTask = schedule('s2');
+      scheduler.schedules = [otherTask];
+      scheduler.emit('changed');
+      await vi.waitFor(() => expect(server.endpoints.has('s2')).toBe(true));
+      await host.setSecret(otherTask);
+      expect(server.endpoints.get('s1')).toMatchObject(originalEndpoint);
+      expect(server.endpoints.get('s1')?.secret === secret).toBe(true);
+      expect(server.requests.filter((request) => request.startsWith('DELETE '))).toEqual([]);
+      await host.stop();
+    } finally {
+      dirs.root = originalRoot;
+      await originalHost.stop();
+    }
+
+    const otherEndpoint = { url: server.endpoints.get('s2')!.url, hasSecret: true };
+    scheduler = new FakeScheduler();
+    server.rejectDeletes = true;
+    await start([], serverUrl);
+    expect(server.endpoints.get('s1')).toMatchObject(originalEndpoint);
+    await host.stop();
+    server.rejectDeletes = false;
+    await start([], serverUrl);
+    expect(server.endpoints.has('s1')).toBe(false);
+    expect(server.endpoints.get('s2')).toMatchObject(otherEndpoint);
+    expect(server.requests.filter((request) => request.startsWith('DELETE '))).toEqual([
+      'DELETE /api/v1/endpoints/whk-s1',
+      'DELETE /api/v1/endpoints/whk-s1',
+    ]);
+  });
+
   it('账号释放后刷新清单并阻止重建，明确重新连接才生成新地址', async () => {
     server.accountManagement = true;
     await start([schedule('s1')]);
     await vi.waitFor(() => expect(host.status(schedule('s1'))?.connected).toBe(true));
     expect(await host.accountOverview()).toMatchObject({ used: 1, limit: 10 });
+    const otherEndpoint = { ...server.endpoints.get('s1')!, id: 'whk-s2', url: 'https://webhook.test/hooks/whk-s2', scheduleId: 's2', hasSecret: true };
+    server.endpoints.set('s2', otherEndpoint);
     server.push({ batchId: 'release-batch', endpointId: 'whk-s1', scheduleId: 's1', events: [event('pending')], omitted: 0 });
     await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'release-batch' }));
     await host.releaseEndpoint('whk-s1');
@@ -581,8 +627,12 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(host.status(schedule('s1'))).toMatchObject({ problem: 'released', hasSecret: false });
     expect(host.status(schedule('s1'))?.url).toBeUndefined();
     await host.refreshStatus();
-    expect(server.endpoints.size).toBe(0);
-    expect(await host.accountOverview()).toMatchObject({ used: 0 });
+    expect(server.endpoints.has('s1')).toBe(false);
+    expect(server.endpoints.get('s2')).toEqual(otherEndpoint);
+    expect(server.requests.filter((request) => request.startsWith('DELETE '))).toEqual([
+      'DELETE /api/v1/account/endpoints/whk-s1',
+    ]);
+    expect(await host.accountOverview()).toMatchObject({ used: 1 });
     await host.restoreEndpoint(schedule('s1'));
     expect(host.status(schedule('s1'))).toMatchObject({ url: 'https://webhook.test/hooks/whk_restored', hasSecret: false });
     expect(host.status(schedule('s1'))?.problem).toBeUndefined();
@@ -627,13 +677,14 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(server.requests).toEqual([]);
   });
 
-  it('清掉服务器上已不存在任务的地址；筛选没变时不重复写入', async () => {
+  it('保留归属未知的地址，筛选没变时不重复写入', async () => {
     const stored = { url: 'u', format: GITHUB_FORMAT, hasSecret: true, status: 'active' as const, lastReceivedAt: null };
-    server.endpoints.set('gone', { ...stored, id: 'whk-gone', scheduleId: 'gone', events: [] });
+    const unknown = { ...stored, id: 'whk-unknown', scheduleId: 'unknown', events: [] };
+    server.endpoints.set('unknown', unknown);
     server.endpoints.set('s1', { ...stored, id: 'whk-s1', scheduleId: 's1', events: ['a', 'b'], format: { fields: GITHUB_FORMAT.fields, ping: GITHUB_FORMAT.ping, signature: GITHUB_FORMAT.signature, version: 1 } });
     await start([schedule('s1', ['b', 'a'])]);
-    await vi.waitFor(() => expect(server.endpoints.has('gone')).toBe(false));
-    expect(server.requests.filter((route) => route.startsWith('PUT'))).toEqual([]);
+    expect(server.endpoints.get('unknown')).toEqual(unknown);
+    expect(server.requests.filter((route) => /^(PUT|DELETE) /.test(route))).toEqual([]);
     expect(host.status(schedule('s1'))?.hasSecret).toBe(true);
   });
 
@@ -822,10 +873,11 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     await vi.waitFor(() => expect(host.status(schedule('s1'))?.problem).toBe('unsupported'));
   });
 
-  it('没有任务需要接收时不保持连接', async () => {
-    await start([schedule('s1')]);
-    await vi.waitFor(() => expect(host.status(schedule('s1'))?.connected).toBe(true));
-    scheduler.schedules = [];
+  it.each(['delete', 'disable'])('cleans up the local address and connection on %s', async (action) => {
+    const task = schedule('s1');
+    await start([task]);
+    await vi.waitFor(() => expect(host.status(task)?.connected).toBe(true));
+    scheduler.schedules = action === 'delete' ? [] : [{ ...task, webhookTrigger: undefined }];
     scheduler.emit('changed');
     await vi.waitFor(() => expect(server.endpoints.size).toBe(0));
     await vi.waitFor(() => expect(server.sockets[0]?.readyState).toBe(server.sockets[0]?.CLOSED));
@@ -1887,6 +1939,259 @@ it('notifies onChanged when reconnect GitHub PR verification makes delivery heal
   } finally {
     verifyGate.resolve();
     remote.stop();
+    await server.close();
+  }
+});
+
+it('terminates a silent half-open socket, reconnects, and delivers events on the new connection', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const batches: unknown[] = [];
+  const connectedStates: boolean[] = [];
+  const warn = vi.fn();
+  let remote!: ScheduleWebhookRemote;
+  remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: { warn },
+    onBatch: async (batch) => { batches.push(batch); },
+    onChanged: () => { connectedStates.push(remote.isConnected()); },
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    expect(server.upgrades).toBe(1);
+    const firstSocket = server.sockets[0]!;
+    const firstClosed = once(firstSocket, 'close');
+    connectedStates.length = 0;
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(connectedStates).toContain(false);
+    expect(remote.isConnected()).toBe(false);
+    await firstClosed;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(server.upgrades).toBe(2));
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+
+    server.push({
+      batchId: 'after-stale-reconnect',
+      endpointId: 'whk-s1',
+      scheduleId: 's1',
+      omitted: 0,
+      events: [{ deliveryId: 'd-stale-1', event: 'issues', receivedAt: Date.now() }],
+    });
+    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'after-stale-reconnect' }));
+    expect(batches).toHaveLength(1);
+  } finally {
+    remote.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+  }
+});
+
+it('terminates an opened socket that never receives welcome and reconnects', async () => {
+  const server = new FakeServer();
+  server.suppressWelcome = true;
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async () => {},
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(server.upgrades).toBe(1));
+    await vi.waitFor(() => expect(server.sockets).toHaveLength(1));
+    expect(remote.isConnected()).toBe(false);
+    const firstClosed = once(server.sockets[0]!, 'close');
+
+    server.suppressWelcome = false;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await firstClosed;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(server.upgrades).toBe(2));
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+  } finally {
+    remote.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+  }
+});
+
+it('keeps a healthy socket connected across periodic server heartbeats without false disconnects', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async () => {},
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    const socket = server.sockets[0]!;
+
+    for (let tick = 0; tick < 10; tick += 1) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      const pong = once(socket, 'pong');
+      socket.ping();
+      await pong;
+    }
+
+    expect(remote.isConnected()).toBe(true);
+    expect(server.upgrades).toBe(1);
+  } finally {
+    remote.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+  }
+});
+
+it('clears the liveness watchdog on pause and stop without triggering reconnects', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const warn = vi.fn();
+  const remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: { warn },
+    onBatch: async () => {},
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    remote.pause();
+    expect(remote.isConnected()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(server.upgrades).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    expect(server.upgrades).toBe(2);
+    remote.stop();
+    expect(remote.isConnected()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(server.upgrades).toBe(2);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    remote.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+  }
+});
+
+it('immediately reconnects a stale socket on checkConnectionHealth after system wake and ignores healthy sockets', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const batches: unknown[] = [];
+  const remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async (batch) => { batches.push(batch); },
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    expect(server.upgrades).toBe(1);
+    const firstSocket = server.sockets[0]!;
+    const firstClosed = once(firstSocket, 'close');
+
+    vi.setSystemTime(Date.now() + 10_000);
+    remote.checkConnectionHealth();
+    expect(remote.isConnected()).toBe(true);
+    expect(server.upgrades).toBe(1);
+
+    vi.setSystemTime(Date.now() + 85_000);
+    remote.checkConnectionHealth();
+    expect(remote.isConnected()).toBe(false);
+    await firstClosed;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(server.upgrades).toBe(2));
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+
+    server.push({
+      batchId: 'after-wake-reconnect',
+      endpointId: 'whk-s1',
+      scheduleId: 's1',
+      omitted: 0,
+      events: [{ deliveryId: 'd-wake-1', event: 'issues', receivedAt: Date.now() }],
+    });
+    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'after-wake-reconnect' }));
+    expect(batches).toHaveLength(1);
+  } finally {
+    remote.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+  }
+});
+
+it('recovers stale detection after a backward wall-clock jump', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async () => {},
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    const firstClosed = once(server.sockets[0]!, 'close');
+
+    vi.setSystemTime(Date.now() - 3_600_000);
+    remote.checkConnectionHealth();
+    expect(remote.isConnected()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(remote.isConnected()).toBe(false);
+    await firstClosed;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(server.upgrades).toBe(2));
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+  } finally {
+    remote.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
     await server.close();
   }
 });

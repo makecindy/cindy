@@ -19,7 +19,7 @@ import { summarizeInteraction } from '../mcp-integrations/taskPhase.js';
 export const PLUGIN_COMPANION_REPLY_MAX = 8000;
 export const PLUGIN_COMPANION_MESSAGE_MAX = 2000;
 const MIRROR_PAGE_ROWS = 100;
-const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set([...OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES, 'ghost_contribution_submit', 'ghost_cancel_plugin_review']);
+const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set([...OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES, 'ghost_contribution_submit', 'ghost_cancel_plugin_review', 'ghost_delist_plugin', 'ghost_reply_to_review', 'ghost_mark_review_read']);
 
 const unavailable = (): never => { throw Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' }); };
 const notReady = (): never => { throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' }); };
@@ -72,6 +72,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
 
   const localView = async (guard: () => void): Promise<CompanionView> => {
     const sources = await localSources(guard);
+    guard();
     const candidates = await ports.candidates(sources);
     guard();
     const view: CompanionView = { companions: [], sessions: {}, conversations: {} };
@@ -102,6 +103,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
   };
 
   async function* conversationRows(sessionId: string, clearedAt: number | null, guard: () => void): AsyncGenerator<CompanionMirrorRow> {
+    guard();
     let page = await readLatestMirrorRows(sessionId, MIRROR_PAGE_ROWS);
     for (;;) {
       guard();
@@ -110,6 +112,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
         yield row;
       }
       if (page.length < MIRROR_PAGE_ROWS) return;
+      guard();
       const last = page[page.length - 1]!;
       page = await readMirrorRowsBefore(sessionId, { createdAt: last.createdAt, id: last.id }, MIRROR_PAGE_ROWS);
     }
@@ -124,11 +127,13 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
     if (!companionHomes.isHomeHere(source.id)) unavailable();
     const db = getCurrentDbClientSnapshot()?.client.drizzle ?? notReady();
     const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    guard();
     return conversationRows(sessionId, session?.clearedAt ?? null, guard);
   };
 
   const localReply = async (companionId: string, guard: () => void): Promise<PluginCompanionReply | null> => {
     for await (const row of await flushedConversation(companionId, guard)) {
+      guard();
       if (row.role !== 'assistant') continue;
       const replyText = mirrorMessageText(row, { placeholders: false });
       if (!replyText) continue;
@@ -142,6 +147,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
     const messages: PluginCompanionMessage[] = [];
     let more = false;
     for await (const row of await flushedConversation(companionId, guard)) {
+      guard();
       const text = mirrorMessageText(row);
       if (!text || (row.role !== 'user' && row.role !== 'assistant')) continue;
       if (messages.length === limit) { more = true; break; }

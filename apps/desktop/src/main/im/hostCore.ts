@@ -6,6 +6,8 @@ import {
 } from '@cindy/im';
 import { authorizedIMessageRoute, readBotImConnection } from './shared/botImConnectionStore.js';
 import { buildPersonalBotCommandMenu } from './shared/botCommands.js';
+import { imChatMembersAllowed } from './shared/chatSettingsStore.js';
+import { ensureImChatMembersSeeded, imCompanionSettingsKey } from './shared/guestGate.js';
 
 export function createWebhookReceivers(): BlueBubblesOptions['receiver'] {
   const receivers = new Map<string, LocalWebhookReceiver>();
@@ -26,6 +28,7 @@ interface BotTransportPorts {
   discordExpired(): string;
   resolveImageUrl(url: string): string;
   shouldAnnounceFeishuLifecycle(): boolean;
+  discordLifecycle?: Pick<DiscordIMOptions, 'lifecycleAnnouncementDefault' | 'automaticLifecycleNotices'>;
   feishuRequestGuard?: FeishuIMOptions['requestGuard'];
   discordGatewayOptions: NonNullable<DiscordIMOptions['gatewayOptions']>;
   requestAttachment: NonNullable<DiscordIMOptions['requestAttachment']>;
@@ -46,12 +49,29 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
     ports.check?.();
     return readBotImConnection(id);
   }
+  function companionChatMembersAllowed(
+    channel: 'feishu' | 'discord' | 'wecom',
+    connectionId: string,
+    chatId: string,
+  ): boolean {
+    const record = read(connectionId);
+    if (!record?.botContextId) return false;
+    return imChatMembersAllowed(channel, imCompanionSettingsKey(record.botContextId, record.botId), chatId);
+  }
   return {
     createBotFeishuIM(secretKeyPrefix: string, connectionId: string) {
       return createFeishuIM(host, {
-        secretKeyPrefix, ipc: false, guests: true,
+        secretKeyPrefix, ipc: false,
+        guests: (chatId) => companionChatMembersAllowed('feishu', connectionId, chatId),
+        prepareGuests: async () => {
+          const record = read(connectionId);
+          if (record?.botContextId) {
+            await ensureImChatMembersSeeded('feishu', record.botContextId, record.botId, ports.check);
+          }
+        },
         shouldAnnounceLifecycle: ports.shouldAnnounceFeishuLifecycle,
         requestGuard: ports.feishuRequestGuard,
+        directTopics: () => read(connectionId)?.feishuReply?.directTopics === true,
         resultOnlyReplies: () => read(connectionId)?.feishuReply?.progressCard === false,
         reactionsEnabled: () => read(connectionId)?.feishuReply?.reactions !== false,
       });
@@ -67,9 +87,10 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
         secretKeyPrefix, ipc: false,
       });
     },
-    createBotWecomIM(secretKeyPrefix: string) {
+    createBotWecomIM(secretKeyPrefix: string, connectionId?: string) {
       return createWecomIM(host, {
         secretKeyPrefix, ipc: false, captureOwnership: ports.captureOwnership, clientFactory: ports.wecomClient,
+        ...(connectionId ? { admitMember: (chatId) => companionChatMembersAllowed('wecom', connectionId, chatId) } : {}),
       });
     },
     createBotDingTalkIM(secretKeyPrefix: string) {
@@ -78,16 +99,20 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
         secretKeyPrefix, ipc: false,
       });
     },
-    createBotDiscordIM(secretKeyPrefix: string, options: { channelAccess?: DiscordChannelAccessStore } = {}) {
+    createBotDiscordIM(secretKeyPrefix: string, options: { channelAccess?: DiscordChannelAccessStore; connectionId?: string } = {}) {
       return createDiscordIM(host, {
         gatewayOptions: ports.discordGatewayOptions,
         requestAttachment: ports.requestAttachment,
         finalTextStorage: () => ports.finalTextStorage(secretKeyPrefix),
         ...(options.channelAccess ? { channelAccess: options.channelAccess } : {}),
+        ...(options.connectionId ? {
+          admitMember: (lane) => companionChatMembersAllowed('discord', options.connectionId!, `${lane.guildId}/${lane.channelId}`),
+        } : {}),
         ownerOnlyCardNotice: () => ports.translate('settings.discordBot.channels.ownerOnlyCardNotice'),
         resolveImageUrl: ports.resolveImageUrl,
         expiredCardNotice: ports.discordExpired,
         ownerNoticeText: phase => ports.translate(`settings.discordBot.ownerNotice.${phase}`),
+        ...ports.discordLifecycle,
         secretKeyPrefix, ipc: false,
       });
     },

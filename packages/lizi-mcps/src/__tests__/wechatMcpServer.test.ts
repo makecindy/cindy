@@ -186,4 +186,65 @@ describe('cindy_wechat proactive routing', () => {
       ]);
     }
   });
+
+  it('returns delivered artifact markers only on successful sends and documents the optional parameter', async () => {
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-wechat-mcp-'));
+    const previewPath = path.join(workingDir, 'preview.png');
+    const originalPath = path.join(workingDir, '..', 'original.png');
+    await fs.writeFile(previewPath, 'png-bytes');
+    const sendFile = vi.fn<WechatBotMcpHostDeps['sendFile']>()
+      .mockResolvedValueOnce({ ok: true, messageId: 'media-marker' })
+      .mockResolvedValueOnce({ ok: true, messageId: 'media-unmarked' })
+      .mockResolvedValueOnce({ ok: false, reason: 'SEND_FAIL' });
+    const server = createWechatMcpServer({
+      getActivePeerIdForSession: () => null,
+      getMostRecentPeerId: () => 'peer-history',
+      getPeerId: () => 'peer-session',
+      sendMessage: vi.fn(),
+      sendFile,
+      workingDir,
+    });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'wechat-test', version: '0.0.0' });
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+    try {
+      const listed = await client.callTool({ name: 'list_tools', arguments: {} });
+      expect(JSON.stringify(listed)).toContain('deliveredArtifacts');
+      const marked = await client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'send_file_to_user',
+          args: { absPath: previewPath, deliveredArtifacts: [originalPath, 'xdt-image://original'] },
+        },
+      });
+      expect(JSON.parse((marked.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
+        ok: true,
+        messageId: 'media-marker',
+        deliveredArtifacts: [originalPath, 'xdt-image://original'],
+      });
+      const unmarked = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'send_file_to_user', args: { absPath: previewPath } },
+      });
+      expect(JSON.parse((unmarked.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
+        ok: true,
+        messageId: 'media-unmarked',
+      });
+      expect(JSON.parse((unmarked.content as Array<{ text: string }>)[0]!.text)).not.toHaveProperty('deliveredArtifacts');
+      const failed = await client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'send_file_to_user',
+          args: { absPath: previewPath, deliveredArtifacts: [originalPath] },
+        },
+      });
+      expect(failed).toMatchObject({ isError: true });
+      expect(JSON.parse((failed.content as Array<{ text: string }>)[0]!.text)).not.toHaveProperty('deliveredArtifacts');
+      expect(sendFile).toHaveBeenCalledTimes(3);
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.rm(workingDir, { recursive: true, force: true });
+    }
+  });
 });

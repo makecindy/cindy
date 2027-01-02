@@ -240,7 +240,7 @@ async function fixture(
     captureGhostMutationOwner: () => ({ ...owner }),
     pluginDeviceSync: { beginMutation: () => () => {} },
     getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => undefined }),
-    pluginRetirement: { holdAdmission: () => () => {} },
+    pluginRetirement: { holdAdmission: () => () => {}, assertRestartNotRequired() {} },
     stopGhostNodeRuntimeForUpdate: async () => {
       await onStop();
     },
@@ -249,6 +249,7 @@ async function fixture(
     getPluginSessionInstallationKey: () => 'fixture-session-key',
     pluginPageActivityCleaner: async () => {},
     broadcastGhostsChanged: vi.fn(),
+    isSameGhostMutationOwner: () => true,
     log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   });
   const expected = {

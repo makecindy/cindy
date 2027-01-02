@@ -7,6 +7,7 @@ export interface ManagedLinkResult {
   status: ManagedLinkStatus;
   changed: boolean;
   reason?: string;
+  symlinkErrorCode?: string;
 }
 
 export function normalizeForCompare(value: string): string {
@@ -92,6 +93,12 @@ export async function ensureDirectoryLink(
     await fsp.symlink(targetPath, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
     return { status: 'linked', changed: true };
   } catch (err) {
-    return { status: 'error', changed: false, reason: (err as Error).message };
+    const error = err as NodeJS.ErrnoException;
+    return {
+      status: 'error',
+      changed: false,
+      reason: error.message,
+      ...(error.syscall === 'symlink' && error.code ? { symlinkErrorCode: error.code } : {}),
+    };
   }
 }

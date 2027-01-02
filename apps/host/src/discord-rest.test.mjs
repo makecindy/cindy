@@ -12,7 +12,25 @@ import { hostOutbound } from './outbound.mjs';
 import { useHostChromiumProxySession } from './outbound-proxy.ts';
 import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
 
-test('Host Discord distinguishes REST redirects from CONNECT refusals without replaying writes', { timeout: 10_000 }, async t => {
+function watchProgress(t, read, idleChecks = 100) {
+  const stuck = Promise.withResolvers();
+  stuck.promise.catch(() => {});
+  let last = read();
+  let idle = 0;
+  // real-wait: a blocked process runs no checks, so a stalled disk costs one check while an unanswered request uses them all.
+  const timer = setInterval(() => {
+    const current = read();
+    idle = current === last ? idle + 1 : 0;
+    last = current;
+    if (idle < idleChecks) return;
+    clearInterval(timer);
+    stuck.reject(new Error(`Discord requests stopped making progress: ${current}`));
+  }, 100);
+  t.after(() => clearInterval(timer));
+  return action => Promise.race([action, stuck.promise]);
+}
+
+test('Host Discord distinguishes REST redirects from CONNECT refusals without replaying writes', { timeout: 120_000 }, async t => {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'cindy-discord-rest-'));
   const ownerRoot = path.join(profileDir, 'owner');
   const logDir = path.join(profileDir, 'logs');
@@ -67,9 +85,12 @@ test('Host Discord distinguishes REST redirects from CONNECT refusals without re
     messages: platform.restRequests.filter(({ method, endpoint }) =>
       method === 'POST' && endpoint.endsWith('/messages')).length,
   });
+  let step = 'connecting';
+  const progressing = watchProgress(t, () => JSON.stringify({ step, gateway: platform.opens, ...counts() }));
   async function measure(name, action) {
+    step = name;
     const before = counts();
-    await action();
+    await progressing(action());
     const after = counts();
     const delta = Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]]));
     const status = host.readStatus().status.kind;
@@ -79,18 +100,19 @@ test('Host Discord distinguishes REST redirects from CONNECT refusals without re
   }
   const send = text => im.sendText(platform.ownerUserId, text);
   try {
-    await host.start();
-    const binding = await host.control({ action: 'connect', token: platform.token, ownerUserId: platform.ownerUserId });
+    await progressing(host.start());
+    const binding = await progressing(
+      host.control({ action: 'connect', token: platform.token, ownerUserId: platform.ownerUserId }));
     assert.equal(binding.configured, true);
     if (host.readStatus().status.kind === 'connecting') {
-      await new Promise(resolve => {
+      await progressing(new Promise(resolve => {
         const unsubscribe = im.onStatusChange(status => {
           if (status.kind === 'connected' || status.kind === 'error') {
             unsubscribe();
             resolve();
           }
         });
-      });
+      }));
     }
     assert.deepEqual(await measure('healthy', async () => {
       assert.ok((await send('first fixture message')).messageId);

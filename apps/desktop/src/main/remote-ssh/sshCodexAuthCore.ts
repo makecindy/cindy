@@ -1,6 +1,6 @@
 import { captureCodexAuthFile } from './sshLocalFileCore.js';
 import type { RemoteHost, CodexAuthState } from '@cindy/maker-remote-ssh';
-import { isIpcError } from '../../shared/ipc-errors.js';
+import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { createLogger } from '../logger.js';
 import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -9,7 +9,7 @@ const log = createLogger('remote-ssh:codex-auth');
 
 type Connection = Pick<RemoteHost, 'exec' | 'id'>;
 type Check = () => void;
-type Restart = { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+type Restart = { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
 
 export interface SshCodexAuthExecutor {
   select(current: Check): Promise<null | { current: Check; publish(host: Connection, current: Check): Promise<void> }>;
@@ -35,12 +35,14 @@ export async function selectDesktopCodexAuth(managed: string, system: string, cu
   return null;
 }
 
-function checkedConnection(host: Connection, check: Check, dispatched?: Check): Connection {
+function checkedConnection(host: Connection, check: Check, dispatched?: Check, started?: Check): Connection {
   return { id: host.id, exec(command, options) {
     check();
+    started?.();
+    const hasInput = options?.input != null;
     return host.exec(command, { ...options,
-      beforeDispatch() { options?.beforeDispatch?.(); check(); dispatched?.(); },
-      beforeInput() { options?.beforeInput?.(); check(); },
+      beforeDispatch() { options?.beforeDispatch?.(); check(); if (!hasInput) dispatched?.(); },
+      beforeInput() { options?.beforeInput?.(); check(); if (hasInput) dispatched?.(); },
     });
   } };
 }
@@ -72,14 +74,44 @@ export function sshCodexAuthActions(host: Connection, current: Check, executor: 
       const selected = await executor.select(current);
       current();
       if (!selected) throwIpcError('SSH_AGENT_NOT_INSTALLED', 'No local Codex login is available');
-      const admit = () => { current(); selected.current(); };
+      let refused: unknown;
+      const admit = () => {
+        try {
+          current();
+          selected.current();
+        } catch (admitError) {
+          if (isIpcError(admitError) || (admitError instanceof Error && admitError.name === 'AbortError')) {
+            refused = admitError;
+            throw admitError;
+          }
+          if (admitError && typeof admitError === 'object' && typeof (admitError as NodeJS.ErrnoException).errno === 'number') {
+            log.warn(`Codex login sync failed stage=publish code=${extractSafeTransportErrorCode(admitError)}`);
+            const normalized = createIpcError('PRECONDITION_FAILED', 'The selected SSH resource changed');
+            refused = normalized;
+            throw normalized;
+          }
+          refused = admitError;
+          throw admitError;
+        }
+      };
       admit();
+      let started = false;
       let dispatched = false;
-      const writer = checkedConnection(host, admit, () => { dispatched = true; });
+      const writer = checkedConnection(host, admit, () => { dispatched = true; }, () => { started = true; });
       try {
         await selected.publish(writer, admit);
       } catch (error) {
-        if (!dispatched) { admit(); throw error; }
+        if (!dispatched) {
+          if (error === refused) throw error;
+          admit();
+          if (isIpcError(error) || (error instanceof Error && error.name === 'AbortError')) throw error;
+          if (!started) {
+            log.warn(`Codex login sync failed stage=read code=${extractSafeTransportErrorCode(error)}`);
+            throwIpcError('PRECONDITION_FAILED', 'Could not read the local Codex login');
+          }
+          log.warn(`Codex login sync failed stage=publish code=${extractSafeTransportErrorCode(error)}`);
+          throwIpcError('SSH_EXEC_FAILED', 'Could not update the remote Codex login');
+        }
         try { current(); await executor.inspect(connection); } catch {}
         log.warn(`Codex login sync failed stage=publish code=${extractSafeTransportErrorCode(error)}`);
         throwIpcError('RESULT_UNKNOWN', 'The original SSH connection did not confirm the update');
@@ -89,7 +121,8 @@ export function sshCodexAuthActions(host: Connection, current: Check, executor: 
       try { daemonRestart = await executor.restart(connection, current); }
       catch { current(); daemonRestart = { ok: false, reason: 'pkill_failed' }; }
       current();
-      return { ok: true as const, daemonRestart: daemonRestart.ok ? { ok: true as const }
+      return { ok: true as const, daemonRestart: daemonRestart.ok
+        ? daemonRestart.deferred ? { ok: true as const, deferred: true as const } : { ok: true as const }
         : { ok: false as const, reason: daemonRestart.reason } };
     },
   };

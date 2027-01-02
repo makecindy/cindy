@@ -18,6 +18,7 @@ export interface MakerSessionCreateOpts extends CreateSessionOptions {
   remoteHostId?: string;
   agentDeviceId?: string;
   providerId?: string | null;
+  modelGroup?: string;
   modelGroupStart?: string;
   [key: string]: unknown;
 }
@@ -127,6 +128,7 @@ export function readCreateSessionOpts(
   }
   const callerOpts: Record<string, unknown> = { ...body };
   delete callerOpts.modelGroupStart;
+  delete callerOpts.isNewMakerTask;
   return {
     ...callerOpts,
     id,

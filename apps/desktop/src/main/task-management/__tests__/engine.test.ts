@@ -1,8 +1,12 @@
+import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { describe, expect, it, vi } from 'vitest';
 import { createTaskArchiveEngine } from '../engine.js';
+import { mergeRemoteArchiveProtection } from '../remoteProtectionCore.js';
+import * as subscriptions from '../../device-link/subscriptions.js';
 import {
   isHandoffTakenOverByMessages,
   safeArchiveSkipReason,
+  taskArchiveKeepReason,
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from '../eligibility.js';
@@ -30,6 +34,9 @@ function fixture() {
       updatedAt: DAY,
       lastActivityAt: DAY,
       pinnedAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      userSendAt: null,
       hiddenAt: null,
       source: 'desktop',
       worktreePath: null,
@@ -168,6 +175,79 @@ describe('idle archive lifecycle', () => {
     expect(f.ports.archive.mock.calls.map(([id]) => id)).toEqual(['eligible']);
   });
 
+  it('keeps active indefinite and timed snoozed tasks while archiving expired or message-interrupted snoozes', async () => {
+    const f = fixture();
+    const indefiniteUntil = Date.parse(INDEFINITE_SNOOZE_UNTIL);
+    const now = f.ports.now();
+    const keepOptions = {
+      now,
+      days: f.settings.days,
+      protection: f.protection,
+      busy: false,
+      waiting: false,
+    };
+
+    const indefinite = f.add('snooze-indefinite', {
+      snoozedUntil: indefiniteUntil,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const activeTimed = f.add('snooze-active-timed', {
+      snoozedUntil: now + DAY,
+      snoozedAt: 10 * DAY,
+      userSendAt: 10 * DAY,
+    });
+    const activeMissingSnoozedAt = f.add('snooze-active-no-at', {
+      snoozedUntil: now + DAY,
+      snoozedAt: null,
+      userSendAt: 15 * DAY,
+    });
+    const expiredTimed = f.add('snooze-expired', {
+      snoozedUntil: now - 1,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const expiredExact = f.add('snooze-expired-exact', {
+      snoozedUntil: now,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const interruptedTimed = f.add('snooze-interrupted-timed', {
+      snoozedUntil: now + DAY,
+      snoozedAt: 10 * DAY,
+      userSendAt: 11 * DAY,
+    });
+    const interruptedIndefinite = f.add('snooze-interrupted-indefinite', {
+      snoozedUntil: indefiniteUntil,
+      snoozedAt: 10 * DAY,
+      userSendAt: 11 * DAY,
+    });
+
+    expect(taskArchiveKeepReason(indefinite, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(activeTimed, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(activeMissingSnoozedAt, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(expiredTimed, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(expiredExact, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(interruptedTimed, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(interruptedIndefinite, keepOptions)).toBeNull();
+
+    expect(await f.engine.preview()).toEqual({
+      candidateCount: 4,
+      keptCount: 3,
+      lastCheckAt: null,
+    });
+    await f.engine.check(true);
+    expect(f.ports.archive.mock.calls.map(([id]) => id).sort()).toEqual([
+      'snooze-expired',
+      'snooze-expired-exact',
+      'snooze-interrupted-indefinite',
+      'snooze-interrupted-timed',
+    ]);
+    expect(f.rows.get('snooze-indefinite')?.status).toBe('active');
+    expect(f.rows.get('snooze-active-timed')?.status).toBe('active');
+    expect(f.rows.get('snooze-active-no-at')?.status).toBe('active');
+  });
+
   it('does not archive until all viewing and draft states can be confirmed', async () => {
     const f = fixture();
     f.add('old');
@@ -191,13 +271,17 @@ describe('idle archive lifecycle', () => {
     expect.soft(f.ports.list).not.toHaveBeenCalled();
     expect(f.ports.archive).not.toHaveBeenCalled();
     expect.soft((await f.engine.preview()).lastCheckAt).toBeNull();
+    expect(f.engine.isCheckDue()).toBe(true);
 
     f.protection.remoteUnknown = false;
     await f.engine.check();
     expect(f.rows.get('old')!.status).toBe('archived');
+    expect(f.engine.isCheckDue()).toBe(false);
     f.add('later');
     await f.engine.check();
     expect(f.rows.get('later')!.status).toBe('active');
+    f.advance(1);
+    expect(f.engine.isCheckDue()).toBe(true);
   });
 
   it('keeps the completed batch undoable and resumes a partial scan on the next normal check', async () => {
@@ -461,6 +545,22 @@ describe('idle archive lifecycle', () => {
     expect(f.rows.get('user-task')!.status).toBe('active');
   });
 
+  it.each(['dev-b', 'share:team'])('distinguishes provider %s from managed tasks during safe archive', (agentDeviceId) => {
+    const f = fixture();
+    const row = f.add('ordinary', { agentDeviceId, lastTurnEndedAt: DAY });
+    const opts = { protection: f.protection, busy: false };
+    expect(safeArchiveSkipReason(row, opts)).toBeNull();
+    expect(safeArchiveSkipReason({ ...row, orcaRole: 'worker' }, opts)).toBe('managed');
+    expect(safeArchiveSkipReason({ ...row, remoteHostId: 'ssh' }, opts)).toBe('managed');
+    expect(safeArchiveSkipReason({ ...row, attached: 1 }, opts)).toBe('managed');
+    expect(safeArchiveSkipReason({ ...row, shared: 1 }, opts)).toBe('shared');
+    expect(safeArchiveSkipReason({ ...row, queued: 1 }, opts)).toBe('pending');
+    expect(safeArchiveSkipReason({ ...row, automation: 1 }, opts)).toBe('automation');
+    expect(safeArchiveSkipReason({ ...row, pinnedAt: DAY }, opts)).toBe('pinned');
+    expect(safeArchiveSkipReason(row, { ...opts, busy: true })).toBe('running');
+    expect(taskArchiveKeepReason(row, { ...opts, now: 40 * DAY, days: 7 })).toBe('unknown');
+  });
+
   it('protects active, worktree, error-tail and user-taken-over handoff tasks in safeArchiveSkipReason', () => {
     const f = fixture();
     const clean = f.add('clean');
@@ -483,5 +583,123 @@ describe('idle archive lifecycle', () => {
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: null }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: '{invalid' }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: null }, { agentMeta: null }])).toBe(false);
+  });
+
+  it('allows preview and auto-archive with modern sessions subscription while protecting remote-viewed, host-drafted, and legacy-unknown tasks', async () => {
+    subscriptions.__testing.reset();
+    try {
+      let hostDrafts: string[] = ['draft-remote'];
+      let draftReadError: Error | null = null;
+      const f = fixture();
+      f.ports.protection = () =>
+        mergeRemoteArchiveProtection(
+          { ready: true, viewed: new Set(), drafts: new Set() },
+          {
+            readRemoteSubscriptionProtection: subscriptions.getRemoteArchiveProtection,
+            readHostDraftSessionKeys: () => {
+              if (draftReadError) throw draftReadError;
+              return hostDrafts;
+            },
+          },
+        );
+      f.add('idle-a');
+      f.add('viewed-remote');
+      f.add('draft-remote');
+
+      subscriptions.subscribe('phone', ['sessions'], 'Phone');
+      subscriptions.subscribe('desktop-2', ['sessions', 'session:viewed-remote'], 'Desktop 2');
+      subscriptions.clearController('desktop-2');
+
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 1,
+        keptCount: 2,
+        lastCheckAt: null,
+      });
+
+      draftReadError = new Error('unreadable');
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 0,
+        keptCount: 3,
+        lastCheckAt: null,
+      });
+      await f.engine.check();
+      expect(f.ports.archive).not.toHaveBeenCalled();
+      expect(f.engine.isCheckDue()).toBe(true);
+      draftReadError = null;
+
+      subscriptions.subscribe('legacy', [subscriptions.LEGACY_TOPIC], 'Legacy');
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 0,
+        keptCount: 3,
+        lastCheckAt: null,
+      });
+      subscriptions.forgetKnownController('legacy');
+
+      await f.engine.check();
+      expect(f.rows.get('idle-a')!.status).toBe('archived');
+      expect(f.rows.get('viewed-remote')!.status).toBe('active');
+      expect(f.rows.get('draft-remote')!.status).toBe('active');
+      expect(f.engine.isCheckDue()).toBe(false);
+
+      hostDrafts = [];
+    } finally {
+      subscriptions.__testing.reset();
+    }
+  });
+
+  it('protects borrowed managed worktrees across POSIX and Windows paths while allowing regular directories', async () => {
+    const f = fixture();
+    const clean = f.add('clean', { workingDir: '/repo/app' } as Partial<ArchiveCandidateRow>);
+    const borrowed = f.add('borrowed', { workingDir: '/repo/.cindy-worktrees/wt-1/src' } as Partial<ArchiveCandidateRow>);
+    const legacyBorrowed = f.add('legacy-borrowed', { workingDir: '/repo/.xdt-worktrees/wt-2' } as Partial<ArchiveCandidateRow>);
+    const winBorrowed = f.add('win-borrowed', { workingDir: 'C:\\Repo\\.CINDY-WORKTREES\\wt-3\\src' } as Partial<ArchiveCandidateRow>);
+    const safeOpts = { protection: f.protection, busy: false };
+    const idleOpts = { now: 40 * DAY, days: 7, protection: f.protection, busy: false };
+
+    for (const workingDir of [
+      '/repo/.cindy-worktrees/wt',
+      '/repo/.cindy-worktrees/wt/',
+      '/repo/.cindy-worktrees/wt/packages/app',
+      '/repo/.xdt-worktrees/legacy',
+      'C:\\Repo\\.cindy-worktrees\\wt',
+      'C:/Repo/.CINDY-WORKTREES/wt/src',
+      '\\\\?\\C:\\Repo\\.cindy-worktrees\\wt',
+      '\\\\Server\\Share\\Repo\\.cindy-worktrees\\wt',
+    ]) {
+      expect(safeArchiveSkipReason({ ...clean, workingDir } as ArchiveCandidateRow, safeOpts)).toBe('worktree');
+      expect(taskArchiveKeepReason({ ...clean, workingDir } as ArchiveCandidateRow, idleOpts)).toBe('worktree');
+    }
+
+    for (const workingDir of [
+      null,
+      '',
+      '   ',
+      '/repo/app',
+      '/repo/.cindy-worktrees',
+      '/repo/.cindy-worktrees/',
+      '/repo/.cindy-worktrees/wt/..',
+      '/repo/.cindy-worktrees-backup/wt',
+      '/repo/.worktrees/feature',
+      '/repo/.claude/worktrees/feature',
+      '/repo/.CINDY-WORKTREES/wt',
+    ]) {
+      expect(safeArchiveSkipReason({ ...clean, workingDir } as ArchiveCandidateRow, safeOpts)).toBeNull();
+      expect(taskArchiveKeepReason({ ...clean, workingDir } as ArchiveCandidateRow, idleOpts)).toBeNull();
+    }
+
+    expect(
+      safeArchiveSkipReason({ ...clean, remoteHostId: 'host-1', workingDir: '/repo/.cindy-worktrees/wt' } as ArchiveCandidateRow, safeOpts),
+    ).toBe('managed');
+    expect(
+      taskArchiveKeepReason({ ...clean, remoteHostId: 'host-1', workingDir: '/repo/.cindy-worktrees/wt' } as ArchiveCandidateRow, idleOpts),
+    ).toBe('unknown');
+
+    const engine = createTaskArchiveEngine(f.ports);
+    expect(await engine.preview()).toEqual({ candidateCount: 1, keptCount: 3, lastCheckAt: null });
+    await engine.check(true);
+    expect(f.rows.get(clean.id)!.status).toBe('archived');
+    expect(f.rows.get(borrowed.id)!.status).toBe('active');
+    expect(f.rows.get(legacyBorrowed.id)!.status).toBe('active');
+    expect(f.rows.get(winBorrowed.id)!.status).toBe('active');
   });
 });

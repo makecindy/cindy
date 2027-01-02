@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { act } from 'react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   SubagentRunDetail,
@@ -41,11 +41,14 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
 vi.mock('@/components/chat/UserMessage', () => ({
   UserMessage: ({ content, allowPrivilegedLinks = true }: {
     content: string; allowPrivilegedLinks?: boolean;
-  }) => (
-    <div data-testid="session-user-message" data-privileged={String(allowPrivilegedLinks)}>
-      {content}
-    </div>
-  ),
+  }) => {
+    useNavigate();
+    return (
+      <div data-testid="session-user-message" data-privileged={String(allowPrivilegedLinks)}>
+        {content}
+      </div>
+    );
+  },
 }));
 
 vi.mock('@/components/chat/AssistantMessage', () => ({
@@ -63,6 +66,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { SubagentsBody } from '../SubagentsBody';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import { resetPendingStopsForTest } from '@/lib/pendingStops';
 import { toast } from '@/lib/toast';
 
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
@@ -198,8 +202,36 @@ describe('SubagentsBody', () => {
 
   afterEach(() => {
     cleanup();
+    resetPendingStopsForTest();
     dataOwnerTesting.reset();
     Reflect.deleteProperty(window, 'electronAPI');
+  });
+
+  it.each([
+    { effort: 'high', expected: 'ACP · gpt-5 · effortLevels.high' },
+    { effort: 'unsupported', expected: 'ACP · gpt-5' },
+  ])('renders an ACP conversation in a detached window with effort $effort', async ({ effort, expected }) => {
+    currentDetail = {
+      ...detail(''), provider: 'acp', status: 'completed', model: 'gpt-5', reasoningEffort: effort,
+      capabilities: { ...detail('').capabilities, viewFullTranscript: true },
+    };
+    loadTranscript.mockResolvedValue({
+      supported: true,
+      entries: [
+        entry({ id: 'task', role: 'parent', content: 'Count the records' }),
+        entry({ id: 'reply', content: '17 records' }),
+      ],
+    });
+    render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'acp' }}
+      ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+    expect(await screen.findByText('Count the records')).toBeTruthy();
+    expect(screen.getByText('17 records')).toBeTruthy();
+    expect(screen.getByText(/ACP · gpt-5/).textContent).toBe(`chat.agentTask.status.completed · ${expected}`);
+    expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
   });
 
   it('opens a diagnosis draft for a failed child without retrying or controlling it', async () => {
@@ -2498,6 +2530,7 @@ describe('SubagentsBody', () => {
 
     afterEach(() => {
       cleanup();
+      resetPendingStopsForTest();
       vi.restoreAllMocks();
       vi.useRealTimers();
       unresponsiveDevicesStore.clearAll();

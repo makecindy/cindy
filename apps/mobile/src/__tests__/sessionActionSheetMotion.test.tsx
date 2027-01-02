@@ -5,10 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { motionDuration, motionEasing } from '@/theme/tokens';
 
 const motion = vi.hoisted(() => ({
+  os: 'web' as 'web' | 'ios',
   reduced: null as boolean | null,
   setValue: vi.fn(),
   timing: vi.fn(),
   finish: undefined as undefined | ((result: { finished: boolean }) => void),
+  onShow: undefined as undefined | (() => void),
+  onDismiss: undefined as undefined | (() => void),
 }));
 vi.mock('@/hooks/useReduceMotion', () => ({
   useReduceMotionEnabled: () => motion.reduced,
@@ -23,8 +26,12 @@ vi.mock('react-native', () => ({
     View: ({ children }: any) => <div>{children}</div>,
   },
   Easing: { bezier: (...values: number[]) => values },
-  Modal: ({ visible, children }: any) => visible ? <div data-testid="modal">{children}</div> : null,
-  Platform: { OS: 'web' },
+  Modal: ({ visible, onShow, onDismiss, children }: any) => {
+    motion.onShow = onShow;
+    motion.onDismiss = onDismiss;
+    return visible ? <div data-testid="modal">{children}</div> : null;
+  },
+  Platform: { get OS() { return motion.os; } },
   Pressable: ({ children, onPress, disabled, testID }: any) => <button onClick={onPress} disabled={disabled} data-testid={testID}>{children}</button>,
   ScrollView: ({ children, style }: any) => <div data-testid="scroll" style={{ ...style, overflowY: 'auto' }}>{children}</div>,
   View: ({ children }: any) => <div>{children}</div>,
@@ -50,13 +57,17 @@ vi.mock('@/theme', () => ({
 }));
 import { HomeSectionOptionsSheet } from '@/session/HomeSectionOptionsSheet';
 import { SessionActionSheetFrame } from '@/session/SessionActionSheetFrame';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 
 let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  motion.os = 'web';
   motion.reduced = null;
   motion.finish = undefined;
+  motion.onShow = undefined;
+  motion.onDismiss = undefined;
   motion.setValue.mockClear();
   motion.timing.mockReset().mockImplementation(() => ({
     start: (callback: typeof motion.finish) => { motion.finish = callback; },
@@ -137,4 +148,18 @@ it('bounds a long options sheet and keeps its last action selectable', () => {
   expect(select).toHaveBeenCalledExactlyOnceWith(39);
   render(true);
   expect(container.querySelector('[data-testid="scroll"]')).toBeNull();
+});
+
+it('registers in nativeModalPresentation on iOS until Modal onDismiss fires', () => {
+  motion.os = 'ios';
+  motion.reduced = true;
+  expect(hasActiveNativeModal()).toBe(false);
+  render(true);
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => motion.onShow?.());
+  expect(hasActiveNativeModal()).toBe(true);
+  render(false);
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => motion.onDismiss?.());
+  expect(hasActiveNativeModal()).toBe(false);
 });

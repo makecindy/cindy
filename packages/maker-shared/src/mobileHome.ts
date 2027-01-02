@@ -410,6 +410,10 @@ function buildProjectGroups<T extends Pick<RemoteSessionListItem,
     .sort((a, b) => compareSessionListStrings(b.latestActivityAt, a.latestActivityAt));
 }
 
+export function mobileHomeSessionProjectKey(session: RemoteSessionListSessionLike): string | null {
+  return isDialogueSession(session) ? null : projectGroupKey(session);
+}
+
 function projectGroupKey(session: RemoteSessionListSessionLike): string {
   const deviceId = sessionDeviceKey(session as MobileHomeSessionLike)?.trim() || '__unknown_device__';
   if (isCindyMakeSession(session)) return `cindy-make:${encodeURIComponent(deviceId)}`;
@@ -672,7 +676,7 @@ function mobileHomeEmptyState({
     };
   }
   if (deviceCount === 0) {
-    const noDevice = classifyNoDevice(devices);
+    const noDevice = classifyMobileHomeNoDevice(devices);
     return { kind: 'noDevice', noDevice, ...noDeviceEmptyText(noDevice) };
   }
   if (statusFilter === 'waiting') {
@@ -707,7 +711,7 @@ function mobileHomeEmptyState({
   };
 }
 
-function classifyNoDevice(devices: readonly MobileHomeDeviceLike[]): MobileHomeNoDeviceContext {
+export function classifyMobileHomeNoDevice(devices: readonly MobileHomeDeviceLike[]): MobileHomeNoDeviceContext {
   const byReason = (state: string): MobileHomeNoDeviceContext['devices'] => devices
     .filter((device) => device.state === state)
     .map((device) => ({

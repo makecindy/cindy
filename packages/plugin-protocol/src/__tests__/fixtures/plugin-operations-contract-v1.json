@@ -2,9 +2,10 @@
   "capabilities": {
     "schemaVersion": 1,
     "bucketFormat": "usage-buckets-v2",
-    "authorUsageSchemaVersion": 1,
+    "authorUsageSchemaVersion": 2,
     "operationsSchemaVersion": 1,
-    "failedCountSchemaVersion": 1
+    "failedCountSchemaVersion": 1,
+    "batchUsageVersion": 1
   },
   "installSources": [
     "market_home_recommendation",
@@ -570,6 +571,61 @@
       },
       "real": {
         "state": "suppressed"
+      }
+    }
+  },
+  "batch": {
+    "usage": {
+      "request": {
+        "format": "usage-batch-v1",
+        "family": "usage",
+        "items": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000011",
+            "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+            "bucketStart": "2026-12-04T14:00:00.000Z",
+            "count": 12,
+            "kind": "tool",
+            "source": "user",
+            "failedCount": 0,
+            "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+            "firstAt": "2026-12-04T14:00:00.000Z"
+          }
+        ]
+      },
+      "ack": {
+        "format": "usage-batch-v1",
+        "family": "usage",
+        "accepted": [
+          "00000000-0000-4000-8000-000000000011"
+        ],
+        "duplicate": [],
+        "rejected": []
+      }
+    },
+    "operation": {
+      "request": {
+        "format": "usage-batch-v1",
+        "family": "operation",
+        "items": [
+          {
+            "eventId": "00000000-0000-4000-8000-000000000001",
+            "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+            "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "install",
+            "installSource": "market_detail_related",
+            "occurredAt": "2026-12-04T08:01:00.000Z"
+          }
+        ]
+      },
+      "ack": {
+        "format": "usage-batch-v1",
+        "family": "operation",
+        "accepted": [
+          "00000000-0000-4000-8000-000000000001"
+        ],
+        "duplicate": [],
+        "rejected": []
       }
     }
   }

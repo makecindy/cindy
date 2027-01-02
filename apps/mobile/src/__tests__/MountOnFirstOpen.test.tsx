@@ -25,6 +25,8 @@ it('skips closed content, then preserves the sheet instance and draft through cl
     render(false);
     expect(content).not.toHaveBeenCalled();
     render(true);
+    expect(content).toHaveBeenCalledOnce();
+    expect(container.querySelector('span')?.dataset.open).toBe('true');
     act(() => edit('draft'));
     render(false);
     expect(container.querySelector('span')?.dataset.open).toBe('false');

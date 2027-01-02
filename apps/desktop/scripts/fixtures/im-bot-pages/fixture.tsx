@@ -6,6 +6,7 @@ import { SettingsSidebarNav } from '../../../src/renderer/components/settings/Se
 import { TAB_IDS } from '../../../src/renderer/lib/tabLabels';
 import { ImBotSection } from '../../../src/renderer/components/settings/ImBotSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { IM_DEFAULT_SETTINGS } from '../../../src/shared/imDefaultSettings';
@@ -63,6 +64,29 @@ void mountPage({
     let personalFeishuReply = {};
     const connectionList = () => ({ connections, personalFeishuReply });
     let telegramCompanion: string | null = ctx.data.telegramCompanion ?? null;
+    const listedProjects: Record<string, string> = {
+      'demo-shop': '/Users/me/Projects/demo-shop',
+      notes: '/Users/me/Projects/notes',
+      'Buddy 小美': '/Users/me/Cindy/owners/demo/bots/bot-mei/workspace',
+    };
+    const removedProjects: Record<string, string> = {};
+    let defaultProject: string | null = 'demo-shop';
+    const projectsHook = () => {
+      const lane = { enabled: false, url: '', status: 'disabled', lastError: null, available: true, capabilityPending: false, binding: null, defaultWorkspace: null };
+      return { hook: {
+        enabled: false, lifecycleAnnouncement: false, url: '', status: 'disabled', lastError: null, binding: null, bindings: [],
+        pendingBind: null, serverMultiTeam: false, workspaces: { ...listedProjects }, removedProjects: { ...removedProjects },
+        telegram: { ...lane, enabled: true, defaultWorkspace: defaultProject }, x: lane, feishu: lane, discord: lane, wecom: lane, dingtalk: lane,
+      } };
+    };
+    const moveProject = (from: Record<string, string>, to: Record<string, string>, directory: string) => {
+      const name = Object.keys(from).find((key) => from[key] === directory);
+      if (!name) throw new Error('Unknown fixture project');
+      to[name] = directory;
+      delete from[name];
+      if (from === listedProjects && defaultProject === name) defaultProject = null;
+      return projectsHook();
+    };
     const projects = [{ dir: '/Users/me/Projects/demo-shop', name: 'demo-shop' }, { dir: '/Users/me/Projects/notes', name: 'notes' }];
     const channelProject: Record<string, string | null> = { telegram: ctx.data.telegramProject ?? null };
     const channelState = (channel: string) => ({
@@ -72,7 +96,7 @@ void mountPage({
     const projectToken = 'a'.repeat(24);
     const chat = (chatId: string, name: string | null, extra: Record<string, unknown> = {}) => ({
       chatId, kind: 'group', name, avatarUrl: null, project: null, route: null, permissionMode: null,
-      members: false, membersPaused: false, ...extra,
+      members: false, memberPermission: 'default', membersPaused: false, memberLimit: 10, ...extra,
     });
     const telegramChats = [
       chat('@dm', '', {
@@ -81,13 +105,19 @@ void mountPage({
       }),
       chat('-1001', '产品讨论组', {
         project: { token: projectToken, name: 'demo-shop', available: true, config: { route: null, permissionMode: 'auto' } },
+        permissionMode: 'bypassPermissions',
         members: true,
+        memberPermission: 'all',
+        groupActivation: 'always',
       }),
-      chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
-      chat('-1003', '家里人'),
+      chat('-1002', '周末徒步群', { members: true, membersPaused: true, groupActivation: 'mention' }),
+      chat('-1003', '家里人', { groupActivation: 'mention' }),
     ];
+    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { receiveTopicVideos: false, members: true, memberPermission: 'default' })];
     const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
-    const chatsFor = (channel: string) => channel === 'wecom' ? wecomChats : telegramChats;
+    let existingTasks = ctx.data.existingTasks ?? [];
+    let sources: Array<Record<string, unknown>> = [];
+    const chatsFor = (channel: string) => channel === 'feishu' ? feishuChats : channel === 'wecom' ? wecomChats : telegramChats;
     function updateChat(channel: string, chatId: string, patch: Partial<ReturnType<typeof chat>>) {
       const chats = chatsFor(channel);
       const index = chats.findIndex((item) => item.chatId === chatId);
@@ -95,11 +125,24 @@ void mountPage({
       chats[index] = { ...chats[index], ...patch };
       return chats[index];
     }
-    const chatList = (channel: string) => ({
-      channel, connected: true, source: 'local', listError: null,
-      chats: chatsFor(channel),
-      projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
-    });
+    const chatList = (channel: string, options?: { connectionId?: string | null }) => {
+      const companionId = options?.connectionId
+        ? (connections.find((c: { id: string; botId: string }) => c.id === options.connectionId)?.botId ?? 'bot-dash')
+        : channel === 'telegram' ? telegramCompanion : channel === 'feishu' ? (ctx.data.feishuCompanion ?? null) : null;
+      return {
+        channel, connected: true, source: 'local', listError: null,
+        chats: chatsFor(channel),
+        projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
+        ...(companionId ? {
+          companionDefaults: {
+            botId: companionId,
+            name: companionId === 'bot-dash' ? 'Dash' : '小美',
+            route: { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai', agentDeviceId: null, effort: 'high' },
+            permissionMode: 'auto',
+          },
+        } : {}),
+      };
+    };
     return {
       deviceLink: {
         listDevices: async () => ({ devices: [] }),
@@ -109,9 +152,24 @@ void mountPage({
       },
       maker: {
         imDefaultSettingsGet: async () => settings,
-        imChatSettingsList: async (channel: string) => chatList(channel),
+        imDefaultSettingsSet: async () => settings,
+        imExistingTasksList: async () => ({ tasks: existingTasks, projectUses: ctx.data.projectUses ?? [] }),
+        imExistingTasksFollowDefault: async (sessionIds: string[]) => {
+          existingTasks = existingTasks.map((task: { sessionId: string }) =>
+            sessionIds.includes(task.sessionId) ? { ...task, followsDefault: true } : task);
+          return { tasks: existingTasks, changed: sessionIds.length };
+        },
+        imChatSettingsList: async (channel: string, options?: { connectionId?: string | null }) => chatList(channel, options),
         imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
-          updateChat(channel, chatId, typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false } : {}),
+          updateChat(channel, chatId, {
+            ...(typeof patch.receiveTopicVideos === 'boolean' ? { receiveTopicVideos: patch.receiveTopicVideos } : {}),
+            ...(typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false, ...(patch.members ? {} : { memberPermission: 'default' }) } : {}),
+            ...(typeof patch.memberPermission === 'string' ? { memberPermission: patch.memberPermission } : {}),
+            ...(typeof patch.groupActivation === 'string' ? { groupActivation: patch.groupActivation } : {}),
+            ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
+            ...(patch.route !== undefined ? { route: patch.route } : {}),
+            ...(typeof patch.memberLimit === 'number' ? { memberLimit: patch.memberLimit, membersPaused: false } : {}),
+          }),
         imChatSettingsResumeMembers: async (channel: string, chatId: string) =>
           updateChat(channel, chatId, { membersPaused: false }),
         listAvailableAgents: async () => ['claude-code', 'codex', 'pi'],
@@ -207,7 +265,21 @@ void mountPage({
       hookControl: {
         getSharedProjectPrefs: async () => ({ prefs: { prefs } }),
         onSharedProjectPrefsChanged: subscription('hook-shared-prefs'),
-        getWorkspaceProviderSources: async () => ({ entries: [] }),
+        get: async () => ctx.data.projectsPage ? projectsHook()
+          : { hook: { workspaces: Object.fromEntries(projects.map(({ dir, name }) => [name, dir])) } },
+        onStatusChanged: subscription('hook-status'),
+        removeProject: async (directory: string) => moveProject(listedProjects, removedProjects, directory),
+        addProject: async (directory: string) => moveProject(removedProjects, listedProjects, directory),
+        setSharedProjectPrefs: async (workspace: string, patch: Record<string, unknown>) => {
+          const index = prefs.findIndex((row) => row.workspace === workspace);
+          prefs[index] = { ...prefs[index], ...patch };
+          return { prefs: { prefs } };
+        },
+        setWorkspaceProviderSource: async (entry: Record<string, unknown>) => {
+          sources = [...sources.filter((row) => row.workspace !== entry.workspace), entry];
+          return { entries: sources };
+        },
+        getWorkspaceProviderSources: async () => ({ entries: sources }),
         onWorkspaceProviderSourcesChanged: subscription('hook-sources'),
         onTelegramBehaviorChanged: subscription('telegram-behavior'),
         listTelegramGroups: async () => ({ groups: [] }),
@@ -216,6 +288,7 @@ void mountPage({
   },
   render: (ctx) => (
     <ConfirmDialogProvider>
+      <ToastContainer />
       {ctx.data.sidebar ? <ImSettingsPage /> : <main className="min-h-screen bg-[var(--surface)] px-8 py-8 text-[var(--text-primary)]">
         <div className="mx-auto w-full max-w-[720px]">
           <ImBotSection targetGroup={null} />

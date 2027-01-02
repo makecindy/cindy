@@ -1,4 +1,4 @@
-import { CTenantAccessToken, type Cache, type Client } from '@larksuiteoapi/node-sdk';
+import type { Cache, Client } from '@larksuiteoapi/node-sdk';
 
 export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
 export interface FeishuRequestGuard {
@@ -18,7 +18,17 @@ function safeCode(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
 }
 
-type FeishuFailureBody = { code?: unknown; error?: { permission_violations?: unknown } };
+type FeishuFailureBody = {
+  code?: unknown;
+  error?: { permission_violations?: unknown };
+  data?: { message_id?: unknown };
+};
+
+const redactedMessageReceipts = new WeakSet<Error>();
+
+export function hasRedactedMessageReceipt(error: unknown): boolean {
+  return error instanceof Error && redactedMessageReceipts.has(error);
+}
 
 export function missingFeishuPermissions(body?: FeishuFailureBody): string[] {
   const violations = body?.error?.permission_violations;
@@ -62,6 +72,7 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
         ? Object.assign(safeError, { code })
         : safeError;
     }
+    if (response.data?.data?.message_id) redactedMessageReceipts.add(safeError);
     throw Object.assign(safeError, {
       response: {
         status: safeCode(response?.status),
@@ -157,6 +168,7 @@ function isFeishuTenantTokenHttpRejection(error: unknown): boolean {
 }
 
 export function createFeishuTenantRest(
+  sdk: Pick<typeof import('@larksuiteoapi/node-sdk'), 'CTenantAccessToken'>,
   createHttp: () => HttpInstance,
   getCurrentToken: () => Promise<string | undefined>,
 ): { cache: Cache; httpInstance: HttpInstance } {
@@ -170,11 +182,11 @@ export function createFeishuTenantRest(
 
   const cache: Cache = {
     async get(key) {
-      if (key !== CTenantAccessToken || !cached) return undefined;
+      if (key !== sdk.CTenantAccessToken || !cached) return undefined;
       return cached.expiresAt === undefined || cached.expiresAt > Date.now() ? cached.value : undefined;
     },
     async set(key, value, expiresAt) {
-      if (key !== CTenantAccessToken || typeof value !== 'string' || exchange?.value !== value) return false;
+      if (key !== sdk.CTenantAccessToken || typeof value !== 'string' || exchange?.value !== value) return false;
       cached = { value, expiresAt };
       exchange = undefined;
       return true;

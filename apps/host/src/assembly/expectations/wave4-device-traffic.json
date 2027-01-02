@@ -1,0 +1,7 @@
+{
+  "replyChannels": [
+    "agent-net-rtc:host:traffic",
+    "direct-link:host:traffic",
+    "file-peer:host:traffic"
+  ]
+}

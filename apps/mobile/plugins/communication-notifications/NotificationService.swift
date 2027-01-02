@@ -34,43 +34,7 @@ final class NotificationService: UNNotificationServiceExtension {
       content = next
       completionLock.lock(); original = next; completionLock.unlock()
     }
-    let category = content.userInfo["category"] as? String
-    let isChat = category == "chat-message"
-    let isGroup = isChat && (content.userInfo["conversationKind"] as? String) != "direct"
-    guard ["session-done", "session-error", "session-needs-reply"].contains(category ?? "") || isChat,
-          let senderData = content.userInfo["sender"] as? [String: Any],
-          let id = senderData["id"] as? String, !id.isEmpty, id.utf8.count <= 128,
-          !content.title.isEmpty, !content.threadIdentifier.isEmpty else {
-      finish(content)
-      return
-    }
-    let senderName = isChat ? (content.userInfo["senderName"] as? String ?? "") : content.title
-    guard !senderName.isEmpty else { finish(content); return }
-    let prefix = senderName + ": "
-    let message = isChat && content.body.hasPrefix(prefix) ? String(content.body.dropFirst(prefix.count)) : content.body
-    let sender = INPerson(
-      personHandle: INPersonHandle(value: id, type: .unknown),
-      nameComponents: nil,
-      displayName: senderName,
-      image: Self.avatar(senderData["avatar"], name: senderName),
-      contactIdentifier: nil,
-      customIdentifier: id
-    )
-    let intent = INSendMessageIntent(
-      recipients: nil,
-      outgoingMessageType: .outgoingMessageText,
-      content: message,
-      speakableGroupName: isGroup ? INSpeakableString(spokenPhrase: content.title) : nil,
-      conversationIdentifier: content.threadIdentifier,
-      serviceName: nil,
-      sender: sender,
-      attachments: nil
-    )
-    if isGroup, let count = content.userInfo["recipientCount"] as? Int, count > 0 {
-      let metadata = INSendMessageIntentDonationMetadata()
-      metadata.recipientCount = count
-      intent.donationMetadata = metadata
-    }
+    guard let intent = Self.messageIntent(for: content) else { finish(content); return }
     let interaction = INInteraction(intent: intent, response: nil)
     interaction.direction = .incoming
     interaction.donate { [weak self] error in
@@ -87,6 +51,50 @@ final class NotificationService: UNNotificationServiceExtension {
         self.finish(content)
       }
     }
+  }
+
+  static func messageIntent(for content: UNNotificationContent) -> INSendMessageIntent? {
+    let category = content.userInfo["category"] as? String
+    let isChat = category == "chat-message"
+    let isGroup = isChat && (content.userInfo["conversationKind"] as? String) != "direct"
+    guard ["session-done", "session-error", "session-needs-reply"].contains(category ?? "") || isChat,
+          let senderData = content.userInfo["sender"] as? [String: Any],
+          let id = senderData["id"] as? String, !id.isEmpty, id.utf8.count <= 128,
+          !content.title.isEmpty else { return nil }
+    var conversation = content.threadIdentifier
+    if conversation.isEmpty {
+      guard !isChat, let collapseId = content.userInfo["collapseId"] as? String,
+            !collapseId.isEmpty, collapseId.utf8.count <= 128 else { return nil }
+      conversation = collapseId
+    }
+    let senderName = isChat ? (content.userInfo["senderName"] as? String ?? "") : content.title
+    guard !senderName.isEmpty else { return nil }
+    let prefix = senderName + ": "
+    let message = isChat && content.body.hasPrefix(prefix) ? String(content.body.dropFirst(prefix.count)) : content.body
+    let sender = INPerson(
+      personHandle: INPersonHandle(value: id, type: .unknown),
+      nameComponents: nil,
+      displayName: senderName,
+      image: Self.avatar(senderData["avatar"], name: senderName),
+      contactIdentifier: nil,
+      customIdentifier: id
+    )
+    let intent = INSendMessageIntent(
+      recipients: nil,
+      outgoingMessageType: .outgoingMessageText,
+      content: message,
+      speakableGroupName: isGroup ? INSpeakableString(spokenPhrase: content.title) : nil,
+      conversationIdentifier: conversation,
+      serviceName: nil,
+      sender: sender,
+      attachments: nil
+    )
+    if isGroup, let count = content.userInfo["recipientCount"] as? Int, count > 0 {
+      let metadata = INSendMessageIntentDonationMetadata()
+      metadata.recipientCount = count
+      intent.donationMetadata = metadata
+    }
+    return intent
   }
 
   override func serviceExtensionTimeWillExpire() {

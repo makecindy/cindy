@@ -23,6 +23,10 @@ const listFields = {
   'result.hosts[].device': { deviceId: 'required', available: 'required' },
   'result.diagnostic': { kind: 'required' },
 } as const;
+export function sshHostSnapshotFields(prefix: string) {
+  return Object.fromEntries(Object.entries(listFields).flatMap(([path, fields]) =>
+    path.startsWith('result.hosts[]') ? [[prefix + path.slice('result.hosts[]'.length), fields]] : []));
+}
 const probeAgentFields = {
   'result': { probe: 'required' },
   'result.probe': { agentKind: 'required', nodeReady: 'required', nodeVersion: 'required', installed: 'required', installedVersion: 'required', installDir: 'required', binaryPath: 'required', error: 'required' },

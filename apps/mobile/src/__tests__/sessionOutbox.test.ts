@@ -1,5 +1,5 @@
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import {
@@ -83,6 +83,21 @@ describe('hasActiveOutboxHandoff', () => {
     expect(hasActiveOutboxHandoff([record({ state: 'sending' })], target, online, none)).toBe(true);
     expect(hasActiveOutboxHandoff([record({ state: 'host-owned', retrySafe: true })], target, online, none)).toBe(true);
     expect(hasActiveOutboxHandoff([], target, online, none)).toBe(false);
+  });
+
+  it('仅在当前会话有待确认的已移交消息时读取一次历史', () => {
+    const readSettled = vi.fn(() => new Set(['client-1']));
+    const delivered = record({ state: 'host-owned', retrySafe: true });
+    expect(hasActiveOutboxHandoff([
+      { ...delivered, deviceId: 'device-2' },
+      { ...delivered, cancelRequested: true },
+      { ...delivered, cleanupOutcome: 'accepted' },
+      record(),
+    ], target, online, readSettled)).toBe(true);
+    expect(readSettled).not.toHaveBeenCalled();
+    const later = { ...delivered, item: { ...delivered.item, clientId: 'client-2' } };
+    expect(hasActiveOutboxHandoff([delivered, later], target, online, readSettled)).toBe(true);
+    expect(readSettled).toHaveBeenCalledTimes(1);
   });
 
   it('只看当前设备的当前会话', () => {

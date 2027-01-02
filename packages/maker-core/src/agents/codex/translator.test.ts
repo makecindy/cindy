@@ -42,6 +42,32 @@ import recordedAnswer from './fixtures/recorded-stream-answer.json';
 import recordedToolLoop from './fixtures/recorded-stream-tool-loop.json';
 import recordedToolCallsTimed from './fixtures/recorded-stream-tool-calls-timed.json';
 import recordedHeldAnswerTimed from './fixtures/recorded-stream-held-answer-timed.json';
+import { codexLocalRequestBodyLimitReceipt } from '@cindy/maker-shared/context-overflow-error';
+
+it('requires confirmation for a regular Codex 413 and distinguishes measured bytes', () => {
+  const receipt = 'cindy-body-limit-128d17d8-92f0-4d5d-8304-87b949815473';
+  const json = JSON.stringify({ error: {
+    type: 'proxy_error', reason: 'request_body_too_large', cindy_request_receipt: receipt,
+  } });
+  const status = 'unexpected status 413 Payload Too Large';
+  const error = { message: status + ': Request body too large, url: http://127.0.0.1:12345/v1/responses, request id: ' + receipt };
+  expect(codexLocalRequestBodyLimitReceipt(error.message)).toBe(receipt);
+  expect(codexLocalRequestBodyLimitReceipt(status + ': ' + json)).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(status + ': ' + JSON.stringify({ error: { message: ', request id: ' + receipt } }))).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(status + ': Payload Too Large')).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(error.message.replace('413', '507'))).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt('Error running remote compact task: ' + error.message)).toBeUndefined();
+  expect(classifyCodexError(error, undefined, false, false, true).reason).toBeUndefined();
+  for (const measurement of ['exact', 'lower-bound'] as const) {
+    const limit = { observedBytes: 48_000_000, limitBytes: 44_040_192, measurement };
+    expect(classifyCodexError(error, undefined, false, false, true, false, limit).data).toMatchObject({
+      reason: 'codex-local-request-body-limit', errorStatus: 413, willRetry: false,
+      message: `request body too large: ${measurement === 'lower-bound' ? '≥' : ''}48000000 bytes exceeds proxy limit of 44040192 bytes`,
+    });
+    expect(classifyCodexError(error, undefined, false, false, false, false, limit).reason).toBeUndefined();
+    expect(classifyCodexError(error, undefined, false, false, true, true, limit).reason).toBeUndefined();
+  }
+});
 
 function noopLog(): {
   info: () => void;
@@ -99,6 +125,24 @@ it('attributes only the unclassified terminal disconnect corroborated by the pro
     { ...generic, codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 529 } } },
     { ...generic, message: 'stream disconnected before completion: stream closed before response.completed' },
   ]) expect(classifyCodexError(error, undefined, true).reason).not.toBe('upstream-server-error');
+});
+
+it('restricts the no-replay signal to the exact terminal Codex error', async () => {
+  const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  for (const [candidate, willRetry, info] of [
+    [message, false, 'other'], [message, true, 'other'],
+    [message + ' Quoted in a diagnostic.', false, 'other'],
+    [message, false, 'serverOverloaded'],
+    ['stream disconnected before completion: stream closed before response.completed', false, 'other'],
+  ] as const) {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message: candidate, willRetry, codexErrorInfo: info }), q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    const e = events.find(ev => ev.type === 'error');
+    expect(e?.data).toMatchObject({ willRetry, isTerminal: !willRetry });
+    expect((e?.data as { reason?: string })?.reason === 'codex-unrecoverable-tool-call')
+      .toBe(candidate === message && !willRetry && info === 'other');
+  }
 });
 
 describe('Codex assistant text streaming contract', () => {
@@ -457,6 +501,36 @@ describe('translateItemNotification ghost_manual boundary', () => {
     const full = events.find((event) => event.type === 'tool_result_full');
     expect(full).toMatchObject({ data: { fullText: wire }, source: 'codex' });
     expect(JSON.parse((full!.data as { fullText: string }).fullText).content).toBe(content);
+  });
+});
+
+describe('Cindy call_tool translation', () => {
+  it.each([
+    [{ name: 'ghost_call', args: { ghost_id: 'cindy-github' } }, 'mcp:cindy:ghost_call'],
+    [{ name: ' ghost_call', args: {} }, 'mcp:cindy:call_tool'],
+    [{ name: 'ghost_call', args: {}, extra: true }, 'mcp:cindy:call_tool'],
+  ] as const)('unwraps only strict envelopes', async (arguments_, expectedName) => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateItemNotification('started', { threadId: 't', turnId: 'u', item: {
+      type: 'mcpToolCall', id: 'm', server: 'cindy', tool: 'call_tool', arguments: arguments_,
+    } }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName } });
+  });
+
+  it.each([
+    [{ name: 'create_workers', args: { workers: [] } }, 'mcp:cindy_orca:create_workers', { workers: [] }],
+    [{ name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } }, 'mcp:cindy_orca:send_to_worker', { target_session_id: 'w-1', message: 'hi' }],
+    [{ name: ' list_workers', args: {} }, 'mcp:cindy_orca:call_tool', { name: ' list_workers', args: {} }],
+    [{ name: 'create_workers', args: {}, extra: true }, 'mcp:cindy_orca:call_tool', { name: 'create_workers', args: {}, extra: true }],
+    [{ name: 'call_tool', args: {} }, 'mcp:cindy_orca:call_tool', { name: 'call_tool', args: {} }],
+  ] as const)('unwraps only strict cindy_orca call_tool envelopes', async (arguments_, expectedName, expectedInput) => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateItemNotification('started', { threadId: 't', turnId: 'u', item: {
+      type: 'mcpToolCall', id: 'm-orca', server: 'cindy_orca', tool: 'call_tool', arguments: arguments_,
+    } }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName, input: expectedInput } });
   });
 });
 
@@ -987,6 +1061,72 @@ describe('translateErrorNotification', () => {
     });
   });
 
+  const badRequest = {
+    message: 'unexpected status 400 Bad Request',
+    codexErrorInfo: 'badRequest' as const,
+    additionalDetails: JSON.stringify({ error: {
+      code: 'context_length_exceeded', type: 'invalid_request_error', message: 'PRIVATE_DETAIL',
+    } }),
+  };
+
+  it.each([false, true])('keeps overflow details private and classifies only terminal 400s (willRetry=%s)', async willRetry => {
+    const q = createAsyncQueue<AgentEvent>();
+    const warn = vi.fn();
+    translateErrorNotification({ threadId: 't1', turnId: 'turn-a', willRetry, error: badRequest }, q, {
+      rt: newCodexRuntimeState(), log: { ...noopLog(), warn },
+    });
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'error', data: expect.objectContaining({ message: badRequest.message, isTerminal: !willRetry, willRetry }),
+    })]);
+    if (willRetry) expect(events[0]!.data).not.toHaveProperty('reason');
+    else expect(events[0]!.data).toMatchObject({ reason: 'context-overflow' });
+    expect(JSON.stringify([events, warn.mock.calls])).not.toContain('PRIVATE_DETAIL');
+  });
+
+  it.each(['Input exceeded the context window by 401 tokens', '529 tokens over the limit', '503 tokens too many'])(
+    'distinguishes token counts from HTTP status in overflow details (%s)', message => {
+      const additionalDetails = JSON.stringify({ error: { code: 'context_length_exceeded', message } });
+      expect(classifyCodexError({ ...badRequest, additionalDetails }, undefined, false, false, true).reason).toBe('context-overflow');
+    },
+  );
+
+  it.each([
+    null, 400, '', 'prompt is too long', 'context_length_exceeded',
+    '{"error":{"code":"context_length_exceeded"}',
+    '{"error":{"code":"invalid_parameter","message":"context_length_exceeded"}}',
+    '{"debug":{"error":{"code":"context_length_exceeded"}}}',
+    '{"status":429,"error":{"code":"context_length_exceeded"}}',
+    '{"error":{"code":"context_length_exceeded","type":"authentication_error"}}',
+    '{"error":{"code":"context_length_exceeded","message":"HTTP 503 Service Unavailable"}}',
+    '{"error":{"code":"context_length_exceeded","message":"HTTP/1.1 502"}}',
+    '{"error":{"code":"context_length_exceeded","message":"status_code=503"}}',
+    '{"error":{"code":"context_length_exceeded","message":"http_status=502"}}',
+    '{"error":{"code":"context_length_exceeded","message":"502 Bad Gateway"}}',
+    '{"error":{"code":"context_length_exceeded","message":"401 Unauthorized"}}',
+    '{"error":{"code":"context_length_exceeded","message":"rate limit exceeded"}}',
+    '{"error":{"code":"context_length_exceeded","message":"invalid API key"}}',
+    '{"error":{"code":"context_length_exceeded","message":{"status":403}}}',
+    '{"error":{"code":"context_length_exceeded","status":413}}',
+  ])('ignores missing, malformed or conflicting overflow details (%j)', additionalDetails => {
+    expect(classifyCodexError({ ...badRequest, additionalDetails }, undefined, false, false, true).reason).toBeUndefined();
+  });
+
+  it.each([
+    { codexErrorInfo: 'cyberPolicy', reason: 'provider-safety-refusal' },
+    { codexErrorInfo: 'serverOverloaded', reason: 'upstream-overload' },
+    { codexErrorInfo: 'unauthorized' },
+    { codexErrorInfo: 'rateLimitExceeded' },
+    { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } },
+    { message: 'HTTP 429 Too Many Requests' },
+    { message: 'HTTP 400: Missing bearer' },
+    { message: 'HTTP 400: {"error":{"code":"model_not_found"}}', reason: 'model_unavailable' },
+    { message: 'Error running remote compact task: invalid_encrypted_content', reason: 'remote-compact-encrypted-content' },
+  ] as const)('preserves conflicting Codex errors (%j)', input => {
+    const { reason, ...override }: { reason?: string; message?: string; codexErrorInfo?: CodexErrorInfo } = input;
+    expect(classifyCodexError({ ...badRequest, ...override }, undefined, false, false, true).reason).toBe(reason);
+  });
+
   it.each([
     'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}',
     "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",
@@ -1023,12 +1163,75 @@ describe('translateErrorNotification', () => {
     { message: 'HTTP 401: user not allowed to access model' },
     { message: 'HTTP 429: user not allowed to access model' },
     { message: 'HTTP 503: user not allowed to access model' },
+    { message: 'HTTP 503: Access to Anthropic models is not allowed for this account.' },
+    { message: 'HTTP 400: {"error":{"type":"invalid_request_error","message":"max_tokens is too large"}}' },
     { message: 'HTTP 403: authentication_failed user not allowed to access model' },
     { message: 'Reconnecting... 1/5', additionalDetails: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: 'unauthorized' },
     { message: 'Reconnecting... 1/5', additionalDetails: 'HTTP 403: user not allowed to access model',
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } } },
   ])('preserves ambiguous, authentication and transient failures: %j', error => {
     expect(classifyCodexError(error as Parameters<typeof classifyCodexError>[0]).reason).not.toBe('model_unavailable');
+  });
+
+  it('preserves HTTP 403 and shows access denied for an explicit model denial', async () => {
+    const structured = {
+      message: 'Reconnecting... 1/5',
+      additionalDetails: '{"error":{"code":"user_model_access_denied",'
+        + '"message":"user not allowed to access model. This user can only access models=[synthetic-private-model]. Tried to access group/synthetic-model"}}',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 403 } },
+    } as const;
+    const fromDetails = {
+      message: 'Reconnecting... 1/5',
+      additionalDetails: 'unexpected status 403 Forbidden: {"error":{"code":"user_model_access_denied"}}',
+    } as const;
+    for (const error of [structured, fromDetails]) {
+      const classified = classifyCodexError(error as Parameters<typeof classifyCodexError>[0]);
+      expect(classified).toMatchObject({
+        reason: 'model_unavailable', errorStatus: 403, usageLimit: false, isCapacityError: false,
+        message: expect.stringContaining('[MODEL_SELECTION_UNAVAILABLE]'),
+      });
+      expect(classified.message).toMatch(/access denied|cannot access/i);
+      expect(classified.data).toMatchObject({
+        reason: 'model_unavailable', errorStatus: 403, message: classified.message,
+      });
+      expect(JSON.stringify(classified)).not.toMatch(/synthetic-private-model|Tried to access|Reconnecting/);
+    }
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error: structured },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', errorStatus: 403, isTerminal: true, willRetry: false,
+      message: expect.stringContaining('[MODEL_SELECTION_UNAVAILABLE]'),
+    }) })]);
+    expect((events[0]?.data as { message?: string }).message).toMatch(/access denied|cannot access/i);
+    expect(JSON.stringify(events)).not.toMatch(/synthetic-private-model|Tried to access|Reconnecting/);
+    expect(classifyCodexError({ message: 'HTTP 403: Forbidden' }).reason).not.toBe('model_unavailable');
+    const notFound = classifyCodexError({
+      message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}',
+    });
+    expect(notFound).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
+    expect(notFound.message).not.toMatch(/access denied|cannot access/i);
+  });
+
+  it.each([
+    { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
+    { message: '{"code":"user_model_access_denied"}' },
+    { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+    { message: 'unexpected status 400 Bad Request: {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."}}' },
+  ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', isTerminal: true, willRetry: false,
+      message: expect.stringMatching(/access denied|cannot access/i),
+    }) })]);
   });
 
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {
@@ -1165,6 +1368,22 @@ describe('translateErrorNotification', () => {
       expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE|EOF/);
     },
   );
+
+  it('preserves a structured payment-required status without forwarding upstream details', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({
+      threadId: 'thread-1', turnId: 'turn-1', willRetry: false,
+      error: { message: '{"code":"400"}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 402 } } as never,
+        additionalDetails: 'https://private.invalid/?token=secret PRIVATE_RESPONSE' },
+    }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: {
+      message: '{"code":"400"} (HTTP 402)', errorStatus: 402,
+      codexErrorInfo: 'responseTooManyFailedAttempts', isTerminal: true, willRetry: false,
+    } })]);
+    expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE/);
+  });
 
   it.each([undefined, null, 200, 401, 403, 429, 529, 502.5, '502', NaN])(
     'does not invent gateway diagnostics for an absent or other status: %s', status => {

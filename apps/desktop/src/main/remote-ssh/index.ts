@@ -1,7 +1,7 @@
 import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { selectDesktopCodexAuth, sshCodexAuthActions, type SshCodexAuthExecutor } from './sshCodexAuthCore.js';
 import { createSshKeyOperations, captureSshAgentSession } from './sshKeyOperationsCore.js';
-import { captureLocalSshDocument, assertSshDocument, assertSshOwner, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
+import { captureLocalSshDocument, assertSshDocument, assertSshOwner, probeRemoteDirectoryPath, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
 import { cleanupPiDaemons } from './piCleanupCore.js';
 import { createSshUpgradeSessions } from './remoteSshUpgradeCore.js';
 import { isDeviceHost, projectSshHost, redactHostLocalPaths, type HostSnapshotWithPrefs } from './remoteSshSnapshotCore.js';
@@ -11,6 +11,7 @@ export { buildRemotePiQuickTestModelsJson } from './remoteSshAgentTransportCore.
 import { createSshAgentActions } from './remoteSshActionsCore.js';
 import { reconcileSshDirectory, remoteConnectionFieldsChanged, reloadSshDirectory, SshHostOwnershipConflictError } from './remoteSshReloadCore.js';
 import { normalizeAddInput, captureSshConfigAdmission } from './sshDirectoryActionsCore.js';
+import { withSshDirectoryWriterLock } from './sshDirectoryWriterLockCore.js';
 import { app, ipcMain, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
@@ -125,18 +126,14 @@ import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppre
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
 import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
+import { formatSshAgentUnavailableMessage } from '../../shared/sshAgentUnavailableMessage.js';
 
 export { redactSshSensitiveText };
 
 const log = createLogger('remote-ssh/ipc');
 
-function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
-  switch (reason) {
-    case 'environment-unset': return t('settings.remote.agentError.environmentUnset');
-    case 'endpoint-empty': return t('settings.remote.agentError.endpointEmpty');
-    case 'endpoint-unavailable': return t('settings.remote.agentError.endpointUnavailable');
-    default: return t('ipcError.SSH_AGENT_UNAVAILABLE');
-  }
+export function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
+  return formatSshAgentUnavailableMessage(t, reason);
 }
 
 async function installRemoteAgent(
@@ -224,6 +221,8 @@ const keyOperations = createSshKeyOperations({
   list: listLocalSshKeys, generate: generateNewKey, load: addKeyToAgent,
 });
 const remoteHostHydrationQueue = new RemoteHostHydrationQueue();
+const runSshDirectoryWrite = <T>(work: () => Promise<T>) =>
+  remoteHostHydrationQueue.run(() => withSshDirectoryWriterLock(work));
 let sshConfigWarnings: string[] = [];
 let sshConfigDiagnostic: SshConfigDiagnostic | null = null;
 let remoteFileBrowserEndpointInvalidator: ((hostId: string) => Promise<void>) | null = null;
@@ -801,7 +800,7 @@ export async function addRemoteSshHost(
   await ensureHydrated();
   const alias = input.id;
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     if (getPool().get(input.id)) {
       throwIpcError('ALREADY_EXISTS', `host already exists: ${input.id}`);
@@ -923,7 +922,7 @@ export async function updateRemoteSshHost(
   await ensureHydrated();
   const alias = requireString(requireObject(rawHost).id, 'id');
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     const raw = requireObject(rawHost, 'host');
     const id = requireString(raw.id, 'id');
@@ -1061,7 +1060,7 @@ export async function removeRemoteSshHost(
   await ensureHydrated();
   const alias = id;
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     const host = getPool().get(id);
     if (!host) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
@@ -1190,7 +1189,7 @@ export async function upsertPinnedDeviceHost(
   options: { expectPresent: boolean },
 ): Promise<PinnedDeviceHostOutcome> {
   await ensureHydrated();
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     const latest = await readLatestSshConfigOrThrow();
     const existing = latest.hosts.find((host) => host.id === spec.alias);
     if (!existing && options.expectPresent) return 'missing';
@@ -1277,7 +1276,7 @@ export async function renamePinnedDeviceHost(
   spec: PinnedDeviceHostSpec,
 ): Promise<PinnedDeviceHostRenameOutcome> {
   await ensureHydrated();
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     const latest = await readLatestSshConfigOrThrow();
     const existing = latest.hosts.find((host) => host.id === fromAlias);
     if (!existing?.managedByCindy || existing.hostKeyAlias !== spec.hostKeyAlias) return 'missing';
@@ -1342,7 +1341,8 @@ function startNetworkRecovery(): void {
     const retried = pool?.retryAfterNetworkChange() ?? [];
     if (retried.length > 0) log.info('ssh network recovery', { reason, hosts: retried });
   };
-  const stopWatch = watchNetworkChanges(() => retry('network'));
+  const onNetworkChange = () => retry('network');
+  const stopWatch = watchNetworkChanges(onNetworkChange, { onTunnelAddressesChanged: onNetworkChange });
   const onResume = () => {
     nudgeNetworkWatch();
     retry('resume');
@@ -1780,7 +1780,11 @@ export function registerRemoteSshIpc(): void {
 
 export async function probeRemoteWorkingDirectory(hostId: string, inputPath: string): Promise<string> {
   await ensureRemoteHostReady(hostId);
-  const result = await statRemotePath(requireConnectedHost(hostId), inputPath);
+  const result = await probeRemoteDirectoryPath(requireConnectedHost(hostId), inputPath);
+  if (result.kind === 'missing')
+    throw Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
+  if (result.kind === 'inaccessible')
+    throw Object.assign(new Error('Remote working directory is inaccessible'), { code: 'EACCES' });
   if (result.kind !== 'dir') throw new Error('Remote working directory is unavailable');
   return result.resolvedPath;
 }
@@ -1806,7 +1810,7 @@ printf '%s\\n' "$abs"
   if (result.exitCode !== 0) {
     throw new Error(`bash exit=${result.exitCode}: ${result.stderr.trim().slice(0, 200) || '(no stderr)'}`);
   }
-  const resolvedPath = result.stdout.trim().split(/\r?\n/).pop() ?? '';
+  const resolvedPath = result.stdout.replace(/\r?\n$/, '').split(/\r?\n/).pop() ?? '';
   if (!resolvedPath) {
     throw new Error('mkdir succeeded but resolved path is empty');
   }

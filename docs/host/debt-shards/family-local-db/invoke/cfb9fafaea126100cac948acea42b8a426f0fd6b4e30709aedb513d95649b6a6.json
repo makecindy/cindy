@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:workspace-migration:schedule",
+  "row": "| `local-db:bots:workspace-migration:schedule` | invoke | contract | — | 0 | `localDb/maintenanceAttachedGuard.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

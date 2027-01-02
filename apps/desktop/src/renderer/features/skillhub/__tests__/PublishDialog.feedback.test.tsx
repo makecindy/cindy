@@ -281,3 +281,75 @@ describe('PublishDialog result delivery', () => {
     },
   );
 });
+
+describe('PublishDialog non-string frontmatter handling', () => {
+  it('mounts closed and opens cleanly with numeric YAML version 1.0', () => {
+    const props: PublishDialogProps = {
+      open: false,
+      onOpenChange: vi.fn(),
+      isFirstPublish: true,
+      skill: { ...skillFixture, frontmatter: { version: 1.0 } },
+    };
+    const view = render(<PublishDialog {...props} />);
+    view.rerender(<PublishDialog {...props} open />);
+    const versionInput = screen.getByPlaceholderText('1.0.0') as HTMLInputElement;
+    expect(versionInput.value).toBe('1.0.0');
+    expect(screen.queryByText('skillhub.publishDialog.versionFormatHint')).toBeNull();
+  });
+
+  it.each([
+    { version: 1.1, expected: '1.1.0', warns: true },
+    { version: '1.10', expected: '1.10.0', warns: false },
+    { version: 1.2, expected: '1.2.0', warns: true },
+  ])('warns about lost precision only for numeric version $version', ({ version, expected, warns }) => {
+    render(<PublishDialog open onOpenChange={vi.fn()} isFirstPublish skill={{ ...skillFixture, frontmatter: { version } }} />);
+    expect((screen.getByPlaceholderText('1.0.0') as HTMLInputElement).value).toBe(expected);
+    expect(Boolean(screen.queryByText('skillhub.publishDialog.numericVersionHint'))).toBe(warns);
+  });
+
+  it.each([
+    { label: 'integer major 2', version: 2, expected: '2.0.0' },
+    { label: 'decimal minor 1.2', version: 1.2, expected: '1.2.0' },
+    { label: 'boolean true', version: true, expected: '1.0.0' },
+    { label: 'Date instance', version: new Date('2026-01-01T00:00:00Z'), expected: '1.0.0' },
+    { label: 'array', version: [1, 0, 0], expected: '1.0.0' },
+    { label: 'empty string', version: '', expected: '1.0.0' },
+    { label: 'unsafe huge integer', version: Number.MAX_SAFE_INTEGER + 1, expected: '1.0.0' },
+  ])('normalizes $label frontmatter version to $expected', ({ version, expected }) => {
+    render(
+      <PublishDialog
+        open
+        onOpenChange={vi.fn()}
+        isFirstPublish
+        skill={{ ...skillFixture, frontmatter: { version } }}
+      />,
+    );
+    const versionInput = screen.getByPlaceholderText('1.0.0') as HTMLInputElement;
+    expect(versionInput.value).toBe(expected);
+    expect(screen.queryByText('skillhub.publishDialog.versionFormatHint')).toBeNull();
+  });
+
+  it('falls back safely when displayName, name, or summary are non-string values', () => {
+    render(
+      <PublishDialog
+        open
+        onOpenChange={vi.fn()}
+        isFirstPublish
+        skill={{
+          ...skillFixture,
+          frontmatter: {
+            displayName: { en: 'Localized Title' },
+            name: new Date('2026-01-01T00:00:00Z'),
+            summary: { [Symbol.iterator]: 123 },
+            description: 'Readable description',
+            version: 1.0,
+          },
+        }}
+      />,
+    );
+    const displayNameInput = screen.getByPlaceholderText('skillhub.publishDialog.displayNamePlaceholder') as HTMLInputElement;
+    const descriptionInput = screen.getByPlaceholderText('skillhub.publishDialog.descriptionPlaceholder') as HTMLTextAreaElement;
+    expect(displayNameInput.value).toBe('review-helper');
+    expect(descriptionInput.value).toBe('Readable description');
+  });
+});

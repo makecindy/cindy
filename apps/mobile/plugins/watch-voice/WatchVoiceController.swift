@@ -167,11 +167,18 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   @Published private(set) var replyStatus: WatchReplyStatus?
   @Published var showHandoffHint = false
   @Published var showDispatch: Bool = false
-  @Published var dispatchDraft: String = ""
+  @Published var dispatchDraft: String = "" {
+    didSet {
+      if oldValue != dispatchDraft { clearDispatchRetry() }
+    }
+  }
   @Published var preferredHostId: String = UserDefaults.standard.string(forKey: "cindy.watch.host.v1") ?? "" {
     didSet {
       UserDefaults.standard.set(preferredHostId, forKey: "cindy.watch.host.v1")
-      if oldValue != preferredHostId, standaloneContext != nil { scheduleStandaloneRefresh() }
+      if oldValue != preferredHostId {
+        clearDispatchRetry()
+        if standaloneContext != nil { scheduleStandaloneRefresh() }
+      }
     }
   }
   @Published private(set) var activeSessionDetail: WatchSessionDetailModel?
@@ -211,7 +218,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
   private var inputGeneration: UInt32 = 0
   private var watchStartRequestId: String?
-  private var pendingCreateRequestId: String?
+  private var pendingPhoneCallControls = CindyWatchPendingPhoneCallControls()
   private var phoneReconnectTimer: Timer?
   private var wristMutedTimer: Timer?
   private var standalonePingTimer: Timer?
@@ -227,7 +234,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private var wakeProbeTask: Task<Void, Never>?
   private var standaloneConnectTask: Task<Void, Never>?
   @Published private var isForeground = false
-  private var pendingDispatch: CindyWatchSendAttempt?
+  private var dispatch = CindyWatchDispatch()
   private var pendingReply: CindyWatchSendAttempt?
   private var latestDetailRequest: UUID?
   private var offlineCounts: CindyWatchComplicationSnapshot?
@@ -325,9 +332,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     revokeStandalone()
     accountId = ""
     preferredHostId = ""
-    pendingDispatch = nil
+    dispatch = CindyWatchDispatch()
     pendingReply = nil
-    pendingCreateRequestId = nil
     isCreatingSession = false
     dispatchDraft = ""
     dispatchState = .idle
@@ -346,6 +352,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     voiceSettings = nil
     showCallScreen = false
     watchStartRequestId = nil
+    pendingPhoneCallControls.reset()
     WatchResultReader.shared.stop()
     syncState(core.applyPhoneCallState(
       callId: nil, phase: .idle, muted: false, playbackGeneration: core.state.playbackGeneration &+ 1
@@ -364,6 +371,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   var taskGroups: [CindyWatchTaskGroup] { CindyWatchTaskList.groups(tasks) }
 
   var dispatchHost: WatchHostItem? {
+    if let attempt = dispatch.attempt {
+      return hosts.first { $0.id == attempt.deviceId }
+    }
     let target = CindyWatchHostContract.dispatchTarget(
       hosts: hosts.map { ($0.id, $0.online) }, preferred: preferredHostId,
       companion: companions.first { $0.id == selectedCompanionId }?.deviceId, primary: primaryDeviceId,
@@ -372,9 +382,15 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     return hosts.first { $0.id == target }
   }
 
+  private func clearDispatchRetry() {
+    guard !isCreatingSession else { return }
+    dispatch = CindyWatchDispatch()
+    if case .failed = dispatchState { dispatchState = .idle }
+  }
+
   func beginDispatch(_ text: String = "") {
     guard !isCreatingSession else { return }
-    pendingDispatch = nil
+    dispatch = CindyWatchDispatch()
     dispatchDraft = text
     dispatchState = .idle
     showDispatch = true
@@ -384,18 +400,20 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     let text = dispatchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard foregroundTasksAllowed, !text.isEmpty, dispatchState != .sending, dispatchState != .sent else { return }
     guard core.canSendCommands else {
-      dispatchState = .failed("watch.dispatch.needsPhone")
+      dispatchState = .failed(dispatch.waitingForPhone ? "watch.dispatch.unconfirmed" : "watch.dispatch.needsPhone")
       WKInterfaceDevice.current().play(.failure)
       return
     }
-    guard let target = dispatchHost, target.online else {
-      dispatchState = .failed("watch.dispatch.failed")
+    guard text.utf16.count <= 2_000, let target = dispatchHost, target.online else {
+      dispatchState = .failed(dispatch.waitingForPhone ? "watch.dispatch.unconfirmed" : "watch.dispatch.failed")
       WKInterfaceDevice.current().play(.failure)
       return
     }
     dispatchState = .sending
     createSession(initialMessage: text, deviceId: target.id)
-    if !isCreatingSession { dispatchState = .failed("watch.dispatch.failed") }
+    if !isCreatingSession {
+      dispatchState = .failed(dispatch.waitingForPhone ? "watch.dispatch.unconfirmed" : "watch.dispatch.failed")
+    }
   }
 
   var canSubmitInteraction: Bool {
@@ -544,6 +562,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     switch scenario {
     case "dispatch": beginDispatch()
     case "confirm": beginDispatch(NSLocalizedString("watch.phrase.summary", comment: ""))
+    case "recover-dispatch":
+      syncState(core.handleProximityChanged(.nearbyReachable))
+      beginDispatch(NSLocalizedString("watch.phrase.summary", comment: ""))
+    case "unconfirmed":
+      beginDispatch(NSLocalizedString("watch.phrase.summary", comment: ""))
+      _ = dispatch.start(deviceId: "preview-mac", text: dispatchDraft, viaPhone: true)
+      if let round = dispatch.round { dispatchTimedOut(round) }
     case "permissions", "risky-permissions": showApprovalSheet = true
     case "trip", "photos": selectedSession = sessions.first { $0.id == scenario }
     default: break
@@ -721,7 +746,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     syncState(actions)
     if next == .nearbyReachable {
       offlineCounts = nil
+      flushPendingPhoneCallControls()
       sendHello()
+      checkDispatch()
       if let focus = focusedSession {
         openSession(deviceId: focus.session.deviceId, sessionId: focus.session.id, focusId: focus.id)
       }
@@ -921,6 +948,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       cancelStandaloneReads()
       if standaloneCallId == nil || core.state.phase == .connecting { stopStandalone() }
     } else if isForeground {
+      checkDispatch()
       connectIfNeeded()
     }
     var payload: [String: Any] = ["type": "wrist_state", "state": next.rawValue]
@@ -950,6 +978,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       Task { await self.startStandaloneCall() }
       return
     }
+    flushPendingPhoneEnd()
+    pendingPhoneCallControls.clearPendingMute()
     let startRequestId = UUID().uuidString
     watchStartRequestId = startRequestId
     var payload: [String: Any] = [
@@ -975,6 +1005,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       Task { await self.startStandaloneCall() }
       return
     }
+    flushPendingPhoneEnd()
+    pendingPhoneCallControls.clearPendingMute()
     let startRequestId = UUID().uuidString
     watchStartRequestId = startRequestId
     var payload: [String: Any] = [
@@ -993,9 +1025,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   func toggleMute() {
     guard let callId = core.state.callId, core.state.phase.isLive else { return }
     let nextMuted = !core.state.muted
-    guard core.state.transportMode == .standaloneDirect, let deviceId = standaloneActiveDeviceId else {
+    guard core.state.transportMode == .standaloneDirect, standaloneCallId == callId, let deviceId = standaloneActiveDeviceId else {
       applyMuted(nextMuted, callId: callId)
-      sendCommand(["type": "set_muted", "callId": callId, "muted": nextMuted])
+      let mute = pendingPhoneCallControls.recordMute(callId: callId, muted: nextMuted)
+      sendPendingMute(mute)
       return
     }
     if nextMuted { applyMuted(true, callId: callId) }
@@ -1039,10 +1072,14 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func endCall() {
-    if let callId = core.state.callId ?? standaloneCallId {
+    let activeStandaloneCallId = standaloneCallId
+    if let activeStandaloneCallId {
+      dispatchEndCall(callId: activeStandaloneCallId, reason: "user")
+    }
+    if let callId = core.state.callId, callId != activeStandaloneCallId {
       dispatchEndCall(callId: callId, reason: "user")
-    } else if let startRequestId = watchStartRequestId {
-      sendCommand(["type": "cancel_start", "startRequestId": startRequestId])
+    } else if core.state.callId == nil, activeStandaloneCallId == nil, let startRequestId = watchStartRequestId {
+      dispatchCancelStart(startRequestId: startRequestId)
     }
     watchStartRequestId = nil
     let actions = core.applyPhoneCallState(
@@ -1055,22 +1092,61 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     WKInterfaceDevice.current().play(.stop)
   }
 
+  private func dispatchCancelStart(startRequestId: String) {
+    let command = pendingPhoneCallControls.recordEnd(.cancelStart(startRequestId: startRequestId))
+    sendPendingEnd(command)
+  }
+
   private func dispatchEndCall(callId: String, reason: String) {
     standalonePingTimer?.invalidate()
     standalonePingTimer = nil
-    if core.state.transportMode == .standaloneDirect, let deviceId = standaloneActiveDeviceId {
+    if standaloneCallId == callId {
       standaloneCallId = nil
-      Task {
-        _ = await standaloneRelay.invoke(
-          deviceId: deviceId,
-          channel: "device-link:voice:call",
-          args: [["op": "end", "callId": callId]]
-        )
-        if !self.foregroundTasksAllowed && self.standaloneCallId == nil { self.stopStandalone() }
+      if core.state.transportMode == .standaloneDirect, let deviceId = standaloneActiveDeviceId {
+        Task {
+          _ = await standaloneRelay.invoke(
+            deviceId: deviceId,
+            channel: "device-link:voice:call",
+            args: [["op": "end", "callId": callId]]
+          )
+          if !self.foregroundTasksAllowed && self.standaloneCallId == nil { self.stopStandalone() }
+        }
       }
       return
     }
-    sendCommand(["type": "end_call", "callId": callId, "reason": reason])
+    let command = pendingPhoneCallControls.recordEnd(.endCall(callId: callId, reason: reason))
+    sendPendingEnd(command)
+  }
+
+  private func sendPendingEnd(_ command: CindyWatchPendingEndCommand) {
+    if sendCommand(command.payload, onError: { [weak self] in
+      self?.pendingPhoneCallControls.requeueFailedEnd(command)
+    }) {
+      pendingPhoneCallControls.markEndSent(command)
+    }
+  }
+
+  private func sendPendingMute(_ mute: CindyWatchPendingMuteCommand) {
+    if sendCommand(mute.payload, onError: { [weak self] in
+      self?.pendingPhoneCallControls.markMuteSendFailed(mute)
+    }) {
+      pendingPhoneCallControls.markMuteSent(mute)
+    } else {
+      pendingPhoneCallControls.markMuteNeedsSend(mute)
+    }
+  }
+
+  private func flushPendingPhoneEnd() {
+    if let end = pendingPhoneCallControls.pendingEnd {
+      sendPendingEnd(end)
+    }
+  }
+
+  private func flushPendingPhoneCallControls() {
+    flushPendingPhoneEnd()
+    if let mute = pendingPhoneCallControls.pendingMute {
+      sendPendingMute(mute)
+    }
   }
 
   func selectCompanion(_ id: String) {
@@ -1084,49 +1160,61 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
   }
 
-  func createSession(title: String? = nil, initialMessage: String? = nil, deviceId: String? = nil) {
+  private func createSession(initialMessage: String, deviceId: String) {
     guard foregroundTasksAllowed, core.canSendCommands, !isCreatingSession else { return }
+    let direct = core.state.transportMode == .standaloneDirect
+    let previous = dispatch
+    let attempt = dispatch.start(deviceId: deviceId, text: initialMessage, viaPhone: !direct)
+    guard let round = dispatch.round else { return }
     isCreatingSession = true
-    let reqId = "wreq-\(UUID().uuidString.prefix(12))"
-    if core.state.transportMode == .standaloneDirect {
-      guard let context = standaloneContext, let target = deviceId ?? standaloneTaskDeviceId() else {
+    if direct {
+      guard let context = standaloneContext else {
+        dispatch.restoreAfterUnsentRetry(previous)
         isCreatingSession = false
         return
       }
-      let attempt = CindyWatchSendAttempt.prepare(
-        deviceId: target, sessionId: nil, text: initialMessage ?? "", retry: pendingDispatch
-      )
-      pendingDispatch = attempt
-      pendingCreateRequestId = reqId
       Task {
-        let delivered = self.standaloneContext == context && self.pendingCreateRequestId == reqId
-        let ok = delivered ? await self.createStandaloneTask(attempt, title: title, context: context) : false
-        guard self.pendingCreateRequestId == reqId else { return }
-        self.pendingCreateRequestId = nil
+        guard self.dispatch.round == round else { return }
+        let ok = self.standaloneContext == context
+          ? await self.createStandaloneTask(attempt, title: nil, context: context) : false
+        guard self.dispatch.round == round else { return }
+        if !ok && previous.waitingForPhone {
+          self.dispatch.restoreAfterUnsentRetry(previous)
+        } else {
+          self.dispatch.finish(accepted: ok)
+        }
         self.isCreatingSession = false
-        if ok { self.pendingDispatch = nil }
-        if self.dispatchState == .sending { self.dispatchState = ok ? .sent : .failed("watch.dispatch.failed") }
+        self.dispatchState = ok ? .sent : .failed(self.dispatch.waitingForPhone ? "watch.dispatch.unconfirmed" : "watch.dispatch.failed")
         WKInterfaceDevice.current().play(ok ? .success : .failure)
         if self.standaloneContext == context { await self.refreshStandaloneSessions() }
       }
       return
     }
-    var payload: [String: Any] = [
-      "type": "create_session",
-      "clientRequestId": reqId,
-    ]
-    if let title, !title.isEmpty { payload["title"] = title }
-    if let initialMessage, !initialMessage.isEmpty { payload["initialMessage"] = initialMessage }
-    if let deviceId, !deviceId.isEmpty { payload["deviceId"] = deviceId }
-    pendingCreateRequestId = reqId
-    guard sendCommand(payload) else {
-      failPendingCreate(reqId)
+    guard sendCommand([
+      "type": "create_session", "clientRequestId": attempt.sessionId,
+      "deviceId": deviceId, "initialMessage": initialMessage,
+    ]) else {
+      dispatch.restoreAfterUnsentRetry(previous)
+      isCreatingSession = false
+      WKInterfaceDevice.current().play(.failure)
       return
     }
-    Task {
+    Task { [weak self] in
       try? await Task.sleep(for: .seconds(60))
-      self.failPendingCreate(reqId)
+      self?.dispatchTimedOut(round)
     }
+  }
+
+  func checkDispatch() {
+    guard foregroundTasksAllowed, let query = dispatch.statusQuery else { return }
+    sendCommand(query)
+  }
+
+  private func dispatchTimedOut(_ round: UUID) {
+    guard dispatch.timeout(round) else { return }
+    isCreatingSession = false
+    dispatchState = .failed("watch.dispatch.unconfirmed")
+    checkDispatch()
   }
 
   private func createStandaloneTask(_ attempt: CindyWatchSendAttempt, title: String?, context: UUID) async -> Bool {
@@ -1202,14 +1290,6 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private static var messageLanguage: String {
     let language = Bundle.main.preferredLocalizations.first ?? "en"
     return ["zh-Hans": "zh-CN", "zh-Hant": "zh-TW"][language] ?? language
-  }
-
-  private func failPendingCreate(_ requestId: String) {
-    guard pendingCreateRequestId == requestId else { return }
-    pendingCreateRequestId = nil
-    isCreatingSession = false
-    if dispatchState == .sending { dispatchState = .failed("watch.dispatch.failed") }
-    WKInterfaceDevice.current().play(.failure)
   }
 
   func openSession(deviceId: String, sessionId: String, focusId: String? = nil) {
@@ -1857,9 +1937,30 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   @discardableResult
-  private func sendCommand(_ payload: [String: Any]) -> Bool {
+  private func sendCommand(
+    _ payload: [String: Any],
+    onError: (@MainActor @Sendable () -> Void)? = nil
+  ) -> Bool {
+    #if DEBUG && targetEnvironment(simulator)
+    if Self.previewScenario == "recover-dispatch" {
+      if payload["type"] as? String == "check_dispatch", let id = payload["clientRequestId"] as? String {
+        handlePhonePayload([
+          "type": "session_created", "clientRequestId": id, "ok": true,
+          "session": ["id": id, "deviceId": "preview-mac", "title": dispatchDraft, "status": "running"],
+        ])
+      }
+      return true
+    }
+    #endif
     guard WCSession.isSupported(), WCSession.default.isReachable else { return false }
-    WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+    let errorHandler: ((Error) -> Void)? = onError.map { handler in
+      { _ in
+        Task { @MainActor in
+          handler()
+        }
+      }
+    }
+    WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: errorHandler)
     return true
   }
 
@@ -1980,6 +2081,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       if let call = payload["call"] as? [String: Any] {
         applyPhoneCallDictionary(call)
       } else {
+        if !fromContext {
+          pendingPhoneCallControls.handleEmptyLiveSnapshot()
+        }
         let actions = core.applyEmptyPhoneSnapshot()
         if !actions.isEmpty {
           watchStartRequestId = nil
@@ -2074,30 +2178,30 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         )
       }
     case "session_created":
-      guard let request = payload["clientRequestId"] as? String, request == pendingCreateRequestId else { return }
+      guard let request = payload["clientRequestId"] as? String else { return }
+      let item = (payload["session"] as? [String: Any]).flatMap(Self.parseSessionItem)
+      let accepted = payload["ok"] as? Bool == true && (item?.id == request || item?.status == .running)
+      let unconfirmed = !accepted && payload["error"] as? String == "unconfirmed"
+      guard dispatch.receive(
+        requestId: request, deviceId: item?.deviceId, accepted: accepted, unconfirmed: unconfirmed
+      ) else { return }
       isCreatingSession = false
-      pendingCreateRequestId = nil
-      if (payload["ok"] as? Bool) == true, let row = payload["session"] as? [String: Any],
-         let item = Self.parseSessionItem(row) {
-        sessions = [item] + sessions.filter { $0.id != item.id }
-        if dispatchState == .sending {
-          dispatchState = .sent
-        } else {
-          showSession(item)
-        }
-        WKInterfaceDevice.current().play(.success)
-        publishComplicationSnapshot()
-      } else {
-        if dispatchState == .sending { dispatchState = .failed("watch.dispatch.failed") }
-        WKInterfaceDevice.current().play(.failure)
+      if unconfirmed {
+        dispatchState = .failed("watch.dispatch.unconfirmed")
+        return
       }
+      if let item {
+        let matches = { (other: WatchSessionItem) in other.id == item.id && other.deviceId == item.deviceId }
+        if !sessions.contains(where: { matches($0) && $0.updatedAtMs >= item.updatedAtMs }) {
+          sessions = [item] + sessions.filter { !matches($0) }
+          publishComplicationSnapshot()
+        }
+      }
+      dispatchState = accepted ? .sent : .failed(item == nil ? "watch.dispatch.failed" : "watch.dispatch.messageFailed")
+      WKInterfaceDevice.current().play(accepted ? .success : .failure)
     case "session_message_result":
-      let ok = (payload["ok"] as? Bool) == true
       if let clientId = payload["clientId"] as? String, clientId == replyStatus?.clientId {
-        finishReply(clientId, ok: ok)
-      } else if !ok {
-        if dispatchState == .sent { dispatchState = .failed("watch.dispatch.messageFailed") }
-        WKInterfaceDevice.current().play(.failure)
+        finishReply(clientId, ok: payload["ok"] as? Bool == true)
       }
     case "approval_update":
       if foregroundTasksAllowed, let rawApprovals = payload["approvals"] as? [[String: Any]] {
@@ -2313,13 +2417,35 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   private func applyPhoneCallDictionary(_ call: [String: Any]) {
     let callId = call["callId"] as? String
+    let startRequestId = call["startRequestId"] as? String
     let rawPhase = (call["phase"] as? String) ?? "idle"
     let phase = CindyWatchVoicePhase(rawValue: rawPhase) ?? .idle
-    if let startRequestId = call["startRequestId"] as? String,
+    switch pendingPhoneCallControls.reconcilePhoneCall(
+      callId: callId,
+      startRequestId: startRequestId,
+      phase: phase
+    ) {
+    case .ignoreEndedCall(let retryEnd):
+      if let retryEnd { sendPendingEnd(retryEnd) }
+      return
+    case .accept:
+      break
+    }
+    if let startRequestId,
        startRequestId != watchStartRequestId { return }
+    pendingPhoneCallControls.noteAcceptedPhoneCall(callId: callId, startRequestId: startRequestId)
     if phase == .error { watchStartRequestId = nil }
     let audioMode = (call["audioMode"] as? String).flatMap(CindyWatchAudioMode.init(rawValue:)) ?? .phoneAudio
-    let muted = (call["muted"] as? Bool) ?? false
+    let reportedMuted = (call["muted"] as? Bool) ?? false
+    let mutedResolution = pendingPhoneCallControls.reconcileMuted(
+      callId: callId,
+      phase: phase,
+      reportedMuted: reportedMuted
+    )
+    if let retryMute = mutedResolution.retryMute {
+      sendPendingMute(retryMute)
+    }
+    let muted = mutedResolution.muted
     let playbackGen = UInt32(exactly: (call["playbackGeneration"] as? Int) ?? 0) ?? 0
     let inputGen = UInt32(exactly: (call["inputGeneration"] as? Int) ?? 0) ?? 0
     inputGeneration = inputGen

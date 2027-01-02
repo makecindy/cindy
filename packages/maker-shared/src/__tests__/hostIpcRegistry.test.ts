@@ -72,6 +72,38 @@ describe('host IPC registry', () => {
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
+  it('reserves the project root for shared project preparation', () => {
+    const input = { op: 'prepare', clientId: 'task', shareId: 'share', workingDir: '/repo/sub', useWorktree: false, permissionMode: 'ask' };
+    const legacy = findHostIpcEntry('device-share:manage')!;
+    const project = findHostIpcEntry('device-share:prepare-project')!;
+    expect(checkHostIpcArgs(legacy, [input])).toBeNull();
+    expect(checkHostIpcArgs(legacy, [{ ...input, projectRoot: '/repo' }])).not.toBeNull();
+    expect(checkHostIpcArgs(project, [input])).not.toBeNull();
+    expect(checkHostIpcArgs(project, [{ ...input, projectRoot: '/repo' }])).toBeNull();
+  });
+
+  it('reserves saved header references for connection test v2', () => {
+    const channel = 'maker:provider:test-connection';
+    const args = [{ kind: 'adhoc', savedProviderId: 'fixture',
+      spec: { agent: 'codex', authMethod: 'apiKey', baseUrl: 'https://example.test', modelId: 'm' } }];
+    expect(checkHostIpcArgs(findHostIpcEntry(channel)!, args)).not.toBeNull();
+    expect(checkHostIpcArgs(findHostIpcEntry(channel + ':v2')!, args)).toBeNull();
+  });
+
+  it.each(['maker:provider:detect', 'maker:provider:models-fetch'])('validates optional catalog discovery fields for %s', channel => {
+    const validate = (catalog: unknown, name = channel + ':v2') => checkHostIpcValue(findHostIpcEntry(name)!.result, channel.endsWith(':detect')
+      ? { candidates: [], reason: 'matched', catalog } : catalog);
+    const model = { id: 'sample', name: 'Sample' };
+    expect(validate({ ok: true, models: [model] })).toBeNull();
+    expect(validate({ ok: true, complete: false, models: [{ ...model, openRouterTextOnly: true }] })).toBeNull();
+    expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: true }] }, channel)).toMatch(/openRouterTextOnly/);
+    const oldComplete = validate({ ok: true, complete: false }, channel);
+    if (channel.endsWith(':detect')) expect(oldComplete).toMatch(/complete/);
+    else expect(oldComplete).toBeNull();
+    expect(validate({ ok: true, complete: 'false' })).toMatch(/complete/);
+    expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: false }] })).toMatch(/openRouterTextOnly/);
+  });
+
   it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
     expect(runNow.timeoutMs).toBe(270_000);
@@ -117,6 +149,17 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
   });
 
+  it('carries cloud instance names up to the 512-character instance limit in the login window results', () => {
+    const open = findHostIpcEntry('cloud-login-window:open')!;
+    const ready = findHostIpcEntry('cloud-login-window:ready')!;
+    for (const length of [256, 257, 512, 513]) {
+      const target = { deviceId: 'cloud-a', name: 'n'.repeat(length), ordinal: 1 };
+      const expected = length <= 512 ? null : 'value.target.name is too long';
+      expect.soft(checkHostIpcValue(open.result, { generation: 1, target, reused: false }), `open ${length}`).toBe(expected);
+      expect.soft(checkHostIpcValue(ready.result, { generation: 1, target }), `ready ${length}`).toBe(expected);
+    }
+  });
+
   it('names an unexpected result key but never an unexpected argument key, which is caller data', () => {
     const entry = findHostIpcEntry('plugin-author:department-members')!;
     const identity = 'synthetic-person@example.invalid';
@@ -126,6 +169,20 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it.each(['maker:bot-group:send', 'maker:chat-server:reply'])('keeps %s compatible and admits a plugin card only on v2', channel => {
+    const legacy = findHostIpcEntry(channel)!;
+    const native = findHostIpcEntry(channel + ':v2')!;
+    const input = { groupId: 'room', ...(channel.endsWith('reply') ? { rootId: 'topic' } : {}),
+      text: '', mentions: { all: false, botIds: [] }, clientId: 'send' };
+    const card = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { scope: 'public', pluginId: 'c' + 'x'.repeat(24) }, fallback: '[插件] GitHub' };
+    expect(checkHostIpcArgs(legacy, [input])).toBeNull();
+    expect(checkHostIpcArgs(legacy, [{ ...input, pluginCard: card }])).toBeTruthy();
+    expect(checkHostIpcArgs(native, [input])).toBeTruthy();
+    expect(checkHostIpcArgs(native, [{ ...input, pluginCard: card }])).toBeNull();
+    expect(checkHostIpcArgs(native, [{ ...input, pluginCard: { ...card, namespace: 'other' } }])).toBeTruthy();
   });
 
   it('validates the SSH Codex provider and its nested model projection', () => {
@@ -199,6 +256,27 @@ describe('host IPC registry', () => {
       .toMatch(/value\.dailyAverage\.total/);
   });
 
+  it('only exposes daily operation counts on the author channel', () => {
+    const { result } = findHostIpcEntry('plugin-market:author-installations')!;
+    const counts = { installs: 0, updates: 3, uninstalls: 1 };
+    const day = { date: '2026-01-01', counts };
+    const usage = { schemaVersion: 2, timeZone: 'UTC', asOf: '2026-01-02T00:00:00.000Z', days: [day] };
+    const sources = { home: 0, browse: 0, search: 0, share: 0, proactive: 0, chat: 0 };
+    const extended = { ...usage, days: [{ ...day, counts: { ...counts, sources } }] };
+    expect(checkHostIpcValue(result, extended)).toMatch(/sources/);
+    expect(checkHostIpcValue(result, { ...usage, metrics: ['installs', 'updates'],
+      days: [{ ...day, counts: { ...counts, uninstalls: null } }] })).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, metrics: ['deviceCount'] })).toBeTruthy();
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: { ...counts, installs: null } }] })).toBeNull();
+    expect(checkHostIpcValue(result, null)).toBeNull();
+    expect(checkHostIpcValue(result, usage)).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: null }] })).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: undefined })).toBe('value.days must be an array');
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: {} }] })).toMatch(/installs/);
+    expect(checkHostIpcValue(result, { ...usage, dailyAverage: {} })).toMatch(/dailyAverage/);
+    expect(checkHostIpcValue(result, { ...usage, days: Array(15).fill(day) })).toBeTruthy();
+  });
+
   it('accepts absent optional fields and refuses values outside a closed set', () => {
     const entry = findHostIpcEntry('maker:session-background-tasks:list')!;
     expect(checkHostIpcArgs(entry, [''])).toBeNull();
@@ -217,26 +295,32 @@ describe('host IPC registry', () => {
       .toBe('value.pendingContinuations must be an integer');
   });
 
-  it('admits the official WeCom lane on every provider-scoped hook-control channel and still refuses unknown providers', () => {
+  it('admits the official WeCom, DingTalk and TapTap lanes on every provider-scoped hook-control channel and still refuses unknown providers', () => {
     const providerChannels = HOST_IPC_ENTRIES.filter((entry) => entry.channel.startsWith('maker:hook-control:')
       && entry.params.length === 1 && entry.params[0]!.type === 'object' && 'provider' in entry.params[0]!.properties);
     expect(providerChannels.map((entry) => entry.channel)).toEqual([
       'maker:hook-control:provider-bind-cancel',
+      'maker:hook-control:provider-bind-confirm',
       'maker:hook-control:provider-bind-revoke',
       'maker:hook-control:provider-bind-select',
       'maker:hook-control:provider-bind-start',
+      'maker:hook-control:provider-open-action',
       'maker:hook-control:set-provider-companion',
       'maker:hook-control:set-provider-default-workspace',
       'maker:hook-control:set-provider-enabled',
     ]);
     const argsFor = (channel: string, provider: string) => {
+      if (channel.endsWith('provider-open-action')) return [{ provider, action: 'connect' }];
       if (channel.endsWith('set-provider-enabled')) return [{ provider, enabled: true }];
       if (channel.endsWith('set-provider-default-workspace')) return [{ provider, alias: null }];
       if (channel.endsWith('set-provider-companion')) return [{ provider, botId: null, expectedBotId: null }];
+      if (channel.endsWith('provider-bind-confirm')) return [{ provider, attemptId: 'attempt-1', principalId: '10001' }];
       return [{ provider }];
     };
     for (const entry of providerChannels) {
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wecom')), entry.channel).toBeNull();
+      expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'dingtalk')), entry.channel).toBeNull();
+      expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'taptap')), entry.channel).toBeNull();
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wechat')), entry.channel).toMatch(/provider/);
     }
   });
@@ -349,5 +433,28 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }])).toBeNull();
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }, { fallback: false, followCatalogKeys: [] }])).toBeNull();
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': 'bad' }])).toBe('argument 3[*] must be a boolean');
+  });
+
+  it('allows optional boolean headersUnreadable on custom MCP list entries and config inputs', () => {
+    const listEntry = findHostIpcEntry('maker:mcp:custom:list')!;
+    const listV2Entry = findHostIpcEntry('maker:mcp:custom:list:v2')!;
+    const updateEntry = findHostIpcEntry('maker:mcp:custom:update')!;
+    const createEntry = findHostIpcEntry('maker:mcp:custom:create')!;
+    const baseServer = {
+      id: 'broken_one',
+      name: 'Broken One',
+      transport: 'http',
+      url: 'https://broken.example.invalid/mcp',
+      headers: {},
+    };
+
+    expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: true }] })).toBeNull();
+    expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: 'yes' }] })).toMatch(/headersUnreadable/);
+    expect(checkHostIpcValue(listV2Entry.result, { servers: [{ ...baseServer, headersUnreadable: true }] })).toBeNull();
+    expect(checkHostIpcValue(listV2Entry.result, { servers: [{ ...baseServer, headersUnreadable: 'yes' }] })).toMatch(/headersUnreadable/);
+    expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: true }])).toBeNull();
+    expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: 'yes' }])).toMatch(/headersUnreadable/);
+    expect(checkHostIpcArgs(createEntry, [{ ...baseServer, headersUnreadable: false }])).toBeNull();
+    expect(checkHostIpcArgs(createEntry, [{ ...baseServer, headersUnreadable: 'no' }])).toMatch(/headersUnreadable/);
   });
 });

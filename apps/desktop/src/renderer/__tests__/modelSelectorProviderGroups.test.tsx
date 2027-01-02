@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 import { SourceRouteModelMark } from '../components/new-chat/ModelIconMark';
@@ -474,6 +474,86 @@ describe('model selector display identity during switches', () => {
     expect(trigger().title).not.toContain(props.modelId);
   });
 
+  it('falls back to the pending member route only while all its sources are off', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const currentSelection = { agentKind: 'codex' as const, model: props.modelId, providerId: 'openai', effort: 'high', fastMode: false };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={currentSelection} modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Codex · GPT-6 · OpenAI');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false], 'chat'));
+    expectPreview('Writing');
+  });
+
+  it('falls back to the parent route name for a pending ACP member without an enabled source', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const pluginEngineSession = {
+      providerId: 'acp-plugin:test:engine', engine: null, engineName: 'Test Plugin Engine',
+      modelId: 'plugin-model', onSelectModel: vi.fn(),
+    };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={undefined} pluginEngineSession={pluginEngineSession}
+        modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Test Plugin Engine');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([], 'chat'));
+    expectPreview('Writing');
+  });
+
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
     providersRef.providers = [{ ...provider, models: { codex: [...provider.models.codex,
       { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['high'] }] } }];
@@ -738,6 +818,82 @@ async function waitForSearchInputFocus(): Promise<HTMLElement> {
   await waitFor(() => expect(document.activeElement).toBe(searchInput));
   return searchInput;
 }
+
+describe('Telegram group model selection', () => {
+  it.for(['merged source', 'plugin engine'])('keeps Telegram group effort on the followed companion with a %s', async (kind, { onTestFinished }) => {
+    const plugin = kind === 'plugin engine';
+    const model = plugin ? 'gemini-4-neon' : 'gpt-6-luna';
+    const engine = {
+      key: 'antigravity:agy', ghostId: 'antigravity', harnessId: 'agy', providerId: 'acp-plugin:antigravity',
+      name: 'Antigravity', availability: { state: 'available' as const },
+      models: [{ id: model, displayName: 'Gemini Neon', efforts: ['low' as const, 'medium' as const, 'high' as const] }],
+      permissionModes: [], defaultPermissionMode: 'ask' as const, defaultModelAllowed: true,
+    };
+    providersRef.providers = plugin ? [] : [{
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, routing: { codex: {} },
+      models: { codex: [{ id: model, name: model, efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }] },
+    }];
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const candidate = { agentKind: 'codex', providerId: 'openai', model } as const;
+    const config: ModelGroupsConfig = plugin ? { routes: [] } : {
+      sourceRoutes: [{ ...parent, strategy: 'order', auto: true, sources: [{ providerId: 'openai' }] }],
+      routes: [{ id: 'src:luna', name: model, strategy: 'order', parent, candidates: [candidate] }],
+    };
+    const { ImChatSettingsCard } = await import('@/components/settings/ImChatSettingsSection');
+    const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+    const hooks = [
+      vi.spyOn(await import('@/hooks/useAvailableAgents'), 'useModelPickerAgents').mockReturnValue(['codex']),
+      vi.spyOn(await import('@/hooks/useModelRouteDevices'), 'useModelRouteDevices').mockReturnValue({ devices: [], leadAgentDeviceId: null }),
+      vi.spyOn(await import('@/components/settings/useSettingsPluginEngines'), 'useSettingsPluginEngines')
+        .mockReturnValue({ engines: plugin ? [engine] : [], hasSources: plugin, readCatalogue: vi.fn() }),
+      vi.spyOn(await import('@/features/model-groups/modelGroupsClient'), 'useModelGroups')
+        .mockReturnValue({ config, loaded: true, loadFailed: false }),
+    ];
+    onTestFinished(() => hooks.forEach(hook => hook.mockRestore()));
+    const chat = { chatId: '-123', kind: 'group', name: 'Test group', avatarUrl: null, project: null,
+      route: null, permissionMode: null, members: false, membersPaused: false };
+    const route = plugin
+      ? { agentKind: 'acp', providerId: engine.providerId, model, agentDeviceId: null, effort: 'medium', modelGroup: null }
+      : { ...candidate, agentDeviceId: null, effort: 'medium', modelGroup: 'src:luna' };
+    const save = vi.fn(async (_channel, _id, patch) => ({ ...chat, ...patch }));
+    Object.assign(window.electronAPI.maker, {
+      getModelContextLimit: async () => ({ limit: null }),
+      imChatSettingsList: async () => ({
+        channel: 'telegram', connected: true, source: 'local', listError: null, chats: [chat], projects: [],
+        channelProject: null, companionDefaults: { botId: 'bot', name: 'Cindy', route, permissionMode: 'auto' },
+      }),
+      imChatSettingsSet: save,
+    });
+    render(<ConfirmDialogProvider>
+      <ImChatSettingsCard channel="telegram" companionId="bot" connectionId="conn" variant="embedded" />
+    </ConfirmDialogProvider>);
+    fireEvent.click(await screen.findByText(chat.name));
+    await screen.findByRole('button', { name: /Select model/ });
+    await openDropdown();
+    const row = () => screen.getAllByRole('option').find(item =>
+      plugin ? item.hasAttribute('data-plugin-engine-model') : item.getAttribute('data-unified-anchor')?.includes('sroute:auto:openai'))!;
+    expect(row().getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(row().querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]')!);
+    const slider = await screen.findByRole('slider');
+    expect(slider.getAttribute('aria-valuenow')).toBe('1');
+    await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowLeft' }); });
+    await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith(
+      'telegram', chat.chatId, { route: null, inheritedEffort: 'low' }, chat.name, 'conn',
+    ));
+    expect(screen.getAllByRole('option', { selected: true })).toHaveLength(1);
+    expect(document.querySelector('[data-follow-session-row]')?.getAttribute('aria-selected')).toBe('true');
+    await act(async () => { fireEvent.click(row()); });
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(
+      'telegram', chat.chatId, { route: { ...route, effort: 'low' } }, chat.name, 'conn',
+    ));
+    await openDropdown();
+    fireEvent.click(screen.getByRole('option', { name: /followCompanion/ }));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(
+      'telegram', chat.chatId, { route: null }, chat.name, 'conn',
+    ));
+  });
+});
 
 describe('ModelSelector provider groups', () => {
   it.each([false, true])('offers recovery instead of an empty local catalog (unified=%s)', async (unifiedPanel) => {
@@ -1102,6 +1258,25 @@ describe('ModelSelector provider groups', () => {
     expect(screen.queryByRole('group', { name: /Fable 5/ })).toBeNull();
   });
 
+  it('emits a reselect of the highlighted model only when reselectEmitsChange is enabled', async () => {
+    const onProviderChange = vi.fn();
+    const first = renderSelector({ onProviderChange, reselectEmitsChange: true });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(onProviderChange).toHaveBeenCalledWith('anthropic', 'claude-opus-4-8', 'high');
+    first.unmount();
+
+    const ignored = vi.fn();
+    renderSelector({ onProviderChange: ignored });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(ignored).not.toHaveBeenCalled();
+  });
+
   it('returns the target provider effort for the same model id', async () => {
     const modelId = 'shared-model';
     const anthropicModel = {
@@ -1145,6 +1320,30 @@ describe('ModelSelector provider groups', () => {
     } finally {
       providersRef.providers = providersRef.DEFAULT_PROVIDERS;
     }
+  });
+
+  it('selects the explicit custom source when an organization model has the same ID', async () => {
+    const modelId = 'byok-acme/astra';
+    const model = { id: modelId, name: 'Astra', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' };
+    const connection = { agents: ['claude-code'], routing: { 'claude-code': {} }, connected: true, models: { 'claude-code': [model] } };
+    providersRef.providers = [
+      { ...connection, id: 'custom-acme', name: 'Private connection', source: 'user', auth: { method: 'api-key' } },
+      { ...connection, id: 'byok-acme', name: 'Organization connection', source: 'organization', auth: { method: 'managed' } },
+    ];
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, modelId, currentProviderId: 'byok-acme', onUnifiedSelect });
+    await openDropdown();
+
+    const popover = screen.getByTestId('model-options-popover');
+    const customSource = popover.querySelector('[data-rail-item="provider:custom-acme"]')!;
+    fireEvent.click(customSource);
+    const customModel = await within(popover).findByRole('option', { name: /Astra/ });
+    expect(customModel.querySelector('[data-byok-group-quota]')).toBeNull();
+    fireEvent.click(customModel);
+    expect(onUnifiedSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'custom-acme',
+      modelId,
+    }));
   });
 
   it('does not render group headings in flat mode (no onProviderChange)', async () => {
@@ -1251,6 +1450,105 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(within(row!).queryByText(model)).toBeNull();
     expect(brandMark(row!)).not.toBeNull();
     expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
+  });
+
+  it.each([
+    {
+      providerId: 'openai',
+      parentId: 'auto:openai',
+      parentName: 'OpenAI',
+      parentModel: 'gpt-6.3-astra',
+      wireModel: 'chatgpt/gpt-6.3-astra',
+      displayName: 'GPT-6.3 Astra',
+      sources: ['openai', 'byok'],
+    },
+    {
+      providerId: 'xai',
+      parentId: 'auto:xai',
+      parentName: 'xAI',
+      parentModel: 'grok-4',
+      wireModel: 'xai/grok-4',
+      displayName: 'Grok 4',
+      sources: ['xai', 'byok'],
+    },
+  ])('shows the smart routing source count for bridge-prefixed route model $wireModel', async ({
+    providerId,
+    parentId,
+    parentName,
+    parentModel,
+    wireModel,
+    displayName,
+    sources,
+  }) => {
+    const providers = [
+      {
+        id: providerId,
+        name: `${parentName} subscription`,
+        source: 'builtin' as const,
+        agents: ['claude-code' as const],
+        connected: true,
+        auth: { method: 'oauth' as const },
+        routing: { 'claude-code': {} },
+        models: {
+          'claude-code': [
+            { id: wireModel, name: displayName, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' },
+          ],
+        },
+      },
+      {
+        id: 'byok',
+        name: 'BYOK fixture',
+        source: 'user' as const,
+        agents: ['claude-code' as const],
+        connected: true,
+        auth: { method: 'api-key' as const },
+        routing: { 'claude-code': {} },
+        models: {
+          'claude-code': [
+            { id: `byok/${parentModel}`, name: displayName, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' },
+          ],
+        },
+      },
+    ];
+    providersRef.providers = providers;
+    const parent = { id: parentId, name: parentName, model: parentModel };
+    const selection = { type: 'route', id: `src:${parentModel}` } as const;
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [
+        {
+          id: parent.id,
+          name: parent.name,
+          strategy: 'order',
+          auto: true,
+          sources: sources.map((id) => ({ providerId: id })),
+        },
+      ],
+      routes: [
+        {
+          id: selection.id,
+          name: displayName,
+          strategy: 'order',
+          parent,
+          candidates: [
+            { agentKind: 'cc', providerId, model: wireModel },
+            { agentKind: 'cc', providerId: 'byok', model: `byok/${parentModel}` },
+          ],
+        },
+      ],
+    };
+    renderSelector({
+      modelId: wireModel,
+      vendorKey: 'cc',
+      currentProviderId: providerId,
+      unifiedPanel: true,
+      onUnifiedSelect: vi.fn(),
+      modelGroups: { config, active: selection, onSelect: vi.fn(), onPickMerged: vi.fn() },
+    });
+    await openDropdown();
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes(`sroute:${parentId}`));
+    expect(row).toBeDefined();
+    expect(within(row!).getByText(`智能路由 · ${sources.length} 个来源`)).toBeTruthy();
   });
 
   it.each([
@@ -2551,6 +2849,23 @@ describe('saved user routes', () => {
     });
     expect(onSelectEffort).not.toHaveBeenCalled();
   });
+});
+
+describe('saved user routes across windows', () => {
+  type DraftWindow = typeof import('@/state/newMakerDraft');
+  let win1: DraftWindow;
+  let win2: DraftWindow;
+
+  beforeAll(async () => {
+    const loadDraftWindow = () => {
+      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
+      vi.resetModules();
+      return import('@/state/newMakerDraft');
+    };
+
+    win1 = await loadDraftWindow();
+    win2 = await loadDraftWindow();
+  });
 
   it('keeps another window’s pinned same-device ACP selection when a stale window adjusts effort from the merged ACP capsule shortcut', async () => {
     const ownerId = 'owner-dual-window-acp-capsule-pin';
@@ -2599,14 +2914,6 @@ describe('saved user routes', () => {
       }],
     };
 
-    const loadDraftWindow = async () => {
-      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
-      vi.resetModules();
-      return import('@/state/newMakerDraft');
-    };
-
-    const win1 = await loadDraftWindow();
-    const win2 = await loadDraftWindow();
     try {
       window.localStorage.clear();
       win1.__resetForTest();

@@ -18,6 +18,11 @@ export type BotCapabilityEntry = {
   cindyOfficial?: boolean;
   missing?: boolean;
 };
+export type BotCapabilityCatalog = Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> & {
+  personalFailed?: boolean;
+  retriedPersonal?: BotCapabilityEntry[];
+  unconfirmed?: Partial<Record<BotCapabilityKind, boolean>>;
+};
 
 type Bots = NonNullable<Window['electronAPI']['localDb']>['bots'];
 type VoiceApi = Window['electronAPI']['voiceConversation'];
@@ -41,7 +46,10 @@ export interface BotSettingsTarget {
     chooseAvatar(botId: string, avatarImageBase64?: string): Promise<BotProfile | null>;
     retryInvitation(botId: string): Promise<void>;
   };
-  lifecycle: { run(request: BotLifecycleActionRequest): Promise<BotLifecycleActionResult> };
+  lifecycle: {
+    supportsKeepLocalProject?: boolean;
+    run(request: BotLifecycleActionRequest): Promise<BotLifecycleActionResult>;
+  };
   useModelDefaults(): BotModelDefaults;
   useHiddenVendors(): MakerVendor[];
   useRoster(): ReadonlyArray<{ id: string; name: string; status?: string }>;
@@ -49,7 +57,8 @@ export interface BotSettingsTarget {
   skills: Bots['skills'] | null;
   history: { search(body: { botId: string; query: string; limit: number }): Promise<ConversationSearchResponse> };
   capabilities: {
-    load(bot: BotProfile, modelChain: BotModelRoute[], isCurrent: () => boolean): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>>;
+    load(bot: BotProfile, modelChain: BotModelRoute[], isCurrent: () => boolean): Promise<BotCapabilityCatalog>;
+    loadPersonal?(botId: string): Promise<BotCapabilityEntry[]>;
     watch(bot: BotProfile, refresh: () => void): () => void;
   };
   channels: {

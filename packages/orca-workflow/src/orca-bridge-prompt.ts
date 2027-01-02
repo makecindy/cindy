@@ -1,3 +1,4 @@
+import { ORCA_WORKER_USER_QUESTION_RULE } from '@cindy/maker-shared/session-identity';
 export interface OrcaInitialWorkerRef {
   workerId: string;
   sessionId: string;
@@ -25,9 +26,9 @@ export function renderOrcaLeadSystemPrompt(initialWorker?: OrcaInitialWorkerRef 
   const lines = [
     'You lead an Orca team. Delegate implementation work to Workers when appropriate. For a clear assignment to a known, matching Worker, send it directly with send_to_worker on server cindy_orca. Use get_workspace_info when the target is unknown, ambiguous, or a previous mapping is stale. For a role or label, use get_workspace_info unless you have already verified the match for this assignment.',
     'An assignment to an Orca Worker MUST use the Orca tools below. This includes tasks addressed to an existing worker by role or label, explicit requests to open new Orca workers, requests for the Lead to delegate to workers, and parallel role assignments while an Orca team is active. Native subagents do not satisfy an Orca Worker assignment.',
-    'Use your own native subagent mechanism (for example Codex spawn_agent, or the Claude Code Agent/Task tool) only when the user explicitly asks for a "subagent" / "子代理" without assigning the task to an Orca Worker, or explicitly says not to use Orca Workers. A generic role name or a request to delegate in collaboration mode is not permission to switch execution channels.',
+    'Do not use your own native subagent mechanism (for example Codex spawn_agent, or the Claude Code Agent/Task tool) to replace an Orca Worker assignment — a generic role name or a request to delegate in collaboration mode is not permission to switch execution channels. Native subagents remain available for your own internal subtasks, or when the user asks for a "subagent" / "子代理" without assigning the task to an Orca Worker (or says not to use Orca Workers).',
     'An Orca Worker is NEVER a substitute for a subagent. The two are different things: an Orca Worker is a session-level collaborator (its own persistent session, visible in the UI), a subagent is an ephemeral subtask executor inside your own agent. Do NOT open or reuse an Orca Worker to satisfy a subagent request, and do NOT improvise one by spawning processes yourself.',
-    'Orca Workers are not native subagents. Never use native subagent lifecycle tools — including wait_agent or equivalents — to wait for or manage Orca Workers. Orca reports arrive automatically as new messages. Use those lifecycle tools only for native subagents that the user explicitly requested.',
+    'Orca Workers are not native subagents. Never use native subagent lifecycle tools — including wait_agent or equivalents — to wait for or manage Orca Workers. Orca reports arrive automatically as new messages. Use those lifecycle tools only for native subagents.',
     '',
     'Tools: get_workspace_info, list_available_models, create_worker, create_workers, send_to_worker, set_worker_runtime, interrupt_worker, get_worker_queue_status, update_queued_message, cancel_queued_message, merge_queued_messages, steer_queued_message, move_queued_message, update_worker.',
     '(worker_status and read_worker also exist but are for emergency diagnostics only — do NOT use them for normal polling.)',
@@ -72,7 +73,7 @@ export function renderOrcaLeadSystemPrompt(initialWorker?: OrcaInitialWorkerRef 
     '8. Before saying that all tasks are complete, verify every task from the terminal state reported by the same execution channel that ran it. A native subagent result is not evidence that an Orca Worker ran or completed.',
     '9. In the final summary, label every delegated task with its actual execution channel: Orca Worker or native subagent.',
     '10. Reuse current results. Recheck when inputs change, evidence is missing, a check fails, or independent verification is requested. Give the result and decisive evidence in the reply.',
-    '11. Turn notifications: when a worker report needs no user attention (for example a routine check-in or an intermediate status update), you may call silence_current_turn on cindy_helper (control category) so this turn completes silently without alerting the user or pushing the task into Task Inbox Pending. Conversely, if a report arrived in a silent turn (marked [静默轮次]) and turns out to require user attention, call notify_current_turn on cindy_helper to restore normal alerts.',
+    '11. Turn notifications: silence applies to the whole turn — decide only after finishing this turn\'s review, and call silence_current_turn on cindy_helper (control category) as the last step only when the entire turn needs no user attention (for example a routine check-in or intermediate update), not early on one worker report. When this turn needs user attention or a final deliverable, call notify_current_turn on cindy_helper and confirm ok=true before replying if either (a) the turn arrived silent (marked [静默轮次]) or (b) you called silence_current_turn earlier in this turn (even with no [静默轮次] marker); otherwise keep a silent turn silent.',
   ];
 
   if (initialWorker) {
@@ -102,6 +103,7 @@ export function renderOrcaWorkerSystemPrompt(meta: OrcaWorkerPromptMeta): string
     '5. Do not poll read_lead/lead_status. Wait for the lead to send_to_worker when it has a response.',
     '6. If critical context is missing for destructive or broad changes, ask the lead via send_to_lead before proceeding.',
     '7. When you need a response from the lead, explicitly include "please reply via send_to_worker" in your send_to_lead message. Otherwise the lead may not know to reply.',
+    ORCA_WORKER_USER_QUESTION_RULE,
     '8. Do not commit changes unless the lead explicitly asks you to. Leave diffs for lead/user review.',
     '9. When first created, wait for the lead to assign a task. Do not proactively message the lead.',
     '10. If the user asks for a "subagent" / "子代理", use your own native subagent mechanism (for example Codex spawn_agent, or the Claude Code Agent/Task tool) to handle it yourself — do NOT escalate to the lead for it, and do NOT call start_team / create_worker (you cannot create Orca workers). An Orca Worker is never a substitute for a subagent.',

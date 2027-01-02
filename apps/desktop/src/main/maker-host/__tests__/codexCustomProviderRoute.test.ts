@@ -13,6 +13,7 @@ import {
   crossesCodexAppliedCustomProviderIdentity,
   deriveCodexCustomProviderRoutes,
   hasCodexAppliedCustomProviderCapability,
+  isAppliedCodexCustomProviderIdentity,
   isCodexCustomProviderNamespacePath,
   parseCodexCustomProviderPath,
   relativeProviderRequestPath,
@@ -250,6 +251,22 @@ describe('Codex custom Provider identity', () => {
     expect(perProviderSignature).not.toContain('fake-token');
   });
 
+  it('skips model catalog construction when Codex image generation is off', () => {
+    const config: CustomProviderConfig = {
+      id: 'provider-alpha',
+      name: 'Text only',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://provider.example/v1',
+          get models(): never {
+            throw new Error('Unexpected model catalog read');
+          },
+        },
+      },
+    };
+    expect(codexCustomProviderConfigSignature(config)).toBe('');
+  });
+
   it('signs only fields that affect the generic Codex route or capability', () => {
     const config: CustomProviderConfig = {
       id: 'provider-alpha',
@@ -371,6 +388,55 @@ describe('Codex custom Provider identity', () => {
     );
     expect(relativeProviderRequestPath('https://provider.example/v1', '//evil')).toBeNull();
   });
+
+  it('backfills supportsResponsesCustomTools: false for provider-level Responses models without per-model routes', () => {
+    const provider = customProvider();
+    const routes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(routes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBe(false);
+
+    provider.routing.codex!.supportsResponsesCustomTools = true;
+    const explicitRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(explicitRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBe(true);
+
+    provider.routing.codex!.supportsResponsesCustomTools = undefined;
+    provider.routing.codex!.authStrategy = 'oauth-passthrough';
+    const oauthRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(oauthRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBeUndefined();
+  });
+
+  it('backfills supportsResponsesCustomTools: false for frozen per-model Responses overrides on chat defaults', () => {
+    const provider = buildUserProvider({
+      id: 'chat-default-imagegen',
+      name: 'Chat Default Imagegen',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://provider.example/v1',
+          wireProtocol: 'openai-chat',
+          supportsImageGeneration: true,
+          models: [{
+            id: 'sensenova-6.9-flash',
+            name: 'SenseNova',
+            route: { baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-responses' },
+          }],
+        },
+      },
+    });
+    const routes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(routes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBe(false);
+
+    provider.routing.codex!.supportsResponsesCustomTools = true;
+    const explicitRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(explicitRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBe(true);
+
+    const orgProvider = {
+      ...provider,
+      id: 'byok-org-imagegen',
+      source: 'organization' as const,
+      routing: { ...provider.routing, codex: { ...provider.routing.codex!, supportsResponsesCustomTools: undefined } },
+    };
+    const orgRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [orgProvider] });
+    expect(orgRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBeUndefined();
+  });
 });
 
 
@@ -386,6 +452,29 @@ describe('scoped Host capabilities', () => {
       expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(true);
       releaseNew();
       expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(false);
+    } finally {
+      releaseOld();
+      releaseNew();
+    }
+  });
+
+  it('recognizes scoped-only applied custom Provider identities until their Host retires', () => {
+    const routes = deriveCodexCustomProviderRoutes(catalog());
+    const identity = routes[0]!.modelProviderId;
+    const releaseOld = registerCodexScopedCustomProviderRoutes('scoped:1', routes);
+    const releaseNew = registerCodexScopedCustomProviderRoutes('scoped:2', routes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(true);
+      expect(isAppliedCodexCustomProviderIdentity('cindy_gateway')).toBe(false);
+      expect(isAppliedCodexCustomProviderIdentity(null)).toBe(false);
+      releaseOld();
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(true);
+      releaseNew();
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(false);
+
+      setCodexAppliedCustomProviderRoutes(routes);
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(true);
     } finally {
       releaseOld();
       releaseNew();

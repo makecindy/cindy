@@ -247,13 +247,21 @@ it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in pi
 it('keeps a supplier that needs an upstream application visible but locked out of routing and defaults', () => {
   const upstreamAccess = { state: 'requires_application' as const, reason: 'not_listed' as const,
     applyUrl: 'https://apply.example.test/22' };
+  const upstreamGuide = { hint: 'Complete onboarding', description: 'Check the onboarding steps.' };
+  const pluginModel = { ...chatModel, id: 'byok-a/plugin', agents: [], perAgent: {},
+    pluginEngine: { wireProtocol: 'anthropic-messages' as const } };
+  const pluginEngine = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
   const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
-    models: [chatModel], upstreamAccess }, credential });
+    models: [chatModel, pluginModel, imageModel], upstreamAccess, upstreamGuide, pluginEngine }, credential });
   const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
     models: [{ ...chatModel, id: 'byok-b/chat' }] }, credential: { ...credential, providerId: 'byok-b' } });
   expect(locked.models.pi).toEqual([expect.objectContaining({
-    id: 'byok-a/chat', availability: 'requires_payment', upstreamAccess,
+    id: 'byok-a/chat', availability: 'requires_payment', upstreamAccess, upstreamGuide,
   })]);
+  expect(locked.byokPluginModels?.[0]).toMatchObject({
+    id: 'byok-a/plugin', availability: 'requires_payment', upstreamAccess, upstreamGuide,
+  });
+  expect(locked.imageModels?.[0]).not.toHaveProperty('upstreamGuide');
   expect(isModelSelectableForNewRoute(locked.models.pi![0]!)).toBe(false);
   expect(open.models.pi?.[0]).not.toHaveProperty('upstreamAccess');
   expect(open.models.pi?.[0]?.availability).toBeUndefined();
@@ -296,4 +304,39 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
   ]);
   expect(priceOf(free.id)).toEqual({ kind: 'free' });
   expect(priceOf(unknown.id)).toBeNull();
+});
+
+it('preserves the original list price and discount for an enterprise media model', () => {
+  const media = {
+    id: 'byok-a/draw',
+    name: 'Draw',
+    mode: 'image_generation' as const,
+    nativeApi: 'tokenhub-gn-image',
+    modalities: { input: ['text'], output: ['image'] },
+    currency: 'CNY' as const,
+    inputCostPerToken: 0.00001,
+    costDiscount: 0.2,
+  };
+  const provider = {
+    ...buildByokProvider({ provider: { id: 'byok-a', name: 'Enterprise', connectionRevision: 1, models: [] }, credential }),
+    byokMediaModels: [media],
+    connected: true,
+  };
+  const presentation = resolveModelPricePresentation({
+    providerId: 'byok-a',
+    modelId: media.id,
+    agent: 'claude-code',
+    providers: [provider],
+    gatewayPricing: null,
+    referencePricing: null,
+  });
+  expect(presentation?.kind).toBe('priced');
+  if (presentation?.kind !== 'priced') throw new Error('missing enterprise media price');
+  expect(presentation.current.inputPerMtok).toBeCloseTo(8);
+  expect(presentation.original?.inputPerMtok).toBeCloseTo(10);
+  expect(presentation.discount).toBeCloseTo(0.2);
+  expect(modelPriceDetailRows(presentation.current, presentation.original)).toEqual([
+    { kind: 'input', value: '¥8', originalValue: '¥10' },
+    { kind: 'output', value: '¥8', originalValue: '¥10' },
+  ]);
 });

@@ -32,6 +32,27 @@ const schedule: Schedule = {
 
 afterEach(cleanup);
 
+describe('TaskListCell project promotion', () => {
+  it.each([
+    ['script', false],
+    ['agent', true],
+    [undefined, true],
+  ] as const)('shows the promotion action for mode %s: %s', async (executionMode, expected) => {
+    render(createElement(TaskListCell, {
+      schedule: { ...schedule, workingDir: '/repo', workspaceKind: 'project', executionMode },
+      selected: false,
+      onSelect: vi.fn(),
+      onDuplicate: vi.fn(),
+      onPromoteToProject: vi.fn(),
+    }));
+
+    fireEvent.contextMenu(screen.getByText(schedule.name));
+    await screen.findByRole('menuitem', { name: 'scheduler.cell.menu.duplicate' });
+    const promote = screen.queryByRole('menuitem', { name: 'scheduler.list.promote.menu' });
+    expect(promote !== null).toBe(expected);
+  });
+});
+
 describe('TaskListCell 立即运行按钮', () => {
   it('点运行的同时选中该任务(打开其运行历史)并 fire runNow', () => {
     const onSelect = vi.fn();
@@ -156,5 +177,30 @@ describe('TaskListCell 并发等待提示', () => {
     );
     expect(screen.getByText('scheduler.cell.subtitlePaused')).toBeTruthy();
     expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, status: 'expired' },
+        selected: false,
+        onSelect: vi.fn(),
+        deferredForSession: { count: 3, firstAt: Date.now() - 600_000 },
+      }),
+    );
+    expect(screen.getByText(/scheduler.deadline.expired/)).toBeTruthy();
+    expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
+  });
+});
+
+describe('TaskListCell 重命名输入法 Escape', () => {
+  it('keeps draft on composing Escape, then closes after composition ends', () => {
+    const onRename = vi.fn();
+    render(createElement(TaskListCell, { schedule, selected: false, onSelect: vi.fn(), onRename }));
+    fireEvent.doubleClick(screen.getByText(schedule.name));
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    fireEvent.change(input, { target: { value: '新任务名' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect.soft(screen.queryByRole('textbox')).toBe(input); expect.soft(input.value).toBe('新任务名'); expect.soft(onRename).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('textbox')).toBeNull(); expect(onRename).not.toHaveBeenCalled();
   });
 });

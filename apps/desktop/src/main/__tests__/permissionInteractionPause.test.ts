@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
 import { pendingInteractionResolvers, hasCurrentPendingChoice } from '../maker-ipc/pendingInteractionRegistry.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { submitIpcQuestionAnswer } from '../maker-ipc/asyncQuestionInput.js';
 import { createTurnNotificationRegistry } from '../maker-ipc/turnNotificationState.js';
 import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
 import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
@@ -11,7 +12,11 @@ import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermiss
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
 import { migratedDecisionResolver } from '../maker-ipc/sessionExecutionActions';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
-import { attributeSubmittedCard, completeSharedProviderTrustDecision } from '../maker-ipc/interactionResolveOrigin';
+import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
+  attributeSubmittedCard,
+  completeSharedProviderTrustDecision,
+} from '../maker-ipc/interactionResolveOrigin';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
@@ -19,7 +24,7 @@ const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.ES2022, t
 const names = new Set([
   'installDesktopInteractionListener', 'wakePresetSilentTurnForInteraction', 'clearPendingInteraction', 'publishWorkerQuestionState', 'hasPendingWorkerQuestion',
   'schedulePendingPermissionTimeout',
-  'resolvePendingInteraction', 'cancelPendingInteraction', 'defaultDecisionForPending',
+  'resolvePendingInteraction', 'cancelPendingInteraction', 'reconcilePendingAsyncQuestionNotPending', 'defaultDecisionForPending',
   'cleanupPendingAgentInteractionsForSession', 'takePendingInteractionsForSession',
   'bindSharedPermission', 'broadcastToAllWindows', 'sendToLocalMakerWindows', 'getPendingInteractionsForSession',
 ]);
@@ -52,7 +57,8 @@ if (!userActionSource) throw new Error('User action callback missing');
 const compiled = ts.transpileModule(`${functions.join('\n')}
 setSharedTaskInteractionReader(${interactionReaderSource});
 return { install: installDesktopInteractionListener,
-  answer: resolvePendingInteraction, cleanup: cleanupPendingAgentInteractionsForSession,
+  answer: resolvePendingInteraction, reconcile: reconcilePendingAsyncQuestionNotPending,
+  cleanup: cleanupPendingAgentInteractionsForSession,
   take: takePendingInteractionsForSession, broadcast: broadcastToAllWindows,
   userAction: ${userActionSource}, resolveFromIpc: ${resolveHandlerSource} };`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -78,12 +84,15 @@ function harness() {
   const emptyBridge = { pendingSnapshots: () => [] };
   const deps = {
     maker: { getSession: () => ({ submitAsyncQuestionAnswer: vi.fn(async () => true) }) },
+    submitIpcQuestionAnswer,
+    isDeviceLinkInvoke: () => Boolean(sharedTask),
     createSharedPermission, guardSharedPermissionAnswer,
     getDeviceLinkInvokeContext: () => ({ sharedTask }),
     assertSharedTaskInteractionResolveCurrent,
     setSharedTaskInteractionReader,
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
+    assertPluginInstallAlwaysAllowDecisionOrigin,
     completeSharedProviderTrustDecision,
     issueConfirmBridge: emptyBridge,
     mcpSetupBridge: emptyBridge, renameSessionsConfirmBridge: emptyBridge,
@@ -92,6 +101,7 @@ function harness() {
     getInputHandoffService: () => undefined,
     usageLimitAutoResume: { noteUserAction: vi.fn() },
     networkRecoveryAutoResume: { noteUserAction: vi.fn() },
+    cancelCoveredStartupContinuation: vi.fn(),
     scheduleBotRemoteResourceChangedForSession: vi.fn(),
     pendingInteractionResolvers: entries,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
@@ -124,6 +134,7 @@ function harness() {
   const runtime = new Function(...Object.keys(deps), compiled)(...Object.values(deps)) as {
     install: (session: InteractionSession) => void;
     answer: (id: string, decision: InteractionDecision) => boolean;
+    reconcile: (sessionId: string, requestId: string) => boolean;
     cleanup: (id: string, reason: string) => void;
     take: (id: string) => Array<{ resolve: (decision: InteractionDecision) => void; sharedPermission?: SharedPermission }>;
     resolveFromIpc: (event: unknown, id: string, decision: InteractionDecision) => Promise<{ accepted: boolean }>;
@@ -244,6 +255,23 @@ it.each(['permission', 'ask_user_question', 'plan_review'] as const)('retires no
   h.setPaused('task', false);
   await expect(h.resolveFromIpc({}, 'request', decision)).resolves.toEqual({ accepted: true });
   await expect(pending.promise).resolves.toEqual(decision);
+  expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
+});
+
+it('reconciles a stale async question through the live cancellation path', async () => {
+  const h = harness();
+  const pending = h.request('question', 'task', 'ask_user_question', undefined, undefined, false, 'async');
+
+  expect(h.reconcile('task', 'question')).toBe(true);
+  await expect(pending.promise).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
+  expect(h.entries.has('question')).toBe(false);
+  expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ sessionId: 'task' }),
+    'question',
+    'resolved',
+    'deny',
+    expect.objectContaining({ dismissed: true }),
+  );
   expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
 });
 

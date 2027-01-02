@@ -31,6 +31,40 @@ describe('isExplicitFailedToolResult', () => {
 });
 
 describe('collectGeneratedFiles', () => {
+  it('does not promote failed or unpaired results to delivered files', () => {
+    const content = JSON.stringify({ ok: true, xdt_delivered_files: [{ url: 'xdt-file://open?path=%2Fexports%2Fa.pdf' }] });
+    expect(collectGeneratedFiles([
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'failed' },
+      { role: 'tool_result', toolUseId: 'failed', content, toolResultIsError: true },
+      { role: 'tool_result', toolUseId: 'orphan', content },
+    ], WORKDIR)).toEqual([]);
+  });
+
+  it('leads with explicit originals in delivery order and keeps other downloaded files', () => {
+    const a = { url: 'xdt-file://local/?path=%2Fwork%2Fa.pdf' };
+    const b = { url: 'xdt-file://local/?path=%2Fwork%2Fb.docx' };
+    const c = { url: 'xdt-file://local/?path=%2Fwork%2Fc.zip' };
+    const refs = collectGeneratedFiles([
+      { ...toolUse('mcp:cindy:ghost_call', {}), toolUseId: 'save' },
+      { role: 'tool_result', toolUseId: 'save', content: JSON.stringify({ ok: true, xdt_saved_files: [a, b] }) },
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'send' },
+      { role: 'tool_result', toolUseId: 'send', content: JSON.stringify({ ok: true, xdt_delivered_files: [c, { ...a, title: 'Report' }] }) },
+    ], WORKDIR);
+    expect(refs.map(file => file.name)).toEqual(['c.zip', 'a.pdf', 'b.docx']);
+    expect(refs[1]).toMatchObject({ delivered: true, displayTitle: 'Report' });
+  });
+
+  it('shows a file once when it is copied as ./name and then delivered', () => {
+    const refs = collectGeneratedFiles([
+      { ...toolUse('Bash', { command: 'cp /media/original.svg "./apple.svg"' }), toolUseId: 'copy' },
+      { role: 'tool_result', toolUseId: 'copy', content: '' },
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'send' },
+      { role: 'tool_result', toolUseId: 'send', content: JSON.stringify({ ok: true,
+        xdt_delivered_files: [{ url: `xdt-file://open?path=${encodeURIComponent(`${WORKDIR}/apple.svg`)}`, title: 'Apple' }] }) },
+    ], WORKDIR);
+    expect(refs).toEqual([expect.objectContaining({ path: `${WORKDIR}/apple.svg`, delivered: true, displayTitle: 'Apple' })]);
+  });
+
   it.each(['Write', 'write'])('retains the generated ACP %s target across repeated compaction', toolName => {
     const path = '/work/report.txt ';
     const input = { file_path: '/work/other.txt', content: 'x'.repeat(10000) };
@@ -553,6 +587,72 @@ describe('collectGeneratedFiles', () => {
     expect(files).toHaveLength(1);
     expect(files[0].source).toBe('tool');
   });
+
+  it('dedupes delivered Windows drive files across C:/, c:/, and C:\\ URL forms without merging other drives or changing POSIX', () => {
+    const delivered = collectGeneratedFiles(
+      [
+        { role: 'tool_use', toolName: 'Write', toolUseId: 'w1', toolInput: { file_path: 'C:\\work\\report.pdf', content: 'ok' } },
+        { role: 'tool_result', toolUseId: 'w1', content: 'ok' },
+        { role: 'tool_use', toolName: 'mcp__cindy__deliver_files', toolUseId: 'd1', toolInput: {} },
+        {
+          role: 'tool_result',
+          toolUseId: 'd1',
+          content: JSON.stringify({
+            ok: true,
+            xdt_delivered_files: [
+              { url: 'xdt-file:///C:/work/report.pdf', title: 'Report' },
+              { url: 'xdt-file:///c:/work/report.pdf', title: 'Report' },
+              { url: 'xdt-file://open?path=C%3A%5Cwork%5Creport.pdf', title: 'Report' },
+              { url: 'xdt-file:///D:/work/report.pdf', title: 'Other Drive' },
+            ],
+          }),
+        },
+      ],
+      'C:\\work',
+    );
+    expect(delivered).toHaveLength(2);
+    expect(delivered.map((file) => file.displayTitle)).toEqual(['Report', 'Other Drive']);
+    expect(delivered.every((file) => file.delivered === true)).toBe(true);
+
+    const saved = collectGeneratedFiles(
+      [
+        { role: 'tool_use', toolName: 'Write', toolUseId: 'w2', toolInput: { file_path: 'C:\\work\\saved.pdf', content: 'ok' } },
+        { role: 'tool_result', toolUseId: 'w2', content: 'ok' },
+        { role: 'tool_use', toolName: 'mcp__cindy__ghost_call', toolUseId: 'g1', toolInput: {} },
+        {
+          role: 'tool_result',
+          toolUseId: 'g1',
+          content: JSON.stringify({
+            ok: true,
+            xdt_saved_files: [{ url: 'xdt-file:///C:/work/saved.pdf' }],
+          }),
+        },
+      ],
+      'C:\\work',
+    );
+    expect(saved).toHaveLength(1);
+    expect(saved[0].path).toBe('C:/work/saved.pdf');
+
+    const posix = collectGeneratedFiles(
+      [
+        { role: 'tool_use', toolName: 'Write', toolUseId: 'w3', toolInput: { file_path: '/Users/me/report.pdf', content: 'ok' } },
+        { role: 'tool_result', toolUseId: 'w3', content: 'ok' },
+        { role: 'tool_use', toolName: 'mcp__cindy__deliver_files', toolUseId: 'd2', toolInput: {} },
+        {
+          role: 'tool_result',
+          toolUseId: 'd2',
+          content: JSON.stringify({
+            ok: true,
+            xdt_delivered_files: [{ url: 'xdt-file:///Users/me/report.pdf', title: 'POSIX Report' }],
+          }),
+        },
+      ],
+      '/Users/me',
+    );
+    expect(posix).toHaveLength(1);
+    expect(posix[0].path).toBe('/Users/me/report.pdf');
+    expect(posix[0].delivered).toBe(true);
+  });
 });
 
 describe('extractCommandOutputPathCandidates', () => {
@@ -658,6 +758,9 @@ describe('extractCommandOutputPathCandidates', () => {
       'report.txt',
     ]);
     expect(extractCommandOutputPathCandidates('cp source.txt report.txt')).toEqual(['report.txt']);
+    expect(extractCommandOutputPathCandidates(
+      'cp "/media/My Files/a.svg" "green.svg" && cp "/media/My Files/b.svg" red.svg && ls -l green.svg red.svg',
+    )).toEqual(['green.svg', 'red.svg']);
     expect(extractCommandOutputPathCandidates('copy source.txt report.txt')).toEqual([
       'report.txt',
     ]);

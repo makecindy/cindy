@@ -127,6 +127,48 @@ async function createHarness(overrides: Partial<HandoffProvisioningPorts> = {}) 
 }
 
 describe('handoffProvisioning', () => {
+  it.each(['lookup', 'bind'] as const)('ignores cancelled entries during admitted reconciliation (%s)', async phase => {
+    const sessionId = 'interrupted-recovery';
+    const creation = deferred<PrepareHandoffWorktreeResult>();
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    let admitted = true;
+    const assertCurrent = () => {
+      if (!admitted) throw new Error('lease revoked');
+    };
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: () => creation.promise,
+      readSessionLifecycle: async () => {
+        if (phase !== 'bind') {
+          started.resolve();
+          await resume.promise;
+        }
+        return { state: 'active' };
+      },
+      getRegisteredWorktree: () => phase === 'bind' ? makeMeta(sessionId) : null,
+      bindWorktreeToSession: async (_id, _meta, check) => {
+        started.resolve();
+        await resume.promise;
+        check?.();
+      },
+    });
+    await h.service.beginProvisioning({ sessionId, baseRepo: '/repo', workingDir: '/repo', assertCurrent });
+    admitted = false;
+    creation.resolve({ ok: false, message: 'interrupted' });
+    await h.service.whenIdle(sessionId);
+    admitted = true;
+    const recovery = h.service.reconcileForCurrentOwner(assertCurrent);
+    await started.promise;
+    h.service.cancelProvisioning(sessionId);
+    resume.resolve();
+    await recovery;
+    expect(h.locks.get(sessionId)).toBe(false);
+    expect(h.service.getSnapshot(sessionId)).toBeNull();
+    expect(h.queuedWorkdirs.has(sessionId)).toBe(false);
+    await expect(fs.stat(path.join(h.userDataDir, 'worktree-provisioning.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('completes fast-path success within threshold without emitting provisioning UI flicker', async () => {
     const h = await createHarness();
     const outcome = await h.service.beginProvisioning({
@@ -191,6 +233,8 @@ describe('handoffProvisioning', () => {
       status: 'provisioning',
       name: 'eager-turing',
     });
+    expect(h.service.listRunningAndProvisioningSessionIds(['another-task'])).toEqual(new Set(['another-task', 's-slow']));
+    expect(h.service.listRunningAndProvisioningSessionIds(['s-slow', 'another-task'])).toEqual(new Set(['s-slow', 'another-task']));
 
     const meta = makeMeta('s-slow', '/repo/.cindy-worktrees/eager-turing', [
       'Unity Client/Library/ was skipped because the Unity versions differ',
@@ -204,6 +248,7 @@ describe('handoffProvisioning', () => {
     expect(h.locks.get('s-slow')).toBe(false);
     expect(h.service.isBlocked('s-slow')).toBe(false);
     expect(h.service.getSnapshot('s-slow')).toBeNull();
+    expect(h.service.listRunningAndProvisioningSessionIds(['another-task'])).toEqual(new Set(['another-task']));
     expect(h.changes.at(-1)).toEqual({ sessionId: 's-slow', snapshot: null });
   });
 
@@ -228,6 +273,24 @@ describe('handoffProvisioning', () => {
     createGate.resolve({ ok: true, sessionId: 's-busy', meta: makeMeta('s-busy') });
     await h.service.whenIdle('s-busy');
     expect(h.locks.get('s-busy')).toBe(false);
+  });
+
+  it('preserves the selected sparse profile through retry and rejects a full registration', async () => {
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>()
+      .mockResolvedValueOnce({ ok: false, message: 'checkout failed' })
+      .mockResolvedValueOnce({ ok: true, sessionId: 'sparse', meta: { ...makeMeta('sparse'), sparseProfile: 'docs' } });
+    let registered: WorktreeMeta | null = null;
+    const h = await createHarness({ createWorktree: create, isQueueBusy: async () => true, getRegisteredWorktree: () => registered });
+    await h.service.beginProvisioning({ sessionId: 'sparse', baseRepo: '/repo', workingDir: '/repo', sparseProfile: 'docs' });
+    await h.service.whenIdle('sparse');
+    registered = makeMeta('sparse');
+    expect(await h.service.retryProvisioning('sparse')).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(h.boundWorktrees.has('sparse')).toBe(false);
+    registered = null;
+    expect(await h.service.retryProvisioning('sparse')).toMatchObject({ ok: true });
+    await h.service.whenIdle('sparse');
+    expect(create.mock.calls.map(([req]) => req.sparseProfile)).toEqual(['docs', 'docs']);
+    expect(h.boundWorktrees.get('sparse')?.sparseProfile).toBe('docs');
   });
 
   it('keeps lock held on async failure, redacts secrets, and binds & unlocks on explicit retry', async () => {

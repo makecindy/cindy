@@ -1,0 +1,54 @@
+name: Comment guard
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: comment-guard-${{ github.event_name == 'schedule' && 'schedule' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  moderate:
+    if: >-
+      github.repository == 'makecindy/cindy' &&
+      github.ref == 'refs/heads/main' &&
+      (
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.comment.user.type == 'User' &&
+          !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR"]'), github.event.comment.author_association)
+        ) ||
+        (
+          github.event_name == 'issues' &&
+          github.event.issue.user.type == 'User' &&
+          !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR"]'), github.event.issue.author_association)
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/comment-guard.mjs
+            /scripts/comment-risk.mjs
+      - name: Inspect GitHub content
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/comment-guard.mjs

@@ -25,10 +25,18 @@ function unwrapLiteLlmInner(text: string): string {
   return stripped.length > 0 ? stripped : text;
 }
 
+const STRUCTURED_ENVELOPE_PREFIX_RE = /(?:[:·-]|\b[45]\d{2}[)\]]?)$/;
+
+function isStructuredEnvelopePrefix(prefix: string): boolean {
+  return !prefix || STRUCTURED_ENVELOPE_PREFIX_RE.test(prefix);
+}
+
 function embeddedErrorObject(text: string): unknown {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
+  const prefix = text.slice(0, start).trimEnd();
+  if (!isStructuredEnvelopePrefix(prefix)) return null;
   try {
     return JSON.parse(text.slice(start, end + 1));
   } catch {
@@ -61,12 +69,44 @@ function extractErrorMessage(value: unknown, depth = 0): string | null {
   );
 }
 
+function embeddedErrorArray(text: string): unknown[] | null {
+  const objectStart = text.indexOf('{');
+  if (objectStart < 0) return null;
+  const prefix = text.slice(0, objectStart).trimEnd();
+  if (!prefix.endsWith('[')) return null;
+  const start = prefix.length - 1;
+  if (!isStructuredEnvelopePrefix(prefix.slice(0, start).trimEnd())) return null;
+  const end = text.lastIndexOf(']');
+  if (end <= objectStart) return null;
+  try {
+    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function structuredProviderErrorMessage(raw: string): string | null {
   return raw.length > 64_000 ? null : extractErrorMessage(embeddedErrorObject(raw));
 }
 
+function hasEmbeddedErrorArrayDetails(raw: string): boolean {
+  if (raw.length > 64_000) return false;
+  const items = embeddedErrorArray(raw);
+  return (
+    items !== null &&
+    items.some(
+      (item) =>
+        typeof item === 'object' &&
+        item !== null &&
+        !Array.isArray(item) &&
+        extractErrorMessage(item) !== null,
+    )
+  );
+}
+
 export function hasProviderErrorDetails(raw: string): boolean {
-  return structuredProviderErrorMessage(raw) !== null;
+  return structuredProviderErrorMessage(raw) !== null || hasEmbeddedErrorArrayDetails(raw);
 }
 
 function hasMisleadingSafetyPluginOutputBlockWording(raw: string): boolean {

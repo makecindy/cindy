@@ -59,6 +59,10 @@ test('workspace and maintenance reads use the original SQLite profile and curren
   const status = await read();
   assert.equal(status.phase, 'none');
   assert.equal(status.canSchedule, false);
+  let schedulable = true;
+  assert.equal((await sources.status(id, () => homes, () => schedulable)).canSchedule, true);
+  schedulable = false;
+  assert.equal((await sources.status(id, () => homes, () => schedulable)).canSchedule, false);
   assert.deepEqual(await fs.readdir(ownerRoot), before);
   assert.ok(replies.every(check => check()));
   homes.setPersistedShadows([id]);

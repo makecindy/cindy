@@ -6,7 +6,9 @@ return async function readXaiProviderOAuthToken(
   options?: ProviderOAuthTokenReadOptions,
   providerId = 'xai',
 ): Promise<string | null> {
-  if (!options?.forceRefresh) return getGrokAccessToken(providerId);
+  if (!options?.forceRefresh) {
+    return getGrokAccessToken(providerId, options?.userInitiated ? { trigger: 'user' } : undefined);
+  }
 
   const staleToken = options.staleToken;
   if (!staleToken) return null;

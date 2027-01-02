@@ -1,8 +1,18 @@
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { compactToolCardResult } from '../../shared/toolResultPersistCap.js';
 import { openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  formatDbstatDiagnosticSummary,
+  inspectDatabaseFragmentation,
+  type DbstatDiagnosticSummary,
+} from './dbFragmentationDiagnostics.js';
+import { DB_SLIMMING_TOOL_RESULT_MIN_BYTES } from './dbSlimmingScan.js';
+import { clearAllChatCacheTables } from './worker/opHandlers/chatCacheTx.js';
+import { compactOfflineBotHistoryAndTranscripts } from './worker/opHandlers/toolResultCompactionTx.js';
 
 import type {
   DbSlimmingFailureReason,
@@ -682,6 +692,14 @@ async function createAndInstallCustomBackup(
   }
 }
 
+function captureStorageDiagnostics(dbFilePath: string): DbstatDiagnosticSummary | null {
+  try {
+    return formatDbstatDiagnosticSummary(inspectDatabaseFragmentation(dbFilePath, { topLimit: 8 }));
+  } catch {
+    return null;
+  }
+}
+
 function compactWorkingCopy(
   workPath: string,
   request: DbSlimmingRequestRecord,
@@ -689,6 +707,7 @@ function compactWorkingCopy(
 ): TargetCounts {
   const vacuumPath = `${workPath}.vacuum`;
   removeDatabaseFamily(vacuumPath);
+  const beforeDiagnostics = captureStorageDiagnostics(workPath);
   let db: Database.Database | null = createBetterSqliteDatabase(workPath, { fileMustExist: true });
   try {
     db.pragma('journal_mode = OFF');
@@ -766,6 +785,11 @@ function compactWorkingCopy(
       'list_preview_role',
       'list_message_count',
     ].filter((column) => sessionColumns.has(column));
+    let clearedChatCacheRows = 0;
+    let compactedToolResultRows = 0;
+    let compactedToolResultOriginalBytes = 0;
+    let prunedSubagentTranscriptRows = 0;
+    let prunedBotTranscriptRows = 0;
     reportProgress(options, 'cleaning', 44, true);
     const cleanup = activeDb.transaction(() => {
       if (messagesFtsDeleteTriggerSql) {
@@ -822,6 +846,17 @@ function compactWorkingCopy(
               AND (im_channel IS NULL OR im_channel = 'im')`,
         );
       }
+      const botSlimming = compactOfflineBotHistoryAndTranscripts(activeDb, {
+        compactedAt: Math.floor(request.scannedAt),
+        toolResultMinBytes: DB_SLIMMING_TOOL_RESULT_MIN_BYTES,
+        includeTempTargets: true,
+        extractDiagnostics: extractToolResultDiagnostics,
+        compactCardResult: compactToolCardResult,
+      });
+      compactedToolResultRows = botSlimming.compactedToolResultRows;
+      compactedToolResultOriginalBytes = botSlimming.compactedToolResultOriginalBytes;
+      prunedSubagentTranscriptRows = botSlimming.prunedSubagentTranscriptRows;
+      prunedBotTranscriptRows = botSlimming.prunedBotTranscriptRows;
       activeDb.exec(
         `DELETE FROM messages
           WHERE session_id IN (SELECT id FROM temp.db_slimming_targets)`,
@@ -922,6 +957,7 @@ function compactWorkingCopy(
           }
         }
       }
+      clearedChatCacheRows = clearAllChatCacheTables(activeDb);
       if (messagesFtsDeleteTriggerSql) activeDb.exec(messagesFtsDeleteTriggerSql);
     });
     cleanup();
@@ -943,7 +979,24 @@ function compactWorkingCopy(
     removeDatabaseFamily(workPath);
     renameWithRetry(vacuumPath, workPath);
     restrictDbFilePermissions(workPath);
-    return targetCounts;
+    const afterDiagnostics = captureStorageDiagnostics(workPath);
+    options.log.info('database slimming storage diagnostics', {
+      requestId: request.id,
+      clearedChatCacheRows,
+      compactedToolResultRows,
+      compactedToolResultOriginalBytes,
+      prunedSubagentTranscriptRows,
+      before: beforeDiagnostics,
+      after: afterDiagnostics,
+    });
+    return {
+      ...targetCounts,
+      messageCount:
+        targetCounts.messageCount
+        + clearedChatCacheRows
+        + compactedToolResultRows
+        + prunedBotTranscriptRows,
+    };
   } catch (error) {
     if (error instanceof DbSlimmingMaintenanceError) throw error;
     throw new DbSlimmingMaintenanceError('cleanup-failed', 'database cleanup failed', true, {
@@ -1029,6 +1082,11 @@ function pathExistsNoFollow(filePath: string): boolean {
   return lstatOrNull(filePath) !== null;
 }
 
+function isRegularFile(filePath: string): boolean {
+  const stat = lstatOrNull(filePath);
+  return stat !== null && !stat.isSymbolicLink() && stat.isFile();
+}
+
 function isNonEmptyRegularFile(filePath: string): boolean {
   const stat = lstatOrNull(filePath);
   return stat !== null && !stat.isSymbolicLink() && stat.isFile() && stat.size > 0n;
@@ -1094,8 +1152,12 @@ async function verifyInterruptedDisplacedRollback(
   if (request.phase === 'committed') throw new Error('committed cleanup has unexpected displaced recovery files');
   const displaced = displacedStagingBase(paths.work);
   const displacedExists = pathExistsNoFollow(displaced);
-  if (displacedExists && !isNonEmptyRegularFile(displaced)) {
-    throw new Error('displaced recovery database must be a non-empty regular file');
+  if (displacedExists && !(request.displacedRollbackVerified === true ? isRegularFile(displaced) : isNonEmptyRegularFile(displaced))) {
+    throw new Error(
+      request.displacedRollbackVerified === true
+        ? 'displaced recovery database must be a regular file'
+        : 'displaced recovery database must be a non-empty regular file',
+    );
   }
   assertNoPendingDatabaseSidecars(displaced, 'displaced recovery database');
   assertNoPendingDatabaseSidecars(paths.work, 'database cleanup working copy');

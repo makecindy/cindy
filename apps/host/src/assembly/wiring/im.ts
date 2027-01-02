@@ -32,6 +32,7 @@ export function wireIm(ports: ImServices) {
         assertDelivery: scope.assertDelivery,
       };
     },
+    officialFeishuSettings: () => ports.telegram?.officialFeishuSettings() ?? null,
     imBindings: {
       readOwner: ports.readSessionOwnerStamp,
       readDisplayName: () => ports.projectAuthState().user?.name ?? null,

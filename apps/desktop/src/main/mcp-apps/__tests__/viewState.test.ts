@@ -35,10 +35,12 @@ async function fixture(resourceSessionId?: string | null, caller = 'device:test'
   const read = vi.fn(async () => state);
   const save = vi.fn(async (value: ViewStateSnapshot) => { state = value.json === null ? null : JSON.parse(value.json); });
   const viewState = vi.fn(() => ({ read, save }));
+  const disposeDocument = vi.fn();
   const host = new McpAppsHost({
     localPluginEnvironment: () => undefined,
     owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => record, writeCard: async () => {}, authorizeTool: vi.fn(), sendMessage: vi.fn(),
+    disposeDocument,
     viewState,
   });
   hosts.push(host);
@@ -63,9 +65,9 @@ async function fixture(resourceSessionId?: string | null, caller = 'device:test'
     await vi.advanceTimersByTimeAsync(0);
     return result;
   };
-  const set = (id: number, value: unknown) => dispatch(doc.viewId, id, 'cindy/view-state/set', { state: value });
-  return { host, doc, open, initialize, dispatch, reply, set, read, save, viewState, config,
-    changeOwner() { owner = {}; }, connection };
+  const set = (id: number, value: unknown, viewId = doc.viewId) => dispatch(viewId, id, 'cindy/view-state/set', { state: value });
+  return { host, doc, open, initialize, dispatch, reply, set, read, save, viewState, config, disposeDocument,
+    changeOwner() { owner = {}; }, connection, getState: () => state };
 }
 it.each([null, 'task'])('does not offer card state to an independent resource (session %s)', async sessionId => {
   const f = await fixture(sessionId);
@@ -299,4 +301,357 @@ it('retained close writes the last valid state when a later queued state is over
   await f.host.teardown('renderer:1', 'task', f.doc.viewId, true);
   expect(f.save).toHaveBeenCalledOnce();
   expect(f.save.mock.calls[0][0].json).toBe(JSON.stringify({ version: 1, draft: 'valid' }));
+});
+
+it('releaseCaller flushes only the latest valid suspended cindy save once while detaching synchronously', async () => {
+  const f = await fixture(undefined, 'renderer:1');
+  await f.initialize();
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { version: 1, draft: 'first' });
+  await f.dispatch(f.doc.viewId, 3, 'tools/list', {});
+  await f.set(0, null);
+  await f.dispatch(f.doc.viewId, 4, 'ui/set-view-state', { state: { draft: 'wrong-method' } });
+  await f.dispatch(f.doc.viewId, 5, 'cindy/view-state/set', { state: { draft: 'extra-key' }, extra: true });
+  await f.set(6, { version: 1, draft: 'x'.repeat(70_000) });
+  const tools = vi.spyOn(f.connection, 'tools');
+  const closeConnection = vi.spyOn(f.connection, 'close');
+  const releasing = f.host.releaseCaller('renderer:1');
+  expect(f.disposeDocument).toHaveBeenCalledExactlyOnceWith(f.doc.viewId);
+  expect(() => f.host.context('renderer:1', 'task', f.doc.viewId, {})).toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await releasing;
+  expect(closeConnection).toHaveBeenCalledOnce();
+  expect(f.save).toHaveBeenCalledOnce();
+  expect(f.save.mock.calls[0][0]).toEqual({ json: null, bytes: 0 });
+  expect(tools).not.toHaveBeenCalled();
+  const next = await f.open();
+  expect((await f.initialize(next.viewId, 7)).result?.hostContext['cindy/view-state']).toBeNull();
+});
+
+it.each(['timeout', 'failure'] as const)('releaseCaller bounds suspended save %s at 1000ms and releases peer views', async mode => {
+  const f = await fixture(undefined, 'renderer:1');
+  const peer = await f.open();
+  const active = await f.open();
+  await f.initialize(f.doc.viewId, 1);
+  await f.initialize(peer.viewId, 2);
+  await f.initialize(active.viewId, 3);
+  const gate = deferred();
+  const persist = f.save.getMockImplementation()!;
+  let call = 0;
+  f.save.mockImplementation(snapshot => {
+    if (++call === 1) return mode === 'failure' ? Promise.reject(new Error('write failed')) : gate.promise;
+    return persist(snapshot);
+  });
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.host.setSuspended('renderer:1', 'task', peer.viewId, true);
+  await f.set(4, { draft: 'stuck' }, f.doc.viewId);
+  await f.set(5, { draft: 'peer-saved' }, peer.viewId);
+  let done = false;
+  const releasing = f.host.releaseCaller('renderer:1').then(() => { done = true; });
+  try {
+    expect(f.disposeDocument).toHaveBeenCalledTimes(3);
+    for (const id of [f.doc.viewId, peer.viewId, active.viewId])
+      expect(() => f.host.context('renderer:1', 'task', id, {})).toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.save).toHaveBeenCalledTimes(2);
+    if (mode === 'timeout') {
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await releasing;
+    expect(done).toBe(true);
+    expect(f.getState()).toEqual({ draft: 'peer-saved' });
+  } finally {
+    gate.resolve();
+    await Promise.allSettled([releasing]);
+  }
+});
+
+it('releaseCaller isolates a revoked view failure from a healthy peer view on the same caller', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
+  const owner = {};
+  const configs: Record<string, { id: string; url: string; transport: 'http' }> = {
+    bad: { id: 'bad', url: 'https://bad.invalid', transport: 'http' },
+    good: { id: 'good', url: 'https://good.invalid', transport: 'http' },
+  };
+  const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
+  const makeRecord = (serverId: string) => ({
+    version: 1 as const, serverId, serverRevision: appServerRevision(configs[serverId]),
+    resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] },
+  });
+  const records: Record<string, ReturnType<typeof makeRecord>> = {
+    cardBad: makeRecord('bad'),
+    cardGood: makeRecord('good'),
+  };
+  const makeConn = (serverId: string) => ({
+    getClient: async () => ({ getServerCapabilities: () => ({}) }),
+    tools: async () => [tool],
+    config: configs[serverId],
+    resource: async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '' }] } }),
+    listen: () => () => {},
+    close: async () => {},
+  }) as unknown as AppConnection;
+  const saved: Array<{ clientId: string; json: string | null }> = [];
+  const disposeDocument = vi.fn();
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner,
+    config: id => configs[id],
+    connection: cfg => makeConn(cfg.id),
+    readCard: async (_sessionId, clientId) => records[clientId],
+    writeCard: async () => {},
+    authorizeTool: vi.fn(),
+    sendMessage: vi.fn(),
+    disposeDocument,
+    viewState: (_owner, _sessionId, clientId) => ({
+      read: async () => null,
+      save: async snapshot => { saved.push({ clientId, json: snapshot.json }); },
+    }),
+  });
+  hosts.push(host);
+  const bad = await host.open('renderer:1', 'task', 'cardBad', {});
+  const good = await host.open('renderer:1', 'task', 'cardGood', {});
+  for (const [index, view] of [bad, good].entries()) {
+    await host.dispatch('renderer:1', 'task', view.viewId, {
+      jsonrpc: '2.0', id: index + 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'fixture', version: '1' }, appCapabilities: {} },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await host.dispatch('renderer:1', 'task', view.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    await vi.advanceTimersByTimeAsync(0);
+    await host.setSuspended('renderer:1', 'task', view.viewId, true);
+    await host.dispatch('renderer:1', 'task', view.viewId, {
+      jsonrpc: '2.0', id: index + 10, method: 'cindy/view-state/set', params: { state: { card: index } },
+    });
+  }
+  configs.bad.url += '/changed';
+  const releasing = host.releaseCaller('renderer:1');
+  expect(disposeDocument).toHaveBeenCalledTimes(2);
+  await releasing;
+  expect(saved).toEqual([{ clientId: 'cardGood', json: '{"card":1}' }]);
+});
+
+it.each([500, 1500, 2500])('reopening the same view during releaseCaller never lets a %dms old save overwrite newer state', async delayMs => {
+  const f = await fixture(undefined, 'renderer:1');
+  await f.initialize();
+  const gate = deferred();
+  const persist = f.save.getMockImplementation()!;
+  f.save.mockImplementationOnce(async snapshot => { await gate.promise; await persist(snapshot); });
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { version: 1, draft: 'old-draft' });
+  const releasing = f.host.releaseCaller('renderer:1');
+  const reopened = await f.open();
+  const initializing = f.initialize(reopened.viewId, 3);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.save).toHaveBeenCalledOnce();
+    expect(f.read).toHaveBeenCalledTimes(1);
+    if (delayMs > 1000) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await releasing;
+    }
+    if (delayMs <= 2000) {
+      await vi.advanceTimersByTimeAsync(delayMs > 1000 ? delayMs - 1000 : delayMs);
+      expect(f.read).toHaveBeenCalledTimes(1);
+      gate.resolve();
+      await releasing;
+      const init = await initializing;
+      expect(init.result?.hostContext['cindy/view-state']).toEqual({ version: 1, draft: 'old-draft' });
+      await f.set(4, { version: 1, draft: 'new-draft' }, reopened.viewId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.getState()).toEqual({ version: 1, draft: 'new-draft' });
+    } else {
+      await vi.advanceTimersByTimeAsync(1000);
+      const init = await initializing;
+      expect(init.result?.hostCapabilities.experimental?.['cindy/view-state']).toBeUndefined();
+      await f.set(4, { version: 1, draft: 'new-draft' }, reopened.viewId);
+      expect((await f.reply(reopened.viewId, 4)).error?.code).toBe(-32603);
+      expect(f.save).toHaveBeenCalledOnce();
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.getState()).toEqual({ version: 1, draft: 'old-draft' });
+    }
+  } finally {
+    gate.resolve();
+    await Promise.allSettled([releasing, initializing]);
+  }
+});
+
+it.each(['account', 'disabled', 'revision', 'reset', 'same-tick-account', 'same-tick-revoke', 'same-tick-reset'] as const)(
+  'releaseCaller discards suspended saves on %s invalidation without writing', async reason => {
+  const f = await fixture(undefined, 'renderer:1');
+  await f.initialize();
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { draft: 'must-not-write' });
+  let releasing: Promise<void> = Promise.resolve();
+  if (reason === 'account') {
+    f.changeOwner();
+    releasing = f.host.releaseCaller('renderer:1');
+  } else if (reason === 'disabled') {
+    await f.host.revokePluginServers(new Set([f.config.id]));
+    releasing = f.host.releaseCaller('renderer:1');
+  } else if (reason === 'revision') {
+    f.config.url += '/changed';
+    releasing = f.host.releaseCaller('renderer:1');
+  } else if (reason === 'reset') {
+    await f.host.reset();
+  } else if (reason === 'same-tick-account') {
+    releasing = f.host.releaseCaller('renderer:1');
+    f.changeOwner();
+  } else if (reason === 'same-tick-revoke') {
+    releasing = f.host.releaseCaller('renderer:1');
+    await f.host.revokePluginServers(new Set([f.config.id]));
+  } else {
+    releasing = f.host.releaseCaller('renderer:1');
+    await f.host.reset();
+  }
+  await releasing;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.save).not.toHaveBeenCalled();
+});
+
+it.each(['healthy', 'revoke', 'reset'] as const)('releaseCaller handles suspended save behind an in-flight write on %s', async mode => {
+  const f = await fixture(undefined, 'renderer:1');
+  await f.initialize();
+  const inFlightGate = deferred();
+  const persist = f.save.getMockImplementation()!;
+  f.save.mockImplementationOnce(async snapshot => { await inFlightGate.promise; await persist(snapshot); });
+  await f.set(2, { page: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.save).toHaveBeenCalledOnce();
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(3, { page: 2 });
+  const releasing = f.host.releaseCaller('renderer:1');
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.save).toHaveBeenCalledOnce();
+    if (mode === 'revoke') await f.host.revokePluginServers(new Set([f.config.id]));
+    if (mode === 'reset') await f.host.reset();
+    inFlightGate.resolve();
+    await releasing;
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === 'healthy') {
+      expect(f.save).toHaveBeenCalledTimes(2);
+      expect(f.getState()).toEqual({ page: 2 });
+    } else {
+      expect(f.save).toHaveBeenCalledOnce();
+      expect(f.getState()).toEqual({ page: 1 });
+    }
+  } finally {
+    inFlightGate.resolve();
+    await Promise.allSettled([releasing]);
+  }
+});
+
+it.each(['uninitialized', 'read-failed', 'resource', 'busy-32'] as const)(
+  'releaseCaller skips suspended flush when preconditions fail (%s)', async mode => {
+  const f = await fixture(mode === 'resource' ? 'task' : undefined, 'renderer:1');
+  const gate = deferred();
+  if (mode === 'read-failed') f.read.mockRejectedValue(new Error('storage failed'));
+  if (mode === 'uninitialized') {
+    await f.dispatch(f.doc.viewId, 1, 'ui/initialize', {
+      protocolVersion: '2026-01-26', appInfo: { name: 'fixture', version: '1' }, appCapabilities: {},
+    });
+    await vi.advanceTimersByTimeAsync(0);
+  } else {
+    await f.initialize();
+  }
+  if (mode === 'busy-32') {
+    f.save.mockImplementationOnce(() => gate.promise);
+    for (let i = 0; i < 32; i++) await f.set(i + 2, { page: i });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(50, { draft: 'blocked' });
+  const releasing = f.host.releaseCaller('renderer:1');
+  try {
+    await releasing;
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === 'busy-32') {
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.save).toHaveBeenCalledTimes(2);
+      expect(f.save.mock.calls[1][0].json).toBe('{"page":31}');
+    } else {
+      expect(f.save).not.toHaveBeenCalled();
+    }
+  } finally {
+    gate.resolve();
+    await Promise.allSettled([releasing]);
+  }
+});
+
+it('releaseCaller flushes queued save during resuming but does not replay a message already shifted into dispatchActive', async () => {
+  const f = await fixture(undefined, 'renderer:1');
+  await f.initialize();
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { version: 1, draft: 'queued-while-resuming' });
+  const view = f.host['views'].get(f.doc.viewId)!;
+  const resumeGate = deferred();
+  const origReady = view.documentReady;
+  const resuming = f.host.setSuspended('renderer:1', 'task', f.doc.viewId, false);
+  const releasing = f.host.releaseCaller('renderer:1');
+  await Promise.allSettled([resuming, releasing]);
+  expect(f.save).toHaveBeenCalledOnce();
+  expect(f.getState()).toEqual({ version: 1, draft: 'queued-while-resuming' });
+
+  const second = await f.open();
+  await f.initialize(second.viewId, 3);
+  await f.host.setSuspended('renderer:1', 'task', second.viewId, true);
+  await f.set(4, { version: 1, draft: 'already-shifted' }, second.viewId);
+  const secondView = f.host['views'].get(second.viewId)!;
+  secondView.documentReady = origReady.then(() => resumeGate.promise);
+  const resumingSecond = f.host.setSuspended('renderer:1', 'task', second.viewId, false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(secondView.suspendedMessages).toHaveLength(0);
+  const releasingSecond = f.host.releaseCaller('renderer:1');
+  resumeGate.resolve();
+  await Promise.allSettled([resumingSecond, releasingSecond]);
+  expect(f.save).toHaveBeenCalledOnce();
+  expect(f.getState()).toEqual({ version: 1, draft: 'queued-while-resuming' });
+});
+
+it.each([
+  'reset-before-release',
+  'release-before-reset',
+  'revoke-before-release',
+  'release-before-revoke',
+  'healthy-release',
+] as const)('during resuming after first message shifts, %s enforces pre-reset and pre-revoke epochs without blocking retired-connection flush', async mode => {
+  const f = await fixture(undefined, 'renderer:1');
+  await f.initialize();
+  const id = f.doc.viewId;
+  const closeConnection = vi.spyOn(f.connection, 'close');
+  await f.host.setSuspended('renderer:1', 'task', id, true);
+  await f.dispatch(id, 2, 'ping', {});
+  await f.set(3, { version: 1, draft: mode === 'healthy-release' ? 'keep-during-resume' : 'discard' });
+  const view = f.host['views'].get(id)!;
+  const resuming = f.host.setSuspended('renderer:1', 'task', id, false);
+  for (let i = 0; i < 20 && view.suspendedMessages.length > 1; i++) await Promise.resolve();
+  expect(view.resuming).toBe(true);
+  expect(view.suspended).toBe(false);
+  expect(view.suspendedMessages).toHaveLength(1);
+  const actions: Promise<unknown>[] = [resuming];
+  if (mode === 'reset-before-release') {
+    actions.push(f.host.reset(), f.host.releaseCaller('renderer:1'));
+  } else if (mode === 'release-before-reset') {
+    actions.push(f.host.releaseCaller('renderer:1'), f.host.reset());
+  } else if (mode === 'revoke-before-release') {
+    actions.push(f.host.revokePluginServers(new Set([f.config.id])), f.host.releaseCaller('renderer:1'));
+  } else if (mode === 'release-before-revoke') {
+    actions.push(f.host.releaseCaller('renderer:1'), f.host.revokePluginServers(new Set([f.config.id])));
+  } else {
+    actions.push(f.host.releaseCaller('renderer:1'));
+  }
+  await Promise.allSettled(actions);
+  await vi.advanceTimersByTimeAsync(0);
+  if (mode === 'healthy-release') {
+    expect(closeConnection).toHaveBeenCalledOnce();
+    expect(f.save).toHaveBeenCalledOnce();
+    expect(f.getState()).toEqual({ version: 1, draft: 'keep-during-resume' });
+  } else {
+    expect(f.save).not.toHaveBeenCalled();
+  }
 });

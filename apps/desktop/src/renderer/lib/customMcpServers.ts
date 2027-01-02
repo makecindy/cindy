@@ -1,6 +1,9 @@
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import { MCP_TOOL_SCHEMA_INVALID, type CustomMcpConfig, type CustomMcpListEntry, type CustomMcpOAuthState } from '@/../shared/customMcp';
+import { extractIpcError } from '@/utils/ipcError';
+
+export type CustomMcpServerEntry = CustomMcpListEntry & { oauthState?: CustomMcpOAuthState };
 
 export async function readCustomMcpToken(mcpId: string): Promise<string | null> {
   try {
@@ -11,9 +14,31 @@ export async function readCustomMcpToken(mcpId: string): Promise<string | null> 
   }
 }
 
-export async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
+export async function listCustomMcpServers(): Promise<CustomMcpServerEntry[]> {
   const res = await window.electronAPI.maker.listCustomMcpServers();
   return res.servers;
+}
+
+export async function authorizeCustomMcpServer(
+  config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>,
+): Promise<boolean | typeof MCP_TOOL_SCHEMA_INVALID> {
+  const authorize = window.electronAPI.maker.authorizeCustomMcp;
+  if (typeof authorize !== 'function') return false;
+  try {
+    return await authorize(config);
+  } catch (error) {
+    const ipcError = extractIpcError(error);
+    if (ipcError?.code === 'PRECONDITION_FAILED' && ipcError.message === MCP_TOOL_SCHEMA_INVALID) {
+      return MCP_TOOL_SCHEMA_INVALID;
+    }
+    return false;
+  }
+}
+
+export async function disconnectCustomMcpServer(mcpId: string): Promise<void> {
+  const disconnect = window.electronAPI.maker.disconnectCustomMcp;
+  if (typeof disconnect !== 'function') throw new Error('MCP_OAUTH_UNSUPPORTED');
+  if (!(await disconnect(mcpId))) throw new Error('MCP_OAUTH_FAILED');
 }
 
 export async function createCustomMcpServer(

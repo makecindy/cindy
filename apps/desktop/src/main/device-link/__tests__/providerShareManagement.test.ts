@@ -6,7 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain, type BrowserWindow } from 'electron';
 import { PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, REMOTE_AGENT_CHANNEL, type InvokeResultPayload,
   type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
@@ -27,8 +27,10 @@ const saveDialog = vi.hoisted(() => vi.fn());
 const windowRouting = vi.hoisted(() => ({
   windows: [] as BrowserWindow[], focusMain: vi.fn(), notifications: [] as EventEmitter[],
 }));
-vi.mock('../../deepLink.js', () => ({ focusMainWindow: windowRouting.focusMain }));
-vi.mock('../../notificationService.js', () => ({ getDesktopNotificationsEnabled: () => true }));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: windowRouting.focusMain,
+  openMainWindowVoiceSettings: vi.fn(),
+}));
 const received = vi.hoisted(() => ({ shares: [] as ProviderShareReceived[], ready: true }));
 vi.mock('electron', () => ({
   app: { getPath: () => 'test-provider-share-user-data' },
@@ -42,9 +44,9 @@ vi.mock('electron', () => ({
   },
 }));
 const fixtureCommit = { isCurrent: () => true, allowsResume: () => true };
-const api = vi.hoisted(() => ({ createLink: vi.fn(), approve: vi.fn(), reject: vi.fn(), setMember: vi.fn(), listOwned: vi.fn() }));
+const api = vi.hoisted(() => ({ createLink: vi.fn(), revokeLink: vi.fn(), approve: vi.fn(), reject: vi.fn(), setMember: vi.fn(), listOwned: vi.fn() }));
 const host = vi.hoisted(() => ({
-  refresh: vi.fn(), snapshot: vi.fn(), quiet: vi.fn(), active: vi.fn(), decision: vi.fn(), member: vi.fn(),
+  refresh: vi.fn(), snapshot: vi.fn(), quiet: vi.fn(), active: vi.fn(), decision: vi.fn(), member: vi.fn(), linkRevoked: vi.fn(),
   complete: vi.fn(), changed: vi.fn(),
 }));
 const listProviders = vi.hoisted(() => vi.fn());
@@ -56,7 +58,8 @@ const usageStores = vi.hoisted(() => ({ ownHistory: vi.fn(), memberQuery: vi.fn(
   actual: null as ReturnType<typeof import('../providerShareUsageStore').createProviderShareUsageStore> | null }));
 const memberNotes = vi.hoisted(() => ({ read: vi.fn(), readStrict: vi.fn(), set: vi.fn() }));
 const reshareList = vi.hoisted(() => vi.fn());
-vi.mock('../providerShareQuota.js', () => ({ readProviderShareQuota: vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
+const reshareDecision = vi.hoisted(() => vi.fn());
+vi.mock('../providerShareQuota.js', () => ({ createDesktopShareQuotaReader: () => vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
 const visibility = vi.hoisted(() => ({ read: vi.fn(), set: vi.fn() }));
 const modelAccess = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
@@ -78,9 +81,11 @@ vi.mock('../providerShareMemberNotes.js', async importOriginal => ({
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.owner,
+  getActiveAppSession: () => ({ mode: 'cloud' }),
   ownerScopedUserDataPath: (file: string) => path.join(state.noteRoot, state.owner, file),
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
+  getDataOwnerLifetime: () => 1,
 }));
 vi.mock('../../authManager.js', () => ({
   getDeviceId: () => 'host-device',
@@ -100,8 +105,18 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders }),
 }));
 const remoteAccessListeners = vi.hoisted(() => new Set<(providerId: string) => void>());
+const pendingRevocations = vi.hoisted(() => new Set<string>());
+vi.mock('../providerShareAvailabilityPolicy.js', () => ({
+  withAvailabilityPolicyLock: (work: () => unknown) => work(),
+  withAvailabilityPolicyMutation: (_providerId: string | undefined, work: () => unknown) => work(),
+}));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: (id: string) => !pendingRevocations.has(id),
+  isProviderShareSourceBlocked: (id: string) => pendingRevocations.has(id),
+  blockedProviderShareSources: (sources: () => string[]) => [...pendingRevocations]
+    .flatMap(providerId => sources().map(source => ({ providerId, source }))),
+  confirmProviderShareSourcesWithdrawn: async (id: string) => { pendingRevocations.delete(id); },
   onRemoteProviderAccessChanged: (fn: (providerId: string) => void) => {
     remoteAccessListeners.add(fn);
     return () => { remoteAccessListeners.delete(fn); };
@@ -129,7 +144,11 @@ vi.mock('../providerShareUsageStore.js', async (importOriginal) => ({
     acknowledgeDirectCleanup: usageStores.acknowledgeDirectCleanup }),
   providerUsageLocalDay: () => '2026-10-17',
 }));
-vi.mock('../settings-store.desktop.js', () => ({ onDeviceLinkSettingChanged: () => () => undefined, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }), readLastKnownDeviceNames: () => ({}) }));
+const settingListeners = vi.hoisted(() => new Set<(key: string) => void>());
+vi.mock('../settings-store.desktop.js', () => ({ onDeviceLinkSettingChanged: (listener: (key: string) => void) => {
+  settingListeners.add(listener);
+  return () => { settingListeners.delete(listener); };
+}, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }), readLastKnownDeviceNames: () => ({}) }));
 const legacyAvailability = vi.hoisted(() => ({ allowed: true }));
 vi.mock('../agentNetRuntime.js', () => ({
   agentNetSelectionKey: () => 'test-legacy', isAgentNetActive: () => false, agentNetAllowsLegacy: () => legacyAvailability.allowed,
@@ -139,6 +158,12 @@ vi.mock('../agentNetSharing.js', () => ({
   agentNetSharingRoute: (_kind: string, resourceId: string) => agentNetRoutes.routes.get(resourceId) ?? null,
   hasAgentNetProviderShareInLists: () => false,
   agentNetProviderExecutorProof: () => null,
+  ownedProviderShareSource: () => 'legacy',
+  newProviderShareSource: () => 'legacy',
+  legacyProviderShareSource: () => 'legacy',
+  reachableProviderShareSources: () => legacyAvailability.allowed ? ['legacy'] : [],
+  providerShareSourceConfirmed: () => true,
+  onAgentNetProviderShareRecovered: () => () => {},
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
@@ -167,11 +192,13 @@ vi.mock('../dispatch.desktop.js', () => ({
 vi.mock('../providerShareReshare.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../providerShareReshare.js')>(),
   listProviderShareReshares: reshareList,
+  decideProviderShareReshare: reshareDecision,
   pruneProviderShareReshares: vi.fn(async () => undefined),
 }));
 vi.mock('../providerShareHost.js', () => ({
   startProviderShareHost: vi.fn(), stopProviderShareHost: vi.fn(),
   getProviderShareHostLoadedSnapshot: () => null, getProviderShareHostCompleteSnapshot: host.complete,
+  getProviderShareHostUnpreparedShares: () => null,
   onProviderShareHostChanged: host.changed,
   refreshProviderShareHost: host.refresh, getProviderShareHostSnapshot: host.snapshot,
   clearProviderShareRequestQuiet: vi.fn(),
@@ -179,7 +206,7 @@ vi.mock('../providerShareHost.js', () => ({
   providerShareGuestDenial: vi.fn(), ensureProviderSharePeerKnown: vi.fn(),
   quietProviderShareRequests: host.quiet, markProviderShareHostActive: host.active,
   getProviderShareQuietRequestIds: () => [], getProviderShareWatchedRequests: () => [],
-  applyLocalRequestDecision: host.decision, applyLocalMemberChange: host.member,
+  applyLocalRequestDecision: host.decision, applyLocalMemberChange: host.member, applyLocalLinkRevocation: host.linkRevoked,
   providerShareMemberMatcher: (member: { shareId: string; memberId: string }) => (controller: string) => {
     try {
       const parts = JSON.parse(controller.replace(/~+$/, '')) as unknown;
@@ -198,6 +225,7 @@ vi.mock('../providerShareGuestPrefs.js', () => ({ configureProviderShareGuestPre
 vi.mock('../providerShareGuestPrefsIpc.js', () => ({ setProviderShareCredentialConsentFromIpc: vi.fn() }));
 
 import {
+  isLegacyProviderShareActive,
   openProviderShareJoin,
   executeProviderShareManagementCommand,
   executeProviderShareGuestCommand,
@@ -207,10 +235,13 @@ import {
   stopProviderShareRuntime,
   trimProviderUsageHistory,
 } from '../providerShareRuntime';
+import { configureProviderShareGuestPrefs } from '../providerShareGuestPrefs';
+import { providerShareReceivedNotes } from '../providerShareMemberNotes';
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { runDeviceLinkInvokeContext } from '../invoke-context';
-import { startProviderShareHost } from '../providerShareHost';
-import { notifyReceivedShareCatalogChanged, startProviderShareGuest } from '../providerShareGuest';
+import { providerShareOpenedSinceCheck, readProviderShareActivity, recordOpenProviderShareLinks } from '../providerShareActivity';
+import { startProviderShareHost, stopProviderShareHost } from '../providerShareHost';
+import { notifyReceivedShareCatalogChanged, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
 import { setBroadcastTapListener } from '../broadcast-tap';
 import { broadcast } from '../windowBroadcast';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
@@ -219,7 +250,7 @@ import { PROVIDER_SHARE_IPC } from '../../../shared/providerShare';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { createProviderShareUsageStore } from '../providerShareUsageStore';
-import { providerShareActiveControllers, revalidateRemoteModelAccess, revokeProviderShareControllers } from '../dispatch.desktop';
+import { providerShareActiveControllers, revalidateRemoteModelAccess, revokeProviderShareControllers, setProviderShareAccess } from '../dispatch.desktop';
 import {
   standbyCatalogBackoff,
   standbyPublishBackoff,
@@ -252,6 +283,31 @@ function executeMemberCommand(entry: 'local' | 'same-account', command: Provider
   }
 }
 
+it('leaves only received catalogs to the attached Host and retains the desktop management writer', () => {
+  const handle = vi.mocked(ipcMain.handle);
+  handle.mockClear();
+  registerProviderShareIpc({ hostClientMode: true });
+  const attached = handle.mock.calls.map(([channel]) => channel);
+  expect(attached).not.toContain(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL);
+  expect(attached).toContain('provider-share:command');
+  handle.mockClear();
+  registerProviderShareIpc();
+  const local = handle.mock.calls.map(([channel]) => channel);
+  expect(local.filter(channel => channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toHaveLength(1);
+  expect(local.filter(channel => channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toEqual(attached);
+});
+
+it.each([[true, true], [false, undefined]])('says whether sharing out is missing because the Host runs tasks (attached: %s)', async (hostClientMode, unsupported) => {
+  stopProviderShareRuntime();
+  const handle = vi.mocked(ipcMain.handle);
+  handle.mockClear();
+  registerProviderShareIpc({ hostClientMode });
+  const command = handle.mock.calls.find(([channel]) => channel === 'provider-share:command')![1];
+  const state = await command({} as Electron.IpcMainInvokeEvent, { action: 'owned', range: 'all' }) as { unsupported?: true };
+  expect(state).toMatchObject({ ready: false, shares: [] });
+  expect(state.unsupported).toBe(unsupported);
+});
+
 it('persists private received notes in the requesting account and rejects stale IPC owners', async () => {
   state.noteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-received-note-'));
   try {
@@ -261,7 +317,11 @@ it('persists private received notes in the requesting account and rejects stale 
     const read = handler(PROVIDER_SHARE_IPC.READ_NOTES);
     const owner = { dataOwnerId: state.owner, ownerGeneration: 1 };
     const event = {} as Electron.IpcMainInvokeEvent;
+    const seen: Record<string, string>[] = [];
+    const unsubscribe = providerShareReceivedNotes.onChanged(() => seen.push(providerShareReceivedNotes.read()));
     await write(event, owner, 'share-2', 'Office');
+    unsubscribe();
+    expect(seen).toEqual([{ 'share-2': 'Office' }]);
     expect(JSON.parse(fs.readFileSync(path.join(state.noteRoot, state.owner, 'provider-share-received-notes.json'), 'utf8')))
       .toEqual({ notes: { 'share-2': 'Office' } });
     expect(localBroadcast).toHaveBeenCalledWith(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);
@@ -287,8 +347,13 @@ function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
   return executeMemberCommand(entry, { action: 'set-member-note', memberId: 'm1', note: 'Alice' });
 }
 
+const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-management-'));
+afterAll(() => { fs.rmSync(userData, { recursive: true, force: true }); });
+
 beforeEach(() => {
   vi.resetAllMocks();
+  state.noteRoot = userData;
+  pendingRevocations.clear();
   fileRename.mockImplementation(fsp.rename);
   windowRouting.windows = [];
   windowRouting.notifications = [];
@@ -1120,6 +1185,88 @@ describe('provider share usage estimates', () => {
     const result = await executeProviderShareManagementCommand({ action: 'usage-history', providerId: 'openai' }) as ProviderUsageHistoryView;
     expect(result.self.days[0]?.amount).toEqual({ amount: 0.25, currency: 'USD' });
   });
+
+  it('falls back to catalog base-model reference prices for native ACP plugin engines across history and effective dates', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    usageStores.referencePricing.mockReturnValue({});
+    const acpRow = (day: string, model: string, inputTokens: number, outputTokens: number, cacheReadTokens: number) => ({
+      day,
+      kind: 'acp',
+      providerId: agyProviderId,
+      memberKey: 'local',
+      model,
+      turns: 2,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreateTokens: 0,
+      sdkCostUsd: 0,
+    });
+    usageStores.ownHistory.mockReturnValue({
+      self: {
+        lastUsedAt: null,
+        days: [
+          acpRow('2026-12-19', 'gemini-4-neon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-19', 'gemini-helium', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-11-25', 'gemini-4-carbon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-03', 'gemini-4-carbon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-19', 'gemini-pro-orchestrator-neon', 1_000_000, 100_000, 2_000_000),
+        ],
+      },
+      relays: [],
+    });
+    host.snapshot.mockReturnValue([{ providerId: agyProviderId, shareId: 'share-agy', members: [{ memberId: 'm1' }] }]);
+    usageStores.memberHistory.mockReturnValue([{
+      shareId: 'share-agy',
+      memberId: 'm1',
+      lastUsedAt: null,
+      days: [acpRow('2026-12-19', 'gemini-4-hydrogen', 1_000_000, 100_000, 2_000_000)],
+    }]);
+
+    const result = await executeProviderShareManagementCommand({
+      action: 'usage-history',
+      providerId: agyProviderId,
+    }) as ProviderUsageHistoryView;
+
+    const byModelAndDay = new Map(result.self.days.map((d) => [`${d.day}|${d.model}`, d.amount]));
+    expect(byModelAndDay.get('2026-12-19|gemini-4-neon')).toEqual({ amount: 4.8, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-19|gemini-helium')).toEqual({ amount: 2.4, currency: 'USD' });
+    expect(byModelAndDay.get('2026-11-25|gemini-4-carbon')).toEqual({ amount: 3.2, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-03|gemini-4-carbon')).toEqual({ amount: 6.4, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-19|gemini-pro-orchestrator-neon')).toBeNull();
+    expect(result.members[0]?.days[0]?.amount).toEqual({ amount: 2.4, currency: 'USD' });
+  });
+
+  it('does not apply catalog reference-price fallback to host-routed ACP rows', async () => {
+    const hostRoutedProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy@custom-magpie';
+    usageStores.referencePricing.mockReturnValue({});
+    usageStores.ownHistory.mockReturnValue({
+      self: {
+        lastUsedAt: null,
+        days: [{
+          day: '2026-12-19',
+          kind: 'acp',
+          providerId: hostRoutedProviderId,
+          memberKey: 'local',
+          model: 'gemini-4-neon',
+          turns: 1,
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 2_000_000,
+          cacheCreateTokens: 0,
+          sdkCostUsd: 0,
+        }],
+      },
+      relays: [],
+    });
+
+    const result = await executeProviderShareManagementCommand({
+      action: 'usage-history',
+      providerId: hostRoutedProviderId,
+    }) as ProviderUsageHistoryView;
+
+    expect(result.self.days[0]?.amount).toBeNull();
+  });
 });
 
 describe('shared provider classification', () => {
@@ -1397,11 +1544,66 @@ describe('same-account share management during account transitions', () => {
     }
   });
 
-  it('creates and registers a link when the account is stable', async () => {
-    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({ link: 'https://cindy.app/s#test-link', linkId: LINK_ID });
+  it('creates and registers a link when the account is stable and preserves the server expiresAt', async () => {
+    const serverExpiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    api.createLink.mockResolvedValueOnce({ ...issuedLink, linkId: LINK_ID, expiresAt: serverExpiresAt });
+    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({
+      link: 'https://cindy.app/s#test-link',
+      linkId: LINK_ID,
+      expiresAt: serverExpiresAt,
+    });
     expect(api.createLink).toHaveBeenCalledTimes(1);
     expect(host.quiet).toHaveBeenCalledExactlyOnceWith('anthropic', LINK_ID);
     expect(remember).toHaveBeenCalledExactlyOnceWith('https://cindy.app/s#test-link', expect.any(String));
+  });
+
+  it.each(['local', 'same-account'] as const)('remembers a link created through the %s entry before handing it out, so reopening offline still counts it', async entry => {
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    state.owner = `owner-link-${entry}`;
+    api.createLink.mockResolvedValueOnce({ ...issuedLink, linkId: LINK_ID, expiresAt });
+    await executeMemberCommand(entry, createLink);
+    stopProviderShareRuntime();
+    // reset-modules: a reopened Cindy only knows what was saved on disk
+    vi.resetModules();
+    host.complete.mockReturnValue(null);
+    usageStores.actual = { hasPresentMembers: async () => false } as unknown as typeof usageStores.actual;
+    const reopened = await import('../providerShareActivity');
+    await expect(reopened.readProviderShareActivity(20)).resolves.toBe('unknown');
+    state.owner = 'owner-without-links';
+    await expect(reopened.readProviderShareActivity(20)).resolves.toBe('none');
+  });
+
+  it.each([
+    ['a link', createLink, api.createLink, { ...issuedLink, linkId: LINK_ID }],
+    ['an approval', { action: 'approve', requestId: 'r1' }, api.approve, { ok: true }],
+    ['a resumed guest', { action: 'set-member', memberId: 'm1', status: 'resume' }, api.setMember, { status: 'active', authorityCommit: fixtureCommit }],
+  ] satisfies Array<[string, ProviderShareManagementCommand, typeof api.approve, object]>)('counts %s that is still on its way as sharing', async (_, command, request, answer) => {
+    host.complete.mockReturnValue([]);
+    recordOpenProviderShareLinks();
+    host.complete.mockImplementation((since = 0) => since > 0 ? null : []);
+    expect(await readProviderShareActivity(20)).toBe('none');
+    const answered = Promise.withResolvers<object>();
+    request.mockReturnValueOnce(answered.promise);
+    const running = executeProviderShareManagementCommand(command);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(providerShareOpenedSinceCheck()).toBe(true);
+    expect(await readProviderShareActivity(20)).toBe('sharing');
+    answered.resolve(answer);
+    await running;
+    host.complete.mockReturnValue([]);
+    recordOpenProviderShareLinks();
+    expect(await readProviderShareActivity(20)).toBe('none');
+  });
+
+  it('revokes an unused share link and updates the local host snapshot', async () => {
+    api.revokeLink.mockResolvedValueOnce(undefined);
+    const parsed = parseProviderShareCommand({ action: 'revoke-link', linkId: LINK_ID }) as ProviderShareManagementCommand;
+    expect(parsed).toEqual({ action: 'revoke-link', linkId: LINK_ID });
+    await expect(executeProviderShareManagementCommand(parsed)).resolves.toEqual({ ok: true });
+    expect(api.revokeLink).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.linkRevoked).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.refresh).toHaveBeenCalled();
+    expect(() => parseProviderShareCommand({ action: 'revoke-link', linkId: 'not-a-hex-id' })).toThrow('INVALID_PARAMS');
   });
 
   it('uploads only the generic Cindy AI brand when creating an enterprise share link', async () => {
@@ -1750,6 +1952,17 @@ it('debounces policy edit bursts into publish-only sync and scopes provider back
   }
 });
 
+it('immediately republishes the approved share after a reshare decision', async () => {
+  const share = { shareId: 'share-a', hostDeviceId: 'host-device', providerId: 'group-a', members: [] };
+  host.snapshot.mockReturnValue([share]);
+  const key = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-a']);
+  standbyPublishBackoff.fail(key, 'conflict');
+  reshareDecision.mockResolvedValue({ previous: 'pending', record: { shareId: share.shareId, state: 'approved' } });
+  await executeProviderShareManagementCommand({ action: 'reshare-decide', id: 'approval-1', decision: 'approve' });
+  expect(standbyPublishBackoff.remaining(key)).toBe(0);
+  expect(standby.publish).toHaveBeenCalledWith([share]);
+});
+
 it('preserves 404 backoff across reordered snapshots and transient omissions, and skips legacy sync when encrypted-only', async () => {
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
   const shareA = {
@@ -1859,4 +2072,293 @@ it('resets standby catalog backoff only when standbyOnline turns true or catalog
   } finally {
     stopProviderShareRuntime();
   }
+});
+
+describe('startup legacy provider-share runtime retirement control', () => {
+  it('stays active by default so standalone desktop and transitional client mode register and run identically', async () => {
+    expect(isLegacyProviderShareActive()).toBe(true);
+    const handle = vi.spyOn(ipcMain, 'handle');
+    try {
+      handle.mockClear();
+      vi.mocked(configureProviderShareGuestPrefs).mockClear();
+      vi.mocked(setProviderShareAccess).mockClear();
+
+      registerProviderShareIpc();
+      const standaloneChannels = handle.mock.calls.map(([channel]) => channel);
+      expect(standaloneChannels).toContain(PROVIDER_SHARE_IPC.COMMAND);
+      expect(standaloneChannels).toContain(PROVIDER_SHARE_IPC.EXPORT_ROSTER);
+      expect(standaloneChannels).toContain(PROVIDER_SHARE_IPC.READ_NOTES);
+      expect(standaloneChannels).toContain(PROVIDER_SHARE_IPC.SET_NOTE);
+      expect(standaloneChannels).toContain('maker:provider-share:received-catalogs');
+      expect(configureProviderShareGuestPrefs).toHaveBeenCalledTimes(1);
+      expect(setProviderShareAccess).toHaveBeenLastCalledWith(expect.objectContaining({ hasShares: expect.any(Function) }));
+
+      handle.mockClear();
+      registerProviderShareIpc({ hostClientMode: true });
+      const clientChannels = handle.mock.calls.map(([channel]) => channel);
+      expect(clientChannels).toContain(PROVIDER_SHARE_IPC.COMMAND);
+      expect(clientChannels).toContain(PROVIDER_SHARE_IPC.EXPORT_ROSTER);
+      expect(clientChannels).not.toContain('maker:provider-share:received-catalogs');
+    } finally {
+      handle.mockRestore();
+    }
+  });
+
+  it('retires legacy runtime one-way via fresh module isolation without same-process restore', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate fresh process startup for one-way legacy retirement
+    vi.resetModules();
+    const electron = await import('electron');
+    const hostMod = await import('../providerShareHost');
+    const guestMod = await import('../providerShareGuest');
+    const prefsMod = await import('../providerShareGuestPrefs');
+    const dispatchMod = await import('../dispatch.desktop');
+    const runtime = await import('../providerShareRuntime');
+
+    const handle = vi.spyOn(electron.ipcMain, 'handle');
+    try {
+      vi.mocked(hostMod.startProviderShareHost).mockClear();
+      vi.mocked(guestMod.startProviderShareGuest).mockClear();
+      vi.mocked(hostMod.stopProviderShareHost).mockClear();
+      vi.mocked(guestMod.stopProviderShareGuest).mockClear();
+      vi.mocked(dispatchMod.setProviderShareAccess).mockClear();
+      runtime.startProviderShareRuntime(vi.fn());
+      expect(hostMod.startProviderShareHost).toHaveBeenCalledTimes(1);
+      expect(guestMod.startProviderShareGuest).toHaveBeenCalledTimes(1);
+      expect(modelAccess.listeners.size).toBeGreaterThan(0);
+
+      await runtime.retireLegacyProviderShareRuntime();
+      expect(runtime.isLegacyProviderShareActive()).toBe(false);
+      expect(hostMod.stopProviderShareHost).toHaveBeenCalled();
+      expect(guestMod.stopProviderShareGuest).toHaveBeenCalled();
+      expect(dispatchMod.setProviderShareAccess).toHaveBeenLastCalledWith(null);
+      expect(modelAccess.listeners.size).toBe(0);
+
+      vi.mocked(hostMod.startProviderShareHost).mockClear();
+      vi.mocked(guestMod.startProviderShareGuest).mockClear();
+      runtime.startProviderShareRuntime(vi.fn());
+      expect(hostMod.startProviderShareHost).not.toHaveBeenCalled();
+      expect(guestMod.startProviderShareGuest).not.toHaveBeenCalled();
+
+      await expect(runtime.executeProviderShareManagementCommand({ action: 'owned', range: '7d' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(runtime.executeProviderShareGuestCommand({ action: 'received' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      handle.mockClear();
+      vi.mocked(prefsMod.configureProviderShareGuestPrefs).mockClear();
+      vi.mocked(dispatchMod.setProviderShareAccess).mockClear();
+      runtime.registerProviderShareIpc({ hostClientMode: true });
+      expect(handle).not.toHaveBeenCalled();
+      expect(prefsMod.configureProviderShareGuestPrefs).not.toHaveBeenCalled();
+      expect(dispatchMod.setProviderShareAccess).not.toHaveBeenCalled();
+    } finally {
+      handle.mockRestore();
+      runtime.stopProviderShareRuntime();
+    }
+  });
+
+  it('skips legacy IPC, guestPrefs and providerShareAccess when retired at startup', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate fresh process startup with legacyRetired enabled
+    vi.resetModules();
+    const electron = await import('electron');
+    const hostMod = await import('../providerShareHost');
+    const guestMod = await import('../providerShareGuest');
+    const prefsMod = await import('../providerShareGuestPrefs');
+    const dispatchMod = await import('../dispatch.desktop');
+    const runtime = await import('../providerShareRuntime');
+
+    const handle = vi.spyOn(electron.ipcMain, 'handle');
+    try {
+      handle.mockClear();
+      vi.mocked(prefsMod.configureProviderShareGuestPrefs).mockClear();
+      vi.mocked(dispatchMod.setProviderShareAccess).mockClear();
+      vi.mocked(hostMod.startProviderShareHost).mockClear();
+      vi.mocked(guestMod.startProviderShareGuest).mockClear();
+      runtime.registerProviderShareIpc({ hostClientMode: true, legacyRetired: true });
+      expect(runtime.isLegacyProviderShareActive()).toBe(false);
+      expect(handle).not.toHaveBeenCalled();
+      expect(prefsMod.configureProviderShareGuestPrefs).not.toHaveBeenCalled();
+      expect(dispatchMod.setProviderShareAccess).toHaveBeenLastCalledWith(null);
+
+      runtime.startProviderShareRuntime(vi.fn());
+      expect(hostMod.startProviderShareHost).not.toHaveBeenCalled();
+      expect(guestMod.startProviderShareGuest).not.toHaveBeenCalled();
+      await expect(runtime.executeProviderShareManagementCommand({ action: 'owned', range: '7d' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    } finally {
+      handle.mockRestore();
+      runtime.stopProviderShareRuntime();
+    }
+  });
+
+  it('fences and drains management create-link and pre-check branches under legacy retirement', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate fresh process startup for management create-link retirement drain
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      const enteredCreateLink = Promise.withResolvers<void>();
+      const releaseCreateLink = Promise.withResolvers<{ invitation: string; shareId: string; expiresAt: string; linkId: string }>();
+      api.createLink.mockImplementation(() => {
+        enteredCreateLink.resolve();
+        return releaseCreateLink.promise;
+      });
+
+      const pendingCreateLink = runtime.executeProviderShareManagementCommand(createLink);
+      await enteredCreateLink.promise;
+
+      let retiredSettled = false;
+      const retirePromise = runtime.retireLegacyProviderShareRuntime().then(() => {
+        retiredSettled = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(retiredSettled).toBe(false);
+
+      releaseCreateLink.resolve({ ...issuedLink, linkId: LINK_ID });
+      await expect(pendingCreateLink).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await retirePromise;
+      expect(retiredSettled).toBe(true);
+      expect(host.quiet).not.toHaveBeenCalled();
+      expect(remember).not.toHaveBeenCalled();
+
+      api.createLink.mockClear();
+      host.refresh.mockClear();
+      await expect(runtime.executeProviderShareManagementCommand(createLink)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(runtime.executeProviderShareManagementCommand({ action: 'approve', requestId: 'r1' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(api.createLink).not.toHaveBeenCalled();
+      expect(host.refresh).not.toHaveBeenCalled();
+    } finally {
+      runtime.stopProviderShareRuntime();
+    }
+  });
+
+  it('fences and drains in-flight management approve pre-check refresh on legacy retirement', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate fresh process startup for management pre-check retirement drain
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      const enteredRefresh = Promise.withResolvers<void>();
+      const releaseRefresh = Promise.withResolvers<void>();
+      host.refresh.mockImplementation(() => {
+        enteredRefresh.resolve();
+        return releaseRefresh.promise;
+      });
+
+      const pendingApprove = runtime.executeProviderShareManagementCommand({ action: 'approve', requestId: 'r1' });
+      await enteredRefresh.promise;
+
+      let retiredSettled = false;
+      const retirePromise = runtime.retireLegacyProviderShareRuntime().then(() => {
+        retiredSettled = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(retiredSettled).toBe(false);
+
+      releaseRefresh.resolve();
+      await expect(pendingApprove).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await retirePromise;
+      expect(retiredSettled).toBe(true);
+      expect(api.approve).not.toHaveBeenCalled();
+    } finally {
+      runtime.stopProviderShareRuntime();
+    }
+  });
+});
+
+describe('sharing of a deleted connection', () => {
+  const owned = () => {
+    const share = { shareId: 'share-old', providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: 'host-device',
+      createdAt: '2026-12-01T00:00:00Z', requests: [{ requestId: 'request-old' }], links: [{ linkId: LINK_ID }],
+      members: [{ memberId: 'member-old', status: 'active', joinedAt: '2026-12-01T00:00:00Z' }] } as unknown as ProviderShareOwned;
+    api.listOwned.mockImplementation(async () => [structuredClone(share)]);
+    api.setMember.mockImplementation(async () => { share.members = []; return { status: 'removed', authorityCommit: fixtureCommit }; });
+    api.reject.mockImplementation(async () => { share.requests = []; });
+    api.revokeLink.mockImplementation(async () => { share.links = []; });
+    return share;
+  };
+  const start = () => {
+    host.snapshot.mockReturnValue([]);
+    startProviderShareRuntime(vi.fn());
+  };
+  afterEach(() => {
+    legacyAvailability.allowed = true;
+    stopProviderShareRuntime();
+  });
+
+  it('withdraws members, requests and unused links as soon as the connection is deleted', async () => {
+    start();
+    owned();
+    pendingRevocations.add('anthropic');
+    for (const listener of remoteAccessListeners) listener('anthropic');
+    await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
+    expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
+    expect(api.reject).toHaveBeenCalledExactlyOnceWith('request-old');
+    expect(api.revokeLink).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.member).toHaveBeenCalledWith('member-old', 'removed', fixtureCommit);
+  });
+
+  it('asks nothing while only encrypted sharing hides the source, and withdraws as soon as it is allowed again', async () => {
+    owned();
+    pendingRevocations.add('anthropic');
+    legacyAvailability.allowed = false;
+    start();
+    for (const listener of remoteAccessListeners) listener('anthropic');
+    await Promise.resolve();
+    expect(api.setMember).not.toHaveBeenCalled();
+    legacyAvailability.allowed = true;
+    for (const listener of settingListeners) listener('agentNetOnlyEncrypted');
+    await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
+    expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
+  });
+
+  it('finishes an earlier withdrawal when sharing starts', async () => {
+    owned();
+    pendingRevocations.add('anthropic');
+    start();
+    await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
+    expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
+  });
+
+  it('leaves withdrawal to the Host once it has taken over sharing, whatever used to start it here', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate a process whose legacy sharing is retired by the Host
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+    vi.useFakeTimers();
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      owned();
+      await runtime.retireLegacyProviderShareRuntime();
+      pendingRevocations.add('anthropic');
+      runtime.startProviderShareRuntime(vi.fn());
+      for (const listener of remoteAccessListeners) listener('anthropic');
+      for (const listener of settingListeners) listener('agentNetOnlyEncrypted');
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(api.setMember).not.toHaveBeenCalled();
+      expect(api.reject).not.toHaveBeenCalled();
+      expect(api.revokeLink).not.toHaveBeenCalled();
+      expect(pendingRevocations.has('anthropic')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      runtime.stopProviderShareRuntime();
+    }
+  });
+
+  it('creates a new link only after earlier sharing is withdrawn', async () => {
+    start();
+    const share = owned();
+    pendingRevocations.add('anthropic');
+    const reachable = api.listOwned.getMockImplementation()!;
+    api.listOwned.mockRejectedValue(new Error('offline'));
+    await expect(executeProviderShareManagementCommand(createLink)).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+    expect(api.createLink).not.toHaveBeenCalled();
+    expect(pendingRevocations.has('anthropic')).toBe(true);
+    api.listOwned.mockImplementation(reachable);
+    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({ linkId: LINK_ID });
+    expect(share.members).toEqual([]);
+  });
 });

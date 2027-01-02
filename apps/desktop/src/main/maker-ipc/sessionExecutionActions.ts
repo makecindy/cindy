@@ -64,6 +64,7 @@ export async function runSessionExecutionAction(params: {
   instructions?: string;
   beforeMutation: () => Promise<void>;
   beforeDelivery?: () => Promise<void>;
+  assertCompactAuthority?: () => void;
 }, deps: {
   coordinator: {
     ensureQueueRestored(id: string): Promise<void>;
@@ -78,7 +79,7 @@ export async function runSessionExecutionAction(params: {
       }>;
   };
   persist(id: string): Promise<void>;
-  compact(id: string, instructions: string | undefined, beforeMutation: () => Promise<void>, beforeDelivery: () => Promise<void>): Promise<unknown>;
+  compact(id: string, instructions: string | undefined, beforeMutation: () => Promise<void>, beforeDelivery: () => Promise<void>, assertCompactAuthority?: () => void): Promise<unknown>;
   interactions?: SessionExecutionPauseInteractions;
 }) {
   const { targetSessionId: id, action, beforeMutation } = params;
@@ -87,7 +88,7 @@ export async function runSessionExecutionAction(params: {
   await beforeMutation();
   const beforeDelivery = params.beforeDelivery ?? beforeMutation;
   if (action === 'compact') {
-    const native = await deps.compact(id, params.instructions, beforeMutation, beforeDelivery) as {
+    const native = await deps.compact(id, params.instructions, beforeMutation, beforeDelivery, params.assertCompactAuthority) as {
       error?: unknown; tokensBefore?: unknown; estimatedTokensAfter?: unknown; noop?: unknown } | null;
     if (typeof native?.error === 'string' && native.error) {
       return { ok: false as const, errorCode: 'COMPACT_FAILED', message: native.error };

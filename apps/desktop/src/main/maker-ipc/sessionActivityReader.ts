@@ -2,7 +2,9 @@ import { projectSessionActivity, type SessionActivitySnapshot } from '@cindy/mak
 
 import type { WorktreeProvisioningSnapshot } from '../../shared/worktreeProvisioning.js';
 import type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
+import type { TurnEndRecord } from '@cindy/maker-shared/turn-end';
 import type { SessionTerminalHint } from '../localDb/sessionTerminal.js';
+import { summarizeTurnEnd } from './turnEndSummary.js';
 
 export interface SessionActivityReaderDeps {
   getLiveSnapshot(sessionId: string): SessionActivitySnapshot | null;
@@ -12,6 +14,7 @@ export interface SessionActivityReaderDeps {
     sessionId: string,
     clearedAt: number | null,
   ): Promise<SessionTerminalHint | undefined>;
+  getLatestTurnEnd?(sessionId: string, turnStartedAt: number | null): Promise<TurnEndRecord | null>;
   isTurnRunning?(sessionId: string): Promise<boolean> | boolean;
 }
 
@@ -60,6 +63,9 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
       && row.endedAt > (row.clearedAt ?? 0)
       && (row.startedAt === null || row.endedAt >= row.startedAt);
     const failed = !deleted && (terminal !== undefined || interrupted);
+    const turnEnd = completed && !failed && !turnRunning
+      ? await deps.getLatestTurnEnd?.(sessionId, row.startedAt).catch(() => null)
+      : null;
 
     return projectSessionActivity({
       sessionId,
@@ -75,7 +81,7 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
         : interrupted
           ? '上次运行未正常结束'
           : completed
-            ? '上次运行已正常结束'
+            ? summarizeTurnEnd(turnEnd)
             : null,
       attention: failed,
     });

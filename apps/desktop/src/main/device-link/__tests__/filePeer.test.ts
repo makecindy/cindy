@@ -19,7 +19,7 @@ const mock = vi.hoisted(() => ({
   receiving: undefined as undefined | { sink: string; reply: () => void },
   closeCommands: [] as string[],
   contentsMode: 'live' as 'live' | 'destroyed-getter' | 'send-throws' | 'destroyed-contents',
-  beforeQuit: undefined as (() => void) | undefined,
+  appOn: vi.fn(),
 }));
 vi.mock('@cindy/device-link', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/device-link')>();
@@ -36,9 +36,7 @@ vi.mock('node:crypto', async (importOriginal) => {
 vi.mock('electron', () => ({
   ipcMain: { handle: (key: string, fn: (...args: any[]) => any) => mock.handlers.set(key, fn) },
   app: {
-    on: vi.fn((event: string, fn: () => void) => {
-      if (event === 'before-quit') mock.beforeQuit = fn;
-    }),
+    on: mock.appOn,
     getPath: (kind: string) => kind === 'userData' && mock.userData ? mock.userData : os.tmpdir(),
   },
 }));
@@ -47,7 +45,7 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'cache-owner:0',
 }));
 vi.mock('../mediaTransfer.desktop', () => ({ removeRemote: vi.fn() }));
-vi.mock('../mediaFetch', () => ({ resolveAuthorizedMedia: mock.resolve }));
+vi.mock('../mediaFetch.desktop', () => ({ resolveAuthorizedMedia: mock.resolve }));
 vi.mock('../settings-store.desktop', () => ({ readDeviceLinkSettings: () => mock.settings }));
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),
@@ -102,7 +100,9 @@ import {
   stopFilePeers,
   tryPeerInvoke,
   tryPeerFile,
+  tryPeerFileRange,
   tryUploadPeerAttachment,
+  releaseUploadedPeerAttachment,
 } from '../filePeer';
 import { readRemoteDeviceFile } from '../fileAccess';
 import { DesktopCaptureWindow } from '../../remote-desktop/captureWindow';
@@ -410,6 +410,7 @@ describe('authorized file peer source', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
   let directory: string, file: string;
+  let disposeFilePeers: () => void;
   beforeEach(async () => {
     mock.current = true;
     mock.receiving = undefined;
@@ -424,7 +425,8 @@ describe('authorized file peer source', () => {
     mock.commandReply.mockReset().mockReturnValue('v=0');
     mock.settings = { remoteControlEnabled: true, revokedControllers: [] };
     mock.handlers.clear();
-    registerFilePeerIpc();
+    mock.appOn.mockClear();
+    disposeFilePeers = registerFilePeerIpc();
     directory = await mkdtemp(path.join(os.tmpdir(), 'cindy-file-peer-test-'));
     file = path.join(directory, 'input');
     await writeFile(file, 'hello');
@@ -575,6 +577,36 @@ describe('authorized file peer source', () => {
       expect(invoke.mock.calls.length).toBe(calls);
     } finally { vi.useRealTimers(); }
   });
+  it('delivers a validated cache hit while another file owns the peer connection', async () => {
+    mock.userData = await mkdtemp(path.join(os.tmpdir(), 'peer-busy-cache-'));
+    const metadata = { version: 'a'.repeat(64), size: 5, mimeType: 'text/plain' };
+    const invoke = receiveInvoke(metadata.version);
+    const peer = 'cache-while-busy';
+    const finish = async () => {
+      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, Buffer.from('hello').toString('base64'));
+      mock.receiving!.reply();
+    };
+    try {
+      const original = tryPeerFile(peer, 'cached', invoke, undefined, undefined, metadata);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      await finish();
+      await (await original)?.dispose();
+      mock.receiving = undefined;
+      const large = tryPeerFile(peer, 'large', invoke);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      const calls = invoke.mock.calls.length;
+      const hit = await tryPeerFile(peer, 'cached', invoke, undefined, undefined, metadata);
+      expect(await readFile(hit!.path, 'utf8')).toBe('hello');
+      expect(invoke).toHaveBeenCalledTimes(calls);
+      await hit!.dispose();
+      await finish();
+      await (await large)?.dispose();
+    } finally {
+      await rm(mock.userData, { recursive: true, force: true });
+      mock.userData = '';
+    }
+  });
+
   it('keeps verified copies after consumer disposal, revalidates versions and isolates devices', async () => {
     mock.userData = await mkdtemp(path.join(os.tmpdir(), 'peer-file-cache-'));
     const version = 'a'.repeat(64), changed = 'b'.repeat(64);
@@ -802,6 +834,42 @@ describe('authorized file peer source', () => {
     ]);
     expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection }]);
   });
+  it('releases a task-copy stream the Host rejects after setup so an immediate plugin upload to it still lands', async () => {
+    const peer = 'task-copy-then-package-host';
+    const taskConnection = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    const packageConnection = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    let taskCaps = 0;
+    const invoke = vi.fn(async (_peer: string, _channel: string, [request]: unknown[]) => {
+      const { action, purpose } = request as { action: string; purpose?: string };
+      if (action === 'caps' && purpose === 'task-copy') {
+        taskCaps += 1;
+        return { ok: true, result: { version: 1, streaming: true, streamTransport: true, purpose: 'task-copy', attachments: taskCaps === 1 } };
+      }
+      if (action === 'caps') return { ok: true, result: { version: 1, streaming: true, pluginPackages: true } };
+      if (action === 'stream-open') return { ok: true, result: { connection: taskConnection } };
+      if (action === 'close') return { ok: true, result: {} };
+      return { ok: true, result: { connection: packageConnection, sdp: 'v=0' } };
+    });
+    mock.commandReply.mockImplementation(action => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: { ticket } })
+      : 'v=0');
+    const bytes = Buffer.from('package fixture');
+    const mime = 'application/octet-stream';
+    setFilePeerStreamTransport(() => true);
+    try {
+      await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'task-copy')).resolves.toBeNull();
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'stream-open', purpose: 'task-copy' }]);
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection: taskConnection }]);
+      await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'plugin-package'))
+        .resolves.toContain(ticket);
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [
+        { action: 'offer', sdp: 'v=0', purpose: 'plugin-package' },
+      ]);
+    } finally {
+      setFilePeerStreamTransport(() => false);
+    }
+  });
   it('carries a download and an upload over the Agent-Net session instead of WebRTC, with the same checks', async () => {
     const big = Buffer.alloc(700 * 1024, 7);
     big.write('start', 0);
@@ -846,9 +914,10 @@ describe('authorized file peer source', () => {
     }
   });
   it.each([
-    ['relay' as const, 2],
-    ['direct' as const, 4],
-  ])('caps desktop stream-read pipelining on %s path to %d in-flight blocks', async (routePath, expectedMaxInFlight) => {
+    ['relay' as const, 2, null],
+    ['direct' as const, 4, 10],
+    ['direct' as const, 2, 320],
+  ])('starts desktop stream-read on %s with %d blocks at %s ms RTT', async (routePath, expectedMaxInFlight, rtt) => {
     const big = Buffer.alloc(1.5 * 1024 * 1024, 3);
     await writeFile(file, big);
     mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/octet-stream', maxBytes: 4 * 1024 * 1024 });
@@ -879,26 +948,226 @@ describe('authorized file peer source', () => {
       try { return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) }; }
       catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: String(error) } }; }
     });
-    setFilePeerStreamTransport(() => true, () => routePath);
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    setFilePeerStreamTransport(() => true, () => routePath, () => rtt);
     try {
       const transfer = tryPeerFile(`device-pipe-${routePath}`, 'xdt-file://local/?path=/test', invoke);
       await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(pendingReads.length).toBe(expectedMaxInFlight);
+      pendingReads.shift()!();
+      await vi.waitFor(() => expect(pendingReads.length).toBe(6));
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       const received = await transfer;
       expect(received?.size).toBe(big.length);
       expect(Buffer.compare(await readFile(received!.path), big)).toBe(0);
       await received?.dispose();
-      expect(maxInFlight).toBe(expectedMaxInFlight);
+      expect(maxInFlight).toBeGreaterThan(expectedMaxInFlight);
+      expect(maxInFlight).toBeLessThanOrEqual(6);
+      if (rtt === 320) {
+        const reads = invoke.mock.calls.map(call => call[2][0] as { action: string; offset: number; maxBytes: number })
+          .filter(request => request.action === 'stream-read');
+        expect(reads.slice(0, 2)).toMatchObject([{ offset: 0, maxBytes: 65536 }, { offset: 65536, maxBytes: 65536 }]);
+        expect(reads.at(-1)).toMatchObject({ offset: big.length, maxBytes: 1 });
+      }
     } finally {
+      now.mockRestore();
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       setFilePeerStreamTransport(() => false);
       stopFilePeers();
     }
   });
+  it.each(['resume', 'replaced', 'changed', 'revoked', 'offline', 'twice', 'cancelled'] as const)(
+    'continues only the verified tail of an interrupted stream once (%s)', async mode => {
+      const source = Buffer.alloc(256 * 1024);
+      for (let i = 0; i < source.length; i++) source[i] = i % 251;
+      await writeFile(file, source);
+      mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/octet-stream', maxBytes: 1024 * 1024 });
+      const peer = 'resume-' + mode, abort = new AbortController();
+      const ranges: Array<{ start: number; end: number; version: string }> = [];
+      const progress: number[] = [];
+      const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+        if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+        return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+      };
+      let disconnected = false, opens = 0;
+      const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+        const req = args[0] as { action: string; offset: number; payload: string };
+        if (req.action === 'stream-open') opens++;
+        if (req.action === 'stream-rpc') ranges.push(JSON.parse(req.payload).args[0].range);
+        const interrupts = req.action === 'stream-read' && !disconnected && req.offset === 65536;
+        if (interrupts) await vi.waitFor(() => expect(progress.at(-1)).toBe(65536));
+        if (interrupts || (req.action === 'stream-read' && disconnected && mode === 'twice')) {
+          if (!disconnected && mode === 'changed') await writeFile(file, Buffer.alloc(source.length, 7));
+          disconnected = true;
+          if (mode === 'cancelled') abort.abort();
+          if (mode === 'replaced') stopFilePeerStreams(peer);
+          throw Object.assign(new Error('connection interrupted'), { code: mode === 'revoked' ? 'ACCESS_REVOKED' : 'DEVICE_OFFLINE' });
+        }
+        return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+      });
+      setFilePeerStreamTransport(() => mode !== 'offline' || !disconnected, () => 'direct', () => 320);
+      try {
+        const transfer = tryPeerFile(peer, 'xdt-file://local/?path=/test', invoke, abort.signal, n => progress.push(n));
+        if (mode === 'cancelled') {
+          await expect(transfer).rejects.toThrow('FILE_PEER_CANCELLED');
+          expect(opens).toBe(1);
+          return;
+        }
+        const result = await transfer;
+        if (mode === 'resume' || mode === 'replaced') {
+          expect(result?.size).toBe(source.length);
+          expect((await readFile(result!.path)).equals(source)).toBe(true);
+          expect(progress).toEqual([...new Set(progress)].sort((a, b) => a - b));
+          await result?.dispose();
+        } else expect(result).toBeNull();
+        if (mode === 'revoked' || mode === 'offline') {
+          expect(ranges).toEqual([]);
+          expect(opens).toBe(1);
+        } else {
+          expect(ranges).toEqual([{ start: 65536, end: source.length - 1, version: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+          expect(opens).toBe(2);
+        }
+      } finally {
+        setFilePeerStreamTransport(() => false);
+        stopFilePeers();
+      }
+    },
+  );
+
+  it.each(['cancelled', 'interrupted', 'gives way'] as const)('hands over what a large download received when it is %s', async mode => {
+    const MB = 1024 * 1024;
+    const big = Buffer.alloc(16 * MB);
+    for (let i = 0; i < 16; i++) big.fill(i + 1, i * MB, (i + 1) * MB);
+    await writeFile(file, big);
+    mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/zip', maxBytes: 64 * MB });
+    const peer = 'partial-' + mode.replace(' ', '-'), abort = new AbortController();
+    const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+      if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+      return requestFilePeer('device-ctl', args[0], hostInvoke);
+    };
+    const order: string[] = [];
+    let other: Promise<unknown> | undefined;
+    let dropped = false;
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { action: string; offset: number; url?: string };
+      if (req.action === 'open') order.push(req.url!);
+      if (req.action === 'stream-read' && req.offset >= 6 * MB && !other && !dropped) {
+        if (mode === 'cancelled') abort.abort();
+        dropped = true;
+        if (mode !== 'gives way') throw Object.assign(new Error('connection interrupted'), { code: 'DEVICE_OFFLINE' });
+        other = tryPeerFile(peer, 'xdt-file://local/?path=/preview', invoke).then(result => result?.dispose());
+      }
+      return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+    });
+    setFilePeerStreamTransport(() => true, () => 'direct', () => 5);
+    try {
+      let kept: { received: number; intact: boolean; size: number } | undefined;
+      let keptPath = '';
+      const keep = vi.fn(async (staged: string, received: number, from: { size: number }) => {
+        keptPath = staged;
+        kept = { received, size: from.size, intact: (await readFile(staged)).subarray(0, received).equals(big.subarray(0, received)) };
+      });
+      const transfer = tryPeerFile(peer, 'xdt-file://local/?path=/big', invoke, abort.signal, undefined, undefined, undefined,
+        { yieldsToReads: true, keep });
+      if (mode === 'cancelled') await expect(transfer).rejects.toThrow('FILE_PEER_CANCELLED');
+      else expect(await transfer).toBeNull();
+      expect(keep).toHaveBeenCalledOnce();
+      expect(kept).toMatchObject({ intact: true, size: big.length });
+      expect(kept!.received).toBeGreaterThanOrEqual(4 * MB);
+      expect(kept!.received).toBeLessThan(big.length);
+      await expect(readFile(keptPath)).rejects.toThrow('ENOENT');
+      if (mode === 'gives way') {
+        await other;
+        expect(order).toEqual(['xdt-file://local/?path=/big', 'xdt-file://local/?path=/preview']);
+      }
+      if (mode !== 'cancelled') {
+        const again = await tryPeerFile(peer, 'xdt-file://local/?path=/big', invoke);
+        expect(again?.size).toBe(big.length);
+        await again?.dispose();
+      }
+    } finally {
+      await other;
+      setFilePeerStreamTransport(() => false);
+      stopFilePeers();
+    }
+  });
+
+  it.each(['session-closed', 'revoked'] as const)(
+    'avoids peer cooldown only when a staged stream transfer stops on session close (%s)',
+    async mode => {
+      const MB = 1024 * 1024;
+      const big = Buffer.alloc(3 * MB);
+      for (let i = 0; i < 3; i++) big.fill(i + 1, i * MB, (i + 1) * MB);
+      await writeFile(file, big);
+      mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/zip', maxBytes: 8 * MB });
+      const peer = 'session-drop-' + mode;
+      const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+        if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+        return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+      };
+      let sessionOnline = true;
+      let dropped = false;
+      let written = 0;
+      const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+        const req = args[0] as { action: string; offset: number };
+        if (req.action === 'stream-read' && written >= MB && !dropped) {
+          dropped = true;
+          if (mode === 'session-closed') {
+            stopFilePeerStreams(peer);
+            sessionOnline = false;
+            throw Object.assign(new Error('session closed'), { code: 'DEVICE_OFFLINE' });
+          }
+          throw Object.assign(new Error('access revoked'), { code: 'ACCESS_REVOKED' });
+        }
+        return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+      });
+      setFilePeerStreamTransport(() => sessionOnline, () => 'direct', () => 5);
+      try {
+        let kept: { received: number; version?: string } | undefined;
+        const keep = vi.fn(async (_staged: string, received: number, source: { version?: string }) => {
+          kept = { received, version: source.version };
+        });
+        const first = await tryPeerFile(
+          peer,
+          'xdt-file://local/?path=/big',
+          invoke,
+          undefined,
+          received => { written = received; },
+          undefined,
+          undefined,
+          { keep },
+        );
+        expect(first).toBeNull();
+        expect(keep).toHaveBeenCalledOnce();
+        expect(kept!.received).toBeGreaterThanOrEqual(MB);
+        sessionOnline = true;
+        const rangeEnd = Math.min(big.length - 1, kept!.received + MB - 1);
+        const tail = await tryPeerFileRange(
+          peer,
+          'xdt-file://local/?path=/big',
+          invoke,
+          { start: kept!.received, end: rangeEnd, version: kept!.version! },
+        );
+        if (mode === 'session-closed') {
+          expect(tail?.size).toBe(rangeEnd - kept!.received + 1);
+          expect((await readFile(tail!.path)).equals(big.subarray(kept!.received, rangeEnd + 1))).toBe(true);
+          await tail?.dispose();
+          const next = await tryPeerFile(peer, 'xdt-file://local/?path=/big', invoke);
+          expect(next?.size).toBe(big.length);
+          await next?.dispose();
+        } else {
+          expect(tail).toBeNull();
+        }
+      } finally {
+        setFilePeerStreamTransport(() => false);
+        stopFilePeers();
+      }
+    },
+  );
+
   it('adjusts desktop stream-read pipelining dynamically when route switches between direct and relay', async () => {
     const block = 256 * 1024;
     const blocks = 10;
@@ -1165,6 +1434,32 @@ describe('authorized file peer source', () => {
     ).rejects.toThrow('FILE_PEER_CANCELLED');
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     await vi.waitFor(() => expect(ops().at(-1)).toBe('cancel'));
+  });
+  it('releases a finished upload over the open connection only, and only for its own scope', async () => {
+    const peer = 'release-peer';
+    const ticket = 'abababab-abab-abab-abab-abababababab';
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => ({
+      ok: true,
+      result: (args[0] as { action: string }).action === 'caps'
+        ? { version: 1, streaming: true, attachments: true }
+        : { connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', sdp: 'v=0' },
+    }));
+    const requests = () => mock.commands.filter((c) => c.action === 'invoke')
+      .map((c) => JSON.parse(c.payload).args[0].request as { op: string; ticket?: string });
+    mock.commandReply.mockImplementation((action) => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: requests().at(-1)!.op === 'begin' ? { ticket } : {} }) : 'v=0');
+    const ref = (await tryUploadPeerAttachment(peer, Buffer.from('hello'), 'image/png', invoke))!;
+    expect(requests().map(({ op }) => op)).toEqual(['begin', 'write', 'finish']);
+    await releaseUploadedPeerAttachment('other-peer', ref);
+    await releaseUploadedPeerAttachment(peer, 'cindy-attach://not-a-ticket');
+    expect(requests()).toHaveLength(3);
+    await releaseUploadedPeerAttachment(peer, ref);
+    expect(requests().slice(3)).toEqual([{ op: 'cancel', ticket }]);
+    const calls = invoke.mock.calls.length;
+    stopFilePeers();
+    await releaseUploadedPeerAttachment(peer, ref);
+    expect(requests()).toHaveLength(4);
+    expect(invoke.mock.calls.slice(calls).map((call) => (call[2][0] as { action: string }).action)).not.toContain('offer');
   });
   it('returns at once when cancelled during the capability probe, with the source already closed', async () => {
     const source = path.join(directory, 'upload');
@@ -1696,7 +1991,7 @@ describe('authorized file peer source', () => {
   });
 
   it.each(['destroyed-getter', 'send-throws', 'destroyed-contents'] as const)(
-    'finishes multi-connection before-quit cleanup without throwing when capture window is %s',
+    'finishes multi-connection cleanup via the quit disposer when capture window is %s',
     async (mode) => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
       const opened = vi.spyOn(fsPromises, 'open');
@@ -1728,7 +2023,8 @@ describe('authorized file peer source', () => {
         const source = await tracked(before);
 
         mock.contentsMode = mode;
-        expect(() => mock.beforeQuit?.()).not.toThrow();
+        expect(mock.appOn).not.toHaveBeenCalledWith('before-quit', expect.any(Function));
+        expect(disposeFilePeers).not.toThrow();
 
         await expect(transfer).rejects.toThrow('FILE_PEER_CANCELLED');
         await vi.waitFor(() => expect(sink.closed && source.closed).toBe(true));

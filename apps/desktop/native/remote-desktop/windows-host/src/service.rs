@@ -1,3 +1,4 @@
+use crate::consent::{Binding, Consent, Owner};
 use crate::naming::{InstallRecord, Installation, StagedCopy};
 use crate::{pipe::Pipe, win::*};
 use base64::Engine;
@@ -57,6 +58,14 @@ fn service(manager: &ServiceHandle, name: &str, access: u32) -> Result<ServiceHa
 pub fn pid(name: &str) -> Result<u32> {
     let manager = manager(SC_MANAGER_CONNECT)?;
     let service = service(&manager, name, SERVICE_QUERY_STATUS)?;
+    let status = query_status(&service)?;
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return denied();
+    }
+    Ok(status.dwProcessId)
+}
+
+fn query_status(service: &ServiceHandle) -> Result<SERVICE_STATUS_PROCESS> {
     let mut status: SERVICE_STATUS_PROCESS = unsafe { mem::zeroed() };
     let mut size = 0;
     if unsafe {
@@ -68,13 +77,106 @@ pub fn pid(name: &str) -> Result<u32> {
             &mut size,
         )
     } == 0
-        || status.dwCurrentState != SERVICE_RUNNING
-        || status.dwProcessId == 0
     {
-        return denied();
+        return Err(error());
     }
-    Ok(status.dwProcessId)
+    Ok(status)
 }
+
+fn protected_service(installation: &Installation) -> Result<bool> {
+    let manager = manager(SC_MANAGER_CONNECT)?;
+    let registered = service(&manager, &installation.service(), SERVICE_QUERY_CONFIG)?;
+    let mut buffer = [0usize; 8192 / mem::size_of::<usize>()];
+    let mut needed = 0;
+    let config = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+    if unsafe {
+        QueryServiceConfigW(
+            registered.0,
+            config,
+            mem::size_of_val(&buffer) as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(error());
+    }
+    let config = unsafe { &*config };
+    let matches = |value: *mut u16, expected: &str| {
+        let expected = wide(expected);
+        let start = buffer.as_ptr() as usize;
+        let end = start + mem::size_of_val(&buffer);
+        let address = value as usize;
+        address >= start
+            && address % 2 == 0
+            && address < end
+            && expected.len() <= (end - address) / 2
+            && unsafe { std::slice::from_raw_parts(value, expected.len()) } == expected
+    };
+    let command = format!("\"{}\" --service", installation.host().display());
+    Ok(config.dwServiceType == SERVICE_WIN32_OWN_PROCESS
+        && config.dwStartType == SERVICE_AUTO_START
+        && matches(config.lpBinaryPathName, &command)
+        && matches(config.lpServiceStartName, "LocalSystem"))
+}
+
+pub fn preserve_on_update(installation: &Installation) -> Staged<()> {
+    let _guard = crate::security::protected_staging(&installation.staged)?;
+    let record = StagedCopy::of(&installation.host())?.install()?;
+    if !record.consent.persistent()
+        || !crate::security::same_file(&record.path, &installation.install)
+        || !protected_service(installation).stage(Step::ServiceReady)?
+    {
+        return refuse(Step::ServiceReady);
+    }
+    Ok(())
+}
+
+pub fn registration(installation: &Installation) -> Result<&'static str> {
+    let manager = manager(SC_MANAGER_CONNECT)?;
+    let open = |name: &str| match service(&manager, name, SERVICE_QUERY_STATUS) {
+        Ok(handle) => Ok(Some(handle)),
+        Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(handle) = open(&installation.service())? else {
+        return Ok(if open(&crate::legacy_service_name()?)?.is_some() {
+            "mismatch"
+        } else {
+            "missing"
+        });
+    };
+    let status = query_status(&handle)?;
+    let record = StagedCopy::of(&installation.host()).and_then(|copy| copy.install());
+    let Ok(record) = record else {
+        return Ok("mismatch");
+    };
+    if !crate::security::same_file(&record.path, &installation.install) {
+        return Ok("mismatch");
+    }
+    if record.consent.persistent() {
+        if preserve_on_update(installation).is_err() {
+            return Ok("mismatch");
+        }
+    } else {
+        let bundled = std::env::current_exe()?;
+        for name in [crate::naming::HOST_EXE, crate::naming::INPUT_EXE] {
+            if !crate::security::same_contents(
+                &bundled.with_file_name(name),
+                &installation.staged.join(name),
+            )? {
+                return Ok("mismatch");
+            }
+        }
+    }
+    if status.dwCurrentState == SERVICE_STOPPED {
+        return Ok("stopped");
+    }
+    if status.dwCurrentState != SERVICE_RUNNING || status.dwProcessId == 0 {
+        return Ok("unavailable");
+    }
+    Ok("ready")
+}
+
 pub fn install(installation: &Installation) -> Staged<()> {
     let staged = crate::staging::stage(installation)?;
     install_registered(installation, staged)
@@ -90,6 +192,11 @@ fn install_registered(installation: &Installation, staged: std::path::PathBuf) -
     let name = wide(&installation.service());
     let display_name = wide(&format!("Cindy Remote Desktop ({})", installation.id));
     let command = wide(&format!("\"{}\" --service", staged.display()));
+    let start_type = if installation.consent.persistent() {
+        SERVICE_AUTO_START
+    } else {
+        SERVICE_DEMAND_START
+    };
     let raw = unsafe {
         CreateServiceW(
             manager.0,
@@ -97,7 +204,7 @@ fn install_registered(installation: &Installation, staged: std::path::PathBuf) -
             display_name.as_ptr(),
             SERVICE_START | SERVICE_QUERY_STATUS,
             SERVICE_WIN32_OWN_PROCESS,
-            SERVICE_DEMAND_START,
+            start_type,
             SERVICE_ERROR_NORMAL,
             command.as_ptr(),
             ptr::null(),
@@ -122,7 +229,7 @@ fn install_registered(installation: &Installation, staged: std::path::PathBuf) -
             ChangeServiceConfigW(
                 existing.0,
                 SERVICE_NO_CHANGE,
-                SERVICE_NO_CHANGE,
+                start_type,
                 SERVICE_NO_CHANGE,
                 command.as_ptr(),
                 ptr::null(),
@@ -429,6 +536,7 @@ unsafe extern "system" fn entry(_argc: u32, _argv: *mut *mut u16) {
         status(SERVICE_STOPPED);
         return;
     };
+    let consent = install.consent.clone();
     match INSTALL.lock() {
         Ok(mut approved) => *approved = Some(install),
         Err(_) => {
@@ -440,10 +548,12 @@ unsafe extern "system" fn entry(_argc: u32, _argv: *mut *mut u16) {
     let registration_deadline = Instant::now() + Duration::from_secs(30);
     while !STOP.load(Ordering::SeqCst) {
         let should_stop = match AUTHORIZED.lock() {
-            Ok(authorized) => match authorized.as_ref() {
-                Some(main) => unsafe { WaitForSingleObject(main.0, 0) != WAIT_TIMEOUT },
-                None => Instant::now() >= registration_deadline,
-            },
+            Ok(authorized) => !consent.keep_running(
+                authorized
+                    .as_ref()
+                    .map(|main| unsafe { WaitForSingleObject(main.0, 0) == WAIT_TIMEOUT }),
+                Instant::now() >= registration_deadline,
+            ),
             Err(_) => true,
         };
         if should_stop {
@@ -621,6 +731,42 @@ fn spawn_worker(name: &str, session: u32) -> Result<(Handle, Handle, u32)> {
     }
     Ok((job, child, process.dwProcessId))
 }
+fn owner_of(slot: &Option<Handle>, caller: &Handle) -> Result<Owner> {
+    if STOP.load(Ordering::SeqCst) || unsafe { WaitForSingleObject(caller.0, 0) } != WAIT_TIMEOUT {
+        return denied();
+    }
+    let Some(main) = slot else {
+        return Ok(Owner::Vacant);
+    };
+    match unsafe { WaitForSingleObject(main.0, 0) } {
+        WAIT_TIMEOUT if unsafe { GetProcessId(main.0) == GetProcessId(caller.0) } => {
+            Ok(Owner::Current)
+        }
+        WAIT_TIMEOUT => Ok(Owner::Other),
+        WAIT_OBJECT_0 => Ok(Owner::Vacant),
+        _ => denied(),
+    }
+}
+
+fn bind_client(consent: &Consent, caller: Handle, probe: bool) -> Result<()> {
+    {
+        let slot = AUTHORIZED.lock().map_err(|_| error())?;
+        match consent.binding(owner_of(&slot, &caller)?, probe) {
+            Binding::Continue => return Ok(()),
+            Binding::Reject => return denied(),
+            Binding::Verify => (),
+        }
+    }
+    crate::identity::verify(&caller, consent)?;
+    let mut slot = AUTHORIZED.lock().map_err(|_| error())?;
+    match owner_of(&slot, &caller)? {
+        Owner::Vacant => *slot = Some(caller),
+        Owner::Current => (),
+        Owner::Other => return denied(),
+    }
+    Ok(())
+}
+
 fn serve(mut client: Pipe) -> Result<()> {
     let caller = process(client.client_pid()?)?;
     let init = client.line(1024)?;
@@ -648,31 +794,31 @@ fn serve(mut client: Pipe) -> Result<()> {
             .filter(|p| *p <= u32::MAX as u64)
             .ok_or_else(error)? as u32;
         let install = approved_install()?;
-        let (main, _) =
-            crate::security::authorize_client(main_pid, &install.path, install.development)?;
+        let (main, _) = crate::security::authorize_client(
+            main_pid,
+            &install.path,
+            install.consent == Consent::Development,
+        )?;
+        if install.consent.persistent() {
+            crate::identity::verify(&main, &install.consent)?;
+        }
         *AUTHORIZED.lock().map_err(|_| error())? = Some(main);
         return client.write(b"ready\n");
     }
-    {
-        let authorized = AUTHORIZED.lock().map_err(|_| error())?;
-        let main = authorized.as_ref().ok_or_else(error)?;
-        if unsafe { WaitForSingleObject(main.0, 0) } != WAIT_TIMEOUT
-            || unsafe { GetProcessId(main.0) } != client.client_pid()?
-        {
-            return denied();
-        }
+    if !matches!(parsed["mode"].as_str(), Some("probe" | "input" | "capture")) {
+        return denied();
     }
     let install = approved_install()?;
+    let pid = client.client_pid()?;
     let (owner, session) = crate::security::authorize_client(
-        client.client_pid()?,
+        pid,
         &install.path,
-        install.development,
+        install.consent == Consent::Development,
     )?;
-    if parsed["mode"] == "probe" {
+    let probe = parsed["mode"] == "probe";
+    bind_client(&install.consent, caller, probe)?;
+    if probe {
         return client.write(b"ready\n");
-    }
-    if parsed["mode"] != "input" && parsed["mode"] != "capture" {
-        return denied();
     }
     let mut guid = unsafe { mem::zeroed() };
     if unsafe { CoCreateGuid(&mut guid) } < 0 {
@@ -820,7 +966,11 @@ impl InputChild {
         self.stdout.read_line(line)
     }
     fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
-        self.child.stdin.as_mut().ok_or_else(error)?.write_all(bytes)
+        self.child
+            .stdin
+            .as_mut()
+            .ok_or_else(error)?
+            .write_all(bytes)
     }
 }
 impl Drop for InputChild {
@@ -1002,8 +1152,7 @@ mod tests {
             "$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])"
         ));
 
-        let awkward =
-            r"C:\Users\dev user\exit 1\resources\tools\remote-desktop\cindy-windows-desktop-host.exe";
+        let awkward = r"C:\Users\dev user\exit 1\resources\tools\remote-desktop\cindy-windows-desktop-host.exe";
         let script = powershell_script(
             Path::new(awkward),
             Path::new(

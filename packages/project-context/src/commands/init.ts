@@ -7,6 +7,7 @@ import { discoverModules, defaultCoversForPath } from '../discovery.js';
 import { createSkeletonBody, makeFrontmatter, writeKnowledgeFile } from '../knowledge.js';
 import { rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { writeToc } from '../toc.js';
+import { lockHeldHint, releaseLock, tryAcquireLock } from '../lock.js';
 
 export interface InitOptions {
   bootstrap?: boolean;
@@ -30,66 +31,81 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   const paths = resolvePaths(repoRoot);
 
   fs.mkdirSync(paths.contextDir, { recursive: true });
-  fs.mkdirSync(paths.modulesDir, { recursive: true });
-  fs.mkdirSync(paths.concernsDir, { recursive: true });
-
-  const configCreated = writeDefaultConfigIfMissing(paths.configPath);
-  const config = loadConfig(paths.configPath);
-  const modules = discoverModules(repoRoot, config);
-
-  if (modules.length === 0) {
+  const lockHandle = tryAcquireLock(paths.lockPath);
+  if (lockHandle === null) {
     throw new Error(
-      'Discovery returned 0 modules. Check pnpm-workspace.yaml / package.json workspaces ' +
-        'or set `module_roots` in .cindy/project-knowledge/config.yaml.',
+      `init: another instance is running (lock held).\n  ${lockHeldHint(paths.lockPath)}`,
     );
   }
 
-  const head = await getCurrentHead(repoRoot);
   const created: string[] = [];
   const skipped: string[] = [];
-
-  const discoveredIds = new Set(modules.map((m) => m.id));
-
-  for (const mod of modules) {
-    const filePath = path.join(paths.modulesDir, `${mod.id}.md`);
-    if (fs.existsSync(filePath)) {
-      skipped.push(mod.id);
-      continue;
-    }
-    const frontmatter = makeFrontmatter({
-      id: mod.id,
-      type: 'module',
-      covers: defaultCoversForPath(mod.path),
-      head,
-    });
-    const body = createSkeletonBody(mod.id, 'module');
-    writeKnowledgeFile(filePath, frontmatter, body);
-    created.push(mod.id);
-  }
-
   const orphans: string[] = [];
-  if (fs.existsSync(paths.modulesDir)) {
-    for (const file of fs.readdirSync(paths.modulesDir).filter((f) => f.endsWith('.md'))) {
-      const id = file.replace(/\.md$/, '');
-      if (!discoveredIds.has(id)) orphans.push(id);
-    }
-  }
-
   const pruned: string[] = [];
-  if (options.prune && orphans.length > 0) {
-    for (const id of orphans) {
-      fs.rmSync(path.join(paths.modulesDir, `${id}.md`), { force: true });
-      pruned.push(id);
-    }
-  }
+  let configCreated = false;
+  let modulesCount = 0;
+  let tocResult: ReturnType<typeof writeToc>;
 
-  const entries = rebuildManifestFromDisk(paths);
-  writeManifest(paths.manifestPath, entries);
-  const tocResult = writeToc(paths);
+  try {
+    fs.mkdirSync(paths.modulesDir, { recursive: true });
+    fs.mkdirSync(paths.concernsDir, { recursive: true });
+
+    configCreated = writeDefaultConfigIfMissing(paths.configPath);
+    const config = loadConfig(paths.configPath);
+    const modules = discoverModules(repoRoot, config);
+    modulesCount = modules.length;
+
+    if (modules.length === 0) {
+      throw new Error(
+        'Discovery returned 0 modules. Check pnpm-workspace.yaml / package.json workspaces ' +
+          'or set `module_roots` in .cindy/project-knowledge/config.yaml.',
+      );
+    }
+
+    const head = await getCurrentHead(repoRoot);
+    const discoveredIds = new Set(modules.map((m) => m.id));
+
+    for (const mod of modules) {
+      const filePath = path.join(paths.modulesDir, `${mod.id}.md`);
+      if (fs.existsSync(filePath)) {
+        skipped.push(mod.id);
+        continue;
+      }
+      const frontmatter = makeFrontmatter({
+        id: mod.id,
+        type: 'module',
+        covers: defaultCoversForPath(mod.path),
+        head,
+      });
+      const body = createSkeletonBody(mod.id, 'module');
+      writeKnowledgeFile(filePath, frontmatter, body);
+      created.push(mod.id);
+    }
+
+    if (fs.existsSync(paths.modulesDir)) {
+      for (const file of fs.readdirSync(paths.modulesDir).filter((f) => f.endsWith('.md'))) {
+        const id = file.replace(/\.md$/, '');
+        if (!discoveredIds.has(id)) orphans.push(id);
+      }
+    }
+
+    if (options.prune && orphans.length > 0) {
+      for (const id of orphans) {
+        fs.rmSync(path.join(paths.modulesDir, `${id}.md`), { force: true });
+        pruned.push(id);
+      }
+    }
+
+    const entries = rebuildManifestFromDisk(paths);
+    writeManifest(paths.manifestPath, entries);
+    tocResult = writeToc(paths);
+  } finally {
+    releaseLock(paths.lockPath, lockHandle);
+  }
 
   console.log(chalk.bold(`project-context init`));
   console.log(`  repo root: ${repoRoot}`);
-  console.log(`  discovered modules: ${modules.length}`);
+  console.log(`  discovered modules: ${modulesCount}`);
   console.log(
     `  ${chalk.green(`created: ${created.length}`)}, ${chalk.dim(`skipped: ${skipped.length}`)}` +
       (orphans.length > 0 ? `, ${chalk.yellow(`orphans: ${orphans.length}`)}` : ''),

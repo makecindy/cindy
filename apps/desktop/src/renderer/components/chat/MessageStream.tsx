@@ -1,6 +1,8 @@
+import { canReuseSyntax } from './remarkMessageSnapshot';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -9,15 +11,18 @@ import { TeammateProcessStatus } from '@/features/bots/TeammateProcessStatus';
 import { usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { scrollRangeIntoView } from '@/lib/scrollRangeIntoView';
 import { historyAfter } from './historyAfter';
+import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistant, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
+import type { MessageViewportEntry } from './useMessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 import {
@@ -38,6 +43,8 @@ import {
   type HistoryViewSnapshot,
   type HistoryViewItem,
   renderHistoryView,
+  historyCacheReceiptFollows,
+  projectHistoryWorkLines,
   historyPrefetchThreshold,
   historyViewLeaves,
   isHistoryViewUnavailable,
@@ -59,6 +66,7 @@ import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
   groupWorkRuns,
+  isAssistantAnswerCandidate,
   isCompletedAssistantMessage,
   messageTs,
   renderItemStartMs,
@@ -68,10 +76,12 @@ import {
   type ToolSegmentRenderItem,
   type AgentTaskRenderItem,
   type ForkOriginRenderItem,
+  type MessageRenderItem,
 } from './messageWorkGroups';
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import {
+  DEFAULT_TURN_TOP_PADDING_PX,
   computePinnedScrollTop,
   shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
@@ -84,6 +94,7 @@ import {
   getLatestMessageTodoState,
   isAgentPlanToolName,
   isPlanUserBoundary,
+  isSteerUserRow,
   isSubagentInternalMessage,
 } from '@cindy/maker-shared/message-render';
 import {
@@ -91,8 +102,9 @@ import {
   extractRenderedMarkdownImageTargets,
   type MarkdownImageTargetCache,
 } from './markdownImageTargets';
+import { isAgentTaskToolCall, isToolResultOfAnotherTool } from '@cindy/maker-shared/message-normalize';
 import {
-  isAgentTaskToolName,
+  isClaudeSubagentToolName,
   lookupSubagentRunStatus,
   type SubagentRunStatusIndex,
 } from '@cindy/maker-shared/agent-task';
@@ -136,6 +148,7 @@ import {
 import { editableTargetConsumesKey } from '@/lib/editableKeyboardTarget';
 import { createLogger } from '@/lib/logger';
 import { subscribeWorkLouderCodexAction } from '@/lib/workLouderCodexActions';
+import { cancelPendingHistorySearch } from '@/features/cc-agent/hooks/useSessionMessageNavigation';
 import { joystickScrollDelta } from '../../../shared/workLouderCodexScroll';
 import { stopAllMedia } from '@/lib/mediaPlaybackBus';
 import { basename, cn } from '@/lib/utils';
@@ -175,6 +188,7 @@ const perfLog = createLogger('perf/session-switch');
 
 const TOUCH_HISTORY_INTENT_THRESHOLD_PX = 8;
 const HISTORY_NAVIGATION_KEYS: ReadonlySet<string> = new Set(['PageUp', 'ArrowUp', 'Home']);
+const FOLLOWING_NAVIGATION_KEYS: ReadonlySet<string> = new Set(['PageDown', 'ArrowDown']);
 
 type ProgrammaticScrollEndDecision =
   'stale' | 'finished' | 'replay-deferred-delete' | 'consume-deferred-delete';
@@ -184,6 +198,7 @@ type ChipJumpTarget = {
   clientId: string;
   selector: 'message' | 'user-message';
   topOffset: number;
+  alignAfterSettle?: boolean;
 };
 
 export function resolveProgrammaticScrollEndDecision({
@@ -247,6 +262,7 @@ export function shouldUseFocusedElementAsViewportAnchor({
 }
 const CHIP_JUMP_SAFETY_MS = 3000;
 const CARD_EXPAND_PIN_SUPPRESS_MS = 300;
+const SILENT_TURN_RECHECK_MS = 200;
 const SCROLL_ACTIVITY_IDLE_MS = 120;
 export const RENDER_WINDOW_INITIAL_ITEMS = 80;
 export const RENDER_WINDOW_FIRST_PAINT_ITEMS = 15;
@@ -299,6 +315,11 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
+import { createSilentTurnGate, NO_SILENT_TURN_TOPICS, reuseSilentTurnTopics, SILENT_TURNS_KEY_PREFIX } from '@cindy/maker-shared/silent-turn-fold';
+import { useBotDmThreads } from '@/features/bots/botDmThreadsContext';
+import { projectSilentTurns, silentTurnIsOpened, silentTurnTimeGroups, unfoldSilentTurns } from '@/features/bots/silentTurnPresentation';
+import { subscribeExpandedBlocks } from '@/hooks/useExpandedBlockMemory';
+import { SilentTurnsBlock } from './SilentTurnsBlock';
 import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompts } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
@@ -323,7 +344,7 @@ import { AgentTaskCard } from './AgentTaskCard';
 import { TurnChangesCard } from './TurnChangesCard';
 import { useBotGeneratedFileDeliveries } from '@/features/bots/useBotGeneratedFileDeliveries';
 import { GeneratedFilesCard, generatedFilesCheckKey } from './GeneratedFilesCard';
-import { WorkGroupBlock, type WorkGroupChild } from './WorkGroupBlock';
+import { WorkFoldImagesMounted, WorkGroupBlock, type WorkGroupChild } from './WorkGroupBlock';
 import {
   extractAnchorCardId,
   extractGhostCardId,
@@ -358,11 +379,13 @@ import {
 } from './ImageGalleryContext';
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
+import { PrLinkAddScope } from './PrLinkAddScope';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
 import { originDeviceId, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
+import { isLoadableImageSource } from '@/../shared/imageSourcePolicy';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
 import { ChatVideoView } from './ChatVideoView';
 import { ChatAudioCard } from './ChatAudioCard';
@@ -371,18 +394,28 @@ import { PrevMessageJumpChipHost } from './PrevMessageJumpChip';
 import { useTopRightChipSlot } from './TopRightChipStack';
 import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
+import { aroundMessagesByClientIdFor, navIndexPageFor } from '@/lib/makerTransport';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { MessageNavRail } from './MessageNavRail';
 import {
+  appendDroppedNavRailEntries,
+  collectDroppedUnindexedNavRailEntries,
   collectPrevUserMessageTargets,
+  mergeNavRailEntries,
   NAV_RAIL_BACKFILL_MAX_ROUNDS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
+  prependOlderNavIndexPage,
   shouldBackfillForNavRail,
+  shouldFetchFullNavIndex,
+  type NavRailEntry,
 } from './messageNavRailModel';
+import type { NavIndexCursor } from '../../../shared/messageNavIndex';
 import { createMessageNavigationProjection } from './messageNavigationProjection';
 import { detectScrollAnchoringApplied } from './scrollAnchoringDetect';
 import { resolveMessageStreamIndicatorBottomOffset } from './messageStreamIndicatorPosition';
 import {
   decideAutoFillAction,
+  runWhenViewportHasHeight,
   decideUserIntentFillAction,
   MAX_AUTO_LOAD_ATTEMPTS,
   TOP_HISTORY_TRIGGER_PX,
@@ -401,6 +434,7 @@ import {
   resolveWindowCoverageLossAction,
   selectTailUserMessageId,
   readFollowLatestRequestKey,
+  requestFollowLatest,
   shouldBumpSendFollowCancelOnScroll,
   subscribeFollowLatestRequests,
   REPIN_AT_BOTTOM_PX,
@@ -419,23 +453,33 @@ import {
   collectBotMessageTimeGroups,
   findFirstUnreadBotReplyClientId,
 } from '@/features/bots/botConversationTimeline';
-import { NAVIGATION_KEYS, useNavigationKeyListener } from './useNavigationKeyListener';
+import { NAVIGATION_KEYS, shouldHandleNavigationKey, useNavigationKeyListener } from './useNavigationKeyListener';
 export function isScrollNavigationKey(key: string): boolean {
   return NAVIGATION_KEYS.has(key);
 }
 import { suppressScrollbarActivation } from '@/lib/scrollbarAutoHide';
 import { useAutomaticHistoryLoadBudget } from './useAutomaticHistoryLoadBudget';
+import {
+  useFollowingMessages,
+  type FollowingMessagesRequest,
+  type FollowingMessagesResult,
+} from './useFollowingMessages';
 import { collectAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
-interface MessageStreamProps {
+type SettledSubagentTurn = { endedAt: number } | { interruptedSince: number };
+
+type MessageStreamProps = {
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   header?: ReactNode;
   footer?: ReactNode;
   readingLocation?: { section: HistoryViewController<HistoryChatMessage>; tail: HistoryViewController<HistoryChatMessage> } | null;
-  onResumeTimeline?: (anchor?: ChatMessage) => Promise<void>;
+  onResumeTimeline?: () => Promise<void>;
+  onLoadFollowingMessages?: (request: FollowingMessagesRequest) => Promise<FollowingMessagesResult>;
+  onExitReadingLocation?: () => void;
+  onLocateNavTarget?: (clientId: string, isCurrent?: () => boolean) => Promise<boolean>;
   historyVisibleAfter?: number;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId?: string;
@@ -456,29 +500,37 @@ interface MessageStreamProps {
   assistantAvatar?: ReactNode;
   liveAssistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
+  foldsSilentTurns?: boolean;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => void;
   messages: ChatMessage[];
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
   onRetryError?: () => Promise<void>;
+  onViewBalance?: () => void;
   onReselectFailedModel?: () => void;
+  showSavedPiInterruptedReplies?: boolean;
   activeVoiceCallId?: string | null;
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
   historyLoaded: boolean;
   historyReadSource?: HistoryReadSource;
   historyCleared?: boolean;
+  historyClearedAtMs?: number | null;
+  includeCloudScrollback?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
-  isSessionStreaming?: boolean;
+  settledSubagentTurn?: SettledSubagentTurn;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
   isLoadingMore?: boolean;
   hasMoreMessages?: boolean;
+  hasMoreLocalMessages?: boolean;
   historyWindowHasIsland?: boolean;
   bottomPadding?: number;
+  wallpaperViewport?: boolean;
+  prioritizeViewport?: boolean;
   bottomCenterClearanceOffset?: number;
   contentWidth?: CSSProperties['maxWidth'];
   getContentWidth?: () => number;
@@ -497,7 +549,10 @@ interface MessageStreamProps {
   isLocalUserSend?: (clientId: string) => boolean;
   ownsHardwareScrollActions?: boolean;
   onInlinePlanVisibilityChange?: (state: InlinePlanVisibility | null) => void;
-}
+} & (
+  | { isSessionStreaming?: false; isPlanTurnWorking?: false }
+  | { isSessionStreaming: boolean; isPlanTurnWorking: boolean }
+);
 
 export interface InlinePlanVisibility {
   key: string;
@@ -505,7 +560,7 @@ export interface InlinePlanVisibility {
 }
 
 function isRenderWindowBoundaryItem(item: RenderItem | undefined): boolean {
-  return item?.type === 'fork_origin' || (item?.type === 'message' && item.message.role === 'user');
+  return item?.type === 'fork_origin' || item?.type === 'silent_turns' || (item?.type === 'message' && item.message.role === 'user');
 }
 
 export function estimateRenderItemMountCost(item: RenderItem): number {
@@ -797,7 +852,7 @@ export function findFirstUserMessageClientId(
 ): string | null {
   if (hasMoreOlderMessages) return null;
   for (const m of messages) {
-    if (m.role === 'user' && !m.isSyntheticTrigger) return m.clientId;
+    if (m.role === 'user' && !m.isSyntheticTrigger && !isCloudScrollbackMessage(m)) return m.clientId;
   }
   return null;
 }
@@ -875,6 +930,30 @@ export function collectTurnFinalAssistantClientIds(messages: readonly ChatMessag
   return out;
 }
 
+function collectProgressIds(items: readonly RenderItem[], running: boolean): Set<string> {
+  const ids = new Set<string>();
+  let activeTurn = running;
+  let hasFollowingWork = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.type === 'message' && item.message.role === 'user' && !isSteerUserRow(item.message)) {
+      if (item.pending || isContinuationMessage(item.message)) continue;
+      activeTurn = false;
+      hasFollowingWork = false;
+    } else if (activeTurn && (item.type === 'work_group' || item.type === 'tool_segment' || item.type === 'agent_task')) {
+      hasFollowingWork = true;
+    } else if (isAssistantAnswerCandidate(item)) {
+      const msg = item.message;
+      if (hasFollowingWork && !isCompletedAssistantMessage(msg) && !msg.explicitDelivery &&
+        msg.assistantPhase !== 'final_answer' && !msg.images?.length && !msg.files?.length && !msg.botStarterOptions?.length) {
+        ids.add(msg.clientId);
+      }
+      hasFollowingWork = true;
+    }
+  }
+  return ids;
+}
+
 function deferredWorkContainsClientId(
   item: Extract<RenderItem, { type: 'work_group' }>,
   clientId: string,
@@ -922,7 +1001,7 @@ export function viewportRestoreNeedsMoreContent(
 function recoverLostAnchorIdx(items: RenderItem[], lostKey: string): number {
   const dashIdx = lostKey.indexOf('-');
   if (dashIdx < 0) return -1;
-  const groupPrefix = ['work-summary-', 'work-journal-'].find((prefix) => lostKey.startsWith(prefix));
+  const groupPrefix = ['work-summary-', 'work-journal-', SILENT_TURNS_KEY_PREFIX].find((prefix) => lostKey.startsWith(prefix));
   const lostCid = lostKey.slice(groupPrefix?.length ?? dashIdx + 1);
   if (!lostCid) return -1;
 
@@ -951,6 +1030,8 @@ function recoverLostAnchorIdx(items: RenderItem[], lostKey: string): number {
       )
         return i;
       if (recoverLostAnchorIdx(it.children, lostKey) >= 0) return i;
+    } else if (it.type === 'silent_turns') {
+      if (it.turns.some((turn) => recoverLostAnchorIdx(turn.items, lostKey) >= 0)) return i;
     } else if (it.type !== 'fork_origin') {
       if (it.key === lostKey || it.key.endsWith(`-${lostCid}`)) return i;
     }
@@ -997,8 +1078,8 @@ export function isVisibleDeleteCompensationElement(
 export function collectDeleteAnchorClientIds(
   items: readonly RenderItem[],
   includeCollapsed = false,
+  ids: string[] = [],
 ): string[] {
-  const ids: string[] = [];
   for (const item of items) {
     if (item.type === 'message') {
       if (includeCollapsed && item.collapsedClientIds) {
@@ -1010,7 +1091,9 @@ export function collectDeleteAnchorClientIds(
     } else if (item.type === 'agent_task' && item.toolCall) {
       ids.push(item.toolCall.clientId);
     } else if (item.type === 'work_group') {
-      ids.push(...collectDeleteAnchorClientIds(item.children, includeCollapsed));
+      collectDeleteAnchorClientIds(item.children, includeCollapsed, ids);
+    } else if (item.type === 'silent_turns') {
+      for (const turn of item.turns) collectDeleteAnchorClientIds(turn.items, includeCollapsed, ids);
     }
   }
   return ids;
@@ -1029,8 +1112,8 @@ function collapsedMessageRepresentative(item: RenderItem, clientId?: string): st
     && (clientId === undefined || item.collapsedClientIds.includes(clientId))) {
     return item.message.clientId;
   }
-  if (item.type === 'work_group') {
-    for (const child of item.children) {
+  if (item.type === 'work_group' || item.type === 'silent_turns') {
+    for (const child of item.type === 'work_group' ? item.children : item.turns.flatMap((turn) => turn.items)) {
       const representative = collapsedMessageRepresentative(child, clientId);
       if (representative !== undefined) return representative;
     }
@@ -1195,8 +1278,10 @@ export function collectSessionImageSrcs(
   isSessionStreaming = false,
   precomputedGhostCardSpawnIndex?: GhostCardSpawnIndex,
 ): GalleryImage[] {
-  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void =>
-    void out.push({ src: rewriteToRemoteMediaOrigin(url, mediaOrigin), ...meta });
+  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void => {
+    const src = rewriteToRemoteMediaOrigin(url, mediaOrigin);
+    if (isLoadableImageSource(src)) out.push({ src, ...meta });
+  };
   const out: GalleryImage[] = [];
   let ghostCardSpawnIndex = precomputedGhostCardSpawnIndex;
   const ensureGhostCardSpawnIndex = (): GhostCardSpawnIndex => {
@@ -1301,16 +1386,42 @@ export function collectReplyGalleryImages(
   );
 }
 
+export interface TaskImageGalleryCacheEntry {
+  item: RenderItem;
+  images: GalleryImage[];
+  replyIds: readonly string[];
+}
+
+export interface TaskImageGalleryCache {
+  context: unknown;
+  entries: Map<string, TaskImageGalleryCacheEntry>;
+}
+
 export function collectTaskImageGallery(
   items: readonly RenderItem[],
   structuredImages: (item: RenderItem | WorkGroupChildItem) => readonly GalleryImage[],
   replyOptions: ReplyGalleryOptions,
   ghostCards?: GhostCardSnapshot,
+  cache?: TaskImageGalleryCache,
+  cacheContext?: unknown,
 ): GalleryImage[] {
+  if (cache && cache.context !== cacheContext) {
+    cache.context = cacheContext;
+    cache.entries.clear();
+  }
   const gallery: GalleryImage[] = [];
   const liveReplyIds = new Set<string>();
+  const liveKeys = new Set<string>();
   for (const item of items) {
+    liveKeys.add(item.key);
+    const cached = cache?.entries.get(item.key);
+    if (cached && sameMediaSourceItem(cached.item, item)) {
+      for (const image of cached.images) gallery.push(image);
+      for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
+      continue;
+    }
     const row: GalleryImage[] = [];
+    const replyIds: string[] = [];
     const visit = (node: RenderItem | WorkGroupChildItem) => {
       if (node.type === 'work_group') {
         for (const child of node.children) visit(child);
@@ -1318,20 +1429,32 @@ export function collectTaskImageGallery(
       }
       if (node.type === 'message' && node.message.role === 'assistant') {
         liveReplyIds.add(node.message.clientId);
+        replyIds.push(node.message.clientId);
       }
-      row.push(...structuredImages(node));
-      row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
+      for (const image of structuredImages(node)) row.push(image);
+      for (const image of collectReplyGalleryImages(node, item.key, replyOptions, ghostCards)) row.push(image);
     };
     visit(item);
     const structured = row.filter((image) => !image.galleryId && image.target === undefined);
     const repeats = repeatIndexes(structured.map((image) => image.src));
-    for (const image of row) {
-      const at = structured.indexOf(image);
-      gallery.push({
+    const structuredIndexes = new Map<GalleryImage, number>();
+    for (const [index, image] of structured.entries()) {
+      if (!structuredIndexes.has(image)) structuredIndexes.set(image, index);
+    }
+    const scoped = row.map((image) => {
+      const at = structuredIndexes.get(image);
+      return {
         ...image,
         scope: item.key,
-        ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
-      });
+        ...(at !== undefined ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
+      };
+    });
+    cache?.entries.set(item.key, { item, images: scoped, replyIds });
+    for (const image of scoped) gallery.push(image);
+  }
+  if (cache) {
+    for (const key of cache.entries.keys()) {
+      if (!liveKeys.has(key)) cache.entries.delete(key);
     }
   }
   if (replyOptions.cache.size > 0) {
@@ -1440,7 +1563,7 @@ function createVisibleMessagesProjection() {
 
 function isRenderTurnBoundary(message: ChatMessage): boolean {
   if (message.role === 'user') {
-    return message.delivery !== 'steer' && !message.isSyntheticTrigger;
+    return message.delivery !== 'steer' && !isContinuationMessage(message);
   }
   return (
     message.role === 'assistant' &&
@@ -1485,6 +1608,15 @@ function artifactTimeLowerBound(times: readonly number[], value: number): number
   return low;
 }
 
+function isInterruptedForegroundCall(message: ChatMessage, turn: SettledSubagentTurn): boolean {
+  if (!message.toolUseId || !isClaudeSubagentToolName(message.toolName) || message.isStreaming) return false;
+  const input = message.toolInput;
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+    ('run_in_background' in input && input.run_in_background !== false) || 'team_name' in input) return false;
+  const createdAt = Date.parse(message.createdAt ?? '');
+  return 'endedAt' in turn ? createdAt <= turn.endedAt : createdAt >= turn.interruptedSince;
+}
+
 export function buildRenderItems(
   allMessages: ChatMessage[],
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>,
@@ -1502,6 +1634,7 @@ export function buildRenderItems(
     cindyMakeSessionId?: string;
     cindyMakeCompletionInComposer?: boolean;
     subagentRunStatuses?: SubagentRunStatusIndex;
+    settledSubagentTurn?: SettledSubagentTurn;
     pendingAskUserRequestIds?: ReadonlySet<string>;
   },
 ): {
@@ -1581,11 +1714,50 @@ export function buildRenderItems(
   }
 
   const resultByToolUseId = new Map<string, string>();
+  const resultIsErrorByToolUseId = new Map<string, boolean>();
   const resultTsByToolUseId = new Map<string, number>();
+  const resultByToolCall = new Map<ChatMessage, ChatMessage | undefined>();
+  const activeToolCalls = new Map<string, { calls: ChatMessage[]; boundary: number; result?: ChatMessage }>();
   const settledCardIds = new Set<string>();
+  const toolNameByUseId = new Map<string, string>();
+  const resultOfAnotherTool = (tool: ChatMessage, result: ChatMessage) => isToolResultOfAnotherTool(
+    { toolUseId: tool.toolUseId ?? undefined, toolName: tool.toolName ?? '' }, result, toolNameByUseId,
+  );
+  let turnBoundary = 0;
   for (const m of messages) {
+    if (m.role === 'user' || m.role === 'assistant') {
+      turnBoundary += 1;
+    }
+    if (m.role === 'tool_use' && m.toolUseId) {
+      toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
+      const previous = activeToolCalls.get(m.toolUseId);
+      const isAcpTool = m.persistedAgentKind === 'acp' || Boolean(m.acp || m.mcpToolName);
+      const updatable =
+        (m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep') &&
+        !isAcpTool &&
+        previous?.boundary === turnBoundary;
+      if (previous?.result && !updatable && !previous.calls.some((call) => call.clientId === m.clientId)) {
+        for (const call of previous.calls) resultByToolCall.set(call, previous.result);
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
+        resultByToolCall.set(m, undefined);
+      } else if (previous) {
+        previous.calls.push(m);
+        if (previous.calls.some((call) => resultByToolCall.has(call))) resultByToolCall.set(m, previous.result);
+      } else {
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
+      }
+    }
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
+      const active = activeToolCalls.get(m.toolUseId);
+      if (active) {
+        active.result = m;
+        for (const call of active.calls) {
+          if (resultByToolCall.has(call)) resultByToolCall.set(call, m);
+        }
+      }
       resultByToolUseId.set(m.toolUseId, m.content);
+      if (typeof m.toolResultIsError === 'boolean') resultIsErrorByToolUseId.set(m.toolUseId, m.toolResultIsError);
+      else resultIsErrorByToolUseId.delete(m.toolUseId);
       const resultMs = Date.parse(m.createdAt ?? '');
       if (Number.isFinite(resultMs)) resultTsByToolUseId.set(m.toolUseId, resultMs);
       const cardId = extractGhostCardId(m.content);
@@ -1694,6 +1866,7 @@ export function buildRenderItems(
   const singleResultMap = new Map<string, string>();
   let pendingToolCalls: ChatMessage[] = [];
   let pendingResultMap = new Map<string, string>();
+  let pendingResultIsErrorMap = new Map<string, boolean>();
   let pendingResultTsMap = new Map<string, number>();
   let pendingSegmentEndMs: number | null = null;
   const notePendingSegmentEnd = (ms: number | null | undefined): void => {
@@ -1733,6 +1906,7 @@ export function buildRenderItems(
       key: segmentKey,
       toolCalls: pendingToolCalls,
       resultMap: pendingResultMap,
+      resultIsErrorMap: pendingResultIsErrorMap,
       resultTsMap: pendingResultTsMap,
       settledIds: pendingSettledIds,
     });
@@ -1752,6 +1926,7 @@ export function buildRenderItems(
     for (const gc of pendingSegmentGhostCards) items.push(gc);
     pendingToolCalls = [];
     pendingResultMap = new Map<string, string>();
+    pendingResultIsErrorMap = new Map<string, boolean>();
     pendingResultTsMap = new Map<string, number>();
     pendingSegmentEndMs = null;
     pendingSettledIds = new Set<string>();
@@ -1856,6 +2031,7 @@ export function buildRenderItems(
       }
     }
     const workingDir = opts?.workingDir ?? '';
+    const explicit = new Map<string, GeneratedFileRef>();
     if (workingDir) {
       const start = Date.parse(messages[lo]?.createdAt ?? '');
       const end = Date.parse(messages[hi]?.createdAt ?? '');
@@ -1881,6 +2057,10 @@ export function buildRenderItems(
       }
       for (const file of collectCachedGeneratedFiles(slice, workingDir)) {
         const normalized = pathKey(file.path);
+        if (file.delivered) {
+          explicit.set(normalized, file);
+          continue;
+        }
         if (exactPaths.has(normalized) && changeSets.length > 0) continue;
         generatedByPath.set(normalized, file);
       }
@@ -1892,7 +2072,8 @@ export function buildRenderItems(
         }
       }
     }
-    const generatedFiles = [...generatedByPath.values()];
+    for (const key of explicit.keys()) generatedByPath.delete(key);
+    const generatedFiles = [...explicit.values(), ...generatedByPath.values()];
     if (generatedFiles.length === 0) return;
     let turnStartMs: number | null = null;
     for (const message of slice) {
@@ -1931,6 +2112,8 @@ export function buildRenderItems(
           Boolean(msg.askUserRequestId) &&
           opts?.pendingAskUserRequestIds?.has(msg.askUserRequestId!)))
     ) {
+      const asked = items.findLast((item): item is MessageRenderItem => item.type === 'message' && item.message.role === 'user');
+      if (asked) asked.hasOpenQuestion = true;
       i++;
       continue;
     }
@@ -1955,6 +2138,7 @@ export function buildRenderItems(
             todos: insertion.todos,
             sourceClientIds: insertion.sourceClientIds,
             createdAt: msg.createdAt,
+            ...(insertion.sealed && { sealed: true }),
           });
         }
         let j = i + 1;
@@ -1963,7 +2147,8 @@ export function buildRenderItems(
         continue;
       }
 
-      if (isAgentTaskToolName(toolName) || isWorkflowToolName(toolName)) {
+      const update = findTaskUpdate(taskUpdates, msg);
+      if (isAgentTaskToolCall(toolName, msg, update) || isWorkflowToolName(toolName)) {
         flushSegment();
         let result =
           typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
@@ -1975,6 +2160,10 @@ export function buildRenderItems(
             : undefined;
         let j = i + 1;
         while (j < messages.length && messages[j].role === 'tool_result') {
+          if (resultOfAnotherTool(msg, messages[j])) {
+            j++;
+            continue;
+          }
           if (result === undefined && !shouldHideToolResult(toolName, messages[j].content)) {
             result = messages[j].content;
           }
@@ -1987,12 +2176,15 @@ export function buildRenderItems(
           }
           j++;
         }
-        const update = findTaskUpdate(taskUpdates, msg);
         const durableStatus = lookupSubagentRunStatus(
           opts?.subagentRunStatuses,
           msg.toolUseId,
           update,
         );
+        const interrupted = opts?.settledSubagentTurn && opts.subagentRunStatuses &&
+          !update && !msg.agentTaskStatus && !durableStatus && result === undefined && resultTsMs === undefined &&
+          (!opts.historyWindowIncomplete || isRenderTurnBoundary(messages[turnStartIdx])) &&
+          isInterruptedForegroundCall(msg, opts.settledSubagentTurn);
         if (msg.toolUseId) renderedTaskKeys.add(msg.toolUseId);
         if (update?.taskId) renderedTaskKeys.add(update.taskId);
         if (update?.parentToolUseId) renderedTaskKeys.add(update.parentToolUseId);
@@ -2003,6 +2195,7 @@ export function buildRenderItems(
           update,
           ...(msg.agentTaskStatus ? { persistedStatus: msg.agentTaskStatus } : {}),
           ...(durableStatus ? { durableStatus } : {}),
+          ...(interrupted ? { fallbackStatus: 'stopped' } : {}),
           ...(result !== undefined && !shouldHideToolResult(toolName, result) ? { result } : {}),
           ...(resultTsMs !== undefined ? { resultTsMs } : {}),
         });
@@ -2012,6 +2205,12 @@ export function buildRenderItems(
 
       let suppressMediaForCard = false;
       let hideRowForCard = false;
+      const pairedResult = resultByToolCall.get(msg);
+      const hasOccurrenceResult = resultByToolCall.has(msg);
+      const mainResultTs = hasOccurrenceResult
+        ? Date.parse(pairedResult?.createdAt ?? '')
+        : msg.toolUseId ? resultTsByToolUseId.get(msg.toolUseId) : undefined;
+      const mainResultTsMs = mainResultTs !== undefined && Number.isFinite(mainResultTs) ? mainResultTs : undefined;
       const cardToolName = msg.mcpToolName ?? toolName;
       const maybeQueueGhostCard = (result: string | undefined): void => {
         const namedPluginTool = isGhostStartupToolCallName(cardToolName);
@@ -2042,10 +2241,7 @@ export function buildRenderItems(
               placement: isTurnEnd ? 'turn-end' : 'inline',
               dataGhostPlacement: isTurnEnd ? 'turn-end' : undefined,
               ghostCardPlacement: isTurnEnd ? 'turn-end' : 'inline',
-              resultTsMs:
-                typeof msg.toolUseId === 'string'
-                  ? resultTsByToolUseId.get(msg.toolUseId)
-                  : undefined,
+              resultTsMs: mainResultTsMs,
             };
             queueGhostCardItem(cardItem, entry.html);
             ghostCardItemByCallId.set(cardId, cardItem);
@@ -2146,8 +2342,12 @@ export function buildRenderItems(
         pendingSegmentMedia.push(...media);
       };
       const mainResult =
-        typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
+        hasOccurrenceResult ? pairedResult?.content : typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
           ? resultByToolUseId.get(msg.toolUseId)
+          : undefined;
+      const mainResultIsError =
+        hasOccurrenceResult ? pairedResult?.toolResultIsError : typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
+          ? resultIsErrorByToolUseId.get(msg.toolUseId)
           : undefined;
       maybeQueueGhostCard(mainResult);
 
@@ -2166,8 +2366,7 @@ export function buildRenderItems(
         notePendingSegmentEnd(messageTs(msg));
         if (mainResult !== undefined) {
           pendingSettledIds.add(msg.clientId);
-          const resultTs =
-            typeof msg.toolUseId === 'string' ? resultTsByToolUseId.get(msg.toolUseId) : undefined;
+          const resultTs = mainResultTsMs;
           if (resultTs !== undefined) {
             pendingResultTsMap.set(msg.clientId, resultTs);
             notePendingSegmentEnd(resultTs);
@@ -2175,6 +2374,7 @@ export function buildRenderItems(
         }
         if (mainResult !== undefined && !shouldHideToolResult(toolName, mainResult)) {
           pendingResultMap.set(msg.clientId, mainResult);
+          if (mainResultIsError !== undefined) pendingResultIsErrorMap.set(msg.clientId, mainResultIsError);
           if (!suppressMediaForCard) {
             collectResultMedia(mainResult);
           }
@@ -2182,7 +2382,7 @@ export function buildRenderItems(
       }
       let j = i + 1;
       while (j < messages.length && messages[j].role === 'tool_result') {
-        if (!hideRowForCard) {
+        if (!hideRowForCard && !resultOfAnotherTool(msg, messages[j])) {
           pendingSettledIds.add(msg.clientId);
           const adjacencyTs = Date.parse(messages[j].createdAt ?? '');
           if (Number.isFinite(adjacencyTs)) {
@@ -2195,6 +2395,10 @@ export function buildRenderItems(
           const result = messages[j].content;
           if (!pendingResultMap.has(msg.clientId) && !shouldHideToolResult(toolName, result)) {
             pendingResultMap.set(msg.clientId, result);
+            const resultIsError = messages[j].toolResultIsError;
+            if (typeof resultIsError === 'boolean') {
+              pendingResultIsErrorMap.set(msg.clientId, resultIsError);
+            }
             if (!suppressMediaForCard) {
               collectResultMedia(result);
             }
@@ -2304,6 +2508,7 @@ export function buildCachedRenderItems(
     opts?.suppressStartedTasks,
     opts?.activeVoiceCallId,
     opts?.subagentRunStatuses,
+    opts?.settledSubagentTurn,
     opts?.historyArtifacts,
     opts?.cindyMakeSessionId,
     opts?.cindyMakeCompletionInComposer,
@@ -2336,43 +2541,76 @@ export function buildCachedRenderItems(
 
 const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
 
+function pendingRemoteTool(
+  snapshot: HistoryViewSnapshot<HistoryChatMessage>,
+  row: HistoryChatMessage | undefined,
+) {
+  if (row?.role !== 'tool_use' || !row.remoteToolReceipt || row.cacheHydrated) return;
+  if (!historyCacheReceiptFollows(row.remoteToolReceipt, snapshot.readReceipt, snapshot.stale)) return;
+  const last = snapshot.items.at(-1);
+  const receipt = row.remoteToolReceipt;
+  const sameRead = receipt.readReceipt?.run === snapshot.readReceipt?.run
+    && receipt.readReceipt?.order === snapshot.readReceipt?.order;
+  if (last?.type === 'work' && ((sameRead && last.summary.revision !== receipt.workRevision)
+    || last.summary.anchorClientId === row.clientId
+    || last.summary.lines?.some(line => line.key === row.clientId || line.key.startsWith(`${row.clientId}:action:`)))) return;
+  return row;
+}
+
 export function buildMessageStreamRenderProjection({
   historyView,
   historySnapshot,
   historyLiveMessages,
+  historyClearedAtMs = null,
+  includeCloudScrollback = false,
   isSessionStreaming,
   handoff,
   taskUpdates,
   ghostCardSnapshot,
   renderOptions,
   generatedFilesItemCache,
+  toolMediaItemCache,
   historyProjection,
   buildRaw,
 }: {
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
   historyLiveMessages: readonly HistoryChatMessage[];
+  historyClearedAtMs?: number | null;
+  includeCloudScrollback?: boolean;
   isSessionStreaming: boolean;
   handoff?: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null;
   taskUpdates?: Parameters<typeof buildRenderItems>[1];
   ghostCardSnapshot?: Parameters<typeof buildRenderItems>[2];
   renderOptions?: Parameters<typeof buildRenderItems>[3];
   generatedFilesItemCache: Map<string, GeneratedFilesRenderItemRef>;
+  toolMediaItemCache?: Map<string, ToolMediaRenderItemRef>;
   historyProjection?: ReturnType<typeof createStreamingMessageProjection>;
   buildRaw: () => RenderProjection;
 }): RenderProjection {
   if (historyView && historySnapshot?.ready) {
     const buildHistory = (): RenderProjection => {
       const results = new Map<string, string>();
+      const sourceIds = (item: RenderItem): readonly string[] =>
+        item.type === 'message'
+          ? [item.message.clientId]
+          : item.type === 'tool_segment'
+            ? item.toolCalls.map((tool) => tool.clientId)
+            : item.type === 'agent_task' && item.toolCall
+              ? [item.toolCall.clientId]
+              : [];
       let orderedOverlayTail: HistoryChatMessage | undefined;
       const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
+      const cloudRows: HistoryChatMessage[] = [];
       for (const row of historyLiveMessages) {
+        if ((includeCloudScrollback || renderOptions?.botSessionId) && isCloudScrollbackMessage(row)) cloudRows.push(row);
         if (row.role === 'ask_user' && row.askUserStatus === 'answered') {
           liveAnsweredAskByClientId.set(row.clientId, row);
           if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
         }
       }
+      const pendingTool = isSessionStreaming ? pendingRemoteTool(historySnapshot, historyLiveMessages.at(-1)) : undefined;
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2383,14 +2621,15 @@ export function buildMessageStreamRenderProjection({
         onOrderedOverlayTail: row => { orderedOverlayTail = row; },
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
-        isLocalMessage: isEphemeralHistoryRow,
-        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
+        isLocalMessage: row => row === pendingTool || isEphemeralHistoryRow(row),
+        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable' || row.systemCardType === 'compact',
+        preserveWorkDetailAnchor: row => row.systemCardType === 'compact',
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
             !!row.blockedByGhost ||
             !!row.localSendPrecedingClientIds),
-        build: (rows, _streaming, historyArtifacts) => {
+        build: (rows, _streaming, historyArtifacts, partialWorkBySourceId) => {
           const overlaidRows = liveAnsweredAskByClientId.size > 0
             ? rows.map((row) => {
                 if (row.role !== 'ask_user' || row.askUserStatus !== 'expired') return row;
@@ -2409,13 +2648,29 @@ export function buildMessageStreamRenderProjection({
                 };
               })
             : [...rows];
-          const chunk = buildRenderItems(overlaidRows, taskUpdates, ghostCardSnapshot, {
+          const timeline = mergeCloudPrependMessages(cloudRows, overlaidRows, historyClearedAtMs ?? null);
+          const chunk = buildRenderItems(timeline, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
+            settledSubagentTurn: isSessionStreaming || historySnapshot.loading || historySnapshot.stale ||
+              historySnapshot.error || historySnapshot.earlier || partialWorkBySourceId.size
+              ? undefined : renderOptions?.settledSubagentTurn,
             historyWindowIncomplete: true,
             historyArtifacts,
           });
           for (const [key, value] of chunk.singleResultMap) results.set(key, value);
-          return groupWorkRuns(chunk.items, isSessionStreaming);
+          if (!partialWorkBySourceId.size) return groupWorkRuns(chunk.items, isSessionStreaming);
+          const rangeEnds = new Map<RenderItem, number>();
+          const seenRanges = new Set<string>();
+          for (let index = chunk.items.length - 1; index >= 0; index--) {
+            const item = chunk.items[index];
+            for (const id of sourceIds(item)) {
+              const range = partialWorkBySourceId.get(id);
+              if (!range || seenRanges.has(range.key)) continue;
+              seenRanges.add(range.key);
+              rangeEnds.set(item, Math.max(rangeEnds.get(item) ?? range.endedAtMs, range.endedAtMs));
+            }
+          }
+          return groupWorkRuns(chunk.items, isSessionStreaming, rangeEnds);
         },
         structure: {
           placeholder: (summary) => ({
@@ -2429,17 +2684,17 @@ export function buildMessageStreamRenderProjection({
             isStreaming: summary.isStreaming,
           }),
           children: (item) => (item.type === 'work_group' ? item.children : undefined),
-          sourceIds: (item) =>
-            item.type === 'message'
-              ? [item.message.clientId]
-              : item.type === 'tool_segment'
-                ? item.toolCalls.map((tool) => tool.clientId)
-                : item.type === 'agent_task' && item.toolCall
-                  ? [item.toolCall.clientId]
-                  : [],
+          sourceIds,
           rebuild: (item, children, deferred) => {
             if (item.type !== 'work_group') return item;
             const nextChildren = children as WorkGroupChildItem[];
+            if (pendingTool && deferred?.lines && nextChildren.some(child =>
+              child.type === 'tool_segment' && child.toolCalls.includes(pendingTool))) {
+              const lines = projectHistoryWorkLines([{
+                ...pendingTool, content: { toolName: pendingTool.toolName, input: pendingTool.toolInput },
+              }], true);
+              deferred = { ...deferred, lines: [...deferred.lines, ...lines] };
+            }
             const foldedCount = item.key.startsWith('work-summary-')
               ? Math.max(0, nextChildren.length - Math.max(0, item.openTail ?? 0))
               : nextChildren.length;
@@ -2465,7 +2720,10 @@ export function buildMessageStreamRenderProjection({
       });
       pruneMarkdownImageTargetCache(unique, renderOptions?.markdownImageTargetCache);
       return {
-        items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
+        items: reuseToolMediaRenderItems(
+          reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
+          toolMediaItemCache,
+        ),
         singleResultMap: results,
         readingTail: resolveHistoryReadingTail(historySnapshot.items, historyLiveMessages,
           orderedOverlayTail, isEphemeralHistoryRow),
@@ -2487,8 +2745,11 @@ export function buildMessageStreamRenderProjection({
         renderOptions?.turnChangeSets,
         renderOptions?.workingDir,
         renderOptions?.botSessionId,
+        includeCloudScrollback,
+        historyClearedAtMs,
         renderOptions?.activeVoiceCallId,
         renderOptions?.subagentRunStatuses,
+        renderOptions?.settledSubagentTurn,
         renderOptions?.cindyMakeSessionId,
         renderOptions?.cindyMakeCompletionInComposer,
         renderOptions?.pendingAskUserRequestIds,
@@ -2500,6 +2761,7 @@ export function buildMessageStreamRenderProjection({
       buildHistory,
       isSessionStreaming &&
         !renderOptions?.botSessionId &&
+        !includeCloudScrollback &&
         !!tail &&
         !isCompletedAssistantMessage(tail),
       true,
@@ -2508,7 +2770,10 @@ export function buildMessageStreamRenderProjection({
   const built = buildRaw();
   pruneMarkdownImageTargetCache(built.items, renderOptions?.markdownImageTargetCache);
   return {
-    items: reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
+    items: reuseToolMediaRenderItems(
+      reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
+      toolMediaItemCache,
+    ),
     singleResultMap: built.singleResultMap,
   };
 }
@@ -2569,6 +2834,85 @@ export function reuseGeneratedFilesRenderItems(
   return next ?? items;
 }
 
+type ToolMediaRenderItemRef = Extract<RenderItem, { type: 'tool_media' }>;
+
+function sameToolMediaModelFile(
+  a: ToolMediaItem['modelFile'],
+  b: ToolMediaItem['modelFile'],
+): boolean {
+  if (a === b) return true;
+  return Boolean(a && b && a.provider === b.provider && a.url === b.url && a.format === b.format);
+}
+
+function sameToolAudioTrack(
+  a: ToolMediaItem['audioTrack'],
+  b: ToolMediaItem['audioTrack'],
+): boolean {
+  if (a === b) return true;
+  return Boolean(
+    a &&
+      b &&
+      a.kind === b.kind &&
+      a.audioUrl === b.audioUrl &&
+      a.coverUrl === b.coverUrl &&
+      a.title === b.title &&
+      a.tags === b.tags &&
+      a.lyrics === b.lyrics &&
+      a.durationSeconds === b.durationSeconds &&
+      a.sunoId === b.sunoId,
+  );
+}
+
+function sameToolMediaItem(a: ToolMediaItem, b: ToolMediaItem): boolean {
+  return (
+    a === b ||
+    (a.kind === b.kind &&
+      a.url === b.url &&
+      a.audioInCard === b.audioInCard &&
+      a.imageInCard === b.imageInCard &&
+      sameToolMediaModelFile(a.modelFile, b.modelFile) &&
+      sameToolAudioTrack(a.audioTrack, b.audioTrack))
+  );
+}
+
+function sameToolMediaItems(
+  a: readonly ToolMediaItem[],
+  b: readonly ToolMediaItem[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (!sameToolMediaItem(a[index]!, b[index]!)) return false;
+  }
+  return true;
+}
+
+export function reuseToolMediaRenderItems(
+  items: RenderItem[],
+  cache: Map<string, ToolMediaRenderItemRef> | undefined,
+): RenderItem[] {
+  if (!cache) return items;
+  const seen = new Set<string>();
+  let next: RenderItem[] | undefined;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.type !== 'tool_media') continue;
+    seen.add(item.key);
+    const previous = cache.get(item.key);
+    if (previous === item) continue;
+    if (previous && sameToolMediaItems(previous.items, item.items)) {
+      next ??= items.slice();
+      next[index] = previous;
+    } else {
+      cache.set(item.key, item);
+    }
+  }
+  for (const key of cache.keys()) {
+    if (!seen.has(key)) cache.delete(key);
+  }
+  return next ?? items;
+}
+
 function collectWorkGroupClientIds(children: readonly RenderItem[]): string[] {
   return collectDeleteAnchorClientIds(children, true);
 }
@@ -2587,6 +2931,9 @@ export function renderItemContainsClientId(item: RenderItem, clientId: string): 
       deferredWorkContainsClientId(item, clientId) ||
       item.children.some((child) => renderItemContainsClientId(child, clientId))
     );
+  }
+  if (item.type === 'silent_turns') {
+    return item.turns.some((turn) => turn.items.some((child) => renderItemContainsClientId(child, clientId)));
   }
   return item.key.endsWith(`-${clientId}`);
 }
@@ -2687,7 +3034,7 @@ export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; se
   );
 }
 
-function ShareableToolMedia({
+const ShareableToolMedia = memo(function ShareableToolMedia({
   shareId,
   renderItemKey,
   items,
@@ -2719,7 +3066,7 @@ function ShareableToolMedia({
       )) : <ToolMediaList items={items} sessionId={sessionId} />}
     </div>
   );
-}
+});
 
 function renderWorkGroupChild(
   item: Exclude<WorkChildItem, ToolSegmentRenderItem>,
@@ -2759,6 +3106,7 @@ function renderWorkGroupChild(
         update={item.update}
         result={item.result}
         persistedStatus={item.persistedStatus}
+        fallbackStatus={item.fallbackStatus}
         durableStatus={item.durableStatus}
         sessionAgentKind={props.agentKind}
         {...(props.sessionId ? { sessionId: props.sessionId } : {})}
@@ -2842,15 +3190,18 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   onJumpToMessage?: (clientId: string) => void;
 }) {
   const summary = !item.teammateJournal && item.key.startsWith('work-summary-');
-  const foldedChildCount = item.children.length - (item.openTail ?? 0);
-  const expandRequestKey = summary && focusRequestKey && item.children.some((child, index) => (
-    index < foldedChildCount && child.type === 'message' && child.message.role === 'assistant'
-      && child.message.clientId === focusClientId
+  const foldedChildCount = summary ? item.children.length - (item.openTail ?? 0) : item.children.length;
+  const expandRequestKey = focusRequestKey && focusClientId && item.children.some((child, index) => (
+    index < foldedChildCount && renderItemContainsClientId(child, focusClientId)
   ))
     ? focusRequestKey
     : undefined;
   const toWorkGroupChild = (child: WorkGroupChildItem): WorkGroupChild => {
     if (child.type === 'work_group') {
+      const childExpandRequestKey =
+        focusRequestKey && focusClientId && renderItemContainsClientId(child, focusClientId)
+          ? focusRequestKey
+          : undefined;
       return {
         kind: 'group',
         key: child.key,
@@ -2860,6 +3211,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
         hasRunningTools: child.hasRunningTools,
         startedAtMs: child.startedAtMs,
         deferred: child.deferred,
+        ...(childExpandRequestKey ? { expandRequestKey: childExpandRequestKey } : {}),
         childItems: child.children.map(toWorkGroupChild),
       };
     }
@@ -2869,6 +3221,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
         key: child.key,
         toolCalls: child.toolCalls,
         resultMap: child.resultMap,
+        resultIsErrorMap: child.resultIsErrorMap,
         settledIds: child.settledIds,
       };
     }
@@ -2962,6 +3315,7 @@ function sameGalleryImage(
     a.scope === b.scope &&
     a.target === b.target &&
     a.name === b.name &&
+    a.caption === b.caption &&
     a.occurrence?.section === b.occurrence?.section &&
     a.occurrence?.index === b.occurrence?.index &&
     (a.workspace === b.workspace ||
@@ -2995,6 +3349,9 @@ export function MessageStream({
   historyVisibleAfter,
   readingLocation,
   onResumeTimeline,
+  onLoadFollowingMessages,
+  onExitReadingLocation,
+  onLocateNavTarget,
   sessionId,
   quoteDraftKey,
   sessionTitle,
@@ -3013,29 +3370,39 @@ export function MessageStream({
   assistantAvatar,
   liveAssistantAvatar,
   simplifiedBotConversation = false,
+  foldsSilentTurns = false,
   botUnreadBoundaryAt = null,
   onBotReadThrough,
   messages: tailMessages,
   activeErrorClientId = null,
   retryErrorClientId = null,
   onRetryError,
+  onViewBalance,
   onReselectFailedModel,
+  showSavedPiInterruptedReplies = false,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
   historyLoaded,
   historyReadSource,
   historyCleared = false,
+  historyClearedAtMs = null,
+  includeCloudScrollback = simplifiedBotConversation,
   taskUpdates,
   subagentRunStatuses,
+  settledSubagentTurn: sessionSettledTurn,
   isSessionStreaming: tailStreaming = false,
+  isPlanTurnWorking: tailPlanWorking = false,
   continuationTurnClientId = null,
   continuationInFlightProjectionCapability = 'unknown',
   onLoadMore: loadTailHistory,
   isLoadingMore: tailLoadingMore,
   hasMoreMessages: fullHasMoreMessages,
+  hasMoreLocalMessages = fullHasMoreMessages,
   historyWindowHasIsland = false,
   bottomPadding,
+  wallpaperViewport,
+  prioritizeViewport,
   bottomCenterClearanceOffset,
   contentWidth,
   getContentWidth,
@@ -3057,7 +3424,10 @@ export function MessageStream({
   const section = readingLocation && readingLocation.tail === tailView ? readingLocation.section : null;
   const historyView = section ?? tailView;
   const isSessionStreaming = !section && tailStreaming;
-  const [connecting, setConnecting] = useState(false);
+  const isPlanTurnWorking = !section && tailPlanWorking;
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+  const followingRef = useRef<ReturnType<typeof useFollowingMessages> | null>(null);
   const pendingMessages = section ? undefined : tailPendingMessages;
   const fullHistorySnapshot = useSyncExternalStore(
     historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
@@ -3076,8 +3446,8 @@ export function MessageStream({
     return section.getSnapshot().nextCursor !== before;
   }, [section, historySnapshot?.hasMore]);
   const onLoadMore = section ? loadSectionHistory : loadTailHistory;
-  const hasMoreMessages = (section || historyVisibleAfter !== undefined) && historySnapshot
-    ? historySnapshot.hasMore : fullHasMoreMessages;
+  const scopedHistory = (section || historyVisibleAfter !== undefined) && historySnapshot;
+  const hasMoreMessages = scopedHistory ? scopedHistory.hasMore : fullHasMoreMessages;
   const displayMessages = useMemo(() => {
     if (!historySnapshot) return messages;
     const historyIds = new Set(
@@ -3088,8 +3458,13 @@ export function MessageStream({
     for (const detail of historySnapshot.details.values()) {
       for (const row of detail.messages) historyIds.add(row.clientId);
     }
+    if (includeCloudScrollback) {
+      for (const row of messages) {
+        if (isCloudScrollbackMessage(row)) historyIds.add(row.clientId);
+      }
+    }
     return projectRemoteUsers(messages, historyIds);
-  }, [historySnapshot, messages]);
+  }, [historySnapshot, messages, includeCloudScrollback]);
   const historyHandoff = useMemo(
     () => new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true),
     [historyView],
@@ -3318,6 +3693,10 @@ export function MessageStream({
     () => new Map<string, Extract<RenderItem, { type: 'generated_files' }>>(),
     [sessionId],
   );
+  const toolMediaItemCache = useMemo(
+    () => new Map<string, Extract<RenderItem, { type: 'tool_media' }>>(),
+    [sessionId],
+  );
   const markdownImageTargetCache = useMemo<MarkdownImageTargetCache>(
     () => new Map(),
     [sessionId],
@@ -3327,11 +3706,15 @@ export function MessageStream({
     [sessionId],
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
+  const settledSubagentTurn = !tailStreaming && !section && historyLoaded && !isLoadingMore &&
+    !historyWindowHasIsland && (!historyView || historySnapshot?.ready)
+    ? sessionSettledTurn : undefined;
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, includeCloudScrollback, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
+    toolMediaItemCache,
     renderOptions: {
       sessionId, turnChangeSets, workingDir,
       botSessionId: simplifiedBotConversation ? sessionId : undefined,
@@ -3339,6 +3722,7 @@ export function MessageStream({
       activeVoiceCallId,
       markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
+      settledSubagentTurn,
       pendingAskUserRequestIds,
     },
     buildRaw: () => streamProjection(
@@ -3360,6 +3744,7 @@ export function MessageStream({
         cindyMakeSessionId,
         cindyMakeCompletionInComposer,
         subagentRunStatuses,
+        settledSubagentTurn,
         pendingAskUserRequestIds,
         historyView,
       ],
@@ -3377,6 +3762,7 @@ export function MessageStream({
           cindyMakeSessionId,
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
+          settledSubagentTurn,
           pendingAskUserRequestIds,
         }),
       !simplifiedBotConversation && !historyView,
@@ -3389,10 +3775,13 @@ export function MessageStream({
     historyView,
     historySnapshot,
     historyLiveMessages,
+    historyClearedAtMs,
+    includeCloudScrollback,
     handoff,
     isSessionStreaming,
     taskUpdates,
     subagentRunStatuses,
+    settledSubagentTurn,
     pendingAskUserRequestIds,
     ghostCardSnapshot,
     historyLoaded,
@@ -3406,6 +3795,7 @@ export function MessageStream({
     streamProjection,
     historyProjection,
     generatedFilesItemCache,
+    toolMediaItemCache,
     markdownImageTargetCache,
   ]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
@@ -3431,7 +3821,10 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
-  const allRenderItems = useMemo(() => {
+  const hiddenTurnStarts = useMemo(() => new Set<string>(), [sessionId]);
+  const unfoldedRenderItems = useMemo(() => {
+    hiddenTurnStarts.clear();
+    const noteHiddenTurnStart = (first: RenderItem) => hiddenTurnStarts.add(first.key);
     const grouped = insertForkOriginItem(
       workGroupProjection(
         ungroupedRenderItems,
@@ -3443,7 +3836,7 @@ export function MessageStream({
     return appendPendingQueueItems(
       attachBotStartedTasks(
         simplifiedBotConversation
-          ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
+          ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds, noteHiddenTurnStart)
           : grouped,
       ),
       pendingMessages ?? EMPTY_PENDING_MESSAGES,
@@ -3459,8 +3852,26 @@ export function MessageStream({
     pendingMessages,
     messages,
     botTailReplyIds,
+    hiddenTurnStarts,
   ]);
-  const renderMetadataItems = renderMetadataProjection(allRenderItems);
+  const renderMetadataItems = renderMetadataProjection(unfoldedRenderItems);
+  const silentTurnsFold = foldsSilentTurns && simplifiedBotConversation && !sharedGuest && !shareSelectionActive;
+  const silentTurnGate = useMemo(createSilentTurnGate, [sessionId]);
+  const [silentTurnRelease, setSilentTurnRelease] = useState(0);
+  const dmThreads = useBotDmThreads();
+  const silentTurnTopicsRef = useRef(NO_SILENT_TURN_TOPICS);
+  const silentTurnTopics = reuseSilentTurnTopics(silentTurnTopicsRef.current,
+    dmThreads && dmThreads.rootSessionId === sessionId ? dmThreads.threads : undefined);
+  silentTurnTopicsRef.current = silentTurnTopics;
+  const silentTurnProjection = useMemo(
+    () => (silentTurnsFold ? projectSilentTurns(unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics) : null),
+    [silentTurnsFold, unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics, silentTurnRelease],
+  );
+  const allRenderItems = silentTurnProjection?.items ?? unfoldedRenderItems;
+  const progressIds = useMemo(
+    () => simplifiedBotConversation ? EMPTY_STRING_SET : collectProgressIds(renderMetadataItems, isSessionStreaming),
+    [renderMetadataItems, isSessionStreaming, simplifiedBotConversation],
+  );
   const { onGeneratedFilesVisibilityChange } = useBotGeneratedFileDeliveries(
     renderMetadataItems,
     sessionFileValue,
@@ -3550,26 +3961,30 @@ export function MessageStream({
     anchoredForwardItems,
   ]);
   const visibleMetadataItems = visibleMetadataProjection(visibleRenderItems);
+  const unfoldedMetadataItems = useMemo(() => unfoldSilentTurns(visibleMetadataItems), [visibleMetadataItems]);
 
   const botTimeGroupsByRow = useMemo(
     () =>
       simplifiedBotConversation
-        ? botTimeGroupRows(visibleMetadataItems, botMessageTimeGroups, botContinuationKeys)
+        ? silentTurnTimeGroups(visibleMetadataItems,
+            botTimeGroupRows(unfoldedMetadataItems, botMessageTimeGroups, botContinuationKeys))
         : EMPTY_BOT_TIME_GROUPS,
-    [simplifiedBotConversation, visibleMetadataItems, botMessageTimeGroups, botContinuationKeys],
+    [simplifiedBotConversation, visibleMetadataItems, unfoldedMetadataItems, botMessageTimeGroups, botContinuationKeys],
   );
   const botUnreadBoundaryKey = useMemo(
-    () =>
-      simplifiedBotConversation
-        ? botUnreadBoundaryItemKey(visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys)
-        : null,
-    [simplifiedBotConversation, visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
+    () => {
+      if (!simplifiedBotConversation) return null;
+      const key = botUnreadBoundaryItemKey(unfoldedMetadataItems, botUnreadBoundaryClientId, botContinuationKeys);
+      return visibleMetadataItems.find((item) => item.type === 'silent_turns'
+        && item.turns.some((turn) => turn.items.some((child) => child.key === key)))?.key ?? key;
+    },
+    [simplifiedBotConversation, visibleMetadataItems, unfoldedMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
   );
   const liveBotAvatarKey = useMemo(
     () => (simplifiedBotConversation && liveAssistantAvatar
-      ? latestBotAvatarItemKey(visibleMetadataItems, botContinuationKeys)
+      ? latestBotAvatarItemKey(unfoldedMetadataItems, botContinuationKeys)
       : null),
-    [simplifiedBotConversation, liveAssistantAvatar, visibleMetadataItems, botContinuationKeys],
+    [simplifiedBotConversation, liveAssistantAvatar, unfoldedMetadataItems, botContinuationKeys],
   );
   const automationInlineLayout = useMemo(() => {
     const pairedKeys = new Set<string>();
@@ -3622,12 +4037,19 @@ export function MessageStream({
   const focusedRenderItemKey = useMemo(() => focusAnchorClientId
     ? renderItemKeyForClientId(renderMetadataItems, focusAnchorClientId)
     : null, [renderMetadataItems, focusAnchorClientId]);
-  const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
+  const focusedRowKey = useMemo(() => focusAnchorClientId && silentTurnsFold
+    ? renderItemKeyForClientId(allRenderItems, focusAnchorClientId)
+    : focusedRenderItemKey, [allRenderItems, focusAnchorClientId, silentTurnsFold, focusedRenderItemKey]);
+  const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRowKey &&
+    !visibleRenderItems.some((item) => item.key === focusedRowKey));
+  const prevViewportEntriesRef = useRef<MessageViewportEntry[]>([]);
   const viewportEntries = useMemo(() => {
-    const next = visibleMetadataItems.map((item, index) => ({
+    const next = visibleMetadataItems.map((item, index): MessageViewportEntry => ({
       key: item.key,
-      retain:
-        item.type !== 'message' ||
+      retain: item.type === 'work_group' ||
+        (item.type === 'tool_media' && item.items.every(media => media.kind === 'image' && !media.modelFile))
+        ? 'nearby'
+        : item.type !== 'message' ||
         item.message.isStreaming === true ||
         Boolean(item.message.systemCardType) ||
         (item.message.role === 'user' && visibleMetadataItems[index + 1]?.type === 'work_group'
@@ -3635,7 +4057,8 @@ export function MessageStream({
         (item.message.role !== 'user' &&
           item.message.role !== 'assistant' &&
           item.message.role !== 'thinking') ||
-        item.message.clientId === focusMessageClientId,
+        item.message.clientId === focusMessageClientId ||
+        Boolean(focusMessageClientId && item.collapsedClientIds?.includes(focusMessageClientId)),
     }));
     const prev = prevViewportEntriesRef.current;
     if (
@@ -3783,8 +4206,9 @@ export function MessageStream({
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
+  const turnTopAnchoredWhileCollapsedRef = useRef(false);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
-  if (hasTerminalError && latestTurnReplyKey) {
+  if (latestTurnReplyKey && (hasTerminalError || latestTurnReplyKey === initialSavedScrollRef.current?.bottomReplyKey)) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
   } else if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
@@ -3930,6 +4354,24 @@ export function MessageStream({
     },
     [finishProgrammaticScroll, refreshViewportAnchor],
   );
+  const railJumpSeqRef = useRef(0);
+  const [railJumpRequest, setRailJumpRequest] = useState<{
+    id: string;
+    seq: number;
+    loading: boolean;
+    awaitingReadingExit?: boolean;
+  } | null>(null);
+  const lastAppliedRailJumpRef = useRef(0);
+  const cancelRailJump = useCallback(() => {
+    railJumpSeqRef.current += 1;
+    lastAppliedRailJumpRef.current = railJumpSeqRef.current;
+    setRailJumpRequest((prev) => (prev === null ? prev : null));
+  }, []);
+  const cancelRailJumpRef = useRef(cancelRailJump);
+  cancelRailJumpRef.current = cancelRailJump;
+  useLayoutEffect(() => {
+    cancelRailJump();
+  }, [sessionId, cancelRailJump]);
   const settleFocusJump = useCallback(() => {
     const jump = focusJumpRef.current;
     if (!jump || jump.settling) return;
@@ -4035,7 +4477,10 @@ export function MessageStream({
       }
       focusJumpRef.current = null;
       const replayingDelete = finishProgrammaticScroll(jump.scrollGeneration);
-      if (!snapshotPinned && replayingDelete === false) refreshViewportAnchor();
+      if (!snapshotPinned && replayingDelete === false) {
+        refreshViewportAnchor();
+        followingRef.current?.alignJump({ clientId: jump.clientId, place: 'center' });
+      }
     };
     requestAnimationFrame(finishAfterLayout);
   }, [finishProgrammaticScroll, refreshViewportAnchor, restoreViewportSnapshotOrRebuildWindow, syncMessageViewport]);
@@ -4044,6 +4489,7 @@ export function MessageStream({
     if (!root) return;
     const onUserInput = () => {
       cancelFocusJump();
+      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     };
     const onNavigationKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -4086,10 +4532,12 @@ export function MessageStream({
       cancelFocusJump({ refreshAnchor: true });
     }
     if (lastAppliedFocusRef.current === focusRequestKey) return;
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     setHighlightMessageClientId(null);
     const lastItemKey = allRenderItems.at(-1)?.key ?? null;
     const missingFocus = lastMissingFocusRef.current;
     if (
+      !focusedRowKey &&
       missingFocus?.clientId === focusMessageClientId &&
       missingFocus.requestKey === focusRequestKey &&
       missingFocus.itemCount === allRenderItems.length &&
@@ -4097,7 +4545,7 @@ export function MessageStream({
     ) {
       return;
     }
-    const targetKey = focusedRenderItemKey;
+    const targetKey = focusedRowKey;
     if (!targetKey) {
       lastMissingFocusRef.current = {
         clientId: focusMessageClientId,
@@ -4108,6 +4556,7 @@ export function MessageStream({
       return;
     }
     lastMissingFocusRef.current = null;
+    followingRef.current?.cancelJump();
     bookmarkInvalidatedRef.current = false;
     restoringRef.current = false;
     isNearBottomRef.current = false;
@@ -4118,7 +4567,7 @@ export function MessageStream({
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
     }
-    if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+    if (focusNeedsWindow) {
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -4166,7 +4615,8 @@ export function MessageStream({
     allRenderItems,
     focusMessageClientId,
     focusRequestKey,
-    focusedRenderItemKey,
+    focusedRowKey,
+    focusNeedsWindow,
     visibleRenderItems,
     beginProgrammaticScroll,
     cancelFocusJump,
@@ -4181,6 +4631,30 @@ export function MessageStream({
   const ghostCardSpawnIndex = useMemo(
     () => createGhostCardSpawnIndex(ghostCardSnapshot),
     [ghostCardSnapshot],
+  );
+  const taskImageGalleryCacheRef = useRef<TaskImageGalleryCache>({
+    context: null,
+    entries: new Map(),
+  });
+  const taskImageGalleryContext = useMemo(
+    () => ({
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      localConfirmed: sessionFileValue.localConfirmed === true,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    }),
+    [
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      sessionFileValue.localConfirmed,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    ],
   );
   const messageImageCacheRef = useRef<{
     mediaOrigin: RemoteMediaOrigin | undefined;
@@ -4265,6 +4739,8 @@ export function MessageStream({
         ),
       replyOptions,
       ghostCardSnapshot,
+      taskImageGalleryCacheRef.current,
+      taskImageGalleryContext,
     );
     const prev = prevSessionImageGalleryRef.current;
     const sameAddressContext =
@@ -4296,6 +4772,7 @@ export function MessageStream({
     ghostCardSpawnIndex,
     simplifiedBotConversation,
     replyGalleryTargetCache,
+    taskImageGalleryContext,
   ]);
 
   const messageAttachmentCacheRef = useRef<{
@@ -4434,7 +4911,7 @@ export function MessageStream({
       return;
     }
     if (
-      !restoringRef.current && !programmaticScrollRef.current &&
+      !sectionRef.current && !restoringRef.current && !programmaticScrollRef.current &&
       !wasCovering && windowCoversEnd && firstVisibleItemKey !== null
     ) {
       const el = scrollRef.current;
@@ -4623,9 +5100,46 @@ export function MessageStream({
   const saveScrollSnapshot = useCallback(
     (includeHeights = false) => {
       if (restoringRef.current && restoreLoadRef.current !== 'settled') return;
-      if (!scrollKey) return;
+      if (!scrollKey) {
+        refreshViewportAnchor(true);
+        return;
+      }
       const items = itemsRef.current;
       const container = scrollRef.current;
+      const fastBottomOnLeave =
+        includeHeights &&
+        isNearBottomRef.current &&
+        windowCoversEndRef.current;
+      if (fastBottomOnLeave) {
+        const cached = lastViewportTopRef.current;
+        if (bookmarkInvalidatedRef.current) return;
+        if (!cached) {
+          resetSessionScrollToLatest(scrollKey);
+          return;
+        }
+        const visible = visibleRenderItemsRef.current;
+        const windowFloorClientId = renderWindowFloorClientId(visible);
+        saveSessionScroll(scrollKey, {
+          windowAnchorKey: null,
+          viewportTopKey: cached.viewportTopKey,
+          offset: cached.offset,
+          messageClientId: cached.messageClientId,
+          restoreClientId:
+            cached.messageClientId ??
+            (() => {
+              const item = visible.find((item) => item.key === cached.viewportTopKey);
+              return item ? restoreClientIdForItem(item) : undefined;
+            })(),
+          messageOffset: cached.messageOffset,
+          itemHeights: undefined,
+          isNearBottom: true,
+          ...(latestTurnReplyKeyRef.current
+            ? { bottomReplyKey: latestTurnReplyKeyRef.current } : {}),
+          windowFloorClientId,
+          anchoredForwardCount: undefined,
+        });
+        return;
+      }
       const withinBottomToleranceOnLeave =
         includeHeights &&
         windowCoversEndRef.current &&
@@ -4633,7 +5147,10 @@ export function MessageStream({
         container.clientHeight > 0 &&
         container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
       const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
-      const measured = refreshViewportAnchor(true);
+      const hiddenContainer = container !== null && container.clientHeight === 0;
+      const measured = hiddenContainer && lastViewportTopRef.current
+        ? lastViewportTopRef.current
+        : refreshViewportAnchor(true);
       if (bookmarkInvalidatedRef.current) return;
       if (!measured) {
         if (savedIsNearBottom) resetSessionScrollToLatest(scrollKey);
@@ -4641,14 +5158,19 @@ export function MessageStream({
       }
       let itemHeights: SessionScrollSnapshot['itemHeights'];
       const visible = visibleRenderItemsRef.current;
-      if (includeHeights && !savedIsNearBottom && items) {
+      if (includeHeights && !savedIsNearBottom && !hiddenContainer && items) {
         const byKey: Record<string, number> = {};
+        const elements = new Map<string, Element>();
+        for (const child of Array.from(items.children)) {
+          const key = child.getAttribute('data-render-item-key');
+          if (key && !elements.has(key)) elements.set(key, child);
+        }
         for (
           let index = Math.max(0, visible.length - RENDER_WINDOW_INITIAL_ITEMS);
           index < visible.length;
           index++
         ) {
-          const element = findRenderItemElement(items, visible[index].key);
+          const element = elements.get(visible[index].key);
           if (!element) continue;
           const style = getComputedStyle(element);
           byKey[visible[index].key] =
@@ -4680,6 +5202,8 @@ export function MessageStream({
         messageOffset: measured.messageOffset,
         itemHeights,
         isNearBottom: savedIsNearBottom,
+        ...(savedIsNearBottom && windowCoversEndRef.current && latestTurnReplyKeyRef.current
+          ? { bottomReplyKey: latestTurnReplyKeyRef.current } : {}),
         ...(readingTail ? { readingTail } : {}),
         windowFloorClientId,
         anchoredForwardCount:
@@ -4725,6 +5249,65 @@ export function MessageStream({
     };
   }, [scrollRef]);
 
+  const activityDeactivatedRef = useRef(false);
+  const pinnedOnActivityRestoreRef = useRef(false);
+  const activityTailValidationPendingRef = useRef(false);
+  const [activityFollowLatestPending, setActivityFollowLatestPending] = useState(false);
+  useLayoutEffect(() => {
+    if (activityDeactivatedRef.current) {
+      activityDeactivatedRef.current = false;
+      const el = scrollRef.current;
+      if (el) {
+        const followRequested = readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current;
+        if (!followRequested) {
+          const snap = scrollKey ? readSessionScroll(scrollKey) : null;
+          const restoreBookmarkIsCurrent = shouldRestoreSessionScrollSnapshot(snap ?? undefined, readingTailRef.current);
+          const localBookmarkWasReading = restoreSnapshotRef.current?.isNearBottom === false ||
+            firstVisibleItemKeyRef.current !== null || !isNearBottomRef.current;
+          const resetBookmarkWhileHidden = !snap || (snap.isNearBottom && localBookmarkWasReading);
+          if (sessionId && scrollKey && !focusMessageClientId && (
+            bookmarkInvalidatedRef.current ||
+            resetBookmarkWhileHidden ||
+            (snap?.isNearBottom === false && !restoreBookmarkIsCurrent)
+          )) {
+            bookmarkInvalidatedRef.current = false;
+            resetSessionScrollToLatest(scrollKey);
+            setActivityFollowLatestPending(true);
+            requestFollowLatest(sessionId);
+          } else if (isNearBottomRef.current) {
+            pinnedOnActivityRestoreRef.current = true;
+            pinToBottomRef.current(true);
+          } else if (snap && !snap.isNearBottom) {
+            activityTailValidationPendingRef.current = !entryTailReady && !focusMessageClientId;
+            restoreSnapshotRef.current = snap;
+            restoringRef.current = true;
+            restoreCancelledRef.current = false;
+            restoreLoadRef.current = 'idle';
+            if (applyRestoreRef.current()) {
+              restoringRef.current = false;
+              restoreLoadRef.current = 'settled';
+            }
+          }
+        }
+        reconcileMessageViewport();
+      }
+    }
+  }, [scrollKey, sessionId, reconcileMessageViewport]);
+  useLayoutEffect(() => () => {
+    activityDeactivatedRef.current = true;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!entryTailReady || !activityTailValidationPendingRef.current) return;
+    activityTailValidationPendingRef.current = false;
+    if (!sessionId || !scrollKey || focusMessageClientId) return;
+    const snap = readSessionScroll(scrollKey);
+    if (shouldRestoreSessionScrollSnapshot(snap ?? undefined, readingTailRef.current)) return;
+    resetSessionScrollToLatest(scrollKey);
+    setActivityFollowLatestPending(true);
+    requestFollowLatest(sessionId);
+  }, [entryTailReady, focusMessageClientId, scrollKey, sessionId]);
+
   useLayoutEffect(() => {
     return () => {
       if (saveRafRef.current !== null) {
@@ -4734,9 +5317,13 @@ export function MessageStream({
       if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
         return;
       }
+      if (scrollKey && turnTopAnchoredKeyRef.current !== null && turnTopAnchoredWhileCollapsedRef.current) {
+        resetSessionScrollToLatest(scrollKey);
+        return;
+      }
       saveScrollSnapshot(true);
     };
-  }, [saveScrollSnapshot, sessionId]);
+  }, [saveScrollSnapshot, scrollKey, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -4761,45 +5348,55 @@ export function MessageStream({
       firstMessageClientId: messages[0]?.clientId ?? null,
     },
   );
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     if (visibleRenderItems.length === 0) return;
+    if (windowAtTop && !hasMoreMessages && (firstVisibleItemKey === null || windowCoversEnd)) return;
 
-    const action = decideAutoFillAction({
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      windowAtTop,
-      hasMoreMessages: hasMoreMessages ?? false,
-      isLoadingMore: isLoadingMore ?? false,
-      attemptCount: autoLoadAttemptCountRef.current,
-    });
+    let cancelObserver: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      cancelObserver = runWhenViewportHasHeight(el, () => {
+        const action = decideAutoFillAction({
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          windowAtTop,
+          hasMoreMessages: hasMoreMessages ?? false,
+          isLoadingMore: isLoadingMore ?? false,
+          attemptCount: autoLoadAttemptCountRef.current,
+        });
 
-    switch (action) {
-      case 'expand-window': {
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        expandWindow();
-        return;
-      }
-      case 'load-from-db': {
-        if (!onLoadMore) return;
-        autoLoadAttemptCountRef.current += 1;
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        void runAutomaticLoad(onLoadMore);
-        return;
-      }
-      case 'none':
-        if (
-          firstVisibleItemKey !== null &&
-          !windowCoversEnd &&
-          Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
-        ) {
-          setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+        switch (action) {
+          case 'expand-window': {
+            prevScrollHeightRef.current = el.scrollHeight;
+            prevScrollTopAtLoadRef.current = el.scrollTop;
+            expandWindow();
+            return;
+          }
+          case 'load-from-db': {
+            if (!onLoadMore) return;
+            autoLoadAttemptCountRef.current += 1;
+            prevScrollHeightRef.current = el.scrollHeight;
+            prevScrollTopAtLoadRef.current = el.scrollTop;
+            void runAutomaticLoad(onLoadMore);
+            return;
+          }
+          case 'none':
+            if (
+              firstVisibleItemKey !== null &&
+              !windowCoversEnd &&
+              Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
+            ) {
+              setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+            }
+            return;
         }
-        return;
-    }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      cancelObserver?.();
+    };
   }, [
     visibleRenderItems.length,
     bottomPadding,
@@ -4821,8 +5418,9 @@ export function MessageStream({
     if (section || !onBotReadThrough || !historyLoaded || !isNearBottom || isSessionStreaming) return;
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
-      const at = latestSettledAssistantMs(allRenderItems);
-      if (at > 0) onBotReadThrough(at);
+      const at = latestSettledAssistantMs(unfoldedRenderItems);
+      const saved = latestSettledAssistant(unfoldedRenderItems, 'saved');
+      if (at > 0) onBotReadThrough(at, saved.at, latestSettledAssistantMs(unfoldedRenderItems, 'finished'), saved.message);
     };
     const frame = requestAnimationFrame(acknowledge);
     window.addEventListener('focus', acknowledge);
@@ -4832,7 +5430,41 @@ export function MessageStream({
       window.removeEventListener('focus', acknowledge);
       document.removeEventListener('visibilitychange', acknowledge);
     };
-  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, allRenderItems]);
+  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, unfoldedRenderItems]);
+  const shownSilentTurns = silentTurnProjection?.shownTurnIds;
+  const heldSilentTurns = silentTurnProjection?.heldTurns;
+  useEffect(() => {
+    if (!shownSilentTurns || !heldSilentTurns) return;
+    const settle = () => {
+      const hidden = document.visibilityState !== 'visible';
+      if (!hidden) silentTurnGate.noteShown(shownSilentTurns);
+      if (!heldSilentTurns.length) return;
+      const selection = document.getSelection();
+      const reading = !isNearBottomRef.current || restoringRef.current || focusJumpRef.current !== null
+        || Boolean(selection && !selection.isCollapsed && itemsRef.current?.contains(selection.anchorNode));
+      if (reading) return;
+      const ready = heldSilentTurns.filter((turn) => !silentTurnIsOpened(turn));
+      if (!ready.length) return;
+      silentTurnGate.release(ready.map((turn) => turn.turnId), !hidden);
+      setSilentTurnRelease((version) => version + 1);
+    };
+    settle();
+    document.addEventListener('visibilitychange', settle);
+    if (!heldSilentTurns.length) return () => document.removeEventListener('visibilitychange', settle);
+    let timer: number | undefined;
+    const recheck = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(settle, SILENT_TURN_RECHECK_MS);
+    };
+    document.addEventListener('selectionchange', recheck);
+    const unsubscribe = subscribeExpandedBlocks(recheck);
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      document.removeEventListener('selectionchange', recheck);
+      document.removeEventListener('visibilitychange', settle);
+    };
+  }, [shownSilentTurns, heldSilentTurns, silentTurnGate, isNearBottom]);
   const prevMessageIdsRef = useRef<Set<string>>(new Set());
 
   const unpinAutoFollowForUserUpIntent = useCallback(() => {
@@ -4852,6 +5484,7 @@ export function MessageStream({
   const pinAutoFollowForUserDownIntent = useCallback(() => {
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
+    if (sectionRef.current) return;
     if (contentRef.current?.style.minHeight) {
       contentRef.current.style.minHeight = '';
       if (scrollRef.current) prevScrollTopRef.current = scrollRef.current.scrollTop;
@@ -4912,6 +5545,8 @@ export function MessageStream({
     [finishProgrammaticScroll, refreshViewportAnchor],
   );
   const clearChipJumpSuppression = useCallback(() => {
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+    followingRef.current?.cancelAlignment();
     restoringRef.current = false;
     suppressHeightCompensationUntilRef.current = 0;
     disclosureAnchorRef.current = null;
@@ -4967,6 +5602,9 @@ export function MessageStream({
           if (Math.abs(correctedScrollTop - root.scrollTop) >= 1)
             root.scrollTop = correctedScrollTop;
           targetResolved = true;
+          if (target.alignAfterSettle) {
+            followingRef.current?.alignJump({ clientId: target.clientId, place: 'top', offset: target.topOffset });
+          }
         }
       }
       if (targetResolved) deferredDeleteCompensationRef.current = false;
@@ -5006,6 +5644,7 @@ export function MessageStream({
       if (!element || !clientId || !root.contains(element)) return;
       event.preventDefault();
       cancelFocusJump({ consumeDeferredDelete: true });
+      followingRef.current?.cancelJump();
       unpinAutoFollowForUserUpIntent();
       scrollRangeIntoView(range, root);
       const topOffset = Math.min(80, root.clientHeight / 3)
@@ -5100,6 +5739,11 @@ export function MessageStream({
   useEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
+    const onUserScrollInput = (event: Event) => {
+      if (root.clientWidth === 0) return;
+      if (event instanceof KeyboardEvent && !shouldHandleNavigationKey(event.key, event.target)) return;
+      turnTopAnchoredWhileCollapsedRef.current = false;
+    };
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey) return;
       clearChipJumpSuppression();
@@ -5132,6 +5776,7 @@ export function MessageStream({
         ) {
           pinAutoFollowForUserDownIntent();
         }
+        followingRef.current?.loadOnScrollDown();
       }
     };
     const onTouchStart = (event: TouchEvent) => {
@@ -5165,6 +5810,7 @@ export function MessageStream({
         if (shouldRepinOnDownIntent({ distanceFromBottom })) {
           pinAutoFollowForUserDownIntent();
         }
+        followingRef.current?.loadOnScrollDown();
       }
     };
     const onTouchEnd = () => {
@@ -5208,6 +5854,9 @@ export function MessageStream({
     const onVisibilityChange = () => {
       if (document.hidden) endScrollbarDrag();
     };
+    root.addEventListener('wheel', onUserScrollInput, { passive: true });
+    root.addEventListener('touchmove', onUserScrollInput, { passive: true });
+    root.addEventListener('keydown', onUserScrollInput);
     root.addEventListener('wheel', onWheel, { passive: true });
     root.addEventListener('touchstart', onTouchStart, { passive: true });
     root.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -5220,6 +5869,9 @@ export function MessageStream({
     window.addEventListener('blur', onWindowBlur);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      root.removeEventListener('wheel', onUserScrollInput);
+      root.removeEventListener('touchmove', onUserScrollInput);
+      root.removeEventListener('keydown', onUserScrollInput);
       root.removeEventListener('wheel', onWheel);
       root.removeEventListener('touchstart', onTouchStart);
       root.removeEventListener('touchmove', onTouchMove);
@@ -5255,6 +5907,11 @@ export function MessageStream({
           clearChipJumpSuppression();
           pinAutoFollowForUserDownIntent();
         }
+        return;
+      }
+      if (FOLLOWING_NAVIGATION_KEYS.has(event.key)) {
+        if (editableTargetConsumesKey(event.target, event.key)) return;
+        followingRef.current?.loadOnScrollDown();
         return;
       }
       if (!HISTORY_NAVIGATION_KEYS.has(event.key)) return;
@@ -5296,6 +5953,43 @@ export function MessageStream({
       }
     });
   }, [beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor]);
+
+  const holdRenderWindow = useCallback(() => {
+    const items = visibleRenderItemsRef.current;
+    const first = items[0]?.key;
+    if (!first) return;
+    setFirstVisibleItemKey(first);
+    setAnchoredForwardItems(items.length + RENDER_WINDOW_GROWTH_ITEMS);
+  }, []);
+  const following = useFollowingMessages({
+    section,
+    scrollRef,
+    renderedItems: visibleRenderItems,
+    windowCoversEnd:
+      firstVisibleItemKey === null ||
+      allRenderItems.length === 0 ||
+      visibleStartIdx + visibleRenderItems.length >= allRenderItems.length,
+    load: onLoadFollowingMessages,
+    findTarget: queryFocusElement,
+    syncViewport: syncMessageViewport,
+    writeScrollTop: (root, top) => {
+      suppressScrollbarActivation(root);
+      runViewportProgrammaticScroll(() => {
+        root.scrollTop = top;
+        syncMessageViewport();
+      });
+    },
+    growWindow: () => setAnchoredForwardItems((count) => count + RENDER_WINDOW_GROWTH_ITEMS),
+    holdWindow: holdRenderWindow,
+    beforeExit: () => {
+      holdRenderWindow();
+      const snapshot = refreshViewportAnchor();
+      pendingReanchorScrollRef.current = snapshot;
+      isNearBottomRef.current = false;
+      setIsNearBottom(false);
+    },
+  });
+  followingRef.current = following;
 
   const pinToBottom = useCallback((fromLayout = false) => {
     const el = scrollRef.current;
@@ -5369,6 +6063,7 @@ export function MessageStream({
       if (typeof turnTopAnchoredTargetKeyRef !== 'undefined') {
         turnTopAnchoredTargetKeyRef.current = resolvedAnchorKey;
       }
+      turnTopAnchoredWhileCollapsedRef.current = el.clientWidth === 0;
       const generation = beginProgrammaticScroll();
       suppressScrollbarActivation(el);
       el.scrollTop = pinned.scrollTop;
@@ -5458,9 +6153,8 @@ export function MessageStream({
       pinToBottom(true);
     }
   }, [hasTerminalError, latestTurnReplyKey, pinToBottom]);
-  useLayoutEffect(() => {
-    if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
-    prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+  const applyFollowLatest = useCallback(() => {
+    followingRef.current?.cancelJump();
     if (section) void onResumeTimeline?.();
     explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
@@ -5470,6 +6164,7 @@ export function MessageStream({
       setIsTurnTopAnchored(false);
     }
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
@@ -5497,6 +6192,12 @@ export function MessageStream({
     onResumeTimeline,
     pinToBottom,
   ]);
+  useLayoutEffect(() => {
+    if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey && !activityFollowLatestPending) return;
+    prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    if (activityFollowLatestPending) setActivityFollowLatestPending(false);
+    applyFollowLatest();
+  }, [activityFollowLatestPending, applyFollowLatest, followLatestRequestKey]);
 
   const scrollToBottomSmooth = useCallback(() => {
     const el = scrollRef.current;
@@ -5513,6 +6214,8 @@ export function MessageStream({
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+    followingRef.current?.cancelJump();
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
@@ -5549,6 +6252,11 @@ export function MessageStream({
 
   useEffect(() => {
     if (!ownsHardwareScrollActions) stopJoystickScroll();
+    const canScrollInDirection = (el: HTMLElement, direction: 'up' | 'down'): boolean => (
+      direction === 'up'
+        ? el.scrollTop > 0
+        : el.scrollHeight - el.clientHeight - el.scrollTop > 0
+    );
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type === 'scroll-stop') {
         stopJoystickScroll();
@@ -5556,6 +6264,7 @@ export function MessageStream({
       }
       if (!ownsHardwareScrollActions) return false;
       if (action.type === 'scroll') {
+        clearChipJumpSuppression();
         joystickScrollRef.current = { direction: action.direction, intensity: action.intensity };
         if (joystickScrollFrameRef.current !== null) return true;
         let lastAt = performance.now();
@@ -5566,11 +6275,16 @@ export function MessageStream({
           if (!active || !el) return;
           const delta = joystickScrollDelta(active.intensity, now - lastAt);
           lastAt = now;
+          const prevTop = el.scrollTop;
+          const canMove = delta > 0 && canScrollInDirection(el, active.direction);
           if (active.direction === 'up') {
             unpinAutoFollowForUserUpIntent();
             el.scrollTop -= delta;
           } else {
             el.scrollTop += delta;
+          }
+          if (canMove && el.scrollTop !== prevTop && sessionId) {
+            cancelPendingHistorySearch(sessionId);
           }
           syncMessageViewport();
           joystickScrollFrameRef.current = requestAnimationFrame(step);
@@ -5580,6 +6294,10 @@ export function MessageStream({
       }
       if (action.type !== 'command') return false;
       if (action.commandId === 'conversation.scrollBottom') {
+        const el = scrollRef.current;
+        if (el && canScrollInDirection(el, 'down') && sessionId) {
+          cancelPendingHistorySearch(sessionId);
+        }
         scrollToBottomSmooth();
         return true;
       }
@@ -5592,7 +6310,11 @@ export function MessageStream({
       const el = scrollRef.current;
       if (!el) return false;
       const direction = action.commandId === 'conversation.scrollUp' ? -1 : 1;
+      clearChipJumpSuppression();
       if (direction < 0) unpinAutoFollowForUserUpIntent();
+      if (canScrollInDirection(el, direction < 0 ? 'up' : 'down') && sessionId) {
+        cancelPendingHistorySearch(sessionId);
+      }
       el.scrollBy({
         top: direction * Math.max(160, el.clientHeight * 0.7),
         behavior: 'smooth',
@@ -5600,21 +6322,26 @@ export function MessageStream({
       return true;
     });
   }, [
+    clearChipJumpSuppression,
     ownsHardwareScrollActions,
     scrollToBottomSmooth,
+    sessionId,
     stopJoystickScroll,
     unpinAutoFollowForUserUpIntent,
     syncMessageViewport,
   ]);
 
   const initialUnreadSeededRef = useRef(false);
+  const unreadBaselineFromSectionRef = useRef(false);
 
   useEffect(() => {
     const prev = prevMessageIdsRef.current;
     const currentIds = new Set<string>();
     for (const m of rawMetadataMessages) currentIds.add(m.clientId);
 
-    if (!initialUnreadSeededRef.current) {
+    const fromSection = unreadBaselineFromSectionRef.current;
+    unreadBaselineFromSectionRef.current = Boolean(section);
+    if (!initialUnreadSeededRef.current || section || fromSection) {
       initialUnreadSeededRef.current = true;
       prevMessageIdsRef.current = currentIds;
       return;
@@ -5635,7 +6362,7 @@ export function MessageStream({
       });
     }
     prevMessageIdsRef.current = currentIds;
-  }, [rawMetadataMessages, isLocalUserSend]);
+  }, [rawMetadataMessages, isLocalUserSend, section]);
 
   const lastKnownUserRenderMetaRef = useRef<RenderItem[] | null>(null);
   useLayoutEffect(() => {
@@ -5701,7 +6428,11 @@ export function MessageStream({
       restoringRef.current = false;
       isNearBottomRef.current = true;
     }
-    if (decision.pinToBottom && !windowHandoff.deferPinToNextRender) pinToBottom(true);
+    if (pinnedOnActivityRestoreRef.current) {
+      pinnedOnActivityRestoreRef.current = false;
+    } else if (decision.pinToBottom && !windowHandoff.deferPinToNextRender) {
+      pinToBottom(true);
+    }
 
     const el = scrollRef.current;
     if (el) prevScrollTopRef.current = el.scrollTop;
@@ -5762,6 +6493,10 @@ export function MessageStream({
       return false;
     }
     const el = scrollRef.current;
+    if (el && el.clientWidth > 0 && turnTopAnchoredWhileCollapsedRef.current) {
+      pinToBottom(true);
+      return true;
+    }
     const span = latestTurnReplySpanRef.current;
     if (!el || !itemsRef.current || !span?.questionKey) return false;
     if (turnTopAnchoredTargetKeyRef.current !== span.questionKey) return false;
@@ -5819,8 +6554,9 @@ export function MessageStream({
           setIsTurnTopAnchored(false);
         }
       }
-      const header =
-        preserveHeader && event.target instanceof Element ? event.target.closest('button') : null;
+      const target = preserveHeader && event.target instanceof Element ? event.target : null;
+      const header = target?.closest('button') ?? (event.type === CARD_EXPAND_TOGGLE_EVENT &&
+        target?.matches('.msg-markdown :is(p, li, tr, pre, h1, h2, h3, h4, h5, h6)') ? target : null);
       const container = scrollRef.current;
       if (header && container) {
         unpinAutoFollowForUserUpIntent();
@@ -5901,6 +6637,7 @@ export function MessageStream({
     const items = itemsRef.current;
     if (!items) return;
     const observer = new MutationObserver(() => {
+      if (isNearBottomRef.current || restoringRef.current) return;
       compensateMessageHeight();
       refreshHiddenChildViewportAnchor();
     });
@@ -6190,7 +6927,7 @@ export function MessageStream({
         bookmarkInvalidatedRef.current = false;
       }
       restoringRef.current = false;
-      if (isLoadingMore || prevScrollHeightRef.current > 0) {
+      if (sectionRef.current || isLoadingMore || prevScrollHeightRef.current > 0) {
         if (saveRafRef.current !== null) cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
         saveScrollSnapshot();
@@ -6218,7 +6955,7 @@ export function MessageStream({
         thresholdPx: threshold,
         directionDeadZonePx: SCROLL_DIRECTION_DEAD_ZONE_PX,
       });
-      const effectiveNearBottom = resolveEffectiveNearBottom({
+      const effectiveNearBottom = !sectionRef.current && resolveEffectiveNearBottom({
         windowCoversEnd,
         nowNearBottom,
         wasNearBottom: isNearBottomRef.current,
@@ -6233,11 +6970,18 @@ export function MessageStream({
       ) {
         bumpSendFollowCancelGeneration(sessionId);
       }
-      if (Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom) {
-        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      if (
+        Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom &&
+        typeof turnTopAnchoredKeyRef !== 'undefined' && turnTopAnchoredKeyRef.current !== null
+      ) {
+        const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
+        const rect = target?.getBoundingClientRect();
+        const awaitingExpandedMeasure = el.clientWidth > 0 && turnTopAnchoredWhileCollapsedRef.current;
+        if (
+          draggingScrollbar || (!awaitingExpandedMeasure && (!rect?.height ||
+          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0))
+        ) {
           turnTopAnchoredKeyRef.current = null;
-        }
-        if (typeof setIsTurnTopAnchored !== 'undefined') {
           setIsTurnTopAnchored(false);
         }
       }
@@ -6263,6 +7007,7 @@ export function MessageStream({
         }
       }
       updateJumpDown(delta, effectiveNearBottom);
+      if (delta > SCROLL_DIRECTION_DEAD_ZONE_PX) followingRef.current?.loadOnScrollDown();
 
       if (
         !windowCoversEnd &&
@@ -6307,7 +7052,7 @@ export function MessageStream({
     if (!onLoadMore || isLoadingMore || !hasMoreMessages) return;
     prevScrollHeightRef.current = el.scrollHeight;
     prevScrollTopAtLoadRef.current = el.scrollTop;
-    onLoadMore();
+    void onLoadMore().catch(() => false);
   }, [
     updateJumpDown,
     onLoadMore,
@@ -6343,6 +7088,8 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+    followingRef.current?.cancelJump();
     beginChipJump({
       clientId,
       selector: 'user-message',
@@ -6351,15 +7098,314 @@ export function MessageStream({
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [beginChipJump, cancelFocusJump]);
 
-  const navRailEntries = useMemo(
+  const navIndexEnabled = navRailEnabled && !simplifiedBotConversation;
+  const loadedNavRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
+  );
+  const loadedNavEntryIds = useMemo(
+    () => new Set(loadedNavRailEntries.map((entry) => entry.id)),
+    [loadedNavRailEntries],
+  );
+  const [indexedNavRailEntries, setIndexedNavRailEntries] = useState<NavRailEntry[] | null>(null);
+  const indexedNavRailEntriesRef = useRef<NavRailEntry[] | null>(indexedNavRailEntries);
+  indexedNavRailEntriesRef.current = indexedNavRailEntries;
+  const [navIndexStatus, setNavIndexStatus] = useState<'idle' | 'ready' | 'unavailable'>('idle');
+  const navIndexStatusRef = useRef(navIndexStatus);
+  navIndexStatusRef.current = navIndexStatus;
+  const [hasMoreOlderNavIndex, setHasMoreOlderNavIndex] = useState(false);
+  const navIndexPagingRef = useRef<{
+    scopeGeneration: number;
+    hasMore: boolean;
+    nextCursor: NavIndexCursor | null;
+    clearedAtMs: number | null;
+    loadingOlder: boolean;
+    abortController: AbortController | null;
+  }>({
+    scopeGeneration: 0,
+    hasMore: false,
+    nextCursor: null,
+    clearedAtMs: null,
+    loadingOlder: false,
+    abortController: null,
+  });
+  const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);
+  const navIndexRefreshTimerRef = useRef<number | null>(null);
+  const prevHistoryStaleForNavRef = useRef<boolean | undefined>(historySnapshot?.stale);
+  const prevLoadedNavEntriesRef = useRef<{
+    scopeKey: string;
+    entries: readonly NavRailEntry[];
+  } | null>(null);
+  const removedNavEntryIdsRef = useRef<Set<string>>(new Set());
+  const hasUnloadedHistory = Boolean(hasMoreMessages) || Boolean(historyWindowHasIsland) || Boolean(section);
+  const showClearMarker = historyLoaded && historyCleared && windowAtTop && !hasUnloadedHistory
+    && !isLoadingMore && historyVisibleAfter === undefined && !historySnapshot?.hasMore
+    && !historySnapshot?.stale && !historySnapshot?.error;
+  const hasUnloadedHistoryRef = useRef(hasUnloadedHistory);
+  hasUnloadedHistoryRef.current = hasUnloadedHistory;
+  const historyVisibleAfterRef = useRef(historyVisibleAfter);
+  historyVisibleAfterRef.current = historyVisibleAfter;
+
+  const scheduleNavIndexRefresh = useCallback(() => {
+    if (!hasUnloadedHistoryRef.current) return;
+    if (navIndexRefreshTimerRef.current !== null) return;
+    navIndexRefreshTimerRef.current = window.setTimeout(() => {
+      navIndexRefreshTimerRef.current = null;
+      if (!hasUnloadedHistoryRef.current) return;
+      setNavIndexRefreshTick((n) => n + 1);
+    }, 150);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (navIndexRefreshTimerRef.current !== null) {
+        window.clearTimeout(navIndexRefreshTimerRef.current);
+        navIndexRefreshTimerRef.current = null;
+      }
+      navIndexPagingRef.current.abortController?.abort();
+      navIndexPagingRef.current.abortController = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevStale = prevHistoryStaleForNavRef.current;
+    const currentStale = historySnapshot?.stale;
+    prevHistoryStaleForNavRef.current = currentStale;
+    if (prevStale === true && currentStale === false && navIndexStatusRef.current === 'unavailable') {
+      scheduleNavIndexRefresh();
+    }
+  }, [historySnapshot?.stale, scheduleNavIndexRefresh]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !ownerDeviceId) return;
+    const isConnected = () => remoteProjectsStore.getDeviceIds().includes(ownerDeviceId);
+    let wasConnected = isConnected();
+    let prevEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(ownerDeviceId);
+    return remoteProjectsStore.subscribe(() => {
+      const connected = isConnected();
+      const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(ownerDeviceId);
+      const reconnected = connected && (!wasConnected || epoch !== prevEpoch);
+      wasConnected = connected;
+      prevEpoch = epoch;
+      if (reconnected && navIndexStatusRef.current === 'unavailable') {
+        scheduleNavIndexRefresh();
+      }
+    });
+  }, [navIndexEnabled, ownerDeviceId, scheduleNavIndexRefresh]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !sessionId) return;
+    if (typeof makerChatStore.subscribeToMessageRemovals !== 'function') return;
+    return makerChatStore.subscribeToMessageRemovals(sessionId, (removedClientIds) => {
+      const removed = new Set(removedClientIds);
+      if (removed.size > 0) {
+        for (const id of removed) {
+          removedNavEntryIdsRef.current.add(id);
+        }
+        setIndexedNavRailEntries((prev) =>
+          prev ? prev.filter((entry) => !removed.has(entry.id)) : prev,
+        );
+      }
+      if (hasUnloadedHistoryRef.current) {
+        scheduleNavIndexRefresh();
+      }
+    });
+  }, [navIndexEnabled, sessionId, scheduleNavIndexRefresh]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !sessionId || !historyLoaded) {
+      prevLoadedNavEntriesRef.current = null;
+      removedNavEntryIdsRef.current.clear();
+      return;
+    }
+    const scopeKey = `${sessionId}\0${historyCleared ? '1' : '0'}\0${historyClearedAtMs ?? ''}\0${historyVisibleAfter ?? ''}`;
+    const prev = prevLoadedNavEntriesRef.current;
+    if (!prev || prev.scopeKey !== scopeKey) {
+      removedNavEntryIdsRef.current.clear();
+      prevLoadedNavEntriesRef.current = { scopeKey, entries: loadedNavRailEntries };
+      return;
+    }
+    if (removedNavEntryIdsRef.current.size > 0) {
+      for (const entry of loadedNavRailEntries) {
+        removedNavEntryIdsRef.current.delete(entry.id);
+      }
+    }
+    prevLoadedNavEntriesRef.current = { scopeKey, entries: loadedNavRailEntries };
+    if (!hasUnloadedHistory) return;
+    const dropped = collectDroppedUnindexedNavRailEntries(
+      indexedNavRailEntriesRef.current,
+      prev.entries,
+      loadedNavRailEntries,
+      removedNavEntryIdsRef.current,
+    );
+    if (dropped.length === 0) return;
+    setIndexedNavRailEntries((current) => appendDroppedNavRailEntries(current, dropped));
+    if (indexedNavRailEntriesRef.current === null && navIndexStatusRef.current !== 'unavailable') {
+      scheduleNavIndexRefresh();
+    }
+  }, [
+    navIndexEnabled,
+    sessionId,
+    historyLoaded,
+    historyCleared,
+    historyClearedAtMs,
+    historyVisibleAfter,
+    hasUnloadedHistory,
+    loadedNavRailEntries,
+    scheduleNavIndexRefresh,
+  ]);
+
+  useEffect(() => {
+    const paging = navIndexPagingRef.current;
+    paging.scopeGeneration += 1;
+    const scopeGeneration = paging.scopeGeneration;
+    paging.abortController?.abort();
+    paging.abortController = null;
+    paging.hasMore = false;
+    paging.nextCursor = null;
+    paging.clearedAtMs = null;
+    paging.loadingOlder = false;
+    setHasMoreOlderNavIndex(false);
+
+    if (
+      !shouldFetchFullNavIndex({
+        navRailEnabled,
+        simplifiedBotConversation,
+        sessionId,
+        historyLoaded,
+        hasUnloadedHistory,
+      })
+    ) {
+      setIndexedNavRailEntries(null);
+      setNavIndexStatus('idle');
+      return;
+    }
+    const activeSessionId = sessionId!;
+    const abortController = new AbortController();
+    let cancelled = false;
+    const filterVisibleRows = (rows: readonly NavRailEntry[]): NavRailEntry[] =>
+      historyVisibleAfter !== undefined
+        ? rows.filter((entry) => {
+            const ms = entry.sender.createdAt ? Date.parse(entry.sender.createdAt) : Number.NaN;
+            return Number.isNaN(ms) || ms >= historyVisibleAfter;
+          })
+        : [...rows];
+    setNavIndexStatus('idle');
+    void navIndexPageFor(activeSessionId, {
+      clearedAtMs: historyClearedAtMs,
+      signal: abortController.signal,
+    }).then(
+      (page) => {
+        if (cancelled || navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        if (page.source === 'aborted') return;
+        const visibleRows = filterVisibleRows(page.entries);
+        const legacyUnavailable =
+          page.source === 'legacy' && page.budgetExhausted && visibleRows.length === 0;
+        if (legacyUnavailable) {
+          setIndexedNavRailEntries(null);
+          setNavIndexStatus('unavailable');
+          return;
+        }
+        setIndexedNavRailEntries(visibleRows);
+        navIndexPagingRef.current.hasMore = page.hasMore;
+        navIndexPagingRef.current.nextCursor = page.nextCursor;
+        navIndexPagingRef.current.clearedAtMs = page.clearedAtMs;
+        setHasMoreOlderNavIndex(page.hasMore);
+        setNavIndexStatus('ready');
+      },
+      () => {
+        if (cancelled || navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        setIndexedNavRailEntries(null);
+        setNavIndexStatus('unavailable');
+      },
+    );
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      if (navIndexPagingRef.current.scopeGeneration === scopeGeneration) {
+        navIndexPagingRef.current.abortController?.abort();
+        navIndexPagingRef.current.abortController = null;
+        navIndexPagingRef.current.loadingOlder = false;
+      }
+    };
+  }, [
+    navRailEnabled,
+    simplifiedBotConversation,
+    sessionId,
+    historyLoaded,
+    hasUnloadedHistory,
+    historyCleared,
+    historyClearedAtMs,
+    historyVisibleAfter,
+    navIndexRefreshTick,
+  ]);
+
+  const handleLoadOlderNavIndex = useCallback(() => {
+    const paging = navIndexPagingRef.current;
+    if (!sessionId || !paging.hasMore || !paging.nextCursor || paging.loadingOlder) return;
+    const scopeGeneration = paging.scopeGeneration;
+    const before = paging.nextCursor;
+    const expectedClearedAtMs = paging.clearedAtMs;
+    const abortController = new AbortController();
+    paging.loadingOlder = true;
+    paging.abortController = abortController;
+    void navIndexPageFor(sessionId, {
+      before,
+      clearedAtMs: expectedClearedAtMs,
+      signal: abortController.signal,
+    }).then(
+      (page) => {
+        if (navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        navIndexPagingRef.current.loadingOlder = false;
+        if (navIndexPagingRef.current.abortController === abortController) {
+          navIndexPagingRef.current.abortController = null;
+        }
+        if (page.source === 'aborted') return;
+        if (page.clearedAtMs !== expectedClearedAtMs) {
+          navIndexPagingRef.current.hasMore = false;
+          navIndexPagingRef.current.nextCursor = null;
+          setHasMoreOlderNavIndex(false);
+          scheduleNavIndexRefresh();
+          return;
+        }
+        const visibleAfter = historyVisibleAfterRef.current;
+        const visibleRows =
+          visibleAfter !== undefined
+            ? page.entries.filter((entry) => {
+                const ms = entry.sender.createdAt ? Date.parse(entry.sender.createdAt) : Number.NaN;
+                return Number.isNaN(ms) || ms >= visibleAfter;
+              })
+            : page.entries;
+        const hitVisibleBoundary =
+          visibleAfter !== undefined &&
+          page.entries.length > 0 &&
+          visibleRows.length < page.entries.length;
+        setIndexedNavRailEntries((prev) => prependOlderNavIndexPage(visibleRows, prev));
+        const nextHasMore = !hitVisibleBoundary && page.hasMore && page.nextCursor !== null;
+        navIndexPagingRef.current.hasMore = nextHasMore;
+        navIndexPagingRef.current.nextCursor = nextHasMore ? page.nextCursor : null;
+        setHasMoreOlderNavIndex(nextHasMore);
+      },
+      () => {
+        if (navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        navIndexPagingRef.current.loadingOlder = false;
+        if (navIndexPagingRef.current.abortController === abortController) {
+          navIndexPagingRef.current.abortController = null;
+        }
+      },
+    );
+  }, [sessionId, scheduleNavIndexRefresh]);
+
+  const navRailEntries = useMemo(
+    () => mergeNavRailEntries(indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory),
+    [indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory],
   );
 
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
     if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
+    if (navIndexStatus !== 'unavailable') return;
     if (
       !shouldBackfillForNavRail({
         entryCount: navRailEntries.length,
@@ -6388,6 +7434,7 @@ export function MessageStream({
     sessionId,
     navRailEnabled,
     simplifiedBotConversation,
+    navIndexStatus,
     navRailEntries.length,
     hasMoreMessages,
     isLoadingMore,
@@ -6395,12 +7442,13 @@ export function MessageStream({
     runAutomaticLoad,
   ]);
 
-  const railJumpSeqRef = useRef(0);
-  const [railJumpRequest, setRailJumpRequest] = useState<{ id: string; seq: number } | null>(null);
-  const lastAppliedRailJumpRef = useRef(0);
+  const tailMessagesRef = useRef(tailMessages);
+  tailMessagesRef.current = tailMessages;
+
   const handleNavRailJump = useCallback(
     (clientId: string) => {
       cancelFocusJump();
+      followingRef.current?.cancelJump();
       restoringRef.current = false;
       isNearBottomRef.current = false;
       setIsNearBottom(false);
@@ -6411,17 +7459,119 @@ export function MessageStream({
         setIsTurnTopAnchored(false);
       }
       railJumpSeqRef.current += 1;
-      setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });
+      const seq = railJumpSeqRef.current;
+      const alreadyLoaded = Boolean(renderItemKeyForClientId(allRenderItemsRef.current, clientId));
+      if (!alreadyLoaded && sessionId) {
+        const isCurrent = () => railJumpSeqRef.current === seq;
+        const finishLoading = () => {
+          if (!isCurrent()) return;
+          setRailJumpRequest((prev) =>
+            prev && prev.seq === seq ? { ...prev, loading: false } : prev,
+          );
+        };
+        const failLoading = () => {
+          if (!isCurrent()) return;
+          toast.error(t('ccAgent.search.jumpFailed'));
+          finishLoading();
+        };
+        if (onLocateNavTarget) {
+          setRailJumpRequest({ id: clientId, seq, loading: true });
+          void onLocateNavTarget(clientId, isCurrent).then(finishLoading, finishLoading);
+          return;
+        }
+        if (section) {
+          if (onExitReadingLocation) {
+            const tailSnapshot = tailView?.getSnapshot();
+            const targetInTail = tailSnapshot?.ready
+              ? historyViewLeaves(tailSnapshot.items).some(
+                  (item) =>
+                    item.type === 'messages' &&
+                    item.messages.some((row) => row.clientId === clientId),
+                )
+              : tailMessagesRef.current.some((row) => row.clientId === clientId);
+            if (targetInTail) {
+              onExitReadingLocation();
+              setRailJumpRequest({
+                id: clientId,
+                seq,
+                loading: false,
+                awaitingReadingExit: true,
+              });
+              return;
+            }
+            setRailJumpRequest({ id: clientId, seq, loading: true });
+            void makerChatStore
+              .loadAroundMessageClientId(
+                sessionId,
+                clientId,
+                { radius: 60, skipBackfill: true },
+                isCurrent,
+              )
+              .then((row) => {
+                if (!isCurrent()) return;
+                if (row) {
+                  onExitReadingLocation();
+                  setRailJumpRequest((prev) =>
+                    prev && prev.seq === seq
+                      ? { ...prev, loading: false, awaitingReadingExit: true }
+                      : prev,
+                  );
+                  return;
+                }
+                failLoading();
+              }, failLoading);
+            return;
+          }
+          setRailJumpRequest({ id: clientId, seq, loading: true });
+          void aroundMessagesByClientIdFor(sessionId, clientId, { radius: 0 })
+            .then((rows) => {
+              if (!isCurrent()) return null;
+              const target = rows.find((row) => row.clientId === clientId);
+              return target ? section.locate(clientId, target.createdAt, isCurrent) : null;
+            })
+            .then((found) => {
+              if (!isCurrent()) return;
+              if (!found) {
+                failLoading();
+                return;
+              }
+              finishLoading();
+            }, failLoading);
+          return;
+        }
+        setRailJumpRequest({ id: clientId, seq, loading: true });
+        void makerChatStore
+          .loadAroundMessageClientId(
+            sessionId,
+            clientId,
+            { radius: 60, skipBackfill: true },
+            isCurrent,
+          )
+          .then((found) => {
+            if (!isCurrent()) return;
+            if (!found) {
+              failLoading();
+              return;
+            }
+            finishLoading();
+          }, failLoading);
+        return;
+      }
+      setRailJumpRequest({ id: clientId, seq, loading: false });
     },
-    [cancelFocusJump],
+    [cancelFocusJump, sessionId, section, tailView, onExitReadingLocation, onLocateNavTarget, t],
   );
 
   useLayoutEffect(() => {
     if (!railJumpRequest) return;
     if (lastAppliedRailJumpRef.current === railJumpRequest.seq) return;
+    if (railJumpRequest.awaitingReadingExit && section) return;
     const targetKey = renderItemKeyForClientId(allRenderItems, railJumpRequest.id);
     if (!targetKey) {
-      lastAppliedRailJumpRef.current = railJumpRequest.seq;
+      if (!railJumpRequest.loading) {
+        lastAppliedRailJumpRef.current = railJumpRequest.seq;
+        setRailJumpRequest((prev) => (prev && prev.seq === railJumpRequest.seq ? null : prev));
+      }
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
@@ -6442,6 +7592,7 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     lastAppliedRailJumpRef.current = railJumpRequest.seq;
+    setRailJumpRequest((prev) => (prev && prev.seq === railJumpRequest.seq ? null : prev));
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
     }
@@ -6452,17 +7603,22 @@ export function MessageStream({
       clientId: railJumpRequest.id,
       selector: 'message',
       topOffset: NAV_RAIL_JUMP_TOP_OFFSET_PX,
+      alignAfterSettle: true,
     });
     const targetTop =
       root.scrollTop +
       (el.getBoundingClientRect().top - root.getBoundingClientRect().top) -
       NAV_RAIL_JUMP_TOP_OFFSET_PX;
+    const reachableTop = Math.max(0, Math.min(targetTop, root.scrollHeight - root.clientHeight));
+    const cannotMove = Math.abs(reachableTop - root.scrollTop) < 1;
     root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [railJumpRequest, allRenderItems, visibleRenderItems, beginChipJump]);
+    if (cannotMove) settleChipJump();
+  }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump, settleChipJump]);
 
+  const hasOlderLocalRows = scopedHistory ? scopedHistory.hasMore : hasMoreLocalMessages;
   const firstUserMessageClientId = useMemo(
-    () => findFirstUserMessageClientId(metadataMessages, Boolean(hasMoreMessages)),
-    [metadataMessages, hasMoreMessages],
+    () => findFirstUserMessageClientId(metadataMessages, Boolean(hasOlderLocalRows)),
+    [metadataMessages, hasOlderLocalRows],
   );
 
   const lastUserMessageClientId = useMemo(
@@ -6644,17 +7800,27 @@ export function MessageStream({
 
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
+      <PrLinkAddScope sessionId={sessionId}>
       <FilePreviewLightboxProvider key={sessionId}>
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
+          {sessionId ? (
+            <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
+          ) : null}
           <div className="relative h-full w-full">
-            {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
-            ) : null}
             <div
               ref={scrollRef}
               data-scroll-container=""
+              data-wallpaper-scroll={wallpaperViewport ? '' : undefined}
+              style={
+                wallpaperViewport || (bottomPadding !== undefined && bottomPadding > 0)
+                  ? {
+                      ...(wallpaperViewport ? { '--wallpaper-composer-height': `${resolvedBottomPadding}px` } as CSSProperties : {}),
+                      ...(bottomPadding !== undefined && bottomPadding > 0 ? { scrollPaddingBottom: `${bottomPadding}px` } : {}),
+                    }
+                  : undefined
+              }
               onCopy={copyChatSelection}
               className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
@@ -6670,7 +7836,7 @@ export function MessageStream({
                 }}
               >
                 {header ? <div className="mb-3.5">{header}</div> : null}
-                {historyLoaded && historyCleared && <HistoryClearedMarker />}
+                {showClearMarker && <HistoryClearedMarker />}
                 {isLoadingMore && (
                   <div className="pointer-events-none absolute inset-x-0 top-1 flex items-center justify-center">
                     <Spinner size={20} className="text-[var(--msg-tool-text)]" />
@@ -6680,8 +7846,11 @@ export function MessageStream({
                 <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
+                  prioritizeViewport,
+                  ownerPositionsEntry: focusNeedsWindow,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
+                  heightCacheKey: scrollKey ?? undefined,
                   disabled: shareSelectionActive,
                   onProgrammaticScroll: handleScroll,
                   runProgrammaticScroll: runViewportProgrammaticScroll,
@@ -6696,7 +7865,7 @@ export function MessageStream({
                     'transition-[padding] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none',
                   )}
                 >
-                  {visibleRenderItems.map((item, itemIndex) => (
+                  {visibleRenderItems.map(function renderRow(item: RenderItem, itemIndex: number): ReactNode { return (
                         <AttachmentCollectionContext.Provider
                           key={item.key}
                           value={messageAttachmentCollections.get(item.key) ?? null}
@@ -6704,7 +7873,8 @@ export function MessageStream({
                           <ImageGalleryContext.Provider value={sessionImageGallery}>
                           <ImageGalleryScopeContext.Provider value={item.key}>
                             {(() => {
-                    if (!messageViewport.shouldMount(viewportEntries[itemIndex])) {
+                    const shouldMount = itemIndex < 0 || messageViewport.shouldMount(viewportEntries[itemIndex]);
+                    if (!shouldMount && item.type !== 'work_group') {
                       return (
                                   <div key={item.key} data-render-item-key={item.key}
                         data-message-client-id={item.type === 'message' ? item.message.clientId : undefined}
@@ -6713,6 +7883,27 @@ export function MessageStream({
                         data-message-placeholder="" aria-hidden="true"
                         style={{ height: messageViewport.placeholderHeight(item.key), flexShrink: 0 }} />
                                 );
+                    }
+                    if (item.type === 'silent_turns') {
+                      const startsUnread = botUnreadBoundaryKey === item.key;
+                      const groupTimestamp = botTimeGroupsByRow.get(item.key);
+                      return (
+                        <div key={item.key} data-render-item-key={item.key} className="scroll-mt-20">
+                          {startsUnread || groupTimestamp !== undefined ? (
+                            <BotMessageTimelineHeader startsUnread={startsUnread} groupTimestamp={groupTimestamp} />
+                          ) : null}
+                          <SilentTurnsBlock
+                            item={item}
+                            gate={silentTurnGate}
+                            revealKey={focusedRowKey === item.key ? pendingFocusRequestKey
+                              : railJumpRequest && renderItemContainsClientId(item, railJumpRequest.id)
+                                ? `rail:${railJumpRequest.seq}` : undefined}
+                            hostSessionId={sessionId}
+                            spacer={botReplyColumnSpacer}
+                            renderItem={(child) => renderRow(child, -1)}
+                          />
+                        </div>
+                      );
                     }
                     if (item.type === 'fork_origin') {
                       return (
@@ -6735,7 +7926,8 @@ export function MessageStream({
                             <InlinePlanCard
                               todos={item.todos}
                               animated={
-                                isSessionStreaming &&
+                                isPlanTurnWorking &&
+                                !item.sealed &&
                                 latestInlinePlanBelongsToActiveTurn &&
                                 item.key === latestInlinePlanKey
                               }
@@ -6790,6 +7982,7 @@ export function MessageStream({
                           renderItemKey={item.key}
                           toolCalls={item.toolCalls}
                           resultMap={item.resultMap}
+                          resultIsErrorMap={item.resultIsErrorMap}
                           settledIds={item.settledIds}
                           isSessionStreaming={isSessionStreaming}
                         />
@@ -6805,6 +7998,7 @@ export function MessageStream({
                           update={item.update}
                           result={item.result}
                           persistedStatus={item.persistedStatus}
+                          fallbackStatus={item.fallbackStatus}
                           durableStatus={item.durableStatus}
                           sessionAgentKind={agentKind}
                           {...(sessionId ? { sessionId } : {})}
@@ -6822,20 +8016,21 @@ export function MessageStream({
 
                     if (item.type === 'work_group') {
                       return (
-                        <WorkGroupRenderItemView
-                          key={item.key}
-                          item={item}
-                          context={workGroupRenderContext}
-                          focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
-                          focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
-                          highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
-                          onJumpToMessage={onJumpToMessage}
-                          startsUnread={botUnreadBoundaryKey === item.key}
-                          groupTimestamp={botTimeGroupsByRow.get(item.key)}
-                          compact={false}
-                          companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
-                          companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
-                        />
+                        <WorkFoldImagesMounted.Provider key={item.key} value={shouldMount}>
+                          <WorkGroupRenderItemView
+                            item={item}
+                            context={workGroupRenderContext}
+                            focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
+                            focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
+                            highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
+                            onJumpToMessage={onJumpToMessage}
+                            startsUnread={botUnreadBoundaryKey === item.key}
+                            groupTimestamp={botTimeGroupsByRow.get(item.key)}
+                            compact={false}
+                            companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
+                            companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
+                          />
+                        </WorkFoldImagesMounted.Provider>
                       );
                     }
 
@@ -6928,6 +8123,9 @@ export function MessageStream({
                           assistantsWithFollowingUserBoundary,
                         )}
                         assistantIsTurnFinal={turnFinalAssistantClientIds.has(msg.clientId)}
+                        progressDisclosure={!shareSelectionActive && progressIds.has(msg.clientId)
+                          ? (pendingFocusRequestKey && focusMessageClientId === msg.clientId ? 'reveal' : 'available')
+                          : undefined}
                         userTurnUsageDetails={userTurnUsageDetailsByAssistantId.get(msg.clientId)}
                         isFirstUserMessage={msg.clientId === firstUserMessageClientId}
                         isLastUserMessage={msg.clientId === lastUserMessageClientId}
@@ -6937,11 +8135,14 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onViewBalance={msg.role === 'error' ? onViewBalance : undefined}
                         onReselectFailedModel={msg.role === 'error' && msg.clientId === messages.at(-1)?.clientId
                           ? onReselectFailedModel : undefined}
                         onRetryError={
                           msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
                         }
+                        savedInterruptedReply={showSavedPiInterruptedReplies && msg.role === 'error'
+                          && hasSavedPiInterruptedReply(messages, msg)}
                         localFileRefs={localFileRefs}
                         assistantAvatar={botAvatarFor(item.key)}
                         simplifiedBotConversation={simplifiedBotConversation}
@@ -7035,24 +8236,17 @@ export function MessageStream({
                           </ImageGalleryScopeContext.Provider>
                           </ImageGalleryContext.Provider>
                         </AttachmentCollectionContext.Provider>
-                      ))}
+                      ); })}
                 </div>
                   )}</MessageViewport>
                 </GeneratedImagesShownOutsideContext.Provider>
                 {section && onResumeTimeline && (
                   <div className="flex items-center justify-center gap-2 border-t border-border py-2" data-history-gap>
-                    <Button variant="secondary" tone="quiet" size="sm" loading={connecting} onClick={async () => {
-                      const anchor = messages.at(-1);
-                      if (!anchor) return;
-                      setConnecting(true);
-                      try {
-                        await onResumeTimeline(anchor);
-                      } catch {
-                        toast.error(t('ccAgent.search.jumpFailed'));
-                      } finally {
-                        setConnecting(false);
-                      }
-                    }}>{t('chat.loadFollowingMessages')}</Button>
+                    {following.needsManualLoad && (
+                      <Button variant="secondary" tone="quiet" size="sm" loading={following.loading} onClick={async () => {
+                        if (await following.loadFollowing() === 'failed') toast.error(t('ccAgent.search.jumpFailed'));
+                      }}>{t('chat.loadFollowingMessages')}</Button>
+                    )}
                     <Button variant="secondary" tone="quiet" size="sm" onClick={() => void onResumeTimeline()}>
                       {t('chat.jumpToBottom')}
                     </Button>
@@ -7080,6 +8274,9 @@ export function MessageStream({
             {navRailEnabled && (
               <MessageNavRail
                 entries={navRailEntries}
+                loadedEntryIds={loadedNavEntryIds}
+                hasMoreOlder={hasMoreOlderNavIndex}
+                onLoadOlder={handleLoadOlderNavIndex}
                 scrollRef={scrollRef}
                 contentMaxWidth={getContentWidth?.() || 880}
                 getContentMaxWidth={getContentWidth}
@@ -7108,6 +8305,7 @@ export function MessageStream({
       </GhostFulfillmentContext.Provider>
       </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
+      </PrLinkAddScope>
     </ChatSessionFileProvider>
   );
 }
@@ -7129,7 +8327,7 @@ export function withAssistantAvatar(
   );
 }
 
-const MessageItem = memo(function MessageItem({
+export const MessageItem = memo(function MessageItem({
   pluginUi,
   message,
   toolResult,
@@ -7144,6 +8342,7 @@ const MessageItem = memo(function MessageItem({
   sessionRunning,
   assistantForkBlocked,
   assistantIsTurnFinal,
+  progressDisclosure,
   userTurnUsageDetails,
   isFirstUserMessage,
   isLastUserMessage,
@@ -7152,7 +8351,9 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability,
   isActiveError,
   onRetryError,
+  onViewBalance,
   onReselectFailedModel,
+  savedInterruptedReply,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
@@ -7182,6 +8383,7 @@ const MessageItem = memo(function MessageItem({
   sessionRunning?: boolean;
   assistantForkBlocked?: boolean;
   assistantIsTurnFinal?: boolean;
+  progressDisclosure?: 'available' | 'reveal';
   userTurnUsageDetails?: TurnUsageDetails;
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
@@ -7190,7 +8392,9 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   isActiveError?: boolean;
   onRetryError?: () => Promise<void>;
+  onViewBalance?: () => void;
   onReselectFailedModel?: () => void;
+  savedInterruptedReply?: boolean;
   localFileRefs: readonly KnownLocalFileRef[];
   assistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
@@ -7206,6 +8410,9 @@ const MessageItem = memo(function MessageItem({
   reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
+  const [messageSnapshot] = useState(() =>
+    message.role === 'assistant' && !message.isStreaming && canReuseSyntax(message.content) ? message : undefined,
+  );
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
     const record = readInputHandoffRecordData(message.systemCardData);
     return record ? <InputHandoffRecordRow record={record} at={message.createdAt} /> : null;
@@ -7231,6 +8438,7 @@ const MessageItem = memo(function MessageItem({
     );
   }
   if (message.isSyntheticTrigger) return null;
+  const isCloudOnly = isCloudScrollbackMessage(message);
   switch (message.role) {
     case 'user':
       return (
@@ -7258,6 +8466,7 @@ const MessageItem = memo(function MessageItem({
             isFirstUserMessage={isFirstUserMessage}
             isLastUserMessage={isLastUserMessage}
             isPendingPersist={message.isPendingPersist}
+            cloudOnly={isCloudOnly}
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}
@@ -7322,6 +8531,7 @@ const MessageItem = memo(function MessageItem({
         <>
           <MessageSourceLabels sourceGroup={message.sourceGroup} align="start" />
           <AssistantMessage
+            messageSnapshot={messageSnapshot}
             pluginUi={pluginUi}
             workingDir={workingDir}
             localFileRefs={localFileRefs}
@@ -7335,7 +8545,9 @@ const MessageItem = memo(function MessageItem({
             agentKind={agentKind}
             remoteHostId={remoteHostId}
             forkBlocked={assistantForkBlocked}
+            cloudOnly={isCloudOnly}
             sessionRunning={sessionRunning}
+            progressDisclosure={progressDisclosure}
             showActionBar={Boolean(assistantIsTurnFinal) && !assistantForkBlocked}
             turnMoney={message.turnMoney}
             turnCostUsd={message.turnCostUsd}
@@ -7399,11 +8611,13 @@ const MessageItem = memo(function MessageItem({
       return (
         <ErrorMessageCard
           message={message.content}
+          savedInterruptedReply={savedInterruptedReply}
           reason={message.errorReason}
           providerId={message.errorProviderId}
           usageResetAt={message.errorUsageResetAt}
           providers={errorProviderDirectory}
           reconnectHandoff={message.reconnectHandoff}
+          modelGroupRecoveryStop={message.modelGroupRecoveryStop}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
           actionRequired={message.actionRequired}
@@ -7412,6 +8626,7 @@ const MessageItem = memo(function MessageItem({
           canOpenPluginSettings={canOpenPluginSettings}
           onDiagnose={onDiagnoseError}
           onRetry={onRetryError}
+          onViewBalance={onViewBalance}
           onReselectFailedModel={onReselectFailedModel}
         />
       );

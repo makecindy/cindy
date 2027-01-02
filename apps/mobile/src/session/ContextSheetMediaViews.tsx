@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Check } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Image } from 'expo-image';
@@ -13,11 +14,13 @@ import { useContextSheetDismissAction } from '@/session/ContextSheet';
 import type { ContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
+  isContextSheetMediaAssetAvailable,
   useContextSheetMediaAssets,
   type ContextSheetMediaAsset,
 } from '@/session/useContextSheetMediaAssets';
 
-const STRIP_THUMB_SIZE = 80;
+const STRIP_THUMB_SIZE = 96;
+const NO_VISIBLE_ASSETS: readonly ContextSheetMediaAsset[] = [];
 const SELECT_HIT_SIZE = 44;
 const GRID_COLUMNS = 3;
 
@@ -42,6 +45,13 @@ export function RecentPhotosStrip({
   const selecting = !!selection && selection.assets.length > 0;
   const styles = useThemedStyles(makeMediaStyles);
   const media = useContextSheetMediaAssets({ enabled, kind: 'recent' });
+  const retainVisible = selection?.retainVisible;
+
+  useEffect(() => {
+    if (media.status === 'idle' || media.status === 'loading') return;
+    if (media.status === 'ready') retainVisible?.(media.assets, isContextSheetMediaAssetAvailable);
+    else retainVisible?.(NO_VISIBLE_ASSETS);
+  }, [media.assets, media.status, retainVisible]);
 
   if (media.status === 'unavailable') return null;
   if (media.status === 'denied') {

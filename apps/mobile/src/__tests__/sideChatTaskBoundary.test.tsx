@@ -26,13 +26,25 @@ import {
   stageIncomingShareBatch,
 } from '@/session/incomingShare';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { peekRemoteCollectionReplies, readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { dedupeMigratedTeammateRows } from '@/session/companionHomeResolution';
+import { teammateResourceRoute, teammateSessionPreview } from '@/session/teammateNavigation';
+import { buildQueuedTextMessage, EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
+import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { useRemoteResourceSession } from '@/session/useRemoteResourceSession';
+import { useRemoteResourceList } from '@/session/useRemoteResourceList';
+import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 
 const state = vi.hoisted(() => ({
+  link: { status: 'online', connectionEpoch: 4, getPresenceAvailability: () => true, openLink: vi.fn(),
+    invoke: vi.fn(), onRemoteResourceChanged: () => () => {}, subscribe: async () => {}, unsubscribe: async () => {} },
   blockGate: false,
   focused: true,
   persistent: true,
   back: vi.fn(),
+  dismiss: vi.fn(),
   canGoBack: true,
+  navigationState: undefined as { index: number; routes: { name: string }[] } | undefined,
   replace: vi.fn(),
   setParams: vi.fn(),
   dismissKeyboard: vi.fn(),
@@ -45,9 +57,12 @@ const state = vi.hoisted(() => ({
   outboxListeners: new Set<() => void>(),
   companionHomeTarget: null as { deviceId: string; deviceName?: string; botId: string; sessionId?: string } | null,
   canonicalDeviceMap: {} as Record<string, string>,
-  sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; canonicalDeviceId?: string; source?: string }>,
+  sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; deviceLinkDeviceName?: string; canonicalDeviceId?: string; source?: string }>,
   gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
-  resolverCalls: [] as Array<{ deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void }>,
+  resolverCalls: [] as Array<{
+    deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void; onBack: () => void;
+    sessionEntry?: string; taskListEntry?: string;
+  }>,
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: {
@@ -67,17 +82,22 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios' }, Alert: { alert: vi.fn() },
   };
 });
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => state.link }));
+vi.mock('@/platform/appForegroundState', () => ({ getEffectiveAppState: () => 'active', subscribeAppForegroundState: () => ({ remove() {} }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
-  isAuthenticated: true, user: { id: 'share-owner' }, getAccessToken: async () => 'token',
+  isAuthenticated: true, accountGeneration: 1, user: { id: 'share-owner' }, getAccessToken: async () => 'token',
 }) }));
 vi.mock('expo-router', () => ({
+  useFocusEffect: (effect: () => void | (() => void)) => React.useEffect(effect, [effect]),
   useIsFocused: () => state.focused,
   useLocalSearchParams: () => state.route,
   usePathname: () => `/sessions/${state.route.sessionId}`,
-  useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused }),
-  useRouter: () => ({
-    back: state.back, canGoBack: () => state.canGoBack, replace: state.replace, setParams: state.setParams,
+  useNavigation: () => ({
+    replaceParams: state.replaceParams, isFocused: () => state.focused, getState: () => state.navigationState,
   }),
+  useRouter: () => React.useMemo(() => ({
+    back: state.back, dismiss: state.dismiss, canGoBack: () => state.canGoBack, replace: state.replace, setParams: state.setParams,
+  }), []),
 }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
 vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
@@ -85,10 +105,10 @@ vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
     getSessions: () => state.sessions,
     getSessionDeviceId: (sessionId: string) =>
-      state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? 'host',
+      state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? state.route.deviceId,
     resolveCanonicalDeviceId: (deviceId: string | null | undefined) =>
       deviceId ? (state.canonicalDeviceMap[deviceId] ?? deviceId) : null,
-    getCompanionHomeTarget: () => state.companionHomeTarget,
+    getCompanionHomeTarget: vi.fn(() => state.companionHomeTarget),
     getCompanionHomeDeviceId: () => state.companionHomeTarget?.deviceId ?? null,
     onSessionRemoved: (listener: (deviceId: string, sessionId: string) => void) => {
       state.listeners.add(listener);
@@ -104,9 +124,7 @@ vi.mock('../session/CindyMakeSessionGate', () => ({
     state.gateCalls.push({ sessionId, deviceId });
     return state.blockGate ? null : children;
   },
-  CompanionHomeEntryResolver: (props: {
-    deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void;
-  }) => {
+  CompanionHomeEntryResolver: (props: typeof state.resolverCalls[number]) => {
     state.resolverCalls.push(props);
     return null;
   },
@@ -125,8 +143,14 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
   PaneViewportProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: { surface: 'white' } }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/i18n', () => ({ default: { t: (key: string) => key, language: 'en' } }));
+vi.mock('react-i18next', () => {
+  const translation = { t: (key: string) => key, i18n: { language: 'en' } };
+  return { useTranslation: () => translation };
+});
+vi.mock('@/i18n', () => {
+  const i18n = { t: (key: string) => key, language: 'en' };
+  return { default: i18n, i18n };
+});
 vi.mock('../session/SessionListDrawer', () => ({ SessionListDrawer: (props: ComponentProps<typeof SessionListDrawer>) => {
   state.sidebar = props;
   return <textarea aria-label="Sidebar search" />;
@@ -148,7 +172,9 @@ describe('side chat task lifecycle', () => {
     state.focused = true;
     state.persistent = true;
     state.back.mockClear();
+    state.dismiss.mockClear();
     state.canGoBack = true;
+    state.navigationState = undefined;
     state.replace.mockClear();
     state.setParams.mockClear();
     state.dismissKeyboard.mockClear();
@@ -194,6 +220,14 @@ describe('side chat task lifecycle', () => {
     expect(state.back).toHaveBeenCalledTimes(1);
     act(() => state.outboxListeners.forEach(listener => listener()));
     expect(state.back).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['local', true], ['bot', true], ['plugin-page', false]])('lets the sidebar wait for the conversation of a %s task: %s', (source, waits) => {
+    state.source = source;
+    act(() => root.render(<SessionTaskLayout>{() => null}</SessionTaskLayout>));
+    expect(state.sidebar!.yieldsToBody).toBe(waits);
+    act(() => root.render(<NewSessionLayout creatingRef={{ current: false }}>{null}</NewSessionLayout>));
+    expect(state.sidebar!.yieldsToBody).toBeUndefined();
   });
 
   it('blocks new-task sidebar navigation until a pending creation returns to editing', () => {
@@ -726,6 +760,118 @@ describe('side chat task lifecycle', () => {
     expect(state.setParams).not.toHaveBeenCalled();
   });
 
+  it('fills in the discovered device once without replacing the task or its message anchor', () => {
+    state.route = { sessionId: 'linked', focusClientId: 'message' };
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{chrome => <span>{chrome.resolvedDeviceId}</span>}</SessionTaskLayout>,
+    ));
+    renderLayout();
+    expect(state.setParams).not.toHaveBeenCalled();
+    state.sessions = [{ id: 'linked', deviceLinkDeviceId: 'mac', deviceLinkDeviceName: 'Work Mac' }];
+    renderLayout();
+    expect(host.textContent).toContain('mac');
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({ deviceId: 'mac', deviceName: 'Work Mac' });
+    Object.assign(state.route, state.setParams.mock.calls[0][0]);
+    renderLayout();
+    expect(state.setParams).toHaveBeenCalledOnce();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { timestamp: 100, priorRoster: false, share: false },
+    { timestamp: 300, priorRoster: false, share: false },
+    { timestamp: 300, priorRoster: true, share: false },
+    { timestamp: 300, priorRoster: true, share: true },
+  ])('keeps the responding host with cache $timestamp, previous roster $priorRoster and share $share', async ({ timestamp, priorRoster, share }) => {
+    const { remoteSessionStore: store } = await vi.importActual<typeof import('../session/remoteSessionStore')>('../session/remoteSessionStore');
+    const { remoteSessionStore: layoutStore } = await import('../session/remoteSessionStore');
+    const owner = 'share-owner:1';
+    const row = (deviceId: string, at: number) => ({
+      key: deviceId, host: { deviceId, deviceName: deviceId }, item: {
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, revision: '1',
+        display: { title: 'Writer', timestamp: at },
+        links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'same' } }],
+      },
+    });
+    const old = row('old-mac', timestamp);
+    const live = row('new-mini', 200);
+    setMobileAuthOwner('share-owner');
+    store.setDeviceDirectory([old, live].map(({ host }) => ({ deviceId: host.deviceId, name: host.deviceName, online: true })), true);
+    readRemoteCollectionCache(owner, 'teammates');
+    writeRemoteCollectionCache(owner, 'teammates', [old]);
+    state.link.invoke.mockReset().mockImplementation(async (id, channel) => {
+      if (channel === REMOTE_RESOURCE_LIST_CHANNEL) {
+        if (id === 'old-mac') {
+          if (previousList) return { items: [old.item] };
+          throw new Error('list unavailable');
+        }
+        return { items: [live.item] };
+      }
+      if (channel === 'maker:input:enqueue') return EMPTY_INPUT_PROJECTION;
+      return { ...live.item, actions: [], blocks: [] };
+    });
+    let previousList = priorRoster;
+    let list!: ReturnType<typeof useRemoteResourceList>;
+    function Roster() {
+      list = useRemoteResourceList('teammates', previousList ? [old.host] : [old.host, live.host]);
+      return null;
+    }
+    function ShareFallback({ enabled }: { enabled: boolean }) {
+      useRemoteResourceList('teammates', enabled ? [old.host] : [], enabled);
+      return null;
+    }
+    const lookup = vi.mocked(layoutStore.getCompanionHomeTarget);
+    lookup.mockImplementation(store.getCompanionHomeTarget.bind(store));
+    let maker!: ReturnType<typeof createMobileMakerTransport>;
+    function Conversation({ deviceId }: { deviceId: string }) {
+      maker = createMobileMakerTransport({ deviceId, invoke: state.link.invoke });
+      const resource = useRemoteResourceSession(deviceId, deviceId, 'same', false, true);
+      return resource.canCompose ? <span>{deviceId}</span> : null;
+    }
+    try {
+      if (previousList) {
+        await act(async () => root.render(<Roster key="device" />));
+        expect(list.isOnline(old.host)).toBe(true);
+        previousList = false;
+      }
+      await act(async () => root.render(<Roster key="home" />));
+      expect(list.items).toHaveLength(2);
+      expect(list.isOnline(old.host)).toBe(false);
+      const [chosen] = dedupeMigratedTeammateRows(list.items, list.isOnline);
+      const route = teammateResourceRoute(chosen, 'en');
+      expect(route.params.deviceId).toBe('new-mini');
+      const cached = readRemoteCollectionCache(owner, 'teammates');
+      writeRemoteCollectionCache(owner, 'teammates', [chosen, ...cached.filter(row => row.key !== chosen.key)], list.replyEpochs);
+      if (share) {
+        const requests = state.link.invoke.mock.calls.length;
+        await act(async () => root.render(<ShareFallback enabled={false} />));
+        expect(state.link.invoke).toHaveBeenCalledTimes(requests);
+        expect(peekRemoteCollectionReplies(owner, 'teammates')?.get(chosen)).toBe(4);
+        state.link.invoke.mockImplementationOnce(() => new Promise(() => {}));
+        await act(async () => root.render(<ShareFallback enabled />));
+        expect(state.link.invoke).toHaveBeenCalledTimes(requests + 1);
+        expect(peekRemoteCollectionReplies(owner, 'teammates')?.get(chosen)).toBe(4);
+      }
+      state.route = route.params as Record<string, string>;
+      state.source = 'bot';
+      await act(async () => root.render(
+        <SessionTaskLayout>{chrome => <Conversation deviceId={chrome.resolvedDeviceId} />}</SessionTaskLayout>,
+      ));
+      expect(state.gateCalls.map(call => call.deviceId)).toEqual(['new-mini']);
+      expect(state.link.invoke.mock.calls.filter(([, channel]) => channel === REMOTE_RESOURCE_GET_CHANNEL).map(([id]) => id)).toEqual(['new-mini']);
+      expect(host.textContent).toContain('new-mini');
+      const session = teammateSessionPreview(chosen, 'share-owner', 'en')!;
+      await maker.input.enqueue(session.id, buildQueuedTextMessage(session, 'hello', new Date(0), 'message-1'));
+      expect(state.link.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue').map(([id]) => id)).toEqual(['new-mini']);
+    } finally {
+      act(() => root.render(null));
+      lookup.mockReset();
+      store.clear();
+      setMobileAuthOwner(null);
+      readRemoteCollectionCache('', 'teammates');
+    }
+  });
+
   it('passes both the new home device and new canonical session id to the gate before querying when both are cached', () => {
     state.source = 'bot';
     state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
@@ -781,6 +927,27 @@ describe('side chat task lifecycle', () => {
       resourceKind: 'bot',
       resourceId: 'bot-1',
     });
+  });
+
+  it.each([
+    { sessionEntry: 'drillDown', backCalls: 1, dismissCalls: [] },
+    { sessionEntry: 'taskList', backCalls: 0, dismissCalls: [[2]] },
+  ])('honors $sessionEntry return while locating a moved companion', ({ sessionEntry, backCalls, dismissCalls }) => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', botId: 'bot-1' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main', sessionEntry };
+    state.navigationState = {
+      index: 2,
+      routes: [{ name: 'index' }, { name: 'sessions/[sessionId]' }, { name: 'sessions/[sessionId]' }],
+    };
+    act(() => root.render(<SessionTaskLayout>{() => null}</SessionTaskLayout>));
+    expect(state.resolverCalls).toHaveLength(1);
+    expect(state.resolverCalls[0]!.sessionEntry).toBe(sessionEntry);
+
+    act(() => state.resolverCalls[0]!.onBack());
+
+    expect(state.back).toHaveBeenCalledTimes(backCalls);
+    expect(state.dismiss.mock.calls).toEqual(dismissCalls);
   });
 
   it('does not revert a live canonical redirect back to a stale cached session id on the same home device', () => {

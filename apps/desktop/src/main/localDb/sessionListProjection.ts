@@ -4,6 +4,7 @@ import { getDbClient } from './client/current.js';
 import { sessions } from './schema.js';
 import {
   LATEST_VISIBLE_PREVIEW_FILTER_SQL,
+  SESSION_LIST_IM_CHANNEL_NONE_BACKFILL_SQL,
   SESSION_LIST_MESSAGE_COUNT_CAP,
   SESSION_LIST_PROJECTION_BACKFILL_SQL,
 } from './sessionListProjection.sql.js';
@@ -21,6 +22,7 @@ export type SessionListProjectionBackfillItem = {
   preview?: string | null;
   role?: string | null;
   count?: number;
+  verifyImChannel?: true;
 };
 
 export function serializeSessionListProjectionBackfill(
@@ -118,8 +120,17 @@ export async function persistSessionListMessageCount(
 export async function persistSessionListProjectionBatch(
   items: readonly SessionListProjectionBackfillItem[],
 ): Promise<void> {
-  if (items.length === 0) return;
-  await getDbClient().exec(SESSION_LIST_PROJECTION_BACKFILL_SQL, [
-    serializeSessionListProjectionBackfill(items),
-  ]);
+  const client = getDbClient();
+  const projection = items.filter((item) => item.preview !== undefined || item.count !== undefined);
+  if (projection.length > 0) {
+    await client.exec(SESSION_LIST_PROJECTION_BACKFILL_SQL, [
+      serializeSessionListProjectionBackfill(projection),
+    ]);
+  }
+  const imChannel = items.filter((item) => item.verifyImChannel);
+  if (imChannel.length > 0) {
+    await client.exec(SESSION_LIST_IM_CHANNEL_NONE_BACKFILL_SQL, [
+      JSON.stringify(imChannel.map((item) => ({ id: item.id }))),
+    ]);
+  }
 }

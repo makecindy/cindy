@@ -42,6 +42,7 @@ function message(clientId = 'c', sessionId = 's') {
 type Writer = Parameters<Parameters<typeof withSenderOutboxWriter>[1]>[0];
 type Action = 'list' | 'upsert' | 'remove' | 'remove-session';
 const supports = !!fs.constants.O_NOFOLLOW;
+const pinnedRead = supports || process.platform === 'win32';
 
 async function fixture(t: TestContext) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'outbox-owner-')));
@@ -277,8 +278,23 @@ test('media lock protects real blobs, ordered retries and exact removals', async
   if (!supports) {
     assert.equal((await f.call('upsert', row)).error?.code, 'UNSUPPORTED_CAPABILITY');
     assert.equal(fs.existsSync(f.file), false);
-    fs.writeFileSync(f.file, JSON.stringify({ version: 1, records: [], nextSeq: 1 }));
+    const clean = JSON.stringify({ version: 1, records: [], nextSeq: 1 });
+    fs.writeFileSync(f.file, clean);
+    if (!pinnedRead) {
+      assert.equal((await f.call('list')).error?.code, 'UNSUPPORTED_CAPABILITY');
+      return;
+    }
+    const read = await f.call('list');
+    assert.equal(read.ok, true);
+    assert.deepEqual(read.result, []);
+    assert.equal(f.bytes(), clean);
+    assert.equal((await f.call('upsert', row)).error?.code, 'UNSUPPORTED_CAPABILITY');
+    assert.equal(f.bytes(), clean);
+    const expired = JSON.stringify({ version: 1, nextSeq: 2, records: [{ ...row, localSeq: 1 }] });
+    fs.writeFileSync(f.file, expired);
     assert.equal((await f.call('list')).error?.code, 'UNSUPPORTED_CAPABILITY');
+    assert.equal(f.bytes(), expired);
+    assert.deepEqual(fs.readdirSync(path.dirname(f.file)).filter(name => name.endsWith('.tmp')), []);
     return;
   }
   const blobs = createBlobStore({ getUserDataDir: () => f.profile });

@@ -28,6 +28,7 @@ import {
   worktreeRestoreFailureI18nKey,
   type MobileWorktreeRestoreResult,
   type MobileWorktreeRestoreStatus,
+  type WorktreeAutoRestoreFailureReason,
   type WorktreeRestoreBannerVariant,
 } from './worktreeRestoreBannerModel';
 
@@ -58,7 +59,7 @@ export function WorktreeRestoreBanner({
   const [phase, setPhase] = useState<BannerPhase>('hidden');
   const [variant, setVariant] = useState<WorktreeRestoreBannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
-  const [autoRestoreFailure, setAutoRestoreFailure] = useState<'git-error' | 'references-unverified' | null>(null);
+  const [autoRestoreFailure, setAutoRestoreFailure] = useState<WorktreeAutoRestoreFailureReason | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [feedbackIsError, setFeedbackIsError] = useState(false);
   const generationRef = useRef(0);

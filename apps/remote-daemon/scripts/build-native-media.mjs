@@ -22,7 +22,64 @@ export function resolveNativeMediaCargoTarget(
 export function macNativeMediaTargets(arch, env = process.env) {
   const cpu = arch === 'x64' ? 'x86_64' : arch;
   const deploymentTarget = env.MACOSX_DEPLOYMENT_TARGET || '12.0';
-  return { cpu, swiftTarget: ['-target', `${cpu}-apple-macos${deploymentTarget}`] };
+  return {
+    cpu,
+    deploymentTarget,
+    clangTarget: ['-arch', cpu, `-mmacosx-version-min=${deploymentTarget}`],
+    swiftTarget: ['-target', `${cpu}-apple-macos${deploymentTarget}`],
+  };
+}
+
+export function macH264CaptureClangArgs(arch, macSrc, macDest, env = process.env) {
+  const { clangTarget } = macNativeMediaTargets(arch, env);
+  return [
+    'clang',
+    ...clangTarget,
+    macSrc,
+    '-fobjc-arc',
+    '-fblocks',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'AppKit',
+    '-framework',
+    'CoreGraphics',
+    '-framework',
+    'CoreImage',
+    '-framework',
+    'ImageIO',
+    '-framework',
+    'CoreMedia',
+    '-framework',
+    'CoreVideo',
+    '-framework',
+    'IOKit',
+    '-framework',
+    'VideoToolbox',
+    '-weak_framework',
+    'ScreenCaptureKit',
+    '-o',
+    macDest,
+  ];
+}
+
+export function macViewerDisplayClangArgs(arch, src, dest, env = process.env) {
+  const { clangTarget } = macNativeMediaTargets(arch, env);
+  return [
+    'clang',
+    ...clangTarget,
+    src,
+    '-fobjc-arc',
+    '-fblocks',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'CoreGraphics',
+    '-o',
+    dest,
+  ];
 }
 
 export function resolveCargoExecutable(
@@ -60,6 +117,7 @@ export function buildNativeMediaCargoPlan({
   const mediaArgs = [
     'build',
     '--release',
+    '--locked',
     ...(cargoTarget ? ['--target', cargoTarget] : []),
     ...(platform === 'win32' ? cargoConfigArgs : []),
   ];
@@ -112,6 +170,78 @@ export function buildNativeMediaCargoPlan({
   };
 }
 
+export function buildNativeMediaCargoEnv(
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+) {
+  const existingPath = env.PATH ?? env.Path ?? '';
+  const cargoEnv = {
+    ...env,
+    ...(platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
+    ...(platform === 'darwin'
+      ? { MACOSX_DEPLOYMENT_TARGET: env.MACOSX_DEPLOYMENT_TARGET || '12.0' }
+      : {}),
+  };
+  if (platform === 'win32') {
+    for (const key of Object.keys(cargoEnv)) {
+      if (key !== 'PATH' && key.toLowerCase() === 'path') delete cargoEnv[key];
+    }
+  }
+  const cargoHome = env.CARGO_HOME || path.join(homeDir, '.cargo');
+  const cargoBin = path.join(cargoHome, 'bin');
+  const searchPaths = platform === 'win32' ? [cargoBin, existingPath] : [existingPath, cargoBin];
+  cargoEnv.PATH = searchPaths.filter(Boolean).join(path.delimiter);
+  return cargoEnv;
+}
+
+const OPENH264_ASSEMBLY_SYMBOLS = {
+  openh264_common: 'WelsCPUId',
+  openh264_encoder: 'WelsQuant4x4_sse2',
+};
+
+export function requiresOpenh264Assembly(platform = process.platform, arch = process.arch) {
+  return platform === 'linux' && arch === 'x64';
+}
+
+export function openh264BuildDir(cargoMessages) {
+  for (const line of cargoMessages.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const message = JSON.parse(line);
+    if (message.reason === 'build-script-executed' && message.package_id.includes('openh264-sys2'))
+      return message.out_dir;
+  }
+  throw new Error('Cargo did not report the openh264-sys2 build directory');
+}
+
+export function hasOpenh264Assembly(buildDir, readFile = fs.readFileSync) {
+  return Object.entries(OPENH264_ASSEMBLY_SYMBOLS).every(([library, symbol]) =>
+    readFile(path.join(buildDir, `lib${library}.a`)).includes(symbol));
+}
+
+export function buildMediaWithAssembly({
+  cargoExecutable,
+  mediaArgs,
+  cwd,
+  env,
+  run = execFileSync,
+  isAccelerated = hasOpenh264Assembly,
+}) {
+  try {
+    run('nasm', ['-v'], { env, stdio: 'ignore' });
+  } catch {
+    throw new Error('NASM is required to build OpenH264 with x86 assembly (Debian/Ubuntu: sudo apt-get install nasm)');
+  }
+  const build = () => openh264BuildDir(run(
+    cargoExecutable,
+    [...mediaArgs, '--message-format=json-render-diagnostics'],
+    { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] },
+  ));
+  if (isAccelerated(build())) return;
+  run(cargoExecutable, ['clean', '--release', '-p', 'openh264-sys2'], { cwd, env, stdio: 'inherit' });
+  if (!isAccelerated(build())) throw new Error('OpenH264 was built without x86 assembly');
+}
+
 function isMainModule() {
   if (!process.argv[1]) return false;
   const entry = fileURLToPath(import.meta.url);
@@ -144,70 +274,41 @@ function main() {
     hasCargoConfig: fs.existsSync(cargoConfig),
   });
   const cargoExecutable = resolveCargoExecutable();
-  const existingPath = process.env.PATH ?? process.env.Path ?? '';
-  const cargoEnv = {
-    ...process.env,
-    ...(process.platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
-  };
-  if (process.platform === 'win32') {
-    for (const key of Object.keys(cargoEnv)) {
-      if (key !== 'PATH' && key.toLowerCase() === 'path') delete cargoEnv[key];
-    }
-  }
-  const cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
-  const cargoBin = path.join(cargoHome, 'bin');
-  const searchPaths = process.platform === 'win32' ? [cargoBin, existingPath] : [existingPath, cargoBin];
-  cargoEnv.PATH = searchPaths.filter(Boolean).join(path.delimiter);
+  const cargoEnv = buildNativeMediaCargoEnv(process.platform, process.env);
 
-  execFileSync(cargoExecutable, plan.mediaArgs, {
-    cwd: nativeMediaDir,
-    env: cargoEnv,
-    stdio: 'inherit',
-  });
+  if (requiresOpenh264Assembly(process.platform, arch)) {
+    buildMediaWithAssembly({ cargoExecutable, mediaArgs: plan.mediaArgs, cwd: nativeMediaDir, env: cargoEnv });
+  } else {
+    execFileSync(cargoExecutable, plan.mediaArgs, {
+      cwd: nativeMediaDir,
+      env: cargoEnv,
+      stdio: 'inherit',
+    });
+  }
 
   const dest = path.join(outNativeDir, plan.exe);
   fs.copyFileSync(plan.mediaBuiltPath, dest);
   if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);
 
   if (process.platform === 'darwin') {
-    const { cpu, swiftTarget } = macNativeMediaTargets(arch);
+    const { swiftTarget } = macNativeMediaTargets(arch);
     const macSrc = path.join(root, 'native-macos', 'cindy-macos-h264-capture.m');
     const macDest = path.join(outNativeDir, 'cindy-macos-h264-capture');
     execFileSync(
       'xcrun',
-      [
-        'clang',
-        '-arch', cpu,
-        macSrc,
-        '-fobjc-arc',
-        '-fblocks',
-        '-O2',
-        '-framework',
-        'Foundation',
-        '-framework',
-        'AppKit',
-        '-framework',
-        'CoreGraphics',
-        '-framework',
-        'CoreImage',
-        '-framework',
-        'ImageIO',
-        '-framework',
-        'CoreMedia',
-        '-framework',
-        'CoreVideo',
-        '-framework',
-        'IOKit',
-        '-framework',
-        'VideoToolbox',
-        '-weak_framework',
-        'ScreenCaptureKit',
-        '-o',
-        macDest,
-      ],
+      macH264CaptureClangArgs(arch, macSrc, macDest),
       { stdio: 'inherit' },
     );
     fs.chmodSync(macDest, 0o755);
+
+    const viewerDisplaySrc = path.join(desktopNativeDir, 'macos-viewer-display.m');
+    const viewerDisplayDest = path.join(outNativeDir, 'cindy-viewer-display');
+    execFileSync(
+      'xcrun',
+      macViewerDisplayClangArgs(arch, viewerDisplaySrc, viewerDisplayDest),
+      { stdio: 'inherit' },
+    );
+    fs.chmodSync(viewerDisplayDest, 0o755);
 
     execFileSync('xcrun', ['swiftc', ...swiftTarget, path.join(root, 'native-macos/RemoteDesktopMenu.swift'),
       '-o', path.join(outNativeDir, 'cindy-remote-desktop-menu')], { stdio: 'inherit' });

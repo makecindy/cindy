@@ -52,6 +52,15 @@
       "max": "Máximo",
       "ultra": "Ultra",
       "persistent": "Persistente"
+    },
+    "codexEffortDescriptions": {
+      "low": "Respuestas rápidas con razonamiento ligero",
+      "medium": "Equilibrio entre velocidad y profundidad",
+      "high": "Razonamiento más profundo para tareas difíciles",
+      "xhigh": "Razonamiento extendido para problemas complejos",
+      "max": "Máximo razonamiento en un solo Agent; no lanza Subagents automáticamente",
+      "ultra": "Lanza Subagents en paralelo automáticamente para tareas complejas",
+      "persistent": "Trabajo autónomo prolongado; no lanza Subagents automáticamente"
     }
   },
   "contextWindowSwitch": {
@@ -96,7 +105,7 @@
     "favoriteChanged": "Este favorito se modificó o se eliminó. Cancela la edición y vuelve a abrirlo para intentarlo de nuevo.",
     "favoriteExists": "Esta configuración ya está en Favoritos. Cancela la edición para usarla.",
     "favorites": "Favoritos",
-    "favoritesEmpty": "Aún no hay favoritos. Abre «Más ajustes» en un modelo y guarda la configuración que más uses. Aparecerá aquí.",
+    "favoritesEmpty": "Aún no hay favoritos. Toca el botón a la derecha de un modelo y añade la configuración que más uses. Aparecerá aquí.",
     "all": "Todos los modelos",
     "recommended": "Recomendado",
     "source": "Fuente",
@@ -108,6 +117,7 @@
     "harness": "Harness",
     "restoreRecommended": "Restaurar valores recomendados",
     "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
+    "computerUnresponsive": "«{{device}}» no respondió, así que no se cambió nada. Comprueba que esté en línea e inténtalo de nuevo.",
     "configure": "Configurar",
     "syncFailed": "No se pudieron sincronizar los favoritos. Vuelve a abrir el selector para reintentarlo; es posible que la computadora remota necesite una actualización.",
     "timeUnit": {
@@ -116,7 +126,7 @@
       "minute": "m",
       "second": "s"
     },
-    "groupBadge_many": "Grupo de proveedores · {{count}} computadoras",
+    "groupBadge_many": "Grupo de equipos · {{count}} computadoras",
     "quotaAverage": "Media restante {{percent}} %",
     "quotaUpdating": "Cuota pendiente de actualizar",
     "quotaResetSoon": "Se restablece pronto",
@@ -180,8 +190,10 @@
       "off": "Desactivada en esta ruta",
       "unavailable": "Sin conexión, o este modelo no se puede elegir ahora",
       "limited": "Cuota agotada",
+      "limitedUntil": "Cuota agotada hasta el {{reset}}",
       "belowReserve": "Se alcanzó la reserva mínima de cuota",
       "belowReservePercent": "Se alcanzó la reserva mínima de cuota del {{percent}}%",
+      "quotaUnreadable": "No se puede leer la cuota de este modelo ahora; no se ha enviado para proteger la reserva mínima de cuota. Inténtalo más tarde",
       "tight": "Su cuota de 5 horas está casi llena, así que se omite por ahora",
       "noVision": "El mensaje tiene imágenes y esta fuente no puede verlas",
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",

@@ -1,16 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
-import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { measureTraceOperation } from '../../performance-trace/measure';
+import { isDeliveryProseText, isSteerUserRow, isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
-  HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
+  HISTORY_VIEW_LIMIT_MESSAGES, HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
   HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries,
   type HistoryMessageSource, type HistoryWorkLine, type HistoryViewItem, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkReference,
 } from '@cindy/maker-shared/message-window';
 
 export const MAX_HISTORY_SCAN_ROWS = 2000;
+export const HISTORY_OUTLINE_QUERY_CHUNK = 200;
+export const HISTORY_OUTLINE_BATCH_SIZE = 1000;
 const MAX_HISTORY_OUTLINE_SCAN_ROWS = 12000;
 const MAX_HISTORY_SCAN_BYTES = 8 * 1024 * 1024;
+const TURN_SPLIT_ITEM_BYTES = HISTORY_VIEW_PAGE_BYTES / 2;
+const TURN_SPLIT_MARK_INTERVAL = 512;
+const LATEST_PAGE_FOLD_BYTES = 128 * 1024;
+const HYDRATE_BATCH_IDS = 64;
 const WORK_LINE_SOURCE_BATCH = 24;
 const MAX_WORK_LINE_SOURCE_ROWS = 384;
 
@@ -24,6 +31,7 @@ export interface HistoryPageShape {
 }
 
 export interface HistoryPageOptions {
+  retryPending?: boolean;
   workLines?: boolean;
   onShape?: (shape: HistoryPageShape) => void;
   onLiveRows?: (ids: readonly string[]) => void;
@@ -53,6 +61,21 @@ function fingerprint(value: unknown): string {
   return createHash('sha1').update(JSON.stringify(value)).digest('base64');
 }
 
+function stampContentRevisions<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[], rows: readonly T[], scope: string,
+): void {
+  const indexes = new Map(rows.map((row, index) => [row.id, index]));
+  const settled = historyViewLeaves(items).filter((item) => !isRunningLeafWork(item));
+  for (const summary of historyWorkSummaries(settled)) {
+    const start = indexes.get(summary.firstMessageId);
+    const end = indexes.get(summary.lastMessageId);
+    if (summary.liveMessageIds?.length || start === undefined || end === undefined) continue;
+    const uncounted = !summary.parentToolUseId && end - start + 1 !== summary.messageCount
+      ? rows.slice(start, end + 1) : [];
+    summary.contentRevision = fingerprint([scope, summary.revision, uncounted]);
+  }
+}
+
 function hasVolatileItem<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[],
   isVolatile: ((id: string) => boolean) | undefined,
@@ -74,6 +97,7 @@ export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
   outline?(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
   hydrate?(sessionId: string, ids: string[]): Promise<T[]>;
   revision?(sessionId: string): Promise<string>;
+  hiddenEditRevision?(revision: string): string | undefined;
   validate?(sessionId: string, ids: string[]): Promise<void>;
   anchor(sessionId: string, id: string, outline?: boolean): Promise<T>;
   running(sessionId: string): boolean;
@@ -91,27 +115,11 @@ function firstId<T extends HistoryMessageSource>(item: HistoryViewItem<T>): stri
 }
 
 function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
-  if (row.role === 'user' || row.role === 'system') return true;
+  if (row.role === 'user') return !isSteerUserRow(row);
+  if (row.role === 'system') return true;
   const meta = row.agentMeta as { parentUuid?: unknown; turnCompleted?: unknown } | null;
   return row.role === 'assistant' && !meta?.parentUuid && meta?.turnCompleted === true
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
-}
-
-function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, knownScopes?: ReadonlyMap<string, string>): boolean {
-  const tools = new Set<string>();
-  for (let i = start; i < rows.length; i++) {
-    if (rows[i].role !== 'tool_use') continue;
-    const id = parseMessageToolUse(rows[i]).toolUseId;
-    if (id) tools.add(id);
-  }
-  for (let i = start; i < rows.length; i++) {
-    const row = rows[i];
-    const parent = knownScopes ? knownScopes.get(row.id)
-      : (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
-    if (typeof parent === 'string' && parent && !tools.has(parent)) return true;
-    if (!knownScopes && row.role === 'tool_result' && row.toolUseId && !tools.has(row.toolUseId)) return true;
-  }
-  return false;
 }
 
 function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<string> {
@@ -133,24 +141,107 @@ function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<strin
   return safe;
 }
 
+interface HistoryCallIndexes { subagent: number; tool: number; result: number }
+
+function historyCallIndexes(rows: readonly HistoryMessageSource[]): HistoryCallIndexes[] {
+  const parentOf = (row: HistoryMessageSource) => {
+    const parent = (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid;
+    return typeof parent === 'string' && parent ? parent : undefined;
+  };
+  const calls = new Map<string, { index: number; parent?: string }>();
+  rows.forEach((row, index) => {
+    const id = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : undefined;
+    if (id) calls.set(id, { index, parent: parentOf(row) });
+  });
+  return rows.map((row, index) => {
+    const parent = parentOf(row);
+    const subagent = parent ?? (row.toolUseId ? calls.get(row.toolUseId)?.parent : undefined);
+    const related = [parent, row.role === 'tool_result' ? row.toolUseId : undefined];
+    return {
+      subagent: subagent ? Math.min(index, calls.get(subagent)?.index ?? (isSubagentParentToolUseId(subagent) ? -1 : index)) : index,
+      tool: Math.min(index, ...related.map((id) => id ? calls.get(id)?.index ?? -1 : index)),
+      result: row.role === 'tool_result' && row.toolUseId ? Math.min(index, calls.get(row.toolUseId)?.index ?? -1) : index,
+    };
+  });
+}
+
+function historyPageBoundary(rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[], selfContained: boolean): number {
+  let boundary = -1;
+  let subagent = rows.length;
+  let tool = rows.length;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    subagent = Math.min(subagent, calls[index].subagent);
+    tool = Math.min(tool, calls[index].tool);
+    if (subagent >= index && isHistoryPageBoundary(rows[index])
+      && ((!selfContained && rows[index].role !== 'assistant') || tool >= index)) boundary = index;
+  }
+  return boundary;
+}
+
+function isTurnCommentary(row: HistoryMessageSource | undefined): boolean {
+  return row?.role === 'assistant' && !(row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid
+    && typeof row.content === 'string' && !!row.content.trim();
+}
+
+function isTurnSplitMark(id: string): boolean {
+  return createHash('sha1').update(id).digest().readUInt16BE(0) % TURN_SPLIT_MARK_INTERVAL === 0;
+}
+
+type UnreachableCalls = 'keep' | 'omit-results' | 'omit-all';
+
+function historyTurnStarts(calls: readonly HistoryCallIndexes[], unreachable: UnreachableCalls): number[] {
+  const starts: number[] = [];
+  let reach = calls.length;
+  for (let index = calls.length - 1; index >= 0; index--) {
+    const { subagent, result } = calls[index];
+    const omitResult = unreachable !== 'keep' && result < 0;
+    const omitSubagent = unreachable === 'omit-all' && subagent < 0;
+    reach = Math.min(reach, omitSubagent ? index : subagent, omitResult ? index : result);
+    if (reach >= index && !omitResult && !omitSubagent) starts.push(index);
+  }
+  return starts.reverse();
+}
+
+function historyTurnSplit(
+  rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[], from: number, stored: number,
+  complete: boolean,
+): number {
+  const tiers: UnreachableCalls[] = complete ? ['keep'] : ['keep', 'omit-results', 'omit-all'];
+  for (const unreachable of tiers) {
+    const starts = historyTurnStarts(calls, unreachable).filter((index) => index >= from && index < stored);
+    const early = starts.filter((index) => index - from <= (stored - from) / 2);
+    if (starts.length === 0 || (early.length === 0 && unreachable !== tiers.at(-1))) continue;
+    return early.find((index) => isTurnCommentary(rows[index - 1]))
+      ?? early.find((index) => isTurnSplitMark(rows[index].id)) ?? starts[0];
+  }
+  return complete ? -1 : rows.findIndex((row, index) => index >= from && index < stored && row.role !== 'tool_result');
+}
+
 function historyPageStart<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[], safeStarts: ReadonlySet<string>, measureBytes: boolean,
+  processFolds: ReadonlyMap<string, string>, latest: boolean,
 ): number {
   let start = items.length;
+  let split = items.length;
   let bytes = 1024;
+  let visibleRows = 0;
+  const foldAt = (index: number) => index >= 0 && index < items.length ? processFolds.get(items[index].key) : undefined;
   for (let index = items.length - 1; index >= 0; index--) {
+    const fold = foldAt(index);
+    const continuesFold = fold !== undefined && fold === foldAt(index + 1);
     if (measureBytes) {
-      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8');
+      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8') + 1;
       if (index < items.length - 1 && bytes > HISTORY_VIEW_PAGE_BYTES) break;
+      if (latest && continuesFold && start < items.length && items.length - index > HISTORY_VIEW_PAGE_ITEMS
+        && bytes > LATEST_PAGE_FOLD_BYTES) break;
     }
+    if (!continuesFold) visibleRows += 1;
+    if (visibleRows <= HISTORY_VIEW_PAGE_ITEMS) split = index;
     if (!safeStarts.has(firstId(items[index]))) continue;
     start = index;
-    if (items.length - index >= HISTORY_VIEW_PAGE_ITEMS) break;
+    if (visibleRows >= HISTORY_VIEW_PAGE_ITEMS && (fold === undefined || fold !== foldAt(index - 1))) break;
   }
-  if (items.length && start === items.length) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'History page would split tool context');
-  }
-  return start;
+  return start === items.length ? split : start;
 }
 
 export function createHistoryViewReader<T extends HistoryMessageSource>(deps: HistoryViewReaderDependencies<T>) {
@@ -164,10 +255,12 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       sessionId: string, before?: string, lazyDetails = false, options: HistoryPageOptions = {}, knownRevision?: string,
     ): Promise<HistoryViewPage<T>> {
       const outlined = lazyDetails && !!deps.outline && !!deps.hydrate;
-      const batchSize = outlined ? 1000 : 100;
+      const batchSize = outlined ? HISTORY_OUTLINE_BATCH_SIZE : 100;
       const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
       const read = outlined ? deps.outline! : deps.list;
-      const outlineRevision = outlined ? `${readerEpoch}:${knownRevision ?? await deps.revision?.(sessionId) ?? ++readRevision}` : undefined;
+      const sourceRevision = outlined ? knownRevision ?? await deps.revision?.(sessionId) : undefined;
+      const outlineRevision = outlined ? `${readerEpoch}:${sourceRevision ?? ++readRevision}` : undefined;
+      const hiddenEdits = sourceRevision === undefined ? undefined : deps.hiddenEditRevision?.(sourceRevision);
       const beforeAnchor = before ? await deps.anchor(sessionId, before, outlined) : undefined;
       let cursor = beforeAnchor?.id.startsWith('history-live:') ? undefined : beforeAnchor?.id;
       const chunks: T[][] = [];
@@ -175,52 +268,118 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
-      let scannedRows = 0;
+      let processFolds: ReadonlyMap<string, string> = new Map();
+      let projectedFolds = new Map<string, string>();
+      const rowBytes: number[] = [];
       let scannedBytes = 0;
-      const project = (live: T[]) => {
-        const boundary = exhausted ? 0 : raw.findIndex(isHistoryPageBoundary);
+      let projectedStart = 0;
+      const project = (live: T[], split = false, selfContained = false, turnStart?: number) => {
+        const folds = projectedFolds = new Map<string, string>();
+        const rows = [...raw, ...live];
+        const calls = historyCallIndexes(rows);
+        let boundary = turnStart ?? (exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls, selfContained));
         if (boundary < 0) return [];
-        if (!exhausted && raw[boundary].role === 'assistant'
-          && cutsHistoryToolContext([...raw, ...live], boundary)) return [];
+        if (split) {
+          for (let reach = boundary; ; boundary = reach) {
+            for (let index = boundary; index < rows.length; index++) {
+              if (calls[index].subagent >= 0) reach = Math.min(reach, calls[index].subagent);
+            }
+            if (reach === boundary) break;
+          }
+        }
+        projectedStart = boundary;
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const projected = projectHistoryView(
-          [...raw.slice(boundary), ...live, ...(context ? [context] : [])],
+          [...rows.slice(boundary), ...(context ? [context] : [])],
           !before && deps.running(sessionId), lazyDetails,
+          new Set(rows.filter((_, index) => index >= boundary && calls[index].subagent < boundary).map((row) => row.id)),
+          (keys) => { for (const key of keys) folds.set(key, keys[0]); },
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
-      const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view scan budget exceeded');
+      const projectTurn = (complete: boolean, after = -1) => {
+        const rows = [...raw, ...live];
+        const calls = historyCallIndexes(rows);
+        let projected: HistoryViewItem<T>[] = [];
+        let folds = processFolds;
+        let full = false;
+        let start = after;
+        for (;;) {
+          const from = start < 0 ? 0 : start + Math.ceil((raw.length - start) / 2);
+          const split = from < raw.length ? historyTurnSplit(rows, calls, from, raw.length, complete) : -1;
+          if (split < 0) break;
+          const next = project(live, true, false, split);
+          if (next.length === 0 || projectedStart <= start) break;
+          projected = next;
+          folds = projectedFolds;
+          start = projectedStart;
+          if (!next.slice(-HISTORY_VIEW_PAGE_ITEMS).some((item) =>
+            Buffer.byteLength(JSON.stringify(item), 'utf8') > TURN_SPLIT_ITEM_BYTES)) break;
+          full = true;
+        }
+        return { items: projected, folds, start, full: full || projected.length > HISTORY_VIEW_PAGE_ITEMS };
+      };
+      const pageSafeStarts = () => {
+        const rows = [...raw, ...live];
+        return insideTurn && cut
+          ? new Set(historyTurnStarts(historyCallIndexes(rows), 'omit-all').map((index) => rows[index].id))
+          : historyPageSafeStarts(rows);
+      };
+      const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', HISTORY_VIEW_LIMIT_MESSAGES['scan-budget']);
       const liveRows = (stored: readonly T[]) => {
         const ids = new Set(stored.map((row) => row.clientId));
         const live: T[] = [];
-        let bytes = scannedBytes;
+        let bytes = 0;
         for (const row of !before ? (deps.live?.(sessionId) ?? []) : []) {
           if (ids.has(row.clientId)) continue;
           bytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
           if (live.length >= MAX_HISTORY_SCAN_ROWS || bytes > MAX_HISTORY_SCAN_BYTES) unavailable();
           live.push(row);
         }
-        return live;
+        return { rows: live, bytes };
       };
       let cut = false;
       let boundaryRows = 0;
+      let commentaryRows = 0;
+      let turnProbeRows = MAX_HISTORY_SCAN_ROWS;
+      let insideTurn = false;
+      let turnStart = -1;
       let settled = false;
       let stale = true;
-      const projectAll = () => {
+      const projectAll = (selfContained = false) => {
         raw = chunks.slice().reverse().flat();
-        live = liveRows(raw);
+        const current = liveRows(raw);
+        live = current.rows;
+        if (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) {
+          while (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) scannedBytes -= rowBytes.pop()!;
+          raw = raw.slice(raw.length - rowBytes.length);
+          exhausted = false;
+          cut = true;
+        }
         options.onLiveRows?.(live.map((row) => row.id));
-        items = project(live);
+        items = measureTraceOperation('local-db:messages:project', () => project(live, false, selfContained && !cut));
+        processFolds = projectedFolds;
+        insideTurn = false;
         stale = false;
       };
-      for (let scan = 0; ; scan++) {
-        if (scannedRows >= rowBudget) { cut = true; break; }
-        const rows = await read(sessionId, { limit: batchSize, ...(cursor ? { before: cursor } : {}) }, scan > 0);
-        for (const row of rows) {
-          scannedRows++;
-          scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-          if (scannedRows > rowBudget || scannedBytes > MAX_HISTORY_SCAN_BYTES) { cut = true; break; }
+      for (let scan = 0; !cut; scan++) {
+        if (rowBytes.length >= rowBudget) { cut = true; break; }
+        const firstChunk = outlined && scan === 0;
+        const limit = firstChunk ? HISTORY_OUTLINE_QUERY_CHUNK : batchSize - (rowBytes.length % batchSize);
+        const rows = await read(sessionId, { limit, ...(cursor ? { before: cursor } : {}) }, scan > 0);
+        for (let index = 0; index < rows.length; index++) {
+          const bytes = Buffer.byteLength(JSON.stringify(rows[index]), 'utf8');
+          if (rowBytes.length >= rowBudget || scannedBytes + bytes > MAX_HISTORY_SCAN_BYTES) {
+            if (index > 0) {
+              chunks.push(rows.slice(0, index).reverse());
+              stale = true;
+            }
+            cut = true;
+            break;
+          }
+          rowBytes.push(bytes);
+          scannedBytes += bytes;
         }
         if (cut) break;
         if (rows.length === 0) {
@@ -233,17 +392,31 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         cursor = next;
         chunks.push(rows.slice().reverse());
         stale = true;
-        exhausted = rows.length < batchSize;
+        exhausted = rows.length < limit;
         const batchBoundaries = rows.reduce((total, row) => total + (isHistoryPageBoundary(row) ? 1 : 0), 0);
         boundaryRows += batchBoundaries;
         if (!settled) {
-          if (!exhausted && boundaryRows === 0) continue;
-          projectAll();
-          settled = true;
+          if (!exhausted && boundaryRows === 0) {
+            commentaryRows += rows.filter(isTurnCommentary).length;
+            if (!outlined || before || !deps.running(sessionId)
+              || rowBytes.length < turnProbeRows || commentaryRows < HISTORY_VIEW_PAGE_ITEMS) continue;
+            turnProbeRows *= 2;
+            projectAll();
+            if (items.length > 0) continue;
+            const turn = projectTurn(true);
+            items = turn.items;
+            turnStart = turn.start;
+            processFolds = turn.folds;
+            insideTurn = items.length > 0;
+            if (turn.full) break;
+            continue;
+          }
+          projectAll(firstChunk);
+          settled = !firstChunk;
         } else if (outlined && !exhausted) {
           if (boundaryRows < HISTORY_VIEW_PAGE_ITEMS + 1) continue;
           projectAll();
-          if (items.length === 0) {
+          if (items.length < HISTORY_VIEW_PAGE_ITEMS) {
             boundaryRows = 0;
             continue;
           }
@@ -257,22 +430,73 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           || Buffer.byteLength(JSON.stringify(items), 'utf8') + 1024 >= HISTORY_VIEW_PAGE_BYTES) break;
       }
       if (stale) projectAll();
+      if (cut && items.length === 0) {
+        items = project(live, true);
+        processFolds = projectedFolds;
+      }
+      const splitTurn = () => {
+        const turn = projectTurn(!cut, turnStart);
+        if (turn.items.length === 0) return false;
+        items = turn.items;
+        processFolds = turn.folds;
+        turnStart = turn.start;
+        insideTurn = true;
+        return true;
+      };
+      if (cut && items.length === 0) {
+        turnStart = -1;
+        splitTurn();
+      }
       if (cut && items.length === 0) unavailable();
-      const safeStarts = historyPageSafeStarts([...raw, ...live]);
-      if (outlined) {
-        const candidate = items.slice(historyPageStart(items, safeStarts, false));
+      let safeStarts = pageSafeStarts();
+      let hydratedStart = 0;
+      const hydrated = new Map<string, T>();
+      const bodiesOf = (item: HistoryViewItem<T>): string[] => {
         const ids: string[] = [];
-        mapHistoryViewMessages(candidate, (rows) => {
+        mapHistoryViewMessages([item], (rows) => {
           ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
           return rows;
         });
-        const hydrated = new Map((await deps.hydrate!(sessionId, [...new Set(ids)])).map((row) => [row.id, row]));
-        items.splice(items.length - candidate.length, candidate.length,
-          ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
+        return ids;
+      };
+      const hydrateVisible = async () => {
+        hydratedStart = historyPageStart(items, safeStarts, !before, processFolds, !before);
+        await measureTraceOperation('local-db:messages:hydrate', async () => {
+          let hydratedBytes = 0;
+          let reached = items.length;
+          while (reached > hydratedStart && hydratedBytes <= HISTORY_VIEW_PAGE_BYTES) {
+            const batch: string[] = [];
+            while (reached > hydratedStart && batch.length < HYDRATE_BATCH_IDS) batch.unshift(...bodiesOf(items[--reached]));
+            const ids = [...new Set(batch)];
+            const missing = ids.filter((id) => !hydrated.has(id));
+            if (missing.length) for (const row of await deps.hydrate!(sessionId, missing)) hydrated.set(row.id, row);
+            for (const id of ids) {
+              const row = hydrated.get(id);
+              if (row) hydratedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
+            }
+          }
+          if (reached > hydratedStart) {
+            const safe = items.findIndex((item, index) => index >= reached && safeStarts.has(firstId(item)));
+            hydratedStart = safe >= 0 ? safe : reached;
+          }
+        });
+        items.splice(hydratedStart, items.length - hydratedStart,
+          ...mapHistoryViewMessages(items.slice(hydratedStart), (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
+      };
+      if (outlined) {
+        await hydrateVisible();
+        while (insideTurn && items.slice(-2).some((item) => item.type === 'work' && item.children
+          && 1024 + Buffer.byteLength(JSON.stringify(item), 'utf8') > HISTORY_VIEW_PAGE_BYTES) && splitTurn()) {
+          safeStarts = pageSafeStarts();
+          await hydrateVisible();
+        }
       }
+      const candidates = !before && (options.workLines || options.onShape)
+        ? items.slice(outlined ? hydratedStart : historyPageStart(items, safeStarts, false, processFolds, true))
+        : items;
       if (options.workLines && !before) {
         const rows = [...raw, ...live];
-        for (const item of items.filter(isRunningLeafWork)) {
+        for (const item of candidates.filter(isRunningLeafWork)) {
           const start = rows.findIndex((row) => row.id === item.summary.firstMessageId);
           const end = rows.findIndex((row) => row.id === item.summary.lastMessageId);
           try {
@@ -303,7 +527,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             item.summary.lines = [];
           }
         }
-        const foldedRunningLeaves = historyViewLeaves(items).filter(
+        const foldedRunningLeaves = historyViewLeaves(candidates).filter(
           (item): item is Extract<HistoryViewItem<T>, { type: 'work' }> =>
             item.type === 'work' && !item.children && !item.summary.isStreaming && item.summary.hasRunningTools === true,
         );
@@ -343,12 +567,17 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           }
         }
       }
-      const fingerprints = options.onShape && !before ? new Map(items.map((item) => [item,
+      if (hiddenEdits !== undefined) stampContentRevisions(items, [...raw, ...live], `${readerEpoch}:${hiddenEdits}`);
+      const fingerprints = options.onShape && !before ? new Map(candidates.map((item) => [item,
         isRunningLeafWork(item) ? `running:${item.summary.firstMessageId}` : fingerprint(item)])) : undefined;
       if (outlined) {
         for (const summary of historyWorkSummaries(items)) summary.revision += `:${outlineRevision}`;
       }
-      const selected = items.slice(historyPageStart(items, safeStarts, true));
+      let pageStart = Math.max(hydratedStart, historyPageStart(items, safeStarts, true, processFolds, !before));
+      const leading = items[pageStart];
+      if (insideTurn && cut && leading?.type === 'messages' && isTurnCommentary(leading.messages[0])
+        && pageStart + 1 < items.length && safeStarts.has(firstId(items[pageStart + 1]))) pageStart += 1;
+      const selected = items.slice(pageStart);
       const hasMore = !exhausted || selected.length < items.length;
       const anchors = raw.length ? [raw[0].id, raw[raw.length - 1].id] : [];
       if (beforeAnchor) anchors.push(beforeAnchor.id);
@@ -406,7 +635,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           if (!first.id.startsWith('history-live:')) {
             append([first]);
             let cursor = first.id;
-            const limit = outlined ? 1000 : 100;
+            const limit = outlined ? HISTORY_OUTLINE_BATCH_SIZE : 100;
             while (cursor !== (ref.lastStoredMessageId ?? last.id)) {
               const batch = (await read(sessionId, { limit, after: cursor }, true)).slice().reverse();
               if (!batch.length) break;
@@ -585,7 +814,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           return settled.page;
         }
       }
-      let shared = pendingPages.get(key);
+      let shared = before && options.retryPending ? undefined : pendingPages.get(key);
       if (!shared) {
         let shape: HistoryPageShape | undefined;
         let liveIds: readonly string[] = [];
@@ -596,7 +825,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }, revision).then(async (page) => {
           const liveIdSet = new Set(liveIds);
           const volatile = hasVolatileItem(page.items, deps.isVolatileItemId, liveIdSet);
-          if (!volatile && !deps.running(sessionId)) {
+          if (pendingPages.get(key) === promise && !volatile && !deps.running(sessionId)) {
             const bytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
             if (bytes <= SETTLED_PAGE_MAX_BYTES) {
               settledPages.set(key, { page, shape, bytes, expiresAt: performance.now() + SETTLED_PAGE_TTL_MS });

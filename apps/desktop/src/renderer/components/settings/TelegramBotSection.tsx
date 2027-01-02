@@ -603,12 +603,6 @@ export function TelegramBotSettings() {
           <ImBotBlockCard><TelegramBehaviorSettings hideTitle /></ImBotBlockCard>
         </ImBotSubPage>
       );
-    case 'groups':
-      return (
-        <ImBotSubPage title={t('settings.imBot.rows.groupReply')} description={name}>
-          <ImBotBlockCard><TelegramGroupActivationSettings hideTitle /></ImBotBlockCard>
-        </ImBotSubPage>
-      );
   }
 
   if (!bound) {
@@ -625,17 +619,11 @@ export function TelegramBotSettings() {
       toCompanion={toCompanion}
       receive={<ImReplyTargetField target={replyTarget} setting="telegram" />}
       defaults={<ImBotDefaultsCard channel="telegram" appName={name} settingId={imBotSettings.telegram.id} />}
-      chats={<ImChatSettingsCard channel="telegram" />}
-      more={(
+      chats={<ImChatSettingsCard channel="telegram" companionId={replyTarget.companionBotId} />}
+      more={toCompanion ? undefined : (
         <>
-          <SettingsRow title={t('settings.imBot.rows.groupReply')} hint={t('settings.imBot.rows.groupReplyHint')}
-            chevron onClick={() => nav.open('groups')} />
-          {toCompanion ? null : (
-            <>
-              <SettingsRow title={t('settings.imBot.rows.persona')} chevron onClick={() => nav.open('persona')} />
-              <SettingsRow title={t('settings.imBot.rows.behavior')} chevron onClick={() => nav.open('behavior')} />
-            </>
-          )}
+          <SettingsRow title={t('settings.imBot.rows.persona')} chevron onClick={() => nav.open('persona')} />
+          <SettingsRow title={t('settings.imBot.rows.behavior')} chevron onClick={() => nav.open('behavior')} />
         </>
       )}
       connection={(

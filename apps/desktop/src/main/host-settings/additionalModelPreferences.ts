@@ -1,13 +1,13 @@
 import { additionalSettingsSchema, additionalSettingsSchemas, type ModelPreferenceDomain, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
 import type { HostSettingState } from '../../shared/hostSettings.js';
-import { getHostModelContextStore, inspectModelContextLimits, modelContextLimitKey } from '../maker-host/model-context-limit-store.js';
+import { exceedsModelContextLimitCapacity, getHostModelContextStore, inspectModelContextLimits, isRemoteModelContextLimitKey, modelContextLimitKey } from '../maker-host/model-context-limit-store.js';
 import { getHostModelAccessStore, inspectModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { modelDisableKey } from '@cindy/model-providers';
 import type { OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 import { HostSettingsError } from './operations.js';
 import { getHostProviderPresentationStore, inspectProviderPresentations } from '../maker-host/provider-presentation-store.js';
-import { getHostModelPriceStore, readModelPriceOverrideView, inspectModelPriceOverrides, commitHostModelPrices } from '../usage/modelPriceOverrideStore.js';
+import { getHostModelPriceStore, readModelPriceOverrideView, inspectModelPriceOverrides, commitHostModelPrices, ModelPriceTimeOfUseUnsupportedError } from '../usage/modelPriceOverrideStore.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 type Values = Record<string, SettingsEditableValue>;
 type State = HostSettingState<Values>;
@@ -42,14 +42,18 @@ export function inspectModelPreferences(domain: ModelPreferenceDomain): State {
         const quote = readModelPriceOverrideView(item, getActiveCatalog().modelRegistry).effective;
         if (!quote) throw new HostSettingsError('UNREADABLE');
         return { harness: item.agent, providerId: item.providerId, modelId: item.modelId, currency: quote.currency,
-          inputPerMtok: quote.inputPerMtok, outputPerMtok: quote.outputPerMtok, cacheReadPerMtok: quote.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null };
+          inputPerMtok: quote.inputPerMtok, outputPerMtok: quote.outputPerMtok, cacheReadPerMtok: quote.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null,
+          ...(quote.timeOfUse ? { timeOfUse: { schedule: quote.timeOfUse.schedule, offPeak: {
+            inputPerMtok: quote.timeOfUse.offPeak.inputPerMtok, outputPerMtok: quote.timeOfUse.offPeak.outputPerMtok,
+            cacheReadPerMtok: quote.timeOfUse.offPeak.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.timeOfUse.offPeak.cacheCreatePerMtok ?? null,
+          } } } : {}) };
       });
       return ready(domain, state.revision, { entries });
     }
     if (domain === 'modelContext') {
       if (inspectModelContextLimits(ownerScopedUserDataPath()).status !== 'ready') return { status: 'unreadable', revision: null };
       const state = getHostModelContextStore().inspect();
-      return state.status !== 'ready' ? state : ready(domain, state.revision, { entries: Object.entries(state.value.limits).map(([key, limit]) => ({ ...parseTarget(key), limit })) } as Values);
+      return state.status !== 'ready' ? state : ready(domain, state.revision, { entries: Object.entries(state.value.limits).filter(([key]) => !isRemoteModelContextLimitKey(key)).map(([key, limit]) => ({ ...parseTarget(key), limit })) } as Values);
     }
     if (domain === 'modelAccess') {
       if (inspectModelDisableOverrides(ownerScopedUserDataPath()).status !== 'ready') return { status: 'unreadable', revision: null };
@@ -78,14 +82,25 @@ export async function commitModelPreferences(domain: ModelPreferenceDomain, chan
   }
   if (domain === 'modelPrices') {
     const entries = change.clear.includes('entries') ? [] : additionalSettingsSchemas.modelPrices.parse(change.set).entries;
-    const state = await commitHostModelPrices(entries.map(({ harness, ...entry }) => ({ ...entry, agent: harness })), getActiveCatalog().modelRegistry, options);
+    let state;
+    try {
+      state = await commitHostModelPrices(entries.map(({ harness, ...entry }) => ({ ...entry, agent: harness })), getActiveCatalog().modelRegistry, options);
+    } catch (error) {
+      if (error instanceof ModelPriceTimeOfUseUnsupportedError) throw new HostSettingsError('INVALID_PARAMS');
+      throw error;
+    }
     return ready(domain, state.revision, { entries });
   }
   if (domain === 'modelContext') {
-    const state = await getHostModelContextStore().commitAtomic(() => {
+    const state = await getHostModelContextStore().commitAtomic((before) => {
       if (inspectModelPreferences(domain).status !== 'ready') throw new HostSettingsError('UNREADABLE');
       const entries = values('entries')!;
-      return entries.length ? { set: { limits: Object.fromEntries(entries.map(item => [modelContextLimitKey(item.harness, item.providerId, item.modelId), item.limit!])) } } : { clear: ['limits'] };
+      const limits = {
+        ...Object.fromEntries(Object.entries(before.value.limits).filter(([key]) => isRemoteModelContextLimitKey(key))),
+        ...Object.fromEntries(entries.map(item => [modelContextLimitKey(item.harness, item.providerId, item.modelId), item.limit!])),
+      };
+      if (exceedsModelContextLimitCapacity(limits)) throw new HostSettingsError('INVALID_PARAMS');
+      return Object.keys(limits).length ? { set: { limits } } : { clear: ['limits'] };
     }, options);
     return ready(domain, state.revision, { entries: values('entries')! } as unknown as Values);
   }

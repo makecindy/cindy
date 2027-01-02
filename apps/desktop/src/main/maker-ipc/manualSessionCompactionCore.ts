@@ -1,4 +1,5 @@
-import type { ManualCompactResult, Session } from '@cindy/maker-core';
+import type { AgentEvent, ManualCompactReading, ManualCompactResult, Session } from '@cindy/maker-core';
+import { isRemoteAgentDeviceSource } from '../../shared/providerShare.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -14,12 +15,14 @@ export interface AcpCompactionRow {
   agentDeviceId: string | null;
   sdkSessionId: string | null;
   contextTokens: number | null;
+  contextWindow?: number | null;
 }
 
 export interface AcpCompactableSession {
   agentKind: string;
   isTurnRunning(): boolean;
-  compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
+  compactSession(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
+  onEvent?(listener: (event: AgentEvent) => void): () => void;
 }
 
 export interface AcpNativeCompactionDeps {
@@ -37,14 +40,76 @@ function isManualCompactUnsupported(error: unknown): boolean {
     && (error as { capability?: unknown }).capability === 'manualCompact';
 }
 
+const ACP_COMPACTION_EVENT_WAIT_MS = 5_000;
+
+function watchCompactionCompletion(
+  session: AcpCompactableSession,
+  onTimeout: () => void,
+): { wait(): Promise<void>; dispose(): void } {
+  let boundarySeen = false;
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+  const finish = (timedOut: boolean): void => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    if (timedOut) onTimeout();
+    resolveDone();
+  };
+  const unsubscribe = session.onEvent!((event) => {
+    if (settled) return;
+    if (event.type === 'compact_boundary'
+      && (event.data as { trigger?: unknown } | null)?.trigger === 'manual') {
+      boundarySeen = true;
+    } else if (boundarySeen && event.type === 'status') {
+      const data = event.data as { isRunning?: unknown; status?: unknown } | null;
+      if (data?.isRunning === false && data?.status === 'Done') finish(false);
+    }
+  });
+  return {
+    wait() {
+      if (!settled) timer = setTimeout(() => finish(true), ACP_COMPACTION_EVENT_WAIT_MS);
+      return done;
+    },
+    dispose() {
+      unsubscribe();
+      if (!settled) {
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolveDone();
+      }
+    },
+  };
+}
+
+function savedCompactionReading(row: AcpCompactionRow): ManualCompactReading | undefined {
+  const contextTokens = typeof row.contextTokens === 'number' && Number.isFinite(row.contextTokens) && row.contextTokens > 0
+    ? Math.floor(row.contextTokens) : undefined;
+  const contextWindow = typeof row.contextWindow === 'number' && Number.isFinite(row.contextWindow) && row.contextWindow > 0
+    ? Math.floor(row.contextWindow) : undefined;
+  if (contextTokens === undefined && contextWindow === undefined) return undefined;
+  return {
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+  };
+}
+
 export async function compactAcpSessionNatively(
   sessionId: string,
   instructions: string | undefined,
-  hooks: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void> },
+  hooks: {
+    beforeMutation?: () => Promise<void>;
+    beforeDelivery?: () => Promise<void>;
+    beforeRemoteDelivery?: () => Promise<void>;
+  },
   deps: AcpNativeCompactionDeps,
 ): Promise<{ result: ManualCompactResult } | null> {
   const row = await deps.readRow(sessionId);
-  if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId) {
+  const remote = !!row?.agentDeviceId;
+  if (!row || row.status !== 'active' || row.remoteHostId
+    || (remote && (deps.restorePolicy === 'host' || !isRemoteAgentDeviceSource(row.agentDeviceId)))) {
     if (deps.restorePolicy === 'host') throwIpcError(row ? 'PRECONDITION_FAILED' : 'NOT_FOUND', 'Task unavailable for local compaction');
     return null;
   }
@@ -60,8 +125,8 @@ export async function compactAcpSessionNatively(
   try {
     session = await deps.restore(sessionId);
   } catch (error) {
-    if (deps.restorePolicy === 'host' && !(error instanceof NativeSessionUnrecoverableError &&
-        error.sdkSessionId === row.sdkSessionId)) {
+    if (remote || (deps.restorePolicy === 'host' && !(error instanceof NativeSessionUnrecoverableError &&
+        error.sdkSessionId === row.sdkSessionId))) {
       try { await deps.release(sessionId); } finally { throw error; }
     }
     deps.log.warn('plugin engine compaction: native session not restored; rebuilding from the handoff', {
@@ -70,28 +135,43 @@ export async function compactAcpSessionNatively(
     await deps.release(sessionId);
     return null;
   }
+  let completionWatch: ReturnType<typeof watchCompactionCompletion> | undefined;
   try {
     if (deps.restorePolicy === 'host' && session?.agentKind !== 'acp') {
       throwIpcError('PRECONDITION_FAILED', 'The native session restore result is unknown');
     }
     if (session?.agentKind !== 'acp') return null;
     await hooks.beforeMutation?.();
+    if (!live && deps.restorePolicy !== 'host' && session.onEvent) {
+      completionWatch = watchCompactionCompletion(session, () => {
+        deps.log.warn('plugin engine compaction: completion events did not arrive before release', { sessionId });
+      });
+    }
     let result: ManualCompactResult;
+    const reading = !live && deps.restorePolicy !== 'host' ? savedCompactionReading(row) : undefined;
+    const beforeDispatch = remote ? hooks.beforeRemoteDelivery ?? hooks.beforeDelivery : hooks.beforeDelivery;
     try {
-      result = await session.compactSession(instructions, hooks.beforeDelivery);
+      result = reading
+        ? await session.compactSession(instructions, beforeDispatch, reading)
+        : await session.compactSession(instructions, beforeDispatch);
     } catch (error) {
-      if (isManualCompactUnsupported(error)) return null;
+      if (isManualCompactUnsupported(error)) {
+        if (remote) throwIpcError('UNSUPPORTED_CAPABILITY', 'This plugin engine does not offer native compaction');
+        return null;
+      }
       if ((error as { code?: unknown } | null)?.code === 'UNSUPPORTED_CAPABILITY') {
         throwIpcError('UNSUPPORTED_CAPABILITY', (error as Error).message);
       }
       throw error;
     }
+    if (completionWatch && !result.noop) await completionWatch.wait();
     deps.log.info('plugin engine compacted in its own session', { sessionId, ...result });
     const savedBefore = row.contextTokens && row.contextTokens > 0 ? row.contextTokens : undefined;
     return { result: !result.noop && result.tokensBefore === undefined && savedBefore !== undefined
       ? { ...result, tokensBefore: savedBefore }
       : result };
   } finally {
+    completionWatch?.dispose();
     await deps.release(sessionId);
   }
 }
@@ -123,6 +203,7 @@ export interface ManualCompactionPorts {
     afterListen(): void;
   }): Promise<Session>;
   close(session: Session): Promise<'closed' | 'deferred' | void>;
+  isFailedRuntimeRefresh?(session: Session): boolean;
   assertReply(): void;
   assertWrite(): void;
   beforeMutation(): Promise<void>;
@@ -140,6 +221,7 @@ export async function runManualSessionCompaction(id: string, instructions: strin
   let binding = ports.binding();
   let created: Session | undefined;
   let closed = false;
+  const retryFailedClose = session !== undefined && ports.isFailedRuntimeRefresh?.(session) === true;
   const handoffGeneration = ports.handoff?.generation();
   const identity = () => ports.session() === (closed ? undefined : session)
     && generation === session?.getTurnGeneration?.() && ports.binding() === binding;
@@ -189,13 +271,15 @@ export async function runManualSessionCompaction(id: string, instructions: strin
     if (row.agentKind === 'acp' && ports.handoff) {
       const handoff = ports.handoff;
       if (handoffGeneration === undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Manual handoff is unavailable');
-      const native = await compactAcpSessionNatively(id, instructions, { beforeMutation, beforeDelivery: dispatch }, {
-        restorePolicy: 'host', readRow: async () => row, getLive: () => session,
-        hasPendingHandoff: handoff.pending, restore, release: async () => {}, log: ports.log,
-      });
-      if (native) { ports.assertReply(); return native.result; }
+      if (!retryFailedClose) {
+        const native = await compactAcpSessionNatively(id, instructions, { beforeMutation, beforeDelivery: dispatch }, {
+          restorePolicy: 'host', readRow: async () => row, getLive: () => session,
+          hasPendingHandoff: handoff.pending, restore, release: async () => {}, log: ports.log,
+        });
+        if (native) { ports.assertReply(); return native.result; }
+      }
       check();
-      if (await handoff.pending()) { ports.assertReply(); return { noop: true }; }
+      if (!retryFailedClose && await handoff.pending()) { ports.assertReply(); return { noop: true }; }
       await beforeMutation();
       return await handoff.rebuild(row, session?.getUsageSnapshot(), handoffGeneration, instructions, close, check, () => {
         ports.assertReply();

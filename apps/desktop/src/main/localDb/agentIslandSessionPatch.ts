@@ -6,19 +6,23 @@ export interface AgentIslandSessionPatch {
   workspaceKind?: unknown;
   hiddenAt?: unknown;
   notificationsMuted?: unknown;
+  clearedAt?: unknown;
 }
 
 export function notifyAgentIslandSessionPatch(
   sessionId: string,
   patch: AgentIslandSessionPatch,
+  isCurrent?: () => boolean,
 ): void {
   void import('../agent-island/service.js')
     .then(({ getAgentIslandService }) => {
+      if (isCurrent?.() === false) return;
       const service = getAgentIslandService();
       if (!service) return;
       if (patch.notificationsMuted !== undefined) {
         service.handleNotificationMuteChanged();
       }
+      if (patch.clearedAt != null) service.forgetRestoredAwaitingQuestion(sessionId);
       const { status } = patch;
       if (status === 'active' || status === 'archived' || status === 'deleted') {
         service.handleSessionStatusChanged(sessionId, status);
@@ -52,7 +56,7 @@ function toNullableString(value: unknown): string | null | undefined {
 export interface AgentIslandCompanionChangeSink {
   companionChanged: (botId: string) => void;
   groupChanged: (groupId: string) => void;
-  inboxFactsChanged: (sessionId: string) => void;
+  inboxFactsChanged: (sessionId: string, turnInboxPolicy?: 'silent' | 'notify' | null) => void;
 }
 
 let companionChangeSink: AgentIslandCompanionChangeSink | null = null;
@@ -65,7 +69,14 @@ export function notifyAgentIslandBotGroupChanged(groupId: string): void {
   companionChangeSink?.groupChanged(groupId);
 }
 
-export function notifyAgentIslandInboxFactsChanged(sessionId: string): void {
+export function notifyAgentIslandInboxFactsChanged(
+  sessionId: string,
+  turnInboxPolicy?: 'silent' | 'notify' | null,
+): void {
+  if (turnInboxPolicy !== undefined) {
+    companionChangeSink?.inboxFactsChanged(sessionId, turnInboxPolicy);
+    return;
+  }
   companionChangeSink?.inboxFactsChanged(sessionId);
 }
 

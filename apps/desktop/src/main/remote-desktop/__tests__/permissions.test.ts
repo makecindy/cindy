@@ -3,12 +3,14 @@ import { RemoteDesktopPermissionsService } from '../permissions';
 function harness() {
   const deps = {
     required: true,
-    screen: vi.fn(() => 'missing' as const),
+    screen: vi.fn((): 'missing' | 'granted' => 'missing'),
     accessibility: vi.fn(async () => 'granted' as const),
     request: vi.fn(
       async (_permission: string, _isCurrent: () => boolean, _signal: AbortSignal) => false,
     ),
     openSettings: vi.fn(async (_permission: string, _separateWindow: boolean) => {}),
+    settingsOpened: vi.fn(),
+    closeAccessory: vi.fn(),
     showGuide: vi.fn(),
     guideChanged: vi.fn(),
   };
@@ -21,6 +23,18 @@ describe('remote desktop OS permissions', () => {
     expect(deps.request).not.toHaveBeenCalled();
     expect(deps.openSettings).not.toHaveBeenCalled();
     expect(deps.showGuide).not.toHaveBeenCalled();
+  });
+  it('uses the attached service instead of the main app when deciding whether to show the guide', async () => {
+    const { service, deps } = harness();
+    deps.screen.mockReturnValue('granted');
+    await service.showIfNeeded(() => true, async () => ({ screenRecording: 'missing', accessibility: 'granted' }));
+    expect(deps.showGuide).toHaveBeenCalledOnce();
+    expect(deps.screen).not.toHaveBeenCalled();
+    expect(deps.request).not.toHaveBeenCalled();
+    service.dismiss();
+    await service.showIfNeeded(() => false, async () => ({ screenRecording: 'missing', accessibility: 'missing' }));
+    await service.showIfNeeded(() => true, async () => ({ screenRecording: 'granted', accessibility: 'granted' }));
+    expect(deps.showGuide).toHaveBeenCalledOnce();
   });
   it('does not claim a failed probe is granted', async () => {
     const { service, deps } = harness();
@@ -53,6 +67,21 @@ describe('remote desktop OS permissions', () => {
     service.dismiss();
     service.dismiss();
     expect(deps.guideChanged).toHaveBeenCalledTimes(2);
+  });
+  it('attaches the accessory only to an opened pane and drops it on dismissal', async () => {
+    const { service, deps } = harness();
+    await service.open('screenRecording');
+    await service.open('screenRecording');
+    expect(deps.settingsOpened.mock.calls).toEqual([['screenRecording'], ['screenRecording']]);
+    const delayed = Promise.withResolvers<void>();
+    deps.openSettings.mockReturnValueOnce(delayed.promise);
+    const pending = service.open('accessibility');
+    await vi.waitFor(() => expect(deps.openSettings).toHaveBeenCalledTimes(3));
+    service.dismiss();
+    delayed.resolve();
+    await pending;
+    expect(deps.closeAccessory).toHaveBeenCalledTimes(4);
+    expect(deps.settingsOpened).toHaveBeenCalledTimes(2);
   });
   it('cancels a pending OS follow-up after the guide closes', async () => {
     const { service, deps } = harness();

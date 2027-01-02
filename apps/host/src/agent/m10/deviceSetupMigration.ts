@@ -30,7 +30,7 @@ function stale(): never {
   return throwIpcError('PRECONDITION_FAILED', 'Setup migration request expired');
 }
 
-function stateStore(root: string) {
+export function setupMigrationStateStore(root: string) {
   return createOverrideSettingsFile<PersistedSetupMigrationState>({
     filePath: () => path.join(root, 'setup-migration-state.json'),
     defaults: { lastRun: null, suggestionDismissed: false },
@@ -76,7 +76,7 @@ function createSession(ports: DeviceSetupPorts, initial: Authority, senderId: nu
   const { owner, ownerGeneration, profile, device, document, authorization, lease, profileHoldGeneration: generation } = initial;
   const root = ownerScopedPath(profile, owner);
   const checkLease = captureDomainAdmission(profile, lease);
-  const state = stateStore(root);
+  const state = setupMigrationStateStore(root);
   const session = {};
   const operation = () => {
     const op = context.getStore();
@@ -383,7 +383,7 @@ export function createDeviceSetupSummary(ports: SetupSummaryPorts) {
       validateDismiss(request);
       const { write, deliver, root } = capture(caller);
       const selection = structuredClone(request);
-      const state = stateStore(root);
+      const state = setupMigrationStateStore(root);
       await state.updateAtomic(({ value }) => {
         if (selection.kind === 'pending-offer') return { pendingMigrationOffer: false };
         if (selection.kind === 'checklist') return { lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false };

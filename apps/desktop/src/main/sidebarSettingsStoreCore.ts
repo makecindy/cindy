@@ -901,18 +901,18 @@ function currentPinnedOrderIsAuthoritative(): boolean {
   }
 }
 
-export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerClaim {
+export function claimLegacyRendererSidebarOwner(
+  rendererDataRoot: string,
+  hasExclusiveRendererStorageAccess: () => boolean,
+): SidebarLegacyRendererOwnerClaim {
   const stamp = getActiveDataOwnerPushStamp();
   if (!stamp.dataOwnerId || isAppSessionBoundaryPending()) {
     return { ...stamp, claimed: false, canInitialize: false, pinnedLegacyConsumed: false };
   }
 
   const ownerKey = dataOwnerStorageKey(stamp.dataOwnerId);
-  const legacyRoot = platform.legacyRoot();
-  if (!legacyRoot)
-    return { ...stamp, claimed: false, canInitialize: false, pinnedLegacyConsumed: false };
-  const markerPath = path.join(legacyRoot, LEGACY_RENDERER_OWNER_MARKER_FILE);
-  const exclusiveAtStart = platform.hasExclusiveSharedLegacyUserDataAccess();
+  const markerPath = path.join(rendererDataRoot, LEGACY_RENDERER_OWNER_MARKER_FILE);
+  const exclusiveAtStart = hasExclusiveRendererStorageAccess();
   let state = readLegacyRendererOwnerMarker(markerPath, exclusiveAtStart);
   let performedPostCheckIo = state.recoveredBackup === true;
   if (state.kind === 'missing' && exclusiveAtStart) {
@@ -979,7 +979,7 @@ export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerCla
     canInitialize:
       marker !== null &&
       exclusiveAtStart &&
-      (!performedPostCheckIo || platform.hasExclusiveSharedLegacyUserDataAccess()),
+      (!performedPostCheckIo || hasExclusiveRendererStorageAccess()),
     pinnedLegacyConsumed: marker?.pinnedLegacyConsumed === true,
   };
 }

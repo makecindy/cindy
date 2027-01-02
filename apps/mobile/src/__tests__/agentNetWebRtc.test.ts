@@ -114,7 +114,9 @@ it('never allocates STUN or TURN when the official route becomes self-hosted whi
   expect(requestToken).not.toHaveBeenCalled();
   directUdp = false;
   overlay.setDirectUdp('desktop', false);
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(2_499);
+  expect(requestToken).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   expect(requestToken).toHaveBeenCalledOnce();
   fake.relay = true;
   release('stale-token');
@@ -160,12 +162,14 @@ it('passes binary frames, backpressure and route changes; background release fen
   const session = rtc.create('desktop', peer);
   await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
   const id = native.rtcOffer.mock.calls[0][0], frame = Uint8Array.of(0, 220);
-  emit({ id, type: 'open', route: 'turn' });
+  emit({ id, type: 'open', route: 'turn', pairType: 'relay-srflx' });
   emit({ id, type: 'route', route: 'direct' });
+  emit({ id, type: 'route', route: 'direct', pairType: 'host-host' });
   emit({ id, type: 'writable', ok: false });
   emit({ id, type: 'datagram', frame });
-  expect(peer.open).toHaveBeenCalledWith({ route: 'turn' });
-  expect(peer.routeChanged).toHaveBeenCalledWith('direct');
+  expect(peer.open).toHaveBeenCalledWith({ route: 'turn', pairType: 'relay-srflx' });
+  expect(peer.routeChanged).toHaveBeenNthCalledWith(1, 'direct', {});
+  expect(peer.routeChanged).toHaveBeenNthCalledWith(2, 'direct', { pairType: 'host-host' });
   expect(peer.writable).toHaveBeenCalledWith(false);
   expect(peer.datagram).toHaveBeenCalledWith(frame);
   expect(session.send(frame)).toBe(false);
@@ -258,4 +262,42 @@ it('silences WebRTC offers and retries in background or inactive state and resum
   overlay.close();
   rtc.dispose();
   expect(fake.relayListeners.size).toBe(0);
+});
+
+it('advertises supportsIceTransportPolicy only when native exposes rtcOfferWithPolicy and forwards relay policy and network-failed closes', async () => {
+  const oldBinary = runtime();
+  expect(oldBinary.supportsIceTransportPolicy).toBe(false);
+  const oldSession = oldBinary.create('desktop', events());
+  await expect(
+    oldSession.offer(
+      [credentials('tls')],
+      { iceTransportPolicy: 'relay' },
+    ),
+  ).rejects.toThrow('RTC_ICE_TRANSPORT_POLICY_UNSUPPORTED');
+  oldSession.close();
+  oldBinary.dispose();
+
+  const rtcOfferWithPolicy = vi.fn(async (_id: string, _servers: unknown, _policy: string) => 'unit-relay-offer');
+  fake.module.rtcOfferWithPolicy = rtcOfferWithPolicy;
+  try {
+    const modern = runtime();
+    expect(modern.supportsIceTransportPolicy).toBe(true);
+    const peerEvents = events();
+    const session = modern.create('desktop', peerEvents);
+    const sdp = await session.offer([credentials('tls')], { iceTransportPolicy: 'relay' });
+    expect(sdp).toBe('unit-relay-offer');
+    expect(rtcOfferWithPolicy).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      [credentials('tls')],
+      'relay',
+    );
+    expect(native.rtcOffer).not.toHaveBeenCalled();
+
+    const handle = rtcOfferWithPolicy.mock.calls[0][0];
+    emit({ id: handle, type: 'closed', reason: 'network-failed' });
+    expect(peerEvents.closed).toHaveBeenCalledExactlyOnceWith('network-failed');
+    modern.dispose();
+  } finally {
+    delete fake.module.rtcOfferWithPolicy;
+  }
 });

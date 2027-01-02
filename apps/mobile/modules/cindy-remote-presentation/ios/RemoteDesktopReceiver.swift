@@ -17,10 +17,19 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   var isPresentationAuthorized: () -> Bool = { false }
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
+  private var moveChannel: RTCDataChannel?
+  private let sendQueue = DispatchQueue(label: "cindy.remote-desktop.send", qos: .userInitiated)
+  private var sendGeneration = 0
+  private var pendingSends = 0
+  private var lastReliableSequence = 0
   private var track: RTCVideoTrack?
   private var audioTrack: RTCAudioTrack?
   private var sink: RemoteDesktopFrameSink?
   private var stopped = false
+  private var relayAfterDirect = false
+  private var retryRelay = false
+  private let privacyActive: Bool
+  private var wasConnected = false
   private var audio = false
   private var trickle: Bool
   private let net: [String: Any]
@@ -34,6 +43,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var timer: Timer?
   private var iceTimer: Timer?
   private var disconnectTimer: Timer?
+  private var firstFrameTimer: Timer?
   private var statsTimer: Timer?
   private struct StatsSample {
     var id: String
@@ -44,6 +54,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     var frames: Int?
     var received: Int?
     var lost: Int?
+    var lossBaseReceived: Int?
+    var lossBaseLost: Int?
+    var lossBaseTime: Double
     var unambiguous: Bool
   }
   private var statsBusy = false
@@ -58,7 +71,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var configuredTurnCount = 0
   private var lastPairKinds: String?
 
-  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], diagnostics: Bool = false) {
+  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], privacyActive: Bool = false, diagnostics: Bool = false) {
+    self.privacyActive = privacyActive
     self.epoch = epoch
     self.audio = audio
     self.trickle = trickle
@@ -142,18 +156,26 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           message["attemptId"] as? String == attempt else { return }
     switch message["type"] as? String {
     case "iceConfig":
+      if peer == nil { relayAfterDirect = message["relayAfterDirect"] as? Bool == true }
       let servers = message["iceServers"] as? [[String: Any]] ?? []
       let policy = message["iceTransportPolicy"] as? String
       diagnose(peer == nil ? "config-received" : "config-late-ignored", serverSummary(servers))
       start(servers: servers, source: "bridge", transportPolicy: policy)
     case "answer":
       guard let peer, let sdp = message["sdp"] as? String, sdp.utf8.count <= 64_000 else { return }
+      if message["relayAfterDirect"] as? Bool == true { relayAfterDirect = true }
+      retryRelay = retryRelay && message["retryRelay"] as? Bool == true
+      let connectLimit = seconds("connectMs", 15_000)
+      let directLimit = (message["directConnectMs"] as? Double).map { max(1, $0 / 1000) }
+      let connectDeadline = message["directFallbackReady"] as? Bool == true
+        ? min(connectLimit, seconds("autoDirectConnectMs", 6_000))
+        : min(connectLimit, directLimit ?? connectLimit)
       peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
         DispatchQueue.main.async {
           guard let self, !self.stopped else { return }
           guard error == nil else { self.fail("answer"); return }
           self.diagnose("answer-applied")
-          self.deadline(self.seconds("connectMs", 15_000), "connect-timeout")
+          self.deadline(connectDeadline, "connect-timeout")
           self.exchangeUntil = Date().addingTimeInterval(self.seconds("exchangeMs", 30_000))
           self.pollIce()
         }
@@ -181,6 +203,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
                          credential: server["credential"] as? String)
     }
     configuredTurnCount = serverSummary(servers)["turnUrlCount"] as? Int ?? 0
+    retryRelay = source == "native-deadline"
     diagnose("config-applied", [
       "source": source,
       "serverCount": config.iceServers.count,
@@ -198,6 +221,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     rtc.addTransceiver(of: .audio, init: direction)
     channel = rtc.dataChannel(forLabel: "input-v1", configuration: RTCDataChannelConfiguration())
     channel?.delegate = self
+    let moveConfig = RTCDataChannelConfiguration()
+    moveConfig.isOrdered = false
+    moveConfig.maxRetransmits = 0
+    moveChannel = rtc.dataChannel(forLabel: "input-move-v1", configuration: moveConfig)
+    moveChannel?.delegate = self
     rtc.offer(for: constraints) { [weak self] description, error in
       DispatchQueue.main.async {
         guard let self, !self.stopped else { return }
@@ -228,6 +256,21 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     timer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
       guard let self, self.peer?.connectionState != .connected else { return }
       self.fail(reason)
+    }
+  }
+  func updateFirstFrameDeadline(active: Bool) {
+    guard active, !stopped, !frameReady, peer?.connectionState == .connected else {
+      firstFrameTimer?.invalidate()
+      firstFrameTimer = nil
+      return
+    }
+    guard firstFrameTimer == nil else { return }
+    firstFrameTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] timer in
+      guard let self, self.firstFrameTimer === timer else { return }
+      self.firstFrameTimer = nil
+      guard !self.stopped, !self.frameReady, self.peer?.connectionState == .connected,
+            UIApplication.shared.applicationState == .active else { return }
+      self.fail("first-frame-timeout")
     }
   }
   private func pollIce() {
@@ -291,14 +334,18 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   func stop() {
     guard !stopped else { return }
     stopped = true
+    cancelPendingSends()
     pendingViewChallenge = nil
-    for task in [timer, iceTimer, disconnectTimer, statsTimer] { task?.invalidate() }
+    for task in [timer, iceTimer, disconnectTimer, firstFrameTimer, statsTimer] { task?.invalidate() }
     if let sink { track?.remove(sink) }
     sink?.onFrame = nil
     sink = nil
     track = nil
     audioTrack?.isEnabled = false
     audioTrack = nil
+    moveChannel?.delegate = nil
+    moveChannel?.close()
+    moveChannel = nil
     channel?.delegate = nil
     channel?.close()
     channel = nil
@@ -308,26 +355,93 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     emit = { _ in }
     onFrame = { _ in false }
   }
-  func sendInput(_ message: [String: Any]) -> Bool {
-    guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
-          peer?.connectionState == .connected, let channel, channel.readyState == .open,
-          channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
-          let events = message["events"] as? [[String: Any]], events.count <= 64,
-          let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
-          data.count <= 32_768 else { return false }
-    return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+  private func isUnorderedMoveBatch(_ events: [[String: Any]]) -> Bool {
+    guard !events.isEmpty else { return false }
+    return events.allSatisfy { event in
+      guard let kind = event["kind"] as? String else { return false }
+      if kind == "move" { return true }
+      guard kind == "touch", let touches = event["touches"] as? [[String: Any]], !touches.isEmpty else {
+        return false
+      }
+      return touches.allSatisfy {
+        let phase = $0["phase"] as? String
+        return phase == "moved" || phase == "stationary"
+      }
+    }
   }
-  func sendRequest(_ message: [String: Any]) -> Bool {
-    guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
-          peer?.connectionState == .connected, let channel, channel.readyState == .open,
-          channel.bufferedAmount < 16384,
-          let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64,
-          let request = message["request"] as? [String: Any] else { return false }
-    let envelope: [String: Any] = ["type": "request", "id": id, "request": request]
-    guard JSONSerialization.isValidJSONObject(envelope),
-          let data = try? JSONSerialization.data(withJSONObject: envelope),
-          data.count <= 32_768 else { return false }
-    return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+  func cancelPendingSends() {
+    sendGeneration &+= 1
+  }
+  private var canSend: Bool {
+    !stopped && !isPresenting() && UIApplication.shared.applicationState == .active
+  }
+  func sendInput(_ message: [String: Any], completion: @escaping (Bool) -> Void) {
+    guard let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
+          let events = message["events"] as? [[String: Any]], events.count <= 64 else {
+      completion(false)
+      return
+    }
+    send(["sequence": sequence, "events": events], sequence: sequence,
+         allowMove: isUnorderedMoveBatch(events), completion: completion)
+  }
+  func sendRequest(_ message: [String: Any], completion: @escaping (Bool) -> Void) {
+    guard let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64,
+          let request = message["request"] as? [String: Any] else {
+      completion(false)
+      return
+    }
+    send(["type": "request", "id": id, "request": request], completion: completion)
+  }
+  private func send(_ envelope: [String: Any], sequence: Int? = nil, allowMove: Bool = false,
+                    completion: @escaping (Bool) -> Void) {
+    guard canSend, let peer, let channel, pendingSends < 64 else {
+      completion(false)
+      return
+    }
+    let generation = sendGeneration
+    let move = allowMove ? moveChannel : nil
+    pendingSends += 1
+    sendQueue.async { [weak self] in
+      let target = Self.writableChannel(peer, channel, move)
+      let data: Data? = DispatchQueue.main.sync {
+        guard let self, let target, self.sendGeneration == generation, self.canSend,
+              self.peer === peer, self.channel === channel else { return nil }
+        var packet = envelope
+        if target !== channel { packet["after"] = self.lastReliableSequence }
+        guard JSONSerialization.isValidJSONObject(packet),
+              let data = try? JSONSerialization.data(withJSONObject: packet),
+              data.count <= 32_768 else { return nil }
+        return data
+      }
+      let sent = data.map { target?.sendData(RTCDataBuffer(data: $0, isBinary: false)) == true } ?? false
+      DispatchQueue.main.async { [weak self] in
+        if let self {
+          self.pendingSends -= 1
+          if sent, target === channel, let sequence {
+            self.lastReliableSequence = max(self.lastReliableSequence, sequence)
+          }
+        }
+        completion(sent)
+      }
+    }
+  }
+  private static func writableChannel(_ peer: RTCPeerConnection, _ channel: RTCDataChannel,
+                                      _ move: RTCDataChannel?) -> RTCDataChannel? {
+    guard peer.connectionState == .connected, channel.readyState == .open else { return nil }
+    if let move, move !== channel, move.readyState == .open, move.bufferedAmount < 16384 {
+      return move
+    }
+    return channel.bufferedAmount < 16384 ? channel : nil
+  }
+  func retryDelay(reason: String?, delays: [Double], retries: inout Int) -> Double? {
+    if relayAfterDirect && ["connect-timeout", "transport", "disconnected", "candidates"].contains(reason ?? "") {
+      retries = 0
+    }
+    let limit = reason == "connect-timeout" && configuredTurnCount == 0 && !retryRelay ? min(1, delays.count) : delays.count
+    guard retries < limit else { return nil }
+    let delay = delays[retries]
+    retries += 1
+    return delay / 1000
   }
   private func fail(_ reason: String, retry: Bool = true) {
     diagnose("failed", ["reason": reason])
@@ -381,10 +495,13 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
             guard let value = RemoteDesktopBridgeNumber.integer(video.values[key]), signed || value >= 0 else { return nil }
             return value
           }
+          let receivedCounter = counter("packetsReceived")
+          let lostCounter = counter("packetsLost", signed: true)
           let sample = StatsSample(id: video.id, ssrc: counter("ssrc"), path: pair?.id,
                                    time: video.timestamp_us, bytes: counter("bytesReceived"),
-                                   frames: counter("framesDecoded"), received: counter("packetsReceived"),
-                                   lost: counter("packetsLost", signed: true),
+                                   frames: counter("framesDecoded"), received: receivedCounter,
+                                   lost: lostCounter, lossBaseReceived: receivedCounter,
+                                   lossBaseLost: lostCounter, lossBaseTime: video.timestamp_us,
                                    unambiguous: videos.count == 1 && pair != nil)
           let previous = self.statsSample
           self.statsSample = sample
@@ -399,8 +516,26 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
               if let bytes = delta(sample.bytes, previous.bytes) { data["bytesPerSecond"] = bytes / elapsed }
               if elapsed <= 5 && sample.unambiguous && previous.unambiguous {
                 if let frames = delta(sample.frames, previous.frames) { data["decodedFps"] = frames / elapsed }
-                if let received = delta(sample.received, previous.received), let lost = delta(sample.lost, previous.lost), received + lost > 0 {
-                  data["packetLossPercent"] = lost * 100 / (received + lost)
+                let carriedElapsed = (sample.time - previous.lossBaseTime) / 1_000_000
+                let useCarried = carriedElapsed > 0 && carriedElapsed <= 5
+                let baseReceived = useCarried ? previous.lossBaseReceived : previous.received
+                let baseLost = useCarried ? previous.lossBaseLost : previous.lost
+                let baseTime = useCarried ? previous.lossBaseTime : previous.time
+                if let received = delta(sample.received, baseReceived),
+                   let lost = delta(sample.lost, baseLost),
+                   received + lost > 0 {
+                  let total = received + lost
+                  if lost == 0 {
+                    data["packetLossPercent"] = 0.0
+                  } else if total >= 20 {
+                    data["packetLossPercent"] = lost * 100 / total
+                  } else {
+                    var carried = sample
+                    carried.lossBaseReceived = baseReceived
+                    carried.lossBaseLost = baseLost
+                    carried.lossBaseTime = baseTime
+                    self.statsSample = carried
+                  }
                 }
               }
             }
@@ -436,18 +571,31 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
     DispatchQueue.main.async { [weak self] in
-      guard let self, !self.stopped else { return }
+      guard let self, !self.stopped, self.peer === peerConnection else { return }
       self.diagnose("connection", ["stateCode": newState.rawValue])
+      if newState == .disconnected || newState == .failed || newState == .closed {
+        self.cancelPendingSends()
+      }
+      if self.privacyActive && (self.wasConnected || self.frameReady) &&
+          (newState == .disconnected || newState == .failed || newState == .closed) {
+        self.post("channelClosed")
+        return
+      }
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
+        self.updateFirstFrameDeadline(active: false)
         self.resetStats()
         guard self.disconnectTimer == nil else { return }
+        self.frameReady = false
+        self.sink?.discardPending()
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
+        self.wasConnected = true
         self.timer?.invalidate()
         self.disconnectTimer?.invalidate()
         self.disconnectTimer = nil
+        self.updateFirstFrameDeadline(active: UIApplication.shared.applicationState == .active)
         if self.frameReady { self.post("streaming") }
       }
     }
@@ -461,17 +609,22 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       }
       guard let video = transceiver.receiver.track as? RTCVideoTrack else { return }
       self.resetStats()
-      if let sink = self.sink { self.track?.remove(sink) }
+      if let sink = self.sink {
+        sink.onFrame = nil
+        self.track?.remove(sink)
+      }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in
-        guard let self, !self.stopped else { return }
-        guard self.onFrame(frame) else { return }
+        guard let self, !self.stopped, self.disconnectTimer == nil else { return true }
+        guard self.onFrame(frame) else { return false }
         if !self.frameReady {
           self.frameReady = true
+          self.updateFirstFrameDeadline(active: false)
           self.diagnose("first-frame")
           self.post("videoFrameReady")
           self.post("streaming")
         }
+        return true
       }
       self.sink = sink
       self.track = video
@@ -511,7 +664,14 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       pendingViewChallenge = nil
     }
   }
-  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+    guard dataChannel.readyState == .closed else { return }
+    DispatchQueue.main.async { [weak self, weak dataChannel] in
+      guard let self, let dataChannel, self.privacyActive, !self.stopped,
+            self.channel === dataChannel else { return }
+      self.post("channelClosed")
+    }
+  }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
@@ -532,15 +692,23 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
 }
 
 private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
-  var onFrame: ((RTCVideoFrame) -> Void)?
+  var onFrame: ((RTCVideoFrame) -> Bool)?
   private let lock = NSLock()
   private var latest: RTCVideoFrame?
+  private var revision = 0
   private var queued = false
+  func discardPending() {
+    lock.lock()
+    latest = nil
+    revision &+= 1
+    lock.unlock()
+  }
   func setSize(_ size: CGSize) {}
   func renderFrame(_ frame: RTCVideoFrame?) {
     guard let frame else { return }
     lock.lock()
     latest = frame
+    revision &+= 1
     if queued { lock.unlock(); return }
     queued = true
     lock.unlock()
@@ -548,10 +716,21 @@ private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
       guard let self else { return }
       self.lock.lock()
       let frame = self.latest
+      let revision = self.revision
       self.latest = nil
       self.queued = false
       self.lock.unlock()
-      if let frame { self.onFrame?(frame) }
+      if let frame { self.deliver(frame, revision: revision, retries: 2) }
+    }
+  }
+  private func deliver(_ frame: RTCVideoFrame, revision: Int, retries: Int) {
+    guard onFrame?(frame) == false, retries > 0 else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+      guard let self else { return }
+      self.lock.lock()
+      let current = self.revision == revision
+      self.lock.unlock()
+      if current { self.deliver(frame, revision: revision, retries: retries - 1) }
     }
   }
 }

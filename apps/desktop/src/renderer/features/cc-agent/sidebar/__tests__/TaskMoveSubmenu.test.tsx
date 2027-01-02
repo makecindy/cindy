@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { SessionProjectMoveSubmenu } from '../SessionProjectMoveSubmenu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getPendingLocalTaskMoveNotice } from '../runningTaskMove';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { toast } from '@/lib/toast';
@@ -56,15 +59,26 @@ beforeEach(() => {
   vi.clearAllMocks();
   setDataOwnerGeneration('owner');
   h.list.mockResolvedValue({
-    devices: ['A', 'B', 'offline', 'local'].map((deviceId) => ({
-      deviceId,
-      name: deviceId,
-      online: deviceId !== 'offline',
-      isSelf: deviceId === 'local',
-      controlEnabled: true,
-      remoteControlEnabled: true,
-      platform: 'darwin',
-    })),
+    devices: [
+      ...['A', 'B', 'offline', 'local'].map((deviceId) => ({
+        deviceId,
+        name: deviceId,
+        online: deviceId !== 'offline',
+        isSelf: deviceId === 'local',
+        controlEnabled: true,
+        remoteControlEnabled: true,
+        platform: 'darwin',
+      })),
+      {
+        deviceId: 'harmony-phone',
+        name: 'harmony-phone',
+        online: true,
+        isSelf: false,
+        controlEnabled: true,
+        remoteControlEnabled: false,
+        platform: 'harmonyos',
+      },
+    ],
   });
   h.request.mockImplementation(async (device, command) => ({
     supported: true,
@@ -117,6 +131,55 @@ async function mount(task = session, onContinueElsewhere?: (deviceId: string) =>
   );
   await screen.findByRole('menuitem', { name: /another/ });
 }
+
+function mountLocalMove(
+  projectOptions: readonly FolderPickerOption[],
+  currentSession?: Pick<Session, 'projectDir' | 'workingDir'>,
+) {
+  const selectProject = vi.fn();
+  const browseProject = vi.fn();
+  render(
+    <DropdownMenu defaultOpen>
+      <DropdownMenuTrigger>More</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <SessionProjectMoveSubmenu
+          projectOptions={projectOptions}
+          currentSession={currentSession}
+          isDialogue={false}
+          onSelectProject={selectProject}
+          onBrowseProject={browseProject}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>,
+  );
+  return { selectProject, browseProject };
+}
+
+it('excludes missing move destinations without excluding valid or unknown directories', () => {
+  const { selectProject } = mountLocalMove([
+    { path: '/projects/gone', name: 'Removed project', missing: true },
+    { path: '/projects/hidden', name: 'Hidden valid project', missing: false },
+    { path: '/projects/unknown', name: 'Unknown existence' },
+    { path: '/projects/current', name: 'Current project' },
+  ], { projectDir: '/projects/current', workingDir: null });
+  expect(screen.queryByRole('menuitem', { name: 'Removed project' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Unknown existence' }).getAttribute('aria-disabled')).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Current project' }).getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Hidden valid project' }));
+  expect(selectProject).toHaveBeenCalledWith('/projects/hidden');
+});
+
+it('shows the move empty state and retains folder browsing when all projects are missing', () => {
+  const { selectProject, browseProject } = mountLocalMove([
+    { path: '/projects/gone', name: 'Removed project', missing: true },
+  ]);
+  expect(screen.getByText('ccAgent.sidebar.sessionMenu.noProjects')).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: 'Removed project' })).toBeNull();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.browseProjectFolder' }));
+  expect(browseProject).toHaveBeenCalledTimes(1);
+  expect(selectProject).not.toHaveBeenCalled();
+});
+
 it('moves a remote task to a project on its source computer using the host business action', async () => {
   await mount();
   expect(
@@ -164,7 +227,8 @@ it('asks how to move a running remote task and moves it once the turn ends', asy
   expect(dialog.textContent).toContain('taskMove.running.description');
   expect(screen.getByRole('button', { name: 'taskMove.dialog.whenRunning.stop' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'taskMove.running.wait' }));
-  await waitFor(() => expect(toast.info).toHaveBeenCalledWith('taskMove.banner.waiting', expect.anything()));
+  await waitFor(() => expect(getPendingLocalTaskMoveNotice('task', 'A')?.name).toBe('another'));
+  expect(toast.info).not.toHaveBeenCalled();
   vi.useFakeTimers();
   try {
     await vi.advanceTimersByTimeAsync(5000);
@@ -174,6 +238,7 @@ it('asks how to move a running remote task and moves it once the turn ends', asy
   } finally {
     vi.useRealTimers();
   }
+  expect(getPendingLocalTaskMoveNotice('task', 'A')).toBeNull();
   expect(h.request).toHaveBeenCalledWith('A', {
     action: 'move-project',
     sessionId: 'task',
@@ -204,6 +269,7 @@ it('lists the other computers under Move and opens the move dialog for the one p
   await mount(session, h.elsewhere);
   await screen.findByRole('menuitem', { name: /to:B/ });
   expect(screen.queryByRole('menuitem', { name: /to:A/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /to:harmony-phone/ })).toBeNull();
   expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
   expect(screen.getByRole('menuitem', { name: /to:local/ }).textContent).toContain(
     'settings.devices.thisDevice',
@@ -214,6 +280,17 @@ it('lists the other computers under Move and opens the move dialog for the one p
   fireEvent.click(screen.getByRole('menuitem', { name: /to:B/ }));
   expect(h.elsewhere).toHaveBeenCalledExactlyOnceWith('B');
   expect(h.request).not.toHaveBeenCalledWith('A', expect.objectContaining({ action: 'start' }));
+});
+
+it('offers a sleeping computer that can be woken up', async () => {
+  Object.assign(window.electronAPI.deviceLink, {
+    getWolStatus: async () => ({ offlineTargets: { offline: { deviceId: 'offline', canWake: true } } }),
+  });
+  await mount(session, h.elsewhere);
+  const asleep = await screen.findByRole('menuitem', { name: /to:offline.*taskMove\.wakes/ });
+  expect(asleep.getAttribute('aria-disabled')).toBeNull();
+  fireEvent.click(asleep);
+  expect(h.elsewhere).toHaveBeenCalledExactlyOnceWith('offline');
 });
 
 it('does not merge a move response into a different account', async () => {
@@ -243,27 +320,15 @@ it('skips listDevices and avoids showing Retry when Device Link is stopped', asy
   expect(screen.queryByRole('menuitem', { name: 'taskMove.retry' })).toBeNull();
 });
 
-it('keeps the other-computers section with a remote-agent explanation while same-machine project move stays usable', async () => {
-  await mount({ ...session, agentDeviceId: 'B' });
+it('offers other computers to a task whose model runs on another computer', async () => {
+  await mount({ ...session, agentDeviceId: 'B' }, h.elsewhere);
   expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
-  expect(screen.getByText('taskMove.remoteAgentUnavailable')).toBeTruthy();
-  expect(h.list).not.toHaveBeenCalled();
-  expect(screen.queryByRole('menuitem', { name: /to:B/ })).toBeNull();
-  expect(screen.queryByRole('menuitem', { name: /to:local/ })).toBeNull();
-
-  fireEvent.click(screen.getByRole('menuitem', { name: /another/ }));
-  await waitFor(() =>
-    expect(h.request).toHaveBeenCalledWith('A', {
-      action: 'move-project',
-      sessionId: 'task',
-      workingDir: '/source/another',
-    }),
-  );
+  fireEvent.click(await screen.findByRole('menuitem', { name: /to:B/ }));
+  expect(h.elsewhere).toHaveBeenCalledWith('B');
 });
 
-it('does not show the remote-agent hint when the task is otherwise ineligible for moving to another computer', async () => {
+it('leaves other computers out for a task that cannot move there', async () => {
   await mount({ ...session, agentDeviceId: 'B', orcaRole: 'worker' });
   expect(screen.queryByText('taskMove.otherComputers')).toBeNull();
-  expect(screen.queryByText('taskMove.remoteAgentUnavailable')).toBeNull();
   expect(h.list).not.toHaveBeenCalled();
 });

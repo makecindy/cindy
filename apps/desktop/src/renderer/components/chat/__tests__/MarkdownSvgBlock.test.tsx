@@ -61,6 +61,12 @@ describe('unclosedSvgFenceBodies', () => {
     expect(unclosedSvgFenceBodies('```svg\n<svg>\n   ```')).toEqual([]);
   });
 
+  it('keeps nested, spaced and entity-encoded SVG fence languages eligible for parsing', () => {
+    expect(unclosedSvgFenceBodies('> ~~~~ \tSvG title\n> <svg>')).toEqual(['<svg>']);
+    expect(unclosedSvgFenceBodies('```s&#118;g\n<svg>')).toEqual(['<svg>']);
+    expect(unclosedSvgFenceBodies('```typescript\nconst icon = "preview.svg"')).toEqual([]);
+  });
+
   it('does not hold back a complete svg because an unclosed copy of it appears elsewhere', () => {
     expect(unclosedSvgFenceBodies('> ```svg\n> <svg></svg>\n\n```svg\n<svg></svg>\n```')).toEqual([]);
   });
@@ -206,6 +212,19 @@ describe('MarkdownSvgBlock', () => {
 
 describe('MarkdownRenderer svg fences', () => {
   const reply = (closed: boolean) => `Here it is:\n\n\`\`\`svg\n${FLOWCHART}\n${closed ? '```\n' : ''}`;
+
+  it('keeps a long standalone SVG preview through sealing and stream completion', async () => {
+    const raw = FLOWCHART.replace('</svg>', ' '.repeat(9000) + '</svg>');
+    const open = '~~~svg\n' + raw;
+    const closed = open + '\n~~~';
+    const { container, rerender } = render(<MarkdownRenderer workingDir="" content={open} isStreaming />);
+    expect(drawing(container)).toBeNull();
+    expect(container.textContent).toContain('<rect');
+    rerender(<MarkdownRenderer workingDir="" content={closed} isStreaming />);
+    await waitFor(() => expect(drawing(container)?.querySelectorAll('rect')).toHaveLength(2));
+    rerender(<MarkdownRenderer workingDir="" content={closed} isStreaming={false} />);
+    expect(drawing(container)?.querySelectorAll('rect')).toHaveLength(2);
+  });
 
   it('keeps an open fence as source while streaming and draws it once closed', async () => {
     const { container, rerender } = render(<MarkdownRenderer workingDir="" content={reply(false)} isStreaming />);

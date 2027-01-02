@@ -14,7 +14,7 @@ export function withPeerAttachmentUpload<T>(upload: PeerUpload, operation: () =>
 }
 
 import { createLogger } from '../logger';
-import { recordMediaUploadDiagnostic } from '../log-upload/diagnosticSink';
+import { recordMediaUploadDiagnostic, type MediaUploadCancelSource } from '../log-upload/diagnosticSink';
 import * as imageCacheStore from '../imageCacheStore.desktop';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop';
 import { uploadLocalFile, uploadBuffer, removeRemote, mimeOf, type UploadResult } from './mediaTransfer.desktop';
@@ -27,8 +27,13 @@ import {
 import { buildLegacyAttachmentOssRef, parseAttachmentOssRef } from '../../shared/attachmentOssRef';
 import { readStartReviewRequest } from '../maker-ipc/reviewStartHandler.js';
 import { withPreparedOutboundReview } from '../maker-ipc/reviewOutboundInput.js';
-import { createSourceFileAccessError, isSourceFileAccessError } from './sourceFileError';
-import { readWithSourceFileAccessRecovery, sourceFileAccessTransferOptions, onSourceFileAccessDiscard } from './sourceFileAccessRecovery';
+import { localSourceMissingMessage } from '../../shared/attachmentSafety';
+import { createSourceFileAccessError, isFileNotFoundError, isMissingSourceFileError, isSourceFileAccessError } from './sourceFileError';
+import {
+  onSourceFileAccessDiscard,
+  readWithSourceFileAccessRecovery,
+  sourceFileAccessTransferOptions,
+} from './sourceFileAccessRecovery';
 
 const log = createLogger('device-link:outboundMedia');
 
@@ -37,6 +42,7 @@ const QUEUED_SHAPE_CHANNELS = new Set(['maker:input:enqueue', 'maker:input:steer
 const MAX_CONCURRENT_UPLOADS = 4;
 const MAX_CONCURRENT_LARGE_UPLOADS = 2;
 const LARGE_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MISSING_SIBLING_CHECK_MS = 1_000;
 
 const EXT_BY_MIME: Record<string, string> = {
   'image/png': 'png',
@@ -61,6 +67,7 @@ interface AttachmentSource {
 interface BatchUploadContext {
   signal?: AbortSignal;
   onDiscard?: (cleanup: () => void) => void;
+  cancelledBy?: () => MediaUploadCancelSource | undefined;
 }
 
 function buildUploadedAttachmentRef(
@@ -270,6 +277,7 @@ async function uploadAttachmentOnce(
         error,
         mediaType: (src as { type?: unknown }).type === 'image' ? 'image' : 'file',
         sizeBytes: attachmentSizeHint(src),
+        cancelledBy: uploadCancelSource(error, batchContext),
       });
       throw error;
     } finally {
@@ -280,6 +288,28 @@ async function uploadAttachmentOnce(
   return work;
 }
 
+function uploadCancelSource(
+  error: unknown,
+  batchContext: BatchUploadContext | undefined,
+): MediaUploadCancelSource | undefined {
+  try {
+    const signal = batchContext?.signal ?? sourceFileAccessTransferOptions().signal;
+    if (!signal?.aborted || !isSignalCancellation(error, signal.reason, 0)) return undefined;
+    return batchContext ? batchContext.cancelledBy?.() : 'sender';
+  } catch {
+    return undefined;
+  }
+}
+
+function isSignalCancellation(error: unknown, reason: unknown, depth: number): boolean {
+  if (depth > 3 || error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
+  if (error === reason) return true;
+  const candidate = error as { message?: unknown; cause?: unknown };
+  if (typeof candidate.message === 'string'
+    && candidate.message.replace(/^\[[A-Z0-9_]+\]\s+/, '').trim() === 'UPLOAD_CANCELLED') return true;
+  return isSignalCancellation(candidate.cause, reason, depth + 1);
+}
+
 function attachmentSizeHint(src: AttachmentSource): number | undefined {
   if (typeof src.size === 'number' && Number.isFinite(src.size) && src.size > 0) {
     return src.size;
@@ -288,25 +318,37 @@ function attachmentSizeHint(src: AttachmentSource): number | undefined {
   return Math.floor((src.base64.length * 3) / 4);
 }
 
-async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
+function localSourcePath(src: AttachmentSource): string | null {
   const ref = sourceRefKey(src);
-  if (!ref || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
-    return false;
+  if (!ref || src.base64 || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
+    return null;
   }
-  let diskPath = ref;
-  if (ref.startsWith('xdt-image://')) {
-    try {
-      diskPath = imageCacheStore.resolveSafe(ref).absPath;
-    } catch {
-      return false;
-    }
-  } else if (ref.startsWith('cindy-media://')) {
-    try {
-      diskPath = cindyMediaBlobStore.resolveSafe(ref).absPath;
-    } catch {
-      return false;
-    }
+  try {
+    if (ref.startsWith('xdt-image://')) return imageCacheStore.resolveSafe(ref).absPath;
+    if (ref.startsWith('cindy-media://')) return cindyMediaBlobStore.resolveSafe(ref).absPath;
+    return ref;
+  } catch {
+    return null;
   }
+}
+
+async function describeMissingSources(
+  error: unknown,
+  entries: ReadonlyArray<{ index: number; src: AttachmentSource }>,
+): Promise<unknown> {
+  const sources = entries.map(({ index, src }) => ({ index, file: localSourcePath(src) }));
+  if (!sources.some(({ file }) => file !== null && isMissingSourceFileError(error, file))) return error;
+  const missing = await Promise.all(sources.map(async ({ file }) => file !== null
+    && (isMissingSourceFileError(error, file) || await Promise.race([
+      fsp.stat(file).then(() => false, isFileNotFoundError),
+      new Promise<boolean>((resolve) => { setTimeout(resolve, MISSING_SIBLING_CHECK_MS, false).unref(); }),
+    ]))));
+  return new Error(localSourceMissingMessage(sources.filter((_, i) => missing[i]).map(({ index }) => index)));
+}
+
+async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
+  const diskPath = localSourcePath(src);
+  if (diskPath === null) return false;
   try {
     const st = await fsp.stat(diskPath);
     return st.size > LARGE_UPLOAD_BYTES;
@@ -361,7 +403,11 @@ async function runAttachmentBatch<T>(
 
   const parentSignal = sourceFileAccessTransferOptions().signal;
   const batchController = new AbortController();
-  const onParentAbort = () => batchController.abort(parentSignal?.reason);
+  let abortSource: MediaUploadCancelSource | 'probe' | undefined;
+  const onParentAbort = () => {
+    abortSource ??= 'sender';
+    batchController.abort(parentSignal?.reason);
+  };
   if (parentSignal?.aborted) onParentAbort();
   else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -369,6 +415,7 @@ async function runAttachmentBatch<T>(
   const batchContext: BatchUploadContext = {
     signal: batchController.signal,
     onDiscard: (cleanup) => { batchDiscards.push(cleanup); },
+    cancelledBy: () => (abortSource === 'probe' ? undefined : abortSource),
   };
   const inFlight = new Map<string, Promise<string>>();
 
@@ -414,6 +461,7 @@ async function runAttachmentBatch<T>(
               if (!hasFailed) {
                 hasFailed = true;
                 firstError = error;
+                abortSource ??= 'sibling_failure';
                 batchController.abort();
               }
             })
@@ -444,7 +492,10 @@ async function runAttachmentBatch<T>(
           }
           pump();
         }, (error) => {
-          if (!batchController.signal.aborted) batchController.abort(error);
+          if (!batchController.signal.aborted) {
+            abortSource ??= 'probe';
+            batchController.abort(error);
+          }
         });
       }
       pump();
@@ -597,7 +648,8 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
     }
   }
 
-  const refs = await runAttachmentBatch(uploadEntries, (entry) => entry.src, refMap);
+  const refs = await runAttachmentBatch(uploadEntries, (entry) => entry.src, refMap)
+    .catch(async (error) => { throw await describeMissingSources(error, uploadEntries); });
   for (let i = 0; i < uploadEntries.length; i++) {
     const { index, raw } = uploadEntries[i]!;
     const ref = refs[i]!;
@@ -620,7 +672,21 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
   return { ...(it as object), files, persistedContent };
 }
 
-export async function rewriteOutboundMedia(channel: string, args: unknown[], existing: ReadonlySet<string> = new Set()): Promise<unknown[]> {
+async function uploadDraftAttachment(src: AttachmentSource, signal?: AbortSignal): Promise<string> {
+  if (!signal) return uploadAttachment(src);
+  const discards: Array<() => void> = [];
+  try {
+    signal.throwIfAborted();
+    const ref = await uploadAttachment(src, { signal, onDiscard: (cleanup) => { discards.push(cleanup); } });
+    signal.throwIfAborted();
+    return ref;
+  } catch (error) {
+    for (const cleanup of discards) cleanup();
+    throw error;
+  }
+}
+
+export async function rewriteOutboundMedia(channel: string, args: unknown[], existing: ReadonlySet<string> = new Set(), signal?: AbortSignal): Promise<unknown[]> {
   if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
     const mutation = args[0];
     if (
@@ -632,14 +698,19 @@ export async function rewriteOutboundMedia(channel: string, args: unknown[], exi
       const att = (mutation as { attachment?: unknown }).attachment;
       if (att && typeof att === 'object' && !Array.isArray(att)) {
         const src = att as Record<string, unknown>;
+        if (src.remoteMaterializedOnTarget === true) {
+          const nextAtt: Record<string, unknown> = { ...src };
+          delete nextAtt.remoteMaterializedOnTarget;
+          return [{ ...(mutation as Record<string, unknown>), attachment: nextAtt }, ...args.slice(1)];
+        }
         if (!src.remoteRef && (src.mediaUrl || src.stagedPath || src.path)) {
-          const ref = await uploadAttachment({
+          const ref = await uploadDraftAttachment({
             url: src.mediaUrl,
             path: src.stagedPath ?? src.path,
             name: src.name,
             originalName: src.originalName,
             mimeType: src.mimeType,
-          });
+          }, signal);
           const uploadedMimeType = resolvedRefMimeType(ref);
           const nextAtt: Record<string, unknown> = {
             ...src,

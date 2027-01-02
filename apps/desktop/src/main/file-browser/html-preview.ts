@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { createFileReadQueue } from '@cindy/device-link';
+import { createFileReadQueue, isSharedTaskPeer } from '@cindy/device-link';
 import { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from '@cindy/maker-shared/file-preview';
 import type { DirEntry } from '@cindy/file-browser-core';
 
@@ -131,6 +131,7 @@ export function previewLocation(args: HtmlPreviewArgs): { root: string; entry: s
 
 export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSource) {
   const { root, entry } = previewLocation(args);
+  const shared = args.origin.kind === 'device' && isSharedTaskPeer(args.origin.deviceId);
   const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-html-preview-'));
   let server: Server | undefined;
   let closed = false;
@@ -156,7 +157,7 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
   };
   try {
     if (!current()) throw new Error('PREVIEW_CANCELLED');
-    const cachedEntry = await source.cached?.(root, entry).catch(() => null);
+    const cachedEntry = shared ? null : await source.cached?.(root, entry).catch(() => null);
     if (!current()) throw new Error('PREVIEW_CANCELLED');
     if (!cachedEntry) {
       const initial = await source.stat(root, entry, source.signal ?? controller.signal);
@@ -175,7 +176,7 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
     const materialize = async (relPath: string, directory: string, signal: AbortSignal,
       fresh?: { path: string; size: number }): Promise<{ path: string; size: number }> => {
       if (!current() || signal.aborted) throw new Error('PREVIEW_CANCELLED');
-      const cached = fresh || updateApplied ? null : await source.cached?.(root, relPath).catch(() => null);
+      const cached = shared || fresh || updateApplied ? null : await source.cached?.(root, relPath).catch(() => null);
       const cachedStat = cached ? await fs.stat(cached).catch(() => null) : null;
       const hit = cached && cachedStat?.isFile() ? { path: cached, size: cachedStat.size } : null;
       const file = fresh ?? hit ?? await refresh(relPath, signal);
@@ -302,22 +303,25 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
       const signal = AbortSignal.any([controller.signal, requestController.signal]);
       const work = queue('preview', async () => {
         const startedAfterUpdate = updateApplied;
-        let asset = materialized.get(relPath);
-        if (!asset) {
-          const directory = await fs.mkdtemp(path.join(staging, 'request-'));
-          try {
-            asset = await materialize(relPath, directory, signal);
-            if (startedAfterUpdate === updateApplied) materialized.set(relPath, asset);
-          } catch (error) {
-            await fs.rm(directory, { recursive: true, force: true });
-            throw error;
+        let temporary: string | undefined;
+        try {
+          let asset = shared ? undefined : materialized.get(relPath);
+          if (!asset) {
+            temporary = await fs.mkdtemp(path.join(staging, 'request-'));
+            asset = await materialize(relPath, temporary, signal);
+            if (!shared && startedAfterUpdate === updateApplied) {
+              materialized.set(relPath, asset);
+              temporary = undefined;
+            }
           }
+          if (res.destroyed || !current()) return;
+          res.setHeader('Content-Type', MIME[path.extname(pathname).toLowerCase()] ?? 'application/octet-stream');
+          res.setHeader('Content-Length', asset.size);
+          if (req.method === 'HEAD') { res.end(); return; }
+          await pipeline(createReadStream(asset.path), res);
+        } finally {
+          if (temporary) await fs.rm(temporary, { recursive: true, force: true });
         }
-        if (res.destroyed || !current()) return;
-        res.setHeader('Content-Type', MIME[path.extname(pathname).toLowerCase()] ?? 'application/octet-stream');
-        res.setHeader('Content-Length', asset.size);
-        if (req.method === 'HEAD') { res.end(); return; }
-        await pipeline(createReadStream(asset.path), res);
       }, signal);
       pending.add(work);
       void work.catch((error) => {

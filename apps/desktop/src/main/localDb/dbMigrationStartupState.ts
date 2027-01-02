@@ -10,6 +10,7 @@ type ProgressListener = (progress: DbMigrationStartupProgress | null) => void;
 export interface BeginDbMigrationStartupProgressOptions {
   totalBytes: number;
   totalMigrations: number;
+  initialPhase?: DbMigrationStartupPhase;
   now?: () => number;
 }
 
@@ -57,10 +58,11 @@ export function beginDbMigrationStartupProgress(
   const startedAt = now();
   const totalBytes = Math.max(0, Math.round(options.totalBytes));
   const totalMigrations = Math.max(1, Math.round(options.totalMigrations));
+  const initialPhase = options.initialPhase ?? 'backing-up';
 
   const job: ActiveMigrationJob = {
     state: {
-      phase: 'backing-up',
+      phase: initialPhase,
       progress: 0,
       copiedBytes: 0,
       totalBytes,
@@ -71,7 +73,7 @@ export function beginDbMigrationStartupProgress(
     },
     lastEmittedAt: startedAt,
     lastEmittedProgress: 0,
-    lastEmittedPhase: 'backing-up',
+    lastEmittedPhase: initialPhase,
     lastEmittedCompletedMigrations: 0,
   };
   activeJob = job;

@@ -15,7 +15,7 @@ import { SortableList } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useSidebarCardMode } from '@/hooks/useSidebarCardMode';
 import { Tip } from '@/components/ui/tooltip';
-import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { getSessionDisplayTitle } from '../lib/sessionDisplayTitle';
 import { SessionStatusIcon } from './SessionStatusIcon';
@@ -33,6 +33,7 @@ import {
   type SidebarClickModifiers,
 } from '@/lib/sidebarNewWindowActivation';
 import { toast } from '@/lib/toast';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 export { remoteLampOf } from './railActivity';
 
 const PREVIEW_WIDTH = 208;
@@ -153,7 +154,7 @@ export function RailNav({
 
   const pinnedSessions = useMemo(() => {
     const base = sessions.filter(
-      (s) => s.pinnedAt != null && s.status !== 'archived' && !isOrcaWorkerSession(s),
+      (s) => s.pinnedAt != null && s.status !== 'archived' && isTaskListSession(s),
     );
     const rank = new Map<string, number>();
     manualPinnedOrder.forEach((id, idx) => rank.set(id, idx));
@@ -173,19 +174,20 @@ export function RailNav({
     () =>
       sessions.filter(
         (s) =>
-          s.workspaceKind === 'dialogue' && s.status !== 'archived' && !isOrcaWorkerSession(s),
+          s.workspaceKind === 'dialogue' && s.status !== 'archived' && isTaskListSession(s),
       ),
     [sessions],
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const restoredAwaitingQuestions = useRestoredAwaitingQuestions();
 
   const aggregateSessions = useCallback(
     (rows: readonly RailLampSession[]) => aggregateRailActivity(
       rows, runningSessionIds, notifications, attentionKinds, urgentSessionIds,
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 remoteLampOf 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSessionIds, remoteActivityRevision],
+    [runningSessionIds, notifications, attentionKinds, urgentSessionIds, remoteActivityRevision, restoredAwaitingQuestions],
   );
 
   const projectLampSessions = useMemo(
@@ -194,7 +196,7 @@ export function RailNav({
         (s) =>
           s.workspaceKind === 'project' &&
           s.status !== 'archived' &&
-          !isOrcaWorkerSession(s) &&
+          isTaskListSession(s) &&
           projectIdentityKeyForSession(s) != null,
       ),
     [sessions],
@@ -338,6 +340,7 @@ export function RailNav({
           text={t(`ccAgent.sidebar.railNav.${key}`)}
           side="right"
           controlledOpen={panelState.openSection === key ? false : undefined}
+          resetHoverOnControlChange
         >
           <button
             data-rail-panel-trigger={key}

@@ -278,4 +278,106 @@ describe('LocalDbGate 有限重试', () => {
     expect(screen.queryByTestId('main-content')).toBeNull();
   });
 
+  it('preserves the runtime corruption recovery stamp across transient IPC retries and schema lock retries', async () => {
+    const api = stubElectronApi();
+    let report!: (stamp: { dataOwnerId: string | null; ownerGeneration: number }) => void;
+    api.localDb.onRuntimeCorruption = (callback) => {
+      report = callback;
+      return () => {};
+    };
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: true })
+      .mockRejectedValueOnce(new Error('transient IPC error'))
+      .mockResolvedValueOnce({
+        ready: false,
+        error: { code: 'DB_SCHEMA_LOCKED', message: 'fixture lock during recovery' },
+      })
+      .mockResolvedValueOnce({ ready: true });
+
+    renderGate();
+    await flushAsync();
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+
+    act(() => report({ dataOwnerId: 'user-1', ownerGeneration: 1 }));
+    await flushAsync();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.schemaLease.retry' }));
+    await flushAsync();
+    await advanceRetryDelay();
+
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1', { dataOwnerId: 'user-1', ownerGeneration: 1 });
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', { dataOwnerId: 'user-1', ownerGeneration: 1 });
+    expect(screen.queryByTestId('main-content')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.schemaLease.retry' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(4, 'user-1', { dataOwnerId: 'user-1', ownerGeneration: 1 });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+  });
+
+  it('keeps runtime corruption recovery retryable on the real fatal screen after IPC retries exhaust', async () => {
+    const api = stubElectronApi();
+    let report!: (stamp: { dataOwnerId: string | null; ownerGeneration: number }) => void;
+    api.localDb.onRuntimeCorruption = (callback) => {
+      report = callback;
+      return () => {};
+    };
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: true })
+      .mockRejectedValueOnce(new Error('ipc down #1'))
+      .mockRejectedValueOnce(new Error('ipc down #2'))
+      .mockRejectedValueOnce(new Error('ipc down #3'))
+      .mockResolvedValueOnce({ ready: true });
+
+    renderGate();
+    await flushAsync();
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+
+    act(() => report({ dataOwnerId: 'user-1', ownerGeneration: 1 }));
+    await flushAsync();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.schemaLease.retry' }));
+    await flushAsync();
+    await advanceRetryDelay();
+    await advanceRetryDelay();
+    await flushAsync();
+
+    expect(screen.queryByTestId('main-content')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.schemaLease.retry' }));
+    await flushAsync();
+
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(5, 'user-1', { dataOwnerId: 'user-1', ownerGeneration: 1 });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+  });
+
+  it('retries runtime corruption recovery in-place without reloading when ensureReady returns DB_INIT_FAILED', async () => {
+    const api = stubElectronApi();
+    let report!: (stamp: { dataOwnerId: string | null; ownerGeneration: number }) => void;
+    api.localDb.onRuntimeCorruption = (callback) => {
+      report = callback;
+      return () => {};
+    };
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: true })
+      .mockResolvedValueOnce({
+        ready: false,
+        error: { code: 'DB_INIT_FAILED', message: 'recovery busy' },
+      })
+      .mockResolvedValueOnce({ ready: true });
+
+    renderGate();
+    await flushAsync();
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+
+    act(() => report({ dataOwnerId: 'user-1', ownerGeneration: 1 }));
+    await flushAsync();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.schemaLease.retry' }));
+    await flushAsync();
+    expect(screen.queryByTestId('main-content')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.initFailed.retry' }));
+    await flushAsync();
+
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', { dataOwnerId: 'user-1', ownerGeneration: 1 });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+  });
+
 });

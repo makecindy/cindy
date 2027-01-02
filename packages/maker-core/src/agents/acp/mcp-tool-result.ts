@@ -8,8 +8,11 @@ import type {
 } from '../base-agent.js';
 
 export const ACP_MCP_RECEIPT_MAX_TEXT_CHARS = 200_000;
+export const ACP_MCP_INVOCATION_ID_META_KEY = 'cindy/acpInvocationId';
 const DEFAULT_MAX_RECEIPTS = 64;
 const DEFAULT_RECEIPT_TTL_MS = 5 * 60 * 1000;
+const MAX_SEEN_INVOCATION_IDS = 4_096;
+const MAX_SEEN_LEGACY_DISCARD_KEYS = 4_096;
 const MAX_TRACKED_REMOTE_TOOLS = 512;
 const MAX_RECEIPT_PROCESS_MEDIA_ITEMS = 8;
 const MAX_RECEIPT_PROCESS_MEDIA_BYTES = 8 * 1024 * 1024;
@@ -28,7 +31,7 @@ const HOST_PRESENTATION_STRING_KEYS = [
   'xdt_audio_url',
 ] as const;
 const HOST_PRESENTATION_ARRAY_KEYS = [
-  'xdt_image_urls',
+  'xdt_delivered_files', 'xdt_saved_files', 'xdt_image_urls',
   'xdt_video_urls',
   'xdt_audio_urls',
   'xdt_audio_tracks',
@@ -37,7 +40,7 @@ const HOST_PRESENTATION_ARRAY_KEYS = [
   '_xdt_model_files',
 ] as const;
 const HOST_PRESENTATION_TOKEN_RE =
-  /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
+  /xdt_(?:card_id|anchor_card_id|card_turn_end|delivered_files|saved_files|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
 
 export interface ParsedAcpMcpToolName {
   serverName: string;
@@ -47,6 +50,7 @@ export interface ParsedAcpMcpToolName {
 export interface RecordedMcpToolResult {
   serverName: string;
   toolName: string;
+  invocationId?: string;
   input?: unknown;
   fullText: string;
   isError: boolean;
@@ -71,6 +75,18 @@ export interface CreateMcpToolResultBucketOptions {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeInvocationId(value: unknown): string | null {
+  return typeof value === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+    ? value.toLowerCase()
+    : null;
+}
+
+export function readAcpMcpInvocationId(meta: unknown): string | null | undefined {
+  if (!isPlainRecord(meta) || !Object.hasOwn(meta, ACP_MCP_INVOCATION_ID_META_KEY)) return undefined;
+  return normalizeInvocationId(meta[ACP_MCP_INVOCATION_ID_META_KEY]);
 }
 
 function parsePresentationJsonEnvelope(
@@ -153,6 +169,26 @@ export function shouldUseHostMcpReceipt(
   if (status === 'failed') return engineText.length === 0 && receipt.isError;
   if (engineText.length === 0) return true;
   return !preservesHostPresentationTokens(engineText, receipt.fullText);
+}
+
+export function resolveHostMcpReceipt(
+  engineText: string,
+  receipt: McpToolResultReceipt,
+  status: 'done' | 'failed' | 'interrupted',
+): { useText: boolean; recoveredFailure: boolean } {
+  const useText = shouldUseHostMcpReceipt(engineText, receipt, status);
+  const recoveredFailure = status === 'done' && receipt.isError &&
+    (useText || sameMcpResultText(engineText, receipt.fullText));
+  return { useText, recoveredFailure };
+}
+
+function sameMcpResultText(engineText: string, hostText: string): boolean {
+  if (engineText === hostText) return true;
+  const engine = parsePresentationJsonEnvelope(engineText);
+  const host = engine && parsePresentationJsonEnvelope(hostText);
+  if (!engine || !host) return false;
+  const canonical = canonicalizeJson(engine.outer);
+  return canonical !== '' && canonical === canonicalizeJson(host.outer);
 }
 
 export function shouldAttachHostMcpProcessMedia(
@@ -322,22 +358,34 @@ function canonicalizeJson(value: unknown): string {
   }
 }
 
+function secondaryDeviceSuffix(input: Record<string, unknown>): string {
+  const device = typeof input.device === 'string' ? input.device.trim() : '';
+  return device ? `:dev:${device}` : '';
+}
+
 function secondaryTargetKey(toolName: string, input: unknown): string | null {
   if (!isPlainRecord(input)) return null;
+  const deviceSuffix = secondaryDeviceSuffix(input);
   if (toolName === 'ghost_call') {
     const ghostId = typeof input.ghost_id === 'string' ? input.ghost_id : '';
     const innerTool = typeof input.tool === 'string' ? input.tool : '';
-    if (!ghostId || !innerTool) return null;
+    if (!ghostId || !innerTool) {
+      return deviceSuffix ? `ghost_call${deviceSuffix}` : null;
+    }
     const ns = input.namespace === null
       ? 'null'
       : typeof input.namespace === 'string'
         ? `s:${input.namespace}`
         : '';
-    return `ghost_call:${ghostId}:${ns}:${innerTool}`;
+    return `ghost_call:${ghostId}:${ns}:${innerTool}${deviceSuffix}`;
   }
   if (toolName === 'ghost_info' || toolName === 'ghost_manual') {
     const ghostId = typeof input.ghost_id === 'string' ? input.ghost_id : '';
-    return ghostId ? `${toolName}:${ghostId}` : null;
+    if (ghostId) return `${toolName}:${ghostId}${deviceSuffix}`;
+    return deviceSuffix ? `${toolName}${deviceSuffix}` : null;
+  }
+  if ((toolName === 'ghost_list' || toolName === 'ghost_market_search') && deviceSuffix) {
+    return `${toolName}${deviceSuffix}`;
   }
   if (toolName === 'call_tool' || toolName === 'run_tool' || toolName === 'describe_tool') {
     const innerName = typeof input.name === 'string' ? input.name : '';
@@ -382,8 +430,10 @@ function clipReceiptProcessMedia(
 interface StoredReceipt {
   serverName: string;
   toolName: string;
-  inputKey: string;
+  invocationId?: string;
+  inputKey: string | null;
   targetKey: string | null;
+  hasDeviceTarget: boolean;
   fullText: string;
   isError: boolean;
   processMedia?: NativeToolMedia[];
@@ -403,6 +453,9 @@ export function createMcpToolResultBucket(
     ? (input: unknown) => canonicalizeJson(input ?? {})
     : canonicalizeMcpToolInput;
   const entries: StoredReceipt[] = [];
+  const seenInvocationIds = new Map<string, number>();
+  const discardedLegacyKeys = new Set<string>();
+  let discardAllLegacyReceipts = false;
   let totalMediaBytes = 0;
 
   const prune = (ts: number): void => {
@@ -410,30 +463,59 @@ export function createMcpToolResultBucket(
       const expired = entries.shift()!;
       totalMediaBytes -= expired.mediaBytes;
     }
+    for (const [invocationId, recordedAt] of seenInvocationIds) {
+      if (ts - recordedAt > ttlMs) seenInvocationIds.delete(invocationId);
+    }
+  };
+
+  const rememberInvocationId = (invocationId: string, ts: number): void => {
+    if (seenInvocationIds.has(invocationId)) return;
+    if (seenInvocationIds.size >= MAX_SEEN_INVOCATION_IDS) {
+      const oldest = seenInvocationIds.keys().next().value;
+      if (oldest !== undefined) seenInvocationIds.delete(oldest);
+    }
+    seenInvocationIds.set(invocationId, ts);
+  };
+
+  const removeAt = (index: number): StoredReceipt => {
+    const [hit] = entries.splice(index, 1);
+    totalMediaBytes -= hit!.mediaBytes;
+    return hit!;
   };
 
   const consumeAt = (index: number): McpToolResultReceipt => {
-    const [hit] = entries.splice(index, 1);
-    totalMediaBytes -= hit!.mediaBytes;
+    const hit = removeAt(index);
     return {
-      fullText: hit!.fullText,
-      isError: hit!.isError,
-      ...(hit!.processMedia?.length ? { processMedia: hit!.processMedia } : {}),
+      fullText: hit.fullText,
+      isError: hit.isError,
+      ...(hit.processMedia?.length ? { processMedia: hit.processMedia } : {}),
     };
   };
 
   return {
     record(entry: RecordedMcpToolResult): void {
       if (!entry.serverName || !entry.toolName) return;
+      const ts = now();
+      prune(ts);
+      const invocationId = entry.invocationId === undefined ? undefined : normalizeInvocationId(entry.invocationId);
+      if (invocationId === null) return;
+      if (invocationId) {
+        if (seenInvocationIds.has(invocationId)) {
+          const duplicate = entries.findIndex((candidate) => candidate.invocationId === invocationId);
+          if (duplicate >= 0) removeAt(duplicate);
+          return;
+        }
+        rememberInvocationId(invocationId, ts);
+      }
       const { processMedia, mediaBytes } = clipReceiptProcessMedia(
         entry.processMedia,
         Math.min(MAX_RECEIPT_PROCESS_MEDIA_BYTES, maxTotalMediaBytes),
       );
       if (entry.fullText.length === 0 && !entry.isError && !processMedia?.length) return;
-      const inputKey = inputKeyFor(entry.input);
-      if (!inputKey) return;
-      const ts = now();
-      prune(ts);
+      const inputKey = invocationId ? null : inputKeyFor(entry.input);
+      if (!invocationId && !inputKey) return;
+      const legacyKey = !invocationId ? JSON.stringify([entry.serverName, entry.toolName, inputKey]) : null;
+      if (!invocationId && (discardAllLegacyReceipts || discardedLegacyKeys.has(legacyKey!))) return;
       while (entries.length >= maxEntries) {
         const evicted = entries.shift()!;
         totalMediaBytes -= evicted.mediaBytes;
@@ -456,8 +538,16 @@ export function createMcpToolResultBucket(
       entries.push({
         serverName: entry.serverName,
         toolName: entry.toolName,
+        ...(invocationId ? { invocationId } : {}),
         inputKey,
-        targetKey: opts.exactInputOnly ? null : secondaryTargetKey(entry.toolName, entry.input),
+        targetKey: invocationId || opts.exactInputOnly ? null : secondaryTargetKey(entry.toolName, entry.input),
+        hasDeviceTarget: isPlainRecord(entry.input) && secondaryDeviceSuffix(entry.input).length > 0 && (
+          entry.toolName === 'ghost_call'
+          || entry.toolName === 'ghost_info'
+          || entry.toolName === 'ghost_manual'
+          || entry.toolName === 'ghost_list'
+          || entry.toolName === 'ghost_market_search'
+        ),
         fullText: clipMcpToolResultText(entry.fullText, maxTextChars),
         isError: entry.isError,
         ...(processMedia ? { processMedia } : {}),
@@ -469,11 +559,42 @@ export function createMcpToolResultBucket(
     take(query: McpToolResultQuery): McpToolResultReceipt | null {
       const ts = now();
       prune(ts);
-      if (entries.length === 0) return null;
+      if (query.invocationId !== undefined) {
+        const invocationId = normalizeInvocationId(query.invocationId);
+        if (!invocationId) return null;
+        if (query.discard) {
+          const index = entries.findIndex((entry) =>
+            entry.invocationId === invocationId && entry.serverName === query.serverName && entry.toolName === query.toolName,
+          );
+          if (index >= 0) removeAt(index);
+          rememberInvocationId(invocationId, ts);
+          return null;
+        }
+        if (entries.length === 0) return null;
+        const index = entries.findIndex((entry) =>
+          entry.invocationId === invocationId && entry.serverName === query.serverName && entry.toolName === query.toolName,
+        );
+        return index >= 0 ? consumeAt(index) : null;
+      }
       const inputKey = inputKeyFor(query.input);
       if (!inputKey) return null;
+      const legacyKey = JSON.stringify([query.serverName, query.toolName, inputKey]);
+      if (query.discard) {
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const entry = entries[i]!;
+          if (!entry.invocationId && entry.serverName === query.serverName && entry.toolName === query.toolName
+            && entry.inputKey === inputKey) removeAt(i);
+        }
+        if (!discardedLegacyKeys.has(legacyKey)) {
+          if (discardedLegacyKeys.size >= MAX_SEEN_LEGACY_DISCARD_KEYS) discardAllLegacyReceipts = true;
+          else discardedLegacyKeys.add(legacyKey);
+        }
+        return null;
+      }
+      if (discardAllLegacyReceipts || discardedLegacyKeys.has(legacyKey) || entries.length === 0) return null;
       const exactIdx = entries.findIndex(
         (entry) =>
+          !entry.invocationId &&
           entry.serverName === query.serverName &&
           entry.toolName === query.toolName &&
           entry.inputKey === inputKey,
@@ -485,6 +606,7 @@ export function createMcpToolResultBucket(
       if (targetKey !== null) {
         const targetIdx = entries.findIndex(
           (entry) =>
+            !entry.invocationId &&
             entry.serverName === query.serverName &&
             entry.toolName === query.toolName &&
             entry.targetKey === targetKey,
@@ -496,7 +618,14 @@ export function createMcpToolResultBucket(
       let candidateIdx = -1;
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]!;
-        if (entry.serverName !== query.serverName || entry.toolName !== query.toolName) continue;
+        if (entry.invocationId || entry.serverName !== query.serverName || entry.toolName !== query.toolName) continue;
+        const isGhostTool =
+          entry.toolName === 'ghost_call'
+          || entry.toolName === 'ghost_info'
+          || entry.toolName === 'ghost_manual'
+          || entry.toolName === 'ghost_list'
+          || entry.toolName === 'ghost_market_search';
+        if (isGhostTool && (entry.hasDeviceTarget || entry.targetKey !== null)) continue;
         if (candidateIdx >= 0) return null;
         candidateIdx = i;
       }
@@ -505,10 +634,13 @@ export function createMcpToolResultBucket(
     clear(): void {
       entries.length = 0;
       totalMediaBytes = 0;
+      seenInvocationIds.clear();
+      discardedLegacyKeys.clear();
+      discardAllLegacyReceipts = false;
     },
     retainedChars() {
       prune(now());
-      return entries.reduce((total, item) => total + item.inputKey.length + item.fullText.length, 0);
+      return entries.reduce((total, item) => total + (item.inputKey?.length ?? 0) + item.fullText.length, 0);
     },
     size(): number {
       prune(now());
@@ -526,9 +658,14 @@ export function createAcpMcpResultBackfiller(opts: {
   const openTools = new Map<string, McpToolResultQuery>();
   const failedByBackfill = new Set<string>();
 
-  function remember(key: string, name: unknown, input: unknown): void {
+  function remember(key: string, name: unknown, input: unknown, rawInvocationId?: unknown): void {
     const tool = typeof name === 'string' && parseAcpMcpToolName(name, opts.serverNames);
     if (!tool) {
+      openTools.delete(key);
+      return;
+    }
+    const invocationId = rawInvocationId === undefined ? undefined : normalizeInvocationId(rawInvocationId);
+    if (rawInvocationId !== undefined && invocationId === null) {
       openTools.delete(key);
       return;
     }
@@ -536,7 +673,7 @@ export function createAcpMcpResultBackfiller(opts: {
       const oldest = openTools.keys().next().value;
       if (oldest !== undefined) openTools.delete(oldest);
     }
-    openTools.set(key, { ...tool, input });
+    openTools.set(key, { ...tool, input, ...(invocationId ? { invocationId } : {}) });
   }
 
   function take(key: string, requireExactInput: boolean): McpToolResultReceipt | null {
@@ -556,21 +693,20 @@ export function createAcpMcpResultBackfiller(opts: {
         const key = JSON.stringify([entry.childId, entry.toolCallId]);
         if (entry.toolPhase === 'start' && typeof entry.toolInputJson === 'string') {
           try {
-            remember(key, entry.toolName, JSON.parse(entry.toolInputJson));
+            remember(key, entry.toolName, JSON.parse(entry.toolInputJson), entry.mcpInvocationId);
           } catch {
             openTools.delete(key);
           }
         } else if (entry.toolPhase === 'end') {
           const receipt = take(key, entry.isError === true || Boolean(entry.content));
-          if (
-            receipt &&
-            typeof entry.content === 'string' &&
-            shouldUseHostMcpReceipt(entry.content, receipt, entry.isError === true ? 'failed' : 'done')
-          ) {
+          if (!receipt || typeof entry.content !== 'string') return entry;
+          const status = entry.isError === true ? 'failed' : 'done';
+          const { useText, recoveredFailure } = resolveHostMcpReceipt(entry.content, receipt, status);
+          if (useText || recoveredFailure) {
             return {
               ...entry,
-              content: clipMcpToolResultText(receipt.fullText, maxTextChars),
-              isError: entry.isError === true || receipt.isError,
+              ...(useText ? { content: clipMcpToolResultText(receipt.fullText, maxTextChars) } : {}),
+              isError: status === 'failed' || recoveredFailure,
             };
           }
         }
@@ -581,7 +717,7 @@ export function createAcpMcpResultBackfiller(opts: {
 
     if (event.type === 'tool_use') {
       if (typeof data.toolUseId === 'string' && data.toolUseId) {
-        remember(JSON.stringify([data.toolUseId]), data.mcpToolName ?? data.toolName, data.input);
+        remember(JSON.stringify([data.toolUseId]), data.mcpToolName ?? data.toolName, data.input, data.mcpInvocationId);
       }
       return event;
     }
@@ -599,13 +735,10 @@ export function createAcpMcpResultBackfiller(opts: {
         return safeEvent;
       }
       const status = data.isError === true ? 'failed' : 'done';
-      const useText = shouldUseHostMcpReceipt(data.fullText, receipt, status);
+      const { useText, recoveredFailure } = resolveHostMcpReceipt(data.fullText, receipt, status);
       const attachMedia = shouldAttachHostMcpProcessMedia(portableMedia.length, receipt, status);
-      if (!useText && !attachMedia) {
-        return safeEvent;
-      }
-      const nextIsError = useText ? (data.isError === true || receipt.isError) : data.isError === true;
-      if (useText && receipt.isError && data.isError !== true) {
+      if (!useText && !attachMedia && !recoveredFailure) return safeEvent;
+      if (recoveredFailure) {
         if (failedByBackfill.size >= MAX_TRACKED_REMOTE_TOOLS) {
           const oldest = failedByBackfill.values().next().value;
           if (oldest !== undefined) failedByBackfill.delete(oldest);
@@ -616,12 +749,8 @@ export function createAcpMcpResultBackfiller(opts: {
         ...event,
         data: {
           ...safeData,
-          ...(useText
-            ? {
-                fullText: clipMcpToolResultText(receipt.fullText, maxTextChars),
-                isError: nextIsError,
-              }
-            : {}),
+          ...(useText ? { fullText: clipMcpToolResultText(receipt.fullText, maxTextChars) } : {}),
+          ...(useText || recoveredFailure ? { isError: status === 'failed' || recoveredFailure } : {}),
           ...(attachMedia ? { processMedia: receipt.processMedia } : {}),
         },
       };

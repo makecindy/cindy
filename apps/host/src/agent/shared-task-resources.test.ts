@@ -377,3 +377,76 @@ for (const [name, rows] of [
     assert.equal(f.state.members, 0);
   });
 }
+
+test('a provider-share route on another relay neither blocks shared-task resources nor gets prefetched', async t => {
+  const f = await fixture(t);
+  const { credentials, profile } = f.ports;
+  const doc = readSharingVault(profile, f.file(3), 3, credentials);
+  const other = generateIdentity('network');
+  const providerRoute = { ...doc.routes[0], kind: 'provider-share' as const, resourceId: 'provider-1',
+    server: 'http://10.0.0.5:7300', networkId: 'private:other', rootPublicKey: other.signingKey };
+  publishSharingVault(profile, f.file(3), { ...doc, routes: [...doc.routes, providerRoute],
+    services: [{ ...providerRoute, resourceId: 'pending-resource' }] }, credentials, () => f.lease.admission!.assertCurrent());
+  const api = await f.api();
+  assert.equal(f.state.members, 1);
+  assert.equal(api.routeFor('share')?.kind, 'shared-task');
+  assert.equal(api.routeFor('provider-1'), undefined);
+  assert.deepEqual(f.state.requests, []);
+});
+
+test('joining a share on another relay of this account is refused before any request', async t => {
+  const f = await fixture(t);
+  const asked: Array<[string, string]> = [];
+  f.ports.network.ownsPrivateRelay = (route, subject, check) => {
+    check();
+    asked.push([route.networkId, subject]);
+    return route.networkId === 'private:mine';
+  };
+  const api = await f.api();
+  const link = buildAgentNetSharingInvitation({ ...f.receipt, resourceId: 'theirs', hostDeviceId: 'laptop',
+    networkId: 'private:mine', rootPublicKey: generateIdentity('network').signingKey }, 'https://relay.example');
+  await assert.rejects(api.tasks.join(link, 'Alice'), /SHARED_TASK_SELF_JOIN/);
+  assert.deepEqual(asked, [['private:mine', 'alice']]);
+  assert.deepEqual(f.state.requests, []);
+});
+
+test('origin-discovery placeholders in sharing-v2 services do not break opening shared-task resources while foreign routes still fail', async t => {
+  const f = await fixture(t);
+  const { credentials, profile } = f.ports;
+  const foreignRoot = generateIdentity('network').signingKey;
+  const docV2 = readSharingVault(profile, f.file(2), 2, credentials);
+  const discovery = {
+    v: 2 as const,
+    region: 'global' as const,
+    kind: 'shared-task' as const,
+    resourceId: 'origin-discovery',
+    hostDeviceId: 'origin-discovery',
+    server: f.selection.serverRoot,
+    networkId: 'account:discovered-peer',
+    rootPublicKey: foreignRoot,
+  };
+  publishSharingVault(profile, f.file(2), { ...docV2, services: [discovery] }, credentials, () => f.lease.admission!.assertCurrent());
+  const resources = await f.open();
+  assert.equal(f.state.members, 1);
+  assert.equal(resources.network.member(discovery), null);
+  const api = await f.api();
+  assert.equal(api.routeFor('share')?.kind, 'shared-task');
+
+  publishSharingVault(profile, f.file(2), { ...docV2, services: [{ ...discovery, resourceId: 'other-task', hostDeviceId: 'other-device' }] },
+    credentials, () => f.lease.admission!.assertCurrent());
+  await assert.rejects(f.open(), /SharedTask host mismatch/);
+
+  const sameOriginRoutePlaceholder = {
+    v: 2 as const,
+    region: f.selection.service.region,
+    kind: 'shared-task' as const,
+    resourceId: 'origin-discovery',
+    hostDeviceId: 'origin-discovery',
+    server: f.selection.service.server,
+    networkId: f.selection.service.networkId,
+    rootPublicKey: f.selection.service.rootPublicKey,
+  };
+  publishSharingVault(profile, f.file(2), { ...docV2, routes: [...docV2.routes, sameOriginRoutePlaceholder], services: [] },
+    credentials, () => f.lease.admission!.assertCurrent());
+  await assert.rejects(f.open(), /SharedTask host mismatch/);
+});

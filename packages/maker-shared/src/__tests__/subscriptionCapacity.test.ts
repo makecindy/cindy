@@ -6,6 +6,7 @@ import {
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
   capacityPlanLabel,
+  capacityPlanTierKey,
   compactCapacityPoolLabel,
   computeCapacityEstimate,
   formatCapacityMoney,
@@ -196,6 +197,26 @@ describe('subscriptionCapacity', () => {
   ])('reads the Claude tier from $account.planDisplayName before a stale $account.planTier', ({ account, label, tierKey }) => {
     expect(capacityPlanLabel('claude', account)).toBe(label);
     expect(normalizeCapacityPlanTier('claude', capacityPlanLabel('claude', account))?.tierKey).toBe(tierKey);
+  });
+
+  it.each([
+    { account: { plan: 'team', planTier: 'max_5x', planDisplayName: 'Team' }, label: 'max_5x', tierKey: 'max-5x' },
+    { account: { plan: 'team', planDisplayName: 'Team Premium' }, label: 'Team Premium', tierKey: 'max-5x' },
+    { account: { plan: 'team', planTier: 'team_labs_premium', planDisplayName: 'Team' }, label: 'team_labs_premium', tierKey: 'max-5x' },
+    { account: { plan: 'team', planTier: 'team_labs_standard', planDisplayName: 'Team' }, label: 'Team', tierKey: 'team' },
+    { account: { plan: 'team', planTier: 'pro', planDisplayName: 'Team' }, label: 'Team', tierKey: 'team' },
+    { account: { plan: 'free' }, label: null, tierKey: null },
+  ])('separates premium Claude Team seats from standard ones for $account', ({ account, label, tierKey }) => {
+    expect(capacityPlanLabel('claude', account)).toBe(label);
+    expect(capacityPlanTierKey('claude', account)).toBe(tierKey);
+    expect(capacityPlanTierKey('claude', { plan: tierKey })).toBe(tierKey);
+  });
+
+  it.each([
+    ['anthropic-0b90b56c', 'max-20x', 'claude'], ['anthropic-sub-0b90b56c', 'max-20x', 'claude'],
+    ['openai-0b90b56c', 'pro-lite', 'codex'], ['openai-sub-0b90b56c', 'pro-max', 'codex'],
+  ])('reads the tier key sent for a %s share back as the same tier', (providerId, tierKey, family) => {
+    expect(normalizeCapacityPlanTier(providerId, tierKey)).toMatchObject({ family, tierKey });
   });
 
   it('does not pair late-settled spend with a later percentage segment', () => {
@@ -749,6 +770,30 @@ describe('subscriptionCapacity', () => {
     const estimate = computeCapacityEstimate(record, { nowMs: BASE_MS });
     expect(estimate).toMatchObject(expected);
     expect(estimate.fullWeightedTokens).toBe(expected.fullUsd === null ? undefined : expected.fullUsd * 100_000);
+  });
+
+  it.each([
+    { basis: 'priced', priced: true, weighted: false },
+    { basis: 'weighted', priced: false, weighted: true },
+    { basis: 'priced with independent weighted coverage', priced: true, weighted: true },
+  ])('reports cache reads from the same samples as the $basis estimate', ({ priced, weighted }) => {
+    const estimate = computeCapacityEstimate({
+      accountScopeKey: 'openai:a', poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: WEEK_MINUTES,
+      updatedAtMs: BASE_MS, active: null,
+      samples: [5, 5, 40].map((deltaPercent, index) => ({
+        resetsAtMs: RESET_MS, deltaPercent, tokens: 1_000_000,
+        cacheReadTokens: index === 2 ? 0 : 900_000,
+        usd: priced ? 5 : 0, fullUsd: priced ? 500 / deltaPercent : 0,
+        fullTokens: 100_000_000 / deltaPercent, turnCount: 1, observedAtMs: BASE_MS + index,
+        ...(weighted ? {
+          weightedTokens: priced ? 80_000 * deltaPercent : 400_000,
+          fullWeightedTokens: priced ? 8_000_000 : 40_000_000 / deltaPercent,
+        } : {}),
+      })),
+    }, { nowMs: BASE_MS + 3 });
+    expect(estimate).toMatchObject({
+      status: 'ready', sampleCount: 2, observedDeltaPercent: 10, cacheReadRatio: 0.9,
+    });
   });
 
   it.each([

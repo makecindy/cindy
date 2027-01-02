@@ -1,0 +1,31 @@
+[package]
+edition = "2021"
+name = "webrtc-ice"
+version = "0.17.4"
+license = "MIT/Apache-2.0"
+description = "A pure Rust implementation of ICE"
+repository = "https://github.com/webrtc-rs/webrtc/tree/master/ice"
+
+[lib]
+name = "webrtc_ice"
+path = "src/lib.rs"
+
+[dependencies]
+arc-swap = "1"
+async-trait = "0.1"
+crc = "3"
+log = "0.4"
+mdns = { package = "webrtc-mdns", version = "0.17.4" }
+portable-atomic = "1.6"
+rand = "0.9"
+rustls = { version = "0.23.27", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+stun = "0.17.4"
+thiserror = "1"
+tokio = { version = "1.32.0", features = ["fs", "io-util", "io-std", "macros", "net", "parking_lot", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+turn = "0.17.4"
+url = "2"
+util = { package = "webrtc-util", version = "0.17.4", default-features = false, features = ["conn", "vnet", "sync"] }
+uuid = { version = "1", features = ["v4"] }
+waitgroup = "0.1"

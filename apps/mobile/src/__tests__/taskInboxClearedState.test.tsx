@@ -44,7 +44,8 @@ vi.mock('react-native-reanimated', () => ({
 }));
 
 vi.mock('expo-image', () => ({
-  Image: ({ source }: { source: number }) => createElement('span', { 'data-inbox-art': source }),
+  Image: ({ source, onDisplay, onError }: { source: number; onDisplay?: () => void; onError?: () => void }) =>
+    createElement('img', { 'data-inbox-art': source, onLoad: onDisplay, onError }),
 }));
 
 vi.mock('@/session/inboxArt', () => ({
@@ -69,6 +70,27 @@ describe('TaskInboxClearedState', () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    vi.useRealTimers();
+  });
+
+  it('keeps the still artwork visible after the entry animation finishes without a theme change', () => {
+    vi.useFakeTimers();
+    act(() => root.render(createElement(TaskInboxClearedState, { moodId: 'coffee' })));
+    const art = () => host.querySelector('[data-inbox-art]');
+    act(() => { art()?.dispatchEvent(new Event('load')); });
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(art()?.getAttribute('data-inbox-art')).toBe('1');
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(art()?.getAttribute('data-inbox-art')).toBe('2');
+    act(() => { vi.advanceTimersByTime(60000); });
+    expect(art()?.getAttribute('data-inbox-art')).toBe('2');
+  });
+
+  it('falls back to the matching dark still if the animation fails to load', () => {
+    mocks.themeMode = 'dark';
+    act(() => root.render(createElement(TaskInboxClearedState, { moodId: 'moon' })));
+    act(() => { host.querySelector('[data-inbox-art]')?.dispatchEvent(new Event('error')); });
+    expect(host.querySelector('[data-inbox-art]')?.getAttribute('data-inbox-art')).toBe('4');
   });
 
   it('keeps the played inbox artwork still when switching themes and reopening', () => {

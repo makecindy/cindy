@@ -7,7 +7,8 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 
-import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcValue, findHostIpcEntry, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { buildUserProvider } from '@cindy/model-providers';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
@@ -20,6 +21,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { withPiGoogleAiUltra } from '../../../desktop/src/main/maker-host/pi-google-ai-ultra-catalog.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import {
   accountUsageSnapshots,
@@ -83,6 +85,9 @@ async function setupBatch3Harness(t, opts = {}) {
   const ownerId = opts.ownerId ?? 'owner-batch3-a';
   configureUserDataDir(profileDir);
   configureHostOwner({ userDataDir: profileDir, ownerId });
+  fs.mkdirSync(path.join(profileDir, 'codex-home'), { recursive: true });
+  fs.writeFileSync(path.join(profileDir, 'codex-home', 'auth.json'),
+    JSON.stringify({ account: { email: 'dash@example.com' }, tokens: { access_token: 'synthetic', account_id: 'acct-12345678' } }));
   t.after(() => {
     clearModelVisibilityMirror();
     configureHostOwner({ userDataDir: profileDir, ownerId: null });
@@ -169,8 +174,9 @@ async function setupBatch3Harness(t, opts = {}) {
     fetchedAt: 1_700_000_100_000,
   };
   const claudeSubSnapshot = {
-    fiveHour: { utilization: 25, resetsAt: 1_900_000_000 },
-    sevenDay: { utilization: 40, resetsAt: 1_900_500_000 },
+    fiveHour: { utilization: 25, resetsAt: 1_900_000_000, updatedAt: 1_700_000_200_000 },
+    sevenDay: { utilization: 40, resetsAt: 1_900_500_000, updatedAt: 1_700_000_200_000 },
+    scoped: [{ modelDisplayName: 'Sonnet', utilization: 15, resetsAt: 1_900_500_000, updatedAt: 1_700_000_200_000 }],
     updatedAt: 1_700_000_200_000,
   };
   const xaiSubSnapshot = {
@@ -280,7 +286,7 @@ async function setupBatch3Harness(t, opts = {}) {
     assertWritable,
     getCodexHome: () => null,
     getCodexBinaryPath: () => null,
-    getSelectableCatalog: () => ({ ...getActiveCatalog(), providers: allProviders() }),
+    getSelectableCatalog: () => withPiGoogleAiUltra({ ...getActiveCatalog(), providers: allProviders() }),
     resolveContextWindowBounds: input => budgetCore.resolveSessionContextWindowBounds(input),
     listProviderViews: async () => allProviders(),
     assertReviewSettingsUnlocked: async () => {},
@@ -356,6 +362,7 @@ async function setupBatch3Harness(t, opts = {}) {
 
   return {
     profileDir,
+    baseUrl: `http://127.0.0.1:${port}`,
     db,
     invoke,
     ownerStamp,
@@ -558,9 +565,10 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   });
   await firstEnteredPromise;
   const secondCall = h.invoke('maker:model-disable:set', {
-    kind: 'provider',
+    kind: 'model',
     providerId: h.nonXdProvider.id,
-    disabled: false,
+    modelIds: [h.sampleModel.id],
+    disabled: true,
   });
   await secondEnteredPromise;
   h.setHeld(true);
@@ -571,6 +579,7 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   assert.equal(r2.status, 'rejected');
   assert.equal(r2.reason?.code, 'PRECONDITION_FAILED');
   assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
+  assert.equal(readModelDisableOverrides().disabledModels?.[`${h.nonXdProvider.id}:${h.sampleModel.id}`], undefined);
   h.setHeld(false);
 
   const target = { providerId: h.nonXdProvider.id, agent: h.sampleAgent, modelId: h.sampleModel.id };
@@ -640,9 +649,9 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   assert.deepEqual(await h.invoke('maker:provider:order:set', {
     dataOwnerId: stamp.dataOwnerId,
     ownerGeneration: stamp.ownerGeneration,
-    providerIds: ['xd', h.nonXdProvider.id],
+    providerIds: ['xd', 'google-ai-ultra', h.nonXdProvider.id],
   }), { ok: true });
-  assert.equal(readProviderOrder()[0], 'xd');
+  assert.deepEqual(readProviderOrder().slice(0, 2), ['xd', 'google-ai-ultra']);
   assert.ok(readProviderOrder().includes(h.nonXdProvider.id));
 
   assert.equal(await h.invoke('maker:provider:presentation:set', {
@@ -784,6 +793,9 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
 
   const claudeSub = await h.invoke('maker:usage:claude-subscription');
   assert.equal(claudeSub?.fiveHour?.utilization, 25);
+  assert.equal('updatedAt' in (claudeSub?.fiveHour ?? {}), false);
+  assert.equal('updatedAt' in (claudeSub?.sevenDay ?? {}), false);
+  assert.equal('updatedAt' in (claudeSub?.scoped?.[0] ?? {}), false);
   const xaiSub = await h.invoke('maker:usage:xai-subscription');
   assert.equal(xaiSub?.planLabel, 'SuperGrok');
 
@@ -841,6 +853,9 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.equal(history.todayKey, today);
   assert.ok(Array.isArray(history.days));
   assert.ok(history.totals.todayTokens >= 1800);
+  assert.equal(history.providersByYear, undefined);
+  const annual = await h.invoke('maker:usage:history', { days: 'all', modelDays: 'all' });
+  assert.deepEqual(annual.providersByYear, { [today.slice(0, 4)]: { count: 0, partial: true } });
 
   const capacity = await h.invoke('maker:usage:subscription-capacity', {
     providerId: 'openai',
@@ -849,6 +864,22 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.ok(Array.isArray(capacity));
 
   h.assertNoResultMismatch();
+});
+
+test('Host usage history preserves cache metadata on the extended contract', async () => {
+  const row = { model: 'acp-model', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } };
+  const history = { models: [row], modelDaily: [{ ...row, day: '2026-01-01' }] };
+  const bindings = makerUsageIpcBindings({
+    getUsageService: () => ({ readUsageHistory: async () => history }),
+  });
+  assert.deepEqual(await bindings['maker:usage:history']([]), {
+    models: [{ model: 'acp-model' }],
+    modelDaily: [{ model: 'acp-model', day: '2026-01-01' }],
+  });
+  assert.deepEqual(await bindings['maker:usage:history:v2']([]), {
+    models: [{ model: 'acp-model', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } }],
+    modelDaily: [{ model: 'acp-model', day: '2026-01-01', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } }],
+  });
 });
 
 test('Host capacity IPC returns the original result shape even when estimates include weighted tokens', () => {
@@ -1185,6 +1216,82 @@ test('review regressions: createHostDeferredCodexRestart aborts on stale owner (
   assert.equal(afterFinalizeCount, 1);
 });
 
+test('review regressions: model-disable enable/reset bypass standby availability revocation and resist slow disable races', { timeout: TEST_TIMEOUT_MS }, async t => {
+  let failAvailability = false;
+  let blockAvailability = false;
+  let enteredAvailability;
+  let releaseAvailability;
+  const enteredPromise = new Promise(resolve => { enteredAvailability = resolve; });
+  const releasePromise = new Promise(resolve => { releaseAvailability = resolve; });
+  const h = await setupBatch3Harness(t, {
+    onAvailabilityPolicyMutation: async (_providerId, run) => {
+      if (failAvailability) throw new Error('Shared standby registrations could not be read');
+      if (blockAvailability) {
+        blockAvailability = false;
+        enteredAvailability();
+        await releasePromise;
+      }
+      return await run();
+    },
+  });
+
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: true,
+  }), { ok: true });
+  assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], true);
+
+  failAvailability = true;
+  const beforeMutations = h.availabilityMutations.length;
+  await assert.rejects(
+    h.invoke('maker:model-disable:set', {
+      kind: 'model',
+      providerId: h.nonXdProvider.id,
+      modelIds: [h.sampleModel.id],
+      disabled: true,
+    }),
+    err => err.code === 'INTERNAL',
+  );
+  assert.equal(h.availabilityMutations.length, beforeMutations + 1);
+
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: false,
+  }), { ok: true });
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'model',
+    providerId: h.nonXdProvider.id,
+    modelIds: [h.sampleModel.id],
+    disabled: false,
+  }), { ok: true });
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'reset',
+    providerId: h.nonXdProvider.id,
+  }), { ok: true });
+  assert.equal(h.availabilityMutations.length, beforeMutations + 1);
+  assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
+
+  failAvailability = false;
+  blockAvailability = true;
+  const slowDisable = h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: true,
+  });
+  await enteredPromise;
+  assert.deepEqual(await h.invoke('maker:model-disable:set', {
+    kind: 'provider',
+    providerId: h.nonXdProvider.id,
+    disabled: false,
+  }), { ok: true });
+  releaseAvailability();
+  assert.deepEqual(await slowDisable, { ok: true });
+  assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
+  h.assertNoResultMismatch();
+});
+
 test('PR #15677 regressions: usage history honors peer device scopes, caches reads, and marks read errors stale', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await setupBatch3Harness(t);
   const today = localDayKey();
@@ -1336,6 +1443,68 @@ test('PR #15677 regressions: clearDeferredRestart wakes both pre-prepare and lat
     { sessionId: 'pre-prepare-codex', reason: 'deferred-codex-restart-superseded' },
     { sessionId: 'late-codex-session', reason: 'deferred-codex-restart-superseded' },
   ]);
+});
+
+test('legacy v1 maker:model-price-override:set preserves existing timeOfUse when currency matches', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providerId = 'deepseek-direct-test';
+  const deepseekProvider = buildUserProvider({
+    id: providerId,
+    name: 'DeepSeek Direct Test',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://api.deepseek.com/v1',
+        wireProtocol: 'openai-chat',
+        catalogPresetId: 'deepseek',
+        models: [{ id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' }],
+      },
+    },
+  });
+  const h = await setupBatch3Harness(t, {
+    extraProviders: [{ ...deepseekProvider, connected: true }],
+  });
+  const target = { providerId, agent: 'pi', modelId: 'deepseek-v4-pro' };
+  const tou = {
+    schedule: 'deepseek-official',
+    offPeak: {
+      inputPerMtok: 0.5,
+      outputPerMtok: 1.5,
+      cacheReadPerMtok: 0.05,
+      cacheCreatePerMtok: null,
+    },
+  };
+  const v2Set = await h.invoke('maker:model-price-override:set:v2', target, {
+    currency: 'USD',
+    inputPerMtok: 2,
+    outputPerMtok: 6,
+    timeOfUse: tou,
+  });
+  assert.deepEqual(v2Set.override?.timeOfUse, tou);
+
+  const v1Entry = findHostIpcEntry('maker:model-price-override:set');
+  assert.ok(v1Entry);
+  const v1Res = await fetch(`${h.baseUrl}/api/ipc/${encodeURIComponent('maker:model-price-override:set')}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${TOKEN}`,
+      'x-cindy-host-instance': 'batch3-test',
+      [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(v1Entry),
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      args: [target, { currency: 'USD', inputPerMtok: 2.5, outputPerMtok: 7 }],
+      owner: h.ownerStamp(),
+    }),
+  });
+  assert.equal(v1Res.status, 200);
+  const v1Set = (await v1Res.json()).result;
+  assert.equal(v1Set.override?.inputPerMtok, 2.5);
+  assert.equal(v1Set.override?.outputPerMtok, 7);
+  assert.equal(v1Set.override?.timeOfUse, undefined);
+
+  const afterV1 = await h.invoke('maker:model-price-override:get:v2', target);
+  assert.equal(afterV1.override?.inputPerMtok, 2.5);
+  assert.equal(afterV1.override?.outputPerMtok, 7);
+  assert.deepEqual(afterV1.override?.timeOfUse, tou);
 });
 
 

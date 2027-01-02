@@ -83,6 +83,16 @@ describe('remote resource discovery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('stops after two delayed retries while the app on the computer is not running', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn(async () => { throw Object.assign(new Error('CINDY_UPSTREAM_DISCONNECTED'), { code: 'IPC_ERROR' }); });
+    const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, [targets[0]], 'en', [], undefined, new AbortController().signal);
+    const rejected = expect(result).rejects.toThrow('CINDY_UPSTREAM_DISCONNECTED');
+    await vi.advanceTimersByTimeAsync(100_000);
+    await rejected;
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
   it.each(['CHANNEL_NOT_ALLOWED', 'ACCESS_REVOKED', 'REMOTE_DISABLED'])('does not retry %s', async (code) => {
     vi.useFakeTimers();
     const invoke = vi.fn(async () => { throw new DeviceLinkError(code as 'CHANNEL_NOT_ALLOWED', code); });
@@ -511,6 +521,11 @@ it('skips recently validated targets during home collection discovery while prob
     { ...targets[0], offline: true },
     targets[1],
   ]);
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 304_999)).toBeNull();
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 305_000)).toEqual([
+    { ...targets[0], offline: true },
+    targets[1],
+  ]);
   const third = { deviceId: 'mac-3', deviceName: 'Mini' };
   expect(planRemoteHomeCollectionDiscovery(
     [...targets, third],
@@ -535,4 +550,16 @@ it('normalizes optional teammate pinned and pinnedAt display fields', () => {
   expect(row({ pinned: true, pinnedAt: 1_725_000_005_000 })).toMatchObject({ pinned: true, pinnedAt: 1_725_000_005_000 });
   expect(row({ pinned: 'yes', pinnedAt: 'bad' })).not.toHaveProperty('pinned');
   expect(row({ pinned: true, pinnedAt: -5 })).not.toHaveProperty('pinnedAt');
+});
+
+it('keeps topic unread fields apart from the main chat and tells a missing count from zero', () => {
+  const row = (display: Record<string, unknown>) => normalizeRemoteCollectionItems({
+    items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy', ...display }, links: [], revision: '1' }],
+  }, 'teammates')[0].display;
+  expect(row({ unreadCount: 0, topicUnreadCount: 3, topicPreview: 'Draft two is ready', topicTimestamp: 2_000, preview: 'Main', timestamp: 1_000 }))
+    .toEqual({ title: 'Cindy', preview: 'Main', timestamp: 1_000, unreadCount: 0, topicUnreadCount: 3, topicPreview: 'Draft two is ready', topicTimestamp: 2_000 });
+  expect(row({})).toEqual({ title: 'Cindy' });
+  for (const count of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3', null]) {
+    expect(row({ unreadCount: count, topicUnreadCount: count, topicTimestamp: 'later', topicPreview: { value: 1 } })).toEqual({ title: 'Cindy' });
+  }
 });

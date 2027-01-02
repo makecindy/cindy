@@ -6,8 +6,10 @@ import { captureProviderManagementScope } from '../provider-group/managementScop
 import type { ProviderShareVisibility } from '../../shared/providerShareInsights.js';
 
 interface VisibilitySettings {
-  providers: Record<string, Partial<ProviderShareVisibility> & { revision: number }>;
+  providers: Record<string, Partial<ProviderShareVisibility> & { revision: number }> | null;
 }
+
+const DEFAULT_QUOTA_VISIBILITY = true;
 
 export function createProviderShareVisibilityStore(options: {
   filePath(): string;
@@ -18,22 +20,26 @@ export function createProviderShareVisibilityStore(options: {
     defaults: () => ({ providers: {} }),
     normalize(raw) {
       const providers = (raw as Partial<VisibilitySettings> | null)?.providers;
+      if (!providers || typeof providers !== 'object' || Array.isArray(providers)) {
+        return { providers: null };
+      }
       return {
         providers: Object.fromEntries(
-          Object.entries(
-            providers && typeof providers === 'object' && !Array.isArray(providers)
-              ? providers
-              : {},
-          )
-            .filter(([id, value]) => id.length > 0 && value && typeof value === 'object')
-            .map(([id, value]) => [
-              id,
-              {
-                ...(value.quota === true ? { quota: true } : {}),
-                ...(value.usage === true ? { usage: true } : {}),
-                revision: Number.isSafeInteger(value.revision) ? value.revision : 0,
-              },
-            ]),
+          Object.entries(providers)
+            .filter(([id]) => id.length > 0)
+            .map(([id, value]) => {
+              if (!value || typeof value !== 'object' || Array.isArray(value)) {
+                return [id, { quota: false, revision: -1 }];
+              }
+              return [
+                id,
+                {
+                  ...(typeof value.quota === 'boolean' ? { quota: value.quota } : {}),
+                  ...(value.usage === true ? { usage: true } : {}),
+                  revision: Number.isSafeInteger(value.revision) ? value.revision : 0,
+                },
+              ];
+            }),
         ),
       };
     },
@@ -47,9 +53,16 @@ export function createProviderShareVisibilityStore(options: {
   return {
     read(providerId: string): ProviderShareVisibility & { revision: number } {
       store.invalidateIfChanged();
-      const value = store.read().providers[providerId];
+      if (store.isUnreadable()) {
+        return { quota: false, usage: false, revision: 0 };
+      }
+      const providers = store.read().providers;
+      if (providers === null) {
+        return { quota: false, usage: false, revision: 0 };
+      }
+      const value = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
       return {
-        quota: value?.quota === true,
+        quota: value ? value.quota === true : DEFAULT_QUOTA_VISIBILITY,
         usage: value?.usage === true,
         revision: value?.revision ?? 0,
       };
@@ -63,16 +76,21 @@ export function createProviderShareVisibilityStore(options: {
       try {
         await store.updateAtomic(({ value }) => {
           assertCurrent();
-          const previous = value.providers[providerId];
-          const quota = patch.quota ?? previous?.quota ?? false;
+          if (value.providers === null) {
+            throwIpcError('PRECONDITION_FAILED', 'Could not save provider share visibility');
+          }
+          const previous = Object.hasOwn(value.providers, providerId)
+            ? value.providers[providerId]
+            : undefined;
+          const quota = patch.quota ?? (previous ? previous.quota === true : DEFAULT_QUOTA_VISIBILITY);
           const usage = patch.usage ?? previous?.usage ?? false;
           return {
             providers: {
               ...value.providers,
               [providerId]: {
-                ...(quota ? { quota: true } : {}),
+                quota,
                 ...(usage ? { usage: true } : {}),
-                revision: (previous?.revision ?? 0) + 1,
+                revision: Math.max(0, previous?.revision ?? 0) + 1,
               },
             },
           };

@@ -14,6 +14,7 @@ import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/d
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { localizedModelName, localizedBrandName } from '@/lib/modelDisplayNames';
@@ -28,6 +29,7 @@ import { cn } from '@/lib/utils';
 import { providerViewToCustomProviderConfig, updateCustomProvider } from '@/lib/customProviders';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
+import { codexEffortDescription } from '@/components/new-chat/EffortQuickMenu';
 import { ModelCompatibilityNotice } from '@/components/new-chat/ModelCompatibilityNotice';
 import { MODEL_PROTOCOL_LABEL, MODEL_PROTOCOL_OPTIONS } from '@/lib/modelProtocolLabel';
 import { toast } from '@/lib/toast';
@@ -71,6 +73,7 @@ import {
   clampEffortToSupported,
   EFFORT_VALUES,
   isAgentSelectableModel,
+  isLoopbackProviderUrl,
   isOrganizationManagedProvider,
   modelProtocolComparison,
   openAiSpecializedModelDefaults,
@@ -83,6 +86,7 @@ import type {
   PiModelApi,
   ProviderView,
 } from '@cindy/model-providers';
+import { recognizedModelFamily } from '@cindy/model-providers/model-identity';
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
@@ -105,6 +109,10 @@ const AGENT_MARK: Record<AgentKind, (size: number) => ReactNode> = {
 };
 
 const EFFORT_ORDER = EFFORT_VALUES;
+
+function isDefaultOllamaEndpoint(url: string | undefined): boolean {
+  return isLoopbackProviderUrl(url) && new URL(url).port === '11434';
+}
 
 function formatExactTokens(tokens: number, locale: string): string {
   return tokens.toLocaleString(locale);
@@ -162,18 +170,19 @@ interface Props {
   paymentRequired: boolean;
 }
 
-function BoundByokEngineSupport({ provider, modelId }: { provider: ProviderView; modelId: string }) {
+function BoundByokEngineSupport({ provider, modelId, locked }: { provider: ProviderView; modelId: string; locked: boolean }) {
   const { t } = useTranslation();
   const engines = usePluginEngines();
-  const ready = provider.connected && !provider.suspended &&
+  const ready = !locked && provider.connected && !provider.suspended &&
     provider.byokPluginInstallState !== 'confirmation-required'
     ? matchingHostRoutedPluginHarnesses(engines, { providerId: provider.id, modelId, capabilities: {} }, null, provider)
       .find(engine => engine.boundByokModels !== undefined)
     : undefined;
-  const unavailable = ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
+  const unavailable = locked || ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
   const engine = ready ?? unavailable;
   const name = engine?.name || provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName');
-  const reason = ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
+  const reason = locked ? t('newChat.modelSelector.upstreamApplication.pluginSettingsLocked')
+    : ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
   return (
     <div role="group" aria-label={name} className="border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -223,6 +232,7 @@ export function ModelAdvancedDrawer({
   useModelVisibilityVersion();
   useProviderModelMemoryVersion();
   const source = useModelSettingsSource();
+  const dialog = useOptionalConfirmDialog();
   const isModelEnabled: typeof localIsModelEnabled = (...args) =>
     source ? source.isModelEnabled(...args) : localIsModelEnabled(...args);
   const isModelVisibilityCustomized: typeof localIsModelVisibilityCustomized = (...args) =>
@@ -328,16 +338,33 @@ export function ModelAdvancedDrawer({
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
   const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit, setSaving: (saving: boolean) => void) => {
-    let save: () => Promise<boolean>;
+    let save: () => Promise<boolean | void>;
     if (source) save = () => source.editModel(provider, agent, modelId, edit);
     else {
       const config = providerViewToCustomProviderConfig(provider);
       if (!applyCustomModelEdit(config, agent, modelId, edit)) return;
-      save = async () => (await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok;
+      save = async () => {
+        const owner = getDataOwnerGeneration();
+        const result = await updateCustomProvider(config, {}, { source: 'manual-settings' });
+        if (result.ok || !isDataOwnerGenerationCurrent(owner)) return;
+        if (result.confirmationRequired !== 'codex-image-generation-reload' || !dialog) return false;
+        const confirmed = await dialog.confirm({
+          layer: 'modal-nested',
+          title: t('settings.providers.custom.imageGenerationReload.title'),
+          description: t('settings.providers.custom.imageGenerationReload.description'),
+          confirmText: t('settings.providers.custom.imageGenerationReload.interrupt'),
+          cancelText: t('settings.providers.custom.imageGenerationReload.cancel'),
+        });
+        if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return;
+        return (await updateCustomProvider(config, {}, {
+          source: 'manual-settings',
+          codexImageGenerationRestartPolicy: 'interrupt',
+        })).ok;
+      };
     }
     setSaving(true);
     try {
-      if (!await save()) toast.error(t('settings.providers.custom.toast.saveFailed'));
+      if (await save() === false) toast.error(t('settings.providers.custom.toast.saveFailed'));
     } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
     finally { setSaving(false); }
   };
@@ -374,6 +401,17 @@ export function ModelAdvancedDrawer({
     : planDetails ? planDetails.contextWindowMax ?? 0
       : (contextModel ?? primaryModel)?.contextWindowMax
       ?? (primaryModel?.contextWindowVerified === true ? primaryModel.contextWindow : 0);
+  const savedWindowsDiffer = ctx.mixed && !isLocalRuntimeBetaProviderId(provider.id) && (() => {
+    if (!chatAgents.some((agent) => row!.byAgent[agent]!.contextWindowOverride !== undefined)) return false;
+    if (chatAgents.some((agent) => subscriptionPlanModelDetails(provider, agent, row!.byAgent[agent]!) !== undefined)) return false;
+    const windows = chatAgents.flatMap((agent) => {
+      const model = row!.byAgent[agent]!;
+      if (agent === 'codex' && model.contextWindowOverride === undefined) return [];
+      const window = model.contextWindowOverride ?? model.contextWindow;
+      return Number.isFinite(window) && window > 0 ? [window] : [];
+    });
+    return new Set(windows).size > 1;
+  })();
   const engineWindowReference = routeWindow > 0 ? routeWindow : defaultWindow;
   const effectiveLimit = ctx.limit ?? (defaultWindow > 0 ? defaultWindow : null);
   useEffect(() => {
@@ -403,10 +441,12 @@ export function ModelAdvancedDrawer({
     void ctx.reset();
   }, [ctx, defaultWindow, localConfigurationBlocked]);
 
-  const boundModelId = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
+  const boundModel = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
     ? provider.byokPluginModels?.find(model => model.id === row.id ||
-      row.avail.some(agent => row.byAgent[agent]?.id === model.id))?.id
+      row.avail.some(agent => row.byAgent[agent]?.id === model.id))
     : undefined;
+  const boundModelId = boundModel?.id;
+  const boundModelLocked = boundModel?.upstreamAccess?.state === 'requires_application';
 
   const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
     const isPlanModel = Boolean(agent && subscriptionPlanModelDetails(provider, agent, model));
@@ -546,7 +586,7 @@ export function ModelAdvancedDrawer({
               left={(
                 <Section id={providersSettings.modelEngines.targetId} title={t(providersSettings.modelEngines.titleKey)}
                   hint={t(providersSettings.modelEngines.descriptionKey)}>
-                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} />
+                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} locked={boundModelLocked} />
                 </Section>
               )}
               right={(
@@ -615,7 +655,10 @@ export function ModelAdvancedDrawer({
         : classifyVisionCapability(primaryModel.id);
   const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
     const details = subscriptionPlanModelDetails(provider, agent, candidate);
-    if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    if (details) {
+      if (!ignoreOverride && details.imageInputBaseline !== undefined) return details.imageInputBaseline;
+      return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    }
     return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
   };
   const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
@@ -636,6 +679,8 @@ export function ModelAdvancedDrawer({
       })).size > 1
     : !imageInputOverride.error && imageInputOverride.value === null && new Set(imageInputTargetDefaults).size > 1;
 
+  const primaryBrand = modelBrand(provider.byokMediaModels?.some(model => model.id === primaryModel.id)
+    ? { id: primaryModel.id.slice(primaryModel.id.indexOf('/') + 1) } : primaryModel);
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
@@ -749,6 +794,10 @@ export function ModelAdvancedDrawer({
   };
 
   const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
+  const usesLocalOllama = !source && (isLocalOllama || (provider.source === 'user' && chatAgents.length > 0 &&
+    chatAgents.every((agent) => isDefaultOllamaEndpoint(
+      row?.byAgent[agent]?.route?.baseUrl ?? provider.routing?.[agent]?.upstream,
+    ))));
 
   return (
     <>
@@ -822,7 +871,9 @@ export function ModelAdvancedDrawer({
                           const engineFast = details ? details.fast : model.supportsFastMode;
                           if (!supportsMillionContext && (ctx.limit === null || ctx.mixed) &&
                               engineWindow > 0 && (ctx.mixed || engineWindow !== engineWindowReference)) {
-                            notes.push(approxTokens(engineWindow));
+                            const approx = approxTokens(engineWindow);
+                            notes.push(savedWindowsDiffer && parseContextTokenInput(approx) !== engineWindow
+                              ? formatExactTokens(engineWindow, locale) : approx);
                           }
                           if (
                             engineFast === false && fastSupport === true
@@ -946,7 +997,7 @@ export function ModelAdvancedDrawer({
                           </div>
                         );
                       })}
-                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} />}
+                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} locked={boundModelLocked} />}
                       {visibilityCustomized && !paymentRequired && selectionAvailable && (
                         <ResetGroupButton
                           onClick={async () => {
@@ -985,6 +1036,17 @@ export function ModelAdvancedDrawer({
                           disabled: !efforts.includes(effort),
                         }))}
                       />
+                      {chatAgents.includes('codex') && currentEffort && (() => {
+                        const codexDesc = codexEffortDescription(t, 'codex', shownEfforts, currentEffort);
+                        return codexDesc ? (
+                          <p
+                            data-codex-effort-description
+                            className="mt-1.5 text-11 leading-[1.45] text-[var(--text-secondary)]"
+                          >
+                            {codexDesc}
+                          </p>
+                        ) : null;
+                      })()}
                       {mixedEfforts.length > 0 && (
                         <p className="mt-1.5 text-12 text-[var(--text-tertiary)]">
                           {t('settings.providers.models.advanced.effortMixed')}
@@ -1017,13 +1079,13 @@ export function ModelAdvancedDrawer({
                     const contextLimitPresets = !supportsMillionContext && presetDefaultWindow > 0 && routeWindow > 0
                       ? buildContextWindowBudgetOptions({ defaultWindow: presetDefaultWindow, maxWindow: routeWindow })
                       : [];
-                    const isGptContextHint = /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id)
+                    const isGptContextHint = recognizedModelFamily(primaryModel.id) === 'openai' && /^gpt-/.test(primaryModel.id.split('/').at(-1)!)
                       && provider.source !== 'user'
                       && ['openai', 'xd'].includes(provider.id);
                     const isClaudeContextHint = !isGptContextHint
                       && presetDefaultWindow > 0
                       && routeWindow > presetDefaultWindow
-                      && (primaryModel.group === 'anthropic' || /^(?:anthropic\/)?claude-/i.test(primaryModel.id));
+                      && (primaryModel.group === 'anthropic' || recognizedModelFamily(primaryModel.id) === 'anthropic');
                     return (
                     <Section
                       id={providersSettings.modelContextLimit.targetId}
@@ -1142,17 +1204,22 @@ export function ModelAdvancedDrawer({
                               )}
                             >
                               {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
-                                tokens: formatExactTokens(
+                                tokens: savedWindowsDiffer && (!ctxDirtyRef.current || ctxInvalid) ? '—' : formatExactTokens(
                                   !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
                                   locale,
                                 ),
                               })}
                             </span>
                           </div>
+                          {usesLocalOllama && (ctx.isCustomized || ctxDirtyRef.current) && (
+                            <p className="mt-1.5 text-11 leading-[1.5] text-[var(--text-secondary)]">
+                              {t('settings.providers.models.advanced.contextLimitOllamaNote')}
+                            </p>
+                          )}
                           {(ctxInvalid || ctx.error || ctx.mixed) && (
                             <p role="status" className="mt-1.5 text-12 text-[var(--warning-fg)]">
                               {t(
-                                `settings.providers.models.advanced.${ctxInvalid ? 'contextInvalid' : ctx.error ? 'contextWriteFailed' : 'contextMixed'}`,
+                                ctxInvalid ? 'settings.providers.models.advanced.contextInvalid' : ctx.errorKey ?? 'settings.providers.models.advanced.contextMixed',
                                 { min: formatExactTokens(minimumContextK * 1000, locale), max: formatExactTokens(maximumContext, locale) },
                               )}
                             </p>
@@ -1167,6 +1234,7 @@ export function ModelAdvancedDrawer({
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
+                          includesCodex={chatAgents.includes('codex')}
                           disabled={paymentRequired || localConfigurationBlocked}
                           onChange={ctx.setCompaction} />
                       )}
@@ -1404,9 +1472,9 @@ export function ModelAdvancedDrawer({
                     <Row label={t('settings.providers.models.advanced.modelId')}>
                       <code className="select-text break-all text-12">{primaryModel.id}</code>
                     </Row>
-                    {modelBrand(primaryModel) && (
+                    {primaryBrand && (
                       <Row label={t('settings.providers.models.management.brand')} muted>
-                        {localizedBrandName(modelBrand(primaryModel)!, t)}
+                        {localizedBrandName(primaryBrand, t)}
                       </Row>
                     )}
                     {!planDetails && primaryModel.status && primaryModel.status !== 'active' && (

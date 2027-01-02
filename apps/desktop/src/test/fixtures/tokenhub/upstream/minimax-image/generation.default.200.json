@@ -1,0 +1,15 @@
+{
+  "created": 1797833085,
+  "data": [
+    {
+      "revised_prompt": "The image is a professional studio still-life photograph featuring a single, glossy red apple placed centrally on a smooth white tabletop. The composition is clean and minimalist, utilizing a seamless white background that blends into the table surface to create an infinity cove effect. The apple sits slightly to the left of the exact center to balance the lighting and shadow. It has a rich, vibrant red skin with subtle yellow undertones, a deep dimple near the top, and a short brown stem topped with a single small green leaf resting on its left side. Small clear water droplets cling to the apple's surface, catching the studio light and emphasizing its freshness. The lighting is a soft, diffused studio setup originating from the upper left, casting a bright, sharp catchlight on the upper-left curve of the apple and a soft gray shadow to the right and slightly behind it. The white table has a slight matte finish that creates a gentle reflection directly underneath the apple. The overall aesthetic is elegant and polished, with a high-contrast focus on the fruit against the bright, uncluttered environment.",
+      "size": "4096x4096",
+      "url": "https://aigc-output-image-1326893053.cos.ap-guangzhou.myqcloud.com/1000000000/1000000000-minimax_image_h3_highspeed-00000000000000000000000000000002_0.jpg"
+    }
+  ],
+  "output_format": "jpeg",
+  "request_id": "00000000-0000-4000-8000-000000000004",
+  "tokenhub_usage": {
+    "total_tokens": 84643
+  }
+}

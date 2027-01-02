@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { valueHash } from '../uploader.js';
+import { COMPANION_SESSION_CLEAR_KEY, valueHash } from '../uploader.js';
 import { materializeCompanion } from '../materialize.js';
 import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
+import { tryBeginSessionWrite } from '../../maker-ipc/clearSessionBoundary.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPANION_CLOUD_VERSION, parseCompanionCloudRemoteActionResult } from '@cindy/device-link';
 import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors.js';
@@ -178,6 +179,22 @@ it('retries the same pending mirror batch after the account cooldown without adv
 });
 
 describe('private report recovery', () => {
+  it('does not refill a cleared conversation from the overlap on the next private report', async () => {
+    const latest = { id: 'old', role: 'user', content: 'old', clientId: 'old', agentMeta: null, createdAt: 90 };
+    const t = setup({ home: 'desk', latestRows: async () => [latest], handler: route => {
+      if (route === '/conversations') return { id: ROOM };
+      if (route.includes('/messages?')) return [100, 101].map(at => ({
+        id: String(at), seq: String(at), authorId: 'actor-1', createdAt: new Date(at).toISOString(),
+        content: [{ type: 'text', text: String(at) }],
+      }));
+      throw new Error('Unexpected report route');
+    } });
+    t.local.rows.push(latest);
+    await t.local.host.applySessionClearedAt('session-1', 100, { assertCurrent: () => undefined });
+    expect(await t.runtime.receivePrivateReport('bot_mia')).toBe(true);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['old', 'cloud-history:101']);
+  });
+
   it('retries a failed local import into the canonical chat without duplicating the report or marking read', async () => {
     const report = { id: 'report-1', seq: '1', authorId: 'actor-1', origin: 'bot', createdAt: '2026-10-29T06:00:00Z', content: [{ type: 'text', text: 'A pending confirmation' }] };
     const t = setup({ home: 'desk', handler: route => {
@@ -1051,6 +1068,123 @@ describe('reconcile', () => {
 });
 
 describe('transfer', () => {
+  it('can hand over without a history reader only when there is no canonical conversation', async () => {
+    let session: string | null = 'session-1';
+    const t = setup({ home: 'desk', devices: [device('laptop')], canonicalSession: async () => session });
+    delete t.host.materializer;
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'NOT_ENABLED' });
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    session = null;
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('excludes only the canonical clear while committing a home change and releases it on failure', async () => {
+    const t = setup({ home: 'desk', devices: [device('laptop')], values: [],
+      handler: (route, method) => {
+        if (route === '/preferences') return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+        if (route === '/conversations') return { id: ROOM };
+        if (method === 'PATCH') {
+          expect(tryBeginSessionWrite('session-1', 'clear')).toBeNull();
+          const other = tryBeginSessionWrite('other', 'clear');
+          expect(other).toBeTypeOf('function');
+          other?.();
+          throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'tablet' });
+        }
+        throw new Error('Unexpected request');
+      } });
+    const clear = tryBeginSessionWrite('session-1', 'clear');
+    try {
+      expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'BUSY' });
+      expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    } finally { clear?.(); }
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toMatchObject({ ok: false, code: 'HOME_CONFLICT' });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+    const retry = tryBeginSessionWrite('session-1', 'clear');
+    expect(retry).toBeTypeOf('function');
+    retry?.();
+  });
+
+  it('keeps the home when a clear commits during the final profile read and publishes it on retry', async () => {
+    const reading = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const values: Array<{ key: string; value: unknown }> = [];
+    const t = setup({ home: 'desk', devices: [device('laptop')], values,
+      handler: async (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          reading.resolve();
+          await resume.promise;
+          return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+        }
+        if (route === '/preferences' && method === 'POST') return { revision: 1 };
+        if (route === '/conversations') return { id: ROOM };
+        if (method === 'PATCH') return {};
+        throw new Error('Unexpected request');
+      } });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.prefsSeeded = true; });
+    const moving = t.runtime.transfer('bot_mia', 'laptop');
+    await reading.promise;
+    await t.local.host.applySessionClearedAt('session-1', 300, { assertCurrent: () => undefined });
+    values.push({ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 300 } });
+    resume.resolve();
+    expect(await moving).toEqual({ ok: false, code: 'BUSY' });
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+    expect(t.state.bot('bot_mia')?.prefs[COMPANION_SESSION_CLEAR_KEY]?.clearedAtMs).toBe(300);
+  });
+
+  it('keeps the original home if the clear revision still conflicts after rereading', async () => {
+    const key = COMPANION_SESSION_CLEAR_KEY;
+    const t = setup({ home: 'desk', devices: [device('laptop')], values: [{ key, value: { clearedAtMs: 300 } }],
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+        if (route === '/preferences' && method === 'POST') throw rejection(409, 'REVISION_CONFLICT', { revision: 2 });
+        if (route === '/conversations') return { id: ROOM };
+        throw new Error('Unexpected request');
+      } });
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toMatchObject({ ok: false });
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST').map(call => call.data)).toEqual([
+      expect.objectContaining({ key, expectedRevision: 0 }),
+      expect.objectContaining({ key, expectedRevision: 2 }),
+    ]);
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(t.state.bot('bot_mia')?.prefs[COMPANION_SESSION_CLEAR_KEY]?.clearedAtMs).toBeUndefined();
+  });
+
+  it('hands off a confirmed clear to the same actor before changing homes, even with an empty room', async () => {
+    const key = COMPANION_SESSION_CLEAR_KEY;
+    const value = { clearedAtMs: 1234 };
+    const prefs = new Map<string, unknown>([['companion.profile.v1', MIA]]);
+    const handler: ApiHandler = (route, method, data, actorId) => {
+      if (route === '/preferences') {
+        expect(actorId).toBe('actor-1');
+        if (method === 'GET') return [...prefs].map(([key, value]) => ({ key, value, revision: 1 }));
+        const row = data as { key: string; value: unknown };
+        prefs.set(row.key, row.value);
+        return { revision: 1 };
+      }
+      if (route === '/conversations') return { id: ROOM };
+      if (route.includes('/messages?')) return [];
+      if (method === 'PATCH') {
+        expect(prefs.get(key)).toEqual(value);
+        return {};
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+    const from = setup({ home: 'desk', devices: [device('laptop')], values: [{ key, value }], handler });
+    try {
+      expect(await from.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+    } finally { from.runtime.dispose(); }
+    const to = setup({ home: 'laptop', selfDeviceId: 'laptop', handler });
+    to.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    to.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
+    await to.runtime.reconcile([]);
+    await vi.waitFor(() => expect(to.state.isDemoted('bot_mia')).toBe(false));
+    expect(await to.local.host.sessionClearedAt('session-1')).toBe(value.clearedAtMs);
+    expect(to.local.host.insertHistory).not.toHaveBeenCalled();
+    expect(to.local.host.rebuildContext).toHaveBeenCalledOnce();
+  });
+
   it('flushes uploads and the mirror before moving the home, then demotes locally', async () => {
     const t = setup({ home: 'desk', devices: [device('laptop')] });
     expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
@@ -1141,6 +1275,21 @@ describe('transfer', () => {
     expect(await failing.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'FAILED' });
     expect(failing.calls.some(call => call.method === 'PATCH')).toBe(false);
     expect(failing.state.isDemoted('bot_mia')).toBe(false);
+  });
+
+  it.each([
+    [400, 'FAILED'],
+    [422, 'FAILED'],
+    [408, 'OFFLINE'],
+    [429, 'OFFLINE'],
+    [503, 'OFFLINE'],
+  ] as const)('reports a profile sync response of %i as %s without moving the home', async (status, code) => {
+    const syncProfile = vi.fn(async () => { throw rejection(status, 'REQUEST_FAILED'); });
+    const t = setup({ home: 'desk', devices: [device('laptop')], syncProfile });
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code });
+    expect(syncProfile).toHaveBeenCalledWith('bot_mia');
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
   });
 
   it('uploads an edit made while the name and avatar were being published, before moving the home', async () => {
@@ -1840,6 +1989,246 @@ describe('retire', () => {
     await t.runtime.retire('bot_mia');
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
+
+  it('conditionally retires an unassigned cloud actor and aborts if another computer claims it first', async () => {
+    const unassigned = setup({ home: null });
+    await unassigned.runtime.retire('bot_mia');
+    expect(unassigned.calls.filter(call => call.method === 'PATCH')).toEqual([
+      expect.objectContaining({
+        route: '/actors/actor-1',
+        method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: null },
+      }),
+    ]);
+    expect(unassigned.actors[0]!.disabled).toBe(true);
+
+    const raced = setup({
+      home: null,
+      handler: (_route, method) => {
+        if (method === 'PATCH') throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'laptop' });
+        return [];
+      },
+    });
+    await raced.runtime.retire('bot_mia');
+    expect(raced.actors[0]!.disabled).toBeFalsy();
+    expect(raced.actors[0]!.homeDeviceId).toBe('laptop');
+    expect(raced.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
+    expect(raced.refresh).toHaveBeenCalled();
+
+    const colliding = setup({ home: null });
+    colliding.actors.unshift({
+      id: 'bot_mia',
+      kind: 'bot',
+      externalId: 'bot_other',
+      name: 'Other',
+      homeDeviceId: null,
+    });
+    await colliding.runtime.retire('bot_mia');
+    expect(colliding.calls.filter(call => call.method === 'PATCH')).toEqual([
+      expect.objectContaining({
+        route: '/actors/actor-1',
+        method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: null },
+      }),
+    ]);
+    expect(colliding.actors[0]!.disabled).toBeFalsy();
+    expect(colliding.actors[1]!.disabled).toBe(true);
+
+    const replaced = setup({ home: null });
+    replaced.actors[0]!.id = 'actor-replacement';
+    replaced.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    await replaced.runtime.retire('bot_mia', { expectedActorId: 'actor-1' });
+    expect(replaced.calls.filter(call => call.method === 'PATCH')).toHaveLength(0);
+    expect(replaced.actors[0]!.disabled).toBeFalsy();
+    expect(replaced.state.bot('bot_mia')?.retirePending).toBeUndefined();
+  });
+
+  it('persists and retries unassigned retirement after transient patch failures, including across restart', async () => {
+    let failPatch = true;
+    const first = setup({
+      home: null,
+      handler: (_route, method, data) => {
+        if (failPatch && method === 'PATCH' && (data as { disabled?: boolean }).disabled) throw rejection(503, 'UNAVAILABLE');
+        return {};
+      },
+    });
+    await expect(first.runtime.retire('bot_mia', { keepLocalProject: true })).rejects.toThrow('UNAVAILABLE');
+    const savedAfterFailure = first.files.get('state.json');
+    expect(JSON.parse(savedAfterFailure!).bots.bot_mia).toMatchObject({
+      actorId: 'actor-1',
+      retirePending: true,
+      retireDisposition: 'keep_project',
+      retireUnassigned: true,
+    });
+    expect(first.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
+    first.runtime.dispose();
+
+    failPatch = false;
+    const restarted = setup({ home: null, savedState: savedAfterFailure });
+    restarted.runtime.reconcile([]);
+    await vi.waitFor(() => expect(restarted.actors[0]!.disabled).toBe(true));
+    expect(restarted.calls.filter(call => call.method !== 'GET')).toEqual([
+      expect.objectContaining({
+        route: '/actors/actor-1',
+        method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: null },
+      }),
+      expect.objectContaining({
+        route: '/preferences',
+        method: 'POST',
+        data: {
+          operationId: 'companion.deleted.v2:actor-1',
+          key: 'companion.deleted.v2:actor-1',
+          expectedRevision: 0,
+          value: { actorId: 'actor-1', disposition: 'keep_project' },
+        },
+      }),
+    ]);
+    expect(restarted.state.bot('bot_mia')?.retirePending).toBeUndefined();
+    expect(restarted.state.bot('bot_mia')?.retireDisposition).toBeUndefined();
+    expect(restarted.state.bot('bot_mia')?.retireUnassigned).toBeUndefined();
+
+    failPatch = true;
+    const second = setup({
+      home: null,
+      handler: (_route, method, data) => {
+        if (failPatch && method === 'PATCH' && (data as { disabled?: boolean }).disabled) throw rejection(503, 'UNAVAILABLE');
+        return {};
+      },
+    });
+    await expect(second.runtime.retire('bot_mia')).rejects.toThrow('UNAVAILABLE');
+    expect(second.state.bot('bot_mia')).toMatchObject({
+      retirePending: true,
+      retireDisposition: 'purge',
+      retireUnassigned: true,
+    });
+    failPatch = false;
+    second.runtime.reconcile([]);
+    await vi.waitFor(() => expect(second.actors[0]!.disabled).toBe(true));
+    expect(second.calls.filter(call => call.method === 'PATCH')).toEqual([
+      expect.objectContaining({
+        route: '/actors/actor-1',
+        method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: null },
+      }),
+      expect.objectContaining({
+        route: '/actors/actor-1',
+        method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: null },
+      }),
+    ]);
+    expect(second.state.bot('bot_mia')?.retirePending).toBeUndefined();
+    expect(second.state.bot('bot_mia')?.retireUnassigned).toBeUndefined();
+  });
+
+  it('drops pending unassigned retirement when any device claims the companion before or during retry without writing a marker', async () => {
+    let failPatch = true;
+    const claimedBeforeRetry = setup({
+      home: null,
+      handler: (_route, method, data) => {
+        if (failPatch && method === 'PATCH' && (data as { disabled?: boolean }).disabled) throw rejection(503, 'UNAVAILABLE');
+        return {};
+      },
+    });
+    await expect(claimedBeforeRetry.runtime.retire('bot_mia')).rejects.toThrow('UNAVAILABLE');
+    expect(claimedBeforeRetry.state.bot('bot_mia')?.retireUnassigned).toBe(true);
+    failPatch = false;
+    claimedBeforeRetry.actors[0]!.homeDeviceId = 'laptop';
+    claimedBeforeRetry.runtime.reconcile([]);
+    expect(claimedBeforeRetry.state.bot('bot_mia')?.retirePending).toBeUndefined();
+    expect(claimedBeforeRetry.state.bot('bot_mia')?.retireDisposition).toBeUndefined();
+    expect(claimedBeforeRetry.state.bot('bot_mia')?.retireUnassigned).toBeUndefined();
+    expect(claimedBeforeRetry.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+    expect(claimedBeforeRetry.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
+    expect(claimedBeforeRetry.actors[0]!.disabled).toBeFalsy();
+
+    let patchAttempts = 0;
+    const claimedDuringRetry = setup({
+      home: null,
+      handler: (_route, method, data) => {
+        if (method === 'PATCH' && (data as { disabled?: boolean }).disabled) {
+          patchAttempts += 1;
+          if (patchAttempts === 1) throw rejection(503, 'UNAVAILABLE');
+          throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'laptop' });
+        }
+        return {};
+      },
+    });
+    await expect(claimedDuringRetry.runtime.retire('bot_mia')).rejects.toThrow('UNAVAILABLE');
+    claimedDuringRetry.runtime.reconcile([]);
+    await vi.waitFor(() => expect(claimedDuringRetry.state.bot('bot_mia')?.retirePending).toBeUndefined());
+    expect(claimedDuringRetry.state.bot('bot_mia')?.retireUnassigned).toBeUndefined();
+    expect(claimedDuringRetry.actors[0]!.homeDeviceId).toBe('laptop');
+    expect(claimedDuringRetry.actors[0]!.disabled).toBeFalsy();
+    expect(claimedDuringRetry.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
+    expect(claimedDuringRetry.refresh).toHaveBeenCalled();
+  });
+
+  it('persists and retries the deletion marker across restart when an unassigned disable patch succeeds but marker write fails', async () => {
+    let failMarker = true;
+    const first = setup({
+      home: null,
+      handler: (route, method) => {
+        if (failMarker && route === '/preferences' && method === 'POST') throw rejection(503, 'UNAVAILABLE');
+        return {};
+      },
+    });
+    await expect(first.runtime.retire('bot_mia', { keepLocalProject: true })).rejects.toThrow('UNAVAILABLE');
+    expect(first.actors[0]!.disabled).toBe(true);
+    const savedState = first.files.get('state.json');
+    expect(JSON.parse(savedState!).bots.bot_mia).toMatchObject({
+      actorId: 'actor-1',
+      retireDisposition: 'keep_project',
+      retireMarkerPending: true,
+    });
+    expect(JSON.parse(savedState!).bots.bot_mia.retirePending).toBeUndefined();
+    expect(JSON.parse(savedState!).bots.bot_mia.retireUnassigned).toBeUndefined();
+    first.runtime.dispose();
+
+    failMarker = false;
+    const restarted = setup({ home: null, savedState });
+    restarted.actors[0]!.disabled = true;
+    restarted.runtime.reconcile([]);
+    await vi.waitFor(() => expect(restarted.state.bot('bot_mia')?.retireMarkerPending).toBeUndefined());
+    expect(restarted.calls.filter(call => call.method !== 'GET')).toEqual([
+      expect.objectContaining({
+        route: '/preferences',
+        method: 'POST',
+        data: {
+          operationId: 'companion.deleted.v2:actor-1',
+          key: 'companion.deleted.v2:actor-1',
+          expectedRevision: 0,
+          value: { actorId: 'actor-1', disposition: 'keep_project' },
+        },
+      }),
+    ]);
+    expect(restarted.state.bot('bot_mia')?.retireDisposition).toBeUndefined();
+
+    const lostResponse = setup({ home: null });
+    lostResponse.state.update('bot_mia', 'actor-1', entry => {
+      entry.retirePending = true;
+      entry.retireDisposition = 'keep_project';
+      entry.retireUnassigned = true;
+    });
+    lostResponse.actors[0]!.disabled = true;
+    lostResponse.runtime.reconcile([]);
+    await vi.waitFor(() => expect(lostResponse.state.bot('bot_mia')?.retireMarkerPending).toBeUndefined());
+    expect(lostResponse.calls.filter(call => call.method !== 'GET')).toEqual([
+      expect.objectContaining({
+        route: '/preferences',
+        method: 'POST',
+        data: {
+          operationId: 'companion.deleted.v2:actor-1',
+          key: 'companion.deleted.v2:actor-1',
+          expectedRevision: 0,
+          value: { actorId: 'actor-1', disposition: 'keep_project' },
+        },
+      }),
+    ]);
+    expect(lostResponse.state.bot('bot_mia')?.retirePending).toBeUndefined();
+    expect(lostResponse.state.bot('bot_mia')?.retireDisposition).toBeUndefined();
+    expect(lostResponse.state.bot('bot_mia')?.retireUnassigned).toBeUndefined();
+  });
 });
 
 describe('review fixes', () => {
@@ -1949,6 +2338,57 @@ describe('installation guard', () => {
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
     expect(t.state.bot('bot_mia')?.retirePending).toBeUndefined();
 
+    const unassignedOtherInstall = setup({
+      home: null,
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: 'companion.install.v1', value: { installationId: 'install-b', deviceId: 'desk' }, revision: 1 }];
+        }
+        return {};
+      },
+    });
+    await unassignedOtherInstall.runtime.retire('bot_mia');
+    expect(unassignedOtherInstall.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(unassignedOtherInstall.state.bot('bot_mia')?.retirePending).toBeUndefined();
+    expect(unassignedOtherInstall.state.bot('bot_mia')?.retireUnassigned).toBeUndefined();
+
+    const unassignedRetryOtherInstall = setup({
+      home: null,
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: 'companion.install.v1', value: { installationId: 'install-b', deviceId: 'desk' }, revision: 1 }];
+        }
+        return {};
+      },
+    });
+    unassignedRetryOtherInstall.state.update('bot_mia', 'actor-1', entry => {
+      entry.retirePending = true;
+      entry.retireDisposition = 'purge';
+      entry.retireUnassigned = true;
+    });
+    unassignedRetryOtherInstall.runtime.reconcile([]);
+    await vi.waitFor(() => expect(unassignedRetryOtherInstall.state.bot('bot_mia')?.retirePending).toBeUndefined());
+    expect(unassignedRetryOtherInstall.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(unassignedRetryOtherInstall.state.bot('bot_mia')?.retireUnassigned).toBeUndefined();
+
+    const unassignedClaimedByOtherDevice = setup({
+      home: null,
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: 'companion.install.v1', value: { installationId: 'install-laptop', deviceId: 'laptop' }, revision: 1 }];
+        }
+        if (method === 'PATCH') throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'laptop' });
+        return {};
+      },
+    });
+    await unassignedClaimedByOtherDevice.runtime.retire('bot_mia');
+    expect(unassignedClaimedByOtherDevice.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
+    expect(unassignedClaimedByOtherDevice.actors[0]!.homeDeviceId).toBe('laptop');
+    expect(unassignedClaimedByOtherDevice.state.bot('bot_mia')?.retirePending).toBeUndefined();
+
     const mine = guarded(null);
     await mine.runtime.retire('bot_mia');
     expect(mine.calls.filter(call => call.method === 'PATCH')).toEqual([expect.objectContaining({ data: expect.objectContaining({ disabled: true }) })]);
@@ -1988,6 +2428,102 @@ describe('installation guard', () => {
     expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
     expect(demotedAtClaim).toBe(true);
     expect(t.state.isDemoted('bot_mia')).toBe(false);
+  });
+
+  it('does not reuse a concurrent mine check when take-over loses the installation claim CAS', async () => {
+    const claimPost = Promise.withResolvers<{ revision: number }>();
+    const background = fakeApi(() => [
+      { key: 'companion.install.v1', value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 },
+    ]);
+    const t = setup({
+      home: 'laptop',
+      installationId: 'install-a',
+      backgroundIdentityApi: background.api,
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key: 'companion.install.v1', value: { installationId: 'install-b', deviceId: 'desk' }, revision: 1 },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST' && (data as { key?: string }).key === 'companion.install.v1') {
+          return claimPost.promise;
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        if (method === 'PATCH') return {};
+        return {};
+      },
+    });
+
+    const taking = t.runtime.takeOver('bot_mia');
+    await vi.waitFor(() => expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string }).key === 'companion.install.v1')).toBe(true));
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia')).toBe(true);
+
+    claimPost.reject(rejection(409, 'REVISION_CONFLICT', { revision: 2 }));
+    expect(await taking).toEqual({ ok: false, code: 'FAILED' });
+    expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', expect.objectContaining({
+      action: 'takeOver',
+      botId: 'bot_mia',
+      code: 'INSTALL_CLAIM_LOST',
+      stage: 'install-claim',
+    }));
+    expect(t.runtime.installConfirmed('bot_mia')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.local.host.createProfile).not.toHaveBeenCalled();
+  });
+
+  it('does not let a late take-over claim response overwrite an already-settled ownership conflict', async () => {
+    const claimPost = Promise.withResolvers<{ revision: number }>();
+    let owner = 'install-b';
+    const background = fakeApi(() => [
+      { key: 'companion.install.v1', value: { installationId: owner, deviceId: 'desk' }, revision: 3 },
+    ]);
+    const t = setup({
+      home: 'laptop',
+      installationId: 'install-a',
+      backgroundIdentityApi: background.api,
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key: 'companion.install.v1', value: { installationId: owner, deviceId: 'desk' }, revision: 1 },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST' && (data as { key?: string }).key === 'companion.install.v1') {
+          return claimPost.promise;
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        if (method === 'PATCH') return {};
+        return {};
+      },
+    });
+
+    const taking = t.runtime.takeOver('bot_mia');
+    await vi.waitFor(() => expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string }).key === 'companion.install.v1')).toBe(true));
+
+    owner = 'install-b';
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+
+    claimPost.resolve({ revision: 2 });
+    expect(await taking).toEqual({ ok: false, code: 'FAILED' });
+    expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', expect.objectContaining({
+      action: 'takeOver',
+      botId: 'bot_mia',
+      code: 'INSTALL_CLAIM_LOST',
+      stage: 'install-claim',
+    }));
+    expect(t.runtime.installConfirmed('bot_mia')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.local.host.createProfile).not.toHaveBeenCalled();
   });
 
   it('claims an unclaimed companion for this installation and then syncs it', async () => {
@@ -2053,6 +2589,73 @@ describe('installation guard', () => {
       && (call.data as { key?: string; value?: unknown }).key === 'companion.install.v1'
       && JSON.stringify((call.data as { value: unknown }).value) === JSON.stringify({ installationId: 'install-a', deviceId: 'desk' }))).toBe(true);
     expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+  });
+
+  it('aborts repairOwnProfile when its installation check is superseded by a background recheck after takeover', async () => {
+    vi.useFakeTimers();
+    const repairRead = Promise.withResolvers<unknown>();
+    const recheckRead = Promise.withResolvers<unknown>();
+    const brokenProfile = { ...MIA, soul: 'x'.repeat(12001) };
+    let installReads = 0;
+    const t = setup({
+      home: 'desk',
+      installationId: 'install-a',
+      handler: (route, method, data, actorId) => {
+        if (route === '/preferences' && method === 'GET') {
+          if (actorId === 'actor-1') {
+            installReads += 1;
+            if (installReads === 1) {
+              return [
+                { key: 'companion.profile.v1', revision: 1, value: brokenProfile },
+                { key: 'companion.install.v1', revision: 1, value: { installationId: 'install-a', deviceId: 'desk' } },
+              ];
+            }
+            if (installReads === 2 || installReads === 3) {
+              return [{ key: 'companion.profile.v1', revision: 1, value: brokenProfile }];
+            }
+            if (installReads === 4) return repairRead.promise;
+            if (installReads === 5) return recheckRead.promise;
+          }
+          return [
+            { key: 'companion.profile.v1', revision: 1, value: brokenProfile },
+            { key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST') return { revision: ((data as { expectedRevision?: number }).expectedRevision ?? 0) + 1 };
+        return {};
+      },
+    });
+    t.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    t.host.materializer!.backupProfileSource = vi.fn(async () => undefined);
+    const repairWrite = vi.fn(async () => undefined);
+    Object.assign(t.host, { repairProfileSources: repairWrite });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+    if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+    const saving = t.runtime.repairProfile('bot_mia', {
+      action: 'save',
+      token: opened.draft.token,
+      values: { identitySource: 'corrected' },
+    });
+    await vi.waitFor(() => expect(installReads).toBe(4));
+
+    vi.setSystemTime(Date.now() + 121_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(installReads).toBe(5);
+
+    repairRead.resolve([{ key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } }]);
+    expect(await saving).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+    expect(repairWrite).not.toHaveBeenCalled();
+
+    recheckRead.resolve([{ key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
   });
 });
 
@@ -2140,7 +2743,9 @@ describe('offline companion deletion and disposition convergence', () => {
 
   it('parses legacy string, object, disposition preference, and actor hint deletion markers', async () => {
     const apiFor = (prefs: Array<{ key: string; value: unknown }>) =>
-      fakeApi((route, method) => (route === '/preferences' && method === 'GET' ? prefs : {})).api;
+      fakeApi((route, method) => (route === '/preferences' && method === 'GET'
+        ? prefs.map((pref, index) => ({ revision: index + 1, ...pref }))
+        : {})).api;
 
     expect(await readCompanionDeletionMarker(
       apiFor([{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }]),
@@ -2185,7 +2790,7 @@ describe('offline companion deletion and disposition convergence', () => {
     const { api } = fakeApi((route, method) => {
       if (route !== '/preferences' || method !== 'GET') return {};
       if (++reads === 3) throw unavailable;
-      return [{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }];
+      return [{ key: 'companion.deleted.v1:actor-1', value: 'actor-1', revision: 1 }];
     });
     await expect(readCompanionDeletionMarker(api, 'actor-1')).rejects.toBe(unavailable);
   });

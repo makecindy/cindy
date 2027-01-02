@@ -241,6 +241,10 @@
       "value": "止"
     },
     {
+      "name": "stopping",
+      "value": "方止…"
+    },
+    {
       "name": "resume",
       "value": "續佇列"
     },
@@ -458,7 +462,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "差事畢之告"
+      "value": "任務與交談之告"
     },
     {
       "name": "last_input",
@@ -1421,6 +1425,14 @@
       "value": "回車"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "退格"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "切遠端輸入法"
+    },
+    {
       "name": "task_desktop_text",
       "value": "輸字於主機"
     },
@@ -2336,13 +2348,24 @@
       "name": "feedback_duplicate_picture",
       "value": "稿中已有此圖"
     },
+    {"name": "feedback_resume_neutral", "value": "復連"},
+    {"name": "feedback_resume_succeeded", "value": "已復連"},
+    {"name": "feedback_resume_failed", "value": "復連未成"},
     {
       "name": "feedback_action_unavailable",
       "value": "此機或此事不可行此舉"
     },
     {
       "name": "feedback_push_enabled",
-      "value": "任務通知已啟"
+      "value": "任務與交談之告皆啟"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "惟任務之告已啟，交談之告暫不可用"
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "惟交談之告已啟，任務之告暫不可用"
     },
     {
       "name": "feedback_push_signature",
@@ -2487,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "俟送達之驗"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "止令未達彼機，差事或猶在行"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "此請已逾期，或彼端已處之"
     },
     {
       "name": "feedback_send_not_received",
@@ -3275,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "止此共議"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "另啟差事，今之草稿與附件將棄。仍啟乎？"
     },
     {
       "name": "guest_leave_confirm",

@@ -37,6 +37,37 @@ const discoveredProjectSkill: UnifiedCommand = {
   runtimeStatus: 'discovered',
 };
 
+it('measures each panel scroll once and preserves positioning after the row moves', () => {
+  const command: UnifiedCommand = { kind: 'agent-builtin', name: 'compact', description: 'Summary' };
+  const { container } = render(
+    <SlashCommandPalette
+      query=""
+      commands={[command]}
+      focusedIndex={0}
+      onFocusedIndexChange={vi.fn()}
+      onSelect={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const row = screen.getByRole('button', { name: 'compact' });
+  const panel = row.parentElement!;
+  const tip = screen.getByText('Summary').parentElement!;
+  expect(container.contains(tip)).toBe(false);
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 70, 320, 360));
+  const measure = vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(18, 210, 302, 36));
+  fireEvent.scroll(panel, { target: { scrollTop: 20 } });
+  expect(tip.style.top).toBe('204px');
+  expect(measure).toHaveBeenCalledTimes(1);
+  measure.mockReturnValue(new DOMRect(18, 202, 302, 36));
+  fireEvent.scroll(tip, { target: { scrollTop: 16 } });
+  expect(tip.style.top).toBe('196px');
+  measure.mockClear();
+  measure.mockReturnValue(new DOMRect(18, 190, 302, 36));
+  fireEvent.scroll(panel, { target: { scrollTop: 40 } });
+  expect(tip.style.top).toBe('184px');
+  expect(measure).toHaveBeenCalledTimes(1);
+});
+
 describe('SlashCommandPalette project Skill rows', () => {
   it('opens details from the portaled information panel without inserting the Skill', () => {
     const command: UnifiedCommand = { ...discoveredProjectSkill, path: '/repo/.pi/skills/demo/SKILL.md' };
@@ -248,6 +279,32 @@ describe('SlashCommandPalette project Skill rows', () => {
 });
 
 describe('SlashCommandPalette command sources', () => {
+  it('localizes only the registry issue tooltip and selects the original command', () => {
+    const registry = new DesktopCommandRegistry();
+    registry.register({ name: 'issue', description: 'File feedback', execute: () => undefined });
+    const commands = registry.list();
+    const onSelect = vi.fn();
+    render(<SlashCommandPalette query="issue" commands={commands} focusedIndex={0}
+      onFocusedIndexChange={vi.fn()} onSelect={onSelect} onClose={vi.fn()} />);
+
+    expect(screen.getByText('commandPalette.issueDescription')).toBeTruthy();
+    expect(screen.queryByText('File feedback')).toBeNull();
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'issue Cindy' }));
+    expect(onSelect).toHaveBeenCalledWith(commands[0]);
+  });
+
+  it.each([
+    { kind: 'agent-skill', name: 'issue', description: 'My issue workflow', source: 'skill', scope: 'user' },
+    { kind: 'agent-builtin', name: 'issue', description: 'Agent issue command' },
+    { kind: 'desktop', name: 'issue', description: 'Plugin issue command', meta: 'Plugin' },
+  ] satisfies UnifiedCommand[])('preserves the original $kind description for another issue command', (command) => {
+    render(<SlashCommandPalette query="issue" commands={[command]} focusedIndex={0}
+      onFocusedIndexChange={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} />);
+
+    expect(screen.getByText(command.description)).toBeTruthy();
+    expect(screen.queryByText('commandPalette.issueDescription')).toBeNull();
+  });
+
   it('labels registry commands Cindy while preserving every other source label', () => {
     const registry = new DesktopCommandRegistry();
     registry.register({ name: 'goal', description: 'Set a goal', execute: () => undefined });

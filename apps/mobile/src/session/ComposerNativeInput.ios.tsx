@@ -25,7 +25,7 @@ import { composerNodesForBoundedPlainTextPaste } from "./composerPaste";
 import { COMPOSER_PASTED_IMAGE_FILE_PREFIX } from "./pastedImageAttachment";
 import { useIosKeyboardFocusRecovery } from "./useIosKeyboardFocusRecovery";
 
-type Payload = { ack: number; nodes: ReturnType<typeof nativeComposerNodes>; caret?: number };
+type Payload = { ack: number; nodes: ReturnType<typeof nativeComposerNodes>; caret?: number; voiceKeyboardRound?: string };
 type NativeHandle = {
   resolveLink(href: string, semantic: object): Promise<void>;
   focus(): Promise<void>;
@@ -76,6 +76,7 @@ type Props = ViewProps & {
 };
 const nativeComposerModule = requireOptionalNativeModule<{
   available?: boolean;
+  interruptedKeyboardRecovery?: boolean;
   keyboardRecovery?: boolean;
   detachDraftForSend?: boolean;
   detachDraftAfterEdits?: boolean;
@@ -106,7 +107,8 @@ export const ComposerNativeInput = forwardRef<
   const onBlurRef = useRef(props.onBlur);
   onBlurRef.current = props.onBlur;
   const keyboardRecovery = useIosKeyboardFocusRecovery({
-    enabled: !nativeKeyboardRecoveryAvailable,
+    enabled: nativeComposerModule?.interruptedKeyboardRecovery !== true,
+    nativeHandlesHide: nativeKeyboardRecoveryAvailable,
     editable: props.editable !== false,
     blur: () => { void native.current?.blur(); },
     focus: () => { void native.current?.focus(); },
@@ -192,7 +194,7 @@ export const ComposerNativeInput = forwardRef<
       keyboardRecoveryRef.current.reset();
       void native.current?.blur();
     },
-    applyDocumentAndSetSelectionToEnd(document) {
+    applyDocumentAndSetSelectionToEnd(document, options) {
       rememberedSelection.current = null;
       void native.current?.setDocument(
         payload(document),
@@ -200,13 +202,15 @@ export const ComposerNativeInput = forwardRef<
           (n, node) => n + (node.type === "text" ? node.text.length : 1),
           0,
         ),
-        true,
+        options?.focus !== false,
       );
     },
-    applyDocumentAndFocusSelection(document, offset) {
+    applyDocumentAndFocusSelection(document, offset, options) {
       rememberedSelection.current = null;
+      const value = payload(document);
+      if (options?.voiceKeyboardRound) value.voiceKeyboardRound = options.voiceKeyboardRound;
       void native.current?.setDocument(
-        payload(document),
+        value,
         composerOffsetToNative(document, offset),
         true,
       );

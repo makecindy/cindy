@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:usage:history:v2",
+  "row": "| `maker:usage:history:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

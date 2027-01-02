@@ -21,17 +21,18 @@ const detection: HostIpcSchema = { type: 'oneOf', variants: [
   { type: 'object', properties: { requestId: request, cancel: { type: 'boolean', literal: true } } },
   { type: 'object', properties: { ...catalog, requestId: request, authMethod: { type: 'string', enum: ['apiKey', 'none'] } } },
 ] };
-const connection: HostIpcSchema = { type: 'oneOf', variants: [
+const connection = (savedHeaders: boolean): HostIpcSchema => ({ type: 'oneOf', variants: [
   { type: 'object', properties: { kind: { type: 'string', enum: ['cancel'] }, requestId: request } },
   { type: 'object', properties: { kind: { type: 'string', enum: ['saved'] }, requestId: { ...request, optional: true }, providerId: id, agent } },
   { type: 'object', properties: {
     kind: { type: 'string', enum: ['adhoc'] }, requestId: { ...request, optional: true },
     strategy: { type: 'string', optional: true, enum: ['auto'] },
+    ...(savedHeaders ? { savedProviderId: { ...id, optional: true }, savedModelsUrl: { ...endpoint.baseUrl, optional: true } } : {}),
     spec: { type: 'object', properties: { ...endpoint, modelId: { ...id, maxLength: 1024 },
       api: { ...id, optional: true }, catalogPresetId: { ...id, optional: true },
       requestPath: { type: 'string', optional: true } } },
   } },
-] };
+] });
 const text = { ...id, maxLength: 512 };
 const optionalText = { ...text, optional: true };
 const flag = { type: 'boolean', optional: true } as const;
@@ -82,8 +83,11 @@ const preview = object({
   oauth: optional(object({ flow: choice('authorization-code', 'device-code'), authorizeHost: string, tokenHost: string })),
 });
 const cost = { input: optional(number), output: optional(number), cacheRead: optional(number), cacheWrite: optional(number) };
-const model = object({
+type CatalogVersion = 1 | 2 | 3;
+const model = (version: CatalogVersion) => object({
   id: string, name: string, opaqueModelId: optional(yes), discoverySnapshotId: optional(string),
+  ...(version >= 2 && { openRouterTextOnly: optional(yes) }),
+  ...(version >= 3 && { nativeApiInferred: optional(yes) }),
   discoveredSource: optional(object({ kind: choice('magpie'), providerId: string, label: optional(string),
     discoveredName: optional(string), snapshotId: optional(string) })),
   supportsUltrafastMode: flag, contextWindow: optional(number),
@@ -102,15 +106,16 @@ const code = optional(choice('AUTH_INVALID', 'AUTH_FORBIDDEN', 'RATE_LIMITED', '
   'ENDPOINT_NOT_FOUND', 'CONTEXT_TOO_LONG', 'WIRE_INCOMPATIBLE', 'INVALID_PROBE_RESPONSE', 'PROBE_NO_OUTPUT',
   'PROBE_REFUSED', 'UPSTREAM_ERROR', 'UPSTREAM_UNREACHABLE', 'TIMEOUT', 'CERT_ERROR', 'UNKNOWN'));
 const status = optional(number);
-const listing = { ok: bool, models: optional(list(model)), code, status };
-const detected = object({
+const listing = (version: CatalogVersion) => ({ ok: bool, models: optional(list(model(version))), code, status });
+const detected = (version: CatalogVersion) => object({
   candidates: list(choice('sub2api', 'litellm', 'lmstudio', 'llamacpp', 'vllm')),
-  reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object(listing)),
+  reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object({ ...listing(version), ...(version >= 2 && { complete: flag }) })),
 });
-const fetched = object({
-  ...listing, complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
+const fetched = (version: CatalogVersion) => object({
+  ...listing(version), complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
   listingReceipt: optional(string), detail: optional(string),
 });
+const fetchParams = [object({ ...catalog, savedProviderId: { ...id, optional: true } })];
 const decision = choice('success', 'next', 'blocked', 'inconclusive', 'cancelled');
 const selected = { baseUrl: string, wireProtocol: protocol };
 const tested = object({
@@ -131,8 +136,19 @@ const rotation = object({
   accountTier: { ...choice('free', 'paid', 'not_applicable'), nullable: true },
 });
 
+const quotaTarget = object({ sender: { ...number, integer: true }, receipt: optional({ ...id, maxLength: 36 }) });
+const quotaReply = object({
+  kind: choice('usage', 'native', 'accepted'), value: optional(json), ticket: optional(id), binding: optional(id),
+  plan: optional(choice('qianfan', 'bailian', 'coding')), generation: optional(number),
+});
 export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
-  { ...local, channel: 'maker:provider:detect', result: detected, params: [detection] },
+  { ...local, channel: 'maker:provider:account-usage', result: quotaReply,
+    params: [object({ providerId: id, agent: optional(agent), forceRefresh: flag }), quotaTarget] },
+  { ...local, channel: 'maker:provider:bailian-quota-connection', result: quotaReply,
+    params: [object({ providerId: id, action: choice('connect', 'disconnect', 'confirm'), confirmationId: optional(id) }), quotaTarget] },
+  { ...local, channel: 'maker:provider:detect', result: detected(1), params: [detection] },
+  { ...local, channel: 'maker:provider:detect:v2', result: detected(2), params: [detection] },
+  { ...local, channel: 'maker:provider:detect:v3', result: detected(3), params: [detection] },
   { ...local, channel: 'maker:provider:import:cancel', result: ok, params: [id] },
   { ...local, channel: 'maker:provider:import:local-edit', result: item, params: [id, json] },
   { ...local, channel: 'maker:provider:import:local-scan', result: scan, params: [] },
@@ -140,14 +156,17 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'maker:provider:models-auto-refresh', result: ok, params: [
     { type: 'string', enum: ['providers-open', 'model-selector-open', 'network-restored'] },
   ] },
-  { ...local, channel: 'maker:provider:models-fetch', result: fetched, params: [
-    { type: 'object', properties: { ...catalog, savedProviderId: { ...id, optional: true } } },
-  ] },
+  { ...local, channel: 'maker:provider:models-fetch', result: fetched(1), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch:v2', result: fetched(2), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch:v3', result: fetched(3), params: fetchParams },
   { ...local, channel: 'maker:provider:models-rediscover', result: rediscovered, params: [id] },
   { ...local, channel: 'maker:provider:models-refresh', result: refreshed, params: [
     { type: 'string', enum: ['xd', 'anthropic', 'openai', 'xai'] },
   ] },
-  { ...local, channel: 'maker:provider:test-connection', result: tested, params: [connection] },
+  { ...local, channel: 'maker:provider:qianfan-quota-connection', result: quotaReply,
+    params: [object({ providerId: id, action: choice('connect', 'disconnect') }), quotaTarget] },
+  { ...local, channel: 'maker:provider:test-connection', result: tested, params: [connection(false)] },
+  { ...local, channel: 'maker:provider:test-connection:v2', result: tested, params: [connection(true)] },
   { ...local, channel: 'maker:sync-provider-model-memory', ipcKind: 'event', params: [json], result: { type: 'void' } },
   { ...local, channel: 'model-access:rotate', result: rotation, params: [] },
   { ...local, channel: 'model-groups:apply-switch-offer', params: [switchRequest],

@@ -52,6 +52,15 @@
       "max": "Maximum",
       "ultra": "Ultra",
       "persistent": "Persistent"
+    },
+    "codexEffortDescriptions": {
+      "low": "Fast responses with light reasoning",
+      "medium": "Balanced speed and reasoning depth",
+      "high": "Deeper reasoning for harder work",
+      "xhigh": "Extended reasoning for complex problems",
+      "max": "Deepest single-Agent reasoning; does not proactively spawn Subagents",
+      "ultra": "Automatically spawns parallel Subagents for complex multi-step work",
+      "persistent": "Long-running autonomous work; does not proactively spawn Subagents"
     }
   },
   "contextWindowSwitch": {
@@ -95,7 +104,7 @@
     "favoriteChanged": "This favorite was changed or removed. Cancel editing and reopen it to try again.",
     "favoriteExists": "This configuration is already in Favorites. Cancel editing to use it.",
     "favorites": "Favorites",
-    "favoritesEmpty": "No favorites yet. Open More settings on a model and save the configuration you use most. It will show up here.",
+    "favoritesEmpty": "No favorites yet. Tap the button to the right of a model and add the configuration you use most. It will show up here.",
     "all": "All models",
     "recommended": "Recommended",
     "source": "Source",
@@ -107,6 +116,7 @@
     "harness": "Harness",
     "restoreRecommended": "Restore recommended",
     "saveFailed": "Could not save. Try again.",
+    "computerUnresponsive": "“{{device}}” didn’t respond, so nothing changed. Make sure it’s online, then try again.",
     "configure": "Configure",
     "syncFailed": "Favorites could not sync. Reopen the picker to retry; the remote computer may need an update.",
     "timeUnit": {
@@ -175,8 +185,10 @@
       "off": "Off in this route",
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
+      "limitedUntil": "Out of quota until {{reset}}",
       "belowReserve": "Reached the minimum quota reserve",
       "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
+      "quotaUnreadable": "Can't read this model's quota right now, so nothing was sent to protect the minimum quota reserve. Try again later",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "noVision": "The message has images and it cannot see images",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

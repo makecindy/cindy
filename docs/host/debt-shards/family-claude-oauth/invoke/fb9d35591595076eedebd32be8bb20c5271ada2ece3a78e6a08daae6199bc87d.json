@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:claude-oauth:logout",
+  "row": "| `maker:claude-oauth:logout` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

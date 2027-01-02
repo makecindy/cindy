@@ -11,7 +11,7 @@ const input = ({ groupId, planId }: { groupId: string; planId: string }) => ({ g
 
 test('plan writes bind the five native contracts to their own action and server revision', async t => {
   const entries = HOST_IPC_FAMILIES['wave4-group-rooms'];
-  const plans = entries.filter(entry => entry.channel.startsWith('maker:bot-group:'));
+  const plans = entries.filter(entry => entry.channel.startsWith('maker:bot-group:plan-'));
   assert.deepEqual(plans.map(entry => entry.channel), Object.values(planChannels).sort());
   for (const entry of plans) {
     assert.equal(entry.nativeOnly, true);

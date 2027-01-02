@@ -1,12 +1,25 @@
 {
+  "nativeOwnerPush": [
+    "maker:bot-read-state:changed",
+    "maker:bot-workbench:changed",
+    {"channel": "maker:bot-lifecycle:changed", "stampedOnly": true}
+  ],
   "replyChannels": [
+    "local-db:bots:dm-thread:ensure",
+    "local-db:bots:dm-thread:list",
     "local-db:bots:memory:delete",
     "local-db:bots:memory:list",
     "local-db:bots:memory:read",
     "local-db:bots:memory:update",
     "local-db:bots:projects:set",
+    "local-db:bots:update",
+    "maker:bot-lifecycle:action",
+    "maker:bot-read-state",
     "maker:collaboration-settings:reset",
     "maker:collaboration-settings:set",
-    "maker:companion-cloud:set-sync"
+    "maker:companion-cloud:set-sync",
+    "maker:group-bot-settings:get",
+    "maker:group-bot-settings:resume-guests",
+    "maker:group-bot-settings:set"
   ]
 }

@@ -101,8 +101,9 @@ function FailedScheduleNotice({
   const key = scheduleFailureMessageKey(latestFailedRun);
   const messageKey = key === 'precheck' && latestFailedRun.preRunBlocked === true ? 'preRunBlocked' : key;
   const subscriptionMessage = localizeScheduleSubscriptionError(latestFailedRun, t, locale);
-  const message = subscriptionMessage ?? t(`chat.unreadFailedScheduleBanner.${messageKey}`,
-    scheduleFailureMessageParams(latestFailedRun, locale));
+  const message = subscriptionMessage ?? (messageKey === 'modelAccessDenied'
+    ? t('chat.errorBanner.modelAccessDenied')
+    : t(`chat.unreadFailedScheduleBanner.${messageKey}`, scheduleFailureMessageParams(latestFailedRun, locale)));
 
   const description = precheckDescription(latestFailedRun, failures => t('chat.unreadFailedScheduleBanner.checkStreak', { failures }));
   const canResolveWithAi =

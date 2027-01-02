@@ -246,10 +246,12 @@ vi.mock('@/components/settings/AddProviderWizard', () => ({
 
 import { resetModelVisibilities, setModelVisibilities } from '@/state/modelVisibilityPrefs';
 import { readCustomProviderKey, updateCustomProvider } from '@/lib/customProviders';
-import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
+import { fetchProviderModels as fetchModelsThroughMain } from '../../main/maker-host/provider-model-fetch';
+import { BUNDLED_CATALOG, bindProviderPresetRuntime, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
 
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { OpenAIMark } from '@/components/icons/OpenAIMark';
 
 type ScanResult = { detections: unknown[] };
 let scanResult: ScanResult;
@@ -504,6 +506,111 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(uploaded.initialSetting?.firstElementChild?.textContent).toBe('V');
   });
 
+  it('keeps model brand marks in settings and the picker while a user provider uses an uploaded PNG', async () => {
+    const makeModel = (id: string, name: string, icon?: string) => ({
+      id, name, icon, mode: 'chat' as const, contextWindow: 128000,
+      efforts: [], defaultEffort: null, defaultEnabled: true,
+    });
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
+    const provider: ProviderView = {
+      id: 'relay-test', name: 'Relay Studio', source: 'user', customIcon: png,
+      auth: { method: 'apiKey' }, agents: ['codex'],
+      routing: { codex: { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+      connected: true,
+      models: { codex: [
+        makeModel('relay-gpt', 'Explicit GPT', 'gpt'),
+        makeModel('gpt-inferred', 'Inferred GPT'),
+        makeModel('relay-unknown', 'Unknown Icon', 'custom-brand'),
+        makeModel('relay-mystery', 'Supplier Fallback'),
+      ] },
+    };
+    providerSnapshotState.order = [provider.id];
+    providerSnapshotState.customOverride = provider;
+    const openaiView = render(<OpenAIMark />);
+    const openaiPath = openaiView.container.querySelector('path')?.getAttribute('d');
+    openaiView.unmount();
+    const view = render(
+      <MemoryRouter>
+        <section aria-label="Settings"><ProvidersSection /></section>
+        <section aria-label="Picker">
+          <ModelSelectorContent purpose="chat" modelId="relay-mystery" currentProviderId={provider.id} vendorKey="codex"
+            effort="high" remoteAgent={undefined} providersOverride={[provider]} onModelChange={() => {}} onEffortChange={() => {}} />
+        </section>
+      </MemoryRouter>,
+    );
+    const settings = within(screen.getByRole('region', { name: 'Settings' }));
+    const picker = within(screen.getByRole('region', { name: 'Picker' }));
+    const source = await settings.findByRole('button', { name: /Relay Studio/ });
+    expect(source.querySelector(`img[src="${png}"]`)).not.toBeNull();
+    const header = await settings.findByTestId('provider-detail-identity');
+    expect(header.querySelector(`img[src="${png}"]`)).not.toBeNull();
+    const rail = screen.getByRole('region', { name: 'Picker' }).querySelector('[data-rail-item="provider:relay-test"]');
+    expect(rail?.querySelector(`img[src="${png}"]`)).not.toBeNull();
+
+    const settingRows = {
+      explicit: (await settings.findByText('Explicit GPT')).parentElement!,
+      inferred: (await settings.findByText('Inferred GPT')).parentElement!,
+      unknown: (await settings.findByText('Unknown Icon')).parentElement!,
+      fallback: (await settings.findByText('Supplier Fallback')).parentElement!,
+    };
+    const pickerOptions = {
+      explicit: await picker.findByRole('option', { name: /Explicit GPT/ }),
+      fallback: await picker.findByRole('option', { name: /Supplier Fallback/ }),
+    };
+    for (const row of [settingRows.explicit, settingRows.inferred]) {
+      expect(row.querySelector('svg path')?.getAttribute('d')).toBe(openaiPath);
+      expect(row.querySelector('img')).toBeNull();
+    }
+    for (const row of [settingRows.unknown, settingRows.fallback]) {
+      const image = row.querySelector(`img[src="${png}"]`);
+      expect(image).not.toBeNull();
+      expect(image?.parentElement?.querySelector('svg path')).toBeNull();
+    }
+    expect(pickerOptions.explicit.querySelector('svg path')?.getAttribute('d')).toBe(openaiPath);
+    expect(pickerOptions.explicit.querySelector('img')).toBeNull();
+    const fallbackImage = pickerOptions.fallback.querySelector(`img[src="${png}"]`);
+    expect(fallbackImage).not.toBeNull();
+    expect(fallbackImage?.parentElement?.querySelector('svg path')).toBeNull();
+    view.unmount();
+  });
+
+  it('refreshes all saved Vertex runtimes and explains denied catalog access without replacing models', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-vertex')!;
+    const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const runtimes = Object.fromEntries(agents.map(agent => [agent, {
+      ...bindProviderPresetRuntime(preset.runtimes[agent]!, baseUrl), catalogPresetId: preset.id,
+    }]));
+    const provider = buildUserProvider({ id: 'saved-vertex', name: 'Vertex', runtimes }, { presets: [preset] });
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    for (let i = 0; i < agents.length * 2; i++) vi.mocked(readCustomProviderKey).mockResolvedValueOnce('test-key');
+    let denied = true;
+    const transport = vi.fn<typeof fetch>(async url => {
+      if (url !== baseUrl + '/v1beta1/publishers/google/models') return new Response('Missing /models', { status: 404 });
+      return denied ? new Response('Forbidden', { status: 403 })
+        : Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] });
+    });
+    window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(toast.error).toHaveBeenCalledWith('settings.providers.models.vertexCatalogUnavailable');
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(transport).toHaveBeenCalledTimes(3);
+    for (const [url, init] of transport.mock.calls) {
+      expect(url).toBe(baseUrl + '/v1beta1/publishers/google/models');
+      expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('test-key');
+    }
+    denied = false;
+    await act(async () => { fireEvent.click(refresh); });
+    expect(updateCustomProvider).toHaveBeenCalledOnce();
+    for (const agent of agents) {
+      expect(vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes[agent]!.models)
+        .toContainEqual(expect.objectContaining({ id: 'gemini-new' }));
+    }
+  });
+
   it('batches a saved Hinoki refresh before waiting and preserves manual models', async () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'hinoki')!;
     const config: CustomProviderConfig = {
@@ -632,6 +739,63 @@ describe('ProvidersSection — 双栏管理', () => {
 
   it.each(['oauth', 'none'] as const)('does not offer removal for a %s connection', async (method) => {
     selectWithdrawnProvider(method === 'oauth' ? { method, oauth: providerPresetOAuth('openrouter')! } : { method });
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('offers removal for a loopback no-auth connection and clears choices after confirmation', async () => {
+    const config = withdrawnConfig();
+    config.auth = { method: 'none' };
+    config.runtimes.codex!.baseUrl = 'http://127.0.0.1:11434/v1';
+    config.runtimes.codex!.modelsUrl = 'http://localhost:11434/v1/models';
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    const fetchModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
+    window.electronAPI.maker.fetchProviderModels = fetchModels;
+    const disable = vi.fn(async () => ({ ok: true as const }));
+    window.electronAPI.maker.setModelDisable = disable;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
+    expect(fetchModels).toHaveBeenCalledWith(expect.objectContaining({
+      agent: 'codex', authMethod: 'none', baseUrl: 'http://127.0.0.1:11434/v1',
+      modelsUrl: 'http://localhost:11434/v1/models',
+    }));
+    expect(vi.mocked(toast.info).mock.lastCall![0]).toBe('settings.providers.models.withdrawn.refreshFound');
+    expect(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes.codex!.models
+      .filter(model => model.missingUpstream).map(model => model.id)).toEqual(['old-a']);
+    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Old A')).toBeTruthy();
+    answerRemoval([{ agent: 'codex', modelId: 'old-a' }], ['old-a']);
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' })); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(updateCustomProvider).mock.lastCall![2]).toMatchObject({
+      source: 'manual-settings', removeWithdrawnModels: [{ agent: 'codex', modelId: 'old-a' }],
+    });
+    expect(resetModelVisibilities).toHaveBeenCalledWith(provider.id, [{ agent: 'codex', modelId: 'old-a' }]);
+    expect(disable).toHaveBeenCalledWith({ kind: 'model', providerId: provider.id, modelIds: ['old-a'], disabled: false });
+    expect(toast.success).toHaveBeenLastCalledWith('settings.providers.models.withdrawn.removed');
+  });
+
+  it.each([
+    ['a non-loopback models URL', { baseUrl: 'http://127.0.0.1:11434/v1', modelsUrl: 'https://gateway.example/v1/models' }],
+    ['a second runtime with a non-loopback upstream', { baseUrl: 'http://127.0.0.1:11434/v1', piBaseUrl: 'https://gateway.example/v1' }],
+  ] as const)('does not offer removal for a no-auth connection with %s', async (_name, runtime) => {
+    const config = withdrawnConfig();
+    config.auth = { method: 'none' };
+    config.runtimes.codex!.baseUrl = runtime.baseUrl;
+    if ('modelsUrl' in runtime) config.runtimes.codex!.modelsUrl = runtime.modelsUrl;
+    if ('piBaseUrl' in runtime) {
+      config.runtimes.pi = { baseUrl: runtime.piBaseUrl, models: structuredClone(config.runtimes.codex!.models) };
+    }
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
@@ -1004,11 +1168,32 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(screen.queryByRole('switch', { name: 'Custom model' })).toBeNull();
   });
 
+  it('does not offer cleanup for a complete chat list when the Flash probe times out', async () => {
+    const config = withdrawnConfig();
+    const runtime = config.runtimes.codex!;
+    runtime.baseUrl = 'https://open.bigmodel.cn/api/paas/v4';
+    runtime.catalogPresetId = 'zhipu-glm-cn';
+    runtime.models.push({ id: 'glm-realtime-flash', name: 'Flash', listedUpstream: true, missingUpstream: true });
+    selectSpeechProvider(config);
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({
+      ok: true, complete: true, models: current, glmFlashProbe: 'unknown' as const, listingReceipt: 'partial',
+    }));
+    vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(vi.mocked(updateCustomProvider).mock.calls[0][2]?.listingReceipts).toEqual({ codex: 'partial' });
+  });
+
   it.each(['unavailable', 'unknown'] as const)('handles %s Flash access independently of a failed chat refresh', async access => {
     const chat = { id: 'glm-5', name: 'My chat', defaultEnabled: false };
     selectSpeechProvider({
       id: 'glm', name: 'GLM', runtimes: { codex: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-        catalogPresetId: 'zhipu-glm-cn', models: [chat, { id: 'glm-realtime-flash', name: 'My Flash', nameExplicit: true,
+        catalogPresetId: 'zhipu-glm-cn', models: [chat,
+          { id: 'gone', name: 'Gone', listedUpstream: true, missingUpstream: true },
+          { id: 'gone2', name: 'Gone 2', listedUpstream: true, missingUpstream: true },
+          { id: 'glm-realtime-flash', name: 'My Flash', nameExplicit: true,
           discoveredMetadata: { mode: 'realtime', modalities: { input: ['audio'], output: ['audio'] } } }] } },
     });
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({
@@ -1028,6 +1213,8 @@ describe('ProvidersSection — 双栏管理', () => {
       const flash = models.find(m => m.id === 'glm-realtime-flash');
       expect(flash).toMatchObject({ name: 'My Flash', discoveredMetadata: { mode: 'realtime' } });
       expect(flash!.discoveredMetadata).not.toHaveProperty('modalities');
+      expect(models.filter(model => model.missingUpstream).map(model => model.id)).toEqual(['gone', 'gone2']);
+      expect(toast.info).not.toHaveBeenCalled();
     }
   });
 
@@ -1089,6 +1276,54 @@ describe('ProvidersSection — 双栏管理', () => {
     } else {
       expect(toast.error).toHaveBeenCalledWith('settings.providers.models.refreshReconnect');
       expect(updateCustomProvider).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['first', 'last'] as const)('keeps saved model settings when the connection changes during the %s runtime catalog', async position => {
+    const config = withdrawnConfig();
+    config.runtimes.pi = structuredClone(config.runtimes.codex!);
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    const changed = { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    const listed = { ok: true, models: current, complete: true, listingReceipt: 'receipt' };
+    const fetchModels = vi.fn().mockResolvedValue(listed);
+    if (position === 'last') fetchModels.mockResolvedValueOnce(listed);
+    fetchModels.mockResolvedValueOnce(changed);
+    window.electronAPI.maker.fetchProviderModels = fetchModels;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect((refresh as HTMLButtonElement).disabled).toBe(false));
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('settings.providers.models.refreshFailed');
+    expect(refetchProvidersSpy).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+  });
+
+  it('leaves a revoked Flash model for the next refresh when the connection changes before saving', async () => {
+    const runtime = { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', catalogPresetId: 'zhipu-glm-cn', models: [
+      { id: 'glm-5', name: 'Chat' }, { id: 'glm-realtime-flash', name: 'Flash',
+        discoveredMetadata: { mode: 'realtime' as const, modalities: { input: ['audio'], output: ['audio'] } } },
+    ] };
+    selectSpeechProvider({ id: 'glm', name: 'GLM', runtimes: {
+      codex: { ...runtime, wireProtocol: 'openai-responses' }, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' },
+    } });
+    const revoked = { ok: true, models: [{ id: 'glm-5', name: 'Chat' }], complete: true, glmFlashProbe: 'unavailable' as const };
+    window.electronAPI.maker.fetchProviderModels = vi.fn().mockResolvedValue(revoked)
+      .mockResolvedValueOnce(revoked)
+      .mockResolvedValueOnce({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(refetchProvidersSpy).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    for (const saved of Object.values(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes)) {
+      expect(saved!.models.find(model => model.id === 'glm-realtime-flash')?.discoveredMetadata).not.toHaveProperty('modalities');
     }
   });
 
@@ -1549,6 +1784,17 @@ describe('ProvidersSection — 双栏管理', () => {
       .filter((button) => button.hasAttribute('aria-current'));
     expect(providerRows[0]?.textContent).toContain('settings.providers.xd.title');
     expect(providerRows[1]?.textContent).toContain('Custom');
+  });
+
+  it.each(['首次记录可见项', '拖动排序'])('%s保存失败后重新读取已保存的顺序', async (step) => {
+    const first = step === '首次记录可见项';
+    providerSnapshotState.order = first ? ['anthropic', 'xd'] : ['anthropic', 'xd', 'custom'];
+    setProviderOrderSpy.mockRejectedValueOnce(new Error('failed to persist provider order'));
+    render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
+    const handles = await screen.findAllByRole('button', { name: 'settings.providers.order.handle' });
+    if (!first) fireEvent.keyDown(handles[0]!, { key: 'ArrowDown' });
+    await waitFor(() => expect(refetchProvidersSpy).toHaveBeenCalledOnce());
+    expect(setProviderOrderSpy).toHaveBeenCalledOnce();
   });
 
   it('切换数据 owner 后会按新 owner 重新记录可见项', async () => {

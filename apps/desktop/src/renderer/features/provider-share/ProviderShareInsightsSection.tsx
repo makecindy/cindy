@@ -13,6 +13,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
   ProviderShareInsights,
@@ -21,6 +22,7 @@ import type {
 } from '../../../shared/providerShareInsights';
 import { quotaWindowLabel } from '@/components/status/usageCardModel';
 import { ProviderUsageSection } from './ProviderUsageSection';
+import { formatShareTokens } from './providerShareFormat';
 import { useShareTimeFormat } from './useShareTimeFormat';
 import { useProviderShareSource } from './providerShareSource';
 
@@ -164,14 +166,14 @@ function InsightsView({
       if (document.visibilityState !== 'hidden') void load();
     };
     document.addEventListener('visibilitychange', visibility);
-    const timer = window.setInterval(() => {
+    const stopRefreshing = startUnlockedInterval(() => {
       void load();
     }, 15_000);
     return () => {
       alive = false;
       generation.current++;
       off();
-      window.clearInterval(timer);
+      stopRefreshing();
       document.removeEventListener('visibilitychange', visibility);
     };
   }, [available, expanded, identity, owner, share.shareId]);
@@ -187,11 +189,31 @@ function InsightsView({
     new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(
       value,
     );
+  const quota = view?.status.quota === 'ready' ? view.quota : null;
+  const quotaRows = quota && (
+    <>
+      {(quota.accounts.length === 0 || quota.partial) && (
+        <p role="status" className={cn('text-12 leading-[1.5] text-[var(--text-secondary)]', variant === 'groupMember' && 'px-4 pb-3')}>
+          {quota.accounts.length === 0
+            ? t('providerShare.insights.noQuota')
+            : t('providerShare.insights.partialQuota')}
+        </p>
+      )}
+      {quota.accounts.map((account, index) => (
+        <QuotaAccount
+          key={index}
+          bare={variant === 'groupMember'}
+          account={account}
+          title={quota.group ? t('providerShare.insights.account', { number: index + 1 }) : null}
+          stamp={stamp}
+        />
+      ))}
+    </>
+  );
   if (variant === 'groupMember') {
     const note = (text: string) => (
       <p role="status" className="px-4 pb-3 text-12 leading-[1.5] text-[var(--text-tertiary)]">{text}</p>
     );
-    const quota = view?.status.quota === 'ready' ? view.quota : null;
     if (!error && !view) return null;
     return (
       <div data-testid="provider-share-member-quota" className="-mt-1">
@@ -199,17 +221,7 @@ function InsightsView({
           ? note(t(`providerShare.insights.${error ?? 'unavailable'}`))
           : !quota
               ? note(t(`providerShare.insights.${view.capabilities.quota ? 'unavailable' : 'notShared'}`))
-              : quota.accounts.length === 0
-                ? note(t('providerShare.insights.noOwnAccounts'))
-                : quota.accounts.map((account, index) => (
-                    <QuotaAccount
-                      key={index}
-                      bare
-                      account={account}
-                      title={quota.group ? t('providerShare.insights.account', { number: index + 1 }) : null}
-                      stamp={stamp}
-                    />
-                  ))}
+              : quotaRows}
         {view?.capabilities.usage && onOpenUsage && (
           <div className="px-4 pb-3">
             <Button variant="secondary" tone="quiet" size="xs" onClick={onOpenUsage}>
@@ -226,6 +238,21 @@ function InsightsView({
       className="shrink-0 border-t border-[var(--border-default)] px-5 py-4"
       data-testid="provider-share-insights"
     >
+      {view?.memberTokenLimit?.enabled && view.memberTokenLimit.limitTokens !== null && <div className="mb-5 space-y-1.5">
+        <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.memberTokenLimit.yourLimit')}</h3>
+        <div className="text-12 tabular-nums text-[var(--text-secondary)]">
+          {view.memberTokenLimit.usedTokens === null
+            ? t('providerShare.memberTokenLimit.progressUnavailable', { limit: formatShareTokens(view.memberTokenLimit.limitTokens) })
+            : t('providerShare.memberTokenLimit.progress', {
+                used: formatShareTokens(view.memberTokenLimit.usedTokens),
+                limit: formatShareTokens(view.memberTokenLimit.limitTokens),
+              })}
+        </div>
+        {view.memberTokenLimit.blocked && <div className="text-12 text-[var(--text-secondary)]">{t('providerShare.memberTokenLimit.paused')}</div>}
+        <p className="text-12 text-[var(--text-tertiary)]">
+          {t('providerShare.memberTokenLimit.window', { start: view.memberTokenLimit.windowStart, end: view.memberTokenLimit.windowEnd })}
+        </p>
+      </div>}
       {view?.memberBudget?.enabled && <div className="mb-5 space-y-3">
         <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.memberBudget.yourBudget')}</h3>
         {view.memberBudget.rules.map(rule => <div key={rule.id} className="space-y-1">
@@ -255,34 +282,18 @@ function InsightsView({
         </p>
       ) : view ? (
         <>
-          {view.status.quota !== 'ready' || !view.quota ? (
+          {!quota ? (
             <p className="mt-3 text-12 text-[var(--text-secondary)]">
               {t(`providerShare.insights.${view.capabilities.quota ? 'unavailable' : 'notShared'}`)}
             </p>
           ) : (
             <div className="mt-3 space-y-3">
-              {view.quota.group && (
+              {quota.group && quota.accounts.length > 0 && (
                 <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
                   {t('providerShare.insights.groupNote')}
                 </p>
               )}
-              {view.quota.accounts.map((account, index) => (
-                <QuotaAccount
-                  key={index}
-                  account={account}
-                  title={
-                    view.quota!.group
-                      ? t('providerShare.insights.account', { number: index + 1 })
-                      : null
-                  }
-                  stamp={stamp}
-                />
-              ))}
-              {view.quota.accounts.length === 0 && (
-                <p className="text-12 text-[var(--text-secondary)]">
-                  {t('providerShare.insights.noOwnAccounts')}
-                </p>
-              )}
+              {quotaRows}
             </div>
           )}
           {view.capabilities.usage ? (

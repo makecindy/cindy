@@ -16,14 +16,19 @@ import {
   deleteCustomProvider,
   getCustomProvider,
   listCustomProviders,
+  mergeDiscoveredModelsIntoConfig,
+  renameCustomProvider,
   revokeCodexAccountUltrafast,
   updateCustomProvider,
   updateCustomProviderIfUnchanged,
   validateCustomProviderConfig,
 } from '../custom-provider-store.js';
-import { buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse,
+import { buildUserProvider, isAgentSelectableModel, mergeDiscoveredRuntimeModels, parseModelsListResponse,
   BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
 import { mapCodexAppServerModelsToCatalog } from '../codex-model-discovery.js';
+
+import { collectModelDiscoveryPagesWithStatus } from '../model-discovery-pages.js';
+import { appendDiscoveredCustomProviderModels } from '../../../renderer/lib/customProviders.js';
 
 const CREATE_SQL = `
   CREATE TABLE custom_providers (
@@ -80,6 +85,94 @@ afterEach(() => {
 });
 
 describe('custom provider updates through the runtime database proxy', () => {
+  it.each(['settings', 'login'] as const)('keeps confirmed image output across incomplete %s refreshes until the image catalog withdraws it', async (entry) => {
+    mountDb();
+    const base = 'https://openrouter.ai/api/v1';
+    const catalogUrl = base + '/models';
+    const ids = ['fixture/prism', 'fixture/paper', 'fixture/new', 'fixture/text'];
+    const providerId = 'fixture-router';
+    const row = (id: string, output: string[], price = 0) => ({
+      id,
+      architecture: { input_modalities: ['text'], output_modalities: output },
+      pricing: { prompt: String(price / 1_000_000) },
+    });
+    await createCustomProvider({
+      id: providerId,
+      name: 'Router',
+      ...(entry === 'login' && { auth: { method: 'oauth' as const, oauth: {
+        authorizeUrl: 'https://login.example/authorize', tokenUrl: 'https://login.example/token',
+        clientId: 'test', scopes: '',
+      } } }),
+      runtimes: { pi: {
+        baseUrl: base, wireProtocol: 'openai-chat',
+        models: [{ id: ids[1], name: 'Paper', defaultEnabled: false }],
+      } },
+    });
+
+    const refresh = async (phase: 'initial' | 'linked' | 'conflict' | 'timeout' | 'unfiltered' | 'error' | 'partial' | 'empty' | 'removed' | 'flagged', price: number) => {
+      const ordinary = { data: ids.map(id => row(id, ['text'], price)) };
+      const catalog = await collectModelDiscoveryPagesWithStatus(ordinary, catalogUrl, async url => {
+        if (url.endsWith('=speech')) {
+          if (phase === 'empty') throw new Error('speech timeout');
+          return { data: [] };
+        }
+        if (phase === 'timeout' || url.endsWith('cursor=next')) throw new Error('image timeout');
+        if (phase === 'partial') return { data: [row(ids[2], ['image'])], next_cursor: 'next' };
+        if (phase === 'unfiltered') return ordinary;
+        if (phase === 'error') return { error: { code: 503 }, data: [] };
+        if (phase === 'flagged') return { data: [row(ids[2], ['image'])], error: false };
+        if (phase === 'removed') return { data: [row(ids[1], ['image'])] };
+        if (phase === 'linked' || phase === 'conflict') {
+          const query = new URL(url).searchParams;
+          if (query.get('output_modalities') !== 'image') return ordinary;
+          if (query.has('page')) return { data: [row(ids[0], ['image'])] };
+          const next = phase === 'linked' ? '?page=2' : '?output_modalities=text&page=2';
+          return { data: [row(ids[1], ['image'])], links: { next } };
+        }
+        return { data: phase === 'initial' ? ids.slice(0, 2).map(id => row(id, ['image'])) : [] };
+      });
+      const current = (await getCustomProvider(providerId))!;
+      const runtime = current.runtimes.pi!;
+      const next = entry === 'login'
+        ? mergeDiscoveredModelsIntoConfig(current, 'pi', catalog.models!)!
+        : { ...current, runtimes: { pi: {
+          ...runtime, models: appendDiscoveredCustomProviderModels(runtime.models, catalog.models!, catalogUrl).models,
+        } } };
+      expect(await updateCustomProviderIfUnchanged(providerId, current, next)).toBe(true);
+      const reloaded = (await getCustomProvider(providerId))!;
+      const saved = reloaded.runtimes.pi!.models;
+      const provider = buildUserProvider(reloaded);
+      const chat = provider.models.pi!.filter(model => isAgentSelectableModel(model, { userProvider: true }));
+      expect(chat.map(model => model.id).sort()).toEqual([...ids].sort());
+      expect(saved.find(model => model.id === ids[1])?.defaultEnabled).toBe(false);
+      const imageIds = (provider.imageModels ?? []).map(model => model.id).sort();
+      for (const model of saved) {
+        const hasImage = imageIds.includes(model.id);
+        expect(model.discoveredCost?.input).toBe(price);
+        expect(model.discoveredMetadata?.mode).toBe(hasImage ? 'image_generation' : 'chat');
+        expect(provider.models.pi!.find(candidate => candidate.id === model.id)?.mode)
+          .toBe(hasImage ? 'image_generation' : 'chat');
+        expect(model.discoveredMetadata?.modalities?.output).toEqual(hasImage ? ['text', 'image'] : ['text']);
+      }
+      return { complete: catalog.complete, imageIds };
+    };
+
+    const firstImages = [...ids.slice(0, 2)].sort();
+    expect(await refresh('initial', 2)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('linked', 2.25)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('conflict', 2.5)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('timeout', 3)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('unfiltered', 3.25)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('error', 3.5)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('partial', 4)).toEqual({ complete: false, imageIds: [...ids.slice(0, 3)].sort() });
+    expect(await refresh('empty', 5)).toEqual({ complete: false, imageIds: [] });
+    expect(await refresh('initial', 6)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('removed', 7)).toEqual({ complete: true, imageIds: [ids[1]] });
+    expect(await refresh('flagged', 8)).toEqual({ complete: false, imageIds: [ids[1], ids[2]].sort() });
+    expect(await refresh('error', 9)).toEqual({ complete: false, imageIds: [ids[1], ids[2]].sort() });
+    expect(await refresh('removed', 10)).toEqual({ complete: true, imageIds: [ids[1]] });
+  });
+
   it('restores Token Rhythm configuration and explicit model overrides after closing and reopening SQLite', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'cindy-tokenrhythm-'));
     const file = join(directory, 'fixture.db');
@@ -220,6 +313,35 @@ describe('custom provider updates through the runtime database proxy', () => {
     } finally {
       clearCurrentDbClient(worker);
       await worker.dispose();
+    }
+  });
+  it('keeps an explicit decision model type and System One protocol through storage and catalog building', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'local-system-one', name: 'Local System One', auth: { method: 'apiKey' },
+      runtimes: { codex: {
+        baseUrl: 'http://127.0.0.1:18743/v1', wireProtocol: 'openai-responses', headers: { Authorization: 'Bearer fixture' },
+        models: [{ id: 'system-one-local', name: 'System One', mode: 'evaluation', nativeApi: 'typesafe-system-one' }],
+      } },
+    };
+    try {
+      expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+      await createCustomProvider(config);
+      const restored = (await getCustomProvider(config.id))!;
+      expect(restored.runtimes.codex!.models[0]).toMatchObject({
+        id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      const provider = buildUserProvider(restored);
+      expect(provider.models.codex![0]).toMatchObject({
+        id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      expect(provider.models.codex![0].userModelConfig).toMatchObject({
+        mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      expect(provider.routing.codex?.upstream).toBe('http://127.0.0.1:18743/v1');
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close(); raw = null; client = null;
     }
   });
 });
@@ -523,8 +645,57 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
     ).toBe(false);
   });
 
+  it('restores explicit Codex efforts and defaults after reopening SQLite without upgrading other models', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-codex-efforts-'));
+    const file = join(directory, 'fixture.db');
+    try {
+      mountDb(file);
+      const config: CustomProviderConfig = {
+        id: 'codex-efforts',
+        name: 'Codex efforts',
+        runtimes: {
+          codex: {
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            models: [
+              {
+                id: 'gpt-6.3-astra', name: 'Explicit', reasoning: true,
+                reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+                reasoningDefaultEffort: 'persistent',
+              },
+              { id: 'legacy', name: 'Legacy' },
+            ],
+          },
+        },
+      };
+      expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+      await createCustomProvider(config);
+      clearCurrentDbClient(client!);
+      raw!.close();
+      raw = null;
+      client = null;
+      mountDb(file, false);
+      const restored = (await getCustomProvider(config.id))!;
+      expect(restored.runtimes.codex?.models).toEqual(config.runtimes.codex?.models);
+      const [explicit, legacy] = buildUserProvider(restored, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.codex!;
+      expect(explicit.efforts).toEqual(config.runtimes.codex!.models[0].reasoningEfforts);
+      expect(explicit.defaultEffort).toBe('persistent');
+      expect(legacy.efforts).not.toContain('ultra');
+      expect(legacy.efforts).not.toContain('persistent');
+      restored.runtimes.codex!.models[0].reasoningDefaultEffort = 'ultra';
+      expect(validateCustomProviderConfig(restored)).toEqual({ ok: true });
+      await updateCustomProvider(config.id, restored);
+      expect(buildUserProvider((await getCustomProvider(config.id))!).models.codex![0].defaultEffort).toBe('ultra');
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close();
+      raw = null;
+      client = null;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('accepts inherited reasoning capabilities while validating explicit effort lists', () => {
-    const config = (model: Record<string, unknown>, agent: 'pi' | 'codex' = 'pi') => ({
+    const config = (model: Record<string, unknown>, agent: 'pi' | 'codex' | 'claude-code' = 'pi') => ({
       id: 'reasoning-provider',
       name: 'Reasoning provider',
       runtimes: {
@@ -563,6 +734,14 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
         }),
       ).ok,
     ).toBe(false);
+    for (const effort of ['ultra', 'persistent']) {
+      const model = { reasoning: true, reasoningEfforts: [effort], reasoningDefaultEffort: effort };
+      expect(validateCustomProviderConfig(config(model, 'codex')).ok).toBe(true);
+      expect(validateCustomProviderConfig(config(model, 'pi')).ok).toBe(false);
+      expect(validateCustomProviderConfig(config(model, 'claude-code')).ok).toBe(false);
+      expect(validateCustomProviderConfig(config({ ...model, reasoningEfforts: ['high'] }, 'codex')).ok).toBe(false);
+      expect(validateCustomProviderConfig(config({ ...model, reasoningEfforts: [effort, effort] }, 'codex')).ok).toBe(false);
+    }
     expect(validateCustomProviderConfig(config({ reasoningEfforts: ['high'] })).ok).toBe(false);
     expect(
       validateCustomProviderConfig(
@@ -1906,5 +2085,146 @@ describe('Magpie source snapshot persistence and endpoint invalidation', () => {
       } })),
     } } });
     expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource).toBeUndefined();
+  });
+});
+
+describe('custom provider zero-row deletion guard', () => {
+  it('returns null from updateCustomProvider when a non-native provider is deleted before UPDATE', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'deleted-non-native',
+      name: 'Original',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://u1.example/v1',
+          models: [{ id: 'm1', name: 'M1' }],
+        },
+      },
+    };
+    await createCustomProvider(config);
+    let ready!: () => void;
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { ready = resolve; });
+    const release = new Promise<void>((resolve) => { resume = resolve; });
+    const update = client!.drizzle.update.bind(client!.drizzle);
+    const spy = vi.spyOn(client!.drizzle, 'update').mockImplementationOnce((...args: Parameters<typeof update>) => {
+      const builder = update(...args);
+      const set = builder.set.bind(builder);
+      builder.set = (...values: Parameters<typeof set>) => {
+        const query = set(...values);
+        const where = query.where.bind(query);
+        query.where = (...whereArgs: Parameters<typeof where>) => {
+          const filtered = where(...whereArgs);
+          const run = filtered.run.bind(filtered);
+          filtered.run = (async () => {
+            ready();
+            await release;
+            return run();
+          }) as unknown as typeof filtered.run;
+          return filtered;
+        };
+        return query;
+      };
+      return builder;
+    });
+    try {
+      const saving = updateCustomProvider(config.id, { ...config, name: 'After Delete' });
+      await paused;
+      await deleteCustomProvider(config.id);
+      resume();
+      expect(await saving).toBeNull();
+      expect(await getCustomProvider(config.id)).toBeNull();
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+  });
+
+  it('renames only name and advances updated_at while keeping concurrent runtime and model edits', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'atomic-rename',
+      name: 'A',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://u1.example/v1',
+          catalogPresetId: 'openrouter',
+          models: [{ id: 'm1', name: 'M1' }],
+        },
+      },
+    };
+    await createCustomProvider(config, 1_000);
+    await updateCustomProvider(
+      config.id,
+      {
+        ...config,
+        runtimes: {
+          codex: {
+            baseUrl: 'https://u2.example/v1',
+            catalogPresetId: 'openrouter',
+            models: [
+              { id: 'm2', name: 'M2' },
+              { id: 'm3', name: 'M3' },
+            ],
+          },
+        },
+      },
+      5_000,
+    );
+    expect(await renameCustomProvider(config.id, '  B  ', 2_000)).toBe(true);
+    const stored = await getCustomProvider(config.id);
+    expect(stored).toMatchObject({
+      id: 'atomic-rename',
+      name: 'B',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://u2.example/v1',
+          catalogPresetId: 'openrouter',
+          models: [
+            { id: 'm2', name: 'M2' },
+            { id: 'm3', name: 'M3' },
+          ],
+        },
+      },
+    });
+    const row = raw!.prepare('SELECT updated_at FROM custom_providers WHERE id = ?').get(config.id) as {
+      updated_at: number;
+    };
+    expect(row.updated_at).toBe(5_001);
+    expect(await renameCustomProvider(config.id, '   ', 6_000)).toBe(false);
+    expect(await renameCustomProvider('missing-provider', 'B', 6_000)).toBe(false);
+  });
+
+  it('recovers non-numeric updated_at and enforces assertWritable through the runtime database proxy', async () => {
+    const worker = await createDbClient({ useInlineWorker: true });
+    try {
+      for (const statement of CREATE_SQL.split(';').map((part) => part.trim()).filter(Boolean)) {
+        await worker.exec(statement);
+      }
+      setCurrentDbClient(worker, 'test-user');
+      await worker.exec(
+        `INSERT INTO custom_providers (id, name, runtimes, auth, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ['proxy-rename', 'Old', JSON.stringify(valid.runtimes), null, 0, 1, '2026-08-19T01:45:07Z'],
+      );
+      await expect(
+        renameCustomProvider('proxy-rename', 'Blocked', 4_000, {
+          assertWritable: () => {
+            throw new Error('owner changed');
+          },
+        }),
+      ).rejects.toThrow('owner changed');
+      expect((await getCustomProvider('proxy-rename'))?.name).toBe('Old');
+      expect(await renameCustomProvider('proxy-rename', 'Allowed', 4_000, { assertWritable: () => {} })).toBe(true);
+      expect((await getCustomProvider('proxy-rename'))?.name).toBe('Allowed');
+      const row = await worker.queryOne<{ updated_at: number }>(
+        'SELECT updated_at FROM custom_providers WHERE id = ?',
+        ['proxy-rename'],
+      );
+      expect(row?.updated_at).toBe(4_000);
+    } finally {
+      clearCurrentDbClient(worker);
+      await worker.dispose();
+    }
   });
 });

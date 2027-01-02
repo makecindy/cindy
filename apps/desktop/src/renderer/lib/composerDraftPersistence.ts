@@ -322,23 +322,102 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
 export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
+  preserveExistingOnFailure = false,
+  confirmation?: { revision: number; localUpdatedAt: number },
 ): boolean {
   const store = storage();
   if (!store) return false;
   const key = remoteStorageKeyFor(ownerScopedKey);
+  const clearsText = snapshot.dirtyText && snapshot.text === null;
+  let previousRaw: string | null = null;
+  let previous: PersistedRemoteComposerDraftSnapshot | null = null;
+  let nextValue: string | undefined;
   try {
+    if (clearsText || confirmation) {
+      previousRaw = store.getItem(key);
+      const current = previousRaw ? parseStoredRemoteSnapshot(previousRaw) : null;
+      if (current?.deviceId === snapshot.deviceId && current.sessionKey === snapshot.sessionKey) {
+        if (confirmation) {
+          const currentRemovedAttachmentIds = [...(current.pendingRemovedAttachmentIds ?? [])].sort();
+          const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();
+          const sameSnapshotIntent =
+            JSON.stringify(current.text ?? null) === JSON.stringify(snapshot.text ?? null) &&
+            current.pendingClear?.reason === snapshot.pendingClear?.reason &&
+            current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
+            current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
+            currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
+            currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
+          if (
+            current.revision > confirmation.revision ||
+            ((current.dirtyText && current.updatedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent) ||
+            ((current.pendingClear && current.pendingClear.clearedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent)
+          ) {
+            return false;
+          }
+        }
+        previous = current;
+      }
+    }
     const value = JSON.stringify(snapshot);
-    if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
-      store.removeItem(key);
+    if (value.length * 2 <= COMPOSER_DRAFT_MAX_BYTES) {
+      nextValue = value;
+      store.setItem(key, value);
+      return true;
+    }
+  } catch {
+  }
+  try {
+    if (!clearsText && !confirmation) {
+      if (!preserveExistingOnFailure) store.removeItem(key);
       return false;
     }
-    store.setItem(key, value);
+    if (previous && ((clearsText && previous.text) || (confirmation && previous.dirtyText)) &&
+        store.getItem(key) === previousRaw) {
+      store.removeItem(key);
+      if (nextValue !== undefined && store.getItem(key) === null) {
+        store.setItem(key, nextValue);
+        return true;
+      }
+    }
+  } catch {
+  }
+  return false;
+}
+
+export function isRemoteComposerDraftPersisted(
+  ownerScopedKey: string,
+  deviceId: string,
+  expected: {
+    text?: JSONContent | null;
+    dirtyText?: { updatedAt: number };
+    pendingClear?: PersistedRemoteComposerDraftPendingClear;
+    pendingRemovedAttachmentIds?: readonly string[];
+  },
+): boolean {
+  try {
+    const raw = storage()?.getItem(remoteStorageKeyFor(ownerScopedKey));
+    const snapshot = raw ? parseStoredRemoteSnapshot(raw) : null;
+    if (!snapshot || snapshot.deviceId !== deviceId) return false;
+    if (expected.text !== undefined && JSON.stringify(snapshot.text ?? null) !== JSON.stringify(expected.text ?? null)) {
+      return false;
+    }
+    if (expected.dirtyText && (!snapshot.dirtyText || snapshot.updatedAt < expected.dirtyText.updatedAt)) {
+      return false;
+    }
+    if (expected.pendingClear) {
+      const saved = snapshot.pendingClear;
+      if (!saved || saved.clearedAt !== expected.pendingClear.clearedAt
+        || saved.reason !== expected.pendingClear.reason
+        || saved.baseRevision !== expected.pendingClear.baseRevision) {
+        return false;
+      }
+    }
+    if (expected.pendingRemovedAttachmentIds?.length) {
+      const savedIds = new Set(snapshot.pendingRemovedAttachmentIds ?? []);
+      if (!expected.pendingRemovedAttachmentIds.every((id) => savedIds.has(id))) return false;
+    }
     return true;
   } catch {
-    try {
-      store.removeItem(key);
-    } catch {
-    }
     return false;
   }
 }
@@ -369,10 +448,13 @@ export function readPersistedRemoteComposerDrafts(
       const localKey = key.slice(prefix.length);
       const raw = store.getItem(key);
       const snapshot = raw ? parseStoredRemoteSnapshot(raw) : null;
+      const confirmedEmpty = snapshot !== null && snapshot.text === null && !snapshot.dirtyText &&
+        !snapshot.pendingClear && !snapshot.pendingRemovedAttachmentIds?.length;
       if (
         !snapshot ||
         !isPersistableRemoteLocalKey(localKey) ||
-        now - snapshot.updatedAt > COMPOSER_DRAFT_TTL_MS
+        now - snapshot.updatedAt > COMPOSER_DRAFT_TTL_MS ||
+        confirmedEmpty
       ) {
         stale.push(key);
         continue;

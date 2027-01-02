@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "companion-wallpapers:import-wallpaper",
+  "row": "| `companion-wallpapers:import-wallpaper` | invoke | contract | — | 0 | `appearance-settings-ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

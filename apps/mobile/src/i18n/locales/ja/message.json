@@ -82,49 +82,27 @@
       "invalidSession": "このタスクは利用できないか、音声通話に対応していません。"
     },
     "settings": {
-      "title": "音声通話設定",
       "open": "音声通話設定を開く",
-      "refresh": "音声モデルを更新",
-      "close": "音声通話設定を閉じる",
       "cindyProvider": "Cindy AI",
       "cindyStandard": "リアルタイム音声 · Cindy AI",
       "cindyPro": "リアルタイム音声 Pro · Cindy AI",
-      "cindyStandardHint": "標準プラン · 目安 {{price}}/分（高速応答・実使用量で課金）",
-      "cindyProHint": "Pro プラン · 目安 {{price}}/分（理解力重視・標準より高単価、実使用量で課金）",
-      "byokBadge": "独自 API キー（BYOK）",
-      "modelSection": "リアルタイム音声モデル",
-      "protocolSection": "リアルタイム API プロトコル",
-      "voiceSection": "通話ボイス",
       "followDefault": "PC のデフォルトを使用",
       "followDefaultHint": "デフォルト: {{model}}",
       "defaultNone": "利用可能なモデルなし",
-      "modelUnavailable": "保存済みのモデルは現在利用できません。別のモデルを選んでください。",
       "noModelsHint": "「{{device}}」の設定で Cindy AI を有効にするか、OpenAI / Alibaba Cloud Model Studio / Zhipu GLM などの独自 API キーを追加してください。",
-      "byokDesktopHint": "Cindy AI とローカルの独自 API キー（BYOK）に対応しています。新しいプロバイダーは「{{device}}」のモデルプロバイダー設定から追加してください。",
-      "customVoiceActive": "選択中のカスタムボイス",
-      "manualVoice": "ボイス ID を手入力",
-      "manualVoicePlaceholder": "ボイス ID を入力（例: marin）",
-      "applyVoice": "保存",
-      "scopeFootnote": "モデルとボイスはこの仲間専用に保存され、モバイルとデスクトップで同期されます。",
       "nextCallHint": "進行中の通話には影響せず、変更は次の音声通話から適用されます。",
       "offline": "「{{device}}」はオフラインです。再接続後に音声設定を変更できます。",
       "hostUpgrade": "「{{device}}」の Cindy はモバイルからの音声設定変更に未対応です。デスクトップ版を更新してください。",
       "loadFailed": "音声設定を読み込めませんでした。再試行してください。",
       "saveFailed": "保存できませんでした。再試行してください。",
       "retry": "再試行",
-      "globalCurrentSection": "現在のグローバル音声設定",
-      "editGlobalVoice": "グローバル音声設定を変更",
       "voiceFallbackNotice": "保存済みのカスタム音色は現在のグローバルモデルと非互換のため、グローバル音色にフォールバックしました。",
-      "companionModeSection": "仲間の会話方式",
-      "companionVoiceSection": "仲間の音色",
       "followGlobal": "グローバルに従う",
       "modeRealtime": "リアルタイム音声",
-      "modeRealtimeShort": "低遅延の双方向通話",
       "modeSpeech": "音声合成",
-      "modeSpeechShort": "チャットモデルと TTS 読み上げ",
       "restoreFollowGlobal": "グローバル設定に戻す",
-      "companionOverrideFootnote": "ここでは会話方式と音色の上書きのみ保存されます。モデルや話速はグローバル音声設定で管理します。",
-      "estimatedPerMinute": "約 {{price}} / 分（従量課金）"
+      "companionOverrideFootnote": "モデル、話速、文ごとの読み上げはグローバル音声設定で変更します。すべての仲間とタスクに共通です。",
+      "globalVoice": "グローバル音声設定"
     }
   },
   "piSubagentControl": {
@@ -156,6 +134,13 @@
     "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
   },
   "renderer": {
+    "sourcePeer": "{{name}} さんの Cindy から",
+    "sourcePeerUnnamed": "Cindy メッセージ",
+    "turnChanges": {
+      "title": "{{count}} ファイルを変更",
+      "single": "{{name}} を変更",
+      "partial": "正確に取得できた変更のみ表示しています"
+    },
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
     "sourceLocalAppId": "アプリ ID：{{id}}",
     "failedSamplingAttempt": "この返信は完了しませんでした。内容は参考情報としてご覧ください。",
@@ -165,6 +150,8 @@
     "jumpToBottom": "最下部へ移動",
     "openForkOrigin": "分岐元メッセージを開く",
     "viewForkOrigin": "分岐元を表示",
+    "historyGapLoading": "間のメッセージを読み込み中",
+    "historyGapLoad": "間のメッセージを読み込む",
     "emptyMessages": "メッセージはありません",
     "historyNotCached": "この端末に履歴がありません。コンピューターに接続すると同期します。",
     "syncing": "同期中",
@@ -212,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "コピー中",
@@ -233,8 +221,13 @@
     "statusCompleted": "完了",
     "statusFailed": "失敗",
     "statusStopped": "停止",
+    "statusBackgroundTaskFailed": "バックグラウンドタスクが失敗しました",
     "toolUseCount": "ツール呼び出し {{n}} 回",
+    "backgroundCommand": "バックグラウンドコマンド",
+    "workflow": "Workflow",
     "subagentTaskTitle": "サブエージェントタスク",
+    "subagentRequestedCount_one": "依頼 {{count}} 件",
+    "subagentRequestedCount_other": "依頼 {{count}} 件",
     "subagentStarted": "サブエージェント {{name}} を起動しました",
     "recentTool": "最近のツール：{{name}}",
     "outputFile": "出力：{{file}}",
@@ -371,6 +364,7 @@
     "saveImage": "画像を保存",
     "imageSaved": "画像を保存しました",
     "saveFailed": "画像を保存できませんでした。もう一度お試しください。",
+    "cachedOriginal": "キャッシュされた画像を表示しています。最新版ではない可能性があります。",
     "originalUnavailable": "元の画像を読み込めません",
     "retryOriginal": "元の画像を再読み込み",
     "loadingOriginal": "元の画像を読み込み中…",
@@ -415,6 +409,13 @@
     "piImageInputUnsupported": "現在の Pi モデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えてください。カスタムモデルの場合は、プロバイダー設定で「画像入力に対応」を有効にしてから、新しい Pi タスクを開始してください。",
     "modelImageInputUnsupported": "現在のモデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えるか、モデル設定で「画像入力に対応」を有効にして再試行してください。",
     "codexResumeNotReady": "Codex は現在このタスクを再開できません。しばらくしてからもう一度お試しください。",
+    "targetModelWindowUnverified": "切り替え先のモデルのコンテキストウィンドウを確認できませんでした。元のモデルか、サイズを確認済みのモデルを選び、送信を再試行してください。",
+    "remoteModelCatalogStale": "リモートのモデルカタログが古くなっています。元のモデルを選ぶか、カタログの更新を待ってから、送信を再試行してください。",
+    "remoteModelVersions": "Cindy のバージョンが異なります。タスク側は {{host}}、モデル提供側は {{supplier}} です。",
+    "remoteModelCatalogUnchecked": "リモートのモデルカタログを確認できませんでした。元のモデルか、コンテキストウィンドウのサイズを確認済みのモデルを選び、送信を再試行してください。",
+    "acpModelNotOffered": "選択したモデルはプラグインエンジンから提供されませんでした。タスクの所有者は、入力欄の横で別のモデルを選んでから再試行してみてください。利用できるモデルがない場合は、エンジンの接続を確認してください。",
+    "workdirMissing": "このタスクの作業ディレクトリは存在しないため、メッセージは送信されませんでした。ディレクトリを復元して再試行するか、新しいタスクを始めてください。",
+    "workdirMissingStatus": "作業フォルダが見つからないため未送信",
     "credentialSwitchWait": "他の Codex タスクの終了を待っています。終了後に自動で送信します",
     "aborting": "停止中です。キュー内のメッセージはここに保持されます",
     "paused": "キューを一時停止しました。キュー内のメッセージは自動送信されません",
@@ -424,6 +425,7 @@
     "attachmentMessage": "添付ファイルのメッセージ",
     "steeringLabel": "割り込み送信中:{{text}}",
     "queuedMessageLabel": "キュー内メッセージ {{index}}:{{text}}",
+    "letterSending": "送信中…",
     "editingInComposer": "下の入力欄で編集中…",
     "cancel": "キャンセル",
     "edit": "編集",
@@ -433,6 +435,10 @@
     "moveUp": "1つ前へ",
     "moveDown": "1つ後ろへ",
     "cancelSend": "送信をキャンセル",
+    "hold": "送信を一時停止",
+    "releaseHold": "送信を再開",
+    "held": "一時停止中",
+    "heldCount": "{{n}} 件が一時停止中・メッセージ下の「一時停止中」から再開できます",
     "collapseQueued": "キュー内メッセージを折りたたむ",
     "expandRemainingQueued": "残り {{n}} 件のキュー内メッセージを展開",
     "collapse": "折りたたむ",
@@ -462,6 +468,8 @@
     "taskMove": {
       "moved": "{{from}} から {{to}} に移動しました",
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
+      "modelHost": "モデルは引き続き {{host}} のものを使います。電源を入れたまま、オンラインにしておいてください。",
+      "needsModel": "ここにはこのタスクに使えるモデルがありません。モデルを選んで続けてください。",
       "anotherComputer": "別のコンピューター"
     },
     "pluginModelRoute": {
@@ -508,6 +516,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} が使用量の上限に達したため、{{to}} で続行しました",
         "auth": "{{from}} のログインが切れたため、{{to}} で続行しました",
+        "source-unavailable": "{{from}} が利用できないため、{{to}} で続行しました",
         "unavailable": "{{from}} に接続できないため、{{to}} で続行しました",
         "overload": "{{from}} のサービスが混雑しているため、{{to}} で続行しました",
         "failed": "{{from}} で問題が起きたため、{{to}} で続行しました"
@@ -567,7 +576,8 @@
       "syntheticHint": "システムが自動生成した指令です。キャンセルはできますが、編集や割り込み送信はできません。",
       "steeringHint": "現在のターンに割り込みを送信中のため、まだ編集や移動はできません。",
       "editHint": "このメッセージは編集中で、デスクトップの自動送信は一時停止しています。",
-      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。"
+      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。",
+      "heldSteerDisabled": "このメッセージは一時停止中です。割り込む前に再開してください。"
     }
   },
   "payloadPresentation": {
@@ -649,6 +659,7 @@
     "sendTextUnavailable": "送信するメッセージを作成できませんでした。",
     "sendFailed": "メッセージを送信できませんでした。入力内容は保持されています。",
     "playVideo": "動画を再生",
+    "switchToOriginalVideo": "プレビュー中・元の画質で再生",
     "downloadVideo": "動画をダウンロード",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
@@ -737,6 +748,9 @@
     "redo": "やり直す",
     "wrap": "行の折り返し",
     "lineNumbers": "行番号",
+    "copyCurrentPage": "現在のページをコピー",
+    "copyCurrentPageDone": "現在のページをコピーしました（{{page}} / {{count}} ページ）",
+    "findFailed": "検索に失敗しました",
     "rendered": "文書を表示"
   },
   "modelMismatch": {

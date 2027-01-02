@@ -38,7 +38,7 @@ describe('adaptive window regions', () => {
     expect(p.detail.x + p.detail.width).toBe(840);
   });
   it('clamps manual column widths and reserves at least 400pt for the conversation', () => {
-    for (const [requested, expected] of [[100, 300], [360, 360], [900, 420]]) {
+    for (const [requested, expected] of [[100, 240], [360, 360], [900, 420]]) {
       const p = sessionPaneLayout(window(), requested);
       expect(p.sidebarWidth).toBe(expected);
       expect(p.detail.x + p.detail.width).toBe(840);
@@ -162,11 +162,19 @@ describe('native bar trailing reserve beside the Duo status area', () => {
     expect(sharedStatusRowTrailingReserve(portrait(520, { regions: [{ kind: 'occlusion', x: 270, y: 0, width: 120, height: 37 }] }), 82)).toBe(0);
     expect(sharedStatusRowTrailingReserve(window(), 44)).toBe(0);
   });
-  it('does not subtract the status area from a native bar below it or before measurement', () => {
-    const phone = portrait(0, { width: 402, regularWidth: false,
+  it('ignores a full-width iPhone status bar while the native header height settles', () => {
+    const phone = portrait(0, { width: 402, height: 874, regularWidth: false,
       insets: { top: 62, left: 0, right: 0, bottom: 34 },
       regions: [{ kind: 'occlusion', x: 0, y: 0, width: 402, height: 62 }] });
+    expect(sharedStatusRowTrailingReserve(phone, 100 + 2 / 3)).toBe(0);
     expect(sharedStatusRowTrailingReserve(phone, 116)).toBe(0);
+  });
+  it('keeps the Duo trailing reserve when a full-width region is also reported', () => {
+    const duo = portrait(520);
+    expect(sharedStatusRowTrailingReserve({ ...duo, regions: [...portrait(0).regions, ...duo.regions] }, 82)).toBe(158);
+  });
+  it('does not subtract the status area from a native bar below it or before measurement', () => {
+    expect(sharedStatusRowTrailingReserve(portrait(520), 126)).toBe(0);
     expect(sharedStatusRowTrailingReserve(portrait(520), 0)).toBe(0);
   });
   it('keeps the task title between its toolbars and the status area as that area resizes', () => {

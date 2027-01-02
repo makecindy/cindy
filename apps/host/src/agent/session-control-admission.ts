@@ -16,3 +16,15 @@ export function captureSessionControlLease(admission: SessionControlAdmission | 
   check();
   return check;
 }
+
+export function captureProfileReadLease(read: () => SessionControlAdmission | null | undefined, profile: string): () => void {
+  const admission = read() ?? null;
+  const lease = admission?.current() ?? null;
+  const check = () => {
+    if ((read() ?? null) !== admission || (admission && (!lease || lease.profile !== profile || admission.current() !== lease)))
+      throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+    lease?.assertCurrent();
+  };
+  check();
+  return check;
+}

@@ -67,4 +67,22 @@ describe('command output path scan cost (#5503)', () => {
       "Set-Content -Value (Get-Content -Path C:\\in\\x.txt) C:\\out\\z.txt",
     )).toEqual([]);
   });
+
+  it('stays linear on long non-whitespace separator-heavy tokens without trailing slashes', () => {
+    const dense = Array.from({ length: 15_000 }, (_, i) => `k${i}=v${i}`).join(',');
+    const command = `node -e "${dense}" --arg=${dense}/tail && cp src/a.txt out/`;
+    const started = performance.now();
+    const paths = extractCommandOutputPathCandidates(command);
+    const elapsed = performance.now() - started;
+    expect(paths).toEqual(['out/a.txt']);
+    expect(elapsed).toBeLessThan(500);
+  });
+
+  it('matches relative directory token boundaries without backtracking', () => {
+    expect(extractCommandOutputPathCandidates('cp src/a.txt out/')).toEqual(['out/a.txt']);
+    expect(extractCommandOutputPathCandidates('cp src/a.txt out/?')).toEqual([]);
+    expect(extractCommandOutputPathCandidates('cp --target-directory=out/ src/a.txt')).toEqual(['out/a.txt']);
+    expect(extractCommandOutputPathCandidates('echo ok > out/')).toEqual(['out/']);
+    expect(extractCommandOutputPathCandidates('node gen.js --output=out/sub/')).toEqual(['out/sub/gen.js']);
+  });
 });

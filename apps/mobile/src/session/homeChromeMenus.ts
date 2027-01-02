@@ -8,6 +8,7 @@ import type {
   HomeListSortBy,
   HomeStatusFilter,
 } from "@/session/homeListPriority";
+import type { HomeFooterHintPreferences } from "@/session/homeFooterHints";
 import type { HomeProjectOrder } from "@/session/homeProjectOrder";
 import { canBrowseMobileHomeDevice, type MobileHomeDeviceFilterItem } from "@/session/mobileHome";
 import {
@@ -96,7 +97,7 @@ export function openHomeRemoteCollection(
   });
 }
 
-export interface HomeDisplayMenuState {
+export interface HomeDisplayMenuState extends HomeFooterHintPreferences {
   groupByProject: boolean;
   groupDevice?: boolean;
   hasDeviceGroups?: boolean;
@@ -114,12 +115,13 @@ export interface HomeDisplayMenuState {
   hideAutomations?: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  hideGroupChat?: boolean;
   taskListMode?: 'tasks' | 'inbox';
   viewMode: HomeListViewMode;
   taskInfoFields: readonly HomeTaskInfoField[];
 }
 
-export type HomeDisplayPatch = Partial<Omit<HomeDisplayMenuState, "taskInfoFields">> & {
+export type HomeDisplayPatch = Partial<Omit<HomeDisplayMenuState, "taskInfoFields" | keyof HomeFooterHintPreferences>> & {
   taskInfoFields?: HomeTaskInfoField[];
 };
 
@@ -379,11 +381,15 @@ export function buildHomeDisplayPullDownActions(input: {
     ],
   );
 
+  const offersInboxClearedHint = inboxMode && state.inboxClearedHintHidden !== undefined;
   const hideSummary = [
     state.hideAutomations ? t(`${MENU}.hideOptions.automations`) : null,
     state.hideIm ? t(`${MENU}.hideOptions.im`) : null,
     state.hideTaskCreated ? t(`${MENU}.hideOptions.taskCreated`) : null,
     state.teammateFilter === "none" ? t(`${MENU}.hideOptions.teammates`) : null,
+    state.hideGroupChat ? t(`${MENU}.hideOptions.groupChat`) : null,
+    state.taskSuggestionFooterDismissed ? t(`${MENU}.hideOptions.taskSuggestions`) : null,
+    offersInboxClearedHint && state.inboxClearedHintHidden ? t(`${MENU}.hideOptions.inboxClearedHint`) : null,
   ].filter(Boolean).join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`);
 
   const hide = submenu(
@@ -396,6 +402,13 @@ export function buildHomeDisplayPullDownActions(input: {
       checkable("hide.im", t(`${MENU}.hideOptions.im`), state.hideIm === true, true),
       checkable("hide.taskCreated", t(`${MENU}.hideOptions.taskCreated`), state.hideTaskCreated === true, true),
       checkable("hide.teammates", t(`${MENU}.hideOptions.teammates`), state.teammateFilter === "none", true),
+      checkable("hide.groupChat", t(`${MENU}.hideOptions.groupChat`), state.hideGroupChat === true, true),
+      ...(state.taskSuggestionFooterDismissed === undefined ? [] : [
+        checkable("hide.taskSuggestions", t(`${MENU}.hideOptions.taskSuggestions`), state.taskSuggestionFooterDismissed, true),
+      ]),
+      ...(offersInboxClearedHint ? [
+        checkable("hide.inboxClearedHint", t(`${MENU}.hideOptions.inboxClearedHint`), state.inboxClearedHintHidden === true, true),
+      ] : []),
     ],
   );
 
@@ -468,6 +481,19 @@ export function buildHomeDisplayPullDownActions(input: {
   ];
 }
 
+export function homeFooterHintActionPatch(
+  id: string,
+  state: HomeDisplayMenuState,
+): HomeFooterHintPreferences | null {
+  if (id === "hide.taskSuggestions" && state.taskSuggestionFooterDismissed !== undefined) {
+    return { taskSuggestionFooterDismissed: !state.taskSuggestionFooterDismissed };
+  }
+  if (id === "hide.inboxClearedHint" && state.taskListMode === "inbox" && state.inboxClearedHintHidden !== undefined) {
+    return { inboxClearedHintHidden: !state.inboxClearedHintHidden };
+  }
+  return null;
+}
+
 export function homeDisplayActionPatch(
   id: string,
   state: HomeDisplayMenuState,
@@ -480,6 +506,7 @@ export function homeDisplayActionPatch(
   if (id === "hide.automations") return { hideAutomations: !state.hideAutomations };
   if (id === "hide.im") return { hideIm: !state.hideIm };
   if (id === "hide.taskCreated") return { hideTaskCreated: !state.hideTaskCreated };
+  if (id === "hide.groupChat") return { hideGroupChat: !state.hideGroupChat };
   if (id === "hide.teammates") return { teammateFilter: state.teammateFilter === "none" ? "all" : "none" };
   if (id === "filter.reset") return {
     projectFilter: "all",

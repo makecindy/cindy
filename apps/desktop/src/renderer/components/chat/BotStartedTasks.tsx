@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight, Info } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -12,6 +12,7 @@ import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionAc
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -22,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { getSingleIndexReplacementRoot } from '@/lib/streamingArrayLineage';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { collectOrcaDispatchEvidence, projectOrcaDispatchReceipt, resolveOrcaDispatchTargets, orcaDispatchToolFromCall, ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName } from '@cindy/maker-shared/orca-team';
+import { isSendToSessionCall } from '@cindy/maker-shared/task-dispatch-outcome';
 import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
@@ -41,9 +43,11 @@ import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
+import { useSessionTurnActiveTruth } from '@/features/cc-agent/hooks/useSessionTurnActiveTruth';
 import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import type { RenderItem } from './messageWorkGroups';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 export interface BotStartedTask {
   sessionId: string;
@@ -54,14 +58,7 @@ export interface BotStartedTask {
   orcaWorkerId?: string;
 }
 
-function isSendToSession(message: ChatMessage): boolean {
-  const name = message.toolName ?? '';
-  if (/send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
-  let input = message.toolInput as { name?: unknown } | string | null | undefined;
-  if (typeof input === 'string') { try { input = JSON.parse(input) as { name?: unknown }; } catch { return false; } }
-  return typeof input === 'object' && input?.name === 'send_to_session';
-}
+const isSendToSession = (message: ChatMessage): boolean => isSendToSessionCall(message.toolName ?? '', message.toolInput);
 
 function readToolResult(value: unknown): Record<string, unknown> | null {
   if (typeof value === 'string') {
@@ -196,26 +193,44 @@ export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId:
   return buddyName || (onThisComputer ? localTitle : remoteTitle) || fallback;
 }
 
+const REPEAT_OPEN_GUARD_MS = 1000;
+
 export function useOpenLinkedTask(
   sessionId: string | undefined,
   hostSessionId: string | undefined,
   messageClientId?: string,
-): (() => void) | null {
+): { onClick: () => void; onKeyDown?: (event: KeyboardEvent) => void } | null {
   const { t } = useTranslation();
   const selfDeviceId = useOptionalAuthDeviceId();
   const rightSidebarHost = useRightSidebarHost();
   const target = parseLinkedSessionTarget(sessionId);
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
-  const { openTarget, navigationMode } = useSessionLinkTarget(
-    target
-      ? messageClientId
-        ? buildSessionMessageDeepLink(target.sessionId, messageClientId, { deviceId })
-        : buildSessionDeepLink(target.sessionId, { deviceId })
-      : '',
-  );
-  if (!target || navigationMode === 'sidebar-embedded') return null;
+  const href = target
+    ? messageClientId
+      ? buildSessionMessageDeepLink(target.sessionId, messageClientId, { deviceId })
+      : buildSessionDeepLink(target.sessionId, { deviceId })
+    : '';
+  const { openTarget, navigationMode } = useSessionLinkTarget(href);
+  const lastOpen = useRef({ href: '', guardedUntil: 0 });
+  if (!target) return null;
 
-  return () => {
+  if (navigationMode === 'sidebar-embedded') {
+    return {
+      onClick: () => {
+        const now = performance.now();
+        if (lastOpen.current.href === href && now < lastOpen.current.guardedUntil) return;
+        const attempt = { href, guardedUntil: now + REPEAT_OPEN_GUARD_MS };
+        lastOpen.current = attempt;
+        void openTarget(true).catch(() => {
+          attempt.guardedUntil = 0;
+          toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        });
+      },
+      onKeyDown: (event) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); },
+    };
+  }
+
+  const onClick = () => {
     const canPeekInAttachedPanel =
       navigationMode === 'route-owner' &&
       Boolean(rightSidebarHost) &&
@@ -257,17 +272,18 @@ export function useOpenLinkedTask(
     if (canPeekInAttachedPanel && hostSessionId && hostPartner) {
       const targetDeviceId =
         deviceId && deviceId !== 'local' && deviceId !== selfDeviceId ? deviceId : null;
-      void openBotGlanceTab({
+      void settleUserSidebarOpen(openBotGlanceTab({
         sessionId: hostSessionId,
         bot: hostPartner,
         selectedTaskId: target.sessionId,
         selectedTaskDeviceId: targetDeviceId,
         userInitiated: true,
-      });
+      }));
       return;
     }
     void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
   };
+  return { onClick };
 }
 
 export type LinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
@@ -299,14 +315,20 @@ export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | u
   const attention = useSessionAttentionKind(deviceId ? '' : id);
   const record = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
-    () => (deviceId ? undefined : sessionsStore.findById(id)?.status),
+    () => (deviceId ? null : sessionsStore.findById(id)),
   );
-  if (record === 'archived' || record === 'deleted') return null;
+  const hasUnfinishedTurn = (record?.activeTurnStartedAt ?? 0) > (record?.lastTurnEndedAt ?? 0);
+  const initialTurnActive = useSessionTurnActiveTruth({
+    session: record,
+    deviceId: null,
+    online: isSidebarWindow() && record?.status === 'active' && hasUnfinishedTurn && !run && !localLive,
+  });
+  if (record?.status === 'archived' || record?.status === 'deleted') return null;
   return resolveLinkedTaskStatus({
     run,
-    livePhase: deviceId ? remoteLive?.phase : localLive?.phase,
+    livePhase: deviceId ? remoteLive?.phase : localLive?.phase ?? (initialTurnActive ? 'running' : undefined),
     attention: deviceId ? undefined : attention,
-    known: record === 'active',
+    known: record?.status === 'active',
   });
 }
 
@@ -331,6 +353,19 @@ function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null;
       <span aria-hidden>·</span>
       {dot ? <AttentionDot tone={dot} /> : null}
       <span>{t(STATUS_LABEL[status])}</span>
+    </span>
+  );
+}
+
+export function LinkedTaskAttention({ sessionId, hostSessionId }: { sessionId: string; hostSessionId?: string }) {
+  const { t } = useTranslation();
+  const status = useLinkedTaskStatus(sessionId, hostSessionId);
+  const dot = status ? STATUS_DOT[status] : undefined;
+  if (!status || !dot) return null;
+  return (
+    <span className="inline-flex items-center">
+      <AttentionDot tone={dot} />
+      <span className="sr-only">{t(STATUS_LABEL[status])}</span>
     </span>
   );
 }
@@ -362,7 +397,7 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
       title={t('chat.botStartedTasks.open', { title })}
       aria-label={t('chat.botStartedTasks.open', { title })}
       aria-describedby={status ? statusId : undefined}
-      onClick={open}
+      {...open}
       className={cn(
         BOT_TASK_PILL_CLASS,
         'max-w-[320px] border transition-colors',
@@ -388,7 +423,7 @@ function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
       <CornerDownRight size={14} strokeWidth={1.75} aria-hidden className="shrink-0" />
       <span className="shrink-0">{label}</span>
       {open ? (
-        <button type="button" data-split-pane-route-action="" onClick={open} title={t('chat.botStartedTasks.open', { title })}
+        <button type="button" data-split-pane-route-action="" {...open} title={t('chat.botStartedTasks.open', { title })}
           className={cn('inline-flex min-w-0 items-center gap-0.5 rounded-[4px] font-medium text-[var(--msg-assistant-text)] hover:underline', CHAT_FOCUS_CLASS)}>
           <span className="min-w-0 truncate">{title}</span>
           <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
@@ -435,6 +470,7 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
               const owner = getDataOwnerGeneration();
               const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);
               void switchOrcaWorkerFocus(hostSessionId, worker.workerId, {
+                isCurrent,
                 isDone: worker.status === 'done',
                 refresh: async () => {
                   const result = await revalidateWorkersProjection(hostSessionId);
@@ -442,8 +478,8 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
                     throw new Error(t('chat.markdownRenderer.openLinkFailed'));
                   }
                 },
-              }).then(() => {
-                if (isCurrent()) {
+              }).then((result) => {
+                if (result === 'applied' && isCurrent()) {
                   navigate(standardSessionRoute(hostSessionId, deviceId), {
                     state: { orcaWorkersReveal: { leadSessionId: hostSessionId, focusWorkerSessionId: null } },
                   });
@@ -693,7 +729,7 @@ export function BotTaskLetterOpen({
   const open = useOpenLinkedTask(senderSessionId, hostSessionId, senderMessageClientId);
   if (!open) return null;
   return (
-    <button type="button" data-split-pane-route-action="" onClick={open}
+    <button type="button" data-split-pane-route-action="" {...open}
       className={cn('inline-flex items-center gap-0.5 rounded-[4px] text-13 text-[var(--text-secondary)] hover:text-[var(--msg-assistant-text)]', CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS)}>
       {t('chat.botTaskLetter.openTask')}
       <ChevronRight size={14} aria-hidden className="shrink-0" />

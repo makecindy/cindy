@@ -1,3 +1,4 @@
+import { syncCreationOrcaEnable, type OrcaWorkerFormValue } from './orcaEnableOptions';
 import type { NewSessionDraft } from './newSession';
 import { creationEditorAttachment } from './newSessionAttachmentUploads';
 import { i18n } from '@/i18n';
@@ -8,6 +9,7 @@ import { durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes, removeRetained
 import { getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 
 export type NewSessionDraftEdit = Partial<Pick<NewSessionDraft, 'firstMessage' | 'selectedSkill'>> & {
+  collabDraft?: OrcaWorkerFormValue | null;
   removeAttachmentId?: string;
 };
 
@@ -25,16 +27,27 @@ export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, ed
         const file = creationEditorAttachment(current, slot);
         return file && file.id !== edit.removeAttachmentId;
       });
-    const firstMessage = edit.firstMessage ?? current.creation!.draft.firstMessage;
+    const creation = current.creation!;
+    const firstMessage = edit.firstMessage ?? creation.draft.firstMessage;
     const uploads = current.uploads.filter(upload => slots.some(({ slot }) => slot === upload.slot));
     removed = { ...current, uploads: current.uploads.filter(upload => !uploads.includes(upload)) };
-    if (!firstMessage.trim() && !slots.length) return null;
+    const collabDraft = edit.collabDraft === undefined ? creation.collabDraft : edit.collabDraft;
+    if (!firstMessage.trim() && !slots.length && !collabDraft) return null;
+    const orcaEnable = syncCreationOrcaEnable({
+      collabDraft,
+      firstMessage,
+      existingOrcaEnable: creation.orcaEnable,
+      collabApplied: creation.collabApplied,
+      rebuild: edit.collabDraft !== undefined,
+    });
     return {
       ...current,
       creation: {
-        ...current.creation!,
+        ...creation,
+        collabDraft,
+        orcaEnable,
         draft: {
-          ...current.creation!.draft,
+          ...creation.draft,
           firstMessage,
           ...(edit.selectedSkill !== undefined ? { selectedSkill: edit.selectedSkill } : {}),
         },

@@ -2,7 +2,6 @@ appId: ${APP_ID}
 ---
 - runFlow: login_mock.yaml
 - runFlow: open_session_no_launch.yaml
-# 完成态消息正文是原生 selectable Text:长按文字就地弹系统选择菜单,复制不离开会话页。
 - extendedWaitUntil:
     visible:
       id: "message.markdownBody"
@@ -16,3 +15,5 @@ appId: ${APP_ID}
     timeout: 5000
 - tapOn:
     text: "^Copy$"
+- assertVisible:
+    id: "session.screen"

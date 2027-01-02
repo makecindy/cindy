@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 import { feishuEvents } from '../events.js';
 import { createFeishuScope, runInScope } from '../moduleScope.js';
@@ -85,6 +86,8 @@ vi.doMock('@larksuiteoapi/node-sdk', () => ({
 vi.doMock('../outbound.js', () => ({
   bindClient: mocks.bindClient,
   unbindClient: mocks.unbindClient,
+  retireOtherAccountCards: vi.fn(),
+  isRetiredCardLane: vi.fn(() => false),
   getBoundClient: mocks.getBoundClient,
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,
@@ -192,6 +195,7 @@ afterEach(async () => {
 });
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   wsClient = await import('../wsClient.js');
 });
 
@@ -454,6 +458,17 @@ describe('feishu group inbound gate', () => {
     expect(mocks.pushReplyAnchor).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['media', 'file'])('standalone %s video does not invoke a group task or fetch resources', async (messageType) => {
+    await connect();
+    const events = collectEvents();
+    const raw = groupMessage({ mentions: [] });
+    raw.message.message_type = messageType;
+    raw.message.content = JSON.stringify({ file_key: 'file_clip', file_name: 'clip.mp4' });
+    await mocks.eventHandlers['im.message.receive_v1']!(raw);
+    expect(events).toHaveLength(0);
+    expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
+  });
+
   it('routes topic mentions unchanged even when Feishu also supplies parent_id', async () => {
     await connect();
     const events = collectEvents();
@@ -461,6 +476,7 @@ describe('feishu group inbound gate', () => {
       groupMessage({ threadId: 'omt_topic7', parentId: 'om_topic_parent' }),
     );
     expect(events[0]!.senderId).toBe('g/oc_chat1/omt_topic7');
+    expect(events[0]!.feishuTopicParentId).toBe('om_topic_parent');
     expect(events[0]!.groupContextLane).toBeUndefined();
     expect(events[0]!.replyContext).toBeUndefined();
     expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1', undefined);
@@ -538,6 +554,57 @@ describe('feishu group inbound gate', () => {
         await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER, messageId: 'om_closed' }));
         expect(events.map((event) => [event.senderId, event.speaker?.isOwner])).toEqual([['g/oc_open', false]]);
         expect(mocks.replyText).toHaveBeenCalledTimes(1);
+      } finally {
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
+  });
+
+  it('looks up earlier member access before refusing, and refuses only that message when it fails', async () => {
+    const open = new Set<string>();
+    const prepareGuests = vi.fn()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockImplementation(async () => { open.add('oc_old'); });
+    await runInScope(createFeishuScope({ host: null, guests: (chatId) => open.has(chatId), prepareGuests }), async () => {
+      try {
+        await connect();
+        const events = collectEvents();
+        const send = (messageId: string, chatId: string, sender = STRANGER) =>
+          mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender, messageId, chatId }));
+        await send('om_owner', 'oc_old', OWNER);
+        expect(prepareGuests).not.toHaveBeenCalled();
+        await send('om_failed', 'oc_old');
+        await send('om_retry', 'oc_old');
+        await send('om_known', 'oc_old');
+        await send('om_new', 'oc_new');
+        expect(events.map((event) => event.messageId)).toEqual(['om_owner', 'om_retry', 'om_known']);
+        expect(prepareGuests).toHaveBeenCalledTimes(3);
+        expect(mocks.replyText).toHaveBeenCalledTimes(1);
+      } finally {
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
+  });
+
+  it('leaves a member message for redelivery when the connection ends during the lookup', async () => {
+    const lookup = Promise.withResolvers<void>();
+    let open = false;
+    await runInScope(createFeishuScope({ host: null, guests: () => open, prepareGuests: () => lookup.promise }), async () => {
+      try {
+        await connect();
+        const events = collectEvents();
+        const pending = mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER }));
+        await wsClient.stop({ announceOffline: false, reason: 'test-stop' });
+        open = true;
+        lookup.resolve();
+        await pending;
+        expect(events).toHaveLength(0);
+        expect(mocks.replyText).not.toHaveBeenCalled();
+        await connect();
+        await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER }));
+        expect(events.map((event) => event.messageId)).toEqual(['om_msg1']);
       } finally {
         await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
         feishuEvents.removeAllListeners('message');

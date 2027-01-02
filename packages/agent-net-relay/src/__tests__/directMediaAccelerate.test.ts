@@ -189,11 +189,14 @@ describe('desktop AgentNetClient direct media acceleration and pipelining', () =
     const f = await setupRelayFixture(direct.storage);
     let now = Date.now();
     const chunkSizes: number[] = [];
+    const progress: number[] = [];
+    const beforeReceipt: number[][] = [];
     const routes: Array<'primary' | 'accelerate'> = [];
     const client = new AgentNetClient(f.relay.url, f.owner, f.bootstrap.ownerCertificate, f.bootstrap.rootPublicKey, undefined, {
       now: () => now,
       fetch: async (input, init) => {
         const url = String(input);
+        if (url.startsWith(direct.primaryBase) || url.startsWith(direct.accelerateBase)) beforeReceipt.push([...progress]);
         if (url.startsWith(direct.primaryBase)) {
           routes.push('primary');
           chunkSizes.push((init?.body as Uint8Array).byteLength);
@@ -206,7 +209,10 @@ describe('desktop AgentNetClient direct media acceleration and pipelining', () =
       },
     });
     const plain = randomBytes(3 * 1024 * 1024);
-    const uploaded = await uploadEncryptedMedia(client, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
+    const uploaded = await uploadEncryptedMedia(client, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n),
+      { onProgress: bytes => progress.push(bytes) });
+    expect(beforeReceipt).toEqual([[0], [0, 1024 * 1024]]);
+    expect(progress).toEqual([0, 1024 * 1024, plain.length]);
     expect(routes).toEqual(['primary', 'accelerate']);
     expect(chunkSizes[0]).toBe(DIRECT_UPLOAD_PROBE_CHUNK_BYTES);
     expect(chunkSizes[1]).toBe(2 * (1024 * 1024 + 16));

@@ -1,6 +1,7 @@
 import { PathRouter } from '../pathRouter.js';
 import { EventEmitter } from 'node:events';
-import { expect, it, vi } from 'vitest';
+import os from 'node:os';
+import { expect, it, vi, type MockInstance } from 'vitest';
 import { SendStream } from '@cindy/agent-net-core/node';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
@@ -16,6 +17,50 @@ import { AgentNetSocket } from '../portableSocket.js';
 import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativeTransport.js';
 import { CoreChannel } from '../transport.js';
 import { AGENT_NET_SESSION_V2, type PeerChannel } from '../types.js';
+import {
+  AGENT_NET_WEBRTC_CAPABILITY,
+  AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
+  AgentNetWebRtcOverlay,
+  parseAgentNetRtcSignal,
+  type AgentNetRtcPeerPort,
+  type AgentNetRtcRuntime,
+} from '../webrtcOverlay.js';
+import { createDomAgentNetRtcRuntime } from '../webrtcDomRuntime.js';
+
+it.each(['poll', 'idle read', 'shutdown'] as const)('reports native engine failure only for unexpected shutdown: %s', async mode => {
+  vi.useFakeTimers();
+  const local = generateIdentity('native');
+  const onFatal = vi.fn(), destroy = vi.fn(async () => {});
+  let rejectRead!: (error: Error) => void;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'poll') throw new Error('poll failed');
+      return (command.op === 'identity' ? { deviceId: local.deviceId, transportKey: local.transportKey,
+        udpPort: null, features: mode === 'poll' ? [] : ['binary-io', 'native-wait'] } : undefined) as T;
+    },
+    async wait() { return false; },
+    async io(_input, waitMs) {
+      if (!waitMs) return encodeNativeIo({ ok: true, value: { written: [], poll: { packets: [], connections: [] } } });
+      return new Promise<Uint8Array>((_, reject) => { rejectRead = reject; });
+    },
+    destroy,
+  };
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, { admit: () => true, admittedPeers: () => [], onIncoming() {}, onFatal });
+    await vi.advanceTimersByTimeAsync(20);
+    if (mode !== 'poll') {
+      if (mode === 'shutdown') await transport.close();
+      rejectRead(new Error('idle read failed'));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(onFatal).toHaveBeenCalledTimes(mode === 'shutdown' ? 0 : 1);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
 
 it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
   const local = generateIdentity('phone');
@@ -33,6 +78,362 @@ it('does not offer TURN on an older relay-UDP engine before late relay discovery
     await transport.configureUdpServer('192.0.2.1:3478');
     expect(transport.webrtcOverlay?.capabilityMessage().rtc ?? []).toEqual([]);
   } finally { await transport.close(); }
+});
+
+it.each(['native', 'wasm'] as const)(
+  'retries on explicit local Direct while following peer Direct (%s)',
+  async mode => {
+    vi.useFakeTimers();
+    const local = generateIdentity('controller'), remote = generateIdentity('desktop');
+    const { root, bootstrap } = createPrivateNetwork('WebRTC preference', local);
+    const certificate = issueCertificate(root, {
+      networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member',
+    });
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [{ certificate, name: 'Desktop', online: false, remoteControlEnabled: true, capabilities: [] }],
+      delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+    });
+    const runtime: AgentNetRtcRuntime = {
+      create() {
+        return {
+          async offer() { return 'v=0'; },
+          async accept() { return 'v=0'; },
+          async answer() {},
+          send: () => false,
+          close() {},
+        };
+      },
+    };
+    const offers: string[] = [];
+    const recordWrites = (bytes: Uint8Array) => {
+      for (const line of Buffer.from(bytes).toString().split('\n')) {
+        if (!line.startsWith('{')) continue;
+        const signal = parseAgentNetRtcSignal(JSON.parse(line).rtcSignal);
+        if (signal?.action === 'offer') offers.push(signal.id);
+      }
+    };
+    const encode = (message: object) => Buffer.from(JSON.stringify(message) + '\n');
+    let socket: AgentNetSocket | undefined;
+    let native: NativeTransport | undefined;
+    let attachPeer: MockInstance<AgentNetWebRtcOverlay['attachPeer']> | undefined;
+    let connect!: () => void;
+    let deliver!: (message: object) => void;
+    try {
+      socket = await AgentNetSocket.openWithBindings({
+        client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, identity: local, connect: async () => uplink },
+        userId: bootstrap.ownerCertificate.subject,
+        bindings: { verifyCertificate, async createTransport(options) {
+          if (mode === 'wasm') {
+            const overlay = new AgentNetWebRtcOverlay({ role: 'initiator', runtime });
+            attachPeer = vi.spyOn(overlay, 'attachPeer');
+            connect = () => {
+              const conn = Object.assign(new EventEmitter(), {
+                closed: false,
+                remotePublicKey: Buffer.from(remote.transportKey, 'base64url'),
+                openStream: () => ({ write: recordWrites, finish() {}, onPartialRevoke() {} }),
+                peerAddress: () => ({ link: 1 }),
+                stats: () => null,
+                setPreferRelay() {}, measure() {}, probe() {},
+                close() { conn.closed = true; conn.emit('close'); },
+              });
+              options.onIncoming(new CoreChannel(conn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+                [], 60_000, () => false, false, () => ({ link: 1 }), undefined, overlay, remote.deviceId, () => {},
+                undefined, undefined, undefined, id => options.relay?.isAvailable?.(id) !== false));
+              const control = Object.assign(new EventEmitter(), { id: 70 });
+              conn.emit('stream', control);
+              control.emit('data', Buffer.from('C'));
+              deliver = message => { control.emit('data', encode(message)); };
+            };
+            return { id: 'local', dial: {}, async connect() { throw new Error('unexpected outgoing connection'); },
+              async close() { overlay.close(); } };
+          }
+          let id = 0;
+          let nextStream = 0;
+          let opensControl = true;
+          const incoming: Buffer[] = [];
+          const engine: NativeEnginePort = {
+            async command<T>(command: Record<string, unknown>) {
+              let value: unknown;
+              if (command.op === 'identity') {
+                value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: null, features: ['path-routing'] };
+              } else if (command.op === 'openStream') {
+                value = ++nextStream;
+              } else if (command.op === 'write') {
+                const bytes = Buffer.from(command.data as string, 'base64url');
+                recordWrites(bytes);
+                value = bytes.length;
+              } else if (command.op === 'poll') {
+                const chunks = incoming.splice(0);
+                const opening = opensControl && chunks.length > 0;
+                if (opening) {
+                  opensControl = false;
+                  chunks.unshift(Buffer.from('C'));
+                }
+                value = { packets: [], connections: id === 0 ? [] : [{
+                  id, established: true, dead: false, closedByPeer: false, unacked: false,
+                  remoteKey: remote.transportKey, path: { link: 1 }, rttUs: 100_000, sent: 0, received: 0, rotations: 0,
+                  events: opening ? [{ kind: 'open', stream: 70 }] : [],
+                  data: chunks.length ? [{ stream: 70, data: Buffer.concat(chunks).toString('base64url') }] : [],
+                }] };
+              }
+              return value as T;
+            },
+            async destroy() {},
+          };
+          native = await NativeTransport.create(engine, { ...options, webrtcRuntime: runtime, webrtcRole: 'initiator' }, [], true);
+          attachPeer = vi.spyOn(native.webrtcOverlay!, 'attachPeer');
+          connect = () => { id++; opensControl = true; native!.wake(); };
+          deliver = message => { incoming.push(encode(message)); native!.wake(); };
+          return native;
+        } },
+      });
+      const peerDirect = {
+        pathPreference: 'direct',
+        rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+      };
+      const flush = () => vi.advanceTimersByTimeAsync(30);
+      const rejectOffer = () => deliver({ rtcSignal: { v: 1, id: offers.at(-1), action: 'close' } });
+      connect();
+      await flush();
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(1);
+      rejectOffer();
+      await flush();
+
+      connect();
+      await flush();
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(1);
+
+      deliver({ pathPreference: 'auto' });
+      await flush();
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(2);
+      rejectOffer();
+      await flush();
+
+      socket.setPeerPathPreference(remote.deviceId, 'direct');
+      await flush();
+      expect(offers).toHaveLength(3);
+      rejectOffer();
+      await flush();
+
+      socket.setPeerPathPreference(remote.deviceId, 'direct');
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(3);
+
+      connect();
+      await flush();
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(offers).toHaveLength(4);
+      const [peerId, port] = attachPeer!.mock.lastCall!;
+      expect(peerId).toBe(remote.deviceId);
+      expect(port.isRelayAvailable?.()).toBe(false);
+      const offlineDevices = uplink.devices;
+      const onlineDevices = offlineDevices.map(device => ({ ...device, online: true }));
+      for (const devices of [onlineDevices, offlineDevices, onlineDevices]) {
+        uplink.devices = devices;
+        uplink.emit('directory');
+        expect(port.isRelayAvailable?.()).toBe(devices === onlineDevices);
+      }
+      uplink.emit('close', 1006);
+      expect(port.isRelayAvailable?.()).toBe(false);
+    } finally {
+      socket?.close();
+      await native?.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('keeps WebRTC backoff on native recovery hints until the local addresses change', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('phone');
+  const commands: string[] = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      commands.push(String(command.op));
+      return (command.op === 'identity'
+        ? { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000 }
+        : command.op === 'poll' ? { packets: [], connections: [] } : undefined) as T;
+    },
+    async destroy() {},
+  };
+  let addresses = ['192.168.1.2', '2001:db8::2'];
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming() {},
+    webrtcRole: 'initiator',
+    webrtcRuntime: { create() { throw new Error('no peer connected'); } },
+  }, async () => addresses);
+  const networkChanged = vi.spyOn(transport.webrtcOverlay!, 'networkChanged');
+  const backoffResets = () => networkChanged.mock.calls.filter(([options]) => options?.resetBackoff !== false).length;
+  const refresh = async (next: string[]) => {
+    addresses = next;
+    transport.networkChanged({ resetWebRtcBackoff: false });
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  try {
+    await refresh(['2001:db8::2', '192.168.1.2']);
+    expect(commands).toContain('migrate');
+    expect(backoffResets()).toBe(0);
+
+    await refresh(['192.168.1.2', '192.168.1.2', '2001:db8::2']);
+    expect(backoffResets()).toBe(0);
+
+    await refresh([]);
+    expect(transport.candidates()).toEqual([]);
+    await refresh(['192.168.1.2', '2001:db8::2']);
+    expect(backoffResets()).toBe(0);
+
+    await refresh([]);
+    await refresh(['192.168.2.2', '2001:db8::2']);
+    expect(backoffResets()).toBe(1);
+    expect(transport.candidates()).toContainEqual({ address: '192.168.2.2', port: 42000 });
+  } finally {
+    await transport.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ['explicit', 'poll'],
+  ['address change', 'poll'],
+  ['explicit', 'binary wait'],
+  ['address change', 'binary wait'],
+] as const)('consumes UDP grace bypass on the first fresh path after %s using %s', async (mode, reader) => {
+  vi.useFakeTimers();
+  const local = generateIdentity('phone'), remote = generateIdentity('desktop');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let addresses = ['192.0.2.1'];
+  let directUdp = true;
+  const binary = reader === 'binary wait';
+  const stalePayload = Uint8Array.of(0x44, 7);
+  const poll = (isDirect = directUdp, incoming = false) => ({ packets: [], connections: [{
+    id: 1, established: true, dead: false, closedByPeer: false, unacked: false, remoteKey: remote.transportKey,
+    events: incoming ? [{ kind: 'open', stream: 9 }] : [],
+    data: incoming ? [{ stream: 9, ...(binary
+      ? { len: stalePayload.length } : { data: Buffer.from(stalePayload).toString('base64url') }) }] : [],
+    rttUs: 5_000, sent: 0, received: 0, rotations: 0,
+    path: isDirect ? { address: '192.0.2.10', port: 42000 } : { link: 1 },
+  }] });
+  let releaseRead: (value: ReturnType<typeof poll>, payload?: Uint8Array[]) => void;
+  let finishMigration: () => void;
+  let holdRead = false;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      let value: unknown;
+      if (command.op === 'identity') value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000,
+        features: binary ? ['native-wait', 'binary-io'] : [] };
+      if (command.op === 'migrate') await new Promise<void>(resolve => { finishMigration = resolve; });
+      if (command.op === 'poll') {
+        value = holdRead ? await new Promise<ReturnType<typeof poll>>(resolve => {
+          holdRead = false;
+          releaseRead = resolve;
+        }) : poll();
+      }
+      if (command.op === 'openStream') value = 1;
+      if (command.op === 'write') value = Buffer.from(command.data as string, 'base64url').length;
+      return value as T;
+    },
+    wait: async () => false,
+    kick() {},
+    async io(input, waitMs) {
+      const length = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+      const header = JSON.parse(Buffer.from(input.subarray(4, 4 + length)).toString()) as { poll?: boolean; writes?: number[][] };
+      const written = (header.writes ?? []).map(([, , size]) => size);
+      const answer = (value: ReturnType<typeof poll> | null, parts: Uint8Array[] = []) =>
+        encodeNativeIo({ ok: true, value: { written, poll: value } }, parts);
+      if (!waitMs) return answer(header.poll ? poll() : null);
+      return new Promise<Uint8Array>(resolve => {
+        releaseRead = (value, parts) => resolve(answer(value, parts));
+      });
+    },
+    async destroy() {},
+  };
+  const offers: string[] = [];
+  const runtime: AgentNetRtcRuntime = { create(id) { return {
+    async offer() { offers.push(id); return 'v=0'; }, async accept() { return 'v=0'; },
+    async answer() {}, send: () => true, close() {},
+  }; } };
+  let channel: PeerChannel | undefined;
+  let transport: NativeTransport | undefined;
+  const received: number[][] = [];
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const holdPoll = async () => {
+    if (binary) return releaseRead;
+    holdRead = true;
+    transport!.admissionChanged();
+    await vi.advanceTimersByTimeAsync(8);
+    return releaseRead;
+  };
+  const publish = async (isDirect: boolean) => {
+    directUdp = isDirect;
+    if (binary) releaseRead(poll());
+    await vi.advanceTimersByTimeAsync(binary ? 0 : 8);
+  };
+  try {
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      onIncoming: (incoming) => {
+        channel = incoming;
+        incoming.onData(bytes => received.push([...bytes]));
+      },
+      webrtcRole: 'initiator',
+      webrtcRuntime: runtime,
+    }, async () => addresses);
+    await vi.advanceTimersByTimeAsync(8);
+    expect(channel?.path?.()).toBe('direct');
+    channel?.onAdopted?.();
+    transport.webrtcOverlay!.onControl(remote.deviceId,
+      { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+
+    const staleRelay = await holdPoll();
+    if (mode === 'address change') addresses = ['192.0.2.2'];
+    transport.networkChanged({ resetWebRtcBackoff: mode === 'explicit' });
+    await settle();
+    finishMigration!();
+    await settle();
+    staleRelay(poll(false, true), [stalePayload]);
+    await settle();
+    expect(received).toEqual([[7]]);
+    expect(channel?.path?.()).toBe('direct');
+    expect(offers).toHaveLength(0);
+
+    await publish(false);
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(offers).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offers).toHaveLength(1);
+
+    await publish(true);
+    expect(channel?.path?.()).toBe('direct');
+    const staleDirect = await holdPoll();
+    if (mode === 'address change') addresses = ['192.0.2.3'];
+    transport.networkChanged({ resetWebRtcBackoff: mode === 'explicit' });
+    await settle();
+    directUdp = false;
+    finishMigration!();
+    await settle();
+    staleDirect(poll(true));
+    await settle();
+    expect(offers).toHaveLength(2);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
 });
 
 it.each(['ready', 'old-poll-timeout', 'late-established', 'slow-initialize'] as const)(
@@ -391,6 +792,64 @@ it('reads in the call that waited and writes beside it on a binary-io engine', a
     await settle();
     expect(closed).toBe(true);
     expect(waiting).toHaveLength(0);
+  } finally { await transport?.close(); vi.useRealTimers(); }
+});
+
+it('lets a quiet binary-io connection sleep longer without delaying writes, arrivals or admission changes', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('native'), remote = generateIdentity('remote');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let version = 1, fullPolls = 0, wakes = 0;
+  const admits: number[] = [], writes: number[] = [];
+  const poll = { packets: [], connections: [{ id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+    remoteKey: remote.transportKey, events: [], data: [], rttUs: 0, sent: 0, received: 0, rotations: 0 }] };
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'admit') admits.push(performance.now());
+      if (command.op === 'identity') return { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: null, features: ['native-wait', 'binary-io'] } as T;
+      return (command.op === 'openStream' ? 1 : command.op === 'write' ? Buffer.from(command.data as string, 'base64url').length : undefined) as T;
+    },
+    wait: () => new Promise<boolean>(() => {}),
+    io: async (input, waitMs = 0) => {
+      const length = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+      const header = JSON.parse(Buffer.from(input.subarray(4, 4 + length)).toString()) as { writes?: number[][]; poll: boolean };
+      if (header.writes?.length) writes.push(performance.now());
+      if (waitMs) {
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        wakes++;
+        return new Uint8Array(0);
+      }
+      if (header.poll) fullPolls++;
+      return encodeNativeIo({ ok: true, value: { written: (header.writes ?? []).map(([, , size]) => size), poll: header.poll ? poll : null } });
+    },
+    kick: () => {},
+    async destroy() {},
+  };
+  const channels: PeerChannel[] = [];
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, { admit: () => true, admissionVersion: () => version,
+      admittedPeers: () => version === 1 ? [{ id: key, relayId: remote.deviceId }] : [], relayIdOf: () => remote.deviceId,
+      onIncoming: channel => { channels.push(channel); } });
+    await vi.advanceTimersByTimeAsync(3_000);
+    wakes = 0; fullPolls = 0;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(wakes).toBeLessThanOrEqual(20);
+    expect(fullPolls).toBeLessThanOrEqual(4);
+    expect(fullPolls).toBeGreaterThanOrEqual(3);
+
+    const sentAt = performance.now();
+    channels[0].send(Uint8Array.of(1, 2, 3));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual([sentAt]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    admits.length = 0;
+    const changedAt = performance.now();
+    version = 2;
+    transport.admissionChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(admits).toEqual([changedAt]);
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
@@ -1325,12 +1784,13 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
     }, readAddresses, true);
     await vi.advanceTimersByTimeAsync(100);
     expect(transport.candidates()).toEqual([
+      { address: 'fd7a:115c:a1e0::1', port: 40006 },
+      { address: 'fd7a:115c:a1e0::2', port: 40006 },
       { address: '203.0.113.1', port: 40000 },
       { address: '2400:cb00:2048:1::1', port: 40006 },
       { address: '2400:cb00:2048:1::2', port: 40006 },
+      { address: '2400:cb00:2048:1::3', port: 40006 },
       { address: '192.168.68.59', port: 40000 },
-      { address: 'fd7a:115c:a1e0::1', port: 40006 },
-      { address: 'fd7a:115c:a1e0::2', port: 40006 },
     ]);
 
     await vi.advanceTimersByTimeAsync(21_000);
@@ -6039,6 +6499,1116 @@ it('does not tight-poll io at 8ms while guarded writes await peer dataReset capa
     expect(nativeCh!.bufferedAmount).toBe(0);
   } finally {
     await transport.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { publicCandidatesOnly: false, pathRouting: true },
+  { publicCandidatesOnly: true, pathRouting: true },
+  { publicCandidatesOnly: true, pathRouting: false },
+  { publicCandidatesOnly: false, pathRouting: false },
+])('publishes bounded relay supplements after prioritizing VPN interfaces (public only $publicCandidatesOnly, path routing $pathRouting)', async ({ publicCandidatesOnly, pathRouting }) => {
+  vi.useFakeTimers();
+  const local = generateIdentity('local'), remote = generateIdentity('remote');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const bridges = Array.from({ length: 14 }, (_, i) => `172.${16 + i}.0.1`);
+  const ula = Array.from({ length: 7 }, (_, i) => `fd00::${i + 1}`);
+  const vpn = ['100.100.0.1', 'fd7a:115c:a1e0::1'];
+  const addresses = ['203.0.113.1', '192.168.1.2', ...bridges, '10.0.0.17', ...ula, ...vpn];
+  const writes: string[] = [];
+  const attempts: string[] = [];
+  const peerTargets = (items: string[]) => items.map(address => ({ address, port: 42000 }));
+  const initial = { candidates: peerTargets(bridges.slice(0, 4)) };
+  const supplement = { additionalCandidates: peerTargets(['10.0.0.17', ula[6], '203.0.113.2']) };
+  const control = Buffer.from(`C${JSON.stringify(initial)}\n${JSON.stringify(supplement)}\n`).toString('base64url');
+  const chunks = pathRouting || !publicCandidatesOnly ? [control] : [
+    Buffer.from(`C${JSON.stringify(initial)}\n`).toString('base64url'),
+    Buffer.from(`${JSON.stringify(supplement)}\n`).toString('base64url'),
+  ];
+  let incoming = true;
+  let stream = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: pathRouting ? ['path-routing', 'ipv6-udp'] : ['ipv6-udp'] } as T;
+      if (command.op === 'openStream') return ++stream as T;
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        writes.push(bytes.toString());
+        return bytes.length as T;
+      }
+      if (command.op === 'measure' || command.op === 'probe') {
+        const target = command.address as { address?: string };
+        if (target.address) attempts.push(target.address);
+      }
+      if (command.op !== 'poll') return true as T;
+      const events = incoming ? [{ kind: 'open', stream: 99 }] : [];
+      const data = chunks.length ? [{ stream: 99, data: chunks.shift() }] : [];
+      incoming = false;
+      return { packets: [], connections: [{
+        id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+        remoteKey: remote.transportKey, path: { link: 1 }, events, data,
+        rttUs: 45000, sent: 1, received: 1, rotations: 0,
+      }] } as T;
+    },
+    async destroy() {},
+  };
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, {
+      publicCandidatesOnly, admit: () => true, admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId, onIncoming: () => undefined,
+    }, [...addresses, { address: '10.1.1.1', interfaceName: 'wg0' },
+      { address: '10.1.1.2', interfaceName: 'br-123' }]);
+    const batches = () => writes.join('').split('\n').flatMap(line => {
+      const start = line.indexOf('{');
+      if (start < 0) return [];
+      const message = JSON.parse(line.slice(start));
+      const list = message.candidates ?? message.additionalCandidates;
+      return list ? [list.map((item: { address: string }) => item.address) as string[]] : [];
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(attempts).toEqual(publicCandidatesOnly ? [] : bridges.slice(0, 4));
+    expect(batches()).toHaveLength(1);
+    expect(writes.join('')).not.toContain('interfaceName');
+    if (!publicCandidatesOnly) expect(batches()[0].slice(0, 4)).toEqual(expect.arrayContaining([...vpn, '10.1.1.1']));
+    await vi.advanceTimersByTimeAsync(11000);
+    expect(attempts.slice(4, 7)).toEqual(publicCandidatesOnly ? [] : ['10.0.0.17', ula[6], '203.0.113.2']);
+    if (publicCandidatesOnly) expect(attempts).toEqual(['203.0.113.2']);
+    else expect(batches()[1]).toEqual(expect.arrayContaining(['10.0.0.17', ula[6], '10.1.1.2']));
+    expect(batches()).toHaveLength(publicCandidatesOnly ? 1 : 2);
+    expect(batches().every(batch => batch.length <= 16)).toBe(true);
+    expect(batches().flat().sort()).toEqual(publicCandidatesOnly ? [addresses[0]] : [...addresses, '10.1.1.1', '10.1.1.2'].sort());
+
+    if (!pathRouting && !publicCandidatesOnly) {
+      expect(attempts).toHaveLength(8);
+      attempts.length = 0;
+      const send = (...messages: object[]) => chunks.push(Buffer.from(
+        messages.map(message => JSON.stringify(message) + '\n').join(''),
+      ).toString('base64url'));
+      const extra = supplement.additionalCandidates.map(item => item.address);
+      const first = [...vpn, ...bridges.slice(0, 2)];
+      const reset = { candidates: peerTargets([...bridges.slice(0, 2), ...vpn]) };
+      send(reset, supplement);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(attempts.splice(0)).toEqual(first);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(attempts.splice(0)).toEqual([...extra, first[0]]);
+
+      for (const tail of [[bridges[2]], []]) {
+        send({ candidates: peerTargets([...first, ...tail]) });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(attempts.splice(0)).toEqual(first);
+        send(supplement);
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(attempts.splice(0)).toEqual([...tail, ...extra, first[0]].slice(0, 4));
+      }
+    }
+  } finally { await transport?.close(); vi.useRealTimers(); }
+});
+
+async function receiverProbeRun(options: {
+  publicCandidatesOnly?: boolean;
+  pathRouting?: boolean;
+  addresses?: Parameters<typeof NativeTransport.create>[2];
+  candidates: Array<{ address: string; port: number }>;
+}) {
+  vi.useFakeTimers();
+  const local = generateIdentity('local-receiver'), remote = generateIdentity('remote-receiver');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const attempts: Array<{ address: string; port: number }> = [];
+  const chunks = [Buffer.from(`C${JSON.stringify({ candidates: options.candidates })}\n`).toString('base64url')];
+  let incoming = true;
+  let nextStream = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: options.pathRouting ? ['path-routing', 'ipv6-udp'] : ['ipv6-udp'] } as T;
+      if (command.op === 'openStream') return ++nextStream as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'measure' || command.op === 'probe') {
+        const target = command.address as { address?: string; port?: number };
+        if (target?.address) attempts.push({ address: target.address, port: target.port ?? 0 });
+      }
+      if (command.op !== 'poll') return true as T;
+      const events = incoming ? [{ kind: 'open', stream: 99 }] : [];
+      const data = chunks.length ? [{ stream: 99, data: chunks.shift() }] : [];
+      incoming = false;
+      return { packets: [], connections: [{
+        id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+        remoteKey: remote.transportKey, path: { link: 1 }, events, data,
+        rttUs: 45000, sent: 1, received: 1, rotations: 0,
+      }] } as T;
+    },
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, {
+    publicCandidatesOnly: options.publicCandidatesOnly,
+    admit: () => true,
+    admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+    relayIdOf: () => remote.deviceId,
+    onIncoming: () => undefined,
+  }, options.addresses ?? []);
+  await vi.advanceTimersByTimeAsync(100);
+  return {
+    attempts,
+    transport,
+    async close() { await transport.close(); vi.useRealTimers(); },
+  };
+}
+
+it.each([true, false])('prioritizes local-subnet and public candidates over unreachable VPN without a local VPN route (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }],
+    candidates: [
+      { address: '100.96.0.1', port: 42000 },
+      { address: 'fd7a:115c:a1e0::1', port: 42000 },
+      { address: '100.96.0.2', port: 42000 },
+      { address: 'fd7a:115c:a1e0::2', port: 42000 },
+      { address: '192.168.1.25', port: 42000 },
+      { address: '203.0.113.5', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.slice(0, 2).map((item) => item.address)).toEqual(['192.168.1.25', '203.0.113.5']);
+    await vi.advanceTimersByTimeAsync(10100);
+    expect(run.attempts.map((item) => item.address)).toEqual(expect.arrayContaining([
+      '100.96.0.1', 'fd7a:115c:a1e0::1', '100.96.0.2', 'fd7a:115c:a1e0::2', '192.168.1.25', '203.0.113.5',
+    ]));
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('prioritizes same-subnet ZeroTier over virtual bridges and CGNAT (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [{ address: '10.147.20.2', interfaceName: 'zt0', netmask: '255.255.255.0' }],
+    candidates: [
+      ...Array.from({ length: 4 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
+      { address: '10.147.20.5', port: 42000 },
+      { address: '100.96.0.1', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).toContain('10.147.20.5');
+    expect(run.attempts.map((item) => item.address)).not.toContain('100.96.0.1');
+    await vi.advanceTimersByTimeAsync(10100);
+    expect(run.attempts.map((item) => item.address)).toContain('100.96.0.1');
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('keeps reachable VPN IPv4 and IPv6 in the first round across fourteen virtual bridges (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [
+      { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' },
+      { address: 'fd7a:115c:a1e0::2', interfaceName: 'tailscale0', netmask: 'ffff:ffff:ffff:ffff::' },
+    ],
+    candidates: [
+      ...Array.from({ length: 14 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
+      { address: '100.100.0.1', port: 42000 },
+      { address: 'fd7a:115c:a1e0::7', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).toEqual(expect.arrayContaining(['100.100.0.1', 'fd7a:115c:a1e0::7']));
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('filters private candidates in publicCandidatesOnly mode and probes public candidates (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    publicCandidatesOnly: true,
+    addresses: [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }],
+    candidates: [
+      { address: '100.96.0.1', port: 42000 },
+      { address: 'fd7a:115c:a1e0::1', port: 42000 },
+      { address: '192.168.1.25', port: 42000 },
+      { address: '203.0.113.5', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toEqual([{ address: '203.0.113.5', port: 42000 }]);
+  } finally { await run.close(); }
+});
+
+it.each([
+  { pathRouting: true, addresses: ['203.0.113.10', '192.168.1.10'] },
+  { pathRouting: false, addresses: ['203.0.113.10'] },
+  { pathRouting: true, addresses: [] },
+])('keeps portable string and empty local address lists compatible (path routing $pathRouting, addresses $addresses)', async ({ pathRouting, addresses }) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses,
+    candidates: [
+      { address: '203.0.113.5', port: 42000 },
+      { address: '192.168.1.25', port: 42000 },
+      { address: '100.96.0.1', port: 42000 },
+      { address: 'fd7a:115c:a1e0::1', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).toEqual(['100.96.0.1', 'fd7a:115c:a1e0::1', '203.0.113.5', '192.168.1.25']);
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('keeps point-to-point VPN addresses in the first round (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [
+      { address: '100.64.0.2', interfaceName: 'tailscale0', netmask: '255.255.255.255' },
+      { address: 'fd7a:115c:a1e0::2', interfaceName: 'tailscale0', netmask: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' },
+    ],
+    candidates: [
+      ...Array.from({ length: 4 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
+      { address: '100.100.0.1', port: 42000 },
+      { address: 'fd7a:115c:a1e0::7', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).toEqual(expect.arrayContaining(['100.100.0.1', 'fd7a:115c:a1e0::7']));
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('does not let local docker bridges outrank public candidates (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [
+      { address: '10.0.0.5', interfaceName: 'en0', netmask: '255.255.255.0' },
+      { address: '172.17.0.1', interfaceName: 'docker0', netmask: '255.255.0.0' },
+      ...[1, 2, 3].map((i) => ({ address: `172.${17 + i}.0.1`, interfaceName: `br-${i}`, netmask: '255.255.0.0' })),
+    ],
+    candidates: ['203.0.113.5', '172.17.0.1', '172.18.0.1', '172.19.0.1', '172.20.0.1'].map((address) => ({ address, port: 42000 })),
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts[0].address).toBe('203.0.113.5');
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('reranks stored peer candidates after network change refreshes local addresses (path routing %s)', async (pathRouting) => {
+  let addresses = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => addresses,
+    candidates: [
+      ...Array.from({ length: 4 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
+      { address: '100.100.0.1', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).not.toContain('100.100.0.1');
+    run.attempts.length = 0;
+    addresses = [...addresses, { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' }];
+    run.transport.networkChanged();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).toContain('100.100.0.1');
+  } finally { await run.close(); }
+});
+
+it('preserves RTT metrics and avoids spurious probes when refreshLocalCandidates returns unchanged addresses or fails', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('local-refresh'), remote = generateIdentity('remote-refresh');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const attempts: Array<{ address: string; port: number }> = [];
+  const chunks = [Buffer.from(`C${JSON.stringify({ candidates: [
+    { address: '192.168.1.25', port: 42000 },
+    { address: '203.0.113.5', port: 42000 },
+  ] })}\n`).toString('base64url')];
+  let incoming = true;
+  let nextStream = 0;
+  let pendingProbeRtts: Array<[{ address: string; port: number }, number]> = [
+    [{ address: '192.168.1.25', port: 42000 }, 12_000],
+  ];
+  let channel: PeerChannel | null = null;
+  let readImpl: () => Promise<Array<{ address: string; interfaceName: string; netmask: string }>> = async () => [
+    { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+  ];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: ['path-routing', 'ipv6-udp'] } as T;
+      if (command.op === 'openStream') return ++nextStream as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'measure' || command.op === 'probe') {
+        const target = command.address as { address?: string; port?: number };
+        if (target?.address) attempts.push({ address: target.address, port: target.port ?? 0 });
+      }
+      if (command.op !== 'poll') return true as T;
+      const events = incoming ? [{ kind: 'open', stream: 99 }] : [];
+      const data = chunks.length ? [{ stream: 99, data: chunks.shift() }] : [];
+      const probeRtts = incoming ? [] : pendingProbeRtts.splice(0);
+      incoming = false;
+      return { packets: [], connections: [{
+        id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+        remoteKey: remote.transportKey, path: { link: 1 }, events, data, probeRtts,
+        rttUs: 45_000, sent: 1, received: 1, rotations: 0,
+      }] } as T;
+    },
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+    relayIdOf: () => remote.deviceId,
+    onIncoming: (ch) => { channel = ch; },
+  }, () => readImpl());
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel).not.toBeNull();
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    attempts.length = 0;
+
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    expect(attempts).toEqual([]);
+
+    readImpl = async () => { throw new Error('read failed'); };
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    expect(attempts).toEqual([]);
+
+    readImpl = async () => [
+      { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+      { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' },
+    ];
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    expect(attempts).toEqual([]);
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+it.each(['unchanged', 'reject'] as const)('wakes non-path-routing probing after async networkChanged when readAddresses is %s', async (mode) => {
+  vi.useFakeTimers();
+  const local = generateIdentity(`local-wake-${mode}`), remote = generateIdentity(`remote-wake-${mode}`);
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const attempts: Array<{ address: string; port: number }> = [];
+  const chunks = [Buffer.from(`C${JSON.stringify({ candidates: [
+    { address: '192.168.1.25', port: 42000 },
+    { address: '203.0.113.5', port: 42000 },
+  ] })}\n`).toString('base64url')];
+  let incoming = true;
+  let nextStream = 0;
+  let waitCalls = 0;
+  const initialAddresses = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+  let deferred: { resolve: (v: typeof initialAddresses) => void; reject: (err: Error) => void } | null = null;
+  let readCount = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: ['ipv6-udp', 'native-wait'] } as T;
+      if (command.op === 'openStream') return ++nextStream as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'probe') {
+        const target = command.address as { address?: string; port?: number };
+        if (target?.address) attempts.push({ address: target.address, port: target.port ?? 0 });
+      }
+      if (command.op !== 'poll') return true as T;
+      const events = incoming ? [{ kind: 'open', stream: 99 }] : [];
+      const data = chunks.length ? [{ stream: 99, data: chunks.shift() }] : [];
+      incoming = false;
+      return { packets: [], connections: [{
+        id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+        remoteKey: remote.transportKey, path: { link: 1 }, events, data,
+        rttUs: 45_000, sent: 1, received: 1, rotations: 0,
+      }] } as T;
+    },
+    wait(maxMs: number) {
+      waitCalls += 1;
+      return new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), maxMs); });
+    },
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+    relayIdOf: () => remote.deviceId,
+    onIncoming: () => undefined,
+  }, () => {
+    readCount += 1;
+    if (readCount === 1) return Promise.resolve(initialAddresses);
+    return new Promise((resolve, reject) => { deferred = { resolve, reject }; });
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(20);
+    expect(attempts).toHaveLength(2);
+    expect(waitCalls).toBeGreaterThan(0);
+
+    attempts.length = 0;
+    transport.networkChanged();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(deferred).not.toBeNull();
+    expect(attempts).toEqual([]);
+
+    if (mode === 'unchanged') deferred!.resolve([...initialAddresses]);
+    else deferred!.reject(new Error('read failed'));
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(attempts.map((item) => item.address)).toEqual(['192.168.1.25', '203.0.113.5']);
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+async function firstCoreProbes(
+  options: Pick<import('../types.js').TransportOptions, 'bindAddress' | 'hasRoute' | 'routes'>,
+  addresses: string[],
+  hooks: {
+    beforeConnection?(): void;
+    beforeCandidates?(announced: string[]): void;
+    afterCandidates?(transport: import('../types.js').Transport, probes: string[]): Promise<void>;
+  } = {},
+) {
+  const { Endpoint } = await import('@cindy/agent-net-core/node');
+  const { createCoreTransport } = await import('../transport.js');
+  const fakeEndpoint = Object.assign(new EventEmitter(), {
+    publicKey: Buffer.alloc(32, 7),
+    address: () => ({ address: options.bindAddress ?? '127.0.0.1', port: 41000 }),
+    rebind: async () => {},
+    sendUdp: () => {},
+    localAddressChanged: () => {},
+    close: async () => {},
+  });
+  const spy = vi.spyOn(Endpoint, 'create').mockResolvedValue(fakeEndpoint as never);
+  const transport = await createCoreTransport({
+    admit: () => true,
+    onIncoming: () => {},
+    portMapping: false,
+    ...options,
+  });
+  try {
+    const probed: Array<{ address: string; port: number }> = [];
+    const announced: string[] = [];
+    const write = (bytes: Uint8Array) => {
+      const line = Buffer.from(bytes).toString();
+      if (!line.startsWith('{')) return;
+      const message = JSON.parse(line);
+      for (const candidate of message.candidates ?? []) announced.push(candidate.address);
+    };
+    const fakeConn = Object.assign(new EventEmitter(), {
+      remotePublicKey: Buffer.alloc(32, 9),
+      closed: false,
+      peerAddress: () => ({ link: 1 }),
+      openStream: () => ({ id: 1, pendingBytes: 0, coreBufferedBytes: 0, handedOver: false, write, finish: () => {}, abandon: () => null, onPartialRevoke: () => {} }),
+      probe: (addr: { address?: string; port?: number }) => { if (addr.address) probed.push({ address: addr.address, port: addr.port ?? 0 }); },
+      measure: (addr: { address?: string; port?: number }) => { if (addr.address) probed.push({ address: addr.address, port: addr.port ?? 0 }); },
+      setPreferRelay: () => {},
+      stats: () => null,
+      close: () => { fakeConn.closed = true; },
+    });
+    hooks.beforeConnection?.();
+    fakeEndpoint.emit('connection', fakeConn);
+    hooks.beforeCandidates?.(announced);
+    const controlStream = Object.assign(new EventEmitter(), { id: 2 });
+    fakeConn.emit('stream', controlStream);
+    const payload = Buffer.concat([
+      Buffer.from([0x43]),
+      Buffer.from(`${JSON.stringify({ candidates: addresses.map(address => ({ address, port: 42000 })) })}\n`),
+    ]);
+    controlStream.emit('data', payload);
+    await hooks.afterCandidates?.(transport, probed.map(item => item.address));
+    fakeConn.emit('close');
+    return probed.map(item => item.address);
+  } finally {
+    await transport.close();
+    spy.mockRestore();
+  }
+}
+
+it.each(['beforeConnection', 'beforeCandidates', 'refresh'] as const)(
+  'updates CoreTransport VPN priority without a network change event (%s)', async stage => {
+    vi.useFakeTimers();
+    const lan = {
+      en0: [{ address: '192.168.1.10', family: 'IPv4' as const, netmask: '255.255.255.0', internal: false, cidr: '192.168.1.10/24', mac: '00:00:00:00:00:00' }],
+    };
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(lan);
+    const join = () => interfaces.mockReturnValue({
+      ...lan,
+      tailscale0: [{ ...lan.en0[0], address: '100.64.0.2', netmask: '255.255.255.255', cidr: '100.64.0.2/32' }],
+    });
+    const vpn = '100.100.0.1';
+    const others = ['203.0.113.5', '192.168.50.5', ...Array.from({ length: 6 }, (_, i) => `172.${17 + i}.0.1`)];
+    try {
+      const probes = await firstCoreProbes({ bindAddress: '0.0.0.0' }, [vpn, ...others], {
+        beforeConnection() { if (stage === 'beforeConnection') join(); },
+        beforeCandidates(announced) {
+          if (stage === 'beforeConnection') expect(announced[0]).toBe('100.64.0.2');
+          if (stage === 'beforeCandidates') join();
+        },
+        async afterCandidates(transport, first) {
+          if (stage === 'refresh') {
+            expect(first).toEqual(others.slice(0, 4));
+            join();
+            transport.refreshLocalCandidates?.();
+            await vi.advanceTimersByTimeAsync(10_000);
+          } else {
+            expect(first).toEqual([vpn, ...others.slice(0, 3)]);
+            interfaces.mockReturnValue(lan);
+            transport.networkChanged?.();
+            await vi.advanceTimersByTimeAsync(0);
+          }
+        },
+      });
+      expect(probes.slice(4)).toEqual(stage === 'refresh' ? [vpn, ...others.slice(4, 7)] : others.slice(0, 4));
+    } finally {
+      interfaces.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('forwards hasRoute and routes in createCoreTransport to CoreChannel path routing', async () => {
+  const probed = await firstCoreProbes({
+    hasRoute: (address) => address === '100.100.0.1',
+    routes: ['10.147.20.0/24'],
+  }, [
+    ...Array.from({ length: 4 }, (_, i) => `172.${16 + i}.0.1`),
+    '100.100.0.1', '10.147.20.5', '100.96.0.1',
+  ]);
+  expect(probed).toHaveLength(4);
+  expect(probed).toEqual(expect.arrayContaining(['100.100.0.1', '10.147.20.5']));
+  expect(probed).not.toContain('100.96.0.1');
+});
+
+it.each(['0.0.0.0', '10.147.20.2'])('uses the local subnet for first probes when bound to %s', async bindAddress => {
+  const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+    en0: [{ address: '10.147.20.2', family: 'IPv4', netmask: '255.255.255.0', internal: false, cidr: '10.147.20.2/24', mac: '00:00:00:00:00:00' }],
+  });
+  try {
+    const probed = await firstCoreProbes({ bindAddress }, [
+      '100.96.0.1', '100.96.0.2', '100.96.0.3', '100.96.0.4', '203.0.113.5', '10.147.20.5',
+    ]);
+    expect(probed).toHaveLength(4);
+    expect(probed.slice(0, 2)).toEqual(['10.147.20.5', '203.0.113.5']);
+  } finally {
+    interfaces.mockRestore();
+  }
+});
+
+it.each([true, false])('prioritizes host-mask VPN peers on a custom interface (path routing %s)', async pathRouting => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [
+      { address: '100.96.0.2', interfaceName: 'office', netmask: '/32' },
+      { address: 'fd7a:115c:a1e0::2', interfaceName: 'office', netmask: '/128' },
+    ],
+    candidates: ['203.0.113.5', '2001:db8::1', '2001:db8::2', '192.168.50.5', '100.96.0.9', 'fd7a:115c:a1e0::9']
+      .map(address => ({ address, port: 42000 })),
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.slice(0, 2).map(item => item.address)).toEqual(['100.96.0.9', 'fd7a:115c:a1e0::9']);
+  } finally { await run.close(); }
+});
+
+it('includes a custom /32 interface in the first CoreTransport probes', async () => {
+  const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+    office: [{ address: '100.96.0.2', family: 'IPv4', netmask: '255.255.255.255', internal: false, cidr: '100.96.0.2/32', mac: '00:00:00:00:00:00' }],
+  });
+  try {
+    const probed = await firstCoreProbes({ bindAddress: '0.0.0.0' }, [
+      '100.96.0.9', '203.0.113.5', '2001:db8::1', '2001:db8::2', '192.168.50.5', '172.17.0.1',
+    ]);
+    expect(probed).toHaveLength(4);
+    expect(probed[0]).toBe('100.96.0.9');
+  } finally {
+    interfaces.mockRestore();
+  }
+});
+
+it.each([true, false])('does not delay tail probes when utun jitter triggers refreshLocalCandidates (path routing %s)', async (pathRouting) => {
+  let seq = 0;
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => {
+      seq += 1;
+      return [
+        { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+        { address: `fd00::${seq}`, interfaceName: 'utun4', netmask: 'ffff:ffff:ffff:ffff::' },
+      ];
+    },
+    candidates: Array.from({ length: 16 }, (_, i) => ({ address: `203.0.113.${i + 1}`, port: 42000 })),
+  });
+  try {
+    const firstSeen = new Map<string, number>();
+    const start = Date.now();
+    const record = () => {
+      const elapsed = Date.now() - start;
+      for (const item of run.attempts) {
+        if (!firstSeen.has(item.address)) firstSeen.set(item.address, elapsed);
+      }
+    };
+    record();
+    for (let t = 1; t <= 120; t++) {
+      if (t === 12) run.transport.refreshLocalCandidates();
+      await vi.advanceTimersByTimeAsync(1_000);
+      record();
+    }
+    expect(firstSeen.size).toBe(16);
+    if (pathRouting) {
+      expect(firstSeen.get('203.0.113.9')!).toBeLessThan(45_000);
+      expect(firstSeen.get('203.0.113.13')!).toBeLessThan(90_000);
+    } else {
+      expect(firstSeen.get('203.0.113.9')!).toBeLessThan(25_000);
+      expect(firstSeen.get('203.0.113.13')!).toBeLessThan(35_000);
+    }
+  } finally { await run.close(); }
+});
+
+it.each([
+  { pathRouting: true, refreshEverySec: 60, totalSec: 300 },
+  { pathRouting: true, refreshEverySec: 15, totalSec: 120 },
+  { pathRouting: false, refreshEverySec: 15, totalSec: 120 },
+  { pathRouting: false, refreshEverySec: 5, totalSec: 120 },
+])('probes all 16 candidates under periodic utun jitter (pathRouting=$pathRouting, every=$refreshEverySec s)', async ({ pathRouting, refreshEverySec, totalSec }) => {
+  let seq = 0;
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => {
+      seq += 1;
+      return [
+        { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+        { address: `fd00::${seq}`, interfaceName: 'utun4', netmask: 'ffff:ffff:ffff:ffff::' },
+      ];
+    },
+    candidates: Array.from({ length: 16 }, (_, i) => ({ address: `203.0.113.${i + 1}`, port: 42000 })),
+  });
+  try {
+    for (let t = 1; t <= totalSec; t++) {
+      if (t % refreshEverySec === 0) run.transport.refreshLocalCandidates();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    const seen = new Set(run.attempts.map(item => item.address));
+    expect(seen.size).toBe(16);
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('probes all 16 candidates without duplicates when refreshLocalCandidates repeatedly flips order (path routing %s)', async (pathRouting) => {
+  let flip = 0;
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => {
+      flip += 1;
+      return flip % 2 === 1
+        ? [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }]
+        : [
+          { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+          { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' },
+        ];
+    },
+    candidates: [
+      ...Array.from({ length: 4 }, (_, i) => ({ address: `100.100.0.${i + 1}`, port: 42000 })),
+      ...Array.from({ length: 12 }, (_, i) => ({ address: `203.0.113.${i + 1}`, port: 42000 })),
+    ],
+  });
+  try {
+    for (let t = 1; t <= 120; t++) {
+      if (t % 5 === 0) run.transport.refreshLocalCandidates();
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (run.attempts.length >= 16) break;
+    }
+    expect(run.attempts).toHaveLength(16);
+    expect(new Set(run.attempts.map(item => item.address)).size).toBe(16);
+  } finally { await run.close(); }
+});
+
+it('keeps PathRouter probing native UDP and signals the RTC MTU cap while webrtc(direct) is active', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-rtc'), remote = generateIdentity('peer-rtc');
+  const remoteKeyHex = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const probes: Array<{ address: string; port: number }> = [];
+  let route: 'direct' | 'turn' = 'direct';
+  let currentPath: { link: number } | { address: string; port: number } = { link: 1 };
+  let buffered: Array<[number, number, number | null, number]> = [];
+  let sendStalledMs = 0;
+  let outboundPackets: Array<{ link: number; data: string }> = [];
+  const admissionPeers: Array<Array<{ relayUdpSend?: boolean }>> = [];
+  const rtcDatagramSizes: number[] = [];
+  const relaySend = vi.fn();
+  let inboundEvents: Array<{ kind: string; stream: number }> = [];
+  let inboundData: Array<{ stream: number; data: string }> = [];
+  let nextStream = 0;
+  const rtcEventsRef: {
+    current: {
+      open: (info: { route: 'direct' | 'turn'; pairType?: string; pairGeneration?: number }) => void;
+      routeChanged?: (route: 'direct' | 'turn', info?: { pairType?: string; pairGeneration?: number }) => void;
+      datagram: (frame: Uint8Array) => void;
+      closed: (reason?: string) => void;
+    } | null;
+  } = { current: null };
+  let pendingControlChunks: Array<{ stream: number; data: string }> = [];
+  const encodeControl = (msg: object) => Buffer.from(JSON.stringify(msg) + '\n').toString('base64url');
+  const runtime: AgentNetRtcRuntime = {
+    create(_id, events) {
+      rtcEventsRef.current = events;
+      return {
+        offer: async () => 'v=0\r\n',
+        accept: async () => 'v=0\r\n',
+        answer: async () => {
+          events.open({ route, pairType: 'srflx-srflx' });
+        },
+        send: (frame) => {
+          if (frame[0] === 0x00) rtcDatagramSizes.push(frame.byteLength - 1);
+          if (frame[0] === 0x01) {
+            events.datagram(Uint8Array.of(0x02, ...frame.subarray(1)));
+          }
+          return true;
+        },
+        close: () => {},
+      };
+    },
+  };
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') {
+        return {
+          deviceId: local.deviceId,
+          transportKey: local.transportKey,
+          udpPort: 42000,
+          features: ['path-routing', 'stream-buffered', 'relay-udp-outbound-control'],
+        } as T;
+      }
+      if (command.op === 'admit') {
+        admissionPeers.push(command.peers as Array<{ relayUdpSend?: boolean }>);
+        return undefined as T;
+      }
+      if (command.op === 'openStream') return ++nextStream as T;
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        const text = bytes.toString('utf8');
+        for (const line of text.split('\n')) {
+          const jsonStart = line.indexOf('{');
+          if (jsonStart < 0) continue;
+          const parsed = JSON.parse(line.slice(jsonStart)) as { rtcSignal?: unknown };
+          const sig = parseAgentNetRtcSignal(parsed.rtcSignal);
+          if (sig?.action === 'offer') {
+            pendingControlChunks.push({
+              stream: 90,
+              data: encodeControl({ rtcSignal: { v: 1, id: sig.id, action: 'answer', sdp: 'v=0\r\n' } }),
+            });
+          }
+        }
+        return bytes.length as T;
+      }
+      if (command.op === 'probe' || command.op === 'measure') {
+        const addr = command.address as { address?: string; port?: number };
+        if (addr.address && addr.port) probes.push({ address: addr.address, port: addr.port });
+        return true as T;
+      }
+      if (command.op === 'poll') {
+        const events = inboundEvents;
+        const data = [...inboundData, ...pendingControlChunks];
+        const packets = outboundPackets;
+        inboundEvents = [];
+        inboundData = [];
+        pendingControlChunks = [];
+        outboundPackets = [];
+        return {
+          packets,
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: buffered.some(([, b]) => b > 0),
+            remoteKey: remote.transportKey,
+            path: currentPath,
+            events,
+            data,
+            rttUs: 20_000,
+            buffered,
+            sendStalledMs,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        } as T;
+      }
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+  const channels: PeerChannel[] = [];
+  let transport: NativeTransport | undefined;
+  try {
+    inboundEvents = [{ kind: 'open', stream: 90 }];
+    inboundData = [{
+      stream: 90,
+      data: Buffer.concat([
+        Buffer.from([0x43]),
+        Buffer.from(JSON.stringify({
+          rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+          candidates: [{ address: '192.168.1.50', port: 42001 }],
+        }) + '\n'),
+      ]).toString('base64url'),
+    }];
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: remoteKeyHex, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      relay: {
+        deviceId: local.deviceId,
+        uplink: { kind: 'agent-net', onDatagram() {}, send: relaySend, close() {} },
+      },
+      webrtcRole: 'initiator',
+      webrtcRuntime: runtime,
+      onIncoming: (channel) => { channels.push(channel); channel.onAdopted?.(); },
+    }, [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }]);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channels).toHaveLength(1);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    expect(transport.webrtcOverlay?.webrtcRoute(remote.deviceId)).toBe('direct');
+    expect(channels[0]!.path?.()).toBe('direct');
+    expect(admissionPeers.at(-1)?.[0]?.relayUdpSend).toBe(false);
+
+    outboundPackets = [
+      { link: 1, data: Buffer.alloc(1309).toString('base64url') },
+      { link: 1, data: Buffer.alloc(1100).toString('base64url') },
+    ];
+    await vi.advanceTimersByTimeAsync(100);
+    expect(rtcDatagramSizes).toContain(1100);
+    expect(rtcDatagramSizes).not.toContain(1309);
+    expect(relaySend).toHaveBeenCalledWith(remote.deviceId, expect.objectContaining({ byteLength: 1309 }));
+
+    const probesBefore = probes.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(probes.length).toBeGreaterThan(probesBefore);
+
+    buffered = [[1, 4096, 0, 2_499]];
+    sendStalledMs = 2_499;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+
+    buffered = [[1, 0, 4096, 5_000]];
+    sendStalledMs = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+
+    route = 'turn';
+    rtcEventsRef.current?.routeChanged?.('turn', { pairType: 'relay-srflx', pairGeneration: 1 });
+    buffered = [[1, 4096, 0, 3_000]];
+    sendStalledMs = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    expect(transport.webrtcOverlay?.webrtcRoute(remote.deviceId)).toBe('turn');
+
+    route = 'direct';
+    rtcEventsRef.current?.routeChanged?.('direct', { pairType: 'srflx-srflx', pairGeneration: 2 });
+    buffered = [[1, 4096, 0, 2_500]];
+    sendStalledMs = 5_000;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_290);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    rtcEventsRef.current?.routeChanged?.('direct', { pairType: 'host-host', pairGeneration: 3 });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(false);
+
+    buffered = [];
+    currentPath = { address: '192.168.1.50', port: 42001 };
+    await vi.advanceTimersByTimeAsync(200);
+    expect(channels[0]!.path?.()).toBe('direct');
+    const probesOnDirectUdp = probes.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(probes.length).toBe(probesOnDirectUdp);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
+it('resets NativeTransport direct stall observation on same-type DOM fallback candidate-pair switch without transport stats', async () => {
+  vi.useFakeTimers();
+  const prevRtc = (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection;
+  const local = generateIdentity('native-rtc-fallback'), remote = generateIdentity('peer-rtc-fallback');
+  const remoteKeyHex = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let currentPair = { id: 'pair-1', localType: 'host', remoteType: 'host' };
+  let createdChannel: {
+    onopen?: () => void;
+    onmessage?: (ev: { data: ArrayBuffer }) => void;
+    readyState: string;
+    bufferedAmount: number;
+    send: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+  } | null = null;
+  let iceTarget: EventTarget | null = null;
+
+  class FallbackStatsPc extends EventTarget {
+    iceGatheringState = 'complete';
+    connectionState = 'connected';
+    iceConnectionState = 'connected';
+    localDescription: { type: string; sdp: string } | null = null;
+    sctp: { transport: { iceTransport: EventTarget } };
+    constructor() {
+      super();
+      iceTarget = new EventTarget();
+      this.sctp = { transport: { iceTransport: iceTarget } };
+    }
+    createDataChannel(label: string, init?: { ordered?: boolean; maxRetransmits?: number }) {
+      const channel: {
+        label: string;
+        ordered: boolean;
+        maxRetransmits: number | null;
+        onopen?: () => void;
+        onmessage?: (ev: { data: ArrayBuffer }) => void;
+        readyState: string;
+        bufferedAmount: number;
+        send: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      } = {
+        label,
+        ordered: init?.ordered ?? true,
+        maxRetransmits: init?.maxRetransmits ?? null,
+        readyState: 'open',
+        bufferedAmount: 0,
+        send: vi.fn((frame: Uint8Array) => {
+          if (frame[0] === 0x01) {
+            const reply = Uint8Array.of(0x02, ...frame.subarray(1));
+            channel.onmessage?.({ data: reply.buffer.slice(reply.byteOffset, reply.byteOffset + reply.byteLength) });
+          }
+        }),
+        close: vi.fn(),
+      };
+      createdChannel = channel;
+      return channel;
+    }
+    async createOffer() { return { type: 'offer', sdp: 'v=0\r\n' }; }
+    async setLocalDescription(desc: { type: string; sdp: string }) { this.localDescription = desc; }
+    async setRemoteDescription() {}
+    async getStats() {
+      return new Map<string, Record<string, unknown>>([
+        [currentPair.id, { id: currentPair.id, type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'loc-1', remoteCandidateId: 'rem-1' }],
+        ['loc-1', { id: 'loc-1', type: 'local-candidate', candidateType: currentPair.localType }],
+        ['rem-1', { id: 'rem-1', type: 'remote-candidate', candidateType: currentPair.remoteType }],
+      ]);
+    }
+    close() {}
+  }
+
+  let buffered: Array<[number, number, number | null, number]> = [];
+  let sendStalledMs = 0;
+  let inboundEvents: Array<{ kind: string; stream: number }> = [];
+  let inboundData: Array<{ stream: number; data: string }> = [];
+  let pendingControlChunks: Array<{ stream: number; data: string }> = [];
+  let nextStream = 0;
+  const encodeControl = (msg: object) => Buffer.from(JSON.stringify(msg) + '\n').toString('base64url');
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') {
+        return {
+          deviceId: local.deviceId,
+          transportKey: local.transportKey,
+          udpPort: 42010,
+          features: ['path-routing', 'stream-buffered', 'relay-udp-outbound-control'],
+        } as T;
+      }
+      if (command.op === 'openStream') return ++nextStream as T;
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        const text = bytes.toString('utf8');
+        for (const line of text.split('\n')) {
+          const jsonStart = line.indexOf('{');
+          if (jsonStart < 0) continue;
+          const parsed = JSON.parse(line.slice(jsonStart)) as { rtcSignal?: unknown };
+          const sig = parseAgentNetRtcSignal(parsed.rtcSignal);
+          if (sig?.action === 'offer') {
+            pendingControlChunks.push({
+              stream: 91,
+              data: encodeControl({ rtcSignal: { v: 1, id: sig.id, action: 'answer', sdp: 'v=0\r\n' } }),
+            });
+          }
+        }
+        return bytes.length as T;
+      }
+      if (command.op === 'probe' || command.op === 'measure') return true as T;
+      if (command.op === 'poll') {
+        const events = inboundEvents;
+        const data = [...inboundData, ...pendingControlChunks];
+        inboundEvents = [];
+        inboundData = [];
+        pendingControlChunks = [];
+        return {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: buffered.some(([, b]) => b > 0),
+            remoteKey: remote.transportKey,
+            path: { link: 1 },
+            events,
+            data,
+            rttUs: 20_000,
+            buffered,
+            sendStalledMs,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        } as T;
+      }
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+
+  let transport: NativeTransport | undefined;
+  (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = FallbackStatsPc;
+  try {
+    inboundEvents = [{ kind: 'open', stream: 91 }];
+    inboundData = [{
+      stream: 91,
+      data: Buffer.concat([
+        Buffer.from([0x43]),
+        Buffer.from(JSON.stringify({
+          rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+        }) + '\n'),
+      ]).toString('base64url'),
+    }];
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: remoteKeyHex, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      relay: {
+        deviceId: local.deviceId,
+        uplink: { kind: 'agent-net', onDatagram() {}, send() {}, close() {} },
+      },
+      webrtcRole: 'initiator',
+      webrtcRuntime: createDomAgentNetRtcRuntime(),
+      onIncoming: (channel) => { channel.onAdopted?.(); },
+    });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(createdChannel).not.toBeNull();
+    createdChannel!.onopen?.();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    expect(transport.webrtcOverlay?.webrtcRoute(remote.deviceId)).toBe('direct');
+
+    buffered = [[1, 4096, 0, 2_500]];
+    sendStalledMs = 5_000;
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+
+    currentPair = { id: 'pair-2', localType: 'host', remoteType: 'host' };
+    iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(false);
+  } finally {
+    await transport?.close();
+    (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = prevRtc;
     vi.useRealTimers();
   }
 });

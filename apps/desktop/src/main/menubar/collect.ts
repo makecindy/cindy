@@ -13,7 +13,7 @@ import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
 import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
 
-import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -1139,6 +1139,7 @@ function usageBreakdowns(entries: readonly UsageChartEntry[], dayCount: number):
 
 const SERIES_MODELS = 5;
 const SERIES_DAYS = 30;
+const MAX_OTHER_MODEL_TOTALS = 100;
 
 function modelSeries(
   payload: UsageHistoryPayload,
@@ -1152,8 +1153,7 @@ function modelSeries(
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
     const name = label(row);
-    const model = usageModelIdentity(row.model);
-    const key = row.agentKind === 'acp' ? JSON.stringify([usageEngineKey('acp', row.providerId), model]) : model;
+    const key = usageModelIdentity(row.model);
     const entry = byModel.get(key)
       ?? { name, harness: row.agentKind === 'auxiliary' ? 'auxiliary' : harnessOf(row.agentKind), money: new Array<number>(dayCount).fill(0), tokens: new Array<number>(dayCount).fill(0), recent: 0 };
     const tokens = finite(row.tokens);
@@ -1171,6 +1171,7 @@ function modelSeries(
   ]);
   return {
     models: top.map(({ name, harness }) => ({ name, harness })),
+    otherModelTokens: rest.slice(0, MAX_OTHER_MODEL_TOTALS).map(({ name, recent }) => ({ name, tokens: recent })),
     daily: split((entry) => entry.money),
     tokens: split((entry) => entry.tokens),
   };
@@ -1369,7 +1370,7 @@ function pluginEngineQuotaView(
   if (!base || engine.declaredName) return engine;
   return {
     ...engine,
-    name: base.name,
+    name: familyActive !== 1 && base.declaredName && base.name.includes('@') ? base.declaredName : base.name,
     ...(familyActive === 1 && base.declaredName ? { declaredName: base.declaredName } : {}),
   };
 }
@@ -1382,7 +1383,7 @@ export function pluginEnginePoolRoutingAccounts(
   if (pool.providerId !== engine.providerId) return [];
   return pool.accounts.map((account) => {
     const signedIn = !account.paused && (account.status === 'ready' || account.status === 'limited');
-    const usage = signedIn ? parseGhostHarnessUsage(account.usage?.plugin) : null;
+    const usage = signedIn ? routableHarnessUsage(parseGhostHarnessUsage(account.usage?.plugin)) : null;
     const source = usage ? pluginEngineSource(engine, usage, nowMs, scopeKey) : null;
     const coolingScopes = signedIn ? normalizeCoolingScopes(account.coolingScopes, nowMs) : undefined;
     return {
@@ -1449,11 +1450,12 @@ export function pluginEnginePoolSources(
 export function pluginEngineUsageWindows(
   usage: GhostHarnessUsage | null | undefined,
   nowMs: number,
+  options?: { includeExpired?: boolean },
 ): MenubarWindowInput[] {
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage?.windows);
   return (usage?.windows ?? [])
     .filter((row) => !hasResolvedModelScopes || row.models?.length !== 0)
-    .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
+    .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs || (options?.includeExpired && Number.isFinite(row.resetsAt)))
     .map((row) => {
       const classified = pluginQuotaWindowKind(row);
       return {
@@ -1490,6 +1492,7 @@ export function pluginEngineSource(
     account: null,
     plan: null,
     windows,
+    ...(usage?.windowsTruncated ? { windowsTruncated: true as const } : {}),
     ...(balances.length > 0 ? { balances } : {}),
     credits: null,
     creditsUnlimited: false,

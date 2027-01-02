@@ -9,7 +9,7 @@ export function createCloudComputerClient(deps: {
   baseUrl?: () => string;
 } = {}) {
   return createCloudComputerApi(
-    deps.fetchApi ?? serverApiFetch,
+    deps.fetchApi ?? ((...args) => serverApiFetch(...args)),
     deps.baseUrl ?? (() => getClientEndpoint('modelAccessApiBaseUrl')),
   );
 }

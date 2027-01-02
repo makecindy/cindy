@@ -1,7 +1,7 @@
+import { engineRoot } from './managed-root.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { app } from 'electron';
 import { createDownloader, type DownloadOptions, type DownloadResult } from '../downloader/index.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { getBaseUrl, getPlatformKey } from '../manifestService.js';
@@ -15,7 +15,7 @@ const inFlight = new Map<string, { identity: string; task: Promise<boolean> }>()
 let backgroundDownload: ((opts: DownloadOptions) => Promise<DownloadResult>) | undefined;
 
 function rootFor(vendor: VendorKey): string {
-  return path.join(app.getPath('userData'), 'agent-binary-downloads', vendor);
+  return path.join(engineRoot(vendor), 'agent-binary-downloads', vendor);
 }
 
 function identity(asset: VendorAsset): string {

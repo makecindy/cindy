@@ -14,14 +14,15 @@ export type VisibilityAudience =
     };
 
 export const VISIBILITY_AUDIENCE_MAX_ITEMS = 500;
+export const VISIBILITY_AUDIENCE_MAX_EMAILS = 5_000;
 const MEMBERSHIP_ID_MAX_LENGTH = 128;
 const DEPARTMENT_ID_MAX_LENGTH = 191;
 export const VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH = 320;
 
-function stringArray(value: unknown, path: string, maxItemLength: number): string[] | undefined {
+function stringArray(value: unknown, path: string, maxItemLength: number, maxItems = VISIBILITY_AUDIENCE_MAX_ITEMS): string[] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length > VISIBILITY_AUDIENCE_MAX_ITEMS) {
-    throw new PluginProtocolError(`${path} 必须是最多 ${VISIBILITY_AUDIENCE_MAX_ITEMS} 项的数组`);
+  if (!Array.isArray(value) || value.length > maxItems) {
+    throw new PluginProtocolError(`${path} 必须是最多 ${maxItems} 项的数组`);
   }
   const values = value.map((item, index) => {
     if (typeof item !== 'string' || item.length === 0 || item.length > maxItemLength) {
@@ -50,7 +51,7 @@ export function parseVisibilityAudience(
   }
   const membershipIds = stringArray(raw.membershipIds, `${path}.membershipIds`, MEMBERSHIP_ID_MAX_LENGTH);
   const departmentIds = stringArray(raw.departmentIds, `${path}.departmentIds`, DEPARTMENT_ID_MAX_LENGTH);
-  const rawEmails = stringArray(raw.emails, `${path}.emails`, VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH);
+  const rawEmails = stringArray(raw.emails, `${path}.emails`, VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH, VISIBILITY_AUDIENCE_MAX_EMAILS);
   const emails = rawEmails ? [...new Set(rawEmails.map((email) => email.toLowerCase()))].sort() : undefined;
   let roles: OrganizationRole[] | undefined;
   if (raw.roles !== undefined) {
@@ -83,9 +84,10 @@ export function parseVisibilityAudience(
   };
 }
 
-export function sameVisibilityAudience(left: unknown, right: unknown): boolean {
+export function sameVisibilityAudience(left: unknown, right: unknown, existingRoles?: readonly string[]): boolean {
   try {
-    return JSON.stringify(parseVisibilityAudience(left)) === JSON.stringify(parseVisibilityAudience(right));
+    const key = (value: unknown) => JSON.stringify(parseVisibilityAudience(value, 'visibilityAudience', { existingRoles }));
+    return key(left) === key(right);
   } catch {
     return false;
   }

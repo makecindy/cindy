@@ -263,7 +263,14 @@ describe('new model generation defaults', () => {
     expect(providerModelGenerationRecord('gpt-5.4', 'https://relay.example/v1', 'anthropic-messages')).toBeUndefined();
   });
 
-  it.each(['claude-opus-5', 'claude-opus-5-5', 'claude-fable-5-1', 'claude-fable-5-2'])(
+  it.each([
+    'claude-opus-5',
+    'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'claude-fable-5-1',
+    'claude-fable-5-2',
+  ])(
     'keeps message-scoped effort local to the declared endpoint for %s', (id) => {
       const official = providerModelGenerationRecord(id, 'https://api.anthropic.com/', 'anthropic-messages')!;
       const original = structuredClone(official);
@@ -271,6 +278,10 @@ describe('new model generation defaults', () => {
       expect(relay.execution.pi.compat).not.toHaveProperty('supportsMidConvoEffort');
       expect(relay.execution.pi.compat).toMatchObject({ forceAdaptiveThinking: true });
       expect(relay.execution.pi.thinkingLevelMap).toEqual(official.execution.pi.thinkingLevelMap);
+      if (id.endsWith('-5-6')) {
+        expect(official.execution.pi.thinkingLevelMap).toMatchObject({ off: null, xhigh: 'xhigh', max: 'max' });
+        expect(official.execution.pi.compat).toMatchObject({ supportsTemperature: false });
+      }
       expect(official.execution.pi.compat).toMatchObject({ supportsMidConvoEffort: true });
       expect(providerModelGenerationRecord(id, 'https://api.anthropic.com/', 'anthropic-messages')).toEqual(original);
       const preset = providerModelGenerationRecord(id, 'https://account.example', 'anthropic-messages', 'anthropic-api')!;
@@ -404,4 +415,12 @@ it('resolves inherited adapters only within a matching connection or explicit pr
   expect(providerModelAdapterId({ ...inherited, execution: { pi: { api: 'google-generative-ai' } } }, 'cloudflare-ai-gateway')).toBeUndefined();
   expect(inherited.execution.pi.headers).toBeUndefined();
   expect(inherited.cost).toBeUndefined();
+});
+
+it('compares normalized families while preserving stable version ties and suffixes', () => {
+  const ids = ['X-AI/GPT-02.01-sol', 'gpt-2-1-sol', 'Google/Gpt-1-sol', 'gpt-2-sol-extra', 'gpt-3-sol'];
+  expect(previousModelGenerations('OPENAI/GPT-3-sol', ids, id => id)).toEqual([
+    'Google/Gpt-1-sol', 'X-AI/GPT-02.01-sol', 'gpt-2-1-sol',
+  ]);
+  expect(previousModelGenerations('qwen/model-8b', ['model-7b', 'model-1.5x2b'], id => id)).toEqual([]);
 });

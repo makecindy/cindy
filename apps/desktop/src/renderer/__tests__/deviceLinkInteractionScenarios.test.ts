@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL, sharedTaskHostPeer } from '@cindy/device-link';
 import { isRemoteSessionSticky } from '@/lib/makerTransport';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 
@@ -99,6 +99,9 @@ function makeFakeHost(deviceId: string) {
         pushCb = null;
       };
     },
+    push(channel: string, payload: unknown): void {
+      pushCb?.({ deviceId, channel, payload });
+    },
     hostInteraction(sessionId: string, request: Record<string, unknown>, persistId?: string): void {
       pushCb?.({
         deviceId,
@@ -125,6 +128,7 @@ type FakeHost = ReturnType<typeof makeFakeHost>;
 
 function stubElectronApi(host: FakeHost) {
   const fanOut = () => () => () => {};
+  const openWebPage = vi.fn(async () => { throw new Error('preview unavailable'); });
   const localResolveInteraction = vi.fn(async () => ({ accepted: true }));
   const localSetPermissionMode = vi.fn(async () => {});
   const localSetFastMode = vi.fn(async () => {});
@@ -153,6 +157,7 @@ function stubElectronApi(host: FakeHost) {
       onUsageMessageTurnCost: fanOut(),
       deviceLink: {
         invoke: host.invoke,
+        openWebPage,
         onRemotePush: (cb: (p: RemotePush) => void) => host.registerPush(cb),
         onStatusChanged: fanOut(),
         onPresenceChanged: fanOut(),
@@ -160,6 +165,7 @@ function stubElectronApi(host: FakeHost) {
     },
   };
   return {
+    openWebPage,
     localResolveInteraction,
     localSetPermissionMode,
     localSetFastMode,
@@ -235,7 +241,36 @@ afterEach(() => {
   dataOwnerTesting.reset();
 });
 
+it.each(['archived', 'deleted'])('远程任务缓存标为 %s 时仍交由预览入口处理推送', async (status) => {
+  const sessionId = openRemoteSession();
+  const url = 'http://localhost:5173/';
+  host.push('local-db:sessions:patched', { sessionId, patch: { status } });
+  host.hostInteraction(sessionId, { kind: 'permission', requestId: 'late', toolName: 'Read', input: {} });
+  host.push(PLUGIN_PREVIEW_OPEN_CHANNEL, { sessionId, pluginId: 'demo', name: 'Demo', preview: { url } });
+  await flush();
+  expect(makerChatStore.getLightSnapshot(sessionId).pendingPermission).toBeNull();
+  expect(local.openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: DEVICE_ID, sessionId, url, pluginPreview: true });
+});
+
 describe('device-link 远程交互往返 — permission', () => {
+  it('重连后逐条答复同一被控任务的并发审批，不向本机发送决定', async () => {
+    const s = openRemoteSession();
+    for (const requestId of ['first', 'second']) {
+      host.seedPending(s, { kind: 'permission', requestId, toolName: 'Read', input: {} });
+    }
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission?.requestId).toBe('second');
+    makerChatStore.respondToPermission(s, { behavior: 'deny' });
+    await flush();
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission?.requestId).toBe('first');
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+    expect(host.resolved.map(call => call.requestId)).toEqual(['second', 'first']);
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission).toBeNull();
+    expect(local.localResolveInteraction).not.toHaveBeenCalled();
+    expect(local.localGetPendingInteractions).not.toHaveBeenCalled();
+  });
+
   it('远程确认失败只重查当前请求，不影响同一被控端的另一条确认', async () => {
     const failedSession = sid();
     const healthySession = sid();
@@ -1639,7 +1674,8 @@ describe('远程交互接线不变式', () => {
 
   it('跨窗口 worktree 写穿只合并目标字段，main 镜像读取共享持久快照', () => {
     const src = read('App.tsx');
-    expect(src).toContain('const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);');
+    const syncSrc = read('state/hostNewMakerDefaultsSync.ts');
+    expect(syncSrc).toContain('const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);');
     expect(src).toContain('setWorktreePreference(worktreeEnabled === true, worktreeMode);');
     expect(src).not.toContain('patchDraft({ worktreeEnabled: worktreeEnabled === true });');
   });

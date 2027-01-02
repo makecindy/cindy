@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { createProviderGroupDirectory } from '../provider-group/directory';
-import { onProviderDirectoryDenied } from '../device-link/providerMetadataContinuity.js';
+import { onProviderDirectoryDenied, providerDirectoryGeneration } from '../device-link/providerMetadataContinuity.js';
+import { MemberPolicyPublishedError } from '../device-link/memberWriteFence.js';
 
 const capabilities = vi.hoisted(() => ({ canUseDeviceLink: true }));
 const metadataOwner = vi.hoisted(() => ({ key: 'directory-owner-a', generation: 0 }));
@@ -53,6 +54,8 @@ vi.mock('./index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
+  isAccessRevokedByPeer: () => false,
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -80,6 +83,7 @@ vi.mock('./index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   broadcast: vi.fn(),
   applyControllerPresenceListSnapshot: vi.fn(),
   captureControllerDisplayNameRequestEpoch: () => 0,
@@ -90,6 +94,7 @@ vi.mock('./index', () => ({
   }),
 }));
 vi.mock('../device-link/index', () => ({
+  onRemoteLinkClosed: () => () => undefined,
   getDeviceLinkStatus: () => 'online',
   noteControllerDisplayName: vi.fn(),
   getDeviceLinkPeerLinks: () => ({ links: [], relayRttMs: null }),
@@ -102,6 +107,8 @@ vi.mock('../device-link/index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
+  isAccessRevokedByPeer: () => false,
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -128,6 +135,7 @@ vi.mock('../device-link/index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   broadcast: vi.fn(),
   applyControllerPresenceListSnapshot: vi.fn(),
   applyControllerDisplayNameListSnapshot: vi.fn(),
@@ -163,6 +171,7 @@ vi.mock('../appCapabilities.js', () => ({
   }),
 }));
 
+import { rejoinRemovedDevice } from '../device-link/deviceRejoin.js';
 import {
   handleGetState,
   handleSetEnabled,
@@ -180,12 +189,19 @@ import {
   handleInvoke,
   handleSubscribe,
   handleUnsubscribe,
+  handleDisconnectOne,
   handleRevoke,
   handleRestore,
   retryUnsubscribeAfterWindowGone,
+  isCrossDocumentMainFrameNavigation,
   type DeviceLinkIpcDeps,
 } from '../device-link/ipc';
 import { DeviceLinkError, PLUGIN_OAUTH_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL } from '@cindy/device-link';
+import {
+  PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
+  isTransientRemoteError,
+  withTransientRemoteRetry,
+} from '@cindy/maker-shared/device-link-contract';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { invokeWithClosedLinkRecovery } from '../device-link/linkRecovery';
 import { ServerApiError } from '../serverApiClient.desktop';
@@ -199,6 +215,9 @@ import {
 } from '../device-link/settings-store.desktop';
 import { __testing as refcountTesting } from '../device-link/subscriptionRefcount';
 import { setSelfHostedRelaySource } from '../device-link/selfHostedRelayRouting';
+import { parseLocalSourceMissing } from '../../shared/attachmentSafety';
+import { createCachedWorkerAgentLocationsReader } from '../maker-ipc/workerAgentLocations.js';
+import { extractIpcError } from '../../shared/ipcError';
 import {
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
@@ -229,6 +248,7 @@ function makeDeps(overrides?: Partial<DeviceLinkIpcDeps>): DeviceLinkIpcDeps {
     subscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     disconnectAll: vi.fn(),
+    disconnectOne: vi.fn(),
     revoke: vi.fn(),
     restore: vi.fn(),
     setDeviceControlEnabled: vi.fn(async () => []),
@@ -253,6 +273,13 @@ function makeDeps(overrides?: Partial<DeviceLinkIpcDeps>): DeviceLinkIpcDeps {
 }
 
 describe('device-link IPC handlers', () => {
+  it.each([
+    [{ isMainFrame: true, isSameDocument: false }, undefined, undefined],
+    [{}, false, true],
+  ])('recognizes cross-document main-frame navigation from details or legacy arguments', (details, inPlace, isMainFrame) => {
+    expect(isCrossDocumentMainFrameNavigation(details, inPlace, isMainFrame)).toBe(true);
+  });
+
   it.each([PLUGIN_OAUTH_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL])('never forwards %s from the generic Renderer tunnel', async channel => {
     const deps = makeDeps();
     await expect(handleInvoke(deps, 'cloud', channel, [{ op: 'capabilities' }])).rejects.toThrow('PERMISSION_DENIED');
@@ -299,12 +326,34 @@ describe('device-link IPC handlers', () => {
     expect(handleGetState(deps).standby).toBe(true);
   });
 
-  it('getState: local/signed-out sessions only expose keepAwake', () => {
+  it('getState 透传 revokedByRemoteDeviceIds 并在登出时清零', () => {
+    const deps = makeDeps({
+      getState: () => ({
+        remoteControlEnabled: true,
+        keepAwake: false,
+        linkStatus: 'online',
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-revoked'],
+        unresponsiveDeviceIds: [],
+      }),
+    });
+    expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual(['peer-revoked']);
+    capabilities.canUseDeviceLink = false;
+    expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual([]);
+  });
+
+  it('getState: local/signed-out sessions expose sleep settings without device-link account state', () => {
     capabilities.canUseDeviceLink = false;
     const deps = makeDeps({
       getState: () => ({
         remoteControlEnabled: true,
         keepAwake: true,
+        keepAwakeOnBattery: false,
+        hasBattery: true,
         linkStatus: 'online',
         connectionIssue: {
           kind: 'auth-failed',
@@ -325,12 +374,15 @@ describe('device-link IPC handlers', () => {
       remoteControlEnabled: false,
       remoteTerminalEnabled: false,
       keepAwake: true,
+      keepAwakeOnBattery: false,
+      hasBattery: true,
       linkStatus: 'stopped',
       connectionIssue: null,
       standby: false,
       controlledBy: [],
       revokedControllers: [],
       disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
       unresponsiveDeviceIds: [],
       untrustedTransportDeviceIds: [],
     });
@@ -352,9 +404,35 @@ describe('device-link IPC handlers', () => {
 
     await expect(handleSetKeepAwake(deps, false)).resolves.toEqual({ keepAwake: false });
     expect(deps.setKeepAwake).toHaveBeenCalledWith(false);
+    await expect(handleSetKeepAwake(deps, true, 'battery')).resolves.toEqual({ keepAwakeOnBattery: true });
+    expect(deps.setKeepAwake).toHaveBeenCalledWith(true, 'battery');
+    await expect(handleSetKeepAwake(deps, false, 'ac')).resolves.toEqual({ keepAwake: false });
+    expect(deps.setKeepAwake).toHaveBeenCalledWith(false, 'ac');
 
     await expect(handleSetKeepAwake(deps, 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSetKeepAwake(deps, undefined)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+    await expect(handleSetKeepAwake(deps, true, 'both')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+    expect(deps.setKeepAwake).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 'AGENT_NET_REJOIN_REQUIRES_APPROVAL'],
+    ['DEVICE_REVOKED', 'PRECONDITION_FAILED'],
+  ])('preserves encrypted-only rejection across IPC for %s', async (reason, code) => {
+    const restartConnection = vi.fn();
+    const deps = makeDeps({
+      rejoin: () => rejoinRemovedDevice({
+        selfHostedRelaySelected: () => false,
+        officialFetch: async () => ({}),
+        rejoinAgentNet: async () => { throw Object.assign(new Error('refused'), { code: reason }); },
+        agentNetRequired: () => true,
+        restartConnection,
+        assertCurrent: vi.fn(),
+        warn: vi.fn(),
+      }),
+    });
+    await expect(handleRejoin(deps)).rejects.toMatchObject({ code, message: `[${code}] AGENT_NET_REJOIN_FAILED` });
+    expect(restartConnection).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -398,6 +476,120 @@ describe('device-link IPC handlers', () => {
     await expect(handleSetDeviceControlEnabled(deps, 'dev-1', 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
   });
 
+  it('invalidates directory generation and refreshes cached worker locations when remote control toggles', async () => {
+    __resetDeviceListCoalescingForTests();
+    let disabledIds: string[] = [];
+    let localRemoteEnabled = true;
+    let apiCalls = 0;
+    const deps = makeDeps({
+      getState: () => ({
+        deviceId: 'self',
+        remoteControlEnabled: localRemoteEnabled,
+        keepAwake: false,
+        linkStatus: 'online',
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        activeControllers: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [...disabledIds],
+        revokedByRemoteDeviceIds: [],
+        unresponsiveDeviceIds: [],
+        untrustedTransportDeviceIds: [],
+      }),
+      setDeviceControlEnabled: vi.fn(async (id: string, enabled: boolean) => {
+        disabledIds = enabled ? disabledIds.filter((item) => item !== id) : [...new Set([...disabledIds, id])];
+        return [...disabledIds];
+      }),
+      setEnabled: vi.fn(async (enabled: boolean) => {
+        localRemoteEnabled = enabled;
+      }),
+      apiFetch: vi.fn(async () => {
+        apiCalls += 1;
+        return {
+          devices: [
+            {
+              deviceId: 'dev-1',
+              name: 'Mac Studio',
+              platform: 'darwin',
+              appVersion: '1.0.0',
+              lastSeenAt: null,
+              online: true,
+              busy: false,
+              remoteControlEnabled: true,
+              isSelf: false,
+            },
+          ],
+        };
+      }) as unknown as DeviceLinkIpcDeps['apiFetch'],
+    });
+
+    const now = 10_000;
+    const reader = createCachedWorkerAgentLocationsReader({
+      captureOwner: () => 'owner-a',
+      now: () => now,
+      freshMs: 30_000,
+      swrMs: 120_000,
+      listDevices: () => handleListDevices(deps),
+    });
+
+    await expect(reader.read()).resolves.toEqual({
+      status: 'complete',
+      locations: [{ agentDeviceId: 'dev-1', name: 'Mac Studio' }],
+    });
+    expect(apiCalls).toBe(1);
+
+    const genBeforeDisable = providerDirectoryGeneration();
+    await handleSetDeviceControlEnabled(deps, 'dev-1', false);
+    expect(providerDirectoryGeneration()).toBe(genBeforeDisable + 1);
+    await expect(reader.read()).resolves.toEqual({ status: 'complete', locations: [] });
+    expect(apiCalls).toBe(2);
+
+    const genBeforeEnable = providerDirectoryGeneration();
+    await handleSetDeviceControlEnabled(deps, 'dev-1', true);
+    expect(providerDirectoryGeneration()).toBe(genBeforeEnable + 1);
+    await expect(reader.read()).resolves.toEqual({
+      status: 'complete',
+      locations: [{ agentDeviceId: 'dev-1', name: 'Mac Studio' }],
+    });
+    expect(apiCalls).toBe(3);
+
+    const genBeforeLocalToggle = providerDirectoryGeneration();
+    await handleSetEnabled(deps, false);
+    expect(providerDirectoryGeneration()).toBe(genBeforeLocalToggle + 1);
+    await reader.read();
+    expect(apiCalls).toBe(4);
+
+    const pendingDeps = makeDeps({
+      setEnabled: vi.fn(async () => 'confirm-1'),
+    });
+    const genBeforePending = providerDirectoryGeneration();
+    await expect(handleSetEnabled(pendingDeps, true)).resolves.toEqual({
+      remoteControlEnabled: true,
+      pending: true,
+      confirmationId: 'confirm-1',
+    });
+    expect(providerDirectoryGeneration()).toBe(genBeforePending + 1);
+
+    const publishedErrDeps = makeDeps({
+      setEnabled: vi.fn(async () => {
+        throw new MemberPolicyPublishedError('published');
+      }),
+    });
+    const genBeforePublishedErr = providerDirectoryGeneration();
+    await expect(handleSetEnabled(publishedErrDeps, false)).rejects.toBeInstanceOf(MemberPolicyPublishedError);
+    expect(providerDirectoryGeneration()).toBe(genBeforePublishedErr + 1);
+
+    const unpublishedErrDeps = makeDeps({
+      setEnabled: vi.fn(async () => {
+        throw new Error('unpublished failure');
+      }),
+    });
+    const genBeforeUnpublishedErr = providerDirectoryGeneration();
+    await expect(handleSetEnabled(unpublishedErrDeps, false)).rejects.toThrow('unpublished failure');
+    expect(providerDirectoryGeneration()).toBe(genBeforeUnpublishedErr);
+  });
+
   it('listDevices:同一拍里的并发调用共用一个在途请求,结束后再调才重新发', async () => {
     __resetDeviceListCoalescingForTests();
     let resolveFirst: ((value: { devices: unknown[] }) => void) | undefined;
@@ -415,6 +607,26 @@ describe('device-link IPC handlers', () => {
       displayBudget: { remainingMs: expect.any(Number) } });
     await handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('only includes rejoin names from a fresh, complete account directory', async () => {
+    const devices = [
+      { deviceId: 'local', isSelf: true, name: 'Studio', platform: 'darwin', online: true },
+      { deviceId: 'mobile', isSelf: false, name: 'Pocket', platform: 'ios', online: true },
+      { deviceId: 'desktop', isSelf: false, name: 'Office', platform: 'win32', online: false },
+    ];
+    const read = (flags: Record<string, boolean>) => {
+      __resetDeviceListCoalescingForTests();
+      return handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({ devices, ...flags }),
+        hasOfflineDirectPath: id => id === 'desktop',
+      }));
+    };
+    expect((await read({})).rejoinHints).toEqual({
+      target: 'Studio', phones: ['Pocket'], computers: [], uncertain: true,
+    });
+    expect((await read({ encryptedOnly: true })).rejoinHints).toBeUndefined();
+    expect((await read({ partial: true })).rejoinHints).toBeUndefined();
   });
 
   it('does not mark the encrypted-only directory as an account directory', async () => {
@@ -1749,6 +1961,25 @@ describe('device-link controller handlers', () => {
       .rejects.toMatchObject({ code: 'DEVICE_LINK_BUSY' });
   });
 
+  it.each(PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS)(
+    'invoke: keepalive refusal %s while the peer app is away is retried as transient',
+    async (marker) => {
+      const invoke = vi.fn()
+        .mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } })
+        .mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } })
+        .mockResolvedValueOnce({ ok: true, result: ['s1'] });
+      const deps = makeDeps({ invoke });
+      const refusal = await handleInvoke(deps, 'dev-2', 'maker:list-active', []).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(Error);
+      expect(isTransientRemoteError(refusal)).toBe(true);
+      await expect(withTransientRemoteRetry(
+        () => handleInvoke(deps, 'dev-2', 'maker:list-active', []),
+        { sleep: async () => {} },
+      )).resolves.toEqual(['s1']);
+      expect(invoke).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it('invoke: a second peer reset stops retrying and becomes a disconnected IPC error', async () => {
     const reset = new DeviceLinkError('PEER_RESET', 'peer reset during read');
     reset.inFlight = true;
@@ -1815,6 +2046,15 @@ describe('device-link controller handlers', () => {
     const deps = makeDeps({ invoke, rewriteOutboundMedia: vi.fn().mockRejectedValue(error) });
     await expect(handleInvoke(deps, 'dev-2', 'maker:send', ['s', {}])).rejects.toBe(error);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('does not let the other computer report a file as missing from this one', async () => {
+    const deps = makeDeps({ invoke: vi.fn().mockResolvedValue({ ok: false, error: {
+      code: 'IPC_ERROR', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (source_missing:0)',
+    } }) });
+    const error = await handleInvoke(deps, 'dev-2', 'maker:input:enqueue', ['s', {}]).catch((failure) => failure);
+    expect(extractIpcError(error)?.code).toBe('DEVICE_LINK_MEDIA_TRANSFER_FAILED');
+    expect(parseLocalSourceMissing(extractIpcError(error))).toBeNull();
   });
 
   it('invoke:出方向改写成功 → 改写后的 args 才发给 invoke', async () => {
@@ -2050,6 +2290,140 @@ describe('[New-D] retryUnsubscribeAfterWindowGone — 窗口销毁后退订有�
     expect(unsub).toHaveBeenCalledTimes(2);
   });
 
+  it('旧退役批次在新窗口代际重新订阅后不发起迟到退订', async () => {
+    const registration = Symbol();
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1'], registration);
+    const [batch] = recordWindowGone(1);
+    recordSubscribe(1, 'dev-2', ['session:s1']);
+    const unsub = vi.fn().mockResolvedValue({ ok: true, result: null });
+    await retryUnsubscribeAfterWindowGone(unsub, 'dev-2', batch.topics, { batch, sleep: noSleep });
+    expect(unsub).not.toHaveBeenCalled();
+  });
+
+  it('退役退订遇 pending 替换订阅失败回滚后仍触发远端退订', async () => {
+    const registration = Symbol();
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1'], registration);
+    recordWindowGone(1);
+    const deps = makeDeps({
+      subscribe: vi.fn().mockResolvedValue({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'replacement failed' } }),
+      unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: null }),
+    });
+
+    await expect(handleSubscribe(deps, 'dev-2', ['session:s1'], 1)).rejects.toThrowError(/DEVICE_LINK_TIMEOUT/);
+    await Promise.resolve();
+    expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['session:s1']);
+  });
+
+  it('替换订阅在成功回包前已退订，恢复退役批次并在重试成功后回收', async () => {
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1']);
+    const [batch] = recordWindowGone(1);
+    const reply = Promise.withResolvers<Awaited<ReturnType<DeviceLinkIpcDeps['subscribe']>>>();
+    const unsubscribe = vi.fn()
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'explicit'))
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'compensation'))
+      .mockResolvedValue({ ok: true, result: null });
+    const deps = makeDeps({ subscribe: vi.fn().mockReturnValue(reply.promise), unsubscribe });
+    vi.useFakeTimers();
+    try {
+      const pending = handleSubscribe(deps, 'dev-2', batch.topics, 1);
+      await expect(handleUnsubscribe(deps, 'dev-2', batch.topics, 1)).rejects.toThrow(/DEVICE_LINK_TIMEOUT/);
+      await retryUnsubscribeAfterWindowGone(unsubscribe, 'dev-2', batch.topics, { batch, sleep: noSleep });
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+      reply.resolve({ ok: true, result: { ok: true } });
+      await pending;
+      expect(unsubscribe).toHaveBeenCalledTimes(2);
+      expect(refcountTesting.retiredBatchCount()).toBe(1);
+      await vi.runAllTimersAsync();
+      expect(unsubscribe).toHaveBeenCalledTimes(3);
+      expect(unsubscribe).toHaveBeenLastCalledWith('dev-2', ['session:s1']);
+      expect(refcountTesting.retiredBatchCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('连续重载后退订重试耗尽，不累积已无交接的批次', async () => {
+    refcountTesting.reset();
+    const { recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    const unsubscribe = vi.fn().mockRejectedValue(new DeviceLinkError('NOT_CONNECTED', 'down'));
+    const deps = makeDeps({ unsubscribe });
+    const sleep = vi.fn(noSleep);
+    for (let i = 0; i < 3; i++) {
+      await handleSubscribe(deps, 'dev-2', [`session:s${i}`], 1);
+      const [batch] = recordWindowGone(1);
+      await retryUnsubscribeAfterWindowGone(unsubscribe, batch.deviceId, batch.topics, { batch, sleep });
+    }
+    expect(unsubscribe).toHaveBeenCalledTimes(9);
+    expect(sleep.mock.calls).toEqual([[500], [1000], [500], [1000], [500], [1000]]);
+    expect(refcountTesting.retiredBatchCount()).toBe(0);
+  });
+
+  it('末次退订期间发生交接，仅为回滚的主题恢复清理', async () => {
+    refcountTesting.reset();
+    const { recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    const deps = makeDeps();
+    await handleSubscribe(deps, 'dev-2', ['sessions', 'session:s1', 'session:s2'], 1);
+    await handleSubscribe(deps, 'dev-3', ['sessions'], 2);
+    const [batch] = recordWindowGone(1);
+    const reply = Promise.withResolvers<Awaited<ReturnType<DeviceLinkIpcDeps['subscribe']>>>();
+    const cleanup = retryUnsubscribeAfterWindowGone(async () => {
+      await handleSubscribe(deps, 'dev-2', ['session:s2'], 1);
+      return { ok: false, error: { code: 'NOT_CONNECTED', message: 'down' } };
+    }, batch.deviceId, batch.topics, { batch, attempts: 1 });
+    const replacement = handleSubscribe({ ...deps, subscribe: () => reply.promise }, 'dev-2', ['session:s1'], 2);
+    try {
+      await cleanup;
+      reply.resolve({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'slow' } });
+      await expect(replacement).rejects.toThrow(/DEVICE_LINK_TIMEOUT/);
+      expect(deps.unsubscribe).toHaveBeenCalledExactlyOnceWith('dev-2', ['session:s1']);
+      expect(refcountTesting.refCount('dev-2', 'session:s2')).toBe(1);
+      expect(refcountTesting.refCount('dev-3', 'sessions')).toBe(1);
+      expect(refcountTesting.retiredBatchCount()).toBe(0);
+    } finally {
+      reply.resolve({ ok: true, result: null });
+      await Promise.allSettled([cleanup, replacement]);
+      refcountTesting.reset();
+    }
+  });
+
+  it('旧退订耗尽时不截断交接回滚后已经启动的新重试', async () => {
+    refcountTesting.reset();
+    const { recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    const unsubscribe = vi.fn()
+      .mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'down'))
+      .mockResolvedValue({ ok: true, result: null });
+    const deps = makeDeps({ unsubscribe });
+    await handleSubscribe(deps, 'dev-2', ['sessions'], 1);
+    const [batch] = recordWindowGone(1);
+    vi.useFakeTimers();
+    try {
+      const last = Promise.withResolvers<Awaited<ReturnType<DeviceLinkIpcDeps['unsubscribe']>>>();
+      const cleanup = retryUnsubscribeAfterWindowGone(() => last.promise, batch.deviceId, batch.topics, { batch, attempts: 1 });
+      try {
+        const subscribe = vi.fn().mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'slow'));
+        await expect(handleSubscribe({ ...deps, subscribe }, 'dev-2', ['sessions'], 2)).rejects.toThrow(/DEVICE_LINK_TIMEOUT/);
+      } finally {
+        last.reject(new DeviceLinkError('NOT_CONNECTED', 'down'));
+        await cleanup;
+      }
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      await vi.runAllTimersAsync();
+      expect(unsubscribe).toHaveBeenCalledTimes(2);
+      expect(refcountTesting.retiredBatchCount()).toBe(0);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      refcountTesting.reset();
+    }
+  });
+
   it('返回 !ok 也算失败继续重试', async () => {
     const unsub = vi
       .fn()
@@ -2085,6 +2459,14 @@ describe('device-link revoke / restore handlers', () => {
     await expect(handleRestore(deps, 42)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     expect(deps.revoke).not.toHaveBeenCalled();
     expect(deps.restore).not.toHaveBeenCalled();
+  });
+
+  it('disconnectOne 只把指定设备交给断开端口，空 id 直接拒绝', () => {
+    const deps = makeDeps();
+    expect(handleDisconnectOne(deps, ' dev-x ')).toEqual({ ok: true });
+    expect(deps.disconnectOne).toHaveBeenCalledExactlyOnceWith('dev-x');
+    expect(() => handleDisconnectOne(deps, '')).toThrowError(/\[INVALID_PARAMS\]/);
+    expect(deps.disconnectAll).not.toHaveBeenCalled();
   });
 });
 

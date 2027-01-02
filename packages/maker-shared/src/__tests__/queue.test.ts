@@ -14,6 +14,7 @@ import {
   queueItemVisibleText,
   queueMoveAnchor,
   queueMoveTargetIndex,
+  readQueueHoldReleaseTarget,
   readQueueMoveAnchor,
   stopOptionsForProjection,
 } from '../queue.js';
@@ -162,6 +163,48 @@ describe('shared queue presentation model', () => {
     });
     expect(middle.actions.moveUp.targetIndex).toBe(0);
     expect(middle.actions.moveDown.targetIndex).toBe(3);
+  });
+
+  it('offers pause or resume per row only when the host pauses single messages', () => {
+    const projection = {
+      steeringQueueClientIds: [],
+      queueEditLocks: [],
+      queueInteractionLocks: [],
+      queueHoldPerMessage: true,
+    };
+    const plain = buildQueueRowPresentation({ item: queued('q-1'), originalIndex: 0, projection, queueLength: 2 });
+    expect(plain.held).toBe(false);
+    expect(plain.holdAction).toEqual({ kind: 'hold', disabled: false, disabledReason: null });
+
+    const paused = buildQueueRowPresentation({
+      item: { ...queued('q-2'), held: true },
+      originalIndex: 1,
+      projection,
+      queueLength: 2,
+    });
+    expect(paused.held).toBe(true);
+    expect(paused.holdAction).toEqual({ kind: 'release', disabled: false, disabledReason: null });
+    expect(paused.actions.steer).toEqual({ disabled: true, disabledReason: '这条已暂停，先继续发送再插话。' });
+    expect(paused.actions.moveUp.disabled).toBe(false);
+
+    const busy = buildQueueRowPresentation({ busy: true, item: queued('q-1'), originalIndex: 0, projection, queueLength: 2 });
+    expect(busy.holdAction).toMatchObject({ kind: 'hold', disabled: true });
+
+    const legacy = buildQueueRowPresentation({
+      item: queued('q-1'),
+      originalIndex: 0,
+      projection: { ...projection, queueHoldPerMessage: undefined },
+      queueLength: 2,
+    });
+    expect(legacy.holdAction).toBeNull();
+  });
+
+  it('reads a single release target and rejects malformed ones', () => {
+    expect(readQueueHoldReleaseTarget(undefined)).toBeUndefined();
+    expect(readQueueHoldReleaseTarget({ expectedClearBoundaryMs: 1 })).toBeUndefined();
+    expect(readQueueHoldReleaseTarget({ releaseClientId: 'q-1' })).toEqual({ releaseClientId: 'q-1' });
+    expect(readQueueHoldReleaseTarget({ releaseClientId: '' })).toBe('invalid');
+    expect(readQueueHoldReleaseTarget({ releaseClientId: 42 })).toBe('invalid');
   });
 
   it('uses a single base disabled reason for busy and read-only rows', () => {

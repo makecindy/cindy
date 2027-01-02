@@ -823,3 +823,106 @@ describe('API-key preset reference prices and static cost precedence', () => {
     ).toMatchObject({ preset: { id: 'moonshot-kimi-code' }, miniMax: false });
   });
 });
+
+it.each([
+  ['zhipu-coding-plan-cn', 'CNY', 8, 28, 2],
+  ['zai-coding-plan-global', 'USD', 1.4, 4.4, 0.26],
+] as const)('uses dated official GLM route prices without a base model for %s', (
+  presetId, currency, inputPerMtok, outputPerMtok, cacheReadPerMtok,
+) => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+  const provider = buildUserProvider({
+    id: 'glm-plan-account',
+    name: 'GLM Plan',
+    runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
+      agent, { ...runtime, catalogPresetId: presetId },
+    ])),
+  });
+  const prices = getReferenceModelPricing({ providers: [provider], at: '2026-12-05' });
+  const earlier = getReferenceModelPricing({ providers: [provider], at: '2026-12-04' });
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    const modelId = agent === 'claude-code' ? 'glm-5.4[1m]' : 'glm-5.4';
+    const target = { providerId: provider.id, agent, modelId };
+    const expected = {
+      providerId: provider.id, modelId, source: 'subscription-reference',
+      currency, inputPerMtok, outputPerMtok, cacheReadPerMtok,
+    };
+    expect(getModelPriceQuote(earlier, provider.id, modelId, agent)).toBeUndefined();
+    expect(getModelPriceQuote(prices, provider.id, modelId, agent)).toMatchObject(expected);
+    expect(readModelPriceOverrideView(target, BUNDLED_CATALOG.modelRegistry, provider).reference)
+      .toMatchObject(expected);
+  }
+});
+
+it('omits unconfirmed zero static costs while preserving confirmed free models', () => {
+  const openrouterPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'openrouter')!;
+  const openrouter = buildUserProvider({
+    id: 'openrouter-account',
+    name: 'OpenRouter',
+    runtimes: { pi: { ...openrouterPreset.runtimes.pi!, catalogPresetId: 'openrouter' } },
+  });
+  const huggingfacePreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'huggingface')!;
+  const huggingface = buildUserProvider({
+    id: 'huggingface-account',
+    name: 'Hugging Face',
+    runtimes: { pi: { ...huggingfacePreset.runtimes.pi!, catalogPresetId: 'huggingface' } },
+  });
+  const nvidiaPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'nvidia')!;
+  const nvidia = buildUserProvider({
+    id: 'nvidia-account',
+    name: 'NVIDIA',
+    runtimes: { pi: { ...nvidiaPreset.runtimes.pi!, catalogPresetId: 'nvidia' } },
+  });
+  const siliconflowPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'siliconflow-cn')!;
+  const siliconflow = buildUserProvider({
+    id: 'siliconflow-account',
+    name: 'SiliconFlow',
+    runtimes: {
+      pi: {
+        ...siliconflowPreset.runtimes.pi!,
+        catalogPresetId: 'siliconflow-cn',
+        models: [
+          ...siliconflowPreset.runtimes.pi!.models,
+          { id: 'PaddlePaddle/PaddleOCR-VL-1.5', name: 'PaddleOCR-VL-1.5' },
+        ],
+      },
+    },
+  });
+
+  const pricing = getReferenceModelPricing({
+    at: '2026-12-20',
+    providers: [openrouter, huggingface, nvidia, siliconflow],
+  });
+
+  expect(getModelPriceQuote(pricing, openrouter.id, 'auto', 'pi')).toBeUndefined();
+  expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/fusion', 'pi')).toBeUndefined();
+  expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/auto-code', 'pi')).toBeUndefined();
+  expect(getModelPriceQuote(pricing, huggingface.id, 'zai-org/GLM-4.7-Flash', 'pi')).toBeUndefined();
+  expect(
+    getModelPriceQuote(pricing, nvidia.id, 'deepseek-ai/deepseek-v4-pro-0813', 'pi'),
+  ).toBeUndefined();
+
+  expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/free', 'pi')).toMatchObject({
+    providerId: openrouter.id,
+    modelId: 'openrouter/free',
+    inputPerMtok: 0,
+    outputPerMtok: 0,
+  });
+  expect(
+    getModelPriceQuote(pricing, openrouter.id, 'google/gemma-4-31b-it:free', 'pi'),
+  ).toMatchObject({
+    providerId: openrouter.id,
+    modelId: 'google/gemma-4-31b-it:free',
+    inputPerMtok: 0,
+    outputPerMtok: 0,
+  });
+  expect(
+    getModelPriceQuote(pricing, siliconflow.id, 'PaddlePaddle/PaddleOCR-VL-1.5', 'pi'),
+  ).toMatchObject({
+    providerId: siliconflow.id,
+    modelId: 'PaddlePaddle/PaddleOCR-VL-1.5',
+    currency: 'CNY',
+    inputPerMtok: 0,
+    outputPerMtok: 0,
+  });
+});

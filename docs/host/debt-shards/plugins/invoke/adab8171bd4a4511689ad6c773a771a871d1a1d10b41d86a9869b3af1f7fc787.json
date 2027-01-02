@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-market:release-local-share",
+  "row": "| `plugin-market:release-local-share` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

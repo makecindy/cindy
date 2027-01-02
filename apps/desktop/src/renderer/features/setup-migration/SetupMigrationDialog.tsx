@@ -19,6 +19,7 @@ import {
 } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 import { createCustomProvider } from '@/lib/customProviders';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -65,6 +66,8 @@ interface ReviewGroup {
 const READ_ERROR_CODES = new Set([
   'SETUP_SOURCE_OUTDATED',
   'SETUP_SOURCE_UNAVAILABLE',
+  'SETUP_LOCAL_CONNECTION_UNAVAILABLE',
+  'SETUP_READ_FAILED',
   'SETUP_SNAPSHOT_INVALID',
   'SETUP_PLAN_EXPIRED',
 ]);
@@ -585,7 +588,10 @@ function SetupMigrationDialogBody({
     void api
       .dismiss({ kind: 'checklist-item', id: item.id })
       .then(() => notifySetupMigrationStateChanged())
-      .catch(() => {});
+      .catch(() => {
+        setChecklist((prev) => prev.map((entry) => (entry.id === item.id ? { ...entry, done: false } : entry)));
+        toast.error(t('settings.agentResource.saveFailed'));
+      });
   };
 
   const retryFailed = async () => {
@@ -1238,11 +1244,13 @@ export function buildReviewGroups(
     meta:
       item.state === 'unavailable'
         ? reasonMeta(item.reason)
-        : item.localTransfer
-          ? t('setupMigration.review.skillLocalTransfer', { name: sourceDisplayName })
-          : item.catalogScope === 'team'
-            ? t('setupMigration.review.skillTeam')
-            : undefined,
+        : item.state === 'kept'
+          ? t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED')
+          : item.localTransfer
+            ? t('setupMigration.review.skillLocalTransfer', { name: sourceDisplayName })
+            : item.catalogScope === 'team'
+              ? t('setupMigration.review.skillTeam')
+              : undefined,
   }));
   const settings: ReviewRow[] = [
     ...plan.settings.map((item) => ({

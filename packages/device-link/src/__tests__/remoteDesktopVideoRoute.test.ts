@@ -120,6 +120,7 @@ describe("diagnostic codes", () => {
     expect(remoteDesktopOfferErrorCode(new Error("/Users/someone/secret SOME_PRIVATE_CODE"))).toBe("OTHER");
     expect(remoteDesktopOfferErrorCode(undefined)).toBe("OTHER");
     expect(remoteDesktopAttemptEndReason("connect-timeout")).toBe("connect-timeout");
+    expect(remoteDesktopAttemptEndReason("first-frame-timeout")).toBe("first-frame-timeout");
     expect(remoteDesktopAttemptEndReason("user@example.com")).toBe("other");
     expect(remoteDesktopAttemptEndReason(7)).toBe("other");
   });

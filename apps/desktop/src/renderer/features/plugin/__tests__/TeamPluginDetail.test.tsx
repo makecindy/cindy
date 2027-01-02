@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { personalPluginDetailSchema, type PersonalPluginDetail, type PluginMaintainer } from '../../../../shared/pluginAuthor';
 import { TeamPluginDetail } from '../team/TeamPluginDetail';
+import { __resetTeamPluginIconUrlCacheForTest, forgetTeamPluginIconUrl, teamPluginIconUrl } from '../team/teamPluginModel';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -338,13 +339,16 @@ describe('TeamPluginDetail', () => {
   });
 
   it('does not save an audience over the per-kind limit', async () => {
-    const emails = Array.from({ length: 502 }, (_, index) => `u${index}@acme.com`);
+    const emails = Array.from({ length: 5002 }, (_, index) => `u${index}@acme.com`);
     mount(plugin({ visibilityAudience: { type: 'matchAny', emails } }));
     fireEvent.click(await screen.findByRole('button', { name: `${team}.edit` }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.picker.remove u0@acme.com' }));
     expect(within(dialog).getByText('settings.ghosts.audience.tooMany')).toBeTruthy();
-    expect(within(dialog).getByRole('button', { name: `${team}.save` })).toHaveProperty('disabled', true);
+    const save = within(dialog).getByRole('button', { name: `${team}.save` });
+    expect(save).toHaveProperty('disabled', true);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.picker.remove u1@acme.com' }));
+    expect(save).toHaveProperty('disabled', false);
   });
 
   it('renders the detail when the server sends malformed counters', async () => {
@@ -777,5 +781,56 @@ describe('TeamPluginDetail', () => {
     fireEvent.change(within(dialog).getByRole('textbox', { name: `${team}.searchMaintainer` }), { target: { value: '王' } });
     expect((await within(dialog).findByRole('alert')).textContent).toBe(`${pickerCopy}.loadFailed`);
     expect(within(dialog).queryByText(`${pickerCopy}.noMembers`)).toBeNull();
+  });
+
+  it('reuses unexpired signed team plugin icon URLs across detail navigation and accepts replacement after load failure', async () => {
+    __resetTeamPluginIconUrlCacheForTest();
+    const firstUrl = 'https://oss.example.test/team-icon.png?sig=list';
+    const rotatedUrl = 'https://oss.example.test/team-icon.png?sig=detail';
+    const recoveredUrl = 'https://oss.example.test/team-icon.png?sig=recovered';
+    const listItem = plugin({
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: firstUrl } },
+    });
+    expect(teamPluginIconUrl(listItem)).toBe(firstUrl);
+
+    const detailItem = plugin({
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: rotatedUrl } },
+    });
+    mount(detailItem);
+    await screen.findByRole('heading', { name: 'Meeting Notes' });
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(firstUrl);
+
+    fireEvent.error(heroImg!);
+    const recoveredItem = plugin({
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: recoveredUrl } },
+    });
+    expect(teamPluginIconUrl(recoveredItem)).toBe(recoveredUrl);
+    forgetTeamPluginIconUrl(recoveredItem);
+    __resetTeamPluginIconUrlCacheForTest();
+  });
+
+  it('clears the retained icon when a refreshed team detail release has no icon', async () => {
+    __resetTeamPluginIconUrlCacheForTest();
+    const iconUrl = 'https://oss.example.test/team-icon-removed.png?sig=1';
+    const withIcon = plugin({
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: iconUrl } },
+    });
+    const withoutIcon = plugin({
+      currentRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' },
+      latestRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' },
+    });
+    api.plugin.mockResolvedValueOnce(withIcon).mockResolvedValueOnce(withoutIcon);
+    const view = render(<TeamPluginDetail pluginId="p1" memberId="m-li" orgName="Acme" localPlugins={[]} onStartPublish={vi.fn(async () => true)} refreshSignal="first" />);
+    await screen.findByRole('heading', { name: 'Meeting Notes' });
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+
+    view.rerender(<TeamPluginDetail pluginId="p1" memberId="m-li" orgName="Acme" localPlugins={[]} onStartPublish={vi.fn(async () => true)} refreshSignal="second" />);
+    await waitFor(() => expect(api.plugin).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+    __resetTeamPluginIconUrlCacheForTest();
   });
 });

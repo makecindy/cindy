@@ -1,3 +1,4 @@
+import { assertStandardSpeedHonored, pluginEngineSelectionSpeed } from './pluginEngineSessionAdmission.js';
 import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import {
   effectiveSourceIdForModel,
@@ -95,30 +96,41 @@ export async function applyScheduledBaselineSelection(input: {
     if (!engineElsewhere && !agentSwitchDeps.admitPluginEngineTarget) {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
     }
-    if (atomicSelection && atomicSelection.fastMode !== false) {
-      throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-    }
     if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
     assertRuntimeOwnerCurrent();
     assertSharedTaskCurrent.admit();
+    const requestedSpeed = pluginEngineSelectionSpeed({
+      selection: atomicSelection, stored: baseline.fastMode, sameModel: model === baseline.model,
+      explicit: internalOptions.fastExplicit ?? (internalOptions.configStaged === true ? false : undefined),
+    });
+    const speed = requestedSpeed.explicit
+      ? { fastMode: requestedSpeed.fastMode } : { carriedFastMode: requestedSpeed.fastMode };
     const target = engineElsewhere
       ? await agentSwitchDeps.admitRemotePluginEngineTarget!(baselineDeviceId, {
           providerId: baseline.providerId,
           model,
           effort: atomicSelection?.effort,
+          ...speed,
         })
-      : agentSwitchDeps.admitPluginEngineTarget!({
+      : await agentSwitchDeps.admitPluginEngineTarget!({
           providerId: baseline.providerId,
           model,
           effort: atomicSelection?.effort,
+          ...speed,
         });
+    assertStandardSpeedHonored(speed.fastMode, target.fastMode);
     assertRuntimeOwnerCurrent();
     assertSharedTaskCurrent.admit();
     const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
+    const sameAcpModelOnly =
+      atomicSelection?.taskChoice === true
+      && target.model === baseline.model
+      && (providerId == null || providerId === baseline.providerId);
     const saved = await updateScheduledPreference(
       sessionId,
-      { model: target.model, effort: effort ?? null, fastMode: false },
+      { model: target.model, effort: effort ?? null, fastMode: target.fastMode },
       rawScheduledModelBaseline,
+      routeExplicit && !sameAcpModelOnly,
     );
     if (saved === false) {
       return { deferred: false, superseded: true };
@@ -131,10 +143,6 @@ export async function applyScheduledBaselineSelection(input: {
         agentSwitchIntentCanceled: true,
       });
     }
-    const sameAcpModelOnly =
-      atomicSelection?.taskChoice === true
-      && target.model === baseline.model
-      && (providerId == null || providerId === baseline.providerId);
     if (sameAcpModelOnly) {
       if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
     } else if (!internalOptions.preserveModelGroupBinding) {
@@ -304,6 +312,7 @@ export async function applyScheduledBaselineSelection(input: {
       } : {}),
     },
     rawScheduledModelBaseline,
+    routeExplicit,
   );
   if (saved === false) {
     return { deferred: false, superseded: true };

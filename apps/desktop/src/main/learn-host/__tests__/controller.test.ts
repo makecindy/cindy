@@ -1155,6 +1155,46 @@ describe('LearnController 状态机', () => {
     expect(result.name).toBe('my-skill');
   });
 
+  it('修订回合未改动提案:重扫广播新状态且指纹不变,审查登记作废,重看后才可应用', async () => {
+    const broadcast = vi.fn();
+    let now = Date.now();
+    const h = makeHarness({ broadcast, now: () => now });
+    h.setScan(goodScan());
+    const { runId } = await h.controller.startLearn({ input: 'x', sourceKind: 'freetext' });
+    await h.waitForStatus(runId, 'distilling');
+    h.session.emit({ type: 'done' });
+    await h.waitForStatus(runId, 'awaiting-review');
+
+    await h.controller.getProposalDiff(runId);
+    const reviewed = h.store.get(runId)!;
+    expect(reviewed.reviewedProposalFingerprint).toBe(reviewed.proposalFingerprint);
+    const broadcastsBeforeRevision = broadcast.mock.calls.length;
+
+    now += 1;
+    h.session.emit({ type: 'text', data: { text: 'nothing to change' } });
+    h.session.emit({ type: 'done' });
+    await vi.waitFor(() => {
+      expect(broadcast.mock.calls.length).toBe(broadcastsBeforeRevision + 1);
+    });
+
+    const rescanned = h.store.get(runId)!;
+    expect(broadcast.mock.calls.at(-1)![0]).toMatchObject({
+      type: 'state-changed',
+      run: { runId, status: 'awaiting-review', updatedAt: reviewed.updatedAt + 1, proposalFingerprint: reviewed.proposalFingerprint },
+    });
+    expect(rescanned.proposalFingerprint).toBe(reviewed.proposalFingerprint);
+    expect(rescanned.reviewedProposalFingerprint).toBeUndefined();
+    await expect(h.controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+    expect(h.applyCalls).toHaveLength(0);
+    expect(h.unfreezeCalls).toHaveLength(1);
+    expect(h.store.get(runId)!.status).toBe('awaiting-review');
+
+    await h.controller.getProposalDiff(runId);
+    const result = await h.controller.apply(runId);
+    expect(result.name).toBe('my-skill');
+    expect(h.store.get(runId)!.status).toBe('applied');
+  });
+
   it('account_usage 等非 turn 事件不应阻塞 apply', async () => {
     const h = makeHarness();
     h.setScan(goodScan());

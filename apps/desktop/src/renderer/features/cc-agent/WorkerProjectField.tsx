@@ -7,7 +7,9 @@ import {
 } from '@/components/new-chat/FolderPickerPopover';
 import { BranchWorktreeChip } from '@/components/new-chat/WorktreeChipsRow';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
+import { useRepositoryTrustGeneration } from '@/hooks/useRepositoryTrustGeneration';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { repositoryTrustGeneration } from '@/lib/repositoryTrust';
 import type { ListBranchesResp } from '@/lib/worktree.types';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -33,6 +35,42 @@ export function workerProjectName(context: WorkerProjectContext): string {
   return basename(context.selected.baseRepo ?? context.selected.directory);
 }
 
+export function requireWorkerProjectContext(context: WorkerProjectContext): WorkerProjectContext {
+  if (!context?.selected || typeof context.selected.directory !== 'string'
+    || !context.inherited || typeof context.inherited.directory !== 'string' || !Array.isArray(context.projects))
+    throw new Error('Invalid Worker project context');
+  return context;
+}
+
+export type ReadWorkerProjectBaseContext = (() => Promise<WorkerProjectContext>) & { reset: () => void };
+
+export function shareWorkerProjectContext(load: () => Promise<WorkerProjectContext>): ReadWorkerProjectBaseContext {
+  let request: Promise<WorkerProjectContext> | undefined;
+  let failed = false;
+  let trustGeneration = repositoryTrustGeneration();
+  const read = () => {
+    if (trustGeneration !== repositoryTrustGeneration()) {
+      trustGeneration = repositoryTrustGeneration();
+      request = undefined;
+      failed = false;
+    }
+    if (request) return request;
+    const next = Promise.resolve().then(load).then(requireWorkerProjectContext).catch((error: unknown) => {
+      if (request === next) failed = true;
+      throw error;
+    });
+    request = next;
+    return next;
+  };
+  return Object.assign(read, {
+    reset: () => {
+      if (!failed) return;
+      request = undefined;
+      failed = false;
+    },
+  });
+}
+
 export function useWorkerProjectSelection(
   open: boolean,
   leadSessionId: string | undefined,
@@ -43,7 +81,7 @@ export function useWorkerProjectSelection(
     windows?: boolean;
     keepExplicitCurrentProject?: boolean;
     draft?: { value: WorkerProjectDraft; onChange: Dispatch<SetStateAction<WorkerProjectDraft>> };
-    readBaseContext?: () => Promise<WorkerProjectContext>;
+    readBaseContext?: ReadWorkerProjectBaseContext;
     draftLeadProject?: DraftWorkerLeadProject;
   } = {},
 ) {
@@ -63,7 +101,8 @@ export function useWorkerProjectSelection(
   const dialogueSelected = !!target && 'dialogue' in target;
   const directory = target && 'directory' in target ? target.directory : undefined;
   const [retry, setRetry] = useState(0);
-  const baseSnapshot = useRef<{ scope: string; context: WorkerProjectContext } | undefined>(
+  const trustGeneration = useRepositoryTrustGeneration(!deviceId);
+  const baseSnapshot = useRef<{ scope: string; context: WorkerProjectContext; trustGeneration: number } | undefined>(
     undefined,
   );
   const [snapshot, setSnapshot] = useState<{
@@ -98,13 +137,11 @@ export function useWorkerProjectSelection(
     const capturedOwner = getDataOwnerGeneration();
     const read = async (): Promise<WorkerProjectContext> => {
       const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
-      let base = !draftLeadProject && baseSnapshot.current?.scope === baseScope ? baseSnapshot.current.context : undefined;
+      let base = !draftLeadProject && baseSnapshot.current?.scope === baseScope
+        && baseSnapshot.current.trustGeneration === trustGeneration ? baseSnapshot.current.context : undefined;
       if (!base) {
-        base = readBaseContext ? await readBaseContext() : await workflows.projectContext(leadSessionId!);
-        if (!base?.selected || typeof base.selected.directory !== 'string'
-          || !base.inherited || typeof base.inherited.directory !== 'string' || !Array.isArray(base.projects))
-          throw new Error('Invalid Worker project context');
-        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner)) baseSnapshot.current = { scope: baseScope, context: base };
+        base = readBaseContext ? await readBaseContext() : requireWorkerProjectContext(await workflows.projectContext(leadSessionId!));
+        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner)) baseSnapshot.current = { scope: baseScope, context: base, trustGeneration };
       }
       if (directory === undefined || cancelled || !isDataOwnerGenerationCurrent(capturedOwner)) return base;
       const selected = await (draftLeadProject ? readDraftWorkerProject(directory, true) : workflows.projectContext(leadSessionId!, directory));
@@ -146,13 +183,14 @@ export function useWorkerProjectSelection(
           setSnapshot({ key, context, preferredBranch });
       },
       () => {
-        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner)) setSnapshot({ key, failed: true });
+        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner))
+          setSnapshot((current) => (current?.key === key && current.context ? current : { key, failed: true }));
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [key, baseScope, open, enabled, leadSessionId, directory, deviceId, readBaseContext, draftLeadProject]);
+  }, [key, baseScope, open, enabled, leadSessionId, directory, deviceId, readBaseContext, draftLeadProject, trustGeneration]);
   const context = enabled && snapshot?.key === key ? snapshot.context : undefined;
   const sameDir = (a: string | null | undefined, b: string | null | undefined) =>
     deviceId ? workingDirEquals(a, b, { windows }) : a === b;
@@ -197,7 +235,10 @@ export function useWorkerProjectSelection(
     explicitSelection,
     scope,
     useDefault,
-    reload: () => setRetry((value) => value + 1),
+    reload: () => {
+      if (failed && baseSnapshot.current?.scope !== baseScope) readBaseContext?.reset();
+      setRetry((value) => value + 1);
+    },
     refreshRejectedDirectory: async () => {
       const isCurrent = () => rejection.active && rejectionScope.current === rejection
         && isDataOwnerGenerationCurrent(owner);
@@ -207,14 +248,14 @@ export function useWorkerProjectSelection(
         if (!selected || typeof selected.directory !== 'string') throw new Error('Invalid Worker project selection');
         if (!isCurrent()) return;
         const refreshed = { ...context, selected };
-        if (directory === undefined) baseSnapshot.current = { scope: baseScope, context: refreshed };
+        if (directory === undefined) baseSnapshot.current = { scope: baseScope, context: refreshed, trustGeneration };
         setSnapshot({ key, context: refreshed });
       } catch {
         if (isCurrent()) setSnapshot({ key, failed: true });
       }
     },
     ready: dialogueSelected || (!!context?.selected.exists && (!checked || (canWorktree && !!branch)))
-      || (!!deviceId && failed === true && !explicitSelection),
+      || (!!deviceId && !draftLeadProject && !explicitSelection && !context),
     select: (value: string, source: FolderPickerSelectSource = 'project') => {
       if (latestSelectionScope.current !== scope || !isDataOwnerGenerationCurrent(owner)) return;
       const current = draftLeadProject?.workingDir ?? context?.inherited.baseRepo ?? context?.recordedDirectory;

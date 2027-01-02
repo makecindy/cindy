@@ -14,6 +14,7 @@ import {
 } from '../../session-share/sessionShareExport.js';
 import { SHARE_FILE_EXTENSIONS } from '../../session-share/xdtshareFormat.pure.js';
 import { chooseSessionShareExportPath, commitSessionShareOnHost } from '../../session-share/sessionShareHost.desktop.js';
+import { installSessionShareImportWindow } from '../../session-share/sessionShareWindow.desktop.js';
 import {
   cancelShareDraft,
   inspectShareFile,
@@ -54,6 +55,7 @@ export function registerSessionShareIpc(
     cancel(input: { draftId: string }): { ok: boolean };
   },
 ): void {
+  installSessionShareImportWindow();
   ipcMain.handle(
     'local-db:session-share:export',
     async (_e, request?: SessionShareExportRequest): Promise<SessionShareExportResponse> => {
@@ -65,13 +67,12 @@ export function registerSessionShareIpc(
           : null;
       const excludeMedia = payload.excludeMedia === true;
 
-      const targetPath = await chooseSessionShareExportPath(sessionId);
-      if (!targetPath) return { status: 'canceled' };
-
       try {
+        const target = await chooseSessionShareExportPath(sessionId);
+        if (!target) return { status: 'canceled' };
         return await exportSessionShare({
           sessionId,
-          targetPath,
+          ...target,
           password,
           excludeMedia,
         });

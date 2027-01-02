@@ -18,16 +18,21 @@ import { modelDisablePortableSettings } from '../maker-host/model-disable-store.
 import { pluginEnginePrefsPortableSettings } from '../maker-host/plugin-engine-prefs-store.js';
 import { providerFastPolicyPortableSettings } from '../maker-host/provider-fast-policy-store.js';
 import { providerOrderPortableSettings } from '../maker-host/provider-order-store.js';
-import { sessionRuntimeFallbackPortableSettings } from '../maker-host/session-runtime-fallback-store.js';
+import { portableOverrideSettings } from '../maker-host/override-settings-file.js';
+import { createSessionRuntimeFallbackSettingsFile } from '../maker-host/sessionRuntimeFallbackSettingsCore.js';
 import { sharedGlobalSkillsPortableSettings } from '../maker-host/shared-global-skills-settings.js';
-import { silentEncryptedRetryPortableSettings } from '../maker-host/silent-encrypted-retry-store.js';
+import { createSilentEncryptedRetryStore } from '../maker-host/silentEncryptedRetryCore.js';
 import { silentStopAutoResumePortableSettings } from '../maker-host/silent-stop-auto-resume-store.js';
 import { subagentModelPortableSettings } from '../maker-host/subagent-model-settings-store.js';
 import { screenshotTranslationPortableSettings } from '../region-screenshot/translationPreferences.js';
 import { updateChannelPortableSettings } from '../updateChannelStore.js';
 import { modelPriceOverridePortableSettings } from '../usage/modelPriceOverrideStore.js';
 import { auxiliaryModelPortableSettings } from '../utility-model/auxiliary-model-settings-store.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { windowBehaviorPortableSettings } from '../window-behavior-settings-store.js';
+
+const sessionRuntimeFallbackPortableSettings = portableOverrideSettings(createSessionRuntimeFallbackSettingsFile(getUserDataDir));
+const { silentEncryptedRetryPortableSettings } = createSilentEncryptedRetryStore({ getUserDataDir });
 
 export interface SetupSettingsGroup {
   id: string;

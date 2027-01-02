@@ -241,6 +241,10 @@
       "value": "停止"
     },
     {
+      "name": "stopping",
+      "value": "停止中…"
+    },
+    {
       "name": "resume",
       "value": "キューを再開"
     },
@@ -458,7 +462,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "セッション完了通知"
+      "value": "タスクとチャットの通知"
     },
     {
       "name": "last_input",
@@ -1421,6 +1425,14 @@
       "value": "Return キー"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "Delete キー"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "リモートの入力ソースを切り替え"
+    },
+    {
       "name": "task_desktop_text",
       "value": "コンピューターに文字を入力"
     },
@@ -2336,13 +2348,24 @@
       "name": "feedback_duplicate_picture",
       "value": "同じ画像が既に下書きにあります"
     },
+    {"name": "feedback_resume_neutral", "value": "再接続"},
+    {"name": "feedback_resume_succeeded", "value": "再接続しました"},
+    {"name": "feedback_resume_failed", "value": "再接続できませんでした"},
     {
       "name": "feedback_action_unavailable",
       "value": "このコンピューターまたはタスクでは実行できません"
     },
     {
       "name": "feedback_push_enabled",
-      "value": "タスクの通知はオンです"
+      "value": "タスクとチャットの通知はオンです"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "タスクの通知のみオンです。チャットの通知は現在利用できません"
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "チャットの通知のみオンです。タスクの通知は現在利用できません"
     },
     {
       "name": "feedback_push_signature",
@@ -2487,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "配信確認を待機中"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "停止リクエストをコンピューターに送信できませんでした。タスクはまだ実行中の可能性があります。"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "このリクエストは期限切れか、別のデバイスで処理されました"
     },
     {
       "name": "feedback_send_not_received",
@@ -3275,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "共有を停止"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "別のタスクを開くと、現在の下書きと添付ファイルが破棄されます。続けますか？"
     },
     {
       "name": "guest_leave_confirm",

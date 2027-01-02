@@ -178,7 +178,7 @@ describe('model group distribution alignment', () => {
   it.each(['rotate', 'weighted'] as const)('drains the last task from a turned-off source in %s mode', strategy => {
     const pool = [{ key: 'a', weight: 10, retiring: true as const }, sources[1]];
     const plan = planModelGroupAlignment(pool, [task('last')], strategy, now);
-    expect(plan.sources.map(item => [item.actual, item.target, item.projected])).toEqual([[1, 0, 0], [0, 1, 1]]);
+    expect(plan.sources.map(item => [item.actual, item.target, item.projected])).toEqual([[1, 0, 0], [0, 0, 0]]);
     expect(plan.moves.map(item => [item.sessionId, item.to])).toEqual([['last', 'b']]);
   });
 
@@ -188,17 +188,96 @@ describe('model group distribution alignment', () => {
       task('recent', { alignedAt: now - 1 }), task('available'), task('running', { running: true }),
     ], 'weighted', now);
     expect(plan.moves.map(move => move.sessionId)).toEqual(['available', 'recent', 'running']);
-    expect(plan.sources.map(source => source.projected)).toEqual([0, 3]);
+    expect(plan.sources.map(source => source.projected)).toEqual([0, 0]);
   });
+
+  it.each([['1', 31, 10], ['3', 35, 11], ['7', 39, 13]] as const)(
+    'balances the %s-day activity separately from all 43 tasks on a disabled source',
+    (window, recentCount, ratioMoves) => {
+      const pool = [{ key: 'a', weight: 2 }, { key: 'b', weight: 1 }, { key: 'closed', weight: 1, retiring: true as const }];
+      const targets = ['a', 'b'].map(source => ({ source, key: source, accountOnly: false }));
+      const rows = [
+        ...Array.from({ length: 39 }, (_, i) => task(`local-${i}`, {
+          activeAt: now - (i < 31 ? 0 : i < 35 ? 2 : 5) * MODEL_GROUP_ALIGNMENT_WINDOW_MS - 1,
+        })),
+        ...Array.from({ length: 43 }, (_, i) => task(`closed-${i}`, {
+          source: 'closed', targets, retiring: true, activeAt: now - (i === 0 ? 0 : i < 26 ? 5 : 8) * MODEL_GROUP_ALIGNMENT_WINDOW_MS - 1,
+        })),
+      ];
+      const plan = planModelGroupAlignment(pool, rows, 'weighted', now, window);
+      expect(plan.total).toBe(recentCount + 43);
+      expect(plan.sources.map(source => source.actual)).toEqual([recentCount, 0, 43]);
+      expect(plan.sources.map(source => source.projected)).toEqual([recentCount - ratioMoves, ratioMoves, 0]);
+      expect(plan.moves.filter(move => move.from === 'a')).toHaveLength(ratioMoves);
+      expect(plan.moves.filter(move => move.from === 'closed')).toHaveLength(43);
+      const migration = plan.moves.filter(move => move.from === 'closed');
+      expect(migration.filter(move => move.to === 'a')).toHaveLength(29);
+      expect(migration.filter(move => move.to === 'b')).toHaveLength(14);
+      expect(plan.blocked).toEqual([]);
+    },
+  );
 
   it('uses the new proportions among open sources and schedules nothing when all sources are closed', () => {
     const pool = [{ key: 'a', weight: 1, retiring: true as const }, { key: 'b', weight: 1 }, { key: 'c', weight: 3 }];
     const rows = Array.from({ length: 7 }, (_, index) => task(String(index), {
       targets: ['b', 'c'].map(source => ({ source, key: source, accountOnly: false })),
     }));
-    expect(planModelGroupAlignment(pool, rows, 'weighted', now).sources.map(source => source.projected)).toEqual([0, 2, 5]);
+    const plan = planModelGroupAlignment(pool, rows, 'weighted', now);
+    expect(plan.sources.map(source => source.projected)).toEqual([0, 0, 0]);
+    expect(plan.moves.filter(move => move.to === 'b')).toHaveLength(2);
     const closed = pool.map(source => ({ ...source, retiring: true as const }));
     expect(planModelGroupAlignment(closed, rows, 'weighted', now).moves).toEqual([]);
+  });
+
+  it('reassigns a flexible retirement when another task can only move to its destination', () => {
+    const pool = [...sources, { key: 'closed', weight: 1, retiring: true as const }];
+    const a = { source: 'a', key: 'a-pick', accountOnly: false };
+    const b = { source: 'b', key: 'b-pick', accountOnly: false };
+    const plan = planModelGroupAlignment(pool, [
+      task('flexible', { source: 'closed', targets: [a, b] }),
+      task('constrained', { source: 'closed', contextTokens: 200, targets: [a], blocked: [{ source: 'b', reason: 'context' }] }),
+    ], 'weighted', now);
+    expect(plan.moves.map(move => [move.sessionId, move.to])).toEqual([['flexible', 'b'], ['constrained', 'a']]);
+    expect(plan.blocked).toEqual([]);
+  });
+
+  it('keeps retiring moves within the integer shares when all targets are eligible', () => {
+    const pool = [...sources, { key: 'c', weight: 4 }, { key: 'closed', weight: 1, retiring: true as const }];
+    const targets = pool.slice(0, 3).map(({ key }) => ({ source: key, key, accountOnly: false }));
+    const rows = Array.from({ length: 3 }, (_, index) => task(String(index), { source: 'closed', targets }));
+    const plan = planModelGroupAlignment(pool, rows, 'weighted', now);
+    expect(plan.moves.map(move => move.to).sort()).toEqual(['a', 'c', 'c']);
+    expect(plan.blocked).toEqual([]);
+  });
+
+  it('still drains a closed source when context limits make the retirement shares impossible', () => {
+    const pool = [...sources, { key: 'closed', weight: 1, retiring: true as const }];
+    const rows = Array.from({ length: 3 }, (_, index) => task(String(index), {
+      source: 'closed', blocked: [{ source: 'a', reason: 'context' }],
+    }));
+    const plan = planModelGroupAlignment(pool, rows, 'weighted', now);
+    expect(plan.moves.map(move => move.to)).toEqual(['b', 'b', 'b']);
+    expect(plan.blocked).toEqual([]);
+  });
+
+  it('counts pending disabled-source migrations and breaks weight ties in route order', () => {
+    const pool = [...sources, { key: 'closed', weight: 1, retiring: true as const }];
+    const rows = [
+      task('pending', { currentSource: 'closed', source: 'a', retiring: true, pending: true }),
+      task('first', { source: 'closed', targets: [
+        { source: 'b', key: 'b-pick', accountOnly: false }, { source: 'a', key: 'a-pick', accountOnly: false },
+      ] }),
+      task('second', { source: 'closed', targets: [
+        { source: 'b', key: 'b-pick', accountOnly: false }, { source: 'a', key: 'a-pick', accountOnly: false },
+        { source: 'a', key: 'account-pick', accountOnly: true },
+      ] }),
+    ];
+    const plan = planModelGroupAlignment(pool, rows, 'weighted', now);
+    expect(plan.moves.map(move => [move.sessionId, move.to, move.targetKey])).toEqual([
+      ['first', 'b', 'b-pick'], ['second', 'a', 'account-pick'],
+    ]);
+    expect(plan.sources.map(source => [source.actual, source.projected])).toEqual([[0, 0], [0, 0], [3, 0]]);
+    expect(plan.blocked).toEqual([]);
   });
 
   it('uses a running task and explains why the remaining moves are infeasible', () => {

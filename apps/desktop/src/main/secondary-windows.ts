@@ -1,20 +1,25 @@
 import { applyMacWindowBackdrop } from './macosDesktopBlur';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
 
-import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell, type Rectangle } from 'electron';
+import { BrowserWindow, app, ipcMain, nativeTheme, screen, type Rectangle } from 'electron';
 import path from 'node:path';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
+import { networkFileKeyArguments } from './networkFileKey.js';
+import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { isAppContentWindow, markAppContentWindow } from './windowFocusClassifier.js';
 import {
   isPointInsideAnyWindow,
+  resolveWindowBoundsBeside,
   resolveWindowBoundsNearPoint,
   type ScreenPoint,
 } from './windowBounds.js';
+import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { readWindowBehaviorSettings } from './window-behavior-settings-store.js';
 import {
   fitMacBackdropToWindow,
@@ -48,8 +53,10 @@ import { installWindowsTransparentTitleBar } from './windowsTransparentTitleBar.
 import { resolveAppThemeIsDark } from './resolved-app-theme.js';
 import { readWindowThemeSnapshot } from './window-theme-mode-store.js';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion.js';
+import { guardAppWindowNavigation, openExternalLink } from './security/appWindowNavigation.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installScreenLockedBroadcast } from './screenLockedBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { sendToLiveWindow } from './sendToLiveWindow.js';
 import {
@@ -91,6 +98,7 @@ export {
 };
 
 const OFFSET_PX = 30;
+const DEFAULT_WINDOW_SIZE = { width: 1280, height: 800 };
 
 export const NARROW_CHAT_WINDOW_MIN_WIDTH = 360;
 export const SECONDARY_WINDOW_MIN_HEIGHT = 420;
@@ -98,6 +106,7 @@ export const SECONDARY_WINDOW_MIN_HEIGHT = 420;
 let quittingFlag = false;
 let secondaryWindowIpcRegistered = false;
 let bindForegroundInput: ((win: BrowserWindow) => void) | undefined;
+let getMainAppWindow: (() => BrowserWindow | null) | undefined;
 
 interface SecondaryWindowCreateContext {
   platformOptions:
@@ -197,36 +206,9 @@ function applyVibrancyToWindow(win: BrowserWindow, familyId: string, isDark: boo
 }
 
 export function installExternalLinkGuards(win: BrowserWindow): void {
-  const devOrigin = MAIN_WINDOW_VITE_DEV_SERVER_URL
-    ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
-    : null;
-  const isInternalUrl = (url: string): boolean => {
-    if (!devOrigin) return false;
-    try {
-      return new URL(url).origin === devOrigin;
-    } catch {
-      return false;
-    }
-  };
-  win.webContents.on('will-navigate', (event, url) => {
-    if (isInternalUrl(url)) return;
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        event.preventDefault();
-        void shell.openExternal(url);
-      }
-    } catch {
-    }
-  });
+  guardAppWindowNavigation(win.webContents);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        void shell.openExternal(url);
-      }
-    } catch {
-    }
+    openExternalLink(url);
     return { action: 'deny' };
   });
 }
@@ -265,6 +247,8 @@ function createSecondaryBrowserWindow(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+        ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+        ...networkFileKeyArguments(),
         ...(ctx.gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       sandbox: true,
@@ -285,6 +269,7 @@ function createSecondaryBrowserWindow(
   markAppContentWindow(win);
   bindForegroundInput?.(win);
   installWindowHiddenBroadcast(win);
+  installScreenLockedBroadcast(win);
   installWindowNavigationGestures(win, { role: 'main' });
   if (process.platform === 'win32' && ctx.windowTransparent) markWindowsTransparentWindow(win);
   if (process.platform === 'darwin' && ctx.windowTransparent) markMacTransparentWindow(win);
@@ -389,6 +374,7 @@ export function registerSecondaryWindowIpc(deps?: {
   if (deps) {
     const { getMainWindow, bindForegroundInput: bindInput, ...detached } = deps;
     bindForegroundInput = bindInput;
+    getMainAppWindow = getMainWindow;
     rightSidebarCoordinator.configure({
       ...detached,
       getLiveAppContentWindows: () => {
@@ -436,17 +422,28 @@ export function registerSecondaryWindowIpc(deps?: {
   });
 }
 
+function readStandaloneBounds(win: BrowserWindow | null | undefined): Rectangle | null {
+  return win && !win.isDestroyed() && typeof win.getBounds === 'function'
+    ? sidebarWindowExpansion.getStandaloneBounds(win, screen)
+    : null;
+}
+
 function resolveTargetBounds(
-  mainWindow: BrowserWindow | null,
+  sourceWindow: BrowserWindow | null,
   anchorPoint?: ScreenPoint,
 ): Partial<Rectangle> & { width: number; height: number } {
-  const base =
-    mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.getBounds === 'function'
-      ? sidebarWindowExpansion.getStandaloneBounds(mainWindow, screen)
-      : null;
+  const base = readStandaloneBounds(sourceWindow);
+  if (sourceWindow && base && !anchorPoint && isRsbWindowWebContentsId(sourceWindow.webContents.id)) {
+    const neighbor = sourceWindow.getBounds();
+    return resolveWindowBoundsBeside(
+      neighbor,
+      readStandaloneBounds(getMainAppWindow?.()) ?? DEFAULT_WINDOW_SIZE,
+      screen.getDisplayMatching(neighbor).workArea,
+    );
+  }
   const requestedSize = base
     ? { width: base.width, height: base.height }
-    : { width: 1280, height: 800 };
+    : DEFAULT_WINDOW_SIZE;
   return anchorPoint
     ? resolveWindowBoundsNearPoint(
         anchorPoint,
@@ -480,14 +477,14 @@ function applyBoundsToWindow(
 
 export function openSessionInNewWindow(
   sessionId: string,
-  mainWindow: BrowserWindow | null,
+  sourceWindow: BrowserWindow | null,
   deviceId?: string | null,
   anchorPoint?: ScreenPoint,
   messageClientId?: string | null,
 ): void {
   const createdAt = performance.now();
   const ctx = resolveSecondaryWindowCreateContext();
-  const bounds = resolveTargetBounds(mainWindow, anchorPoint);
+  const bounds = resolveTargetBounds(sourceWindow, anchorPoint);
 
   const assigned = sparePool.assignReadySpare(ctx.compatibility, (win, assignmentId) => {
     applyBoundsToWindow(win, bounds);
@@ -573,6 +570,7 @@ export function applyVibrancyToSecondaryWindows(familyId: string, isDark: boolea
 export function __resetSecondaryWindowsForTests(): void {
   quittingFlag = false;
   bindForegroundInput = undefined;
+  getMainAppWindow = undefined;
   sparePool.destroySpare();
   rightSidebarCoordinator.resetForTests();
 }

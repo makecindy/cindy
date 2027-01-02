@@ -13,6 +13,9 @@ import {
   type OverrideSettingsFile,
 } from '../maker-host/override-settings-file.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
+import { isDesktopProviderGroupHostOwned } from './hostOwnedGroup.desktop.js';
+import { hostOwnedGroupWrite } from './hostOwnedGroupCore.js';
+import { runDesktopProviderWork } from './writeBarrierCore.js';
 
 interface Policy {
   revision: number;
@@ -39,10 +42,21 @@ const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const empty = (): State => ({ sources: {}, bindings: {}, outgoing: {} });
 
+function barred<T>(file: OverrideSettingsFile<T>, hostOwned?: () => boolean): OverrideSettingsFile<T> {
+  const { updateAtomic } = file;
+  const run = (...args: Parameters<typeof updateAtomic>) => runDesktopProviderWork(() => updateAtomic(...args));
+  return {
+    ...file,
+    updateAtomic: (hostOwned ? hostOwnedGroupWrite(hostOwned, run) : run) as typeof updateAtomic,
+  };
+}
+
 export function createGroupFastPolicyStore(options: {
   filePath(): string; scopeKey(): string;
   clock?: { wall(): number; mono(): number };
+  hostOwned?: () => boolean;
 }) {
+  const { hostOwned, ...storeOptions } = options;
   const lifetime = 30 * 60_000;
   const wallNow = () => options.clock?.wall() ?? Date.now();
   const monoNow = () => options.clock?.mono() ?? performance.now();
@@ -83,7 +97,7 @@ export function createGroupFastPolicyStore(options: {
     let shard = shards.get(key);
     if (!shard) {
       const filePath = () => path.join(`${options.filePath()}.bindings`, `${key}.json`);
-      shard = createOverrideSettingsFile<BindingShard>({
+      shard = barred(createOverrideSettingsFile<BindingShard>({
         filePath,
         scopeKey: options.scopeKey,
         defaults: () => {
@@ -112,13 +126,13 @@ export function createGroupFastPolicyStore(options: {
         preserveUnreadableFile: true,
         logLoadedValue: false,
         logReadErrorDetails: false,
-      });
+      }), hostOwned);
       shards.set(key, shard);
     }
     return shard;
   };
-  const store = createOverrideSettingsFile<State>({
-    ...options,
+  const store = barred(createOverrideSettingsFile<State>({
+    ...storeOptions,
     defaults: () => {
       try {
         fs.statSync(options.filePath());
@@ -169,7 +183,7 @@ export function createGroupFastPolicyStore(options: {
     preserveUnreadableFile: true,
     logLoadedValue: false,
     logReadErrorDetails: false,
-  });
+  }), hostOwned);
   const read = () => {
     store.invalidateIfChanged();
     return store.read();
@@ -473,4 +487,5 @@ export function createGroupFastPolicyStore(options: {
 export const groupFastPolicyStore = createGroupFastPolicyStore({
   filePath: () => ownerScopedUserDataPath('provider-group-fast-policy.json'),
   scopeKey: activeOwnerScopeKey,
+  hostOwned: isDesktopProviderGroupHostOwned,
 });

@@ -1,4 +1,4 @@
-import { CirclePause, CirclePlay, MoreHorizontal, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { CirclePause, CirclePlay, Gauge, MoreHorizontal, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -18,26 +18,50 @@ export interface ProviderShareMemberActions {
   onRemove: (member: ProviderShareMemberView) => void;
   onEditNote: (member: ProviderShareMemberView, trigger: HTMLButtonElement | null) => void;
   onModelAccess?: (member: ProviderShareMemberView, trigger: HTMLButtonElement | null) => void;
+  onTokenLimit?: (member: ProviderShareMemberView, trigger: HTMLButtonElement | null) => void;
   onReshare: (member: ProviderShareMemberView, reshare: ProviderShareReshareView, decision: 'approve' | 'reject') => void;
 }
 
 export function ShareMemberStatus({ member }: { member: ProviderShareMemberView }) {
   const { t } = useTranslation();
+  const pendingAcceptance = member.pendingAcceptance === true;
+  const ownerPaused = member.ownerPaused === true;
+  if (pendingAcceptance) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+        <span
+          data-testid="provider-share-member-pending"
+          className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
+        >
+          {t('providerShare.manage.members.statusPendingAcceptance')}
+        </span>
+        {ownerPaused && (
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--remote-status-disconnected)]" />
+            {t('providerShare.manage.members.statusPaused')}
+          </span>
+        )}
+      </span>
+    );
+  }
   const paused = member.status === 'paused';
+  const limitBlocked = !paused && member.tokenLimit?.blocked === true;
   return (
     <span className="inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
       <span
         aria-hidden="true"
         className={cn(
           'h-1.5 w-1.5 shrink-0 rounded-full',
-          paused ? 'bg-[var(--remote-status-disconnected)]' : 'bg-[var(--remote-status-ready)]',
+          paused || limitBlocked ? 'bg-[var(--remote-status-disconnected)]' : 'bg-[var(--remote-status-ready)]',
         )}
       />
       {paused
         ? t('providerShare.manage.members.statusPaused')
-        : member.runningTasks > 0
-          ? t('providerShare.manage.members.statusRunning', { count: member.runningTasks })
-          : t('providerShare.manage.members.statusActive')}
+        : limitBlocked
+          ? t('providerShare.memberTokenLimit.statusBlocked')
+          : member.runningTasks > 0
+            ? t('providerShare.manage.members.statusRunning', { count: member.runningTasks })
+            : t('providerShare.manage.members.statusActive')}
     </span>
   );
 }
@@ -49,6 +73,7 @@ export function ShareMemberMenu({
   onRemove,
   onEditNote,
   onModelAccess,
+  onTokenLimit,
 }: {
   member: ProviderShareMemberView;
   disabled: boolean;
@@ -56,12 +81,16 @@ export function ShareMemberMenu({
   onRemove: () => void;
   onEditNote: (trigger: HTMLButtonElement | null) => void;
   onModelAccess?: (trigger: HTMLButtonElement | null) => void;
+  onTokenLimit?: (trigger: HTMLButtonElement | null) => void;
 }) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const pendingAcceptance = member.pendingAcceptance === true;
+  const ownerPaused = member.ownerPaused === true;
   const paused = member.status === 'paused';
+  const showResume = pendingAcceptance ? ownerPaused : paused;
   const label = t('providerShare.manage.members.moreAria', { name: providerShareMemberName(member) });
-  const PauseIcon = paused ? CirclePlay : CirclePause;
+  const PauseIcon = showResume ? CirclePlay : CirclePause;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -77,21 +106,49 @@ export function ShareMemberMenu({
         </Tip>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {onModelAccess && <DropdownMenuItem disabled={disabled} onClick={() => onModelAccess(triggerRef.current)}>
+        {!pendingAcceptance && onModelAccess && <DropdownMenuItem disabled={disabled} onClick={() => onModelAccess(triggerRef.current)}>
           <SlidersHorizontal size={18} className="mr-2.5" />
           {t('providerShare.modelAccess.memberTitle')}
         </DropdownMenuItem>}
-        <DropdownMenuItem disabled={disabled} onClick={() => onEditNote(triggerRef.current)}>
+        {!pendingAcceptance && onTokenLimit && <DropdownMenuItem disabled={disabled} onClick={() => onTokenLimit(triggerRef.current)}>
+          <Gauge size={18} className="mr-2.5" />
+          {t('providerShare.memberTokenLimit.menuItem')}
+        </DropdownMenuItem>}
+        {!pendingAcceptance && <DropdownMenuItem disabled={disabled} onClick={() => onEditNote(triggerRef.current)}>
           <Pencil size={18} className="mr-2.5" />
           {t(member.note ? 'providerShare.manage.memberNote.edit' : 'providerShare.manage.memberNote.add')}
-        </DropdownMenuItem>
+        </DropdownMenuItem>}
         <DropdownMenuItem disabled={disabled} onClick={onTogglePause}>
           <PauseIcon size={18} className="mr-2.5" />
-          {t(paused ? 'providerShare.manage.members.resume' : 'providerShare.manage.members.pause')}
+          {t(showResume ? 'providerShare.manage.members.resume' : 'providerShare.manage.members.pause')}
         </DropdownMenuItem>
         <DropdownMenuItem variant="danger" disabled={disabled} onClick={onRemove}>
           <Trash2 size={18} className="mr-2.5" />
           {t('providerShare.manage.members.remove')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function ShareOwnerMenu({ onOpen, disabled }: { onOpen: (trigger: HTMLButtonElement | null) => void; disabled?: boolean }) {
+  const { t } = useTranslation();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const label = t('providerShare.manage.members.moreAria', { name: t('providerShare.insights.you') });
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Tip text={label}>
+          <button ref={triggerRef} type="button" aria-label={label} disabled={disabled}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50">
+            <MoreHorizontal size={18} />
+          </button>
+        </Tip>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem disabled={disabled} onClick={() => onOpen(triggerRef.current)}>
+          <Gauge size={18} className="mr-2.5" />
+          {t('providerShare.memberTokenLimit.menuItem')}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

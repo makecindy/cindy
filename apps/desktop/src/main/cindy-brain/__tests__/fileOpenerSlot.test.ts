@@ -45,6 +45,36 @@ afterEach(() => {
 });
 
 describe('GhostFileOpenerSlot', () => {
+  it('lists approved matches without waking plugins and sends only to the chosen instance', async () => {
+    const { slot, sent, deps } = setup([
+      plugin('first'), plugin('disabled', { enabled: false }), plugin('unapproved', { approved: false }),
+      plugin('off'), plugin('notes', { extensions: ['.md'] }), plugin('second'),
+    ], { isEnabledByUser: (id) => id !== 'off' });
+    expect(slot.list(FILE)).toEqual([
+      { instanceId: 'first', name: 'Plugin first' },
+      { instanceId: 'second', name: 'Plugin second' },
+    ]);
+    expect(slot.list('README.MD')).toEqual([{ instanceId: 'notes', name: 'Plugin notes' }]);
+    expect(slot.list('report.pdf')).toEqual([]);
+    expect(deps.wake).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+    const pending = slot.open(FILE, () => true, 'second');
+    expect(sent.map((entry) => entry.instanceId)).toEqual(['second']);
+    slot.handleResult('second', { requestId: 'req-1', ok: true });
+    await expect(pending).resolves.toMatchObject({ handled: true, instanceId: 'second' });
+  });
+
+  it('rechecks a selection without falling back to another matching plugin', async () => {
+    const selected = plugin('second');
+    const { slot, sent } = setup([plugin('first'), selected]);
+    expect(slot.list(FILE)).toHaveLength(2);
+    selected.enabled = false;
+    await expect(slot.open(FILE, () => true, 'second')).resolves.toEqual({
+      handled: false, reason: 'no-plugin',
+    });
+    expect(sent).toHaveLength(0);
+  });
+
   it('does not deliver an open request that loses its account during startup', async () => {
     let current = true;
     const send = vi.fn(() => true);

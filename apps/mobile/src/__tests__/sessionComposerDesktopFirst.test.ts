@@ -46,7 +46,7 @@ describe('mobile session composer desktop-first surface', () => {
   it('keeps local send and queue activity out of message grouping', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     expect(source).toContain('const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;');
-    expect(source).toContain('isSessionStreaming: isMessageListStreaming,');
+    expect(source).toContain('isSessionStreaming: !detachedReading && isMessageListStreaming,');
     expect(source).toContain('() => sending || canStopQueue || remoteSessionRunning || currentTurnStreaming');
     const renderStart = source.indexOf('const renderWindow = useMemo(');
     const renderEnd = source.indexOf(
@@ -81,16 +81,43 @@ describe('mobile session composer desktop-first surface', () => {
     const input = composer.indexOf('expanded={composerCardActive}');
     expect(header).toBeGreaterThan(-1);
     expect(firstFrame).toBeGreaterThan(header);
-    expect(composer.slice(header, firstFrame)).toContain('!composerCardActive && controls.detachedAttachment');
+    expect(composer.slice(header, firstFrame)).toContain('!composerCardActive && !voiceBubbleShown && controls.detachedAttachment');
     expect(attachment).toBeGreaterThan(firstFrame);
     expect(composer.slice(attachment, input)).toContain('</ComposerFrame>');
     expect(input).toBeGreaterThan(attachment);
-    expect(composer.slice(input)).toContain('toolbar={controls.toolbar}');
+    expect(composer.slice(input)).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
+  });
+
+  it('keeps minimized speech inside the task and new-task composer card', () => {
+    for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
+      const source = readTextLf(resolve(process.cwd(), path), 'utf8');
+      expect(source).toMatch(/const composerCardActive =[\s\S]*?\|\| holdToTalk\.minimized !== null/);
+      expect(source).toMatch(/useComposerHoldToTalk\(\{[\s\S]*?focused:\s*(?:screenFocused|isShareTargetFocused)/);
+      expect(source).toContain('bodyDragEnabled: holdToTalk.minimized === null');
+      expect(source).toContain('recordingContent={holdToTalk.minimized ? (');
+      expect(source).toContain('snapshot={voiceDraftSnapshotRef.current}');
+    }
+    const resizeRow = readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8');
+    expect(resizeRow).toContain('resizeHandle={props.cardActive && !recording ?');
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const voiceButton = sessionSource.slice(sessionSource.indexOf('const renderComposerVoiceButton ='));
+    const longPress = voiceButton.slice(voiceButton.indexOf('onLongPress={'), voiceButton.indexOf('onPress={'));
+    const tap = voiceButton.slice(voiceButton.indexOf('onPress={'), voiceButton.indexOf('onPressOut={'));
+    expect(tap).toContain('openVoiceOverlayRef.current?.({ startsMinimized: false })');
+    expect(tap).not.toContain('startsMinimized: true');
+    expect(longPress).toContain('openVoiceOverlayRef.current?.({ startsMinimized: true })');
+    expect(longPress).not.toContain('startsMinimized: false');
+    expect(
+      longPress.slice(0, longPress.indexOf('return;')),
+      'onPress never follows onLongPress, so a leftover suppress flag would swallow the next tap',
+    ).not.toContain('voiceSuppressNextPressRef');
+    expect(readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8'))
+      .not.toContain('startsMinimized');
   });
 
   it('uses icon controls for attachment quick actions near the composer', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
-    const voiceStart = source.indexOf('const startVoiceRecording = useCallback(async () => {');
+    const voiceStart = source.indexOf('const startVoiceRecording = async () => {');
     const voiceEnd = source.indexOf('const removeRemoteFileAttachment = useCallback', voiceStart);
     const voiceSource = source.slice(voiceStart, voiceEnd);
     const finishVoiceStart = source.indexOf('const finishVoiceRecording = useCallback(async (options: { sendAfterTranscribe?: boolean; focusInput?: boolean } = {}) => {');
@@ -196,14 +223,14 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('marginVertical: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('marginHorizontal: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('left: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
-    expect(composerInputSource).toContain('toolbar={controls.toolbar}');
+    expect(composerInputSource).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
     expect(source).toContain('const renderComposerToolbar = () => (');
     expect(attachmentButtonSource).toContain('<Plus');
     expect(source).toContain('<Mic color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />');
     expect(composerInputSource).toContain('trailing={composerCardActive ? null : controls.trailing}');
     expect(trailingActionsSource).toContain('<PaperPlaneIcon');
     expect(trailingActionsSource).toContain('color={composerSendDisabled ? colors.textSecondary : colors.ctaText}');
-    expect(source).toContain('const composerCardActive = (canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))');
+    expect(source).toContain('const composerCardActive = !voiceBubbleShown && ((canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))');
     expect(source).toContain('|| permissionSheetOpen');
     expect(source).not.toContain('testID="session.composerPermissionButton"');
     expect(source).toContain('testID="session.permissionIndicator"');
@@ -258,7 +285,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('function formatComposerActivityRateValue');
     const activityPillSource = readTextLf(resolve(process.cwd(), 'src/session/ComposerActivityPill.tsx'), 'utf8');
     expect(source).toContain('<ComposerActivityPill label={activityText} live={Boolean(reconnectAttempt) || (Boolean(slowSendPhase) && !preparationLabel)}>');
-    expect(source).toContain('const composerActivitySignal = isSessionStreaming || messageHandoffActive || creationRunning;');
+    expect(source).toContain('const composerActivitySignal = isSessionStreaming || messageHandoffActive || creationRunning || stopPhase !== null;');
     expect(source).toContain('slowSendPhase={creationSlowPhase}');
     expect(source).toContain('const composerActivityStartedAtMs = creationTurnStartedAt ?? remoteSessionRunStatus.startedAt ?? composerActivityStartedAt;');
     expect(activityPillSource).toContain("accessibilityLiveRegion={live ? 'polite' : 'none'}");
@@ -363,7 +390,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('const COMPOSER_VOICE_CARET_RESERVED_WIDTH');
     expect(source).not.toContain('const COMPOSER_VOICE_OVERLAY_HORIZONTAL_PADDING');
     expect(source).toContain('const composerInputIsMultiline = composerResize.dragging');
-    expect(source).toContain('const composerEffectiveContentHeight = composerInputContentHeight;');
+    expect(source).toMatch(/const composerEffectiveContentHeight = draftMovedToBubble\s*\? COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT : composerInputContentHeight;/);
     expect(source).toContain('const composerInputMaxContentHeight = useMemo(() => {');
     expect(source).toContain('const statusReserve = voiceStatusVisible');
     expect(source).toContain('const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;');
@@ -418,9 +445,9 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const COMPOSER_CONTROL_HIT_SLOP = { bottom: 8, left: 8, right: 8, top: 8 };');
     expect(source.match(/hitSlop={COMPOSER_CONTROL_HIT_SLOP}/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
     expect(source).toContain('const composerQuoteCount = composerDocumentQuotes(composerDocument).length;');
-    expect(source).toContain('attachmentCount: attachmentCount + pendingUploadCount,');
-    expect(source).toContain('quoteCount: composerQuoteCount,');
-    expect(source).toContain('draftText: draft,');
+    expect(source).toContain('attachmentCount: draftMovedToBubble ? 0 : attachmentCount + pendingUploadCount,');
+    expect(source).toContain('quoteCount: draftMovedToBubble ? 0 : composerQuoteCount,');
+    expect(source).toContain('draftText: visibleDraft,');
     expect(source).toContain('const composerShowSendButton = composerLayout.send.visible || voiceStartPending;');
     expect(source).not.toContain('composerLayout.send.visible && (!voiceIsListening || composerHasPayload)');
     expect(source).toContain('const latestDocument = latestDraft.trim()');
@@ -428,10 +455,10 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('if (options.sendAfterTranscribe && (composerDocumentHasContent(latestDocument) || attachments.length > 0))');
     expect(source).toContain('() => remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary)');
     expect(source).toContain('const canStopCurrentRun = (remoteSessionRunning || currentTurnStreaming)');
-    expect(source).toContain('const canStopComposer = canStopQueue || canStopCurrentRun;');
+    expect(source).toContain('const hostStoppable = canStopQueue || canStopCurrentRun || sessionStarting;');
     expect(source).toContain('canStop: canStopComposer,');
     expect(source).toContain(
-      'const composerStopDisabled = composerLayout.stop.disabled || !canUseRemoteSessionControls;',
+      'const composerStopDisabled = composerLayout.stop.disabled || remoteStopUnavailable;',
     );
     expect(source).not.toContain('canStop: canUseComposer && canStopQueue,');
     expect(source).toContain('const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;');
@@ -548,7 +575,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}');
     expect(composerInputSource).not.toContain('floatingVoiceButtonStyle=');
     expect(composerInputSource).toContain('voicePlacement={composerVoicePlacement}');
-    expect(sharedSource).toContain('voicePlacement?.inline || voicePlacement?.floating');
+    expect(sharedSource).toContain('recordingContent == null && (voicePlacement?.inline || voicePlacement?.floating)');
     expect(sharedSource).toContain('resolveMobileComposerVoiceButtonAnchorStyle({');
     expect(sharedSource).toContain('floating: voicePlacement.floating,');
     expect(sharedSource).toContain('pointerEvents="box-none"\n          style={[\n            styles.voiceButtonTouchTarget,');
@@ -640,7 +667,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('if (!canUseRemoteSessionControls || !currentSession || !modelSheetSelection) return;');
     expect(source).toContain('<MountOnFirstOpen open={modelSheetOpen && canConfigureSessionModel}>');
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
-    expect(source).toContain('disabled={controlBusy || !canUseRemoteSessionControls}');
+    expect(source).toContain('disabled={!canUseRemoteSessionControls}');
     expect(source).toContain('createMobileCindyVoiceCredential');
     expect(source).toContain('const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));');
     expect(source).not.toContain('const [prewarmedVoice, localVoiceInputHistory] = await Promise.all([');
@@ -655,7 +682,7 @@ describe('mobile session composer desktop-first surface', () => {
       refreshAccessToken: () => auth.refreshAccessToken(),
       apiFetch: auth.apiFetch,
     });`);
-    expect(source).toContain('connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),');
+    expect(source).toContain('connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),');
     expect(source).toContain('voiceContext.createRefinerTarget(providerId, options),');
     expect(source).toContain('voiceContext.warmRefiner(input),');
     expect(source).toContain('void openLink(deviceId).catch(() => undefined);');
@@ -716,7 +743,7 @@ describe('mobile session composer desktop-first surface', () => {
   it('projects mobile voice feedback into the composer draft with the recording timer pill', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     const sharedSource = readTextLf(resolve(process.cwd(), 'src/session/MobileComposerInputRow.tsx'), 'utf8');
-    const voiceStart = source.indexOf('const startVoiceRecording = useCallback(async () => {');
+    const voiceStart = source.indexOf('const startVoiceRecording = async () => {');
     const voiceEnd = source.indexOf('const removeRemoteFileAttachment = useCallback', voiceStart);
     const voiceSource = source.slice(voiceStart, voiceEnd);
     const composerInputStart = source.indexOf('<ResizableComposerInputRow');
@@ -762,12 +789,23 @@ describe('mobile session composer desktop-first surface', () => {
     expect(sharedSource).toContain('testID={inputTestID}');
     expect(composerInputSource).toContain('value={draft}');
     expect(composerInputSource).toContain('onChangeText={setComposerDraft}');
+    expect(source).toContain('const draftMovedToBubble = voiceBubbleShown;');
+    expect(source).toContain('&& !sending && !voiceBubbleShown,');
+    expect(source).toContain('draftMovedToBubble && (draft.length > 0 || composerDocumentHasContent(composerDocument))');
+    expect(source.split('composerLayout.attachment.disabled || voiceSendBubble.item !== null').length - 1).toBe(2);
+    expect(source).toContain('composerLayout.attachment.remove.disabled || voiceSendBubble.item !== null');
+    expect(source).toContain("<View pointerEvents={voiceBubbleShown ? 'none' : 'auto'} style={split ? styles.composerSplitRow");
+    expect(source).toContain('keyboardVoiceEnabled={canUseComposer && voiceUiAvailable && !voiceBubbleShown}');
+    expect(source).toMatch(/&& !voiceStartPending\s*&& !voiceBubbleShown;/);
+    expect(source).toContain('editable={!composerLayout.input.disabled && !voiceBubbleShown}');
+    expect(composerInputSource).toContain('collapsedOpensEditor={!voiceBubbleShown}');
+    expect(composerInputSource).toContain('onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress');
     expect(source).toContain('testID="session.voiceStatus"');
     expect(source).not.toContain('mobileVoiceStateLabel(voiceState)');
     expect(source).toContain('const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);');
     expect(source).toContain("import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';");
     expect(source).toContain('expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,');
-    expect(source).toContain('{voiceProcessingIndicator.showProcessing ? (');
+    expect(source).toContain('{voiceProcessingIndicator.showProcessing || voiceSendProcessing ? (');
     expect(buildSessionComposerLayout({
       attachmentBusy: false,
       attachmentCount: 0,
@@ -778,7 +816,7 @@ describe('mobile session composer desktop-first surface', () => {
       sending: false,
       voiceState: 'submitting',
     }).voice.disabled).toBe(true);
-    expect(source).toContain('disabledStyle={voiceProcessingIndicator.stopping && !sending ? null : undefined}');
+    expect(source).toContain('disabledStyle={(voiceProcessingIndicator.stopping && !sending) || voiceSendPending ? null : undefined}');
     expect(source).not.toContain('voiceProcessingIndicator.stopping && !composerLayout.voice.disabled');
     expect(source).toContain('counting: voiceIsListening,');
     expect(source).toContain('const voiceStartedOnPressInRef = useRef(false);');
@@ -823,5 +861,48 @@ describe('mobile session composer desktop-first surface', () => {
     );
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP,');
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP_IOS }');
+  });
+
+  it('caps attachment errors to two lines and reserves their height so the composer stays visible', () => {
+    const session = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(session).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(session).toContain('const COMPOSER_COLLAPSED_ERROR_HEIGHT = lineHeight.caption + spacing.xs;');
+    const composer = session.slice(session.indexOf('function SessionComposerInput('), session.indexOf('function SessionSearchSheet('));
+    expect(composer).toContain(
+      '<Text numberOfLines={composerCardActive ? COMPOSER_ATTACHMENT_ERROR_MAX_LINES : 1} style={styles.attachmentErrorText} testID="session.attachmentStatus">',
+    );
+    expect(composer).toContain('{!composerCardActive && attachmentStatus}');
+    expect(composer).toContain('const attachmentErrorReserve = attachmentError && !composerCardActive ? COMPOSER_COLLAPSED_ERROR_HEIGHT : 0;');
+    expect(composer).toMatch(/accessoryAbove=\{<>\{controls\.attachmentTray\}\{attachmentStatus\}<\/>\}\s+onAccessoryAboveHeightChange=\{setComposerAttachmentTrayHeight\}/);
+    expect(composer).toMatch(/const composerShellScrolls = [^\n]*\|\| !!attachmentError/);
+    expect(session).toContain(
+      'COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight',
+    );
+    expect(session).toContain('}, [attachmentError, composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);');
+    const create = readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
+    expect(create).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(create).toContain(
+      '<Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.errorText} testID="newSession.attachmentStatus">',
+    );
+    expect(create).toContain('hasAttachmentError={attachmentError !== null}');
+    expect(create).toContain('+ (hasAttachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0);');
+    const group = readTextLf(resolve(process.cwd(), 'src/session/BotGroupComposer.tsx'), 'utf8');
+    expect(group).toContain('{hint ? <Text numberOfLines={2} accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>');
+  });
+
+  it('locks the new-session composer while the voice send bubble is displayed so tapping the input never duplicates the transcript', () => {
+    const create = readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
+    const composer = create.slice(
+      create.indexOf('function NewSessionComposerInput('),
+      create.indexOf('function NewSessionGoalSheetForm('),
+    );
+    expect(composer).toContain('const voiceBubbleShown = voiceSendBubble.item !== null;');
+    expect(composer).toContain('const draftMovedToBubble = voiceBubbleShown;');
+    expect(composer).not.toContain('voiceSendBubble.item !== null && !firstMessageInputFocused');
+    expect(composer).toContain("pointerEvents={voiceBubbleShown ? 'none' : 'auto'}");
+    expect(composer).toContain('collapsedOpensEditor={!voiceBubbleShown}');
+    expect(composer).toContain('onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress : composerPillOpen.onCollapsedPress}');
+    expect(composer).toContain('draftMovedToBubble');
+    expect(composer).toContain('Keyboard.dismiss();');
   });
 });

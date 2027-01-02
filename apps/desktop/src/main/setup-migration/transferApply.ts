@@ -15,13 +15,26 @@ import {
   type SetupMigrationChecklistItem,
   type SetupMigrationPlan,
 } from '../../shared/setupMigration.js';
-import type { SetupTransferOutcome } from './transfer.js';
+import type { InstalledGhostRef } from './apply.js';
+import type { SetupExecution, SetupStep, SetupWriter } from './setupExecutionCore.js';
+import {
+  isSetupTransferDeclined,
+  isSetupTransferNotDispatched,
+  type SetupTransferNegotiatedCaps,
+  type SetupTransferOutcome,
+} from './transfer.js';
 
 export interface SetupTransferApplyDeps {
+  negotiateTransfer?(input: {
+    hasSecrets: boolean;
+    hasSsh: boolean;
+    skills?: string[] | null;
+  }): Promise<SetupTransferNegotiatedCaps>;
   transfer(input: {
     secrets: SetupTransferSecretsRequest | null;
     ssh: { publicKey: string; hosts: string[] } | null;
     skills?: string[] | null;
+    negotiated?: SetupTransferNegotiatedCaps;
     onCode(code: string): void;
   }): Promise<SetupTransferOutcome>;
   createProvider(config: Record<string, unknown>, keys: Record<string, string>): Promise<'done' | 'skipped'>;
@@ -35,11 +48,36 @@ export interface SetupTransferApplyDeps {
     host: SetupSnapshotSshHost,
     identityFile: string,
   ): Promise<{ outcome: 'done' } | { outcome: 'failed'; code: string; addedUnverified?: true }>;
-  importLocalSkill?(name: string, archive: Buffer, assertCurrent: () => void): Promise<{ absolutePath: string }>;
-  setSkillEnabled?(absolutePath: string, enabled: boolean): Promise<void>;
+  importLocalSkill?(name: string, archive: Buffer, assertCurrent: () => void, writer?: SetupWriter): Promise<{ absolutePath: string }>;
+  setSkillEnabled?(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
 }
 
-type CurrentSetupTransferApplyDeps = SetupTransferApplyDeps & { assertCurrent(): void };
+type CurrentSetupTransferApplyDeps = SetupTransferApplyDeps & { assertCurrent(): void; execution?: SetupExecution };
+
+async function guarded<T>(
+  deps: CurrentSetupTransferApplyDeps,
+  key: string,
+  task: (...writer: [] | [SetupWriter]) => T | Promise<T>,
+  target?: string,
+): Promise<T> {
+  if (!deps.execution) return task();
+  return deps.execution.effect(key, task, target);
+}
+
+async function guardedStep<T>(
+  deps: CurrentSetupTransferApplyDeps,
+  name: SetupStep,
+  items: readonly string[],
+  task: () => T | Promise<T>,
+  shouldRelease?: (error: unknown) => boolean,
+): Promise<T> {
+  if (!deps.execution) return task();
+  return deps.execution.step(name, items, task, shouldRelease);
+}
+
+function pluginSecretsReceiptKey(pluginKey: string): string {
+  return 'plugin-secrets:' + pluginKey;
+}
 
 type Run = (key: string, task: () => Promise<'done' | 'skipped'>) => Promise<{ outcome: string; code?: string }>;
 
@@ -63,12 +101,16 @@ function codeOf(error: unknown, fallback: string): string {
   return /\b(SETUP_[A-Z0-9_]+|SSH_[A-Z0-9_]+|SKILL_[A-Z0-9_]+)\b/.exec(message)?.[1] ?? fallback;
 }
 
-export function setupTransferKeys(plan: SetupMigrationPlan, keys: ReadonlySet<string>): string[] {
+export function setupTransferKeys(
+  plan: SetupMigrationPlan,
+  keys: ReadonlySet<string>,
+  skipLocalSkills?: ReadonlySet<string> | ReadonlyMap<string, unknown>,
+): string[] {
   return [
     ...(plan.secrets?.state === 'ready' && keys.has(SETUP_MIGRATION_SECRETS_KEY) ? [SETUP_MIGRATION_SECRETS_KEY] : []),
     ...plan.sshHosts.filter((item) => item.state === 'ready' && keys.has(item.key)).map((item) => item.key),
     ...plan.skills
-      .filter((item) => item.state === 'ready' && item.localTransfer === true && keys.has(item.key))
+      .filter((item) => item.state === 'ready' && item.localTransfer === true && keys.has(item.key) && !skipLocalSkills?.has(item.key))
       .map((item) => item.key),
   ];
 }
@@ -93,6 +135,8 @@ function skillChecklist(skill: { name: string }): SetupMigrationChecklistItem {
 export interface PreparedSetupTransferStep {
   wantSecrets: boolean;
   secretsRequest: SetupTransferSecretsRequest | null;
+  blockedUnkeyedSecrets: boolean;
+  blockedConnectionSecrets: boolean;
   providers: SetupMigrationPlan['providers'];
   mcpServers: SetupMigrationPlan['mcpServers'];
   hosts: SetupMigrationPlan['sshHosts'];
@@ -130,6 +174,8 @@ export async function prepareSetupTransferStep(
     plan: SetupMigrationPlan;
     snapshot: SetupSnapshot;
     keys: ReadonlySet<string>;
+    skipLocalSkills?: ReadonlySet<string> | ReadonlyMap<string, unknown>;
+    blockedKeys?: ReadonlySet<string>;
     onCode(key: string, code: string, deadlineAt: number): void;
     onCodeCleared?(key: string): void;
     now?(): number;
@@ -137,11 +183,11 @@ export async function prepareSetupTransferStep(
   deps: CurrentSetupTransferApplyDeps,
   run: Run,
 ): Promise<PreparedSetupTransferStep | null> {
-  const { plan, keys } = input;
+  const { plan, keys, skipLocalSkills, blockedKeys } = input;
   const wantSecrets = plan.secrets?.state === 'ready' && keys.has(SETUP_MIGRATION_SECRETS_KEY);
   const hosts = plan.sshHosts.filter((item) => item.state === 'ready' && keys.has(item.key));
   const localSkills = plan.skills.filter(
-    (item) => item.state === 'ready' && item.localTransfer === true && keys.has(item.key),
+    (item) => item.state === 'ready' && item.localTransfer === true && keys.has(item.key) && !skipLocalSkills?.has(item.key),
   );
   if (!wantSecrets && hosts.length === 0 && localSkills.length === 0) {
     return null;
@@ -151,18 +197,61 @@ export async function prepareSetupTransferStep(
     (item) => item.state === 'ready' && keys.has(item.key) && item.provider.auth !== 'oauth' && item.provider.auth !== 'native',
   );
   const mcpServers = plan.mcpServers.filter((item) => item.state === 'ready' && keys.has(item.key));
+  let blockedUnkeyedSecrets = false;
+  const requestedBuiltinKeys: string[] = [];
+  const requestedPluginItems: Array<SetupMigrationPlan['plugins'][number]> = [];
+  if (wantSecrets) {
+    const seenBuiltins = new Set<string>();
+    const seenPlugins = new Set<string>();
+    for (const item of plan.secrets!.items) {
+      if (item.kind === 'builtin') {
+        if (seenBuiltins.has(item.ref)) continue;
+        seenBuiltins.add(item.ref);
+        if (deps.execution?.pending('builtin:' + item.ref)) {
+          blockedUnkeyedSecrets = true;
+          continue;
+        }
+        requestedBuiltinKeys.push(item.ref);
+      } else if (item.kind === 'plugin') {
+        if (seenPlugins.has(item.ref)) continue;
+        seenPlugins.add(item.ref);
+        const plugin = plan.plugins.find((candidate) => candidate.key === item.ref);
+        if (!plugin) continue;
+        if (blockedKeys?.has(plugin.key)) {
+          blockedUnkeyedSecrets = true;
+          continue;
+        }
+        if (plugin.state !== 'present' && !keys.has(plugin.key)) continue;
+        const instanceKey = deps.execution ? deps.pluginInstanceKey(plugin.ghostId, plugin.namespace) : null;
+        if (
+          deps.execution?.pending(pluginSecretsReceiptKey(plugin.key)) ||
+          (instanceKey !== null && deps.execution?.pending('plugin:' + instanceKey))
+        ) {
+          blockedUnkeyedSecrets = true;
+          continue;
+        }
+        requestedPluginItems.push(plugin);
+      }
+    }
+  }
+  const blockedConnectionSecrets = Boolean(
+    wantSecrets &&
+      blockedKeys &&
+      (plan.providers.some(
+        (item) =>
+          blockedKeys.has(item.key) &&
+          item.provider.auth !== 'oauth' &&
+          item.provider.auth !== 'native' &&
+          (item.provider.auth === 'apiKey' || item.provider.urlSecretsRemoved),
+      ) ||
+        plan.mcpServers.some((item) => blockedKeys.has(item.key) && item.server.hasToken)),
+  );
   const candidateSecrets: SetupTransferSecretsRequest | null = wantSecrets
     ? {
         providers: providers.map((item) => item.provider.id),
         mcpServers: mcpServers.map((item) => item.server.id),
-        builtinKeys: plan.secrets!.items.filter((item) => item.kind === 'builtin').map((item) => item.ref),
-        plugins: plan.secrets!.items
-          .filter((item) => item.kind === 'plugin')
-          .flatMap((item) => {
-            const plugin = plan.plugins.find((candidate) => candidate.key === item.ref);
-            if (!plugin || (plugin.state !== 'present' && !keys.has(plugin.key))) return [];
-            return [{ ghostId: plugin.ghostId, namespace: plugin.namespace }];
-          }),
+        builtinKeys: requestedBuiltinKeys,
+        plugins: requestedPluginItems.map((plugin) => ({ ghostId: plugin.ghostId, namespace: plugin.namespace })),
       }
     : null;
   const secretsRequest =
@@ -174,42 +263,92 @@ export async function prepareSetupTransferStep(
       ? candidateSecrets
       : null;
 
-  let sshKey: { privateKeyPath: string; publicKey: string } | null = null;
-  let sshKeyError: string | null = null;
-  if (hosts.length > 0) {
+  let negotiated: SetupTransferNegotiatedCaps | undefined;
+  let transferError: string | null = null;
+  if (deps.negotiateTransfer && (secretsRequest || hosts.length > 0 || localSkills.length > 0)) {
     try {
       deps.assertCurrent();
-      sshKey = await deps.generateSshKey();
+      negotiated = await deps.negotiateTransfer({
+        hasSecrets: Boolean(secretsRequest),
+        hasSsh: hosts.length > 0,
+        ...(localSkills.length > 0 ? { skills: localSkills.map((item) => item.name) } : {}),
+      });
+    } catch (error) {
+      transferError = codeOf(error, 'SETUP_SOURCE_UNAVAILABLE');
+    }
+  }
+
+  let sshKey: { privateKeyPath: string; publicKey: string } | null = null;
+  let sshKeyError: string | null = null;
+  if (hosts.length > 0 && !transferError) {
+    try {
+      deps.assertCurrent();
+      sshKey = await guardedStep(deps, 'ssh-key', hosts.map(item => item.key), () => deps.generateSshKey());
     } catch (error) {
       sshKeyError = codeOf(error, 'SSH_KEYGEN_FAILED');
     }
   }
 
   const codeKey = localSkills[0]?.key ?? (secretsRequest ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key);
-  let outcome: SetupTransferOutcome | null = null;
-  let transferError: string | null = null;
-  if (secretsRequest || sshKey || localSkills.length > 0) {
-    try {
-      deps.assertCurrent();
-      outcome = await deps.transfer({
-        secrets: secretsRequest,
-        ssh: sshKey ? { publicKey: sshKey.publicKey, hosts: hosts.map((item) => item.id) } : null,
-        ...(localSkills.length > 0 ? { skills: localSkills.map((item) => item.name) } : {}),
-        onCode: (code) => {
-          if (codeKey) input.onCode(codeKey, code, (input.now?.() ?? Date.now()) + SETUP_TRANSFER_CONFIRM_MS);
-        },
-      });
-    } catch (error) {
-      transferError = codeOf(error, 'SETUP_SOURCE_UNAVAILABLE');
-    } finally {
-      if (codeKey) input.onCodeCleared?.(codeKey);
+  const resource: { value: SetupTransferOutcome | null } = { value: null };
+  const willDispatchSkills = negotiated ? Boolean(negotiated.sendSkills?.length) : localSkills.length > 0;
+  if (!transferError && (secretsRequest || sshKey || localSkills.length > 0)) {
+    if (negotiated && !secretsRequest && !sshKey && !willDispatchSkills) {
+      transferError = 'SETUP_SOURCE_OUTDATED';
+    } else {
+      try {
+        deps.assertCurrent();
+        const transfer = () => deps.transfer({
+          secrets: secretsRequest,
+          ssh: sshKey ? { publicKey: sshKey.publicKey, hosts: hosts.map((item) => item.id) } : null,
+          ...(localSkills.length > 0 ? { skills: localSkills.map((item) => item.name) } : {}),
+          ...(negotiated ? { negotiated } : {}),
+          onCode: (code) => {
+            if (codeKey) input.onCode(codeKey, code, (input.now?.() ?? Date.now()) + SETUP_TRANSFER_CONFIRM_MS);
+          },
+        });
+        const requested = [...new Set([
+          ...(willDispatchSkills ? localSkills.map(item => item.key) : []),
+          ...(sshKey ? hosts.map(item => item.key) : []),
+          ...(secretsRequest
+            ? [
+                ...providers.map(item => item.key),
+                ...mcpServers.map(item => item.key),
+                ...secretsRequest.builtinKeys.map(id => 'builtin:' + id),
+                ...requestedPluginItems.map(plugin => pluginSecretsReceiptKey(plugin.key)),
+              ]
+            : []),
+        ])];
+        let declined: Error | null = null;
+        await guardedStep(
+          deps,
+          'transfer',
+          requested,
+          async () => {
+            try {
+              resource.value = await transfer();
+            } catch (error) {
+              if (!isSetupTransferDeclined(error)) throw error;
+              declined = error as Error;
+            }
+          },
+          isSetupTransferNotDispatched,
+        );
+        if (declined) throw declined;
+      } catch (error) {
+        transferError = codeOf(error, 'SETUP_SOURCE_UNAVAILABLE');
+      }
     }
   }
 
+  const outcome = resource.value;
   const checklist: SetupMigrationChecklistItem[] = [];
   try {
+    await deps.execution?.check();
+    if (codeKey && (secretsRequest || sshKey || localSkills.length)) input.onCodeCleared?.(codeKey);
     for (const item of localSkills) {
       const result = await run(item.key, async () => {
+        if (negotiated && !willDispatchSkills) throw new StepError('SETUP_SOURCE_OUTDATED');
         if (transferError) throw new StepError(transferError);
         const answer: SetupTransferSkillResult | undefined = outcome?.skills?.find((entry) => entry.name === item.name);
         if (!answer || answer.outcome === 'failed') {
@@ -221,10 +360,13 @@ export async function prepareSetupTransferStep(
         try {
           const archive = await outcome.fetchSkillArchive(item.name);
           deps.assertCurrent();
-          const imported = await deps.importLocalSkill(item.name, archive, () => deps.assertCurrent());
+          const skillTarget = JSON.stringify([item.catalogScope, item.version, item.enabledOnSource]);
+          const imported = await guarded(deps, item.key, (...writer) =>
+            deps.importLocalSkill!(item.name, archive, () => deps.assertCurrent(), ...writer), skillTarget);
           if (!item.enabledOnSource && deps.setSkillEnabled) {
             deps.assertCurrent();
-            await deps.setSkillEnabled(imported.absolutePath, false);
+            await guarded(deps, 'disable:' + item.key, (...writer) =>
+              deps.setSkillEnabled!(imported.absolutePath, false, ...writer), skillTarget);
           }
           return 'done';
         } catch (error) {
@@ -240,6 +382,8 @@ export async function prepareSetupTransferStep(
   return {
     wantSecrets,
     secretsRequest,
+    blockedUnkeyedSecrets,
+    blockedConnectionSecrets,
     providers,
     mcpServers,
     hosts,
@@ -253,7 +397,12 @@ export async function prepareSetupTransferStep(
 
 export async function finalizeSetupTransferStep(
   prepared: PreparedSetupTransferStep | null,
-  input: { snapshot: SetupSnapshot },
+  input: {
+    snapshot: SetupSnapshot;
+    failedPlugins?: ReadonlySet<string>;
+    verifiedPlugins?: ReadonlyMap<string, InstalledGhostRef>;
+    findGhost?: (ghostId: string, namespace: string | null) => InstalledGhostRef | null;
+  },
   deps: CurrentSetupTransferApplyDeps,
   run: Run,
 ): Promise<SetupTransferStepResult> {
@@ -264,8 +413,20 @@ export async function finalizeSetupTransferStep(
     return { handledKeys, checklist: [], copiedMcpCredentials, copiedProviderConnections };
   }
   const checklist: SetupMigrationChecklistItem[] = [...prepared.checklist];
-  const { wantSecrets, secretsRequest, providers, mcpServers, hosts, sshKey, sshKeyError, outcome, transferError } = prepared;
-  const { snapshot } = input;
+  const {
+    wantSecrets,
+    secretsRequest,
+    blockedUnkeyedSecrets,
+    blockedConnectionSecrets,
+    providers,
+    mcpServers,
+    hosts,
+    sshKey,
+    sshKeyError,
+    outcome,
+    transferError,
+  } = prepared;
+  const { snapshot, failedPlugins, verifiedPlugins, findGhost } = input;
 
   if (wantSecrets) {
     const connectionFailures = new Map<string, string>();
@@ -283,13 +444,27 @@ export async function finalizeSetupTransferStep(
     }
     const secretWrites = { failed: false };
     await run(SETUP_MIGRATION_SECRETS_KEY, async () => {
-      if (!secretsRequest) return 'skipped';
+      if (!secretsRequest) {
+        if (blockedUnkeyedSecrets || blockedConnectionSecrets) throw new StepError('PRECONDITION_FAILED');
+        return 'skipped';
+      }
       if (transferError) throw new StepError(transferError);
       const bundle = outcome?.secrets;
-      if (!bundle) return 'skipped';
+      if (!bundle) {
+        if (blockedUnkeyedSecrets || blockedConnectionSecrets) throw new StepError('PRECONDITION_FAILED');
+        return 'skipped';
+      }
       const wrote = await writeSecrets(
         bundle,
-        { providers, mcpServers },
+        {
+          providers,
+          mcpServers,
+          builtinKeys: new Set(secretsRequest.builtinKeys),
+          plugins: new Set(secretsRequest.plugins.map((entry) => `${entry.namespace ?? ''}:${entry.ghostId}`)),
+          failedPlugins,
+          verifiedPlugins,
+          findGhost,
+        },
         deps,
         handledKeys,
         connectionFailures,
@@ -298,6 +473,7 @@ export async function finalizeSetupTransferStep(
         copiedProviderConnections,
       );
       if (secretWrites.failed) throw new StepError('CREDENTIAL_STORAGE_FAILED');
+      if (blockedUnkeyedSecrets || blockedConnectionSecrets) throw new StepError('PRECONDITION_FAILED');
       return wrote ? 'done' : 'skipped';
     });
     for (const key of handledKeys) await run(key, async () => {
@@ -307,7 +483,7 @@ export async function finalizeSetupTransferStep(
     });
   }
 
-  await runLimited(hosts, SSH_CHECK_CONCURRENCY, async (item) => {
+  await runLimited(hosts, deps.execution ? 1 : SSH_CHECK_CONCURRENCY, async (item) => {
     let sshAddedUnverified: true | undefined;
     const result = await run(item.key, async () => {
       const failure = sshKeyError ?? transferError;
@@ -317,7 +493,7 @@ export async function finalizeSetupTransferStep(
       const source = snapshot.sshHosts.find((host) => host.id === item.id);
       if (!source) throw new StepError('SSH_HOST_NOT_FOUND');
       deps.assertCurrent();
-      const added = await deps.addSshHost(source, sshKey.privateKeyPath);
+      const added = await guarded(deps, item.key, () => deps.addSshHost(source, sshKey.privateKeyPath));
       if (added.outcome === 'failed') {
         sshAddedUnverified = added.addedUnverified;
         throw new StepError(added.code);
@@ -366,6 +542,11 @@ async function writeSecrets(
   selected: {
     providers: SetupMigrationPlan['providers'];
     mcpServers: SetupMigrationPlan['mcpServers'];
+    builtinKeys: ReadonlySet<string>;
+    plugins: ReadonlySet<string>;
+    failedPlugins?: ReadonlySet<string>;
+    verifiedPlugins?: ReadonlyMap<string, InstalledGhostRef>;
+    findGhost?: (ghostId: string, namespace: string | null) => InstalledGhostRef | null;
   },
   deps: CurrentSetupTransferApplyDeps,
   handledKeys: string[],
@@ -380,12 +561,16 @@ async function writeSecrets(
     if (!copied) continue;
     deps.assertCurrent();
     try {
-      if ((await deps.createProvider(copied.config, copied.keys)) === 'done') {
+      if ((await guarded(deps, item.key, () => deps.createProvider(copied.config, copied.keys))) === 'done') {
         handledKeys.push(item.key);
         if (item.provider.urlSecretsRemoved) copiedProviderConnections.push(item.provider.id);
         wrote = true;
       }
     } catch {
+      if (deps.execution) {
+        handledKeys.push(item.key);
+        connectionFailures.set(item.key, 'PRECONDITION_FAILED');
+      }
     }
   }
   for (const item of selected.mcpServers) {
@@ -393,10 +578,10 @@ async function writeSecrets(
     if (!copied) continue;
     deps.assertCurrent();
     try {
-      const receipt = await deps.createMcpServer(
+      const receipt = await guarded(deps, item.key, () => deps.createMcpServer(
         { id: item.server.id, name: item.server.name, transport: item.server.transport, url: copied.url, headers: copied.headers },
         copied.token,
-      );
+      ));
       handledKeys.push(item.key);
       if (mcpCredentialsCopied(item.server, copied, receipt)) copiedMcpCredentials.push(item.server.id);
       if (receipt.token === 'failed') secretWrites.failed = true;
@@ -404,21 +589,46 @@ async function writeSecrets(
       if (failure) connectionFailures.set(item.key, failure);
       if (receipt.token !== 'failed') wrote = true;
     } catch {
+      if (deps.execution) {
+        handledKeys.push(item.key);
+        connectionFailures.set(item.key, 'PRECONDITION_FAILED');
+      }
     }
   }
   for (const entry of bundle.builtinKeys) {
-    if (deps.hasBuiltinKey(entry.id)) continue;
+    if (!selected.builtinKeys.has(entry.id) || deps.hasBuiltinKey(entry.id)) continue;
     deps.assertCurrent();
-    if (deps.storeBuiltinKey(entry.id, entry.value)) wrote = true;
+    if (await guarded(deps, 'builtin:' + entry.id, () => deps.storeBuiltinKey(entry.id, entry.value))) wrote = true;
   }
   for (const entry of bundle.plugins) {
+    const pluginRef = `${entry.namespace ?? ''}:${entry.ghostId}`;
+    if (!selected.plugins.has(pluginRef)) continue;
+    if (selected.failedPlugins?.has(pluginRef)) {
+      secretWrites.failed = true;
+      continue;
+    }
+    const expected = selected.verifiedPlugins?.get(pluginRef);
+    if (expected && selected.findGhost) {
+      const live = selected.findGhost(entry.ghostId, entry.namespace);
+      if (
+        !live ||
+        live.instanceKey !== expected.instanceKey ||
+        live.pluginId !== expected.pluginId ||
+        live.version !== expected.version ||
+        live.approval !== expected.approval
+      ) {
+        secretWrites.failed = true;
+        continue;
+      }
+    }
     const instanceKey = deps.pluginInstanceKey(entry.ghostId, entry.namespace);
     if (!instanceKey) {
       secretWrites.failed = true;
       continue;
     }
     deps.assertCurrent();
-    if (deps.storePluginSecrets(instanceKey, entry.secrets) > 0) wrote = true;
+    const count = await guarded(deps, 'plugin:' + instanceKey, () => deps.storePluginSecrets(instanceKey, entry.secrets));
+    if (count > 0) wrote = true;
   }
   return wrote;
 }

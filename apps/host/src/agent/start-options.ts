@@ -8,8 +8,9 @@ import { freezeSessionProviderAtStart, getSessionProvider } from '../../../deskt
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../../desktop/src/main/maker-host/session-model-interface.js';
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
+import { isSubscriptionAccountPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
-import { clearUsagePricing, registerUsagePricing } from '../../../desktop/src/main/maker-host/model-usage-pricing.js';
+import { clearUsagePricing, registerClaudeRequestStartedAt, registerUsagePricing } from '../../../desktop/src/main/maker-host/model-usage-pricing.js';
 import { getSessionFastMode, setSessionEffort, setSessionFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { resolveCompatibleSessionRuntimeEffort } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import type { createSubscriptionFastPolicies } from '../../../desktop/src/main/maker-host/subscriptionFastPolicyCore.js';
@@ -37,6 +38,7 @@ export interface HostStartOptionsPorts {
   assertWritable?: () => void;
   profileHoldGeneration?: () => number;
   beforeLocalCodexSessionStart?: () => Promise<unknown>;
+  onWorktreeChanged?: (sessionId: string) => void;
 }
 
 function providerNotReady(): Error {
@@ -64,6 +66,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
   const budget = createSessionContextBudget({
     resolveContextProviderId: ports.modelContext.resolveContextProviderId,
     readSessionContextWindowBudget,
+    isSubscriptionAccountPoolProvider,
     logger: ports.logger,
   });
 
@@ -102,6 +105,9 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     if (opts.agentKind === 'codex' || opts.agentKind === 'pi') {
       opts.resolveUsagePriceVariant = registerUsagePricing(sessionId, true);
     }
+    if (opts.agentKind === 'claude-code') {
+      opts.resolveRequestStartedAt = registerClaudeRequestStartedAt(sessionId);
+    }
     if (opts.agentKind === 'pi') {
       opts.getPriceVariant = () => (getSessionFastMode(sessionId) ? 'priority' : 'standard');
     }
@@ -116,7 +122,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     await prepareProjectCheckout(sessionId, opts, () => {
       ports.assertWritable?.();
       if (hold !== ports.profileHoldGeneration?.()) throw new Error('Host profile changed');
-    });
+    }, ports.onWorktreeChanged);
     if (!opts.imProjectQuery?.snapshot && !opts.remoteHostId && opts.workingDir) {
       const result = await prepareSharedProjectSkillLinks({ workingDir: opts.workingDir });
       for (const warning of result.warningsToReport) {

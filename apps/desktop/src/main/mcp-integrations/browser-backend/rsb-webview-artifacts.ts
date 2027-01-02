@@ -160,7 +160,11 @@ function wait(ms: number): Promise<void> {
 }
 
 export class RsbWebviewArtifacts {
-  private readonly sessionListeners = new Map<SessionLike, (...args: unknown[]) => void>();
+  private static readonly observers = new WeakMap<SessionLike, {
+    owners: Set<RsbWebviewArtifacts>;
+    listener: (...args: unknown[]) => void;
+  }>();
+  private readonly sessions = new Set<SessionLike>();
   private readonly captures = new Map<WebContents, ArtifactCapture>();
   private readonly recent: BrowserArtifact[] = [];
   private readonly artifactSessions = new Map<string, string>();
@@ -172,6 +176,7 @@ export class RsbWebviewArtifacts {
     private readonly rootDir: () => string,
     private readonly logger: ArtifactLogger,
     private readonly downloadGraceMs = DOWNLOAD_GRACE_MS,
+    private readonly isAgentTab: (wc: WebContents) => boolean = () => true,
   ) {}
 
   async capture<T>(
@@ -183,8 +188,7 @@ export class RsbWebviewArtifacts {
     if (this.captures.has(wc)) {
       throw new Error('another download-aware action is already running for this tab');
     }
-    const session = sessionFor(wc);
-    this.observeSession(session);
+    this.observeDownloads(wc);
     const rootDir = this.rootDir();
     if (!this.preparedRoots.has(rootDir)) {
       await fs.promises.mkdir(rootDir, { recursive: true });
@@ -284,10 +288,16 @@ export class RsbWebviewArtifacts {
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    for (const [session, listener] of this.sessionListeners) {
-      session.removeListener('will-download', listener);
+    for (const session of this.sessions) {
+      const observer = RsbWebviewArtifacts.observers.get(session);
+      if (!observer) continue;
+      observer.owners.delete(this);
+      if (observer.owners.size === 0) {
+        session.removeListener('will-download', observer.listener);
+        RsbWebviewArtifacts.observers.delete(session);
+      }
     }
-    this.sessionListeners.clear();
+    this.sessions.clear();
     const active = [...this.captures.values()];
     this.captures.clear();
     await Promise.all(active.map(async (capture) => {
@@ -307,18 +317,40 @@ export class RsbWebviewArtifacts {
     if (this.disposed) throw new Error('browser artifact capture is disposed');
   }
 
-  private observeSession(session: SessionLike): void {
-    if (this.sessionListeners.has(session)) return;
-    const listener = (...args: unknown[]) => {
-      const item = args[1] as DownloadItemLike | undefined;
-      const wc = args[2] as WebContents | undefined;
-      if (!item || !wc) return;
-      const capture = this.captures.get(wc);
-      if (!capture?.accepting) return;
-      this.trackDownload(capture, item);
-    };
-    session.on('will-download', listener);
-    this.sessionListeners.set(session, listener);
+  observeDownloads(wc: WebContents): void {
+    this.assertActive();
+    const session = sessionFor(wc);
+    if (this.sessions.has(session)) return;
+    let observer = RsbWebviewArtifacts.observers.get(session);
+    if (!observer) {
+      const owners = new Set<RsbWebviewArtifacts>();
+      const listener = (...args: unknown[]) => RsbWebviewArtifacts.routeDownload(owners, args);
+      session.on('will-download', listener);
+      observer = { owners, listener };
+      RsbWebviewArtifacts.observers.set(session, observer);
+    }
+    observer.owners.add(this);
+    this.sessions.add(session);
+  }
+
+  private static routeDownload(owners: Set<RsbWebviewArtifacts>, args: unknown[]): void {
+    const event = args[0] as { preventDefault?: () => void } | undefined;
+    const item = args[1] as DownloadItemLike | undefined;
+    const wc = args[2] as WebContents | undefined;
+    if (!item || !wc) return;
+    for (const owner of owners) {
+      const capture = owner.captures.get(wc);
+      if (capture?.accepting) {
+        owner.trackDownload(capture, item);
+        return;
+      }
+    }
+    for (const owner of owners) {
+      if (!owner.isAgentTab(wc)) continue;
+      event?.preventDefault?.();
+      owner.logger.warn('browser download cancelled: no active action is capturing downloads');
+      return;
+    }
   }
 
   private trackDownload(capture: ArtifactCapture, item: DownloadItemLike): void {

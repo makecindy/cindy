@@ -231,7 +231,10 @@ export function DraggableCardColumns<T>({
       window.removeEventListener('blur', abortIfActive);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('drop', markDropDisposition, true);
-      document.body.classList.remove(SORTING_BODY_CLASS);
+      const active = Sortable.active;
+      if (!active || instances.includes(active)) {
+        document.body.classList.remove(SORTING_BODY_CLASS);
+      }
       originalBucketsRef.current = null;
       nativeDropDispositionRef.current = null;
       instances.forEach((inst) => inst.destroy());

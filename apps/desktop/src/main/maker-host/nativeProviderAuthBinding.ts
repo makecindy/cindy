@@ -395,8 +395,8 @@ export function captureNativeProviderAuthorizationGeneration(provider: NativePro
   }
 }
 
-export function isNativeProviderAuthRevoked(provider: NativeProviderId): boolean {
-  const read = readBindingsOrFail();
+export function isNativeProviderAuthRevoked(provider: NativeProviderId, { repair = true } = {}): boolean {
+  const read = readBindingsOrFail(repair);
   return Boolean(read.ok && read.bindings.revoked && provider in read.bindings.revoked);
 }
 
@@ -791,6 +791,33 @@ export function migrateLocalNativeProviderAuthBindings(ownerId: string): boolean
     if (!migrated && 'legacyClaimOwner' in bindings) return false;
     writeBindings(next);
     return migrated;
+  });
+}
+
+export function inspectLocalNativeProviderAuthTransfer(ownerId: string): ('anthropic' | 'openai')[] | null {
+  const normalizedOwnerId = ownerId.trim();
+  if (!normalizedOwnerId || normalizedOwnerId === LOCAL_DATA_OWNER_ID) return [];
+  const snapshot = readBindingsOrFail(false);
+  if (!snapshot.ok) return null;
+  const bindings = snapshot.bindings;
+  if ('legacyClaimOwner' in bindings && bindings.legacyClaimOwner !== normalizedOwnerId) return [];
+  return (['anthropic', 'openai'] as const).filter(
+    (provider) =>
+      !(bindings.revoked && provider in bindings.revoked) &&
+      bindings[provider] === LOCAL_DATA_OWNER_ID,
+  );
+}
+
+export function claimLocalNativeProviderAuthWithoutTransfer(ownerId: string): boolean {
+  const normalizedOwnerId = ownerId.trim();
+  if (!normalizedOwnerId || normalizedOwnerId === LOCAL_DATA_OWNER_ID) return false;
+  if (activeDataOwnerId() !== normalizedOwnerId) return false;
+  if (isOwnerBoundaryPending()) return false;
+  return withNativeBindingMutationLock(false, () => {
+    const read = readBindingsOrFail();
+    if (!read.ok || 'legacyClaimOwner' in read.bindings) return false;
+    writeBindings({ ...read.bindings, legacyClaimOwner: normalizedOwnerId });
+    return true;
   });
 }
 

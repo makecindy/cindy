@@ -102,6 +102,7 @@ vi.mock('@/hooks/useModelAccessStatus', () => ({
 
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: confirmSpy }),
 }));
 
@@ -217,8 +218,8 @@ function SearchProbe({ onSearch }: { onSearch?: (search: string) => void }) {
   return <div data-testid="search">{location.search}</div>;
 }
 
-function renderAt(search: string, onSearch?: (search: string) => void) {
-  return render(
+function settingsPage(search: string, onSearch?: (search: string) => void) {
+  return (
     <MemoryRouter initialEntries={[`/settings${search}`]}>
       <Routes>
         <Route
@@ -231,8 +232,12 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
           }
         />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function renderAt(search: string, onSearch?: (search: string) => void) {
+  return render(settingsPage(search, onSearch));
 }
 
 beforeEach(() => {
@@ -384,16 +389,20 @@ describe('ProvidersSection — 深链定位', () => {
   });
 
   it.each([
-    ['SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'subscriptionAccounts.providerManagedAuth'],
-    ['SUBSCRIPTION_LOGIN_CANCELLED', null],
-    ['SUBSCRIPTION_ACCOUNT_FAILED', 'subscriptionAccounts.failed'],
-    ['SUBSCRIPTION_ACCOUNT_UNREACHABLE', 'subscriptionAccounts.unreachable'],
-    ['NOT_FOUND', 'subscriptionAccounts.boundUnavailable'],
-  ] as const)('preserves pooled header reconnect feedback for %s', async (code, expectedMessage) => {
+    ['[SUBSCRIPTION_CODEX_PROVIDER_AUTH] managed', 'subscriptionAccounts.providerManagedAuth'],
+    ['[SUBSCRIPTION_LOGIN_CANCELLED] cancelled', null],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_binary_missing', 'settings.connections.codex.toast.binaryMissing'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed', 'subscriptionAccounts.codexLoginUnconfirmed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_failed', 'settings.connections.codex.toast.loginFailed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_failed: fixture-detail', 'subscriptionAccounts.failed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] synthetic sign-in result', 'subscriptionAccounts.failed'],
+    ['[SUBSCRIPTION_ACCOUNT_UNREACHABLE] unreachable', 'subscriptionAccounts.unreachable'],
+    ['[NOT_FOUND] missing', 'subscriptionAccounts.boundUnavailable'],
+  ] as const)('preserves pooled header reconnect feedback for %s', async (message, expectedMessage) => {
     providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     command.mockImplementation(async (input) => {
-      if (input.action === 'login') throw new Error(`[${code}] synthetic sign-in result`);
+      if (input.action === 'login') throw new Error(`Error invoking remote method: Error: ${message}`);
       return { providerId: 'openai', configured: true, strategy: 'expiring',
         accounts: [{ id: 'cindy-owner-member', identity: 'member@example.test', status: 'signed-out',
           paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account' }] };
@@ -408,6 +417,16 @@ describe('ProvidersSection — 深链定位', () => {
     expect((loginButton as HTMLButtonElement).disabled).toBe(false);
     if (expectedMessage) expect(toastError).toHaveBeenCalledExactlyOnceWith(expectedMessage);
     else expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('explains a provider-managed account row on this computer', async () => {
+    providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring',
+      accounts: [{ id: 'cindy-owner-member', identity: 'member@example.test', status: 'signed-out',
+        authIssue: 'codex-provider-managed-auth', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account' }] });
+    renderAt('?tab=providers&connect=openai');
+    expect(await screen.findByText('subscriptionAccounts.providerManagedAuthRow')).toBeTruthy();
   });
 
   it('offers a re-read, not sign-in, when the pool accounts cannot be read', async () => {
@@ -2236,5 +2255,151 @@ describe('provider tasks in use', () => {
       clientWidth.mockRestore();
       rect.mockRestore();
     }
+  });
+
+  it('hides remote access and sharing controls for local-only Google AI Ultra', async () => {
+    const previousDeviceLink = window.electronAPI.deviceLink;
+    Object.assign(window.electronAPI, {
+      deviceLink: {
+        ...previousDeviceLink,
+        getState: vi.fn(async () => ({ remoteControlEnabled: true })),
+      },
+    });
+    providersState.providers = [
+      makeProvider('google-ai-ultra', {
+        name: 'Google AI Ultra (Pi)',
+        connected: true,
+        agents: ['pi'],
+        remoteInvocationEnabled: false,
+      }),
+    ];
+    try {
+      renderAt('?tab=providers&connect=google-ai-ultra');
+      await screen.findByTestId('provider-detail-identity');
+      await waitFor(() => expect(window.electronAPI.deviceLink.getState).toHaveBeenCalled());
+      expect(screen.queryByTestId('provider-remote-access')).toBeNull();
+    } finally {
+      cleanup();
+    }
+
+    providersState.providers = [
+      makeProvider('google-ai-ultra', {
+        name: 'Google AI Ultra (Pi)',
+        connected: true,
+        agents: ['pi'],
+        remoteInvocationEnabled: true,
+      }),
+    ];
+    try {
+      renderAt('?tab=providers&connect=google-ai-ultra');
+      const row = await screen.findByTestId('provider-remote-access');
+      const toggle = within(row).getByRole('switch') as HTMLButtonElement;
+      expect(toggle.disabled).toBe(false);
+    } finally {
+      Object.assign(window.electronAPI, { deviceLink: previousDeviceLink });
+      cleanup();
+    }
+  });
+});
+
+describe('provider sharing beside the provider list', () => {
+  function stubSharing(received: ProviderShareReceived[] = []) {
+    resetProviderShareStoreForTests();
+    Object.assign(window.electronAPI, {
+      deviceLink: {
+        getState: vi.fn(async () => ({ remoteControlEnabled: true })),
+        listDevices: vi.fn(async () => ({ devices: [] })),
+        onPresenceChanged: () => () => undefined,
+        onControlTargetChanged: () => () => undefined,
+        onStatusChanged: () => () => undefined,
+      },
+      providerShare: {
+        command: vi.fn(async (cmd: { action: string }) => {
+          if (cmd.action === 'received') return received;
+          if (cmd.action === 'shared-provider-ids') return { ready: true, providerIds: [] };
+          throw new Error(`unexpected ${cmd.action}`);
+        }),
+        onReceivedChanged: () => () => undefined,
+        onOwnedChanged: () => () => undefined,
+      },
+      providerGroup: { command: vi.fn(async () => ({})), onChanged: () => () => undefined },
+    });
+    const models = { 'claude-code': [{ id: 'chat', name: 'Chat', contextWindow: 128_000, efforts: [], defaultEffort: null }] };
+    providersState.providers = [
+      makeProvider('anthropic', { name: 'Anthropic', connected: true, remoteInvocationEnabled: true, models }),
+      makeProvider('xai', { name: 'Grok', connected: true, remoteInvocationEnabled: true, models }),
+      makeProvider('gemini', { name: 'Gemini', connected: true, agents: [], models: {} }),
+    ];
+  }
+  const row = (name: RegExp) => within(screen.getByTestId('provider-list-scroll')).getByRole('button', { name });
+
+  afterEach(() => resetProviderShareStoreForTests());
+
+  it('stays on details or on sharing while switching providers', async () => {
+    stubSharing();
+    renderAt('?tab=providers&connect=anthropic');
+    await screen.findByTestId('provider-share-entry');
+    fireEvent.click(row(/^Grok/));
+    expect(screen.queryByTestId('share-manage-stub')).toBeNull();
+    fireEvent.click(row(/^Anthropic/));
+
+    fireEvent.click(await screen.findByTestId('provider-share-entry'));
+    expect((await screen.findByTestId('share-manage-stub')).dataset.provider).toBe('anthropic');
+    fireEvent.click(row(/^Grok/));
+    expect(screen.getByTestId('share-manage-stub').dataset.provider).toBe('xai');
+    expect(row(/^Grok/).getAttribute('aria-current')).toBe('true');
+
+    fireEvent.click(row(/^Gemini/));
+    expect(screen.queryByTestId('share-manage-stub')).toBeNull();
+    const unavailable = screen.getByTestId('provider-share-unavailable');
+    expect(within(unavailable).getByRole('heading', { name: /Gemini/ })).toBeTruthy();
+    expect(within(unavailable).getByRole('status').textContent).toBe('providerShare.manage.unavailable');
+
+    fireEvent.click(row(/^Grok/));
+    fireEvent.click(within(screen.getByTestId('share-manage-stub')).getByRole('button', { name: 'back to providers' }));
+    expect(screen.queryByTestId('share-manage-stub')).toBeNull();
+    expect(screen.getByTestId('provider-detail-identity').textContent).toContain('Grok');
+  });
+
+  it('opens sharing for a signed-in ChatGPT connection before its provider row catches up', async () => {
+    stubSharing();
+    codexAuthState.state = { kind: 'authenticated', authSource: 'oauth' };
+    const models = { codex: [{ id: 'chat', name: 'Chat', contextWindow: 128_000, efforts: [], defaultEffort: null }] };
+    providersState.providers.push(makeProvider('openai', { name: 'ChatGPT', removed: false, connected: false, remoteInvocationEnabled: true, agents: ['codex'], models }));
+    renderAt('?tab=providers&shareProvider=anthropic');
+    await screen.findByTestId('share-manage-stub');
+    fireEvent.click(row(/^ChatGPT/));
+    expect(screen.queryByTestId('provider-share-unavailable')).toBeNull();
+    expect(screen.getByTestId('share-manage-stub').dataset.provider).toBe('openai');
+  });
+
+  it('replaces the unavailable notice once the selected provider can be shared', async () => {
+    stubSharing();
+    const page = renderAt('?tab=providers&shareProvider=anthropic');
+    await screen.findByTestId('share-manage-stub');
+    fireEvent.click(row(/^Gemini/));
+    expect(screen.getByTestId('provider-share-unavailable')).toBeTruthy();
+    const models = { 'claude-code': [{ id: 'chat', name: 'Chat', contextWindow: 128_000, efforts: [], defaultEffort: null }] };
+    providersState.providers = providersState.providers.map(item => (item as { id: string }).id === 'gemini'
+      ? makeProvider('gemini', { name: 'Gemini', connected: true, remoteInvocationEnabled: true, models }) : item);
+    page.rerender(settingsPage('?tab=providers'));
+    expect(screen.queryByTestId('provider-share-unavailable')).toBeNull();
+    expect(screen.getByTestId('share-manage-stub').dataset.provider).toBe('gemini');
+  });
+
+  it('explains a share received from someone else without leaving sharing', async () => {
+    stubSharing([{
+      shareId: 'share-1', memberId: 'member-1', providerId: 'openai', providerLabel: 'Team model', hostDeviceId: 'host-1',
+      deviceName: 'Studio', owner: { displayName: 'Alex', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }]);
+    renderAt('?tab=providers&shareProvider=anthropic');
+    expect((await screen.findByTestId('share-manage-stub')).dataset.provider).toBe('anthropic');
+    expect(row(/^Anthropic/).getAttribute('aria-current')).toBe('true');
+    fireEvent.click(await screen.findByRole('button', { name: /Team model/ }));
+    expect(within(screen.getByTestId('provider-share-unavailable')).getByRole('status').textContent)
+      .toBe('providerShare.manage.unavailableReceived');
+    fireEvent.click(row(/^Anthropic/));
+    expect(screen.getByTestId('share-manage-stub').dataset.provider).toBe('anthropic');
   });
 });

@@ -1,4 +1,7 @@
 import type { BotProfile } from './botStore';
+import { groupIdFromBotGroupSidebarSessionId } from './botGroupSidebarSession';
+import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
+import { isOpenableBotTopic } from './botTopicUnread';
 import type { RemoteBot } from './remoteBotRoster';
 
 export function canonicalBotSession<T extends { role?: unknown }>(bot: { sessions: readonly T[] }): T | undefined {
@@ -19,16 +22,29 @@ export interface BotSessionEntryTarget {
   route: string;
   consumesAlert: boolean;
   gateConsumesAlert?: boolean;
+  dmThread?: boolean;
 }
 
 export function botRouteForOwnedSession(
   profiles: readonly BotProfile[],
   sessionId: string,
+  messageClientId?: string,
 ): BotSessionEntryTarget | null {
+  const groupId = groupIdFromBotGroupSidebarSessionId(sessionId);
+  if (groupId) return { route: `/bots/groups/${encodeURIComponent(groupId)}`, consumesAlert: false };
   const bot = findBotProfileForSession(profiles, sessionId);
   if (!bot) return null;
   const botRoute = `/bots/${encodeURIComponent(bot.id)}`;
   const canonicalSessionId = canonicalBotSession(bot)?.id;
+  const topic = bot.sessions.find(session => session.id === sessionId && session.role === 'thread'
+    && session.status === 'active' && !session.threadLinkArchived);
+  if (canonicalSessionId && topic?.threadRoot?.rootClientId) {
+    const dmThread = topic.threadRoot.rootSessionId === canonicalSessionId;
+    if (dmThread || (!messageClientId && isOpenableBotTopic(topic))) {
+      const query = new URLSearchParams({ [BOT_DM_THREAD_PARAM]: sessionId });
+      return { route: `${botRoute}/session/${encodeURIComponent(canonicalSessionId)}?${query}`, consumesAlert: false, ...(dmThread ? { dmThread } : {}) };
+    }
+  }
   if (canonicalSessionId === sessionId) return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
   return { route: `/cc-agent/${encodeURIComponent(sessionId)}`, consumesAlert: false };
 }
@@ -100,17 +116,27 @@ export interface BotSessionEntryRouteDeps {
 export async function resolveBotRouteForSessionEntry(
   sessionId: string,
   deps: BotSessionEntryRouteDeps,
+  messageClientId?: string,
 ): Promise<BotSessionEntryTarget | null> {
   const current = deps.readProfiles();
-  if (findBotProfileForSession(current, sessionId)) return botRouteForOwnedSession(current, sessionId);
+  if (findBotProfileForSession(current, sessionId)) return botRouteForOwnedSession(current, sessionId, messageClientId);
   const profiles = await deps.loadProfiles(true).catch(() => []);
-  return botRouteForOwnedSession(profiles, sessionId);
+  return botRouteForOwnedSession(profiles, sessionId, messageClientId);
+}
+
+export async function resolveLocalDmThreadRoute(sessionId: string, active: () => boolean): Promise<string | null> {
+  const { getBotProfiles, ensureBotProfilesLoaded } = await import('./botStore');
+  if (!active()) return null;
+  const entry = await resolveBotRouteForSessionEntry(sessionId, {
+    readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded,
+  });
+  return active() && entry?.dmThread ? entry.route : null;
 }
 
 export interface SessionEntryNavigatorDeps {
   isRemoteDevice?: (deviceId: string) => Promise<boolean>;
-  readKnownBotRoute: (sessionId: string) => BotSessionEntryTarget | null;
-  resolveBotRoute: (sessionId: string) => Promise<BotSessionEntryTarget | null>;
+  readKnownBotRoute: (sessionId: string, messageClientId?: string) => BotSessionEntryTarget | null;
+  resolveBotRoute: (sessionId: string, messageClientId?: string) => Promise<BotSessionEntryTarget | null>;
   openBotRoute: (route: string, islandEntryId?: string, messageClientId?: string, sessionId?: string) => void;
   captureOwner?: () => () => boolean;
   consumeAlert: (sessionId: string, islandEntryId: string) => void;
@@ -164,7 +190,7 @@ export function createSessionEntryNavigator(
     }
     openLocal();
     function openLocal() {
-      const known = deps.readKnownBotRoute(sessionId);
+      const known = deps.readKnownBotRoute(sessionId, messageClientId);
       if (known && !known.route.startsWith('/cc-agent/')) {
         openBotTarget(entry, sessionId, known, islandEntryId, messageClientId);
         return;
@@ -173,7 +199,7 @@ export function createSessionEntryNavigator(
       deps.openOrdinary(sessionId, messageClientId, () => isLatest() && !movedToBotPage && committedSinceOpen.size === 0);
       if (known) return;
       const ordinaryRoute = `/cc-agent/${encodeURIComponent(sessionId)}`;
-      void deps.resolveBotRoute(sessionId).then((target) => {
+      void deps.resolveBotRoute(sessionId, messageClientId).then((target) => {
         if (!isLatest() || !target || target.route.startsWith('/cc-agent/')) return;
         for (const path of committedSinceOpen) {
           if (path !== ordinaryRoute && path !== target.route) return;

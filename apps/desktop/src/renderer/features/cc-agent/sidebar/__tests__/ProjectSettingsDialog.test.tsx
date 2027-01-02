@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,8 +22,9 @@ import {
 import type { ProjectNode } from '../../lib/projectGrouping';
 import { ProjectSettingsDialog } from '../ProjectSettingsDialog';
 
+const translation = vi.hoisted(() => ({ t: (key: string) => key }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => translation,
 }));
 
 const OWNER_STAMP = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
@@ -223,6 +225,73 @@ describe('ProjectSettingsDialog', () => {
     await waitFor(() => expect(updateLocalInfo).toHaveBeenCalledWith(expect.objectContaining({
       projectKey: 'local:', importParent: parent, previewPath: parent + '/Demo-2',
     })));
+  });
+
+  it('re-checks the import location when the same parent is picked again after a failed check', async () => {
+    const root = '/default';
+    const parent = '/picked';
+    const snap: HostProjectAliasesSnapshot = { ...makeSnapshot(), creationRoot: root, creationRootSource: 'default' };
+    vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockImplementation(async (input) => ({
+      ...snap, ...(input && { folderAvailability: { requestedPath: root + '/Demo', availablePath: root + '/Demo', existingKind: null } }),
+    }));
+    vi.mocked(window.electronAPI.dialog.showOpenDirectory).mockResolvedValue({ success: true, path: parent });
+    const previewProjectImport = vi.fn()
+      .mockRejectedValueOnce(new Error('grant changed'))
+      .mockResolvedValue(parent + '/Demo-2');
+    window.electronAPI.dialog.previewProjectImport = previewProjectImport;
+    const project = makeProject({ deviceLinkDeviceId: null, workingDir: '', displayName: '' });
+    const view = render(<ProjectSettingsDialog project={project} create navigate={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    fireEvent.change(view.getByLabelText('projectSettings.repository'), { target: { value: 'https://example.com/team/Demo.git' } });
+    const choose = view.getByRole('button', { name: 'projectSettings.chooseImportParent' });
+    fireEvent.click(choose);
+    expect(await view.findByText('projectSettings.checkLocationFailed')).toBeTruthy();
+    expect(previewProjectImport).toHaveBeenCalledTimes(1);
+    fireEvent.click(choose);
+    expect(await view.findByText(parent + '/Demo-2')).toBeTruthy();
+    expect(previewProjectImport).toHaveBeenCalledTimes(2);
+    expect(view.queryByText('projectSettings.checkLocationFailed')).toBeNull();
+  });
+
+  it('creates a prefilled local folder with the picker proof it was opened with and its saved name', async () => {
+    vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockResolvedValue(
+      makeSnapshot([{ projectKey: 'local:/work/imported', alias: 'Imported work' }]),
+    );
+    Object.assign(window.electronAPI.localDb.projectAliases, { autoIcon: vi.fn().mockResolvedValue(null) });
+    updateLocalInfo.mockResolvedValue({ createdProjectKey: 'local:/work/imported' });
+    const onCreated = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({
+          projectKey: 'local:/work/imported',
+          scope: 'local',
+          deviceLinkDeviceId: null,
+          deviceLinkDeviceName: null,
+          deviceLinkConnectionStatus: null,
+          workingDir: '/work/imported',
+          displayName: '',
+        })}
+        create
+        navigate={vi.fn()}
+        projectGrantScope="picked-scope"
+        onClose={vi.fn()}
+        onCreated={onCreated}
+      />,
+    );
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('Imported work'));
+    expect(view.getByText('/work/imported')).toBeTruthy();
+    expect(updateLocalInfo).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('/work/imported'));
+    expect(updateLocalInfo).toHaveBeenCalledTimes(1);
+    expect(updateLocalInfo).toHaveBeenCalledWith(expect.objectContaining({
+      create: true,
+      projectKey: 'local:/work/imported',
+      projectGrantScope: 'picked-scope',
+    }));
   });
 
   it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
@@ -478,6 +547,47 @@ describe('ProjectSettingsDialog', () => {
     );
   });
 
+  it('keeps the project settings dialog open on a composing Escape', async () => {
+    const project = makeProject({
+      projectKey: 'remote:dev:/home/ubuntu/source/smg',
+      scope: 'remote',
+      deviceLinkDeviceId: null,
+      deviceLinkDeviceName: null,
+      deviceLinkConnectionStatus: null,
+    });
+    const onClose = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <ProjectSettingsDialog
+          project={project}
+          onClose={() => {
+            onClose();
+            setOpen(false);
+          }}
+        />
+      ) : null;
+    }
+    const view = render(<Harness />);
+    const addDirectory = await view.findByRole('button', { name: 'projectSettings.addDirectory' });
+    await waitFor(() => expect((addDirectory as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(addDirectory);
+    const input = view.getByLabelText('projectSettings.directoryPath') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '/srv/项目' } });
+
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    expect(view.getByRole('dialog')).toBeTruthy();
+    expect(input.value).toBe('/srv/项目');
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect(view.getByRole('dialog')).toBeTruthy();
+    expect(input.value).toBe('/srv/项目');
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 27 });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(view.queryByRole('dialog')).toBeNull();
+  });
+
   it('surfaces specific clone errors when repository import fails', async () => {
     const snapV12: HostProjectAliasesSnapshot = {
       ...makeSnapshot([]),
@@ -603,5 +713,18 @@ describe('ProjectSettingsDialog', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(onCreated).toHaveBeenCalledWith('/Users/dev/Projects/cindy-2');
     expect(onImportStarted).not.toHaveBeenCalled();
+  });
+
+  it('opens the empty project preview separately from single removal', async () => {
+    const preview = vi.fn();
+    const remove = vi.fn();
+    const view = render(<ProjectSettingsDialog
+      project={makeProject({ scope: 'local', projectKey: 'local:/work', workingDir: '/work',
+        deviceLinkDeviceId: null, deviceLinkDeviceName: null, deviceLinkConnectionStatus: null })}
+      onClose={vi.fn()} onTogglePin={vi.fn()} onRemove={remove} onRemoveEmpty={preview}
+    />);
+    fireEvent.click(await view.findByText('ccAgent.sidebar.projectAction.emptyProjects'));
+    expect(preview).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
   });
 });

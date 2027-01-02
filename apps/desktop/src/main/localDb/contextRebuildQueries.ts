@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import { extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
 
@@ -18,7 +19,11 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
   const [row] = await db
     .select({ content: messages.content, createdAt: messages.createdAt, rowid: messageRowid })
     .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      sql`${messages.role} IN ('context_rebuild', 'agent_switch')`,
+      eq(messages.role, 'context_rebuild'),
+    ))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   if (!row) return null;
@@ -83,6 +88,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`,
         eq(messages.role, 'user'),
         isNull(messages.rewindAt),
         afterClear,
@@ -111,15 +117,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
       } catch {
       }
     }
-    const text =
-      typeof content === 'string'
-        ? content
-        : content && typeof content === 'object' && !Array.isArray(content)
-          ? typeof (content as { text?: unknown }).text === 'string'
-            ? (content as { text: string }).text
-            : ''
-          : '';
-    if (isSyntheticTriggerText(text)) continue;
+    if (isSyntheticTriggerText(extractPlainText(content))) continue;
     return {
       rowid: r.rowid,
       clientId: r.clientId,

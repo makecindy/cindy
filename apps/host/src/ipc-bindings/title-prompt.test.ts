@@ -10,6 +10,7 @@ import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionSt
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { eq } from 'drizzle-orm';
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { UtilityTextRequestOptions } from '../../../desktop/src/main/utility-model/oneShotCandidatesCore.js';
 import { createHostAutoTitle, type HostAutoTitleDeps } from '../agent/auto-title.js';
@@ -41,7 +42,7 @@ async function fixture(context: TestContext) {
 
   const calls: string[] = [];
   const statusTimes: number[] = [];
-  const state = { generation: 0, pending: false, drain: async () => {} };
+  const state = { generation: 0, pending: false, prepare: async () => {}, drain: async () => {} };
   const live = { isTurnRunning: () => true, getTurnGeneration: () => 1,
     onStatusChange: () => () => {}, onEvent: () => () => {} };
   const maker = { getSession: (id: string) => id === 'task' ? live : undefined } as unknown as Maker;
@@ -51,6 +52,7 @@ async function fixture(context: TestContext) {
     isOneShotRouteDisabled: async () => false,
     oneShot: { agentSupportsOneShot: () => false,
       async requestUtilityText(_maker: unknown, prompt: string, opts: UtilityTextRequestOptions) {
+        await state.prepare();
         if (opts.beforeDispatch && !(await opts.beforeDispatch({ providerId: 'test', model: 'test', agentKind: 'codex' }))) {
           return { ok: false, attempts: [] };
         }
@@ -177,3 +179,55 @@ test('returning to a phase cancelled during throttle shares one fresh dispatch',
   }
   assert.equal(calls.length, 2);
 });
+
+test('scheduledModelBaseline projected agentKind passes both prediction gates and rejects retired baselines', async t => {
+  const { invoke, calls, opened } = await fixture(t);
+  const ccBaseline = JSON.stringify({
+    scopeId: 'sched-1',
+    agentKind: 'claude-code',
+    model: 'claude-sonnet',
+    providerId: 'anthropic',
+    effort: null,
+    fastMode: false,
+  });
+  await opened.drizzle.update(sessions).set({
+    agentKind: 'acp',
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    scheduledModelBaseline: ccBaseline,
+  }).where(eq(sessions.id, 'task'));
+
+  const staleRawDbRequest = { sessionId: 'task', agentKind: 'acp', turnGen: 1, completionRevision: 50 };
+  const projectedRequest = { sessionId: 'task', agentKind: 'claude-code', turnGen: 1, completionRevision: 50 };
+
+  assert.deepEqual((await invoke('predict-prompt', staleRawDbRequest)).body.result, { prompt: null });
+  assert.equal(calls.length, 0);
+
+  assert.deepEqual((await invoke('predict-prompt', projectedRequest)).body.result, { prompt: 'Inspect ledger' });
+  assert.equal(calls.length, 1);
+
+  await opened.drizzle.update(sessions).set({
+    scheduledModelBaseline: null,
+  }).where(eq(sessions.id, 'task'));
+
+  assert.deepEqual((await invoke('predict-prompt', projectedRequest)).body.result, { prompt: null });
+  assert.deepEqual((await invoke('predict-prompt', staleRawDbRequest)).body.result, { prompt: null });
+  assert.equal(calls.length, 1);
+});
+
+for (const cleared of [false, true]) {
+  test(`prediction rechecks a write before dispatch (cleared=${cleared})`, async t => {
+    const { invoke, calls, state, opened } = await fixture(t);
+    const request = { sessionId: 'task', agentKind: 'claude-code', turnGen: 1, completionRevision: 50 };
+    state.prepare = async () => {
+      await opened.drizzle.update(sessions).set({ updatedAt: 51, ...(cleared ? { clearedAt: 51 } : {}) })
+        .where(eq(sessions.id, 'task'));
+    };
+    const first = await invoke('predict-prompt', request);
+    assert.deepEqual(first.body.result, cleared ? { prompt: null } : { prompt: null, retryable: true });
+    assert.equal(calls.length, 0);
+    if (!cleared) {
+      assert.deepEqual((await invoke('predict-prompt', request)).body.result, { prompt: 'Inspect ledger' });
+      assert.equal(calls.length, 1);
+    }
+  });
+}

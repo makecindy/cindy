@@ -12,7 +12,7 @@ import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverDesktopWorkspaceMoves } from './workspaceMoveRecovery.js';
 import { clearWorkspaceProfile, prepareWorkspaceProfile } from '../workspace-migration/ownerRoot.js';
 
-import { createBetterSqliteDatabase } from './betterSqliteFactory';
+import { getCurrentDbClientSnapshot } from './client/current.js';
 import { isSqliteCorruption } from './client/sqliteCorruption.js';
 import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
 import {
@@ -27,6 +27,7 @@ import { repairSchemaDriftWithBackup } from './schemaDriftRepair';
 import { reconcileKnownEquivalentMigrationHashes } from './schemaDriftCompatibility';
 import { cleanupStaleOrcaLeadIndex, hasStaleOrcaLeadIndex } from './orcaStaleIndexCleanup';
 import { reconcileStrandedOrcaLeads } from './orcaStrandedLeadReconcile';
+import { reconcileStaleAsyncAskUserRowsAtStartup } from './staleAsyncAskUserReconcile';
 import { initializeCodexHistoryPromptState } from './codexHistoryPromptInit';
 import { dialogueWorkspaceRoots } from './dialogueWorkspace';
 import { repairManagedDialogueWorkspaceSessions } from './managedDialogueWorkspaceRepair';
@@ -48,6 +49,7 @@ import {
   type SchemaMigrationLease,
 } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
+import { openWithStartupRetry, startupOpenFailure, StartupOpenTargetError } from './startupOpenRetry';
 import {
   buildPackagedReadOnlyCompatibilityMessage,
   buildSharedDbCompatibilityMessage,
@@ -130,7 +132,7 @@ export type EnsureReadyResult =
       };
     };
 
-export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
+export async function ensureReady(userId: string, isOwnerCurrent?: () => boolean): Promise<EnsureReadyResult> {
   if (isHostClientMode()) {
     log.info(JSON.stringify({ event: 'localDb.ensureReady.hostClientMode', userId }));
     if (!userId || typeof userId !== 'string') {
@@ -176,7 +178,8 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
 
   let ready = false;
   try {
-    const result = await openOwnerDatabase(userId, filePath, profile.bind);
+    const result = await openOwnerDatabase(userId, filePath, profile.bind, () =>
+      profile.isBound() && (isOwnerCurrent?.() ?? true));
     ready = result.ready;
     return result;
   } finally {
@@ -184,7 +187,12 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   }
 }
 
-async function openOwnerDatabase(userId: string, filePath: string, bindProfile: () => void): Promise<EnsureReadyResult> {
+async function openOwnerDatabase(
+  userId: string,
+  filePath: string,
+  bindProfile: () => void,
+  canRetryOpen: () => boolean,
+): Promise<EnsureReadyResult> {
   const passiveSharedUserData = (isCindyPersonalRuntime() && fs.existsSync(filePath)) || (!localDbHostUi().isPackaged() && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   let startupWriterLease: SchemaMigrationLease | null = null;
   let readerLeaseAcquiredThisCall = false;
@@ -308,13 +316,27 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
     releaseSchemaLeasesAfterFailure();
     throw error;
   }
+  const startupCancelled = new Error('Database initialization cancelled');
   try {
     if (startupLease.kind === 'writer') prepareModelDefaultsProfile(filePath);
-    _db = openWithPragmas(filePath);
+    _db = await openWithStartupRetry(filePath, log, () => {
+      if (!canRetryOpen()) throw startupCancelled;
+      assertRuntimeDbAvailable(filePath);
+      bindProfile();
+    });
   } catch (err) {
+    if (err === startupCancelled) {
+      releaseSchemaLeasesAfterFailure();
+      return { ready: false, error: { code: 'DB_INIT_FAILED', message: startupCancelled.message } };
+    }
+    if (runtimeCorruptFiles.has(filePath)) {
+      releaseSchemaLeasesAfterFailure();
+      throw runtimeCorruptFiles.get(filePath);
+    }
     const message = err instanceof Error ? err.message : String(err);
-    const errCode = (err as { code?: string }).code ?? '';
-    if (errCode === 'SQLITE_CORRUPT' || /corrupt/i.test(message)) {
+    const errCode = (err as { code?: string } | null)?.code ?? '';
+    if (!(err instanceof StartupOpenTargetError)
+      && (errCode === 'SQLITE_CORRUPT' || ((!errCode || errCode.startsWith('SQLITE_')) && /corrupt/i.test(message)))) {
       if (passiveSharedUserData || schemaMaintenanceReadOnly) {
         const readOnlyStartupMessage = localDbText('localDbFatal.passiveCorrupt.description');
         showFatalDialog(localDbText('localDbFatal.passiveCorrupt.title'), readOnlyStartupMessage, 'DB_SCHEMA_LOCKED');
@@ -331,8 +353,10 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
         return { ready: false, error: { code: 'DB_CORRUPT_NO_BACKUP', message } };
       }
       try {
-        _db = openWithPragmas(filePath);
+        _db = await openWithStartupRetry(filePath, log);
       } catch (reopenErr) {
+        const { sqliteCode } = startupOpenFailure(reopenErr, 1);
+        log.error(JSON.stringify({ event: 'localDb.open.afterRestoreFailed', sqliteCode }));
         const reopenMsg = reopenErr instanceof Error ? reopenErr.message : String(reopenErr);
         showFatalDialog(localDbText('localDbFatal.corrupt.title'), reopenMsg, 'DB_CORRUPT_NO_BACKUP');
         releaseSchemaLeasesAfterFailure();
@@ -451,6 +475,13 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
         }),
       );
     }
+    if (startupWriterLease) {
+      assertRuntimeDbAvailable(filePath);
+      const current = getCurrentDbClientSnapshot();
+      if (current?.userId !== userId || !current.client.isActiveWorkerFor?.(userId, filePath)) {
+        reconcileStaleAsyncAskUserRowsAtStartup(db);
+      }
+    }
   } catch (err) {
     clearWorkerMigrationSnapshot();
     if (runtimeCorruptFiles.has(filePath)) {
@@ -541,30 +572,6 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
   log.info(JSON.stringify({ event: 'localDb.ensureReady.ok', userId, dbPath: filePath }));
   if (startupLease.kind === 'writer') localDbHostUi().ownerDatabaseReady?.(filePath);
   return { ready: true };
-}
-
-function openWithPragmas(filePath: string): Database.Database {
-  const db = createBetterSqliteDatabase(filePath);
-  try {
-    db.pragma('journal_mode = WAL');
-    db.pragma('foreign_keys = ON');
-    db.pragma('synchronous = NORMAL');
-    db.pragma('temp_store = FILE');
-    db.pragma('journal_size_limit = 67108864');
-    db.pragma('wal_autocheckpoint = 4000');
-    db.pragma('mmap_size = 268435456');
-    db.pragma('cache_size = -65536');
-    db.pragma('busy_timeout = 5000');
-    db.pragma('analysis_limit = 1000');
-    ensureCjkFtsTempTriggersInstalled(db);
-    return db;
-  } catch (err) {
-    try {
-      db.close();
-    } catch {
-    }
-    throw err;
-  }
 }
 
 function runOptimize(mask?: number): Error | undefined {

@@ -1,3 +1,5 @@
+import { desktopTaskWriter, pluginTaskRetirementSql } from './maker-ipc/pluginTaskWriterCore.js';
+import { publishPinnedSiblingSync } from './utils/pinnedDirectory.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 import {
   cutoverProofV2,
@@ -9,9 +11,10 @@ import { type Surrender, transportCloseSql, withSharedRetirement } from './share
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { recoveryFailure, unavailableHost } from './profileHandoverRecovery.js';
+import { restartStableIdentity, restartStableScope } from './restartStableIdentityCore.js';
 import { readSchemaMigrationBootIdentity } from './localDb/schemaMigrationBootIdentity.js';
 import { publishLinuxRetirement, type LinuxPaths } from './linuxCutoverBinding.js';
 import { request } from 'node:http';
@@ -26,6 +29,7 @@ export interface CutoverEndpoint {
   version?: string;
   commit?: string;
   region?: string;
+  loginSession?: string;
 }
 
 export interface AuthenticatedHostAttachment {
@@ -36,16 +40,26 @@ export interface AuthenticatedHostAttachment {
   readonly release?: CutoverReleaseIdentity;
 }
 
-export function cutoverScope(directory: string): string {
+function profileDirectory(directory: string) {
   try {
     const profile = realpathSync.native(directory);
     const stat = lstatSync(profile, { bigint: true });
     if (!stat.isDirectory() || !stat.ino) throw recoveryFailure('DIRECTORY');
-    return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+    return { profile, stat };
   } catch (error) {
     if (error instanceof AdmissionError) throw error;
     throw recoveryFailure('DIRECTORY');
   }
+}
+
+export function cutoverScope(directory: string): string {
+  const { profile, stat } = profileDirectory(directory);
+  return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+}
+
+export function recordedCutoverScope(directory: string): string {
+  const { profile, stat } = profileDirectory(directory);
+  return restartStableScope(profile, stat);
 }
 
 export function cutoverSocket(scope: string, instanceId: string): string {
@@ -235,17 +249,31 @@ function windowsIdentity(path: string, kind: 'directory' | 'file', maxLinks = 1n
   }
 }
 
-export function retirementFileIdentity(file: string, links = 1n, windows = process.platform === 'win32') {
+function retirementFile(file: string, links: bigint, windows: boolean) {
   const stat = windows ? windowsIdentity(file, 'file', links).stat : lstatSync(file, { bigint: true });
   if (!stat.isFile() || !stat.ino || stat.nlink !== links || (!windows &&
       ((stat.mode & 0o077n) || !process.getuid || Number(stat.uid) !== process.getuid()))) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return stat;
+}
+
+export function retirementFileIdentity(file: string, links = 1n, windows = process.platform === 'win32') {
+  const stat = retirementFile(file, links, windows);
+  return [stat.dev, restartStableIdentity(stat)].join('/');
+}
+
+export function recordedFileIdentity(file: string, links = 1n, windows = process.platform === 'win32') {
+  return restartStableIdentity(retirementFile(file, links, windows));
 }
 
 const insertClose = 'INSERT INTO transport_close VALUES(?,?,?,?,?,?)';
 
 export function publishWindowsTransportClose(rawProfile: string, boot: string, owner: string, generation: number,
   assertCurrent: () => void) {
+  return publishWindowsReceipt(rawProfile, boot, owner, generation, assertCurrent);
+}
+
+function publishWindowsReceipt(rawProfile: string, boot: string, owner: string, generation: number,
+  assertCurrent: () => void, retiringPluginWriter = false) {
   assertCurrent();
   if (!/^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot) ||
       !owner.trim() || !Number.isSafeInteger(generation) || generation < 0)
@@ -265,20 +293,21 @@ export function publishWindowsTransportClose(rawProfile: string, boot: string, o
     const db = new DatabaseSync(stage);
     try {
       db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
-      db.prepare(insertClose).run(id, boot, scope, identity, owner, generation);
+      db.prepare(insertClose).run(id, boot, recordedCutoverScope(profile), recordedFileIdentity(stage, 1n, true), owner, generation);
       assertCurrent();
       checkRoot();
       db.exec('COMMIT');
+      if (retiringPluginWriter) {
+        assertCurrent();
+        db.exec(pluginTaskRetirementSql());
+      }
     } finally { db.close(); }
     assertCurrent();
     checkRoot();
     if (identity !== retirementFileIdentity(stage, 1n, true))
       throw recoveryFailure('DIRECTORY');
-    if (process.platform === 'win32') {
-      execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; [IO.File]::Move($env:CINDY_STAGE,$env:CINDY_RECEIPT)"],
-        { windowsHide: true, timeout: 3000, stdio: 'ignore', env: { ...process.env, CINDY_STAGE: stage, CINDY_RECEIPT: file } });
-    } else linkSync(stage, file);
+    if (retiringPluginWriter) assertCurrent();
+    publishPinnedSiblingSync(stage, file, retirementFile(stage, 1n, true).ino);
   } finally {
     const entry = lstatSync(stage, { bigint: true, throwIfNoEntry: false });
     if (entry && scope === cutoverScope(profile) && retirementFileIdentity(stage, entry.nlink, true) === identity)
@@ -300,7 +329,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
   let proof: void | Surrender;
   let expired!: () => void;
   try {
-    proof = await Promise.race([closeTransports(), new Promise<never>((_, reject) => {
+    proof = await Promise.race([Promise.all([desktopTaskWriter.retire(), closeTransports()]).then(([, result]) => result), new Promise<never>((_, reject) => {
       expired = () => reject(new AdmissionError('HANDOVER_UNVERIFIED'));
       deadline.addEventListener('abort', expired, { once: true });
     })]);
@@ -309,16 +338,18 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
   const after = owner();
   if (!holdsSingleton() || scope !== cutoverScope(profile) || before.dataOwnerId !== after.dataOwnerId ||
       before.generation !== after.generation) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const verifyRetirement = () => {
+    desktopTaskWriter.assertRetired();
+    const now = owner();
+    if (!holdsSingleton() || before.dataOwnerId !== now.dataOwnerId || before.generation !== now.generation ||
+        scope !== cutoverScope(profile)) throw recoveryFailure('VERIFY');
+  };
   if (managedWindows && process.platform === 'win32') {
     if (proof !== undefined) throw new AdmissionError('HANDOVER_UNVERIFIED');
-    return publishWindowsTransportClose(profile, boot, before.dataOwnerId, before.generation, () => {
-      const now = owner();
-      if (!holdsSingleton() || before.dataOwnerId !== now.dataOwnerId || before.generation !== now.generation ||
-          scope !== cutoverScope(profile)) throw recoveryFailure('VERIFY');
-    });
+    return publishWindowsReceipt(profile, boot, before.dataOwnerId, before.generation, verifyRetirement, true);
   }
   if (linux && process.platform === 'linux')
-    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation, proof);
+    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation, proof, verifyRetirement);
   const { id, shared } = withSharedRetirement(profile, profile, { id: randomBytes(24).toString('hex'), boot,
     owner: before.dataOwnerId, generation: before.generation }, proof);
   const file = join(profile, '.handover-' + id);
@@ -327,10 +358,10 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
     const identity = retirementFileIdentity(file);
     if (process.platform !== 'darwin' || !Number.isSafeInteger(before.generation)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const write = promisify(execFile)('/usr/bin/sqlite3', ['-batch', '-bail', '-init', '/dev/null', file], {
-      timeout: 3000, maxBuffer: 4096, env: { LC_ALL: 'C' },
+      timeout: Math.max(1, Math.min(10_000, Math.ceil(started + 13_000 - performance.now()))), maxBuffer: 4096, env: { LC_ALL: 'C' },
     });
     write.child.stdin?.on('error', () => {});
-    write.child.stdin?.end(transportCloseSql([id, boot, scope, identity, before.dataOwnerId], before.generation, shared));
+    write.child.stdin?.end(transportCloseSql([id, boot, recordedCutoverScope(profile), recordedFileIdentity(file), before.dataOwnerId], before.generation, shared) + pluginTaskRetirementSql());
     await write;
     const current = owner();
     if (!holdsSingleton() || current.generation !== before.generation || current.dataOwnerId !== before.dataOwnerId)

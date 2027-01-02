@@ -52,7 +52,7 @@ try {
   const before=path.join(temp,'before.m');await writeFile(before,baseline);
   for(const [side,source] of [['before',before],['after',path.join(root,relative)]]) {
     await exec('xcrun',['clang',source,'-fobjc-arc','-fblocks','-O2',
-      ...['Foundation','AppKit','CoreGraphics','CoreImage','IOSurface','ImageIO','IOKit','ScreenCaptureKit','CoreMedia','CoreVideo'].flatMap(name=>['-framework',name]),
+      ...['Foundation','AppKit','CoreGraphics','CoreImage','IOSurface','ImageIO','IOKit','ScreenCaptureKit','CoreAudio','CoreMedia','CoreVideo'].flatMap(name=>['-framework',name]),
       '-o',path.join(temp,side)],{timeout:120000});
   }
   await exec('xcrun',['swiftc',path.join(root,'apps/desktop/scripts/fixtures/region-capture/macos-recording-pattern.swift'),'-O','-o',path.join(temp,'pattern')],{timeout:120000});

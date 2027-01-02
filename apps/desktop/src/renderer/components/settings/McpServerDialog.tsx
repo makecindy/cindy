@@ -13,13 +13,14 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  authorizeCustomMcpServer,
   createCustomMcpServer,
   readCustomMcpToken,
   updateCustomMcpServer,
 } from '@/lib/customMcpServers';
 
 import type { McpSetupProposal } from '@/../shared/mcpSetup';
-import { MCP_TRANSPORTS, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
+import { MCP_TOOL_SCHEMA_INVALID, MCP_TRANSPORTS, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
 
 export interface McpServerPersistence {
   create(config: CustomMcpConfig): Promise<void>;
@@ -107,7 +108,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     };
   }, [editing, initial, persistence]);
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(async (authorize = false) => {
     if (savingRef.current) return;
     const trimmedName = name.trim();
     const trimmedUrl = url.trim();
@@ -136,12 +137,21 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     }
     const configId =
       editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
+    const keepUnreadableHeaders =
+      editing && initial?.headersUnreadable === true && Object.keys(headerMap).length === 0;
+    const clearReadableHeaders =
+      editing &&
+      initial?.headersUnreadable !== true &&
+      Object.keys(initial?.headers ?? {}).length > 0 &&
+      Object.keys(headerMap).length === 0;
     const config: CustomMcpConfig = {
       id: configId,
       name: trimmedName,
       transport,
       url: trimmedUrl,
       headers: headerMap,
+      ...(keepUnreadableHeaders ? { headersUnreadable: true } : {}),
+      ...(clearReadableHeaders ? { headersUnreadable: false } : {}),
     };
     savingRef.current = true;
     setSaving(true);
@@ -158,6 +168,13 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       } else {
         await createCustomMcpServer(config, token);
         toast.success(t('settings.mcp.toast.created'));
+      }
+      if (authorize && !persistence) {
+        const result = await authorizeCustomMcpServer({
+          id: configId, url: trimmedUrl, transport,
+        });
+        if (result === MCP_TOOL_SCHEMA_INVALID) toast.error(t('settings.builtinTools.loadFailed'));
+        else if (!result) toast.error(t('settings.mcp.oauthFailed'));
       }
       onSaved(configId);
     } catch (e) {
@@ -270,10 +287,25 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                 hasToken={hasToken}
                 placeholder={tokenPlaceholder}
               />
+              {!(tokenDraft ?? storedToken)?.trim() && !(initial?.headersUnreadable && headers.every(h => !h.name.trim())) && !headers.some(h => h.name.trim().toLowerCase() === 'authorization') && (
+                <Button
+                  variant="secondary"
+                  disabled={saving}
+                  data-settings-search-action="Save the MCP server being edited and start OAuth sign-in"
+                  onClick={() => void handleSave(true)}
+                >
+                  {t('settings.mcp.oauthSave')}
+                </Button>
+              )}
               <fieldset className="flex min-w-0 flex-col gap-2">
                 <legend className="mb-2 text-13 font-medium text-[var(--settings-section-title)]">
                   {t('settings.mcp.fields.headers')}
                 </legend>
+                {initial?.headersUnreadable && (
+                  <p role="status" className="text-13 leading-relaxed text-[var(--text-danger)]">
+                    {t('settings.mcp.fields.headersUnreadableHelp')}
+                  </p>
+                )}
                 {headers.map((h, i) => (
                   <div key={h._key} className="flex min-w-0 items-center gap-2">
                     <FormField

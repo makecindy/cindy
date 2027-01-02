@@ -1,6 +1,8 @@
+import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
+
 const WIN_ABS_RE = /^[A-Za-z]:[\\/]/;
-const POSIX_ABS_PATH_RE = /^\/[^/\s][^\s]*\.[a-z0-9]{1,10}(\?[^\s]*)?$/i;
-const REL_PATH_WITH_SEP_AND_EXT_RE = /^[^\s:]*[\\/][^\s:]+\.[a-z0-9]{1,10}(\?[^\s]*)?$/i;
+const POSIX_ABS_PATH_RE = /^\/[^/].*\.[a-z0-9]{1,10}(?:\?|$)/i;
+const REL_PATH_WITH_SEP_AND_EXT_RE = /^[^\\/:]*[\\/][^:]+\.[a-z0-9]{1,10}(?:\?|$)/i;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const ABSOLUTE_PATH_SHAPE_RE = /^(?:file:\/\/|\/|[A-Za-z]:[\\/])/i;
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -98,9 +100,8 @@ export function looksLikeFilePath(text: string): boolean {
   if (URL_SCHEME_RE.test(text)) return false;
   if (looksLikeDirectoryPath(text)) return false;
   if (WIN_ABS_RE.test(text)) return true;
-  if (POSIX_ABS_PATH_RE.test(text)) return true;
-  if (REL_PATH_WITH_SEP_AND_EXT_RE.test(text)) return true;
-  return false;
+  if (/\s/.test(text)) return false;
+  return POSIX_ABS_PATH_RE.test(text) || REL_PATH_WITH_SEP_AND_EXT_RE.test(text);
 }
 
 export function looksLikeBareFileReference(value: string): boolean {
@@ -149,7 +150,7 @@ export function classifyInlineCodePathCandidate(text: string): ChatPathCandidate
   const lineInfo = splitChatPathLineSuffix(raw);
   const href = lineInfo.href;
   if (looksLikeDirectoryPath(href)) {
-    const stripped = href.replace(/[\\/]+$/, '');
+    const stripped = stripTrailingPathSeparators(href);
     if (!stripped) return null;
     return { href: stripped, directoryShape: true, ambiguousShape: isAmbiguousChatPathShape(stripped, raw) };
   }
@@ -185,7 +186,7 @@ export function classifyChatPathLinkTarget(url: string): ChatPathCandidate | nul
   const lineInfo = splitChatPathLineSuffix(raw, !managedFile);
   const href = lineInfo.href;
   if (looksLikeDirectoryPath(href)) {
-    const stripped = href.replace(/[\\/]+$/, '');
+    const stripped = stripTrailingPathSeparators(href);
     if (!stripped) return null;
     return { href: stripped, directoryShape: true, ambiguousShape: isAmbiguousChatPathShape(stripped, raw) };
   }
@@ -286,7 +287,7 @@ export function toWorkdirRel(workdir: string, absPath: string): string | null {
 }
 
 export function isAbsolutePathShape(p: string): boolean {
-  return p.startsWith('/') || WIN_ABS_RE.test(p);
+  return p.startsWith('/') || WIN_ABS_RE.test(p) || p.startsWith('\\\\');
 }
 
 export function pathDisplayName(p: string): string {

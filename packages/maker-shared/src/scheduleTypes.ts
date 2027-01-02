@@ -163,6 +163,7 @@ export interface RemoteScheduleRun {
     automationHost?: { hostOnly?: boolean };
     decision?: string;
     checkSucceeded?: boolean;
+    checkSource?: 'plugin' | 'pr-status';
     transientQuiet?: boolean;
     stderr?: string;
     precheckContext?: unknown;

@@ -24,7 +24,6 @@ const FORBIDDEN_RELATIONSHIP_TERMS = [
 ];
 
 const RELATIONSHIP_RULE_DOCS = new Set([
-  'AGENTS.md',
   'docs/product-rules/core-product-principles.md',
   'docs/design-rules/DESIGN.md',
   'docs/dev-rules/maker-core-and-agent-behavior.md',
@@ -66,8 +65,34 @@ const LOCALE_FORBIDDEN_RELATIONSHIP_RES = [
 
 const RUNTIME_PROMPT_SOURCE_RE = /^(?:(?:apps|packages)\/[^/]+\/src|apps\/desktop\/resources\/(?:system-skills|bot-packages)|deploy\/linux-desktop\/runtime-skills)\/.+\.(?:ts|tsx|js|jsx|mjs|cjs|md)$/;
 const RUNTIME_PROMPT_EXCLUDED_RE = /(?:^|\/)(?:__tests__|vendor|i18n\/locales)\/|\.(?:test|spec)\.[^/]+$|documentPreviewAssets\.generated\.ts$/;
+const INTERACTIVE_VIEW_TERM = /\bMCP(?:\s+Apps?\b|\s*应用)/i;
+const INTERACTIVE_VIEW_REPLACEMENT = 'interactive view / plugin view（交互视图 / 插件交互视图）';
+const INTERACTIVE_VIEW_DOC_RE = /^(?:(?:(?:apps|packages)\/[^/]+\/|packages\/plugin-protocol\/author\/)?README[^/]*\.md$|docs\/|apps\/desktop\/help-knowledge\/)/;
+const INTERACTIVE_VIEW_SYSTEM_LOCALE_RE = /^apps\/mobile\/locales\/[^/]+\.json$/;
+const INTERACTIVE_VIEW_SOURCE_RE = /^(?:(?:apps|packages)\/[^/]+\/src|apps\/desktop\/resources\/(?:system-skills|bot-packages)|deploy\/linux-desktop\/runtime-skills)\//;
+const INTERACTIVE_VIEW_EXCLUDED_RE = /(?:^|\/)(?:__tests__|vendor)\/|\.(?:test|spec)\.[^/]+$/;
+const INTERACTIVE_VIEW_HISTORY_RE = /^apps\/desktop\/resources\/system-skills\/_versions\/[^/]+\.md$/;
+const INTERACTIVE_VIEW_RULE_DOCS = new Set(['AGENTS.md', 'docs/product-rules/plugin-views.md', 'i18n/GLOSSARY.md', 'i18n/glossary.json']);
+const INTERACTIVE_VIEW_RULE_TERMS = String.raw`${INTERACTIVE_VIEW_TERM.source}(?:\s*(?:[/、]|或|\bor\b)\s*${INTERACTIVE_VIEW_TERM.source})*`;
+const INTERACTIVE_VIEW_RULE_CITATION_RE = new RegExp(
+  String.raw`(?:不得使用|禁用术语|禁止使用|forbidden terms?)\s*[：:]?\s*(?:「${INTERACTIVE_VIEW_RULE_TERMS}」|“${INTERACTIVE_VIEW_RULE_TERMS}”|"${INTERACTIVE_VIEW_RULE_TERMS}"|'${INTERACTIVE_VIEW_RULE_TERMS}'|${INTERACTIVE_VIEW_RULE_TERMS})`,
+  'gi',
+);
+
 const PACKAGED_PARTNER_MANIFEST_RE = /^apps\/desktop\/resources\/bot-packages\/[^/]+\/[^/]+\/manifest\.json$/;
 const RUNTIME_PROMPT_OWNER_RE = /\b(?:your|my)\s+(?:owner\b|master\b(?!\s+(?:keys?|branch(?:es)?)\b))/i;
+const MODEL_TEXT_SOURCE_RE = new RegExp([
+  '^packages/lizi-mcps/src/',
+  '^packages/maker-core/src/memory/',
+  '^packages/maker-shared/src/executionPolicy\\.ts$',
+  '^apps/desktop/src/main/(?:mcp-integrations|input-handoff|session-share)/',
+  '^apps/desktop/src/main/maker-host/(?:[^/]*prompt[^/]*|auto-permission-reviewer\\.ts)$',
+  '^apps/desktop/src/main/maker-ipc/(?:botProjectTemplate|taskActionAuthorization)\\.ts$',
+  '^apps/desktop/resources/(?:system-skills|bot-packages)/',
+  '^deploy/linux-desktop/runtime-skills/',
+].join('|'));
+const UNQUALIFIED_OWNER_RE = /\bthe\s+owner\b(?!-)|^\W*owner\\?'s\b/i;
+const UNQUALIFIED_OWNER_REPLACEMENT = 'the user, or the task owner when guests are involved';
 const ENGLISH_RELATIONSHIP_RULE = {
   re: RUNTIME_PROMPT_OWNER_RE,
   replacement: 'the user / user (or person name directly)',
@@ -139,8 +164,9 @@ const violations = [];
 const agentToolIdentifierViolations = [];
 const localeViolations = [];
 const relationshipViolations = [];
+const interactiveViewViolations = [];
 
-function collectJsonRelationshipViolations(file, node, path, rules, out) {
+function collectJsonTerminologyViolations(file, node, path, rules, out) {
   if (typeof node === 'string') {
     for (const rule of rules) {
       const match = node.match(rule.re);
@@ -152,7 +178,7 @@ function collectJsonRelationshipViolations(file, node, path, rules, out) {
   }
   if (node && typeof node === 'object') {
     for (const [k, v] of Object.entries(node)) {
-      collectJsonRelationshipViolations(file, v, path ? `${path}.${k}` : k, rules, out);
+      collectJsonTerminologyViolations(file, v, path ? `${path}.${k}` : k, rules, out);
     }
   }
 }
@@ -171,19 +197,46 @@ for (const file of files) {
   const isBrandLocale = LOCALE_FILE_RE.test(file);
   const isLocale = ANY_LOCALE_JSON_RE.test(file);
   const isPartnerManifest = PACKAGED_PARTNER_MANIFEST_RE.test(file);
-  if (isBrandLocale || isLocale || isPartnerManifest) {
+  const isInteractiveViewJson = isLocale || isPartnerManifest || INTERACTIVE_VIEW_SYSTEM_LOCALE_RE.test(file);
+  if (isBrandLocale || isInteractiveViewJson) {
     let parsed;
     try {
       parsed = JSON.parse(text);
     } catch {
       fail(`${file} is not valid JSON`);
     }
+    if (isInteractiveViewJson) {
+      collectJsonTerminologyViolations(file, parsed, '', [
+        { re: INTERACTIVE_VIEW_TERM, replacement: INTERACTIVE_VIEW_REPLACEMENT },
+      ], interactiveViewViolations);
+    }
     if (isBrandLocale) {
       collectLocaleViolations(file, parsed, '', localeViolations);
     }
     if (isLocale || isPartnerManifest) {
       const rules = isLocale ? LOCALE_RELATIONSHIP_RULES : PARTNER_MANIFEST_RELATIONSHIP_RULES;
-      collectJsonRelationshipViolations(file, parsed, '', rules, relationshipViolations);
+      collectJsonTerminologyViolations(file, parsed, '', rules, relationshipViolations);
+    }
+  }
+  const isRuleDoc = INTERACTIVE_VIEW_RULE_DOCS.has(file);
+  if (!isInteractiveViewJson && (isRuleDoc || INTERACTIVE_VIEW_DOC_RE.test(file) ||
+      (INTERACTIVE_VIEW_SOURCE_RE.test(file) && !INTERACTIVE_VIEW_EXCLUDED_RE.test(file) &&
+        !INTERACTIVE_VIEW_HISTORY_RE.test(file)))) {
+    for (const match of text.matchAll(new RegExp(INTERACTIVE_VIEW_TERM, 'gi'))) {
+      const offset = match.index;
+      const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+      const lineEnd = text.indexOf('\n', offset);
+      const line = text.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+      const column = offset - lineStart;
+      if (isRuleDoc && Array.from(line.matchAll(INTERACTIVE_VIEW_RULE_CITATION_RE)).some(citation =>
+        citation.index <= column && column + match[0].length <= citation.index + citation[0].length,
+      )) continue;
+      interactiveViewViolations.push({
+        file,
+        location: String(text.slice(0, offset).split('\n').length),
+        term: match[0],
+        replacement: INTERACTIVE_VIEW_REPLACEMENT,
+      });
     }
   }
   const checkRuntimePrompt = RUNTIME_PROMPT_SOURCE_RE.test(file) && !RUNTIME_PROMPT_EXCLUDED_RE.test(file);
@@ -236,6 +289,15 @@ for (const file of files) {
               replacement: ENGLISH_RELATIONSHIP_RULE.replacement,
             });
           }
+          const unqualified = MODEL_TEXT_SOURCE_RE.test(file) && line.match(UNQUALIFIED_OWNER_RE);
+          if (unqualified) {
+            relationshipViolations.push({
+              file,
+              location: `${index + 1}`,
+              term: unqualified[0].trim(),
+              replacement: UNQUALIFIED_OWNER_REPLACEMENT,
+            });
+          }
         }
       }
     }
@@ -259,6 +321,14 @@ for (const file of files) {
       }
     }
   }
+}
+
+if (interactiveViewViolations.length > 0) {
+  console.error('❌ [brand-terminology-guard] deprecated interactive view terminology found');
+  for (const hit of interactiveViewViolations) {
+    console.error(`  ${hit.file}:${hit.location} uses "${hit.term}" → use ${hit.replacement}`);
+  }
+  process.exit(1);
 }
 
 if (relationshipViolations.length > 0) {

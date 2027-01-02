@@ -1,5 +1,8 @@
 import { readMemorySettings } from './memory-settings-store.js';
 import { createPiAuthAdapter } from './pi-auth.js';
+import { piGoogleAiUltraAuthFile, resolvePiGoogleAiUltraAuth } from './pi-google-ai-ultra.desktop.js';
+import { withPiGoogleAiUltra } from './pi-google-ai-ultra-catalog.js';
+import { withPiGoogleAiUltraAuth, withPiGoogleAiUltraProviders } from './piGoogleAiUltraRuntimeCore.js';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
@@ -74,6 +77,7 @@ import { withProviderAppAttribution } from './provider-app-attribution.js';
 import { createLogger } from '../logger.js';
 import { registerPiProxySession } from './pi-proxy-session-auth.js';
 import { derivePiProxySessionToken } from './pi-proxy-session-token.js';
+import { derivePersistedSessionRetentionTokenSecretHex } from '../maker-ipc/retentionTokenSecretCore.js';
 import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
@@ -94,20 +98,25 @@ import { mutateAuthorizedPiManagedPackage } from './pi-managed-package-mutation.
 import {
   createPiNativeProviderResolver,
   createPiSubscriptionConnectionReader,
+  getCachedPiGoogleAiUltraModels,
   readPiBundledModels,
+  readPiGoogleAiUltraModels,
   resolvePiCindyGatewayModelApi,
   resolvePiCindyGatewayModelSpec,
 } from './piNativeProvidersCore.js';
 export {
   buildPiSubscriptionNativeProviders,
   createPiSubscriptionConnectionReader,
+  getCachedPiGoogleAiUltraModels,
   listedPiModelIds,
   mergePiNativeProviderResults,
+  parsePiBundledGoogleAiUltraModel,
   parsePiListModels,
   PI_XAI_COMPAT_FORWARD_PORT,
   piNativeModelId,
   pruneAnthropicCompatForGateway,
   readPiBundledModels,
+  readPiGoogleAiUltraModels,
   resolvePiBundledApiByModelId,
   resolvePiCindyGatewayModelApi,
   resolvePiCindyGatewayModelSpec,
@@ -160,13 +169,20 @@ export async function buildXaiPiNativeProvider(
   return piNativeProviderResolver.buildXaiPiNativeProvider(...args);
 }
 
+const resolveWithPiGoogleAiUltra = withPiGoogleAiUltraProviders(
+  ctx => piNativeProviderResolver.resolvePiNativeProviders(ctx),
+  { resolveAuth: () => resolvePiGoogleAiUltraAuth(), piBinaryPath: () => resolvePiBinaryPath(), activeCatalog: () => getActiveCatalog() },
+);
+
 export async function resolvePiNativeProviders(
   ...args: Parameters<typeof piNativeProviderResolver.resolvePiNativeProviders>
 ): ReturnType<typeof piNativeProviderResolver.resolvePiNativeProviders> {
-  return piNativeProviderResolver.resolvePiNativeProviders(...args);
+  return resolveWithPiGoogleAiUltra(...args);
 }
 
-export const desktopPiAuthAdapter: AuthAdapter = createPiAuthAdapter({ subscriptionAccountKind, subscriptionAccountState, isOpenAiSubscriptionProviderId, desktopCodexAuthAdapter, hasGrokOAuthLogin, listCustomProvidersWithSecureHeaders, readCustomProviderKey, readCachedGenericOAuthAccessToken, readClaudeApiKey });
+const defaultPiAuthAdapter = createPiAuthAdapter({ subscriptionAccountKind, subscriptionAccountState, isOpenAiSubscriptionProviderId, desktopCodexAuthAdapter, hasGrokOAuthLogin, listCustomProvidersWithSecureHeaders, readCustomProviderKey, readCachedGenericOAuthAccessToken, readClaudeApiKey });
+
+export const desktopPiAuthAdapter: AuthAdapter = withPiGoogleAiUltraAuth(defaultPiAuthAdapter, () => piGoogleAiUltraAuthFile());
 
 export { composePiSystemPrompt } from './runtimeConfigsCore.js';
 
@@ -196,6 +212,7 @@ export interface BuildPiAgentOpts {
   resolvePiRuntimeModels?: AgentDeps['resolvePiRuntimeModels'];
   resolvePiGatewayModelDescriptor?: AgentDeps['resolvePiGatewayModelDescriptor'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+  getGhostRosterSnapshot?: AgentDeps['getGhostRosterSnapshot'];
   resolvePiProjectTrustInput?: AgentDeps['resolvePiProjectTrustInput'];
   getRemotePiTransport?: AgentDeps['getRemotePiTransport'];
   probeRemotePiProviderEndpoint?: AgentDeps['probeRemotePiProviderEndpoint'];
@@ -232,7 +249,10 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       readPiNativeCompatOverride(providerId, modelId, routeKey),
     getManagedSkills: listCindyManagedSkills,
     scanLocalCustomizations,
-    ...createPiModelResolvers({ getCatalog: getActiveCatalog, resolveContextProviderId: resolveModelContextProviderId }),
+    ...createPiModelResolvers({
+      getCatalog: () => withPiGoogleAiUltra(getActiveCatalog(), getCachedPiGoogleAiUltraModels(resolvePiBinaryPath())),
+      resolveContextProviderId: resolveModelContextProviderId,
+    }),
     auth: desktopPiAuthAdapter,
     runtimeConfig: buildDesktopPiRuntimeConfig(),
     get binaryPath() { return resolvePiBinaryPath() ?? binaryPath; },
@@ -243,6 +263,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
     registerLocalAgentProcess: opts.registerLocalAgentProcess,
     spawnPiSubagentRunner,
     derivePiProxySessionToken,
+    derivePiModelRequestRetentionSecret: (sessionId) => derivePersistedSessionRetentionTokenSecretHex(sessionId),
     capabilityAdditions: opts.capabilityAdditions,
     reviewAutoPermissionAction: opts.reviewAutoPermissionAction,
     mcpProviders: opts.mcpProviders,
@@ -352,6 +373,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
     resolvePiGatewayModelApi: resolvePiCindyGatewayModelApi,
     resolvePiGatewayModelSpec: resolvePiCindyGatewayModelSpec,
     getGhostRosterPrompt: opts.getGhostRosterPrompt,
+    getGhostRosterSnapshot: opts.getGhostRosterSnapshot,
     resolvePiProjectTrustInput: opts.resolvePiProjectTrustInput,
     getRemotePiTransport: opts.getRemotePiTransport,
     probeRemotePiProviderEndpoint: opts.probeRemotePiProviderEndpoint,

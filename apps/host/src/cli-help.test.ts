@@ -26,6 +26,16 @@ test('recognizes every help spelling and keeps the requested topic', () => {
   assert.deepEqual(resolveHelpRequest(['nope', '--help']), { topic: 'nope' });
 });
 
+test('both help flags show the same topic as help <command> for every registered command', () => {
+  for (const { name } of HOST_CLI_COMMANDS) {
+    for (const flag of ['--help', '-h']) {
+      const request = resolveHelpRequest([name, flag]);
+      assert.ok(request);
+      assert.deepEqual(formatHostHelp(request.topic), formatHostHelp(name), `${name} ${flag}`);
+    }
+  }
+});
+
 test('overview lists every command once under a group and points to per-command help', () => {
   const { text, exitCode } = formatHostHelp(null);
   assert.equal(exitCode, 0);
@@ -78,4 +88,13 @@ test('suggests by prefix or small typos and stays silent for unrelated words', (
   assert.equal(suggestHostCliCommand('nope'), null);
   assert.equal(suggestHostCliCommand('x'), null);
   assert.equal(formatUnknownCommand('zzzzzzzz'), "Unknown command: zzzzzzzz\nRun 'cindy-host help' to see all commands.");
+});
+
+test('login help distinguishes phone and email verification and names the available ways to sign in', () => {
+  const { text, exitCode } = formatHostHelp('login');
+  assert.equal(exitCode, 0);
+  assert.match(text, /email verification codes are not supported/);
+  assert.match(text, /--method=phone.*interactive terminal/);
+  assert.match(text, /social account/);
+  assert.match(text, /organization \(--org=<domain-or-id>\)/);
 });

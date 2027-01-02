@@ -3,6 +3,21 @@ import { validFileVersion } from './fileTransferPolicy';
 
 export const FILE_INLINE_MAX_BYTES = 64 * 1024;
 
+export function originalFileCacheUrl(url: string): string {
+  if (!url.startsWith('xdt-file://') || url.includes('\0')) return url;
+  try {
+    const ref = new URL(url);
+    if (ref.hash || ref.username || ref.password || ref.port) return url;
+    if (!ref.host && !ref.search && ref.pathname.startsWith('/'))
+      return 'xdt-file://open?path=' + encodeURIComponent(decodeURIComponent(ref.pathname));
+    if (!['local', 'open'].includes(ref.host) || (ref.pathname && ref.pathname !== '/')) return url;
+    for (const key of ref.searchParams.keys()) if (!['path', 'baseDir', 'maxBytes'].includes(key)) return url;
+    const paths = ref.searchParams.getAll('path');
+    if (paths.length === 1 && paths[0]?.startsWith('/')) return 'xdt-file://open?path=' + encodeURIComponent(paths[0]);
+  } catch {}
+  return url;
+}
+
 export interface DeviceFileResult {
   ossKey: string;
   size: number;
@@ -11,6 +26,7 @@ export interface DeviceFileResult {
   transferRequired?: boolean;
   playbackBase64?: string;
   playbackOffset?: number;
+  playbackPreview?: 'mobile' | 'compact';
   version?: string;
   supportsFileExport?: true;
 }
@@ -43,6 +59,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
   cacheFirst?: {
     read(): Promise<DeviceFileResult | T | null>;
     retain?(result: DeviceFileResult | T): Promise<void>;
+    scheduleRevalidation?(revalidate: () => Promise<void>): void;
   };
   stream?: boolean;
   peerResultIsTransient?: boolean;
@@ -67,8 +84,8 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     const cached = await options.cacheFirst.read().catch(() => null);
     if (!active()) return discardCancelled(cached ?? { ossKey: '', size: 0, mimeType: '' });
     if (cached) {
-      const { retain } = options.cacheFirst;
-      void Promise.resolve().then(async () => {
+      const { retain, scheduleRevalidation } = options.cacheFirst;
+      const revalidate = async (): Promise<void> => {
         assertActive();
         const metadata = await options.prepare(true);
         if (!active()) return discardCancelled(metadata);
@@ -79,7 +96,10 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
         const fresh = await readDeviceFile({ ...options, cacheFirst: undefined, prepare: async () => metadata });
         try { await retain?.(fresh); }
         finally { await options.discard?.(fresh); }
-      }).catch(() => { });
+      };
+      void Promise.resolve()
+        .then(() => scheduleRevalidation ? scheduleRevalidation(revalidate) : revalidate())
+        .catch(() => { });
       return cached;
     }
   }
@@ -110,6 +130,13 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     if (direct) return direct;
   }
   const needsFallback = mediaStream || (options.stream && options.peerResultIsTransient);
+  if (prepared.playbackPreview && !needsFallback) {
+    if (!options.revalidate) throw new Error('FILE_PEER_CHANGED');
+    prepared = await options.revalidate();
+    if (!active()) return discardCancelled(prepared);
+    if (prepared.playbackPreview) throw new Error('FILE_PEER_CHANGED');
+    if (prepared.transferRequired !== true) return prepared;
+  }
   const direct = needsFallback ? null : await options.peer(prepared);
   if (direct && !active()) return discardCancelled(direct);
   else assertActive();

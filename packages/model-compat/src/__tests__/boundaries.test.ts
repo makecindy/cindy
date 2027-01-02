@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { resolveProviderCompatibilityProfile } from '../profiles';
 import { createCodexResponsesCompatibilityAdapter, prepareResponsesCompatibility, normalizeProviderRequest, chatCompatibilityCapabilities, sanitizeXaiTools } from '../index';
 
+it('maps Bailian DeepSeek V4.1 Flash 1214 to its native Chat effort names', () => {
+  const route = { harness: 'codex', protocol: 'openai-chat', model: 'deepseek-v4.1-flash-1214',
+    upstreamBase: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' } as const;
+  expect(chatCompatibilityCapabilities(route)).toMatchObject({ reasoningField: 'reasoning_effort' });
+  for (const [selected, wire] of [['low', 'high'], ['medium', 'high'], ['high', 'high'], ['max', 'max']]) {
+    expect(normalizeProviderRequest({ reasoning_effort: selected }, route)).toEqual({ reasoning_effort: wire });
+  }
+  expect(normalizeProviderRequest({}, route)).toEqual({});
+  expect(normalizeProviderRequest({ reasoning_effort: 'medium' }, {
+    ...route, upstreamBase: 'https://relay.example/v1',
+  })).toEqual({ reasoning_effort: 'medium' });
+});
+
 describe('protocol data boundaries', () => {
   it('does not rewrite custom-shaped literals in schemas, metadata or tool output', () => {
     const literal = { type: 'custom', name: 'run', description: 'literal value' };
@@ -74,6 +87,65 @@ describe('provider replay regression', () => {
     const result = adapter.adaptRequest(body, 1, { ...route, model: 'grok-4.6', upstreamBase: 'https://cli-chat-proxy.grok.com/v1' }, true) as typeof body;
     expect(result.tools[0]!.type).toBe('function');
     adapter.releaseResponse(1);
+  });
+  it('lowers and restores apply_patch on unknown Responses endpoints when customTools is functions', async () => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const unknownRoute = { harness: 'codex' as const, protocol: 'openai-responses' as const, upstreamBase: 'https://relay.example/v1', model: 'deepseek/deepseek-flash' };
+    const body = {
+      tools: [{ type: 'custom', name: 'apply_patch', description: 'Apply a patch', format: { type: 'grammar', syntax: 'lark', definition: 'start: /.+/' } }],
+      input: [
+        { type: 'custom_tool_call', id: 'ctc_prev', call_id: 'call_prev', name: 'apply_patch', input: '*** Begin Patch\n*** End Patch' },
+        { type: 'custom_tool_call_output', call_id: 'call_prev', output: 'Success' },
+      ],
+    };
+    expect(adapter.adaptRequest(body, 11, unknownRoute, false)).toBeNull();
+    adapter.releaseResponse(11);
+
+    const lowered = adapter.adaptRequest(body, 12, unknownRoute, false, { customTools: 'functions' }) as {
+      tools: Array<Record<string, unknown>>;
+      input: Array<Record<string, unknown>>;
+    };
+    expect(lowered.tools[0]).toMatchObject({
+      type: 'function',
+      name: 'apply_patch',
+      description: 'Apply a patch',
+      parameters: { type: 'object', required: ['input'] },
+    });
+    expect(lowered.tools[0]).not.toHaveProperty('format');
+    expect(lowered.input[0]).toMatchObject({
+      type: 'function_call',
+      call_id: 'call_prev',
+      name: 'apply_patch',
+      arguments: JSON.stringify({ input: '*** Begin Patch\n*** End Patch' }),
+    });
+    expect(lowered.input[1]).toMatchObject({ type: 'function_call_output', call_id: 'call_prev', output: 'Success' });
+
+    const transform = adapter.createResponseTransform(12, { contentType: 'application/json', contentEncoding: '' })!;
+    const chunks: Buffer[] = [];
+    transform.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const ended = new Promise<void>((resolve, reject) => {
+      transform.once('end', resolve);
+      transform.once('error', reject);
+    });
+    transform.end(JSON.stringify({
+      id: 'resp_patch',
+      output: [{
+        type: 'function_call',
+        id: 'fc_patch_1',
+        call_id: 'call_patch_1',
+        name: 'apply_patch',
+        arguments: JSON.stringify({ input: '*** Begin Patch\n*** Update File: demo.txt\n@@\n-old\n+new\n*** End Patch' }),
+      }],
+    }));
+    await ended;
+    const restored = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { output: Array<Record<string, unknown>> };
+    expect(restored.output[0]).toEqual({
+      type: 'custom_tool_call',
+      id: 'ctc_patch_1',
+      call_id: 'call_patch_1',
+      name: 'apply_patch',
+      input: '*** Begin Patch\n*** Update File: demo.txt\n@@\n-old\n+new\n*** End Patch',
+    });
   });
 });
 

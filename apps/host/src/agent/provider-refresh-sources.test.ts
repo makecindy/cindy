@@ -485,7 +485,7 @@ for (const timing of ['afterCommitHold', 'afterCommitRevoked'] as const) {
   });
 }
 
-for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'beforeBootstrap', 'afterSwitchHold'] as const) {
+for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'beforeBootstrap', 'workdirNotReady', 'afterSwitchHold'] as const) {
   test('cross-engine switch guards SQL dispatch, broadcasts, boundary insert, and bootstrap: ' + stage, async t => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-model-refresh-'));
     const file = path.join(dir, 'owner.sqlite');
@@ -543,6 +543,11 @@ for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'befor
         readSessionExtraDirsFromDb: async () => [],
         directoryGrantsForRuntime: () => ({}),
         readSessionWritableDirsFromDb: async () => [],
+        prepareWorkingDirForStart: async () => {
+          events.push('workdir');
+          if (stage === 'workdirNotReady') throw new Error('worktree restore failed');
+          return true;
+        },
         ensureRemoteReadyForSessionStart: async () => {
           if (stage === 'beforeBootstrap') revoke();
         },
@@ -583,9 +588,13 @@ for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'befor
     if (stage === 'afterSwitchHold') {
       assert.equal(await receipt(), 'switched');
       assert.equal(await receipt(), 'switched');
-      assert.deepEqual(events, ['patch', 'provider', 'boundary', 'bootstrap', 'created']);
+      assert.deepEqual(events, ['patch', 'provider', 'boundary', 'workdir', 'bootstrap', 'created']);
       f.state.leased = false;
       await assert.rejects(receipt(), /lease expired/);
+    } else if (stage === 'workdirNotReady') {
+      assert.equal(await receipt(), 'failed');
+      assert.equal(await receipt(), 'failed');
+      assert.deepEqual(events, ['patch', 'provider', 'boundary', 'workdir']);
     } else {
       await assert.rejects(receipt(), /authorization revoked/);
       if (stage === 'beforeSqlSend') {
@@ -597,7 +606,7 @@ for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'befor
       } else if (stage === 'beforeBoundary') {
         assert.deepEqual(events, ['patch', 'provider']);
       } else if (stage === 'beforeBootstrap') {
-        assert.deepEqual(events, ['patch', 'provider', 'boundary']);
+        assert.deepEqual(events, ['patch', 'provider', 'boundary', 'workdir']);
       }
     }
   });

@@ -259,6 +259,47 @@ describe('mobile device name resolution and cache hygiene', () => {
     expect(readDeviceList).not.toHaveBeenCalled();
   });
 
+  it('reads each translation once however many computer names a list resolves', () => {
+    const devices = Array.from({ length: 30 }, (_, index) => ({ deviceId: `mac-${index}`, name: `Mac ${index}` }));
+    deviceDisplayName('mac-1', 'Mac 1', devices);
+    const read = vi.spyOn(i18n, 'getResource');
+    try {
+      for (const { deviceId, name } of devices) expect(deviceDisplayName(deviceId, name, devices)).toBe(name);
+      expect(read).not.toHaveBeenCalled();
+    } finally { read.mockRestore(); }
+  });
+
+  it.each(['de', 'ja'])('resolves a %s remote lead route from disk when its computer name is missing', async locale => {
+    ensureLocaleResources(locale);
+    const routeDeviceName = i18n.t('session.collab.otherComputer', { lng: locale });
+    h.identityCache.names['mac-1'] = 'Studio';
+    function Probe() {
+      const { deviceName } = useResolvedDeviceName({ deviceId: 'mac-1', routeDeviceName });
+      return createElement('span', null, deviceName);
+    }
+    await act(async () => root.render(createElement(Probe)));
+    expect(host.textContent).toBe('Studio');
+  });
+
+  it('keeps the recent task name when a collaboration route supplies a fallback', () => {
+    const params = { deviceId: 'mac-1', sessionId: 'lead', deviceName: 'Studio' };
+    rememberRecentTask({ pathname: '/sessions/[sessionId]', params });
+    ensureLocaleResources('de');
+    rememberRecentTask({ pathname: '/sessions/[sessionId]', params: {
+      ...params, deviceName: i18n.t('session.collab.otherComputer', { lng: 'de' }),
+    } });
+    expect(getRecentTasks().at(-1)?.params.deviceName).toBe('Studio');
+  });
+
+  it('does not rename sibling sessions after a collaboration fallback arrives', () => {
+    const session = { title: 'Task', status: 'active', createdAt: 1, updatedAt: 1 };
+    remoteSessionStore.upsertDeviceSession('mac-1', 'Studio', { ...session, id: 'first' } as never);
+    ensureLocaleResources('ja');
+    remoteSessionStore.upsertDeviceSession('mac-1', i18n.t('session.collab.otherComputer', { lng: 'ja' }),
+      { ...session, id: 'lead' } as never);
+    expect(remoteSessionStore.getSessions().find(item => item.id === 'first')?.deviceLinkDeviceName).toBe('Studio');
+  });
+
   it('prevents unknown-device placeholders from poisoning recentTasks or remoteSessionStore', () => {
     rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'mac-1', deviceName: '未命名电脑', sessionId: 's1' } });
     expect(getRecentTasks().at(-1)?.params.deviceName).toBe('');

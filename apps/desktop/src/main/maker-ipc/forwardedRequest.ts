@@ -28,7 +28,16 @@ export function setForwardedRequestLocaleReader(reader: () => SupportedLocale): 
 }
 
 export function requestSourceFromInput(sessionId: string, input: RequestInputEvidence): ForwardedRequestSource {
-  if (input.delegatedRequest) return readForwardedRequestSource(input.delegatedRequest) ?? { userText: null };
+  if (input.delegatedRequest) {
+    const source = readForwardedRequestSource(input.delegatedRequest);
+    if (!input.originKind && source?.plainBody && source.delegatedText && source.sessionId === sessionId
+      && input.clientId.startsWith('voice-task:')) {
+      const retrySuffix = input.clientId.lastIndexOf(':retry:');
+      const handoffId = retrySuffix === -1 ? input.clientId : input.clientId.slice(0, retrySuffix);
+      if (handoffId.endsWith(`:${source.clientId}`)) return { ...source, clientId: input.clientId };
+    }
+    return source ?? { userText: null };
+  }
   if (input.clientId.startsWith('teammate-bridge:')) return { userText: null };
   if ((!input.originKind || input.originKind === 'desktop') && typeof input.authoredText === 'string') {
     return { userText: input.authoredText, sessionId, clientId: input.clientId };

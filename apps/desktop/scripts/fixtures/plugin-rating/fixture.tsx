@@ -35,17 +35,16 @@ const detail: PluginMarketDetail = {
 };
 setDataOwnerGeneration('fixture-owner', 1);
 
-function InstalledReviewShortcut({ update }: { update: boolean }) {
-  const [view, setView] = useState<'list' | 'reviews' | 'detail'>('list');
+function InstalledReviewFlow({ update }: { update: boolean }) {
+  const [view, setView] = useState<'list' | 'detail'>('list');
   const ghost = { ...ghosts[0], enabled: true };
   const market = { ...detail, enabled: true, ratingStatistics: publishedSummary };
   if (view === 'list') return <div className="plugin-management-layout-root">
     <GhostPluginCard item={{ ...toGhostPluginListItem(ghost), canUse: true }}
       updateVersion={update ? '1.1.0' : undefined} onUpdate={noop}
-      marketItem={market} onPrimary={noop} onManage={() => setView('detail')} onReviews={() => setView('reviews')} />
+      marketItem={market} onPrimary={noop} onManage={() => setView('detail')} />
   </div>;
   return <GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} marketItem={market}
-    onShowDetails={view === 'reviews' ? () => setView('detail') : undefined}
     panelStatus={null} toggleDisabled={false} onBack={() => setView('list')} onToggle={noop} onUse={noop}
     onUpdate={noop} onUpdateFromFile={noop} onUninstall={noop} />;
 }
@@ -55,12 +54,16 @@ void mountPage({
   host: ctx => {
     const mode = detailMode(ctx.case);
     const accountFree = mode === 'account-free';
-    const status = mode === 'pending-review' ? 'pending' : mode === 'rejected-review' ? 'rejected' : null;
+    let status = mode === 'pending-review' ? 'pending' : mode === 'rejected-review' ? 'rejected' : null;
     let review = mode === 'empty' || mode === 'shortcut' || accountFree ? null : status
       ? { ...contract.created.review, text: moderatedReviewText, textModerationStatus: status }
       : contract.created.review;
-    const otherReviews = status === 'pending' || mode === 'shortcut' || accountFree ? [publishedReview] : [];
-    let summary = mode === 'empty' || status === 'rejected' ? noRatings : otherReviews.length ? publishedSummary : contract.created.summary;
+    const otherReviews = status === 'pending' || mode === 'shortcut' || accountFree ? [publishedReview]
+      : mode === 'installed' || mode === 'market' ? [
+          { ...publishedReview, anonymous: true, author: contract.created.review.author },
+          ...([1, 2, 3] as const).map(stars => ({ ...contract.created.review, id: 'rating-' + stars, stars })),
+        ] : [];
+    let summary = mode === 'empty' || status === 'rejected' ? noRatings : otherReviews.length === 1 ? publishedSummary : contract.created.summary;
     const counters = { target: 0, mine: 0, writes: 0, public: 0 };
     const paged = ctx.case.startsWith('installed-paged');
     const samples = paged ? Array.from({ length: 25 }, (_, index) => ({
@@ -84,23 +87,26 @@ void mountPage({
           counters.mine++;
           return { review: target.pluginId === pluginId ? review : null, authorPreview: { label: 'Example User', avatarUrl: null } };
         },
-        reviews: async (_target: PluginReviewTarget, cursor: string | null) => {
+        reviews: async (_target: PluginReviewTarget, cursor: string | null, textOnly: boolean) => {
           counters.public++;
           if (paged) return { items: cursor ? samples.slice(19) : samples.slice(0, 20),
-            nextCursor: cursor ? null : 'next-20', summary: { average: 5, count: 25, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 25 } } };
-          if (status || accountFree) return { items: otherReviews, nextCursor: null, summary };
-          return { items: review ? [review, ...otherReviews] : otherReviews, nextCursor: null, summary };
+            nextCursor: cursor ? null : 'next-20', textCount: samples.length, summary: { average: 5, count: 25, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 25 } } };
+          const all = review && !status ? [review, ...otherReviews] : otherReviews;
+          const written = all.filter(item => item.text.trim());
+          return { items: textOnly ? written : all, textCount: written.length, nextCursor: null, summary };
         },
         putMyReview: async (target: PluginReviewTarget, input: { anonymous: boolean; stars: 1 | 2 | 3 | 4 | 5; text: string }) => {
           counters.writes++;
           const distribution = { ...summary.distribution };
-          const count = summary.count + (review ? 0 : 1);
-          if (review) distribution[review.stars]--;
-          distribution[input.stars]++;
+          if (review && !status) distribution[review.stars]--;
+          status = input.text ? 'pending' : null;
+          if (!status) distribution[input.stars]++;
+          const count = Object.values(distribution).reduce((sum, votes) => sum + votes, 0);
           review = { ...contract.created.review, ...input, version: target.installedVersion ?? '1.0.0',
+            ...(status ? { textModerationStatus: status } : {}),
             author: { label: input.anonymous ? 'Anonymous' : 'Example User', avatarUrl: null }, updatedAt: '2026-11-17T01:00:00.000Z' };
           const total = Object.entries(distribution).reduce((sum, [stars, votes]) => sum + Number(stars) * votes, 0);
-          summary = { average: total / count, count, distribution };
+          summary = { average: count ? total / count : null, count, distribution };
           return { review, summary };
         },
       },
@@ -110,7 +116,7 @@ void mountPage({
     <p className="px-4 pt-3 text-11 text-[var(--text-tertiary)]">验收样本 · 模拟评价数据</p>
     {mode === 'list' ? <div className="grid gap-3 p-4 min-[640px]:grid-cols-2">
       {[detail, { ...detail, pluginId: 'without-rating', name: 'No ratings', ratingStatistics: undefined }].map(item => <MarketPluginCard key={item.pluginId} item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
-    </div> : mode.startsWith('shortcut') ? <InstalledReviewShortcut update={mode === 'shortcut-update'} />
+    </div> : mode.startsWith('shortcut') ? <InstalledReviewFlow update={mode === 'shortcut-update'} />
       : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false}
       onBack={noop} onInstall={ctx.case.includes('-detail') ? noop : undefined} onIconLoadError={noop} />
       : <GhostPluginDetailView ghost={ghosts[0]} detail={toGhostPluginDetail(ghosts[0])}

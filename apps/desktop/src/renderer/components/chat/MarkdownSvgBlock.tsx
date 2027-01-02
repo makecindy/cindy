@@ -40,7 +40,7 @@ function createFenceParser() {
 }
 
 export function unclosedSvgFenceBodies(source: string): string[] {
-  if (!/svg/i.test(source) || (!source.includes('```') && !source.includes('~~~'))) return [];
+  if (!/svg/i.test(source) || !/(?:`{3}|~{3})[ \t]*(?:svg\b|s?v?&)/i.test(source)) return [];
   const open: string[] = [];
   const complete = new Set<string>();
   visit((fenceParser ??= createFenceParser()).parse(source), 'code', (node) => {

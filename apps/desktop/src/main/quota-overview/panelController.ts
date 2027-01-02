@@ -220,7 +220,12 @@ export class QuotaPanelController {
         openMainWindowDeviceManagement();
         return;
       case 'settings':
-        this.updateSettings(command.patch);
+        try {
+          this.updateSettings(command.patch);
+        } catch (error) {
+          log.warn('quota panel settings save failed', { error: error instanceof Error ? error.message : String(error) });
+          if (this.lastView) this.show(this.lastView);
+        }
         return;
     }
   }
@@ -283,6 +288,7 @@ export class QuotaPanelController {
     const activities = gate ? [] : buildMenubarActivities(
       getAgentIslandService()?.getTaskOverview() ?? [], this.overview.settings.privacy,
       createMenubarTranslate(locale, key => rawMainString(key, locale)),
+      rawMainString('bots.groupChat.mask.catchup.main', locale) ?? undefined,
     );
     return { activities, attentionCount: activities.filter(row => row.attention).length };
   }

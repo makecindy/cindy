@@ -286,6 +286,32 @@ it('preserves signed composition offsets and track start delays in ctts and elst
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+it('lets a final first frame wait for MP4 startup before stopping', async () => {
+  let started: (() => void) | undefined;
+  class Recorder {
+    static isTypeSupported() { return true; }
+    start() { started = () => this.onstart?.(); }
+    onstart?: () => void;
+    stop() {}
+  }
+  vi.stubGlobal('MediaRecorder', Recorder);
+  const track = { stop: vi.fn(), requestFrame: vi.fn() };
+  const canvas = { captureStream: () => ({ getTracks: () => [track], getVideoTracks: () => [track] }) } as unknown as HTMLCanvasElement;
+  const recorder = new CaptureRecorder(canvas, 'mp4', () => {});
+  const ready = vi.fn();
+  const adding = recorder.add(0, true).then(ready);
+  try {
+    await Promise.resolve();
+    expect(track.requestFrame).toHaveBeenCalledOnce();
+    expect(ready).not.toHaveBeenCalled();
+    started?.();
+    await adding;
+    expect(ready).toHaveBeenCalledOnce();
+  } finally {
+    recorder.dispose();
+  }
+});
+
 it('rejects a recording when the browser stops without encoded frames', async () => {
   class EmptyRecorder {
     static isTypeSupported() { return true; }

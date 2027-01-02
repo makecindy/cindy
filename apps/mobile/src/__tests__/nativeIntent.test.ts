@@ -21,7 +21,7 @@ import {
 } from '@/device-link/providerShareLinkIntent';
 import { clearRelayJoinIntent, getPendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { redirectSystemPath } from '../../app/+native-intent';
-import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { PROVIDER_SHARE_LINK_TTL_MS, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
 import { closeChatInvite, getChatInviteIntent, openManualChatInvite, setManualChatInviteLink } from '@/chat/chatInviteIntent';
 import { closeGiftCard, getGiftCardIntent } from '@/gift-card/giftCardIntent';
@@ -193,12 +193,40 @@ describe('mobile native deep-link redirects', () => {
     expect(getChatInviteIntent()?.link).toBe(`cindy://chat-invite/${invitation}`);
   });
 
-  it('keeps the invitation out of router state, survives login, and clears on an account change', () => {
+  it('keeps the invitation out of router state, survives the first login, and clears on an account change', () => {
     expect(redirectSystemPath({ path: incoming, initial: true })).toBe('/shared-session');
     expect(getPendingSharedTaskInvitationIntent()).toMatchObject({ invitation, server: 'https://relay.example.test' });
+    invalidateMobileAuthOwnerForSwitch();
     setMobileAuthOwner('first');
     expect(getPendingSharedTaskInvitationIntent()).not.toBeNull();
     invalidateMobileAuthOwnerForSwitch();
+    expect(getPendingSharedTaskInvitationIntent()).toBeNull();
+  });
+
+  it('keeps the invitation when the first login fails, without extending its expiry', () => {
+    redirectSystemPath({ path: incoming, initial: true });
+    vi.advanceTimersByTime(10 * 60_000);
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner(null);
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner('first');
+    vi.advanceTimersByTime(5 * 60_000 - 1);
+    expect(getPendingSharedTaskInvitationIntent()).toMatchObject({ invitation });
+    vi.advanceTimersByTime(1);
+    expect(getPendingSharedTaskInvitationIntent()).toBeNull();
+  });
+
+  it.each([
+    ['switches to another account', () => undefined, 'second'],
+    ['signs out before another account signs in', () => setMobileAuthOwner(null), 'second'],
+    ['fails to switch and returns to the same account', () => undefined, 'first'],
+  ])('drops an invitation received while signed in when the user %s', (_label, leave, next) => {
+    setMobileAuthOwner('first');
+    redirectSystemPath({ path: incoming, initial: false });
+    expect(getPendingSharedTaskInvitationIntent()).toMatchObject({ invitation });
+    leave();
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner(next);
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
 
@@ -285,9 +313,10 @@ describe('mobile native deep-link redirects', () => {
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
 
-  it.each([true, false])('sends provider-share links to the computer-only notice without the token (initial=%s)', initial => {
+  it.each([true, false])('opens the provider share screen without exposing the token in the route (initial=%s)', initial => {
     for (const [path, link] of [
       [shareIncoming, shareWebLink],
+      [shareWebLink, shareWebLink],
       [shareIncoming.replace('cindy://', 'cindycn://'), shareWebLink + '?app=cindycn'],
       [shareIncoming.replace('cindy://', 'cindydev://'), shareWebLink + '?app=cindydev'],
       [shareIncoming.replace('cindy://', 'xdt-maker://'), shareWebLink],
@@ -319,7 +348,9 @@ describe('mobile native deep-link redirects', () => {
 
   it('forgets an unopened provider-share link after its lifetime or an account change', () => {
     redirectSystemPath({ path: shareIncoming, initial: true });
-    vi.advanceTimersByTime(5 * 60_000);
+    vi.advanceTimersByTime(PROVIDER_SHARE_LINK_TTL_MS - 1);
+    expect(peekProviderShareLinkIntentForTest()).toEqual({ link: shareWebLink });
+    vi.advanceTimersByTime(1);
     expect(peekProviderShareLinkIntentForTest()).toBeNull();
 
     setMobileAuthOwner('first');
@@ -428,6 +459,17 @@ describe('mobile native deep-link redirects', () => {
     })).toBe('/');
     expect(redirectSystemPath({
       path: '/expo-sharing?source=share-extension',
+      initial: false,
+    })).toBeNull();
+  });
+
+  it('intercepts incoming file:// URLs without routing to an unmatched screen', () => {
+    expect(redirectSystemPath({
+      path: 'file:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/report.pdf',
+      initial: true,
+    })).toBe('/');
+    expect(redirectSystemPath({
+      path: 'FILE:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/notes.md',
       initial: false,
     })).toBeNull();
   });

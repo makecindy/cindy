@@ -1,3 +1,4 @@
+import { SCHEDULE_STATUS_RANK } from '@cindy/maker-shared/schedule-model';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
@@ -15,6 +16,7 @@ import {
 import { makeFormFromSchedule } from './hooks/useScheduleForm';
 import { isUnknownRunNowOutcome } from './lib/runNowOutcome';
 import { cn } from '@/lib/utils';
+import { isEditableKeyboardTarget, isKeyboardLayerTarget } from '@/lib/editableKeyboardTarget';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -87,15 +89,9 @@ import {
   readPluginScheduleCreateIntent,
 } from './lib/pluginScheduleCreateIntent';
 
-const STATUS_RANK: Record<Schedule['status'], number> = {
-  active: 0,
-  expired: 0,
-  paused: 1,
-};
-
 function sortByStatusThenLastRun(list: ScopedSchedule[]): ScopedSchedule[] {
   return [...list].sort((a, b) => {
-    const r = STATUS_RANK[a.schedule.status] - STATUS_RANK[b.schedule.status];
+    const r = SCHEDULE_STATUS_RANK[a.schedule.status] - SCHEDULE_STATUS_RANK[b.schedule.status];
     if (r !== 0) return r;
     const aT = a.schedule.lastFiredAt ?? 0;
     const bT = b.schedule.lastFiredAt ?? 0;
@@ -127,13 +123,10 @@ const CLOSED_FORM_STATE: FormModalState = {
 };
 
 export function getFocusedScheduleStatusFilter(
-  schedules: readonly Pick<Schedule, 'id' | 'status'>[],
-  focusId: string | null,
+  focused: Pick<Schedule, 'status'> | undefined,
 ): StatusFilter | null {
-  if (!focusId) return null;
-  const focused = schedules.find((schedule) => schedule.id === focusId);
   if (!focused) return null;
-  return focused.status === 'paused' ? 'paused' : 'active';
+  return focused.status === 'expired' ? 'all' : focused.status;
 }
 
 export function SchedulerPage() {
@@ -245,7 +238,7 @@ export function SchedulerPage() {
 
   const closeForm = useCallback(() => {
     formHydrateSeqRef.current += 1;
-    setFormState(CLOSED_FORM_STATE);
+    setFormState((prev) => ({ ...prev, open: false }));
   }, []);
 
   const {
@@ -301,9 +294,8 @@ export function SchedulerPage() {
     const focused = matchFocusedItem(items);
     if (!focused) return;
     statusSyncedFocusKeyRef.current = focusCompositeKey;
-    const focusedStatusFilter: StatusFilter =
-      focused.schedule.status === 'paused' ? 'paused' : 'active';
-    if (statusFilter === 'all' || statusFilter === focusedStatusFilter) return;
+    const focusedStatusFilter = getFocusedScheduleStatusFilter(focused.schedule);
+    if (!focusedStatusFilter || statusFilter === 'all' || statusFilter === focusedStatusFilter) return;
     setStatusFilter(focusedStatusFilter);
   }, [focusId, items, matchFocusedItem, statusFilter, targetFocusDeviceId]);
 
@@ -407,11 +399,7 @@ export function SchedulerPage() {
 
   const filtered = useMemo(() => {
     let list = scopedByDir;
-    if (statusFilter === 'active') {
-      list = list.filter(
-        (item) => item.schedule.status === 'active' || item.schedule.status === 'expired',
-      );
-    } else if (statusFilter !== 'all') {
+    if (statusFilter !== 'all') {
       list = list.filter((item) => item.schedule.status === statusFilter);
     }
     const q = searchQuery.trim().toLowerCase();
@@ -429,7 +417,13 @@ export function SchedulerPage() {
     return list;
   }, [scopedByDir, searchQuery, statusFilter]);
 
+  const [pendingStatuses, setPendingStatuses] = useState<ReadonlyMap<string, Schedule['status']>>(() => new Map());
+  const togglingKeysRef = useRef(new Set<string>());
   const sorted = useMemo(() => sortByStatusThenLastRun(filtered), [filtered]);
+  const shownItems = useMemo(() => pendingStatuses.size === 0 ? sorted : sorted.map((item) => {
+    const status = pendingStatuses.get(item.key);
+    return status ? { ...item, schedule: { ...item.schedule, status } } : item;
+  }), [pendingStatuses, sorted]);
 
   useEffect(() => {
     if (sorted.length === 0) {
@@ -491,17 +485,19 @@ export function SchedulerPage() {
 
   const selectedSchedule = useMemo(() => {
     if (!selected) return null;
-    if (!selected.summaryOnly) return selected.schedule;
     const cacheKey = `${selected.key}:${selected.schedule.updatedAt}`;
-    return hydratedSelected?.cacheKey === cacheKey ? hydratedSelected.schedule : selected.schedule;
-  }, [hydratedSelected, selected]);
+    const schedule = selected.summaryOnly && hydratedSelected?.cacheKey === cacheKey
+      ? hydratedSelected.schedule : selected.schedule;
+    const status = pendingStatuses.get(selected.key);
+    return status ? { ...schedule, status } : schedule;
+  }, [hydratedSelected, pendingStatuses, selected]);
 
   const unreadRunCounts = useMultiDeviceScheduleUnreadRunCounts(items);
 
   const deviceSections = useMemo<TaskListDeviceSection[] | undefined>(() => {
     if (effectiveScope !== ALL_SCHEDULE_DEVICES) return undefined;
     const byDeviceKey = new Map<string, ScopedSchedule[]>();
-    for (const item of sorted) {
+    for (const item of shownItems) {
       const k = item.deviceId ?? LOCAL_SCHEDULE_DEVICE;
       const bucket = byDeviceKey.get(k);
       if (bucket) bucket.push(item);
@@ -539,7 +535,7 @@ export function SchedulerPage() {
       });
     }
     return sections;
-  }, [effectiveScope, localDevice, localError, localLoading, remoteDevices, sorted, t]);
+  }, [effectiveScope, localDevice, localError, localLoading, remoteDevices, shownItems, t]);
 
   const visualOrderKeys = useMemo(
     () =>
@@ -578,6 +574,16 @@ export function SchedulerPage() {
         return;
       }
       if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && visualOrderKeys.length > 0) {
+        if (
+          e.defaultPrevented ||
+          e.isComposing ||
+          isEditableKeyboardTarget(e.target) ||
+          isKeyboardLayerTarget(e.target) ||
+          isEditableKeyboardTarget(document.activeElement) ||
+          isKeyboardLayerTarget(document.activeElement)
+        ) {
+          return;
+        }
         e.preventDefault();
         const idx = selectedKey ? visualOrderKeys.indexOf(selectedKey) : -1;
         const nextIdx =
@@ -686,6 +692,7 @@ export function SchedulerPage() {
           formState.editingItem.deviceId,
           formState.editingItem.schedule.id,
           input,
+          formState.editingItem.schedule,
         );
         toast.success(t('scheduler.toast.updated'));
         void refreshDevice(formState.editingItem.deviceId);
@@ -743,14 +750,24 @@ export function SchedulerPage() {
         return;
       }
       const s = item.schedule;
+      if (togglingKeysRef.current.has(item.key)) return;
+      togglingKeysRef.current.add(item.key);
+      const showStatus = (status: Schedule['status'] | null) => setPendingStatuses((prev) => {
+        const next = new Map(prev);
+        if (status) next.set(item.key, status);
+        else next.delete(item.key);
+        return next;
+      });
       try {
+        showStatus(s.status === 'paused' ? 'active' : 'paused');
         if (s.status === 'paused') {
           await resumeScheduleOnDevice(item.deviceId, s.id);
-          void refreshDevice(item.deviceId);
+          await refreshDevice(item.deviceId);
           return;
         }
         const inflight = await getScheduleInflightCountOnDevice(item.deviceId, s.id).catch(() => 0);
         if (inflight > 0) {
+          showStatus(null);
           const ok = await confirm({
             title: t('scheduler.confirm.pause.title', { name: s.name }),
             description: t('scheduler.confirm.pause.withInflight', { count: inflight }),
@@ -758,13 +775,17 @@ export function SchedulerPage() {
             cancelText: t('scheduler.confirm.pause.cancel'),
           });
           if (!ok) return;
+          showStatus('paused');
         }
         await pauseScheduleOnDevice(item.deviceId, s.id);
-        void refreshDevice(item.deviceId);
+        await refreshDevice(item.deviceId);
       } catch (e) {
         toast.error(
           t('scheduler.toast.actionFailed', { error: e instanceof Error ? e.message : String(e) }),
         );
+      } finally {
+        togglingKeysRef.current.delete(item.key);
+        showStatus(null);
       }
     },
     [confirm, refreshDevice, t],
@@ -834,6 +855,10 @@ export function SchedulerPage() {
         const full = item.deviceId && item.summaryOnly
           ? await hydrateSchedule(item.deviceId, s)
           : s;
+        if (full.executionMode === 'script') {
+          toast.warning(t('scheduler.list.promote.script'));
+          return;
+        }
         await upsertProjectAutomationOnDevice(item.deviceId, {
           workingDir: s.workingDir,
           config: scheduleToProjectConfig(full, generateProjectScheduleId()),
@@ -1221,7 +1246,7 @@ export function SchedulerPage() {
           !isEmpty && (
             <div className={cn('flex h-full', isResizing && 'cursor-col-resize select-none')}>
               <TaskListPane
-                items={sorted}
+                items={shownItems}
                 showDeviceHeaders={effectiveScope === ALL_SCHEDULE_DEVICES}
                 deviceSections={deviceSections}
                 selectedKey={selectedKey}

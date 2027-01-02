@@ -40,4 +40,16 @@ describe("inline clipboard request validation", () => {
       ),
     ).toMatchObject({ inline: true, sync: true, version: "1" });
   });
+  it("accepts a clear only for a known version of a synced clipboard", () => {
+    const clear = { action: "clear", sync: true, version: "1" };
+    expect(parseClipboardContentRequest(clear, "lease")).toEqual({
+      op: "clipboardContent",
+      lease: "lease",
+      ...clear,
+    });
+    for (const change of [{ sync: false }, { version: undefined }])
+      expect(() =>
+        parseClipboardContentRequest({ ...clear, ...change }, "lease"),
+      ).toThrow("INVALID_REQUEST");
+  });
 });

@@ -1,5 +1,6 @@
 import type { Maker } from '@cindy/maker-core';
 import {
+  createBotBoundIdleReleaseCheck,
   createClaudeIdleReleaseWatcher,
   createIdleReleaseRuntimeClose,
   createOrdinaryIdleReleaseTaskCheck,
@@ -10,6 +11,7 @@ import {
   ORDINARY_PLUGIN_ENGINE_TASK_SQL,
   type ClaudeIdleReleaseDeps,
 } from '../../../desktop/src/main/maker-ipc/claudeIdleReleaseWatcher.ts';
+import { hasPendingImSessionInput } from '../../../desktop/src/main/im/shared/orchestrator.ts';
 import {
   createPiIdleReleaseCandidateQueries,
   createPiIdleReleaseClose,
@@ -70,16 +72,21 @@ export function createHostIdleRelease(deps: {
     || hasIdleReleaseQueuedWork(coordinator, id)
     || pendingCredentialSwitch(id);
 
+  const isOrdinaryTask = (sql: string) => createOrdinaryIdleReleaseTaskCheck(getDbClient, sql);
+  const isBotBound = createBotBoundIdleReleaseCheck(getDbClient);
+  const hasInFlightBotInput = (id: string) => hasPendingImSessionInput(id);
   const claude = createClaudeIdleReleaseWatcher({
     listSessions, getSession,
     readMinutes: deps.readClaudeMinutes,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CLAUDE_TASK_SQL),
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_CLAUDE_TASK_SQL),
+    isBotBound,
     hasPendingInput,
+    hasInFlightBotInput,
     isHostBusy: isHostBusyWithClaudeActivity,
     withLock: withSendToSessionLock,
     close,
     now: wall,
-    released: (sessionId, idleMs) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   const codex = createClaudeIdleReleaseWatcher({
@@ -87,8 +94,10 @@ export function createHostIdleRelease(deps: {
     listSessions, getSession,
     readMinutes: () => DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
     memoryPressure: deps.automaticMemoryPressure,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CODEX_TASK_SQL),
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_CODEX_TASK_SQL),
+    isBotBound,
     hasPendingInput,
+    hasInFlightBotInput,
     isHostBusy: (id) => deps.isTurnPendingCompletion(id)
       || deps.hasPendingInteraction(id)
       || hasIdleReleaseQueuedWork(coordinator, id)
@@ -96,7 +105,7 @@ export function createHostIdleRelease(deps: {
     withLock: withSendToSessionLock,
     close,
     now: wall,
-    released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   const pluginEngine = createClaudeIdleReleaseWatcher({
@@ -104,22 +113,25 @@ export function createHostIdleRelease(deps: {
     listSessions, getSession,
     readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
     memoryPressure: deps.automaticMemoryPressure,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    isBotBound,
     hasPendingInput,
+    hasInFlightBotInput,
     isHostBusy: (id) => deps.isTurnPendingCompletion(id)
       || deps.hasPendingInteraction(id)
       || hasIdleReleaseQueuedWork(coordinator, id)
       || pendingCredentialSwitch(id),
+    hasPendingInteraction: (id) => deps.hasPendingInteraction(id),
     withLock: withSendToSessionLock,
     close,
     now: wall,
-    released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   const pi = createPiIdleReleaseWatcher({
     closeSession: createPiIdleReleaseClose(makerPorts, withRehydrateCloseSuppressed),
     readIdleReleaseMinutes: () => DEFAULT_PI_IDLE_RELEASE_MINUTES,
-    ...createPiIdleReleaseCandidateQueries(getDbClient),
+    ...createPiIdleReleaseCandidateQueries(getDbClient, listSessions),
     getSession: (sessionId) => getSession(sessionId) ?? null,
     withSessionLock: withSendToSessionLock,
     hasPendingInput,
@@ -129,7 +141,7 @@ export function createHostIdleRelease(deps: {
     log,
   });
 
-  const orcaWorkerStore = createOrcaIdleReleaseWorkerStore(getDbClient);
+  const orcaWorkerStore = createOrcaIdleReleaseWorkerStore(getDbClient, listSessions);
   const closeOrcaWorkerRuntime = createOrcaIdleRuntimeClose({
     getSession: (id) => maker().getSession(id),
     closeSessionIfCurrent: makerPorts.closeSessionIfCurrent,

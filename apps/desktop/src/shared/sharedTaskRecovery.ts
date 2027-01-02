@@ -1,6 +1,8 @@
 import { isProviderSafetyRefusalError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { appNotRunningTarget, SHARED_TASK_APP_NOT_RUNNING_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { BREAKER_PROBE_BACKOFF_MAX_MS } from '@cindy/maker-shared/device-responsiveness';
 import { isQuotaExhaustedErrorMessage } from './providerErrors';
+import { remoteAppNotRunningI18nKey } from './remoteAppNotRunning';
 
 export const SHARED_TASK_RECOVERY_REASONS = [
   'offline', 'timeout', 'relay', 'denied', 'model', 'budget', 'capacity',
@@ -19,8 +21,9 @@ export function sharedTaskRecoveryI18nKey(error: unknown): string | null {
   const message = error instanceof Error ? error.message : typeof error === 'string'
     ? error : (error as { message?: unknown } | null)?.message;
   if (typeof message !== 'string') return null;
+  if (message.includes(SHARED_TASK_APP_NOT_RUNNING_MARKER)) return remoteAppNotRunningI18nKey(message);
   const reason = sharedTaskRecoveryReason(message);
-  return reason ? `sharedTaskRecovery.reason.${reason}` : null;
+  return reason ? remoteAppNotRunningI18nKey(message) ?? `sharedTaskRecovery.reason.${reason}` : null;
 }
 
 export function sharedTaskRecoveryFor(message: string, agentDeviceId?: string | null): SharedTaskRecoveryReason | undefined {
@@ -35,7 +38,7 @@ export function sharedTaskRecoveryFor(message: string, agentDeviceId?: string | 
     case 'REMOTE_AGENT_OFFLINE': return 'offline';
     case 'REMOTE_AGENT_ACCESS_DENIED': return 'denied';
   }
-  if (/\[REMOTE_AGENT_(?:GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED)\]/.test(message)) return undefined;
+  if (/\[REMOTE_AGENT_(?:GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED|MEMBER_TOKEN_LIMIT_PAUSED|OWNER_TOKEN_LIMIT_PAUSED)\]/.test(message)) return undefined;
   if (isQuotaExhaustedErrorMessage(message)) return 'budget';
   if (!/\[(?:REMOTE_AGENT_(?:UNAVAILABLE|BUSY|PEER_TOO_OLD|GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED|PROVIDER_NOT_ALLOWED)|DEVICE_OFFLINE|TIMEOUT|INVOKE_TIMEOUT|NOT_CONNECTED|DEVICE_UNRESPONSIVE|ACCESS_REVOKED|REMOTE_DISABLED|LINK_CLOSED)\]/.test(message)) return undefined;
   return sharedTaskFailureReason(message);
@@ -80,7 +83,9 @@ export function sharedTaskRecoveryError(stage: SharedTaskRecoveryStage, reason: 
     'NOT_CONNECTED', 'LINK_NOT_OPEN', 'LINK_CLOSED', 'PEER_RESET',
     'ACCESS_REVOKED', 'PERMISSION_DENIED', 'REMOTE_DISABLED', 'UNAUTHORIZED',
   ].includes(sourceCode) ? sourceCode : undefined;
-  const diagnostic = safeSourceCode ? ` [SHARED_TASK_CODE_${safeSourceCode}]` : '';
+  const executorAppNotRunning = (stage === 'executor' || stage === 'capability') && appNotRunningTarget(source) !== null;
+  const diagnostic = executorAppNotRunning ? ` ${SHARED_TASK_APP_NOT_RUNNING_MARKER}`
+    : safeSourceCode ? ` [SHARED_TASK_CODE_${safeSourceCode}]` : '';
   const error = Object.assign(new Error(`[${code}] [SHARED_TASK_RECOVERY_${reason}] [SHARED_TASK_STAGE_${stage}]${diagnostic} Shared task recovery failed`), { code });
   if (source !== undefined) {
     Object.defineProperty(error, 'cause', { value: Object.freeze({
@@ -146,7 +151,7 @@ export function readStartupReplayScope(error: unknown): StartupBootstrapReplaySc
   return undefined;
 }
 
-const REMOTE_STARTUP_TERMINAL_CODE = /\[(?:ACCESS_REVOKED|PERMISSION_DENIED|REMOTE_DISABLED|UNAUTHORIZED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_ACCOUNT_CHANGED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)|REMOTE_AGENT_BUSY|REMOTE_AGENT_PEER_TOO_OLD|PEER_TOO_OLD|VERSION_MISMATCH|PRECONDITION_FAILED|SUBSCRIPTION_ACCOUNT_(?:UNAVAILABLE|LOGIN_REQUIRED|LIMITED)|REMOTE_AGENT_RESUME_UNAVAILABLE|REMOTE_AGENT_GROUP_USAGE_LIMIT|REMOTE_AGENT_MEMBER_BUDGET_PAUSED|REMOTE_AGENT_INVALID)\]/;
+const REMOTE_STARTUP_TERMINAL_CODE = /\[(?:ACCESS_REVOKED|PERMISSION_DENIED|REMOTE_DISABLED|UNAUTHORIZED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_ACCOUNT_CHANGED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)|REMOTE_AGENT_BUSY|REMOTE_AGENT_PEER_TOO_OLD|PEER_TOO_OLD|VERSION_MISMATCH|PRECONDITION_FAILED|SUBSCRIPTION_ACCOUNT_(?:UNAVAILABLE|LOGIN_REQUIRED|LIMITED)|REMOTE_AGENT_RESUME_UNAVAILABLE|REMOTE_AGENT_GROUP_USAGE_LIMIT|REMOTE_AGENT_GROUP_COOLING|REMOTE_AGENT_MEMBER_BUDGET_PAUSED|REMOTE_AGENT_INVALID)\]/;
 
 const REMOTE_STARTUP_TRANSIENT_CODE = /\[(?:DEVICE_OFFLINE|LINK_CLOSED|LINK_NOT_OPEN|NOT_CONNECTED|NOT_SENT|PEER_RESET|TIMEOUT|INVOKE_TIMEOUT|LINK_TIMEOUT|DEVICE_UNRESPONSIVE|REMOTE_AGENT_OFFLINE|REMOTE_AGENT_TIMEOUT|REMOTE_AGENT_UNRESPONSIVE|REMOTE_AGENT_SHARE_UNAVAILABLE|AGENT_NET_SOCKET_CLOSED|AGENT_NET_SESSION_CLOSED|NATIVE_CONNECTION_CLOSED|NATIVE_CONNECT_TIMEOUT)\]/;
 

@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { AttachedFile } from '@/lib/fileTypes';
 import {
+  botGroupAttachmentPreview,
   botGroupAttachmentScope,
   botGroupAttachmentSignature,
+  prepareBotGroupAttachmentsForSend,
   refreshPendingBotGroupAttachments,
   botGroupAttachmentRows,
   toBotGroupAttachmentInputs,
@@ -111,6 +113,19 @@ describe('botGroupAttachments', () => {
       });
       expect(order(botGroupAttachmentRows(view)).map((entry) => entry.split(':')[0])).toEqual(['0', '1', '2', '3', '4']);
     }
+  });
+
+  it('never displays virtual clipboard paths as file chips', () => {
+    const path = 'clipboard://paste-1';
+    const preview = botGroupAttachmentPreview(attached({ path }));
+    expect(preview.path).toBeNull();
+    expect(order(botGroupAttachmentRows([{ ...preview, path }]))).toEqual(['f1:unavailable']);
+  });
+
+  it.each([undefined, '!', ' '])('rejects unusable clipboard bytes without retry: %s', async base64 => {
+    const file = attached({ path: 'clipboard://paste-1', base64 });
+    await expect(prepareBotGroupAttachmentsForSend([file], 'bot-group:g1'))
+      .rejects.toMatchObject({ retryable: false });
   });
 });
 

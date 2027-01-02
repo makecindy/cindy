@@ -1747,6 +1747,22 @@ import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";`,
         ]),
     },
   ],
+  'extension/src/browser-control-state.ts': [
+    {
+      desc: 'expose live state to the synchronous Windows ownership boundary',
+      transform: (source) => applyExactReplacements(source, [[
+        `type BrowserControlOwner = "server" | "service";`,
+        `import { configureWindowsChromeHandoff } from "../../../shim/windows-chrome-handoff.js";
+import { refreshResolvedBrowserConfigFromDisk } from "./browser/resolved-config-refresh.js";
+
+configureWindowsChromeHandoff(getBrowserControlState, current => {
+  refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
+});
+
+type BrowserControlOwner = "server" | "service";`,
+      ]]),
+    },
+  ],
   'extension/src/browser/local-dispatch.runtime.ts': [
     {
       desc: 'verify adopted Windows Chrome before dispatching CDP operations',
@@ -1757,12 +1773,8 @@ import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";`,
   createBrowserControlContext,
   startBrowserControlServiceFromConfig,
 } from "./control-service.js";`,
-            `import {
-  assertWindowsChromeHandoff,
-  onWindowsChromeHandoffRevoked,
-  type WindowsChromeProxyGuard,
-} from "../../../../shim/managed-chrome-ownership.js";
-import { getBrowserControlState } from "../browser-control-state.js";
+            `import { assertManagedChromeProfileOwnership } from "../../../../shim/windows-chrome-handoff.js";
+export { createWindowsChromeProxyGuard, assertManagedChromeProfileOwnership } from "../../../../shim/windows-chrome-handoff.js";
 import {
   createBrowserControlContext,
   startBrowserControlServiceFromConfig,
@@ -1770,48 +1782,7 @@ import {
           ],
           [
             `/** Dispatch one browser-control request through the local in-process router. */`,
-            `import { refreshResolvedBrowserConfigFromDisk } from "./resolved-config-refresh.js";
-import { readRequestedBrowserProfileName } from "./routes/utils.js";
-
-function resolveWindowsChromeHandoff(profileName?: string) {
-  const state = getBrowserControlState();
-  const profile = profileName ?? state?.resolved.defaultProfile;
-  const handoff = profile === undefined ? undefined : state?.profiles.get(profile)?.running?.windowsHandoff;
-  if (!profile || !handoff) return undefined;
-  const isCurrent = () => {
-    const current = getBrowserControlState()?.profiles.get(profile);
-    return current?.running?.windowsHandoff === handoff && !current.reconcile;
-  };
-  return { profile, handoff, isCurrent };
-}
-
-async function assertWindowsChromeBindingOwnership(
-  binding: NonNullable<ReturnType<typeof resolveWindowsChromeHandoff>>,
-): Promise<void> {
-  const current = getBrowserControlState();
-  if (current && binding.isCurrent()) {
-    refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
-  }
-  await assertWindowsChromeHandoff(binding.handoff, binding.profile, binding.isCurrent);
-}
-
-export async function assertManagedChromeProfileOwnership(profileName?: string): Promise<void> {
-  const binding = resolveWindowsChromeHandoff(profileName);
-  if (binding) await assertWindowsChromeBindingOwnership(binding);
-}
-
-export function createWindowsChromeProxyGuard(profileName?: string): WindowsChromeProxyGuard | undefined {
-  const binding = resolveWindowsChromeHandoff(profileName);
-  if (!binding) return undefined;
-  const { handoff, isCurrent } = binding;
-  const isRevoked = () => handoff.revoked === true || !isCurrent();
-  return {
-    assertOwnership: () => assertWindowsChromeBindingOwnership(binding),
-    onRevoked: (listener) => onWindowsChromeHandoffRevoked(handoff, listener),
-    isRevoked,
-    close: async () => !isRevoked() && await handoff.close(),
-  };
-}
+            `import { readRequestedBrowserProfileName } from "./routes/utils.js";
 
 /** Dispatch one browser-control request through the local in-process router. */`,
           ],
@@ -1953,7 +1924,7 @@ export function getProfileContext(
         ]),
     },
     {
-      desc: 'register verified Windows Chrome before using the managed route',
+      desc: 'verify Windows launch ownership and retire failed managed Chrome restarts',
       transform: (source) =>
         applyExactReplacements(source, [
           [
@@ -2003,34 +1974,85 @@ type AvailabilityDeps = {`,
             `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
     attachRunning(relaunched);
 
-    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {`,
-            `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
-    if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
-
-    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {`,
-          ],
-          [
-            `      recordManagedLaunchFailure(profileState, err);
-      throw err;
-    }
-    resetManagedLaunchFailure(profileState);
-  };`,
-            `      if (relaunched.confirmWindowsLaunch) await stopOpenClawChrome(relaunched).catch(() => {});
+    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {
+      const err = new Error(
+        \`Chrome CDP websocket for profile "\${profile.name}" is not reachable after restart. \${await describeCdpFailure(
+          PROFILE_POST_RESTART_WS_TIMEOUT_MS,
+        )}\`,
+      );
       recordManagedLaunchFailure(profileState, err);
       throw err;
     }
-    if (relaunched.confirmWindowsLaunch) {
-      try {
+    resetManagedLaunchFailure(profileState);`,
+            `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
+    try {
+      assertRecoveryOwner(null);
+      if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
+      if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {
+        throw new Error(
+          \`Chrome CDP websocket for profile "\${profile.name}" is not reachable after restart. \${await describeCdpFailure(
+            PROFILE_POST_RESTART_WS_TIMEOUT_MS,
+          )}\`,
+        );
+      }
+      assertRecoveryOwner(relaunched);
+      if (relaunched.confirmWindowsLaunch) {
         await relaunched.confirmWindowsLaunch();
         attachRunning(relaunched);
-      } catch (err) {
-        await stopOpenClawChrome(relaunched).catch(() => {});
-        recordManagedLaunchFailure(profileState, err);
-        throw err;
       }
-    }
-    resetManagedLaunchFailure(profileState);
-  };`,
+      resetManagedLaunchFailure(profileState);
+    } catch (err) {
+      await stopOpenClawChrome(relaunched).catch(() => {});
+      if (ownsProfile() && (!profileState.running || profileState.running === relaunched)) {
+        if (profileState.running === relaunched) setProfileRunning(null);
+        recordManagedLaunchFailure(profileState, err);
+      }
+      throw err;
+    }`,
+          ],
+        ]),
+    },
+    {
+      desc: 'retry transient local macOS CDP failures before replacing a managed browser',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `      if (profileState.running?.pid === running.pid) {`,
+            `      if (profileState.running === running) {`,
+          ],
+          [
+            `    const httpReachable = await isHttpReachable();`,
+            `    const managedMac = process.platform === "darwin" && !remoteCdp && !attachOnly
+      ? profileState.running : null;
+    const ownsProfile = () => opts.getState() === current && current.profiles.get(profile.name) === profileState;
+    const assertRecoveryOwner = (...allowed: ProfileRuntimeState["running"][]) => {
+      if (managedMac && (!ownsProfile() || profileState.reconcile || !allowed.includes(profileState.running))) {
+        throw new BrowserProfileUnavailableError("Managed browser changed during recovery.");
+      }
+    };
+    const httpReachable = await isHttpReachable();`,
+          ],
+          [
+            `    if (!httpReachable) {`,
+            `    if (!httpReachable && !managedMac) {`,
+          ],
+          [
+            `    if (await isReachable()) {`,
+            `    const ready = (httpReachable && await isReachable()) ||
+      (managedMac && await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS));
+    assertRecoveryOwner(managedMac);
+    if (ready) {`,
+          ],
+          [
+            `    await stopOpenClawChrome(profileState.running);
+    setProfileRunning(null);
+
+    const relaunched`,
+            `    await stopOpenClawChrome(profileState.running);
+    assertRecoveryOwner(managedMac, null);
+    setProfileRunning(null);
+
+    const relaunched`,
           ],
         ]),
     },
@@ -2202,6 +2224,49 @@ type AvailabilityDeps = {`,
       }
       const remainingMs = timeoutMs - (Date.now() - start);
       if (remainingMs <= 0) break;`,
+    },
+    {
+      desc: 'wait briefly for managed Chrome process exit after SIGKILL',
+      find: `    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // ignore
+    }`,
+      replace: `    let killed = false;
+    try {
+      killed = proc.kill("SIGKILL") !== false;
+    } catch {
+      killed = false;
+    }
+    if (killed && proc.exitCode == null && proc.signalCode == null) {
+      const killWaitCapMs = 1_000;
+      const killStart = Date.now();
+      await new Promise<void>((resolve) => {
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined) clearTimeout(timer);
+          proc.off?.("exit", finish);
+          resolve();
+        };
+        const poll = () => {
+          if (proc.exitCode != null || proc.signalCode != null) {
+            finish();
+            return;
+          }
+          const remaining = killWaitCapMs - (Date.now() - killStart);
+          if (remaining <= 0) {
+            finish();
+            return;
+          }
+          timer = setTimeout(poll, Math.max(1, Math.min(50, remaining)));
+        };
+        proc.once?.("exit", finish);
+        poll();
+      });
+    }`,
     },
     {
       desc: 'start headed automation Chrome without a foreground window while preserving macOS Quit',
@@ -3102,6 +3167,7 @@ import {
 
   const localStatePath`,
             `  const startedAt = Date.now();
+  const WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS = 5_000;
   const windowsProcessControl = getWindowsChromeProcessControl();
   const verifyWindowsHandoff = async (
     startup: Awaited<ReturnType<typeof spawnOnce>>,
@@ -3129,7 +3195,7 @@ import {
     return {
       listener,
       verify: async () => sameListener(await findChromeListenerBefore(
-        windowsProcessControl, launch, Date.now() + 5_000,
+        windowsProcessControl, launch, Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
       )),
       close: () => windowsProcessControl.close(launch, listener),
     };
@@ -3153,7 +3219,10 @@ import {
             ))) break;
             await startup.delay(Math.max(0, Math.min(CHROME_BOOTSTRAP_PREFS_POLL_MS, deadline - Date.now())));
           }
-          const handoff = await verifyWindowsHandoff(startup, deadline);
+          const handoff = await verifyWindowsHandoff(
+            startup,
+            Math.max(deadline, Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS),
+          );
           if (!(await handoff.close())) {
             throw new Error("Windows Chrome profile bootstrap could not be torn down safely.");
           }
@@ -3193,8 +3262,15 @@ import {
 
       return {
         pid,`,
-            `      const windowsHandoff = isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)
-        ? await verifyWindowsHandoff(startup, readyDeadline)
+            `      const launchVerifyTimeoutMs = Math.min(
+        WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
+        resolved.localLaunchTimeoutMs ?? CHROME_LAUNCH_READY_WINDOW_MS,
+      );
+      const windowsHandoff = isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)
+        ? await verifyWindowsHandoff(
+            startup,
+            Math.max(readyDeadline, Date.now() + launchVerifyTimeoutMs),
+          )
         : undefined;
       const running: RunningChrome = {
         pid: windowsHandoff?.listener.pid ?? proc.pid ?? -1,`,
@@ -3215,7 +3291,11 @@ import {
       if (windowsProcessControl) {
         running.confirmWindowsLaunch = async () => {
           if (isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)) {
-            const handoff = await verifyWindowsHandoff(startup, readyDeadline, running.windowsHandoff?.listener);
+            const handoff = await verifyWindowsHandoff(
+              startup,
+              Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
+              running.windowsHandoff?.listener,
+            );
             running.pid = handoff.listener.pid;
             running.windowsHandoff = handoff;
           } else if (proc.exitCode !== null || proc.signalCode !== null) {

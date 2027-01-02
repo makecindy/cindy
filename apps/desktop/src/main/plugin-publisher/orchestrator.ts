@@ -73,16 +73,23 @@ export interface PluginPublisherOrchestratorDeps {
 }
 
 export interface PluginPublisherSourceBinding {
+  preparedAudience?: {
+    context: Extract<PublisherAudienceContext, { kind: 'editable' }>;
+    expectedVisibilityRevision: string;
+    explicit: boolean;
+  };
   network?: Pick<PluginPublisherOrchestratorDeps, 'identity' | 'api' | 'audienceContext'>;
   assertCurrent?: () => void;
   manifestId: string;
   packageSha256: string;
   onTerminal?: () => void | Promise<void>;
+  onProgress?: (progress: PluginPublisherProgress) => void;
 }
 
 interface TransferRecord {
   api: PluginPublisherApi;
   assertCurrent?: () => void;
+  onProgress?: (progress: PluginPublisherProgress) => void;
   transferId: string;
   uploadId: string | null;
   filePath: string;
@@ -211,6 +218,7 @@ export class PluginPublisherOrchestrator {
     };
     const record: TransferRecord = {
       assertCurrent: extras?.sourceBinding?.assertCurrent,
+      onProgress: extras?.sourceBinding?.onProgress,
       api: extras?.sourceBinding?.network?.api ?? this.deps.api,
       transferId,
       uploadId: null,
@@ -276,7 +284,7 @@ export class PluginPublisherOrchestrator {
   }
 
   private emit(record: TransferRecord): void {
-    this.deps.onProgress?.(record.progress);
+    (record.onProgress ?? this.deps.onProgress)?.(record.progress);
   }
 
   private update(record: TransferRecord, patch: Partial<PluginPublisherProgress>): void {
@@ -343,6 +351,7 @@ export class PluginPublisherOrchestrator {
   ): Promise<void> {
     const signal = record.controller.signal;
     let handle: fsPromises.FileHandle | null = null;
+    const preparedAudience = sourceBinding?.preparedAudience;
     let pendingConfirmationHeld = false;
     try {
       if (!isPathSafeForPublish(record.filePath)) {
@@ -401,12 +410,10 @@ export class PluginPublisherOrchestrator {
         totalBytes: stat.size,
       });
       const audienceLookup = (sourceBinding?.network ?? this.deps).audienceContext;
-      const audienceContext = audienceLookup
-        ? await audienceLookup(
-          { ghostId: inspected.ghostId, orgSlug: identity.orgSlug, ...(audienceHint ? { hint: audienceHint } : {}) },
-          signal,
-        )
-        : null;
+      const audienceContext = preparedAudience?.context ?? await audienceLookup?.(
+        { ghostId: inspected.ghostId, orgSlug: identity.orgSlug, ...(audienceHint ? { hint: audienceHint } : {}) },
+        signal,
+      ) ?? null;
       if (signal.aborted || !sameActiveAppSessionOwner(record.owner, this.owner())) {
         this.update(record, { stage: 'cancelled', message: cancelMessage(false) });
         return;
@@ -438,11 +445,12 @@ export class PluginPublisherOrchestrator {
         this.fail(record, 'AUDIENCE_INTENT_UNAVAILABLE', BLOCKED_AUDIENCE_MESSAGES[audienceContext.reason]);
         return;
       }
-      if (!decision.confirmed || signal.aborted) {
+      if (!decision.confirmed || signal.aborted || (preparedAudience && !decision.visibilityAudience)) {
+        const cancelled = signal.aborted || decision.cancelled;
         this.update(record, {
-          stage: signal.aborted ? 'cancelled' : 'failed',
-          errorCode: signal.aborted ? null : 'CONFIRM_UNAVAILABLE',
-          message: signal.aborted
+          stage: cancelled ? 'cancelled' : 'failed',
+          errorCode: cancelled ? null : 'CONFIRM_UNAVAILABLE',
+          message: cancelled
             ? cancelMessage(record.uploadId !== null)
             : '请在 Cindy 窗口内重试',
         });
@@ -450,7 +458,7 @@ export class PluginPublisherOrchestrator {
       }
       let visibilityAudience: ReturnType<typeof audienceToSend>;
       try {
-        visibilityAudience = audienceToSend(audienceContext, decision);
+        visibilityAudience = audienceToSend(audienceContext, decision, preparedAudience?.explicit);
       } catch (error) {
         if (error instanceof PublisherAudienceInvalidError) {
           this.fail(record, 'INVALID_PARAMS', '可见范围无效，请重新选择');
@@ -485,6 +493,7 @@ export class PluginPublisherOrchestrator {
             sizeBytes: digest.sizeBytes,
             sha256: digest.sha256,
             ...(visibilityAudience ? { visibilityAudience } : {}),
+            ...(visibilityAudience && preparedAudience ? { expectedVisibilityRevision: preparedAudience.expectedVisibilityRevision } : {}),
           });
         } catch (error) {
           if (isUnsupportedPrepareEndpoint(error)) {

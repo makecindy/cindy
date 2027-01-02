@@ -196,10 +196,15 @@ static int key_code(const char *name) {
       {"ArrowDown", KEY_DOWN},
       {"ArrowLeft", KEY_LEFT},
       {"ArrowRight", KEY_RIGHT},
+      {"CapsLock", KEY_CAPSLOCK},
       {"ShiftLeft", KEY_LEFTSHIFT},
+      {"ShiftRight", KEY_RIGHTSHIFT},
       {"ControlLeft", KEY_LEFTCTRL},
+      {"ControlRight", KEY_RIGHTCTRL},
       {"AltLeft", KEY_LEFTALT},
+      {"AltRight", KEY_RIGHTALT},
       {"MetaLeft", KEY_LEFTMETA},
+      {"MetaRight", KEY_RIGHTMETA},
       {"Minus", KEY_MINUS},
       {"Equal", KEY_EQUAL},
       {"BracketLeft", KEY_LEFTBRACE},
@@ -461,7 +466,7 @@ static bool batch(const char *line, size_t size, bool apply) {
       }
   // A validated X11 command owns a fresh six-second execution budget; idle
   // time since the previous heartbeat must not eat its two client-fence waits.
-  if (ok && apply && use_x11) alarm(6);
+  if (ok && apply && (use_x11 || use_gnome)) alarm(6);
   if (ok && apply)
     for (size_t i = 0; i < json_object_array_length(array) && !stopping; i++)
       if (!event(json_object_array_get_idx(array, i), true)) {

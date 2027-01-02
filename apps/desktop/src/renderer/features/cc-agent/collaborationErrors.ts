@@ -1,3 +1,4 @@
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
@@ -36,6 +37,7 @@ export function remoteWorkerProjectFailure(err: unknown, options: WorkerProjectO
 interface CollaborationStartErrorOptions {
   continueAsSingleSession?: boolean;
   remoteDevice?: boolean;
+  executionDeviceName?: string;
 }
 
 const ACTIONABLE_COLLABORATION_ERROR_CODES = new Set([
@@ -55,11 +57,17 @@ export function getCollaborationStartErrorMessage(
   const accessRevoked = ipcError?.code === 'DEVICE_LINK_ACCESS_REVOKED';
   const recoveryKey = sharedTaskRecoveryI18nKey(err);
   const limitKey = remoteAgentLimitErrorKey(err);
+  const appNotRunningKey = remoteAppNotRunningI18nKey(err);
+  const workdirError = ipcError?.code.startsWith('REMOTE_WORKDIR_')
+    ? executionDeviceErrorMessage(err, t, options.executionDeviceName, undefined)
+    : null;
   const base = (() => {
+    if (workdirError) return workdirError;
     if (accessRevoked) return t('settings.remoteControl.accessRevokedByPeer');
     if (err instanceof RemoteWorkerProjectCapabilityError) return t('orca.workerProject.remoteUnsupported');
     if (recoveryKey) return t(recoveryKey);
     if (limitKey) return t(limitKey);
+    if (appNotRunningKey) return t(appNotRunningKey);
     if (options.remoteDevice && ipcError?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
       return t('newChat.collaboration.unsupportedRemoteHint');
     }
@@ -77,7 +85,7 @@ export function getCollaborationStartErrorMessage(
         : 'newChat.collaboration.startFailed',
     );
   })();
-  if (options.continueAsSingleSession && (options.remoteDevice || accessRevoked || recoveryKey || limitKey)) {
+  if (options.continueAsSingleSession && (options.remoteDevice || accessRevoked || recoveryKey || limitKey || workdirError)) {
     return `${base}${t('newChat.collaboration.remoteContinueNotice')}`;
   }
   return base;

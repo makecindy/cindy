@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "cloud-login-window:dispatch",
+  "row": "| `cloud-login-window:dispatch` | invoke | contract | — | 0 | `cloud-settings-client/runtime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

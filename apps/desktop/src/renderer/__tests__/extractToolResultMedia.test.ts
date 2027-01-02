@@ -1,9 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   extractAnchorCardId,
+  extractGhostCardId,
   extractToolResultMedia,
   extractToolResultImageUrls,
 } from '@/components/chat/AgentActionRow';
+import {
+  TOOL_RESULT_PERSIST_CONTENT_LIMIT,
+  compactToolCardResult,
+} from '../../shared/toolResultPersistCap';
 
 describe('extractAnchorCardId', () => {
   it('提取顶层 xdt_anchor_card_id(非空 string 才认)', () => {
@@ -271,5 +276,72 @@ describe('extractToolResultMedia', () => {
       ],
     });
     expect(extractToolResultMedia(r)[0].modelFile).toBeUndefined();
+  });
+
+  it('extracts image, video, audio, and plugin card metadata after presentation-preserving compaction', () => {
+    const padding = '图'.repeat(3000);
+    const imgUrl = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const vidUrl = `cindy-media://blobs/${'2'.repeat(64)}.mp4`;
+    const audUrl = `cindy-media://blobs/${'3'.repeat(64)}.mp3`;
+    const trackUrl = `cindy-media://blobs/${'4'.repeat(64)}.mp3`;
+
+    const compactedImg = compactToolCardResult(
+      JSON.stringify({ ok: true, xdt_image_urls: [imgUrl], output: padding }),
+      TOOL_RESULT_PERSIST_CONTENT_LIMIT,
+      { ok: true },
+      true,
+    )!;
+    const compactedVid = compactToolCardResult(
+      JSON.stringify({ ok: true, xdt_video_urls: [vidUrl], output: padding }),
+      TOOL_RESULT_PERSIST_CONTENT_LIMIT,
+      { ok: true },
+      true,
+    )!;
+    const compactedAud = compactToolCardResult(
+      JSON.stringify({ ok: true, xdt_audio_urls: [audUrl], output: padding }),
+      TOOL_RESULT_PERSIST_CONTENT_LIMIT,
+      { ok: true },
+      true,
+    )!;
+    const compactedTrack = compactToolCardResult(
+      JSON.stringify({
+        ok: true,
+        xdt_audio_tracks: [
+          {
+            kind: 'music',
+            xdt_audio_url: trackUrl,
+            title: 'Archived Song',
+            tags: 'lofi',
+            lyrics: '',
+            duration_seconds: 18,
+          },
+        ],
+        output: padding,
+      }),
+      TOOL_RESULT_PERSIST_CONTENT_LIMIT,
+      { ok: true },
+      true,
+    )!;
+    const compactedCard = compactToolCardResult(
+      JSON.stringify({
+        ok: true,
+        xdt_card_id: 'card-archived-1',
+        xdt_anchor_card_id: 'anchor-archived-1',
+        xdt_card_turn_end: true,
+        output: padding,
+      }),
+      TOOL_RESULT_PERSIST_CONTENT_LIMIT,
+      { ok: true },
+      true,
+    )!;
+
+    expect(extractToolResultMedia(compactedImg)).toMatchObject([{ kind: 'image', url: imgUrl }]);
+    expect(extractToolResultMedia(compactedVid)).toMatchObject([{ kind: 'video', url: vidUrl }]);
+    expect(extractToolResultMedia(compactedAud)).toMatchObject([{ kind: 'audio', url: audUrl }]);
+    expect(extractToolResultMedia(compactedTrack)).toMatchObject([
+      { kind: 'audio', url: trackUrl, audioTrack: expect.objectContaining({ title: 'Archived Song' }) },
+    ]);
+    expect(extractGhostCardId(compactedCard)).toBe('card-archived-1');
+    expect(extractAnchorCardId(compactedCard)).toBe('anchor-archived-1');
   });
 });

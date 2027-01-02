@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { prCheckRerunFixture } from '@cindy/maker-shared/fixtures';
 
 const h = vi.hoisted(() => ({
   accountGeneration: 1,
@@ -263,19 +264,8 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
     });
   });
 
-  it('SessionPrDetailsBody seeds cached PrDetails on frame 0 when reopened and clears on relay switch', async () => {
-    const githubReadResponse = (args: unknown[]) => {
-      const [{ args: request }] = args as [{ args: { kind: string } }];
-      const items = request.kind === 'checks'
-        ? [{ id: 'run-1', name: 'ci/unit', status: 'COMPLETED', conclusion: 'SUCCESS' }]
-        : [{ author: { login: 'bob' }, state: 'APPROVED' }];
-      return { ok: true, items, has_more: false };
-    };
-    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) =>
-      githubReadResponse(args),
-    );
-
-    const row: HomeSessionPrInfo = {
+  function prRow(total: number, failed: number, headSha?: string): HomeSessionPrInfo {
+    return {
       ref: {
         id: 'pr-77',
         url: 'https://github.com/acme/cindy/pull/77',
@@ -295,10 +285,14 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
         prNumber: 77,
         status: 'open',
         title: 'Fix mobile cache fluidity',
+        headSha,
+        checks: { total, passed: total - failed, failed, pending: 0, skipped: 0 },
         observedAt: 1000,
       } as unknown as HomeSessionPrInfo['status'],
     };
+  }
 
+  async function renderDetails(row: HomeSessionPrInfo) {
     const container = document.createElement('div');
     root = createRoot(container);
     await act(async () => {
@@ -311,7 +305,53 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
         }),
       );
     });
+    return container;
+  }
+
+  it.each([[101, 100], [1, 1]] as const)('counts effective checks after a same-head rerun with %i raw rows', async (total, effective) => {
+    const { headSha, page } = prCheckRerunFixture(total);
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const [{ args: request }] = args as [{ args: Parameters<typeof page>[0] }];
+      return page(request);
+    });
+    const container = await renderDetails(prRow(total, 1, headSha));
+    expect(container.textContent?.match(/session\.githubPrs\.details\.passed/g)).toHaveLength(effective);
+    expect(container.textContent).toContain('session.githubPrs.details.checks · ' + effective);
+    expect(container.textContent).not.toContain('session.githubPrs.details.notPassed');
+  });
+
+  it('keeps the aggregate when GitHub denies access to the checks', async () => {
+    h.invoke.mockRejectedValue(new Error('GITHUB_READ_FORBIDDEN'));
+    const container = await renderDetails(prRow(4, 2));
+    expect(h.invoke).toHaveBeenCalled();
+    expect(container.textContent).toContain('session.githubPrs.details.checks · 4');
+    expect(container.textContent).toContain('2 session.githubPrs.details.notPassed');
+    expect(container.textContent).not.toContain('session.githubPrs.details.failed');
+  });
+
+  it('SessionPrDetailsBody seeds cached PrDetails on frame 0 when reopened and clears on relay switch', async () => {
+    const githubReadResponse = (args: unknown[]) => {
+      const [{ args: request }] = args as [{ args: { kind: string } }];
+      const items = request.kind === 'checks'
+        ? [
+            { id: 'run-1', name: 'ci/unit', status: 'COMPLETED', conclusion: 'SUCCESS' },
+            { id: 'run-2', name: 'ci/host', status: 'COMPLETED', conclusion: 'CANCELLED' },
+            { id: 'run-3', name: 'ci/test', status: 'COMPLETED', conclusion: 'TIMED_OUT' },
+          ]
+        : [{ author: { login: 'bob' }, state: 'APPROVED' }];
+      return { ok: true, items, has_more: false };
+    };
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) =>
+      githubReadResponse(args),
+    );
+
+    const row = prRow(4, 3);
+    const container = await renderDetails(row);
     expect(container.textContent).toContain('ci/unit');
+    expect(container.textContent).toContain('session.githubPrs.details.checks · 4');
+    expect(container.textContent).toContain('3 session.githubPrs.details.notPassed');
+    expect(container.textContent).toContain('session.githubPrs.details.cancelled');
+    expect(container.textContent).toContain('session.githubPrs.details.timedOut');
 
     await act(async () => {
       root.unmount();
@@ -355,6 +395,8 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
       );
     });
     expect(relayContainer.textContent).not.toContain('ci/unit');
+    expect(relayContainer.textContent).toContain('3 session.githubPrs.details.notPassed');
+    expect(relayContainer.textContent).not.toContain('plugins.prStatus.checksFailed');
     pending.resolve({ ok: true, items: [], has_more: false });
     pendingAfterRelay.resolve({ ok: true, items: [], has_more: false });
   });

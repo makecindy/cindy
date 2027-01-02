@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useEffect, useState } from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { useRightSidebarMaximizeEscape } from '@/components/layout/useRightSidebarMaximizeEscape';
+import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 
 import { InlinePlanCard, TodoListCard } from '../TodoListCard';
 
@@ -140,6 +144,214 @@ describe('TodoListCard flyout interaction', () => {
 
     fireEvent.keyDown(document, { key: 'Escape' });
 
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('consumes Escape so closing a pinned flyout does not also exit right sidebar maximize', () => {
+    function Harness() {
+      const [maximized, setMaximized] = useState(true);
+      useRightSidebarMaximizeEscape(maximized, () => setMaximized(false));
+      return (
+        <>
+          <output data-testid="maximized">{String(maximized)}</output>
+          <TodoListCard todos={TODOS} animated={false} />
+        </>
+      );
+    }
+
+    render(<Harness />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const first = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(first);
+    });
+    expect(first.defaultPrevented).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('maximized').textContent).toBe('true');
+
+    const second = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(second);
+    });
+    expect(second.defaultPrevented).toBe(true);
+    expect(screen.getByTestId('maximized').textContent).toBe('false');
+  });
+
+  it('does not intercept Escape when the flyout is closed or only opened on hover', () => {
+    render(<TodoListCard todos={TODOS} animated={false} />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    const hoverRegion = trigger.parentElement as HTMLElement;
+
+    const whileClosed = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(whileClosed);
+    });
+    expect(whileClosed.defaultPrevented).toBe(false);
+
+    fireEvent.mouseEnter(hoverRegion);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const whileHovered = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(whileHovered);
+    });
+    expect(whileHovered.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('ignores composing, already-handled, repeated, and modified Escape events', () => {
+    render(<TodoListCard todos={TODOS} animated={false} />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+
+    const composing = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    });
+    act(() => {
+      document.body.dispatchEvent(composing);
+    });
+    expect(composing.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const imeKeyCode = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    Object.defineProperty(imeKeyCode, 'keyCode', { value: 229 });
+    act(() => {
+      document.body.dispatchEvent(imeKeyCode);
+    });
+    expect(imeKeyCode.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const consumed = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    consumed.preventDefault();
+    act(() => {
+      document.body.dispatchEvent(consumed);
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    for (const init of [
+      { repeat: true },
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
+      const ignored = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      act(() => {
+        document.body.dispatchEvent(ignored);
+      });
+      expect(ignored.defaultPrevented).toBe(false);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    }
+  });
+
+  it('yields Escape to a lightbox opened after pinning, then closes the flyout on the second press', () => {
+    function ForegroundLightbox({ onClose }: { onClose: () => void }) {
+      useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+          event.preventDefault();
+          onClose();
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [onClose]);
+      return <div data-lightbox-layer="" data-testid="foreground-lightbox" />;
+    }
+
+    function Harness() {
+      const [lightboxOpen, setLightboxOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setLightboxOpen(true)}>
+            Open Lightbox
+          </button>
+          <TodoListCard todos={TODOS} animated={false} />
+          {lightboxOpen && <ForegroundLightbox onClose={() => setLightboxOpen(false)} />}
+        </>
+      );
+    }
+
+    render(<Harness />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Lightbox' }));
+    expect(screen.getByTestId('foreground-lightbox')).toBeTruthy();
+
+    const first = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(first);
+    });
+    expect(first.defaultPrevented).toBe(true);
+    expect(screen.queryByTestId('foreground-lightbox')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const second = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(second);
+    });
+    expect(second.defaultPrevented).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('yields Escape to open modal dialogs and app interaction locks, but still closes when its own tooltip is open', async () => {
+    render(<TodoListCard todos={TODOS} animated={false} onDismiss={vi.fn()} />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.appendChild(dialog);
+    const overDialog = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(overDialog);
+    });
+    expect(overDialog.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    dialog.remove();
+
+    const releaseLock = acquireAppInteractionLock();
+    const whileLocked = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(whileLocked);
+    });
+    expect(whileLocked.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    releaseLock();
+
+    const closeButton = screen.getByRole('button', { name: 'Close Plan' });
+    fireEvent.focus(closeButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Close Plan');
+
+    const dismissTooltip = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(dismissTooltip);
+    });
+    expect(dismissTooltip.defaultPrevented).toBe(true);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const popper = document.createElement('div');
+    popper.setAttribute('data-radix-popper-content-wrapper', '');
+    document.body.appendChild(popper);
+    const closeAfterTooltip = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(closeAfterTooltip);
+    });
+    popper.remove();
+    expect(closeAfterTooltip.defaultPrevented).toBe(true);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 

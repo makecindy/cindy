@@ -2,6 +2,7 @@ import { createId } from '@paralleldrive/cuid2';
 import type { NavigateSessionTreeResult } from '@cindy/maker-core';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore';
+import { invalidateShownCards } from '../git-context/shownCards';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate';
 
@@ -21,6 +22,7 @@ export async function navigateAndRehydrateSessionTree(
   owner: CurrentDbClientSnapshot,
   navigate: () => Promise<NavigateSessionTreeResult>,
   assertWritable?: (committed?: boolean) => void,
+  onBranchChanged?: (sessionId: string) => void,
 ) {
   assertSessionTreeOwner(owner);
   assertWritable?.();
@@ -29,6 +31,7 @@ export async function navigateAndRehydrateSessionTree(
   assertSessionTreeOwner(owner);
   const now = Date.now();
   if (result.cancelled) return { result, hiddenClientIds: [] as string[], now };
+  onBranchChanged?.(sessionId);
   const args = {
     sessionId,
     now,
@@ -45,9 +48,9 @@ export async function navigateAndRehydrateSessionTree(
       createdAt: message.createdAt,
     })),
   };
-  const { hiddenClientIds } = assertWritable
-    ? await owner.client.tx('session.treeRehydrate', args, undefined, () => assertWritable())
-    : await owner.client.tx('session.treeRehydrate', args);
+  const { hiddenClientIds } = await (assertWritable
+    ? owner.client.tx('session.treeRehydrate', args, undefined, () => assertWritable())
+    : owner.client.tx('session.treeRehydrate', args)).finally(() => invalidateShownCards(owner.client, sessionId));
   assertWritable?.(true);
   assertSessionTreeOwner(owner);
   if (assertWritable) {

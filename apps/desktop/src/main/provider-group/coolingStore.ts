@@ -1,8 +1,12 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
+import { isDesktopProviderGroupHostOwned } from './hostOwnedGroup.desktop.js';
+import { hostOwnedGroupWrite } from './hostOwnedGroupCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
-import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling, type ProviderGroupPersistedCooling } from './cooling.js';
+import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling,
+  type ProviderGroupCoolingRecovery, type ProviderGroupPersistedCooling } from './cooling.js';
 
 interface CoolingFile {
   cooling: ProviderGroupPersistedCooling;
@@ -66,10 +70,11 @@ export function readSubscriptionAccountCooling(): ProviderGroupPersistedCooling 
   return accountStore.read().cooling;
 }
 
-function mergeCooling(
+export function mergeCooling(
   current: ProviderGroupPersistedCooling,
   next: ProviderGroupPersistedCooling,
   now = Date.now(),
+  recovered?: ProviderGroupCoolingRecovery,
 ): ProviderGroupPersistedCooling {
   const merged: ProviderGroupPersistedCooling = {};
   for (const providerId of new Set([...Object.keys(current), ...Object.keys(next)])) {
@@ -80,6 +85,8 @@ function mergeCooling(
       const incoming = b[memberKey];
       const migrated = typeof a[memberKey] === 'number' && typeof incoming === 'object' && incoming[''] !== undefined;
       const scopes = migrated ? {} : currentCooling(a[memberKey], now);
+      if (recovered?.providerId === providerId && recovered.memberKey === memberKey
+        && scopes[recovered.scope] === recovered.until) delete scopes[recovered.scope];
       for (const [scope, until] of Object.entries(currentCooling(b[memberKey], now))) {
         scopes[scope] = Math.max(scopes[scope] ?? 0, until);
       }
@@ -90,12 +97,16 @@ function mergeCooling(
   return merged;
 }
 
-export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> {
-  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable }).then(() => undefined).catch((error: unknown) => {
-    if (assertWritable) throw error;
-    log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
-  });
-}
+export const writeProviderGroupCooling = hostOwnedGroupWrite(
+  isDesktopProviderGroupHostOwned,
+  (cooling: ProviderGroupPersistedCooling, assertWritable?: () => void, recovered?: ProviderGroupCoolingRecovery): Promise<void> =>
+    runDesktopProviderWork(() => store.updateAtomic((current) => normalize({
+      cooling: mergeCooling(current.value.cooling, cooling, Date.now(), recovered),
+    }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
+      if (assertWritable) throw error;
+      log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
+    }),
+);
 
 export function writeSubscriptionAccountCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
   return updateAccountCooling(current => mergeCooling(current, cooling));
@@ -104,10 +115,11 @@ export function writeSubscriptionAccountCooling(cooling: ProviderGroupPersistedC
 let accountWrites: Promise<void> = Promise.resolve();
 function updateAccountCooling(edit: (current: ProviderGroupPersistedCooling) => ProviderGroupPersistedCooling): Promise<void> {
   const owner = activeOwnerScopeKey();
-  accountWrites = accountWrites.then(async () => {
+  const previous = accountWrites;
+  accountWrites = runDesktopProviderWork(() => previous.then(async () => {
     if (owner !== activeOwnerScopeKey()) return;
     await accountStore.updateAtomic(current => normalize({ cooling: edit(current.value.cooling) }));
-  }).catch((error: unknown) => {
+  })).catch((error: unknown) => {
     log.warn('subscription accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
   return accountWrites;
@@ -143,6 +155,28 @@ export function clearSubscriptionAccountCooling(
   return updateAccountCooling(current => clearAccountScopes(current, providerId, accountId, scopes));
 }
 
+export interface SubscriptionAccountCoolingStore {
+  read(): ProviderGroupPersistedCooling;
+  update(
+    edit: (current: ProviderGroupPersistedCooling) => ProviderGroupPersistedCooling | null,
+    assertWritable: () => void,
+  ): Promise<void>;
+}
+
+export function createSubscriptionAccountCoolingStore(): SubscriptionAccountCoolingStore {
+  const file = coolingFile('subscription-account-cooling.json', 'subscription-account-cooling');
+  return {
+    read() {
+      file.invalidateIfChanged();
+      return file.read().cooling;
+    },
+    update: (edit, assertWritable) => runDesktopProviderWork(() => file.updateAtomic((current) => {
+      const next = edit(current.value.cooling);
+      return next === null ? null : normalize({ cooling: next });
+    }, { assertWritable })).then(() => undefined),
+  };
+}
+
 export function readPluginEngineAccountCooling(): ProviderGroupPersistedCooling {
   pluginEngineAccountStore.invalidateIfChanged();
   return pluginEngineAccountStore.read().cooling;
@@ -153,8 +187,8 @@ function updatePluginEngineCooling(edit: (current: ProviderGroupPersistedCooling
   const owner = activeOwnerScopeKey();
   pluginEngineWrites = pluginEngineWrites.then(async () => {
     if (owner !== activeOwnerScopeKey()) return;
-    await pluginEngineAccountStore.updateAtomic(current =>
-      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key)));
+    await runDesktopProviderWork(() => pluginEngineAccountStore.updateAtomic(current =>
+      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key))));
   }).catch((error: unknown) => {
     log.warn('plugin engine accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });

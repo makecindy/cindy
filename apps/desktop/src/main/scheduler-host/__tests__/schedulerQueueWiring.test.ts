@@ -1,7 +1,8 @@
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MakerScheduleRunnerDeps } from '../runner.desktop';
 import type { StartSchedulerDeps } from '../index.desktop';
-import type { SchedulerOptions } from '@cindy/maker-scheduler';
+import type { FireContext, Schedule, SchedulerOptions } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
   pendingInput: vi.fn<(sessionId: string) => boolean>(),
@@ -17,6 +18,11 @@ const mocks = vi.hoisted(() => ({
   storageGet: vi.fn(),
   storageUpdate: vi.fn(),
   hasSuccessfulRunSince: vi.fn(),
+  isRunSilenced: vi.fn<(runId: string) => boolean>(() => false),
+  dbQueryOne: vi.fn(),
+  dbOwner: {} as object,
+  patchSessionMetaInDb: vi.fn(),
+  isWorktreeDirty: vi.fn(async () => false),
 }));
 
 vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
@@ -27,11 +33,28 @@ vi.mock('@cindy/maker-scheduler', () => ({ Scheduler: class {
   constructor(options: SchedulerOptions) { mocks.schedulerOptions = options; }
   async start() {}
   async stop() {}
-  isRunSilenced() { return false; }
+  isRunSilenced(runId: string) { return mocks.isRunSilenced(runId); }
+  hasInflightRunForSession() { return false; }
 } }));
 vi.mock('../../localDb/dialogueWorkspace', () => ({ dialogueWorkspaceRoots: () => [] }));
 vi.mock('../../localDb/schema.js', () => ({ sessions: {} }));
-vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/client/current', () => ({
+  getDbClient: () => ({ queryOne: mocks.dbQueryOne }),
+  getCurrentDbClientSnapshot: () => mocks.dbOwner,
+}));
+vi.mock('../../localDb/ipc/sessions', () => ({
+  patchSessionMetaInDb: mocks.patchSessionMetaInDb,
+  touchUserSendInDb: vi.fn(),
+}));
+vi.mock('../../localDb/sessionRouteLock', () => ({
+  withSessionRouteLock: async (_id: string, fn: () => unknown) => fn(),
+}));
+vi.mock('../../localDb/agentInputQueueSnapshots', () => ({
+  awaitAgentInputQueueSnapshotPersistence: vi.fn(async () => undefined),
+}));
+vi.mock('../../worktree/dirty.js', () => ({
+  isWorktreeDirty: mocks.isWorktreeDirty,
+}));
 vi.mock('../../maker-ipc/scheduledModelSelection', () => ({ assertScheduledHarnessSupported: vi.fn() }));
 vi.mock('../../maker-host/bot-model-chain-settings-store.js', () => ({ readEffectiveBotModelChain: vi.fn() }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({
@@ -48,6 +71,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   hasPendingSchedulerTargetInput: mocks.pendingInput,
   findSchedulerUsageLimitWait: mocks.quotaWait,
   getSessionLastUserActionAt: mocks.lastUserActionAt,
+  getSchedulerTargetLiveSession: vi.fn(),
   applyPiImModelSelectionUnderLock: vi.fn(),
   applyScheduledModelSelectionUnderLock: vi.fn(),
   acquirePendingAgentSwitchForDirectSend: vi.fn(),
@@ -85,6 +109,7 @@ vi.mock('../../model-groups/sessionStart.desktop.js', () => ({
   modelGroupSessionStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
   resolveDesktopBoundScheduleModelGroup: vi.fn(async () => ({ kind: 'missing' as const })),
   commitDesktopBoundScheduleModelGroupDecision: vi.fn(),
+  findDesktopModelGroupLocationName: vi.fn(() => null),
 }));
 
 import { resetScheduler, startScheduler } from '../index.desktop';
@@ -104,6 +129,11 @@ afterEach(async () => {
   mocks.storageGet.mockReset();
   mocks.storageUpdate.mockReset();
   mocks.hasSuccessfulRunSince.mockReset();
+  mocks.isRunSilenced.mockReset().mockReturnValue(false);
+  mocks.dbQueryOne.mockReset();
+  mocks.dbOwner = {};
+  mocks.patchSessionMetaInDb.mockReset();
+  mocks.isWorktreeDirty.mockReset().mockResolvedValue(false);
 });
 
 describe('scheduler queue wiring', () => {
@@ -130,27 +160,117 @@ describe('scheduler queue wiring', () => {
       expect(mocks.notifierNotify).not.toHaveBeenCalled();
     }
     const noHook = await runner.fire({ ...schedule, preRunHook: undefined } as never, { ...ctx, timed: true });
-    expect(noHook).toEqual({ sessionId: '', skipped: true });
+    expect(noHook).toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
     expect(await runner.fire(schedule as never, { ...ctx, trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } })).toEqual({ sessionId: 'task' });
   });
-  it('samples GitLab status on a timer and dispatches the runner only on the follow-up event', async () => {
+  it.each(['any', 'review'] as const)('samples GitLab status without attesting hook recovery (%s)', async (change) => {
     const refreshSchedulePr = vi.fn(async () => null);
     const readPrMergedAt = vi.fn(async () => null);
     await startScheduler({
       maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
       feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr, readPrMergedAt,
     });
-    const schedule = { id: 'mr', recurring: true, prTrigger: { url: 'https://git.example.test/group/project/-/merge_requests/3', change: 'any' },
+    const schedule = { id: 'mr', recurring: true, prTrigger: { url: 'https://git.example.test/group/project/-/merge_requests/3', change },
       preRunHook: { command: 'check' } };
-    const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal };
+    const onPreRunHookCompleted = vi.fn(async () => {});
+    const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal, onPreRunHookCompleted };
     const runner = mocks.schedulerOptions!.runner;
-    expect(await runner.fire(schedule as never, { ...ctx, timed: true })).toEqual({ sessionId: '', skipped: true });
+    expect(await runner.fire(schedule as never, { ...ctx, timed: true }))
+      .toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      checkSource: 'pr-status', checkSucceeded: true,
+    }));
     expect(refreshSchedulePr).toHaveBeenCalledExactlyOnceWith(schedule.prTrigger.url, schedule);
     expect(readPrMergedAt).not.toHaveBeenCalled();
     expect(mocks.runnerFire).not.toHaveBeenCalled();
     mocks.runnerFire.mockResolvedValue({ sessionId: 'task' });
     await runner.fire(schedule as never, { ...ctx, runId: 'change', trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } });
     expect(mocks.runnerFire).toHaveBeenCalledTimes(1);
+  });
+
+  it('records PR reconciliation failure and healthy skip recovery while scoping status-only skips to the PR lookup', async () => {
+    const refreshSchedulePr = vi.fn<() => Promise<number | null>>()
+      .mockRejectedValueOnce(new Error('gh auth expired'))
+      .mockResolvedValue(null);
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr,
+    });
+    const onPreRunHookCompleted = vi.fn(async () => {});
+    const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal, timed: true, onPreRunHookCompleted };
+    const runner = mocks.schedulerOptions!.runner;
+    const schedule = { id: 'pr', recurring: true, prTrigger: { url: 'https://github.com/example/project/pull/1', change: 'review' } };
+
+    await expect(runner.fire(schedule as never, ctx)).rejects.toThrow('gh auth expired');
+    expect(onPreRunHookCompleted).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: 'failed',
+      decision: 'block',
+      stderr: '',
+      error: 'gh auth expired',
+    }));
+
+    const recovered = await runner.fire(schedule as never, ctx);
+    expect(recovered).toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
+    expect(onPreRunHookCompleted).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: 'skipped',
+      decision: 'skip',
+      checkSucceeded: true,
+    }));
+
+    onPreRunHookCompleted.mockClear();
+    const statusOnly = await runner.fire({ ...schedule, preRunHook: { command: 'check' } } as never, ctx);
+    expect(statusOnly).toMatchObject({ skipped: true, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\]/) });
+    expect(statusOnly).toHaveProperty('preRunCheckSucceeded', true);
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      checkSource: 'pr-status', checkSucceeded: true,
+    }));
+  });
+  it('records distinct results for PR and plugin checks on the same schedule', async () => {
+    const refreshSchedulePr = vi.fn<() => Promise<number | null>>()
+      .mockRejectedValueOnce(new Error('gh auth expired'))
+      .mockResolvedValue(null);
+    const screenControlPoint = vi.fn(async () => ({
+      action: 'skip', ghostId: 'gate', ghostName: 'Gate', reason: 'off hours', failure: false,
+    } as const));
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr, screenControlPoint,
+    });
+    const onPreRunHookCompleted = vi.fn<NonNullable<FireContext['onPreRunHookCompleted']>>();
+    const ctx = { runId: 'manual', firedAt: 0, signal: new AbortController().signal, onPreRunHookCompleted };
+    const runner = mocks.schedulerOptions!.runner;
+    const schedule: Pick<Schedule, 'id' | 'recurring' | 'prTrigger' | 'preRunPlugin'> = {
+      id: 'pr', recurring: true,
+      prTrigger: { url: 'https://github.com/example/project/pull/1', change: 'review' },
+      preRunPlugin: { pluginId: 'gate', onFailure: 'block' },
+    };
+
+    await expect(runner.fire(schedule as Schedule, { ...ctx, runId: 'failed-poll', timed: true }))
+      .rejects.toThrow('gh auth expired');
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', decision: 'block', checkSource: 'pr-status', error: 'gh auth expired',
+    }));
+    expect(screenControlPoint).not.toHaveBeenCalled();
+    onPreRunHookCompleted.mockClear();
+
+    expect(await runner.fire(schedule as Schedule, ctx)).toEqual({
+      sessionId: '', skipped: true, resultText: 'Stopped by plugin "Gate": off hours', preRunCheckSucceeded: true,
+    });
+    expect(refreshSchedulePr).toHaveBeenCalledTimes(1);
+    expect(screenControlPoint).toHaveBeenCalledTimes(1);
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'skipped', decision: 'skip', checkSource: 'plugin', checkSucceeded: true,
+    }));
+    onPreRunHookCompleted.mockClear();
+
+    expect(await runner.fire(schedule as Schedule, { ...ctx, runId: 'healthy-poll', timed: true }))
+      .toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
+    expect(refreshSchedulePr).toHaveBeenCalledTimes(2);
+    expect(screenControlPoint).toHaveBeenCalledTimes(1);
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      checkSource: 'pr-status', checkSucceeded: true,
+    }));
+    expect(mocks.runnerFire).not.toHaveBeenCalled();
   });
   it.each([
     { case: 'a round completed since the merge', minutesAgo: 10, succeeded: true, ends: true },
@@ -396,5 +516,121 @@ describe('scheduler queue wiring', () => {
       controller.signal,
       assertCurrent,
     );
+  });
+
+  it('keeps per-round quiet scheduled tasks open while an active bound schedule exists, archives once paused or absent, and still re-archives restored bound targets', async () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          status TEXT NOT NULL,
+          updated_at INTEGER,
+          last_activity_at INTEGER,
+          user_send_at INTEGER,
+          created_at INTEGER,
+          pinned_at INTEGER,
+          snoozed_until INTEGER,
+          snoozed_at INTEGER,
+          hidden_at INTEGER,
+          source TEXT,
+          working_dir TEXT,
+          worktree_path TEXT,
+          remote_host_id TEXT,
+          agent_device_id TEXT,
+          orca_role TEXT,
+          orca_remote_lead TEXT,
+          active_turn_started_at INTEGER,
+          last_turn_ended_at INTEGER,
+          im_channel TEXT
+        );
+        CREATE TABLE schedules (
+          id TEXT PRIMARY KEY,
+          target_session_id TEXT,
+          status TEXT NOT NULL,
+          pr_trigger TEXT
+        );
+        CREATE TABLE session_goals (session_id TEXT, status TEXT);
+        CREATE TABLE shared_task_events (
+          shared_task_id TEXT, session_id TEXT, revision INTEGER,
+          kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER
+        );
+        CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+        CREATE TABLE im_bindings (target_session_id TEXT);
+        CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+        CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT, completed_at INTEGER);
+        CREATE TABLE orca_workers (team_id TEXT, session_id TEXT, created_at INTEGER);
+        INSERT INTO sessions (id, status, created_at, source, worktree_path) VALUES
+          ('per-round-pr', 'active', 500, 'scheduler', '/repo/.cindy-worktrees/w-pr'),
+          ('per-round-plain', 'active', 500, 'scheduler', '/repo/.cindy-worktrees/w-plain'),
+          ('bound-restored', 'active', 500, 'desktop', '/repo/.cindy-worktrees/w-bound'),
+          ('bound-pr-restored', 'active', 500, 'desktop', '/repo/.cindy-worktrees/w-bound-pr');
+        INSERT INTO schedules VALUES
+          ('sched-pr-follow', 'per-round-pr', 'active', '{"url":"https://github.com/makecindy/cindy/pull/1","change":"any"}'),
+          ('sched-bound', 'bound-restored', 'active', NULL),
+          ('sched-bound-pr', 'bound-pr-restored', 'active', '{"url":"https://github.com/makecindy/cindy/pull/28604","change":"any"}');
+      `);
+      mocks.dbQueryOne.mockImplementation(async (sql: string, params: unknown[]) => db.prepare(sql).get(...params) ?? null);
+      mocks.patchSessionMetaInDb.mockImplementation(async (_id: string, _patch: unknown, options?: { beforeWrite?: () => void }) => {
+        options?.beforeWrite?.();
+      });
+      mocks.isRunSilenced.mockReturnValue(true);
+
+      await startScheduler({
+        maker: {} as StartSchedulerDeps['maker'],
+        getDb: vi.fn(), getMainWindow: () => null,
+        feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+      });
+      const runner = mocks.schedulerOptions!.runner;
+      const baseCtx = { runId: 'run-quiet', firedAt: 1000, signal: new AbortController().signal };
+
+      mocks.runnerFire.mockResolvedValueOnce({ sessionId: 'per-round-pr' });
+      await runner.fire({ id: 'sched-per-round' } as Schedule, baseCtx);
+      expect(mocks.patchSessionMetaInDb).not.toHaveBeenCalled();
+
+      db.prepare("UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr-follow'").run();
+      mocks.runnerFire.mockResolvedValueOnce({ sessionId: 'per-round-pr' });
+      await runner.fire({ id: 'sched-per-round' } as Schedule, { ...baseCtx, runId: 'run-quiet-2' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'per-round-pr',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: null }),
+      );
+
+      mocks.patchSessionMetaInDb.mockClear();
+      mocks.runnerFire.mockResolvedValueOnce({ sessionId: 'per-round-plain' });
+      await runner.fire({ id: 'sched-per-round-plain' } as Schedule, { ...baseCtx, runId: 'run-quiet-3' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'per-round-plain',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: null }),
+      );
+
+      mocks.patchSessionMetaInDb.mockClear();
+      mocks.runnerFire.mockImplementationOnce(async (_schedule: Schedule, ctx: FireContext) => {
+        ctx.onTargetRestoredFromArchive?.('bound-restored', 500);
+        return { sessionId: 'bound-restored' };
+      });
+      await runner.fire({ id: 'sched-bound', targetSessionId: 'bound-restored' } as Schedule, { ...baseCtx, runId: 'run-bound' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'bound-restored',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: 500 }),
+      );
+
+      mocks.patchSessionMetaInDb.mockClear();
+      mocks.runnerFire.mockImplementationOnce(async (_schedule: Schedule, ctx: FireContext) => {
+        ctx.onTargetRestoredFromArchive?.('bound-pr-restored', 420);
+        return { sessionId: 'bound-pr-restored' };
+      });
+      await runner.fire({ id: 'sched-bound-pr', targetSessionId: 'bound-pr-restored' } as Schedule, { ...baseCtx, runId: 'run-bound-pr' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'bound-pr-restored',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: 420 }),
+      );
+    } finally {
+      db.close();
+    }
   });
 });

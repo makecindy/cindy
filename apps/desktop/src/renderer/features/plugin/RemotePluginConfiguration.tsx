@@ -52,6 +52,10 @@ export function RemotePluginConfiguration({
   const scope = useRef({ ghost, online, active, deviceId: device.deviceId });
   scope.current = { ghost, online, active, deviceId: device.deviceId };
   const id = installedGhostStoragePart(ghost);
+  const hasModelPreferences = pluginHasModelPreferences(ghost.manifest);
+  const hasSidebar = Boolean(ghost.manifest.mainView?.html);
+  const hasNative = hasModelPreferences || hasSidebar;
+  const canReadPreferences = hasNative && hostPreferences;
   const current = useCallback(
     (captured: InstalledGhost) =>
       live.current &&
@@ -65,23 +69,25 @@ export function RemotePluginConfiguration({
   const load = useCallback(async () => {
     const revision = ++epoch.current;
     if (!current(ghost) || !ghost.enabled) return;
+    if (!canReadPreferences) {
+      setRead(null);
+      return;
+    }
     try {
-      const preferences = hostPreferences
-        ? parseRemotePluginPreferences(
-            await invokePluginManagement(
-              device.deviceId,
-              'preferences',
-              { expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval) },
-              id,
-            ),
-          )
-        : undefined;
+      const preferences = parseRemotePluginPreferences(
+        await invokePluginManagement(
+          device.deviceId,
+          'preferences',
+          { expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval) },
+          id,
+        ),
+      );
       if (revision === epoch.current && current(ghost))
         setRead({ ghost, preferences, failed: false });
     } catch {
       if (revision === epoch.current && current(ghost)) setRead({ ghost, failed: true });
     }
-  }, [current, ghost, device.deviceId, id, hostPreferences]);
+  }, [current, ghost, device.deviceId, id, canReadPreferences]);
   useEffect(() => {
     live.current = true;
     void load();
@@ -90,7 +96,7 @@ export function RemotePluginConfiguration({
       ++epoch.current;
     };
   }, [load, attempt, online, active]);
-  const data = read?.ghost === ghost ? read : null;
+  const data = canReadPreferences && read?.ghost === ghost ? read : null;
   const preferences = data?.preferences;
   const disabled = !online || !active || busy || saving || !data || data.failed;
   const save = async (patch: Record<string, unknown>) => {
@@ -131,7 +137,6 @@ export function RemotePluginConfiguration({
   const hasTasks = Boolean(
     ghost.manifest.workspace || ghost.manifest.agent?.tasks || ghost.manifest.agent?.errand,
   );
-  const hasNative = pluginHasModelPreferences(ghost.manifest) || ghost.manifest.mainView?.html;
   if (!ghost.enabled)
     return (
       <p className="mt-10 text-13 leading-5 text-[var(--text-secondary)]">
@@ -145,15 +150,20 @@ export function RemotePluginConfiguration({
         <p className="text-13 leading-5 text-[var(--text-secondary)]">
           {t('settings.ghosts.remote.targetOnly', { device: device.name })}
         </p>
-        {!data && online && (
+        {canReadPreferences && !data && online && (
           <p role="status" className="text-13 leading-5 text-[var(--text-secondary)]">
             {t('settings.ghosts.remote.configurationLoading')}
           </p>
         )}
         {data?.failed && (
           <div className="flex flex-wrap items-center gap-3">
-            <p role="status" className="text-13 leading-5 text-[var(--text-secondary)]">
-              {t('settings.ghosts.remote.configurationReadFailed')}
+            <p
+              role="status"
+              className="flex flex-wrap gap-2 text-13 leading-5 text-[var(--text-secondary)]"
+            >
+              {hasSidebar && <span>{t('settings.ghosts.detail.sidebarEntryTitle')}</span>}
+              {hasModelPreferences && <span>{t('settings.ghosts.detail.errandPrefs.title')}</span>}
+              <span>{t('settings.ghosts.remote.configurationReadFailed')}</span>
             </p>
             <Button
               size="sm"
@@ -161,7 +171,7 @@ export function RemotePluginConfiguration({
               disabled={!online || saving}
               onClick={() => setAttempt((value) => value + 1)}
             >
-              {t('settings.ghosts.remote.refreshConfiguration')}
+              {t('settings.ghosts.remote.retry')}
             </Button>
           </div>
         )}

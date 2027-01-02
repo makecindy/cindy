@@ -4,6 +4,7 @@ export default {
   real:'ModelAdvancedDrawer, ModelPriceOverrideDialog, buildUnionRows, bundled per-engine reasoning metadata, preference writes, themes and translations',
   notCovered:'Account entitlement, live model calls and persistent quote storage; quote API, host context result and speed availability use fixtures',
   cases:{
+    'byok-upstream':{about:'An upstream-locked BYOK model shows the eligibility requirement in place of plugin settings'},
     'byok-bound':{about:'BYOK model with a built-in engine and an available enterprise-bound plugin engine'},
     'byok-plugin-only-list':{about:'Plugin-only BYOK list facts, discount and the shared model access switch'},
     'byok-plugin-only':{about:'Plugin-only BYOK model with an unavailable local engine and a settings action'},
@@ -11,6 +12,7 @@ export default {
     'pricing-narrow':{about:'Inline API prices at phone width', viewport:{width:320,height:800}},
     'pricing-switch':{about:'The model dialog holds its geometry while the next harness quote is pending', viewport:{width:1200,height:1200}},
     'custom-reasoning':{about:'Custom model without declared reasoning levels offers automatic, two manual presets and omission'},
+    'ollama-context':{about:'A context override on a local Ollama endpoint says the server window is not enlarged'},
     'image-unknown':{about:'Undeclared image input: two explicit choices, no default'},
     'image-unsupported':{about:'Unsupported catalog default restores inheritance'},
     'image-mixed':{about:'Different engine defaults require an explicit common choice'},
@@ -26,6 +28,13 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'ollama-context') {
+      const input = page.getByRole('textbox', { name: await ui.t('settings.providers.models.advanced.contextLimitAria') });
+      await input.fill('32768');
+      await input.blur();
+      if (ui.role !== 'before') await page.getByText(await ui.t('settings.providers.models.advanced.contextLimitOllamaNote')).waitFor();
+      return;
+    }
     if (ui.case === 'custom-reasoning') {
       if (ui.role === 'before') return;
       await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
@@ -73,11 +82,19 @@ export default {
       return;
     }
     if (ui.case.startsWith('byok-')) {
-      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: ui.case === 'byok-plugin-only' ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5' }) }).click();
+      const name = ['byok-plugin-only', 'byok-upstream'].includes(ui.case) ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5';
+      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name }) }).click();
       const dialog = page.getByRole('dialog');
       const row = dialog.getByRole('group', { name: 'Factory Droid', exact: true });
-      await row.locator('img').waitFor();
       await row.getByText(await ui.t('newChat.pluginEngines.byokEnterpriseManaged')).waitFor();
+      if (ui.case === 'byok-upstream') {
+        await row.getByText(await ui.t('newChat.modelSelector.upstreamApplication.pluginSettingsLocked')).waitFor();
+        if (await dialog.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true }).count())
+          throw new Error('A locked supplier cannot open plugin settings');
+        await ui.capture('locked-engine-support');
+        return;
+      }
+      await row.locator('img').waitFor();
       if (await row.getByRole('switch').count()) throw new Error('The enterprise plugin row must be read-only');
       if (ui.case === 'byok-plugin-only') {
         const settings = row.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });
@@ -139,7 +156,9 @@ export default {
     }
     if (ui.case.startsWith('pricing')) {
       const price = page.getByRole('region', { name: await ui.t('settings.providers.models.advanced.pricing'), exact: true });
-      const input = price.getByRole('spinbutton', { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true });
+      const inputName = { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true };
+      const textInput = price.getByRole('textbox', inputName);
+      const input = ui.role === 'before' ? textInput.or(price.getByRole('spinbutton', inputName)) : textInput;
       await input.waitFor();
       await page.waitForFunction(label => document.querySelector('input[aria-label="' + label + '"]')?.value === '1.2', await ui.t('settings.providers.models.priceOverride.input'));
       await price.scrollIntoViewIfNeeded();
@@ -248,9 +267,21 @@ export default {
     await ui.capture('model-compaction');
     await ui.capture('model-compaction-closeup', { locator: compaction });
     await compaction.getByRole('button', { name: await ui.t('settings.providers.models.advanced.compaction.restoreAria'), exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    const nativeValue = await ui.t('settings.providers.models.advanced.compaction.nativeValue');
+    await page.waitForFunction((text) => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === text, nativeValue);
     await compaction.scrollIntoViewIfNeeded();
     await ui.capture('default-compaction');
     await ui.capture('default-compaction-closeup', { locator: compaction });
+    const grip = await thumb.boundingBox();
+    const track = await compaction.locator('.cindy-slider').boundingBox();
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(track.x + track.width / 2, y, { steps: 4 });
+    await page.mouse.move(track.x + (track.width * 40) / 45, y, { steps: 4 });
+    await page.mouse.up();
+    await compaction.getByText(await ui.t('settings.defaults.customizedBadge'), { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    await ui.capture('returned-compaction-closeup', { locator: compaction });
   },
 };

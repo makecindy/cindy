@@ -8,10 +8,16 @@ export interface PluginHarnessUsageRead {
   result: Promise<GhostHarnessUsage | null>;
   freshUntil: number;
   value: GhostHarnessUsage | null;
+  lastReadFailed?: boolean;
 }
 
 export function createPluginHarnessUsageReader() {
   const owners = new WeakMap<object, Map<string | null, Map<string, PluginHarnessUsageRead>>>();
+
+  function rawReadFailed(raw: unknown): boolean {
+    return !!raw && typeof raw === 'object' && !Array.isArray(raw)
+      && (raw as { readFailed?: unknown }).readFailed === true;
+  }
 
   function touchScope(scope: Map<string, PluginHarnessUsageRead>, key: string, entry: PluginHarnessUsageRead): void {
     scope.delete(key);
@@ -45,22 +51,27 @@ export function createPluginHarnessUsageReader() {
       const read: PluginHarnessUsageRead = {
         freshUntil: Infinity,
         value: previousValue,
+        lastReadFailed: false,
         result: Promise.resolve()
           .then(async () => {
             if (scope.get(engine) !== read) return null;
             const raw = await request();
             if (scope.get(engine) !== read) return null;
+            const failed = rawReadFailed(raw);
             const parsed = parseGhostHarnessUsage(raw) ?? null;
             if (!parsed) {
+              read.lastReadFailed = true;
               read.freshUntil = Date.now() + PLUGIN_USAGE_ERROR_RETRY_MS;
               return read.value;
             }
             read.value = parsed;
-            read.freshUntil = Date.now() + PLUGIN_USAGE_READ_INTERVAL_MS;
+            read.lastReadFailed = failed;
+            read.freshUntil = Date.now() + (failed ? PLUGIN_USAGE_ERROR_RETRY_MS : PLUGIN_USAGE_READ_INTERVAL_MS);
             return parsed;
           })
           .catch(() => {
             if (scope.get(engine) === read) {
+              read.lastReadFailed = true;
               read.freshUntil = Date.now() + PLUGIN_USAGE_ERROR_RETRY_MS;
             }
             return scope.get(engine) === read ? read.value : null;

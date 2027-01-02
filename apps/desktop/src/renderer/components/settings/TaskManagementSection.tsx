@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/contexts/AuthContext';
 import { Switch } from '@/components/ui/switch';
@@ -13,10 +13,32 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { toast } from '@/lib/toast';
-import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveSettings } from '../../../shared/taskManagement';
+import {
+  DEFAULT_TASK_ARCHIVE_SETTINGS,
+  type TaskArchiveOwner,
+  type TaskArchiveSettings,
+} from '../../../shared/taskManagement';
 import { taskManagementSettings } from './TaskManagement.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 import { ResetGroupButton } from '@/components/ui/reset-buttons';
+
+type SettingsWrite = { days: number } | { enabled: boolean } | null;
+type WriteKind = 'days' | 'switch' | 'reset';
+
+interface ToggleIntent {
+  enabled: boolean;
+}
+
+interface SettingsScope {
+  stamp: TaskArchiveOwner;
+  writing: WriteKind | null;
+  saved: TaskArchiveSettings | null;
+  intent: ToggleIntent | null;
+  hasDaysDraft: boolean;
+  readVersion: number;
+  needsReload: boolean;
+  load: () => Promise<void>;
+}
 
 export function TaskManagementSection() {
   const { t } = useTranslation();
@@ -25,68 +47,123 @@ export function TaskManagementSection() {
   const daysField = useSettingDefinition(taskManagementSettings.days);
   const [settings, setSettings] = useState<TaskArchiveSettings | null>(null);
   const [error, setError] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<WriteKind | null>(null);
   const [custom, setCustom] = useState(false);
   const [daysText, setDaysText] = useState('7');
-  const generation = useRef(0);
-  const savePending = useRef(false);
+  const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
+  const activeScope = useRef<SettingsScope | null>(null);
   const value = Number(daysText);
   const invalid = custom && (!Number.isInteger(value) || value < 1 || value > 365);
+  const showSavedDays = useCallback((days: number) => {
+    setDaysText(String(days));
+    setCustom(![7, 14, 30].includes(days));
+  }, []);
 
   useEffect(() => {
-    const owner = ++generation.current;
     setSettings(null);
     setError(false);
-    setSaving(false);
+    setSaving(null);
     setCustom(false);
-    savePending.current = false;
+    setPendingEnabled(null);
     if (!dataOwnerId) return;
-    const load = async () => {
-      try {
-        const result = await window.electronAPI.taskManagement.read();
-        if (owner !== generation.current) return;
-        setSettings(result);
-        setError(false);
-        setDaysText(String(result.days));
-        setCustom(![7, 14, 30].includes(result.days));
-      } catch {
-        if (owner === generation.current) setError(true);
-      }
+    const scope: SettingsScope = {
+      stamp: { ownerId: dataOwnerId, ownerGeneration: dataOwnerGeneration },
+      writing: null,
+      saved: null,
+      intent: null,
+      hasDaysDraft: false,
+      readVersion: 0,
+      needsReload: false,
+      async load() {
+        if (activeScope.current !== scope) return;
+        if (scope.writing) {
+          scope.needsReload = true;
+          return;
+        }
+        scope.needsReload = false;
+        const version = ++scope.readVersion;
+        const isLatest = () => activeScope.current === scope && scope.readVersion === version;
+        try {
+          const result = await window.electronAPI.taskManagement.read();
+          if (!isLatest()) return;
+          scope.saved = result;
+          setSettings(result);
+          setError(false);
+          if (!scope.hasDaysDraft) showSavedDays(result.days);
+        } catch {
+          if (isLatest()) setError(true);
+        }
+      },
     };
-    void load();
-    const off = window.electronAPI.taskManagement.onChanged(() => void load());
+    activeScope.current = scope;
+    void scope.load();
+    const off = window.electronAPI.taskManagement.onChanged(() => void scope.load());
     return () => {
-      generation.current++;
+      activeScope.current = null;
       off();
     };
-  }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
+  }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration, showSavedDays]);
 
-  const save = async (patch: Partial<TaskArchiveSettings> | null) => {
-    if (savePending.current || !dataOwnerId) return;
-    const owner = generation.current;
-    savePending.current = true;
-    setSaving(true);
+  function flushSwitch(scope: SettingsScope) {
+    const intent = scope.intent;
+    if (!intent || scope.writing || !scope.saved) return;
+    if (intent.enabled === scope.saved.enabled) {
+      scope.intent = null;
+      setPendingEnabled(null);
+      return;
+    }
+    void save(intent, intent);
+  }
+
+  async function save(patch: SettingsWrite, intent?: ToggleIntent) {
+    const scope = activeScope.current;
+    if (!scope?.saved || scope.writing) return;
+    const kind = patch === null ? 'reset' : 'days' in patch ? 'days' : 'switch';
+    scope.writing = kind;
+    scope.readVersion++;
+    setSaving(kind);
     try {
-      const stamp = { ownerId: dataOwnerId, ownerGeneration: dataOwnerGeneration };
-      const result =
-        patch === null
-          ? await window.electronAPI.taskManagement.reset(stamp)
-          : await window.electronAPI.taskManagement.update(patch, stamp);
-      if (owner !== generation.current) return;
+      const result = patch === null
+        ? await window.electronAPI.taskManagement.reset(scope.stamp)
+        : await window.electronAPI.taskManagement.update(patch, scope.stamp);
+      if (activeScope.current !== scope) return;
+      scope.saved = result;
       setSettings(result);
-      if (patch === null) {
-        setDaysText(String(result.days));
-        setCustom(false);
-      }
+      if (kind !== 'switch') showSavedDays(result.days);
     } catch {
-      if (owner === generation.current) toast.error(t('taskManagement.saveFailed'));
+      if (activeScope.current !== scope) return;
+      if (kind !== 'switch') showSavedDays(scope.saved.days);
+      scope.needsReload = true;
+      toast.error(t('taskManagement.saveFailed'));
     } finally {
-      if (owner === generation.current) {
-        savePending.current = false;
-        setSaving(false);
+      if (activeScope.current === scope) {
+        scope.writing = null;
+        if (kind !== 'switch') scope.hasDaysDraft = false;
+        if (intent && scope.intent === intent) {
+          scope.intent = null;
+          setPendingEnabled(null);
+        }
+        flushSwitch(scope);
+        if (!scope.writing) {
+          setSaving(null);
+          if (scope.needsReload) void scope.load();
+        }
       }
     }
+  }
+
+  const setSwitchTarget = (enabled: boolean) => {
+    const scope = activeScope.current;
+    if (!scope?.saved || scope.writing === 'reset') return;
+    scope.intent = { enabled };
+    setPendingEnabled(enabled);
+    flushSwitch(scope);
   };
+  const markDaysDraft = () => {
+    const scope = activeScope.current;
+    if (scope) scope.hasDaysDraft = true;
+  };
+  const checked = pendingEnabled ?? settings?.enabled ?? false;
   const isCustomized = Boolean(
     settings &&
       (settings.enabled !== DEFAULT_TASK_ARCHIVE_SETTINGS.enabled ||
@@ -101,7 +178,7 @@ export function TaskManagementSection() {
       action={
         isCustomized ? (
           <ResetGroupButton
-            disabled={saving || !settings}
+            disabled={saving !== null || !settings}
             data-settings-search-action="Reset task archive preferences to defaults"
             onClick={() => void save(null)}
             label={t('taskManagement.reset')}
@@ -126,11 +203,12 @@ export function TaskManagementSection() {
                   {...daysField.controlProps}
                   label={daysField.title}
                   width="sm"
-                  disabled={!settings || saving}
+                  disabled={!settings || saving !== null}
                   value={custom ? 'custom' : String(settings?.days ?? 7)}
                   options={daysField.options}
                   onValueChange={(choice) => {
                     if (choice === 'custom') {
+                      markDaysDraft();
                       setCustom(true);
                       return;
                     }
@@ -142,9 +220,9 @@ export function TaskManagementSection() {
                 <Switch
                   {...enabledField.controlProps}
                   aria-label={enabledField.title}
-                  checked={settings?.enabled ?? false}
-                  disabled={!settings || saving || (invalid && !settings.enabled)}
-                  onCheckedChange={(enabled) => void save({ enabled })}
+                  checked={checked}
+                  disabled={!settings || saving === 'reset' || (invalid && !checked)}
+                  onCheckedChange={setSwitchTarget}
                 />
               </div>
               {custom && (
@@ -162,10 +240,16 @@ export function TaskManagementSection() {
                       step={1}
                       inputMode="numeric"
                       value={daysText}
-                      disabled={saving}
-                      onChange={setDaysText}
+                      disabled={saving !== null}
+                      onChange={(text) => {
+                        markDaysDraft();
+                        setDaysText(text);
+                      }}
                       onBlur={() => {
-                        if (!invalid && value !== settings?.days) void save({ days: value });
+                        const scope = activeScope.current;
+                        if (invalid || !scope?.saved) return;
+                        if (value !== scope.saved.days) void save({ days: value });
+                        else scope.hasDaysDraft = false;
                       }}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter') event.currentTarget.blur();

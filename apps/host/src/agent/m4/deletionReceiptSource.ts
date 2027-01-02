@@ -95,8 +95,10 @@ function receiptVault(profile: string, { store, legacyRealm }: ReceiptPorts) {
     const dir = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
     if (dir && !dir.isDirectory()) reject();
     const original = revision(primary);
-    if (original !== store.revision(key)) reject();
-    return { original, previous: revision(backup) };
+    const previous = revision(backup);
+    const expected = original ?? (previous ? `bak:${previous}` : null);
+    if (expected !== store.revision(key)) reject();
+    return { original, previous };
   }
   function verify(expected: ReturnType<typeof versions>) {
     const live = versions();

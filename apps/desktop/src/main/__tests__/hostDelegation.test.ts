@@ -26,6 +26,9 @@ import {
   resolveHostDelegation,
   startHostEventBridge,
 } from '../host-delegation';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
+import { deliverHostPreferencePush } from '../hostPluginPushDelivery';
 import { createIpcChannelUsage } from '../ipcChannelUsage';
 import { GhostInstallConsentWindowBridge } from '../cindy-brain/ghostInstallConsentWindowBridge.js';
 import { __testing as invokeRegistry, dispatchLocalInvoke } from '../device-link/invoke-registry';
@@ -178,6 +181,31 @@ describe('host proxies', () => {
     expect(send.body.item.text).toBe('hello');
     expect(send.body.item.model).toBe('m1');
   });
+
+  it('sends only local folder and plugin worktree creations through the calling window', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = { removeHandler() {}, handle: (key: string, handler: never) => { handlers.set(key, handler); } };
+    const direct: unknown[] = [];
+    const client = { request: async (_path: string, body?: unknown) => { direct.push(body); return { id: 'direct' }; } };
+    const trusted = {} as IpcMainInvokeEvent;
+    const createWindowTask = vi.fn(async () => ({ id: 'window' }));
+    registerHostDelegatedIpc({ client, ipcMain: ipcMain as never, createWindowTask, assertTrusted(event) {
+      if (event !== trusted) throw new Error('untrusted page');
+    } });
+    const create = async (body: unknown, event = trusted) => handlers.get('local-db:sessions:create')!(event, body);
+    const local = [{ writableDirs: ['/fixture'] }, { localPluginWorktree: { name: 'tree', sourceBranch: 'main' } }];
+    for (const body of local) {
+      expect(await create(body)).toEqual({ id: 'window' });
+      expect(createWindowTask).toHaveBeenLastCalledWith(trusted, body);
+      await expect(create(body, {} as IpcMainInvokeEvent)).rejects.toThrow('untrusted page');
+    }
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+    expect(direct).toEqual([]);
+    const ordinary = [{ model: 'm' }, { writableDirs: [] }, { writableDirs: ['/fixture'], remoteHostId: 'ssh' }];
+    for (const body of ordinary) expect(await create(body)).toEqual({ id: 'direct' });
+    expect(direct).toEqual(ordinary);
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('host proxy round trip', () => {
@@ -323,6 +351,24 @@ describe('createHostClient', () => {
       await expect(resolve(otherWindow, hostReply)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
       await expect(resolve(ownerWindow, hostReply)).resolves.toEqual({ handled: true });
       expect(client.request).toHaveBeenCalledExactlyOnceWith('/api/ghosts/install-consent/resolve', hostReply);
+
+      const deferReply = { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true };
+      await expect(resolve(ownerWindow, deferReply)).resolves.toEqual({ handled: true });
+      expect(client.request).toHaveBeenLastCalledWith('/api/ghosts/install-consent/resolve', deferReply);
+
+      const confirmResolve = handlers.get('ghosts:confirm:resolve')!;
+      for (const bad of [
+        { requestId: 'host-install', confirmed: false, deferAfterEngineTurns: true },
+        { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: 'yes' },
+        { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true, alwaysAllowForge: true },
+        { requestId: 'host-install', confirmed: true, grantForgeAlwaysAllow: true },
+        { requestId: 'host-install', confirmed: true, permissionUpdates: [] },
+        { requestId: 'host-install', cancel: true },
+      ]) {
+        await expect(resolve(ownerWindow, bad)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      }
+      await expect(confirmResolve(ownerWindow, { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     } finally {
       bridge.cancelAll();
     }
@@ -652,6 +698,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     const historyChanges: unknown[] = [];
     const sidebarChanges: unknown[] = [];
     let projectAliasesNotified = false;
+    const taskTagsChanges: Array<{ payload: unknown; ownerStamp: unknown }> = [];
     const errors: unknown[] = [];
     const pluginPushes: unknown[] = [];
     const scheduleEvents: Array<{ event: unknown; ownerStamp: unknown }> = [];
@@ -681,6 +728,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
           res.write('data: {"seq":15,"type":"plugin_push","channel":"companion-wallpapers:changed","payload":{"buddy":{"wallpaperId":"cindy-studio"}},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
           res.write('data: {"seq":16,"type":"plugin_push","channel":"session-import:progress","payload":{"requestId":"job","status":"done","startedAt":1,"finishedAt":2,"items":[]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":17,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-1","name":"Review","color":"blue"}]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -713,6 +761,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
       onProjectAliasesChanged: event => {
         projectAliasesNotified = event.catalogChanged === true;
       },
+      onTaskTagsChanged: (payload, ownerStamp) => taskTagsChanges.push({ payload, ownerStamp }),
       onError: (err) => {
         console.error('SSE bridge error:', err);
         errors.push(err);
@@ -720,7 +769,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     });
 
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 4 && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 4 && scheduleEvents.length && taskTagsChanges.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -763,6 +812,69 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     ]);
     expect(sidebarChanges).toEqual([{ sessionId: 's1' }]);
     expect(projectAliasesNotified).toBe(true);
+    expect(taskTagsChanges).toEqual([{
+      payload: { tags: [{ id: 'tag-1', name: 'Review', color: 'blue' }] },
+      ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+    }]);
+  });
+
+  it('forwards only validly stamped task_tags_changed SSE events and drops missing or malformed stamps', async () => {
+    const activeOwner = { dataOwnerId: 'o1', ownerGeneration: 3 };
+    const sent: unknown[][] = [];
+    const broadcasts: unknown[] = [];
+    const receivedStamps: unknown[] = [];
+
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith('/events')) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        res.flushHeaders();
+        res.write('data: {"seq":1,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-1","name":"Review","color":"blue"}]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+        res.write('data: {"seq":2,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-2","name":"Unstamped","color":"red"}]}}\n\n');
+        res.write('data: {"seq":3,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-3","name":"EmptyOwner","color":"green"}]},"ownerStamp":{"dataOwnerId":"","ownerGeneration":3}}\n\n');
+        res.write('data: {"seq":4,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-4","name":"Malformed","color":"yellow"}]},"ownerStamp":{"dataOwnerId":"o1"}}\n\n');
+        res.write('data: {"seq":5,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-5","name":"WrongOwner","color":"purple"}]},"ownerStamp":{"dataOwnerId":"o2","ownerGeneration":3}}\n\n');
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const stop = startHostEventBridge({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: 'test-token',
+      broadcast: (payload) => broadcasts.push(payload),
+      onTaskTagsChanged: (payload, ownerStamp) => {
+        receivedStamps.push(ownerStamp);
+        if (isDataOwnerPushStamp(ownerStamp) && ownerStamp.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, activeOwner)) {
+          sent.push(['local-db:task-tags:changed', payload, ownerStamp]);
+        }
+      },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(receivedStamps).toHaveLength(5);
+      }, { timeout: 2000 });
+    } finally {
+      stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    expect(broadcasts).toEqual([]);
+    expect(receivedStamps).toHaveLength(5);
+    expect(sent).toEqual([
+      [
+        'local-db:task-tags:changed',
+        { tags: [{ id: 'tag-1', name: 'Review', color: 'blue' }] },
+        activeOwner,
+      ],
+    ]);
   });
 });
 
@@ -900,7 +1012,93 @@ it('enforces trusted renderer admission for local-db:messages:work-details in Ho
   await expect(noGuardHandlers.get('local-db:messages:work-details')!(event, 's1', {}, {})).rejects.toThrow(/Trusted renderer admission is required/);
 });
 
-it('proxies all 8 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
+it('forwards new_maker_worktree_branch_changed SSE events through onPluginPush with strict ownerStamp gating', async () => {
+  const activeOwner = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
+  const staleOwner = { dataOwnerId: 'owner-a', ownerGeneration: 2 };
+  const sent: unknown[][] = [];
+  const broadcasts: unknown[] = [];
+  const pluginPushes: Array<{ channel: string; payload: unknown; ownerStamp?: unknown }> = [];
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/events')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.flushHeaders();
+      res.write('data: {"seq":1,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"release/v2","revision":2},"ownerStamp":{"dataOwnerId":"owner-a","ownerGeneration":3}}\n\n');
+      res.write('data: {"seq":2,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"missing-stamp","revision":3}}\n\n');
+      res.write('data: {"seq":3,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"stale-stamp","revision":4},"ownerStamp":{"dataOwnerId":"owner-a","ownerGeneration":2}}\n\n');
+      res.write('data: {"seq":4,"type":"text","sessionId":"s1"}\n\n');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const win = {
+    isDestroyed: () => false,
+    webContents: {
+      send: (...args: unknown[]) => {
+        sent.push(args);
+      },
+    },
+  };
+  const stop = startHostEventBridge({
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: 'test-token',
+    broadcast: (payload) => {
+      broadcasts.push(payload);
+      if ((payload as { seq?: number } | null)?.seq === 4) resolveDone();
+    },
+    onPluginPush: (channel, payload, ownerStamp) => {
+      pluginPushes.push({ channel, payload, ownerStamp });
+      deliverHostPreferencePush(channel, payload, ownerStamp, [win], () => true, () => activeOwner);
+    },
+  });
+
+  try {
+    await done;
+  } finally {
+    stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  expect(broadcasts).toEqual([{ seq: 4, type: 'text', sessionId: 's1' }]);
+  expect(pluginPushes).toEqual([
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'release/v2', revision: 2 },
+      ownerStamp: activeOwner,
+    },
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'missing-stamp', revision: 3 },
+      ownerStamp: undefined,
+    },
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'stale-stamp', revision: 4 },
+      ownerStamp: staleOwner,
+    },
+  ]);
+  expect(sent).toEqual([
+    [
+      'maker:new-maker-worktree-branch:changed',
+      { baseRepo: '/repo', sourceBranch: 'release/v2', revision: 2 },
+      activeOwner,
+    ],
+  ]);
+});
+
+it('proxies all 9 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
   const ipcMain = {
     handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
@@ -923,6 +1121,7 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   });
 
   const authChannels: Array<[string, string, unknown[]]> = [
+    ['auth:logout', '/api/auth/logout', []],
     ['auth:accounts:list', '/api/auth/accounts/list', []],
     ['auth:accounts:sync', '/api/auth/accounts/sync', []],
     ['auth:accounts:switch', '/api/auth/accounts/switch', ['["global","b"]', { interruptConfirmed: true }]],
@@ -956,6 +1155,11 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
     );
+    await expect(client.request('/api/auth/logout', {}))
+      .rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
+    );
     await expect(client.request('/api/auth/accounts/switch', { accountKey: 'b' }))
       .rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED', message: '[RUNNING_TURNS_CONFIRMATION_REQUIRED] RUNNING_TURNS_CONFIRMATION_REQUIRED' });
 
@@ -967,6 +1171,69 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   } finally {
     fetchSpy.mockRestore();
   }
+});
+
+it('uses the refreshed plugin roster for trusted task review batches without re-fetching it', async () => {
+  let resolve!: (value: unknown) => void;
+  const request = vi.fn().mockResolvedValueOnce([['review', 'Reviews']])
+    .mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  const roster = registerHostDelegatedSync({
+    channel: 'ghosts:list', path: '/api/ghosts', client: { request }, ipcMain: { on: vi.fn() },
+  });
+  await roster.ready;
+  const readTaskPrPlugins = vi.fn(async () => await roster.readCurrent() as [string, string][]);
+  const channel = 'ghosts:card:list-by-session';
+  const cards = vi.fn().mockResolvedValue({ taskPrs: [{ ghostId: 'review' }] });
+  let trusted = false;
+  let ownerGeneration = 1;
+  registerHostDelegatedIpc({
+    client: { request: cards }, ipcMain: { handle: invokeRegistry.register, removeHandler: vi.fn() },
+    assertTrusted: () => { if (!trusted) throw new Error('UNTRUSTED_RENDERER'); },
+    readOwnerStamp: () => ({ dataOwnerId: 'test', ownerGeneration }), readTaskPrPlugins,
+  });
+  const query = [{ taskPrSessionIds: ['one'] }];
+  await expect(dispatchLocalInvoke(channel, query)).rejects.toThrow('UNTRUSTED_RENDERER');
+  expect(cards).not.toHaveBeenCalled();
+  cards.mockResolvedValueOnce({ cards: [] });
+  await expect(dispatchLocalInvoke(channel, ['one'])).resolves.toEqual({ cards: [] });
+  expect(readTaskPrPlugins).not.toHaveBeenCalled();
+  trusted = true;
+  const refresh = roster.refresh();
+  const batch = dispatchLocalInvoke(channel, query);
+  await vi.waitFor(() => expect(readTaskPrPlugins).toHaveBeenCalledOnce());
+  resolve([]);
+  await refresh;
+  await expect(batch).resolves.toEqual({ taskPrs: [{ ghostId: 'review' }], taskPrPlugins: [] });
+  expect(request).toHaveBeenCalledTimes(2);
+  request.mockResolvedValueOnce([['review', 'Reviews']]).mockRejectedValueOnce(new Error('offline'));
+  await roster.refresh();
+  await expect(roster.readCurrent()).resolves.toEqual([['review', 'Reviews']]);
+  await expect(roster.refresh()).rejects.toThrow('offline');
+  request.mockResolvedValueOnce([['review', 'Reviews']]);
+  await expect(dispatchLocalInvoke(channel, query)).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+  const recovered = await Promise.all([dispatchLocalInvoke(channel, query), dispatchLocalInvoke(channel, query)]);
+  expect(recovered).toEqual(Array(2).fill({ taskPrs: [{ ghostId: 'review' }], taskPrPlugins: [['review', 'Reviews']] }));
+  expect(request).toHaveBeenCalledTimes(5);
+  const changed = dispatchLocalInvoke(channel, query);
+  ownerGeneration++;
+  await expect(changed).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+});
+
+it('shapes a delegated sync reply for the window that asked without changing the cache', async () => {
+  const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const guest = { returnValue: undefined as unknown };
+  const handle = registerHostDelegatedSync({
+    channel: 'ghosts:list', path: '/api/ghosts',
+    client: { request: async () => ['shared', 'trusted-only'] },
+    replyFor: (event, value) => event === guest ? (value as string[]).slice(0, 1) : value,
+    ipcMain: { on: (channel, listener) => { listeners.set(channel, listener); } },
+  });
+  await handle.ready;
+  const trusted = { returnValue: undefined as unknown };
+  listeners.get('ghosts:list')!(guest);
+  listeners.get('ghosts:list')!(trusted);
+  expect(guest.returnValue).toEqual(['shared']);
+  expect(trusted.returnValue).toEqual(['shared', 'trusted-only']);
 });
 
 it('clears and refreshes registerHostDelegatedSync caches on account switch and discards stale in-flight A responses (§8.6)', async () => {
@@ -1009,12 +1276,15 @@ it('clears and refreshes registerHostDelegatedSync caches on account switch and 
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-a' }] });
 
   const staleRefresh = handle.refresh();
+  const staleRead = handle.readCurrent();
   handle.clear();
   expect(readSync()).toEqual({ ghosts: [] });
 
   await handle.refresh();
   resolveA([{ id: 'stale-ghost-a' }]);
   await staleRefresh;
+  await expect(staleRead).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  await expect(handle.readCurrent()).resolves.toEqual({ ghosts: [{ id: 'ghost-b' }] });
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-b' }] });
 
   const failedListeners = new Map<string, (event: { returnValue: unknown }) => void>();
@@ -1318,4 +1588,171 @@ it('routes negotiated wallpaper progress only to the original stream, document, 
     expect(stream.signal.aborted).toBe(true);
     expect(() => stream.subscribe(b, 'another', second.signal, right)).toThrow();
   } finally { stop(); }
+});
+
+it('forwards string withdrawalReason on interaction_dismissed SSE events without forwarding decision', async () => {
+  const dismissed: unknown[] = [];
+  const broadcasts: unknown[] = [];
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/events')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.flushHeaders();
+      res.write('data: {"seq":1,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-1","reason":"question_withdrawn","withdrawalReason":"已从日志确认","decision":{"kind":"ask_user_question","answers":{"q1":"private-draft"}}}\n\n');
+      res.write('data: {"seq":2,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-empty","reason":"question_withdrawn","withdrawalReason":""}\n\n');
+      res.write('data: {"seq":3,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-nonstring","reason":"question_withdrawn","withdrawalReason":123}\n\n');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const stop = startHostEventBridge({
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: 'test-token',
+    broadcast: (payload) => broadcasts.push(payload),
+    onInteractionDismissed: (payload) => {
+      dismissed.push(payload);
+      if (dismissed.length >= 3) resolveDone();
+    },
+  });
+
+  try {
+    await done;
+  } finally {
+    stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  expect(broadcasts).toEqual([]);
+  expect(dismissed).toEqual([
+    { sessionId: 's1', requestId: 'ask-1', reason: 'question_withdrawn', withdrawalReason: '已从日志确认' },
+    { sessionId: 's1', requestId: 'ask-empty', reason: 'question_withdrawn', withdrawalReason: '' },
+    { sessionId: 's1', requestId: 'ask-nonstring', reason: 'question_withdrawn' },
+  ]);
+});
+
+it('binds account previews and confirmations to a live trusted document and discards late previews', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const trusted = {} as IpcMainInvokeEvent;
+  const owner = { dataOwnerId: 'alice', ownerGeneration: 1 };
+  const request = vi.fn().mockResolvedValue({});
+  const source = new AbortController();
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request },
+    assertTrusted: event => { if (event !== trusted) throw new Error('UNTRUSTED'); },
+    readOwnerStamp: () => ({ ...owner }),
+    openAccountWindow: async () => ({ id: 'main', signal: source.signal, stream: 'connection' }),
+  });
+  const preview = { leaveAction: 'switch', accountKey: 'target' };
+  const proof = { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'single-use' };
+  await handlers.get('auth:accounts:list')!(trusted);
+  expect(request).toHaveBeenLastCalledWith('/api/auth/accounts/list', {});
+  await handlers.get('auth:accounts:list')!(trusted, preview);
+  expect(request).toHaveBeenLastCalledWith('/api/auth/accounts/list', preview, undefined,
+    expect.objectContaining({ 'x-cindy-host-owner': 'alice', 'x-cindy-host-owner-generation': '1', 'x-cindy-ipc-document': 'main' }));
+  await handlers.get('auth:accounts:switch')!(trusted, 'target', { ...proof, accountKey: 'other' });
+  expect(request.mock.calls.at(-1)?.[1]).toEqual({ accountKey: 'target', ...proof });
+  for (const channel of ['auth:logout', 'auth:accounts:begin-add']) {
+    await handlers.get(channel)!(trusted, proof);
+    expect(request.mock.calls.at(-1)?.[1]).toEqual(proof);
+  }
+  for (const channel of ['auth:dispatch-login-action', 'auth:get-login-state', 'auth:accounts:cancel-add']) {
+    await handlers.get(channel)!(trusted, { type: 'back' });
+    expect(request.mock.calls.at(-1)?.[3]).toMatchObject({
+      'x-cindy-host-owner': 'alice', 'x-cindy-host-owner-generation': '1', 'x-cindy-ipc-document': 'main',
+    });
+    await expect(handlers.get(channel)!({} as IpcMainInvokeEvent)).rejects.toThrow(/UNTRUSTED/);
+  }
+  request.mockImplementationOnce(async () => { owner.ownerGeneration += 2; return proof; });
+  await expect(handlers.get('auth:get-login-state')!(trusted)).rejects.toThrow(/OWNER_CHANGED/);
+  request.mockImplementationOnce(async () => { owner.ownerGeneration += 2; return proof; });
+  await expect(handlers.get('auth:accounts:list')!(trusted, preview)).rejects.toThrow(/OWNER_CHANGED/);
+  source.abort();
+  await expect(handlers.get('auth:logout')!(trusted, proof)).rejects.toThrow(/OWNER_CHANGED/);
+});
+
+it.each(['auth:dispatch-login-action', 'auth:get-login-state', 'auth:accounts:cancel-add'])(
+  'rejects late %s before forwarding after a same-window reopen', async channel => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const event = { sender: {} } as IpcMainInvokeEvent;
+    const doc = { id: 'main', signal: new AbortController().signal, stream: 'connection' };
+    const opening = Promise.withResolvers<typeof doc>();
+    const request = vi.fn().mockResolvedValue({});
+    registerHostDelegatedIpc({
+      ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+      client: { request },
+      assertTrusted: () => {},
+      readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+      openAccountWindow: vi.fn(async () => doc).mockReturnValueOnce(opening.promise),
+    });
+    const late = handlers.get(channel)!(event, { type: 'verify-code' });
+    await handlers.get('auth:accounts:cancel-add')!(event);
+    await handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+    opening.resolve(doc);
+    await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+    expect(request.mock.calls.map(call => call[0])).toEqual(['/api/auth/accounts/add/cancel', '/api/auth/accounts/add/begin']);
+  },
+);
+
+it('waits for an already forwarded login action to settle before a new confirmed begin', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const event = { sender: {} } as IpcMainInvokeEvent;
+  const signal = new AbortController().signal;
+  const reply = Promise.withResolvers<unknown>();
+  const sent = Promise.withResolvers<void>();
+  const request = vi.fn().mockResolvedValue({}).mockImplementationOnce(() => { sent.resolve(); return reply.promise; });
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request },
+    assertTrusted: () => {},
+    readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+    openAccountWindow: async () => ({ id: 'main', signal, stream: 'connection' }),
+  });
+  const late = handlers.get('auth:dispatch-login-action')!(event, { type: 'verify-code' });
+  await sent.promise;
+  await handlers.get('auth:accounts:cancel-add')!(event);
+  const begin = handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(2);
+  reply.resolve({});
+  await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+  await begin;
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/api/auth/accounts/add/begin');
+});
+
+it('does not wait for browser login from a replaced document on the same WebContents', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const event = { sender: {} } as IpcMainInvokeEvent;
+  let doc = new AbortController();
+  const reply = Promise.withResolvers<unknown>();
+  const sent = Promise.withResolvers<void>();
+  const request = vi.fn().mockResolvedValue({}).mockImplementationOnce(() => { sent.resolve(); return reply.promise; });
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request }, assertTrusted: () => {},
+    readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+    openAccountWindow: async () => ({ id: 'main', signal: doc.signal, stream: 'connection' }),
+  });
+  const late = handlers.get('auth:dispatch-login-action')!(event, { type: 'start-browser' });
+  await sent.promise;
+  doc.abort();
+  doc = new AbortController();
+  const begin = handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(2);
+  reply.resolve({});
+  await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+  await begin;
 });

@@ -3,10 +3,33 @@ import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 import type { ConversationSearchJump } from './conversationSearchJump.js';
 import type { DataOwnerPushStamp } from './dataOwnerPush.js';
 import type { PluginViewUsageActivation } from './pluginUsage.js';
+import type { SidebarMediaPreview } from './sidebarMediaPreview.js';
+
+export const PLUGIN_PREVIEW_SLOT_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+export const MAX_BACKGROUND_TASK_FOCUS_ID_LENGTH = 256;
+export const MAX_BACKGROUND_TASK_FOCUS_TITLE_LENGTH = 256;
+export const MAX_BACKGROUND_TASK_FOCUS_COMMAND_LENGTH = 4096;
+
+export type BackgroundTaskFocusKind = 'bash';
+
+export function clipBackgroundTaskFocusText(value: string, maxLength: number): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+}
+
+export function isValidPluginPreviewSlot(value: unknown): value is string {
+  return typeof value === 'string' && PLUGIN_PREVIEW_SLOT_RE.test(value);
+}
 
 export interface RsbPluginPreview {
   instanceId: string;
   reuseExisting?: true;
+  slot?: string;
+  reload?: true;
+  pauseWhenHidden?: true;
+  remoteCard?: 'relay' | 'external';
+  pageUrl?: string;
   ownerStamp: DataOwnerPushStamp;
 }
 
@@ -45,6 +68,7 @@ export type RsbWindowCommand =
   | { type: 'toggle-review-tab'; sessionId: string }
   | { type: 'open-web-browser'; sessionId: string; url: string; pluginPreview?: RsbPluginPreview }
   | { type: 'open-mail-preview'; sessionId: string; url: string }
+  | { type: 'open-media-preview'; sessionId: string; preview: SidebarMediaPreview }
   | { type: 'open-mail-card'; sessionId: string; callId: string }
   | {
       type: 'ensure-orca-workers-tab';
@@ -58,6 +82,9 @@ export type RsbWindowCommand =
       type: 'open-background-tasks-tab';
       sessionId: string;
       focusTaskId?: string | null;
+      focusTaskKind?: BackgroundTaskFocusKind | null;
+      focusTaskTitle?: string | null;
+      focusTaskCommand?: string | null;
     }
   | {
       type: 'open-subagents-tab';
@@ -112,6 +139,7 @@ export interface RsbWindowTabHandoff {
   snapshots: RsbWindowTabSnapshot[];
 }
 
+export const RSB_SHARE_BASE_URL_ARGUMENT = '--cindy-share-base-url=';
 export const RSB_WINDOW_RENDERER_READY_CHANNEL = 'rsb-window:renderer-ready';
 export const RSB_WINDOW_PRESENTATION_READY_CHANNEL = 'rsb-window:presentation-ready';
 export const RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL = 'rsb-window:visibility-changed';

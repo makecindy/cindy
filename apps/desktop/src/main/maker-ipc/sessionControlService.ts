@@ -1,4 +1,4 @@
-import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
+import { sanitizeSourceMessageClientId, type MessageSourceGroupThread } from '@cindy/maker-shared/message-source';
 import { formatForwardedRequest, type CapturedAgentRequest } from './forwardedRequest.js';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type {
@@ -165,6 +165,7 @@ export type SessionControlRemoteSteerSender =
       senderSessionTitle?: string;
       senderMessageClientId?: string;
       replyUnavailable?: true;
+      groupReplyUnavailable?: true;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {
@@ -186,15 +187,22 @@ export interface SessionControlServiceDeps {
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
+  noteStopRequested?(sessionId: string): void | (() => void);
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   readQueueBlock(sessionId: string): Promise<SessionQueueBlock | undefined>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
-  setSessionPermissionMode?(params: { sessionId: string; mode: PermissionMode; beforeMutation?: () => Promise<void> }): Promise<unknown>;
+  setSessionPermissionMode?(params: {
+    sessionId: string;
+    mode: PermissionMode;
+    beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
+  }): Promise<unknown>;
   setSessionRuntime(params: {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
     preserveModelGroupBinding?: boolean;
+    modelGroupPickedKey?: string;
     builtinSourceOnly?: true;
     patch: {
       harness?: EngineKind;
@@ -240,7 +248,7 @@ export interface SessionControlServiceDeps {
   steerStoredQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
   holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
-  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate, clientId?: string): void | Promise<void>;
   createId(): string;
 }
 
@@ -511,6 +519,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     async releaseQueueHold(params: {
       callerSessionId?: string;
       targetSessionId: string;
+      queuedMessageId?: string;
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
@@ -521,11 +530,12 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         return {
           ok: false,
           errorCode: 'NOT_AUTHORIZED',
-          message: 'only the session that owns the queue can release its stop point',
+          message: 'only the session that owns the queue can resume its paused messages',
         };
       }
       return queueControl.releaseHold({
         sessionId: params.targetSessionId,
+        ...(params.queuedMessageId !== undefined ? { queuedMessageId: params.queuedMessageId } : {}),
         beforeMutation: combineInputGuards(
           params.beforeMutation,
           assertTaskActionCurrent,
@@ -622,7 +632,15 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       if (missing) return missing;
       const live = deps.getLiveSession(params.targetSessionId);
       if (!live) return { ok: true, status: 'no-active-turn' };
-      const result = await live.requestGracefulStop();
+      const withdrawStopNote = deps.noteStopRequested?.(params.targetSessionId);
+      let result: Awaited<ReturnType<typeof live.requestGracefulStop>>;
+      try {
+        result = await live.requestGracefulStop();
+      } catch (error) {
+        withdrawStopNote?.();
+        throw error;
+      }
+      if (result.status === 'unsupported' || result.status === 'no-active-turn') withdrawStopNote?.();
       if (result.status === 'unsupported') {
         return {
           ok: false,
@@ -676,7 +694,9 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
+      reportUnsupportedPiPermissionMode?: true;
       preserveModelGroupBinding?: boolean;
+      modelGroupPickedKey?: string;
       builtinSourceOnly?: true;
       patch: {
         harness?: EngineKind;
@@ -755,7 +775,10 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         if (!result.ok) return result;
         try {
           await beforeMutation?.();
-          await deps.setSessionPermissionMode({ sessionId: params.targetSessionId, mode: permissionMode, beforeMutation });
+          await deps.setSessionPermissionMode({
+            sessionId: params.targetSessionId, mode: permissionMode, beforeMutation,
+            ...(!hasRuntimePatch && params.reportUnsupportedPiPermissionMode && { reportUnsupportedPiPermissionMode: true }),
+          });
         } catch (error) {
           if (!hasRuntimePatch) throw error;
           return { ok: false, errorCode: 'INTERNAL',
@@ -836,10 +859,13 @@ export function sessionQueueOriginForDispatcher(params: {
   dispatcherSessionTitle?: string | null;
   dispatcherMessageClientId?: string | null;
   dispatcherBot?: { id: string; name: string } | null;
+  dispatcherGroupThread?: MessageSourceGroupThread | null;
+  dispatcherGroupReplyUnavailable?: boolean;
   message: string;
   explicitOrigin?: AgentInputQueuedMessage['origin'];
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
   dispatchReceipt?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['dispatchReceipt'];
+  groupTaskReturnUnavailable?: true;
 }): AgentInputQueuedMessage['origin'] | undefined {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
@@ -854,9 +880,12 @@ export function sessionQueueOriginForDispatcher(params: {
     ...(params.dispatcherBot
       ? { senderBotId: params.dispatcherBot.id, senderBotName: params.dispatcherBot.name }
       : {}),
+    ...(params.dispatcherGroupThread ? { groupThread: params.dispatcherGroupThread } : {}),
+    ...(params.dispatcherGroupReplyUnavailable ? { groupReplyUnavailable: true as const } : {}),
     ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
     ...(params.dispatchReceipt
       ? { dispatchReceipt: params.dispatchReceipt.status ? { status: params.dispatchReceipt.status } : {} }
       : {}),
+    ...(params.groupTaskReturnUnavailable ? { groupTaskReturnUnavailable: true } : {}),
   };
 }

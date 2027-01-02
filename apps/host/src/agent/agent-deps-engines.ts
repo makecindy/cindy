@@ -7,7 +7,8 @@ export const PORTS_ONLY_CODEX_READS = {
   closeCodexMcpSessionInstance: undefined,
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
-  getCodexBudgetRequestId: undefined,
+  getCodexBudgetResponse: undefined,
+  getCodexLocalRequestBodyLimit: undefined,
   hasCodexUpstreamServerError: undefined,
   getRejectedCodexDownshiftModel: undefined,
   subscribeCodexUpstreamCapacity: undefined,
@@ -18,9 +19,11 @@ export const PORTS_ONLY_CODEX_READS = {
   getOutboundPathFact: undefined,
   getRemoteCodexTransport: undefined,
   isCodexAccountProvider: undefined,
+  isCurrentCodexImport: undefined,
   isolateCodexAccountSessions: undefined,
   needsCodexFastCatalog: undefined,
   onCodexLocalModelsListed: undefined,
+  codexCommandGate: undefined,
   prepareCodexExtraSpawnConfig: undefined,
   prepareCodexHostToolCatalog: undefined,
   prepareCodexLocalCredentialModeSwitch: undefined,
@@ -50,6 +53,7 @@ export const PORTS_ONLY_CODEX_READS = {
 } as const satisfies UnreadPorts;
 
 export const PORTS_ONLY_PI_READS = {
+  derivePiModelRequestRetentionSecret: undefined,
   derivePiProxySessionToken: undefined,
   formatPiStartupCloudFileHint: undefined,
   getLocalPiHttpsProxy: undefined,
@@ -79,10 +83,13 @@ export const PORTS_ONLY_PI_READS = {
   resolvePiRuntimeModels: undefined,
   resolveRemotePiBinaryPath: undefined,
   spawnPiSubagentRunner: undefined,
+  getGhostRosterSnapshot: undefined,
 } as const satisfies UnreadPorts;
 
 export const PORTS_ONLY_CLAUDE_READS = {
   claudeAllowedTools: undefined,
+  trackClaudeRequestSession: undefined,
+  claudeCommandGate: undefined,
   claudeHooks: undefined,
   getClaudeSubagentTaskUsage: undefined,
   registerClaudeSubagentTask: undefined,

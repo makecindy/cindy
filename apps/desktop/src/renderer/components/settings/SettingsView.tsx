@@ -20,7 +20,8 @@ import { helpSettings } from './HelpSection.settings-search';
 import { aboutSettings } from './AboutSection.settings-search';
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
 import { Activity, lazy, Suspense, useTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from 'react-router-dom';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
@@ -36,6 +37,8 @@ import {
 } from '../../../shared/waylandGlobalShortcuts';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { deferMenuFocusToConfirmation } from '@/components/ui/confirm-dialog-focus';
 import { SettingsSidebar } from './SettingsSidebar';
 import { SettingsSidebarNav } from './SettingsSidebarNav';
 import { buildPluginSettingsPages, buildPluginSettingsSearchDocuments, type PluginSettingsPage } from './pluginSettingsNavigation';
@@ -43,6 +46,7 @@ import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/gho
 import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
+import { SettingsSearchReplaceContext } from './settingsSearchContext';
 import {
   MEMORY_ENTRIES_PANEL,
   MEMORY_ENTRIES_PARAMS,
@@ -52,6 +56,7 @@ import {
 import type { SettingsSearchContext } from './settingsSearchTypes';
 import { useSettingsTarget } from './settingsTarget';
 import { isProviderCardVisible } from './imBotVisibility';
+import type { SlackHookView } from '../../../shared/hookControlIpc';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { SettingsSubpageBackContext, useSettingsEscape } from './useSettingsEscape';
 import { UserProfileCard } from './UserProfileCard';
@@ -60,6 +65,7 @@ import { AwayFromComputerSection } from './AwayFromComputerSection';
 import { WindowBehaviorSection } from './WindowBehaviorSection';
 import { ComposerSendShortcutSection } from './ComposerSendShortcutSection';
 import { DefaultNewTaskWorkingDirSection } from './DefaultNewTaskWorkingDirSection';
+import { TaskEditorSection } from './TaskEditorSection';
 import { LanguageSection } from './LanguageSection';
 import { LogoutSection } from './LogoutSection';
 import { ImBotSection, isImBotSettingsApp, isImBotSettingsGroup, type ImBotSettingsApp, type ImBotSettingsGroup } from './ImBotSection';
@@ -135,24 +141,51 @@ interface SettingsOutletContext {
 }
 const NO_PLUGIN_SETTINGS: readonly InstalledGhost[] = [];
 
+function safeSettingsReturnPath(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')
+    || value.includes('\\') || /[\t\n\r]/.test(value)) return undefined;
+  try {
+    const path = decodeURI(new URL(value, 'https://settings.invalid').pathname);
+    return path.toLowerCase().startsWith('/settings') ? undefined : value;
+  } catch {
+    return undefined;
+  }
+}
+
 export function SettingsView() {
   const { mode, dataOwnerId } = useAuth();
   return <SettingsViewContent key={`${mode}:${dataOwnerId ?? 'none'}`} />;
 }
 
-function useOfficialWecomVisible(mode: SettingsSearchContext['mode']) {
+interface OfficialImCardsVisible {
+  wecom: boolean;
+  dingtalk: boolean;
+  taptap: boolean;
+}
+
+const HIDDEN_OFFICIAL_IM_CARDS: OfficialImCardsVisible = { wecom: false, dingtalk: false, taptap: false };
+
+function officialImCardsVisible(hook: SlackHookView | undefined): OfficialImCardsVisible {
+  return {
+    wecom: isProviderCardVisible(hook?.wecom),
+    dingtalk: isProviderCardVisible(hook?.dingtalk),
+    taptap: isProviderCardVisible(hook?.taptap),
+  };
+}
+
+function useOfficialImVisible(mode: SettingsSearchContext['mode']) {
   const { api } = useSettingsTarget();
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(HIDDEN_OFFICIAL_IM_CARDS);
   useEffect(() => {
     const { hookControl } = api;
     if (mode !== 'cloud' || !hookControl) return;
     let acceptSnapshot = true;
     const unsubscribe = hookControl.onStatusChanged((hook) => {
       acceptSnapshot = false;
-      setVisible(isProviderCardVisible(hook.wecom));
+      setVisible(officialImCardsVisible(hook));
     });
     void hookControl.get().catch(() => null).then((snapshot) => {
-      if (acceptSnapshot) setVisible(isProviderCardVisible(snapshot?.hook.wecom));
+      if (acceptSnapshot) setVisible(officialImCardsVisible(snapshot?.hook));
     });
     return () => {
       acceptSnapshot = false;
@@ -190,15 +223,42 @@ function SettingsViewContent() {
   const navigate = useNavigate();
   const outletContext = useOutletContext<SettingsOutletContext | null>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const readReturn = () => ({
+    key: location.key,
+    to: safeSettingsReturnPath(location.state?.returnTo),
+    state: location.state?.returnState as unknown,
+    owner: (location.state?.returnOwner as DataOwnerGeneration | undefined) ?? getDataOwnerGeneration(),
+  });
+  const [openedReturn, setOpenedReturn] = useState(readReturn);
+  const sameEntry = openedReturn.key === location.key || (navigationType === 'REPLACE'
+    && location.state?.settingsReturnKey === openedReturn.key);
+  const savedReturn = sameEntry ? openedReturn : readReturn();
+  if (!sameEntry) setOpenedReturn(savedReturn);
+  const latestLocationKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    latestLocationKey.current = location.key;
+    return () => { latestLocationKey.current = null; };
+  }, [location.key]);
+  const replaceSettingsSearch = useCallback((next: URLSearchParams) => {
+    setSearchParams(next, savedReturn.to ? {
+      replace: true, state: { ...location.state, settingsReturnKey: savedReturn.key },
+    } : { replace: true });
+  }, [location.state, savedReturn, setSearchParams]);
   const [isTabPending, startTransition] = useTransition();
   const { t } = useTranslation();
   const [searchActivation, setSearchActivation] = useState(0);
   const { mode, dataOwnerId, user } = useAuth();
-  const officialWecomVisible = useOfficialWecomVisible(mode);
+  const officialImVisible = useOfficialImVisible(mode);
+  const officialWecomVisible = officialImVisible.wecom;
+  const officialDingtalkVisible = officialImVisible.dingtalk;
+  const officialTaptapVisible = officialImVisible.taptap;
   const canAccessCloudInstances = useCloudInstanceAccess() === 'allowed';
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
   const isMac = window.electronAPI?.platform === 'darwin';
+  const isLocalMac = isMac && window.electronAPI?.hostClientMode !== true;
   const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
   const workingDir = useSyncExternalStore(
@@ -241,8 +301,8 @@ function SettingsViewContent() {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'storage');
     if (!next.has('section')) next.set('section', 'task-management');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [rawTab, searchParams, replaceSettingsSearch]);
   const refreshVoiceModelSelection = voiceModelSelection.refresh;
   useEffect(() => {
     if (previousTabRef.current !== activeTab && activeTab === 'voice-input') {
@@ -260,26 +320,46 @@ function SettingsViewContent() {
   const memoryPanelEntry = useMemo(() => readMemoryEntriesEntry(searchParams), [searchParams]);
   const memoryBackRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const afterMemoryPanelLeave = useCallback((run: () => void) => {
-    const leave = memoryLeaveRef.current;
-    if (!leave) run();
-    else void leave().then((ok) => { if (ok) run(); });
-  }, []);
+  const promptGuardRef = useRef({ dirty: false, pending: false });
+  const { confirm } = useConfirmDialog();
+  const afterMemoryPanelLeave = useCallback(async (run: () => void, leavesPrompt = true) => {
+    if (promptGuardRef.current.pending) return;
+    promptGuardRef.current.pending = true;
+    try {
+      const leave = memoryLeaveRef.current;
+      if (leave && !(await leave())) return;
+      if (leavesPrompt && activeTab === 'personalization' && !memoryPanelOpen && promptGuardRef.current.dirty) {
+        const input = settingsRootRef.current?.querySelector('textarea');
+        const start = input?.selectionStart, end = input?.selectionEnd;
+        input?.focus({ preventScroll: true });
+        const discard = await confirm({
+          title: t('bots.memory.unsavedTitle'), description: t('bots.remoteSettings.leaveDescription'),
+          confirmText: t('bots.memory.discard'), cancelText: t('bots.memory.continueEditing'),
+        });
+        if (!discard) {
+          if (input?.isConnected && start != null && end != null) { input.setSelectionRange(start, end); if (!deferMenuFocusToConfirmation(input)) input.focus({ preventScroll: true }); }
+          return;
+        }
+        promptGuardRef.current.dirty = false;
+      }
+      if (latestLocationKey.current === location.key) run();
+    } finally { promptGuardRef.current.pending = false; }
+  }, [activeTab, confirm, location.key, memoryPanelOpen, t]);
 
   useEffect(() => {
     if (rawTab !== 'billing' || canAccessBilling) return;
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('intent');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [canAccessBilling, rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [canAccessBilling, rawTab, searchParams, replaceSettingsSearch]);
 
   useEffect(() => {
     if (rawTab !== 'cindy-make') return;
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [rawTab, searchParams, replaceSettingsSearch]);
 
   const activeImGroupRaw = activeTab === 'im-bot' ? searchParams.get('imGroup') : null;
   const activeImBotGroup: ImBotSettingsGroup | null = isImBotSettingsGroup(activeImGroupRaw)
@@ -300,9 +380,14 @@ function SettingsViewContent() {
     next.delete('imApp');
     next.delete('imGroup');
     next.delete('imConn');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
+  const [contentScrollEl, setContentScrollEl] = useState<HTMLDivElement | null>(null);
+  const attachContentScrollRef = useCallback((node: HTMLDivElement | null) => {
+    contentScrollRef.current = node;
+    setContentScrollEl(node);
+  }, []);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
   }, [activeTab, memoryPanelOpen, selectedPluginPage?.id]);
@@ -340,9 +425,9 @@ function SettingsViewContent() {
         }
       }
       pendingTabRef.current = tab;
-      startTransition(() => setSearchParams(next, { replace: true }));
-    }),
-    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, setSearchParams],
+      startTransition(() => replaceSettingsSearch(next));
+    }, tab !== 'personalization'),
+    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, replaceSettingsSearch],
   );
 
   const handleSelectSidebarTab = useCallback(
@@ -368,8 +453,8 @@ function SettingsViewContent() {
     next.set('tab', 'ghosts'); next.set('plugin', page.instanceId);
     if (page.contributionId) next.set('pluginView', page.contributionId);
     if (sectionId) next.set('section', sectionId);
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [replaceSettingsSearch]);
 
   const handleSelectSearchResult = useCallback(
     ({ tab, sectionId }: { tab: SettingsTab; sectionId: string }) => afterMemoryPanelLeave(() => {
@@ -383,9 +468,9 @@ function SettingsViewContent() {
       if (tab === 'general') next.delete('tab');
       else next.set('tab', tab);
       next.set('section', sectionId);
-      startTransition(() => setSearchParams(next, { replace: true }));
-    }),
-    [afterMemoryPanelLeave, searchParams, setSearchParams, pluginSearchDocuments, selectPluginPage],
+      startTransition(() => replaceSettingsSearch(next));
+    }, tab !== 'personalization'),
+    [afterMemoryPanelLeave, searchParams, replaceSettingsSearch, pluginSearchDocuments, selectPluginPage],
   );
 
   const handleOpenPiExtensions = useCallback(() => {
@@ -393,27 +478,42 @@ function SettingsViewContent() {
     next.delete('tab');
     next.delete('section');
     next.set('openPanel', 'pi-extensions');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
 
   const handleClosePiExtensions = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('openPanel');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
+
+  const handleOpenMemoryPanel = useCallback(() => afterMemoryPanelLeave(() => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'personalization');
+    next.set('openPanel', MEMORY_ENTRIES_PANEL);
+    next.delete('section');
+    for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
+    startTransition(() => replaceSettingsSearch(next));
+  }), [afterMemoryPanelLeave, searchParams, replaceSettingsSearch]);
 
   const handleMemoryPanelBack = useCallback(async () => {
-    if (await memoryBackRef.current?.()) return;
+    if (await memoryBackRef.current?.() || latestLocationKey.current !== location.key) return;
     const next = new URLSearchParams(searchParams);
     next.delete('openPanel');
     for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [location.key, searchParams, replaceSettingsSearch]);
 
   const exitSettings = useCallback(
-    () => afterMemoryPanelLeave(() => navigate('/')),
-    [afterMemoryPanelLeave, navigate],
+    () => afterMemoryPanelLeave(() => {
+      if (savedReturn.to && isDataOwnerGenerationCurrent(savedReturn.owner)) {
+        navigate(savedReturn.to, { replace: true, state: savedReturn.state });
+      } else {
+        navigate('/');
+      }
+    }),
+    [afterMemoryPanelLeave, navigate, savedReturn],
   );
   const settingsRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -433,8 +533,8 @@ function SettingsViewContent() {
     setHelpAssistantOpen(true);
     const next = new URLSearchParams(searchParams);
     next.delete('openPanel');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [activeTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [activeTab, searchParams, replaceSettingsSearch]);
 
   const visibleTabIds = useMemo(
     () =>
@@ -468,8 +568,13 @@ function SettingsViewContent() {
     osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
+    hostSwitchOffered: !!window.electronAPI?.hostSwitch,
+    unattendedService: window.electronAPI?.unattendedService
+      ? (window.electronAPI.unattendedService.active ? 'active' : 'available') : undefined,
     linuxTrayCardAvailable: linuxTrayCard.available,
     officialWecomVisible,
+    officialDingtalkVisible,
+    officialTaptapVisible,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     waylandGlobalShortcuts: {
@@ -498,14 +603,14 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, officialDingtalkVisible, officialTaptapVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
   const searchEntry = piExtensionsPanelOpen || memoryPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
     ? null : requestedEntry;
   const searchNavigation = useMemo(() => ({ entry: searchEntry, activation: searchActivation }), [searchEntry, searchActivation]);
-  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollRef, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
+  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollEl, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
 
   if (shouldRedirectLegacyPluginTabs) {
     return <Navigate to="/settings?tab=ghosts" replace />;
@@ -513,6 +618,7 @@ function SettingsViewContent() {
 
   return (
     <SettingsSubpageBackContext.Provider value={subpageBack}>
+    <SettingsSearchReplaceContext.Provider value={replaceSettingsSearch}>
     <SettingsSearchNavigationContext.Provider value={searchNavigation}>
     <div
       ref={settingsRootRef}
@@ -533,14 +639,14 @@ function SettingsViewContent() {
             pluginPages={pluginPages}
             pluginSearchDocuments={pluginSearchDocuments}
             selectedPluginPage={selectedPluginPage?.id}
-            onSelectPluginPage={selectPluginPage}
+            onSelectPluginPage={(page) => void afterMemoryPanelLeave(() => selectPluginPage(page))}
           />
         </SettingsSidebar>
 
         <Suspense fallback={<div role="status" className="px-4 py-6 text-sm text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
         <Activity mode={piExtensionsPanelOpen ? 'hidden' : 'visible'}>
         <div
-          ref={contentScrollRef}
+          ref={attachContentScrollRef}
           className={cn(
             settingsViewportClass,
             activeTab === 'import' || activeTab === 'ghosts' && !selectedPluginFields || activeTab === 'providers' || activeTab === 'model-groups'
@@ -612,6 +718,15 @@ function SettingsViewContent() {
                 >
                   <DefaultNewTaskWorkingDirSection ownerId={dataOwnerId} />
                 </section>
+
+                {isLocalMac && (
+                  <section
+                    id={generalSettings.taskEditor.targetId}
+                    aria-label={t(generalSettings.taskEditor.titleKey)}
+                  >
+                    <TaskEditorSection ownerId={dataOwnerId} />
+                  </section>
+                )}
 
                 <section
                   id={generalSettings.bots.targetId}
@@ -732,10 +847,10 @@ function SettingsViewContent() {
                 ) : (
                 <SettingsSection variant="page" title={t('settings.personalization.title')}>
                   <section id={personalizationSettings.userPrompt.targetId} aria-label={t(personalizationSettings.userPrompt.titleKey)}>
-                    <UserPromptSection />
+                    <UserPromptSection onDirtyChange={(dirty) => { promptGuardRef.current.dirty = dirty; }} />
                   </section>
                   <section id={personalizationDetailsSettings.memoryMakerLabel.targetId} aria-label={t(personalizationSettings.memory.titleKey)}>
-                    <MemorySection />
+                    <MemorySection openEntries={handleOpenMemoryPanel} />
                   </section>
                   <section id={personalizationSettings.codexCompaction.targetId} aria-label={t(personalizationSettings.codexCompaction.titleKey)}>
                     <CompactionSection key={`codex-compaction:${mode}:${dataOwnerId ?? 'none'}`} />
@@ -959,6 +1074,7 @@ function SettingsViewContent() {
       <HelpAssistantPanel open={helpAssistantOpen} onClose={() => setHelpAssistantOpen(false)} />
     </div>
     </SettingsSearchNavigationContext.Provider>
+    </SettingsSearchReplaceContext.Provider>
     </SettingsSubpageBackContext.Provider>
   );
 }

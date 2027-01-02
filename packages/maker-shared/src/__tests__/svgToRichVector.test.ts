@@ -49,6 +49,23 @@ function expectSurvivesRichVector(result: Extract<SvgToRichVectorResult, { ok: t
 }
 
 describe('svgToRichVector — samples models draw', () => {
+  it('converts equivalent CSS HSL angle units to the same color', () => {
+    const source = (color: string) => `<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="${color}"/></svg>`;
+    const colors = [
+      'hsl(180deg 100% 50%)',
+      'hsl(0.5turn 100% 50%)',
+      'hsl(200grad 100% 50%)',
+      'hsl(3.141592653589793rad 100% 50%)',
+      'hsl(-180deg 100% 50%)',
+      'hsl(180 100% 50%)',
+      'HSL(180DEG 100% 50%)',
+      'hsla(0.5turn 100% 50% / 50%)',
+    ];
+    const results = colors.map((color) => converted(source(color)).shapes[0]);
+    expect(results.slice(0, 7).map((shape) => shape.fill)).toEqual(Array(7).fill('#00ffff'));
+    expect(results[7]).toMatchObject({ fill: '#00ffff', fillOpacity: 0.5 });
+  });
+
   it('converts a flowchart with arrowheads on lines and paths', () => {
     const result = converted(samples.flowchartWithArrows);
     expectSurvivesRichVector(result);
@@ -202,6 +219,23 @@ describe('svgToRichVector — samples models draw', () => {
     expect(converted(source('stop-color="#e53935"')).shapes[0]).toMatchObject({ fill: '#e53935' });
     expect(converted(source('stop-color="#e53935" stop-opacity="0.5"')).shapes[0]).toMatchObject({ fill: '#e53935', fillOpacity: 0.5 });
     expect(svgToRichVector(source('stop-color="#FFD54F" stop-opacity="0"'))).toEqual({ ok: false, reason: 'no-shapes' });
+  });
+
+  it('weights gradient colors by percentage stop opacity', () => {
+    const result = converted(
+      '<svg viewBox="0 0 10 10"><linearGradient id="g"><stop stop-color="red" stop-opacity="0%"/>' +
+      '<stop offset="1" stop-color="blue"/></linearGradient><rect width="10" height="10" fill="url(#g)"/></svg>',
+    );
+    expect(result.shapes[0]).toMatchObject({ fill: '#0000ff', fillOpacity: 0.5 });
+    expectSurvivesRichVector(result);
+  });
+
+  it('combines inline percentage stop opacity with color alpha and fill opacity', () => {
+    const result = converted(
+      '<svg viewBox="0 0 10 10"><radialGradient id="g"><stop style="stop-color:rgba(255,0,0,0.5);stop-opacity:50%"/>' +
+      '</radialGradient><circle cx="5" cy="5" r="4" fill="url(#g)" fill-opacity="50%"/></svg>',
+    );
+    expect(result.shapes[0]).toMatchObject({ fill: '#ff0000', fillOpacity: 0.125 });
   });
 
   it('folds dash offsets of any sign into an even dash list', () => {

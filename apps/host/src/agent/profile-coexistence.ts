@@ -224,7 +224,7 @@ export interface CoexistenceMonitorOptions {
   intervalMs?: number;
   debounceMs?: number;
   timers?: CoexistenceTimers;
-  watch?(dir: string, listener: () => void): { close(): void };
+  watch?(dir: string, listener: () => void, failed: () => void): { close(): void };
 }
 
 export const COEXISTENCE_RESCAN_MS = 10_000;
@@ -237,7 +237,7 @@ export function createCoexistenceMonitor(options: CoexistenceMonitorOptions): Co
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
   };
-  const watch = options.watch ?? ((dir, listener) => fs.watch(dir, { persistent: false }, () => listener()));
+  const watch = options.watch ?? ((dir, listener, failed) => fs.watch(dir, { persistent: false }, () => listener()).on('error', failed));
   let state: CoexistenceState = { state: 'clear', desktops: [] };
   let cleanScans = 2;
   let running: Promise<void> | null = null;
@@ -253,7 +253,7 @@ export function createCoexistenceMonitor(options: CoexistenceMonitorOptions): Co
       watcher = watch(options.registryDir, () => {
         if (debounce !== null) timers.clearTimeout(debounce);
         debounce = timers.setTimeout(() => { debounce = null; void scanNow(); }, options.debounceMs ?? WATCH_DEBOUNCE_MS);
-      });
+      }, () => { watcher?.close(); watcher = null; });
     } catch { watcher = null; }
   }
 
@@ -329,7 +329,7 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
 export function createHostProfileHoldInput(ports: {
   queue: { isHeldForDesktop(): boolean; releaseDesktopHold(): Promise<boolean> };
   hold(message: string): void;
-  holds: { notify(): void };
+  holds: { notify(): void; mayRelease?(): Promise<boolean> };
   afterHold(): void;
   mayRelease(): Promise<boolean>;
 }): HostProfileCoexistenceOptions['input'] {
@@ -341,6 +341,7 @@ export function createHostProfileHoldInput(ports: {
       ports.afterHold();
     },
     async releaseDesktopHold() {
+      if (ports.holds.mayRelease && !await ports.holds.mayRelease()) return false;
       if (!await ports.mayRelease()) return false;
       return ports.queue.releaseDesktopHold();
     },

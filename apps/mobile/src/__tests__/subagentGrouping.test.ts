@@ -75,6 +75,24 @@ function collectSourceIds(items: readonly MobileMessageRenderItem[]): string[] {
 }
 
 describe('subagent grouping (buildMobileMessageRenderItems)', () => {
+  it('keeps ACP Agent and Task calls out of Claude nested groups and preserves their results', () => {
+    const result = '<tool_use_error>example output</tool_use_error>';
+    const rows = ['Agent', 'Task'].flatMap((toolName, index) => {
+      const toolUseId = `acp-${index}`;
+      return [
+        msg({ role: 'tool_use', toolUseId, content: { toolUseId, toolName, acpKind: 'think' } }),
+        agentResult(toolUseId, result),
+      ];
+    });
+    expect(buildMobileMessageRenderItems(rows)).toMatchObject([{
+      type: 'work_group',
+      children: [{ type: 'tool_group', tools: [
+        { label: 'Agent', secondaryBody: result },
+        { label: 'Task', secondaryBody: result },
+      ] }],
+    }]);
+  });
+
   it('classifies only visible Agent result IDs while preserving ordinary tool output and Agent timing', () => {
     const checked = vi.spyOn(agentTask, 'isSubagentResultError');
     try {

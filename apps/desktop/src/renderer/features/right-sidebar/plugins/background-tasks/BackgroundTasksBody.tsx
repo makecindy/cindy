@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -50,6 +51,7 @@ import {
   resolveBackgroundCommandStartedAtMs,
 } from '@/lib/backgroundCommands';
 import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTaskStop';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import {
   getWorkflowProgressFor,
@@ -71,7 +73,12 @@ import {
 import { WorkflowProgressTree } from './WorkflowProgressTree';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import { BashCommandDetail } from './BashCommandDetail';
-import { resolveSelectedTaskItem } from './selectedTask';
+import {
+  hasBashReceiptInMessages,
+  resolveSelectedTaskItem,
+  resolveTaskFocusTarget,
+} from './selectedTask';
+import { findUnconfirmedCommands } from './unconfirmedCommands';
 
 const LIST_OUTPUT_POLL_LOCAL_MS = 3_000;
 const LIST_OUTPUT_POLL_REMOTE_MS = 10_000;
@@ -129,19 +136,16 @@ function canStopItem(item: SessionTaskItem, sessionId: string | null): boolean {
 
 function StopButton({ sessionId, taskId }: { sessionId: string; taskId: string }) {
   const { t } = useTranslation();
-  const [stopping, setStopping] = useState(false);
+  const stopKey = backgroundTaskStopKey(sessionId, taskId);
+  const stopping = useStopPending(stopKey, true);
   const handleStop = useCallback(
     (e: MouseEvent) => {
       e.stopPropagation();
-      if (stopping) return;
-      setStopping(true);
-      void stopBackgroundTask(sessionId, taskId)
-        .catch((error: unknown) => {
-          reportBackgroundTaskStopFailure(error, t);
-        })
-        .finally(() => setStopping(false));
+      void trackStop(stopKey, () => stopBackgroundTask(sessionId, taskId)).catch((error: unknown) => {
+        reportBackgroundTaskStopFailure(error, t);
+      });
     },
-    [sessionId, taskId, stopping, t],
+    [sessionId, stopKey, taskId, t],
   );
   const actionLabel = t('rightSidebar.backgroundTasks.stop');
   const label = stopping
@@ -297,6 +301,7 @@ function parseTime(value: string | undefined): number | undefined {
 
 function BashTaskRow({
   item,
+  unconfirmed = false,
   sessionId,
   messages,
   remote,
@@ -305,6 +310,7 @@ function BashTaskRow({
   onOpen,
 }: {
   item: SessionTaskItem;
+  unconfirmed?: boolean;
   sessionId: string | null;
   messages: readonly ChatMessage[];
   remote: boolean;
@@ -337,7 +343,7 @@ function BashTaskRow({
       metaParts.push(t('chat.backgroundCommands.outputAgo', { time: formatTaskElapsed(ageMs, t) }));
     }
   } else {
-    metaParts.push(t(`chat.agentTask.status.${item.status}`));
+    metaParts.push(unconfirmed ? t('rightSidebar.backgroundTasks.unconfirmed') : t(`chat.agentTask.status.${item.status}`));
     const exitCode = parseBackgroundCommandExitCode(update?.summary);
     if (exitCode !== undefined) metaParts.push(t('rightSidebar.backgroundTasks.exitCode', { code: exitCode }));
     const endedAtMs = parseTime(update?.updatedAt);
@@ -345,7 +351,7 @@ function BashTaskRow({
       metaParts.push(formatTaskElapsed(endedAtMs - startedAtMs, t));
     }
   }
-  const StatusIcon = statusIcon(item.status);
+  const StatusIcon = unconfirmed ? CircleDashed : statusIcon(item.status);
   const KindIcon = service ? Server : SquareTerminal;
 
   return (
@@ -540,6 +546,19 @@ export function BackgroundTasksBody({
   const visible = (active ?? true) && (shellVisible ?? true);
 
   const inputs = useSessionTaskInputs(sessionId, !visible);
+  const subscribeHistoryLoading = useCallback(
+    (cb: () => void) => (sessionId && visible ? makerChatStore.subscribe(sessionId, cb) : () => {}),
+    [sessionId, visible],
+  );
+  const getInitialHistoryLoading = useCallback(() => {
+    if (!sessionId) return false;
+    return !makerChatStore.getSnapshot(sessionId).historyLoaded && makerChatStore.isInitialHistoryLoading(sessionId);
+  }, [sessionId]);
+  const initialHistoryLoading = useSyncExternalStore(
+    subscribeHistoryLoading,
+    getInitialHistoryLoading,
+    () => false,
+  );
 
   useEffect(() => {
     if (!sessionId || !visible) return;
@@ -686,6 +705,21 @@ export function BackgroundTasksBody({
     };
   }, [running, completed, fileStatusByTaskId]);
 
+  const unconfirmedCommands = useMemo(
+    () => findUnconfirmedCommands(completedResolved, inputs.messages, inputs.taskUpdates),
+    [completedResolved, inputs.messages, inputs.taskUpdates],
+  );
+  const unconfirmedKeys = useMemo(
+    () => new Set([...unconfirmedCommands].map((item) => item.key)),
+    [unconfirmedCommands],
+  );
+  const settledItems = useMemo(
+    () => unconfirmedCommands.size === 0
+      ? completedResolved
+      : completedResolved.filter((item) => !unconfirmedCommands.has(item)),
+    [completedResolved, unconfirmedCommands],
+  );
+
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [syntheticFocusItem, setSyntheticFocusItem] = useState<SessionTaskItem | null>(null);
   const selectedItem = useMemo(
@@ -696,20 +730,72 @@ export function BackgroundTasksBody({
         completed: completedResolved,
         synthetic: syntheticFocusItem,
         taskUpdates: inputs.taskUpdates,
+        messages: inputs.messages,
       }),
-    [selectedKey, runningResolved, completedResolved, syntheticFocusItem, inputs.taskUpdates],
+    [selectedKey, runningResolved, completedResolved, syntheticFocusItem, inputs.taskUpdates, inputs.messages],
   );
 
   const focusTaskId = state.focusTaskId ?? null;
+  const focusTaskKind = state.focusTaskKind ?? null;
+  const focusTaskTitle = state.focusTaskTitle ?? null;
+  const focusTaskCommand = state.focusTaskCommand ?? null;
   useEffect(() => {
     if (!focusTaskId) return;
-    const focusable = (it: SessionTaskItem) =>
-      (it.kind === 'workflow' || it.kind === 'bash') && it.taskId === focusTaskId;
-    const target = runningResolved.find(focusable) ?? completedResolved.find(focusable);
-    const focusUpdate = inputs.taskUpdates.get(focusTaskId);
-    if (target) {
-      setSelectedKey(target.key);
-    } else if (focusUpdate?.taskType === 'local_bash') {
+    const clearFocusState = () => {
+      ctx.patchState({
+        focusTaskId: null,
+        focusTaskKind: null,
+        focusTaskTitle: null,
+        focusTaskCommand: null,
+      });
+    };
+    const resolved = resolveTaskFocusTarget({
+      focusTaskId,
+      running: runningResolved,
+      completed: completedResolved,
+      taskUpdates: inputs.taskUpdates,
+      messages: inputs.messages,
+    });
+    if (resolved) {
+      setSyntheticFocusItem(null);
+      setSelectedKey(resolved.key);
+    } else if (
+      initialHistoryLoading ||
+      (sessionId !== null &&
+        !makerChatStore.getSnapshot(sessionId).historyLoaded &&
+        makerChatStore.isInitialHistoryLoading(sessionId))
+    ) {
+      return;
+    } else if (hasBashReceiptInMessages(focusTaskId, inputs.messages)) {
+      clearFocusState();
+      return;
+    } else if (focusTaskKind === 'bash') {
+      const titleText = typeof focusTaskTitle === 'string' ? focusTaskTitle.trim() : '';
+      const commandText =
+        typeof focusTaskCommand === 'string' && focusTaskCommand.trim()
+          ? focusTaskCommand.trim()
+          : undefined;
+      setSyntheticFocusItem({
+        key: focusTaskId,
+        taskId: focusTaskId,
+        kind: 'bash',
+        title: titleText,
+        status: 'completed',
+        provider: 'claude-code',
+        ...(commandText
+          ? {
+              update: {
+                provider: 'claude-code',
+                taskId: focusTaskId,
+                status: 'completed',
+                taskType: 'local_bash',
+                ...(titleText ? { title: titleText } : {}),
+                description: commandText,
+              },
+            }
+          : {}),
+        orderIndex: -1,
+      });
       setSelectedKey(focusTaskId);
     } else {
       setSyntheticFocusItem({
@@ -723,13 +809,26 @@ export function BackgroundTasksBody({
       });
       setSelectedKey(focusTaskId);
     }
-    ctx.patchState({ focusTaskId: null });
-  }, [focusTaskId, runningResolved, completedResolved, inputs.taskUpdates, ctx]);
+    clearFocusState();
+  }, [
+    focusTaskId,
+    focusTaskKind,
+    focusTaskTitle,
+    focusTaskCommand,
+    runningResolved,
+    completedResolved,
+    inputs.taskUpdates,
+    inputs.messages,
+    initialHistoryLoading,
+    sessionId,
+    ctx,
+  ]);
 
   const handleOpenWorkflow = useCallback((key: string) => {
     setSelectedKey(key);
   }, []);
   const handleBack = useCallback(() => {
+    setSyntheticFocusItem(null);
     setSelectedKey(null);
   }, []);
 
@@ -751,10 +850,16 @@ export function BackgroundTasksBody({
   const listNow = useNowTicker(visible && !selectedItem && runningBashTaskIds.length > 0);
 
   if (selectedItem && selectedItem.kind === 'bash') {
+    const isSyntheticBash = syntheticFocusItem !== null && selectedItem === syntheticFocusItem;
     return (
       <BashCommandDetail
         key={selectedItem.key}
         item={selectedItem}
+        unconfirmed={
+          isSyntheticBash ||
+          unconfirmedCommands.has(selectedItem) ||
+          unconfirmedKeys.has(selectedItem.key)
+        }
         sessionId={sessionId}
         messages={inputs.messages}
         remote={remote}
@@ -815,10 +920,28 @@ export function BackgroundTasksBody({
           ))}
         </>
       )}
-      {completedResolved.length > 0 && (
+      {unconfirmedCommands.size > 0 && (
+        <>
+          <SectionHeader label={t('rightSidebar.backgroundTasks.unconfirmed')} />
+          {[...unconfirmedCommands].map((item) => (
+            <BashTaskRow
+              key={item.key}
+              item={item}
+              unconfirmed
+              sessionId={sessionId}
+              messages={inputs.messages}
+              remote={remote}
+              snapshot={undefined}
+              now={listNow}
+              onOpen={handleOpenWorkflow}
+            />
+          ))}
+        </>
+      )}
+      {settledItems.length > 0 && (
         <>
           <SectionHeader label={t('rightSidebar.backgroundTasks.completed')} />
-          {completedResolved.map((item) => (
+          {settledItems.map((item) => (
             item.kind === 'bash' ? (
               <BashTaskRow
                 key={item.key}

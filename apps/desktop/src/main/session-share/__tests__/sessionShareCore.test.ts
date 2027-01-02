@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import JSZip from 'jszip';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { tx } from '../../localDb/worker/opHandlers/tx.js';
 import { createSessionShareExporter } from '../sessionShareExportCore.js';
 import { createSessionShareImporter, type CommitShareImportRuntimeScope } from '../sessionShareImportCore.js';
+import { buildPlainFile } from '../xdtshareCrypto.js';
 import { writeMigratedTranscript } from '../migrationTranscriptWriter.js';
 
 const cleanup: Array<() => void> = [];
@@ -152,7 +154,7 @@ function fixture() {
       sessionId: 'source', targetPath, migration: true, externalTranscripts: { dir: external, minBytes: 1 },
     }, assertStillValid);
   }
-  return { state, change, scope, write, prepare, persisted, project, output, stage, external };
+  return { state, change, scope, write, prepare, persisted, project, output, stage, external, db, importer, targetPath };
 }
 
 it('round trips a disk share through the SQLite worker transaction and indexes the new session once', async () => {
@@ -162,6 +164,44 @@ it('round trips a disk share through the SQLite worker transaction and indexes t
   expect(f.persisted()).toEqual([{ id: receipt.sessionId, content: '保留这段消息', indexed: 1 }]);
   await expect(commit()).rejects.toThrow();
   expect(f.state.sent).toBe(1);
+});
+
+it.each(['cc', 'codex'])('detects and replaces a message-only %s import without a native resume id', async agentKind => {
+  const { db, importer, targetPath, project, scope } = fixture();
+  db.exec(`
+    CREATE TABLE session_imports (session_id TEXT PRIMARY KEY, source TEXT, source_session_id TEXT,
+      mode TEXT, status TEXT, imported_at INTEGER, updated_at INTEGER, UNIQUE(source, source_session_id));
+    CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT);
+    CREATE TABLE orca_workers (team_id TEXT, session_id TEXT);
+    CREATE TABLE mcp_app_view_states (session_id TEXT);
+    CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT, revision INTEGER, kind TEXT,
+      terminal INTEGER, snapshot TEXT, recorded_at INTEGER, UNIQUE(shared_task_id, kind, revision));
+  `);
+  const zip = new JSZip();
+  const id = 'bbbbbbbb-1111-2222-3333-555555555555';
+  zip.file('manifest.json', JSON.stringify({
+    formatVersion: 1, minReaderVersion: 1, appVersion: '1.0.0', platform: 'darwin', exportedAt: '2026-07-04T00:00:00.000Z',
+    title: '分享会话', agentKind, workspaceKind: 'project', originalWorkingDir: null,
+    sdkSessionIds: [id], activeSdkSessionId: id, exportFidelity: 'db-only', counts: { messages: 1, media: 0 }, entries: [], transcripts: [],
+  }));
+  zip.file('session.json', '{}');
+  zip.file('messages.jsonl', JSON.stringify({ id: 'm', clientId: 'user', role: 'user', content: '"hello"', createdAt: 1 }));
+  zip.file('media-map.json', '{"entries":[]}');
+  fs.writeFileSync(targetPath, buildPlainFile(await zip.generateAsync({ type: 'nodebuffer' })));
+  const restore = async (overwrite = false) => {
+    const { draftId } = await importer.inspectShareFile(targetPath);
+    return importer.commitShareImport({ draftId, workingDir: project, draftPrefs: { model: 'example' }, overwrite }, scope);
+  };
+  const first = await restore();
+  const live = db.prepare("SELECT id, sdk_session_id FROM sessions WHERE source = 'shared' AND status != 'deleted'");
+  expect(live.all()).toEqual([{ id: first.sessionId, sdk_session_id: null }]);
+  await expect(restore()).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
+  db.prepare("UPDATE sessions SET sdk_session_id = 'rebuilt' WHERE id = ?").run(first.sessionId);
+  const replacement = await restore(true);
+  expect(live.all()).toEqual([{ id: replacement.sessionId, sdk_session_id: null }]);
+  db.prepare("UPDATE sessions SET status = 'deleted' WHERE id = ?").run(replacement.sessionId);
+  const reimport = await restore();
+  expect(live.all()).toEqual([{ id: reimport.sessionId, sdk_session_id: null }]);
 });
 
 for (const reason of ['hold', 'owner', 'generation', 'lease', 'navigation', 'abort']) {

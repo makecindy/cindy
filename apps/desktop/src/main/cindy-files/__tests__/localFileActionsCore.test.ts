@@ -4,6 +4,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPendingCindyInstallQueue } from '../../cindy-brain/openFileInstallCore.js';
+import { moveSessionProjectFromHost } from '../../mcp-integrations/moveSession.js';
 import { openCindyFile } from '../cindyFilesCore.js';
 
 const roots: string[] = [];
@@ -66,29 +67,25 @@ it('follows a linked ancestor folder but refuses a linked package file', async (
   expect(installTheme).toHaveBeenCalledTimes(1);
 });
 
+const move = vi.hoisted(() => ({ current: true, sent: 0 }));
+vi.mock('../../mcp-integrations/createProject.js', () => ({
+  withLocalProjectContext: async (_id: string, run: (context: object) => Promise<unknown>) => run({ assertCurrent() {} }),
+}));
+vi.mock('../../im/binding.js', () => ({ bindingStore: {} }));
+vi.mock('../../localDb/ipc/sessions.js', () => ({
+  async updateSessionInDb(_id: string, _patch: unknown, _origin: unknown, guard: { preSend?: () => void }) {
+    await Promise.resolve();
+    move.current = false;
+    guard.preSend?.();
+    move.sent++;
+    return { id: 'task' };
+  },
+}));
+
 it('passes the original task document guard to the database move dispatch', async () => {
-  let current = true, sent = 0;
-  const check = () => { if (!current) throw Error('original document retired'); };
-  vi.doMock('../../mcp-integrations/createProject.js', () => ({
-    withLocalProjectContext: async (_id: string, run: (context: object) => Promise<unknown>) => run({ assertCurrent() {} }),
-  }));
-  vi.doMock('../../im/binding.js', () => ({ bindingStore: {} }));
-  vi.doMock('../../localDb/ipc/sessions.js', () => ({
-    async updateSessionInDb(_id: string, _patch: unknown, _origin: unknown, guard: { preSend?: () => void }) {
-      await Promise.resolve();
-      current = false;
-      guard.preSend?.();
-      sent++;
-      return { id: 'task' };
-    },
-  }));
-  try {
-    const { moveSessionProjectFromHost } = await import('../../mcp-integrations/moveSession.js');
-    await expect(moveSessionProjectFromHost(() => false, 'task', null, check)).rejects.toThrow('original document retired');
-    expect(sent).toBe(0);
-  } finally {
-    vi.doUnmock('../../localDb/ipc/sessions.js');
-    vi.doUnmock('../../mcp-integrations/createProject.js');
-    vi.doUnmock('../../im/binding.js');
-  }
+  move.current = true;
+  move.sent = 0;
+  const check = () => { if (!move.current) throw Error('original document retired'); };
+  await expect(moveSessionProjectFromHost(() => false, 'task', null, check)).rejects.toThrow('original document retired');
+  expect(move.sent).toBe(0);
 });

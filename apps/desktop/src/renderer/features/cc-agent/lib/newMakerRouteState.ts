@@ -7,6 +7,7 @@ export interface NewMakerDialogueTargetRequest {
   deviceId: string | null;
   deviceName: string | null;
   preserveWorkspaceIfSameDevice?: boolean;
+  keepSelectedModel?: boolean;
   workingDir?: string | null;
   explicitNoProject?: boolean;
 }
@@ -160,9 +161,14 @@ export function readNewMakerDialogueTargetRequest(
     ...(record.preserveWorkspaceIfSameDevice === true
       ? { preserveWorkspaceIfSameDevice: true }
       : {}),
+    ...(record.keepSelectedModel === true ? { keepSelectedModel: true } : {}),
     ...(workingDir ? { workingDir } : {}),
     ...(record.explicitNoProject === true ? { explicitNoProject: true } : {}),
   };
+}
+
+export function newTaskTargetWorkingDir(workingDir: string, remoteTargetId: string | null): string {
+  return remoteTargetId && workingDir.startsWith('/') ? workingDir : workingDir.trim();
 }
 
 export function makeProjectNewMakerRouteState(target: {
@@ -170,6 +176,7 @@ export function makeProjectNewMakerRouteState(target: {
   deviceName?: string | null;
   remoteHostId?: string | null;
   workingDir: string;
+  preserveWorkspaceIfSameDevice?: boolean;
   rememberDeviceWorkspace?: boolean;
 }): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
   workspaceTargetRequestSequence += 1;
@@ -183,11 +190,11 @@ export function makeProjectNewMakerRouteState(target: {
           ? target.deviceName.trim()
           : deviceId)
       : null;
-  const workingDir = target.workingDir.trim();
   const remoteHostId =
     deviceId === null && typeof target.remoteHostId === 'string' && target.remoteHostId.trim().length > 0
       ? target.remoteHostId.trim()
       : null;
+  const workingDir = newTaskTargetWorkingDir(target.workingDir, remoteHostId ?? deviceId);
   return {
     workspacePrompt: 'project',
     workspaceTargetRequest: {
@@ -197,6 +204,7 @@ export function makeProjectNewMakerRouteState(target: {
       ...(remoteHostId ? { remoteHostId } : {}),
       workingDir,
       explicitNoProject: false,
+      ...(target.preserveWorkspaceIfSameDevice === true ? { preserveWorkspaceIfSameDevice: true } : {}),
       ...(target.rememberDeviceWorkspace !== false ? { rememberDeviceWorkspace: true } : {}),
     },
   };
@@ -250,14 +258,13 @@ export function readNewMakerWorkspaceTargetRequest(
   if (rawWorkingDir !== null && (typeof rawWorkingDir !== 'string' || rawWorkingDir.trim().length === 0)) {
     return null;
   }
-  const workingDir = typeof rawWorkingDir === 'string' ? rawWorkingDir.trim() : null;
   if (typeof record.explicitNoProject !== 'boolean') return null;
-  if (workingDir !== null && record.explicitNoProject) return null;
+  if (rawWorkingDir !== null && record.explicitNoProject) return null;
   const rawRemoteHostId = record.remoteHostId;
   if (rawRemoteHostId !== undefined && rawRemoteHostId !== null) {
     if (
       deviceId !== null ||
-      workingDir === null ||
+      rawWorkingDir === null ||
       typeof rawRemoteHostId !== 'string' ||
       rawRemoteHostId.trim().length === 0
     ) {
@@ -265,6 +272,7 @@ export function readNewMakerWorkspaceTargetRequest(
     }
   }
   const remoteHostId = typeof rawRemoteHostId === 'string' ? rawRemoteHostId.trim() : null;
+  const workingDir = rawWorkingDir === null ? null : newTaskTargetWorkingDir(rawWorkingDir, remoteHostId ?? deviceId);
   return {
     requestId: record.requestId,
     deviceId: deviceId === null ? null : deviceId.trim(),

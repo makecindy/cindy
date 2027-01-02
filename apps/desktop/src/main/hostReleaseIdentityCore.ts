@@ -22,6 +22,7 @@ export interface EndpointIdentity {
   readonly version?: string;
   readonly commit?: string;
   readonly region?: string;
+  readonly loginSession?: string;
 }
 
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
