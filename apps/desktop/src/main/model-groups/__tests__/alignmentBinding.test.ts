@@ -1885,9 +1885,9 @@ describe('persisted alignment', () => {
     const accountlessTarget = modelGroupCandidateKey(to);
     const accountTarget = modelGroupCandidateKey({ ...to, accountId: 'acct-b' });
     expect(reconcileAlignmentOptions({ alignment: matching.alignment }, accountTarget))
-      .toEqual({ completeAlignment: matching.alignment });
+      .toEqual({ preserveAlignment: matching.alignment });
     expect(reconcileAlignmentOptions({ alignment: { ...matching.alignment, targetKey: accountlessTarget } }, accountTarget))
-      .toEqual({ completeAlignment: matching.alignment });
+      .toEqual({ preserveAlignment: matching.alignment });
     const otherTarget = modelGroupCandidateKey({ ...to, model: 'other-model' });
     expect(reconcileAlignmentOptions(matching, otherTarget)).toEqual({ preserveAlignment: matching.alignment });
     expect(reconcileAlignmentOptions({}, targetKey)).toEqual({});
@@ -2833,6 +2833,38 @@ describe('persisted alignment', () => {
     expect(next?.pickedKey).toBe(targetKey);
     expect(next?.alignment).toBeUndefined();
     expect(next?.alignedAt).toBeGreaterThan(0);
+  });
+
+  it('preserves an accountless newer plan when recovering an explicit account marker', async () => {
+    const sessionId = 'recover-accountless-plan';
+    const sameBase = { agentKind: 'codex' as const, providerId: to.providerId, model: to.model };
+    const accountAKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    const accountBKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-b' });
+    const accountlessKey = modelGroupCandidateKey(sameBase);
+    expect(bindModelGroupSession(sessionId, selection, accountAKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const accountlessPlan = { id: 'a'.repeat(64), routeId: selection.id, targetKey: accountlessKey };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: accountlessPlan }])).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, accountBKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: null, fastMode: false,
+    });
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => 'acct-b',
+      retire: async () => true,
+      bind: bindModelGroupSession,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      logWarn: vi.fn(),
+    })).resolves.toBe(true);
+    const next = readModelGroupSessionBinding(sessionId);
+    expect(next?.pickedKey).toBe(accountBKey);
+    expect(next?.alignment).toEqual(accountlessPlan);
   });
 
   it('keeps the alignment retryable when scheduled baseline retirement returns false', async () => {

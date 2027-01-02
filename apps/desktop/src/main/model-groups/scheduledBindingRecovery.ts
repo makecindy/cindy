@@ -103,9 +103,7 @@ export async function recoverScheduledCommittedBinding(
     throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
   }
   const alignment = latest.alignment;
-  const completes = !!alignment && (alignment.targetKey === marked
-    || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
-      && modelGroupCandidateBaseKey(marked) === alignment.targetKey));
+  const completes = !!alignment && alignment.targetKey === marked;
   const bound = ports.bind(sessionId, latest.selection, marked, Date.now(), {
     ...(completes ? { completeAlignment: alignment } : {}),
     ...(alignment && !completes ? { preserveAlignment: alignment } : {}),
@@ -121,10 +119,9 @@ export function reconcileAlignmentOptions(
 ): { completeAlignment?: ModelGroupPendingAlignment; preserveAlignment?: ModelGroupPendingAlignment } {
   const alignment = binding.alignment;
   if (!alignment) return {};
-  const completes = alignment.targetKey === targetKey
-    || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
-      && modelGroupCandidateBaseKey(targetKey) === alignment.targetKey);
-  return completes ? { completeAlignment: alignment } : { preserveAlignment: alignment };
+  return alignment.targetKey === targetKey
+    ? { completeAlignment: alignment }
+    : { preserveAlignment: alignment };
 }
 
 export function reconcileScheduledBindingTarget(args: {
