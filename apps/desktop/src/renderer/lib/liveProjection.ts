@@ -319,21 +319,27 @@ export function projectLiveView(host: Document, view: Document) {
   host.addEventListener('input', onInput, true);
   const stopPanels = mirrorBrowserPanels(host, view);
   let probe: HTMLCanvasElement | undefined;
-  function hasVisiblePixels(source: HTMLCanvasElement): boolean {
+  function readsVisible(source: HTMLCanvasElement, width: number, height: number): boolean {
     probe ??= view.createElement('canvas');
-    probe.width = canvasProbeSize;
-    probe.height = canvasProbeSize;
+    probe.width = width;
+    probe.height = height;
     const context = probe.getContext('2d', { willReadFrequently: true });
-    if (!context) return false;
-    try {
-      context.clearRect(0, 0, canvasProbeSize, canvasProbeSize);
-      context.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvasProbeSize, canvasProbeSize);
-      const { data } = context.getImageData(0, 0, canvasProbeSize, canvasProbeSize);
-      for (let index = 3; index < data.length; index += 4) if (data[index]) return true;
-    } catch {
-      return false;
-    }
+    if (!context) return true;
+    context.clearRect(0, 0, width, height);
+    context.drawImage(source, 0, 0, source.width, source.height, 0, 0, width, height);
+    const { data } = context.getImageData(0, 0, width, height);
+    for (let index = 3; index < data.length; index += 4) if (data[index]) return true;
     return false;
+  }
+  function hasVisiblePixels(source: HTMLCanvasElement): boolean {
+    try {
+      return (
+        readsVisible(source, canvasProbeSize, canvasProbeSize) ||
+        readsVisible(source, source.width, source.height)
+      );
+    } catch {
+      return true;
+    }
   }
   const tick = window.setInterval(() => {
     for (const canvas of canvases) {
