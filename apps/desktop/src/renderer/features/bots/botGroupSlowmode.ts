@@ -11,12 +11,25 @@ import {
 interface SlowmodeBucket {
   lastSentAt?: number;
   serverRetryAt?: number;
+  serverRetryIntervalSeconds?: number;
+  shortenedCapAt?: number;
   knownIntervalSeconds?: number;
 }
 
 const buckets = new Map<string, SlowmodeBucket>();
 const listeners = new Set<() => void>();
 let snapshotVersion = 0;
+
+function effectiveServerRetryAt(
+  bucket: SlowmodeBucket | undefined,
+  interval: number,
+): number | undefined {
+  if (interval <= 0 || bucket?.serverRetryAt === undefined) return undefined;
+  const baseInterval = bucket.serverRetryIntervalSeconds;
+  if (baseInterval === undefined || interval >= baseInterval) return bucket.serverRetryAt;
+  const shifted = bucket.serverRetryAt - (baseInterval - interval) * 1_000;
+  return bucket.shortenedCapAt !== undefined ? Math.min(shifted, bucket.shortenedCapAt) : shifted;
+}
 
 function keyOf(groupId: string, scope: BotGroupSlowmodeScope): string {
   const { dataOwnerId, generation } = getDataOwnerGeneration();
@@ -60,11 +73,23 @@ export function recordBotGroupSlowmodeLimit(
   if (!groupId || !Number.isFinite(retryAt)) return;
   const key = keyOf(groupId, scope);
   const current = buckets.get(key) ?? {};
-  buckets.set(key, {
-    ...current,
-    serverRetryAt: Math.max(current.serverRetryAt ?? 0, retryAt),
-  });
-  notify();
+  const currentEffective =
+    current.knownIntervalSeconds !== undefined
+      ? (effectiveServerRetryAt(current, current.knownIntervalSeconds) ?? 0)
+      : (current.serverRetryAt ?? 0);
+  if (retryAt > currentEffective) {
+    const knownInterval =
+      current.knownIntervalSeconds && current.knownIntervalSeconds > 0
+        ? current.knownIntervalSeconds
+        : undefined;
+    buckets.set(key, {
+      ...current,
+      serverRetryAt: retryAt,
+      serverRetryIntervalSeconds: knownInterval,
+      shortenedCapAt: undefined,
+    });
+    notify();
+  }
 }
 
 export function clearBotGroupSlowmodeCooldown(
@@ -103,28 +128,60 @@ export function useBotGroupSlowmodeCooldown(input: {
     const current = buckets.get(key);
     if (!current) return;
     if (interval <= 0) {
-      if (current.serverRetryAt !== undefined) {
-        buckets.set(key, { ...current, serverRetryAt: undefined, knownIntervalSeconds: 0 });
+      if (
+        current.serverRetryAt !== undefined ||
+        current.serverRetryIntervalSeconds !== undefined ||
+        current.shortenedCapAt !== undefined
+      ) {
+        buckets.set(key, {
+          ...current,
+          serverRetryAt: undefined,
+          serverRetryIntervalSeconds: undefined,
+          shortenedCapAt: undefined,
+          knownIntervalSeconds: 0,
+        });
         notify();
       }
       return;
     }
-    if (current.knownIntervalSeconds !== undefined && interval < current.knownIntervalSeconds && current.serverRetryAt !== undefined) {
-      const capped = Math.min(current.serverRetryAt, Date.now() + interval * 1_000);
-      buckets.set(key, { ...current, serverRetryAt: capped, knownIntervalSeconds: interval });
-      notify();
-    } else if (current.knownIntervalSeconds !== interval) {
-      buckets.set(key, { ...current, knownIntervalSeconds: interval });
+    const nextRetryInterval =
+      current.serverRetryAt !== undefined && current.serverRetryIntervalSeconds === undefined
+        ? interval
+        : current.serverRetryIntervalSeconds;
+    const intervalChanged = current.knownIntervalSeconds !== interval;
+    const nextShortenedCapAt =
+      nextRetryInterval !== undefined && interval < nextRetryInterval
+        ? current.shortenedCapAt === undefined
+          ? Date.now() + interval * 1_000
+          : intervalChanged
+            ? Math.min(current.shortenedCapAt, Date.now() + interval * 1_000)
+            : current.shortenedCapAt
+        : undefined;
+    if (
+      intervalChanged ||
+      nextRetryInterval !== current.serverRetryIntervalSeconds ||
+      nextShortenedCapAt !== current.shortenedCapAt
+    ) {
+      const capChanged = nextShortenedCapAt !== current.shortenedCapAt;
+      buckets.set(key, {
+        ...current,
+        serverRetryIntervalSeconds: nextRetryInterval,
+        shortenedCapAt: nextShortenedCapAt,
+        knownIntervalSeconds: interval,
+      });
+      if (capChanged) notify();
     }
-  }, [key, interval]);
+  }, [key, interval, version]);
 
   const bucket = buckets.get(key);
   const lastSentAt = Math.max(
     bucket?.lastSentAt ?? 0,
     typeof input.selfLastSentAt === 'number' && Number.isFinite(input.selfLastSentAt) ? input.selfLastSentAt : 0,
   ) || undefined;
-  const serverRetryAt = interval > 0 ? bucket?.serverRetryAt : undefined;
   const currentNow = Math.max(now, Date.now());
+  const effectiveRetryAt = effectiveServerRetryAt(bucket, interval);
+  const serverRetryAt =
+    effectiveRetryAt !== undefined && effectiveRetryAt > currentNow ? effectiveRetryAt : undefined;
   const remainingMs = computeBotGroupSlowmodeCooldownMs({
     intervalSeconds: interval,
     lastSentAt,
