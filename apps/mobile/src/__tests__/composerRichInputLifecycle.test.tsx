@@ -1713,6 +1713,24 @@ it('carries a retained recovered plugin route into submission', async () => {
   expect(creation.draft.permissionMode).toBe('ask');
 });
 
+it('keeps the legacy Plan intent on a recovered plugin route instead of restoring its old permission', async () => {
+  const pluginRoute = {
+    id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },
+    candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'peer-1' }],
+  };
+  const h = routedMessage({
+    draft: newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: 'old-model', permissionMode: 'plan' }),
+    pluginEnginePick: null,
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'bypassPermissions', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
+    capabilities: {},
+  });
+  await h.createMessageSession();
+  expect(h.persistNewSessionCreationDraft).not.toHaveBeenCalled();
+  expect(h.startNewSessionCreation).toHaveBeenCalledOnce();
+  expect(h.startNewSessionCreation.mock.calls[0]![0].draft.permissionMode).toBe('plan');
+});
+
 it('accepts create validation for a recovered plugin route without a built-in model', async () => {
   const pluginRoute = {
     id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },

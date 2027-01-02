@@ -596,6 +596,9 @@ describe('isNewSessionRuntimePending', () => {
     expect(newSessionSources).toContain('requiresRouted: true as const');
     expect(newSessionSources).toContain('const displayPermissionMode = activePluginEngine ? activePluginEngine.permissionMode : recoveredPluginPermissionMode ?? builtinDisplayPermissionMode;');
     expect(newSessionSources).toContain('if (activePluginEngine || recoveredPluginEngineRoute) {');
+    expect(newSessionSources).toContain("if (recoveredPluginPermissionMode && effectiveDraft.permissionMode !== 'plan') {");
+    expect(newSessionSources).toContain("if (recoveredPluginPermissionMode && goalBaseDraft.permissionMode !== 'plan') {");
+    expect(newSessionSources).toContain('if (recoveredPluginEngineRoute) return null;');
     expect(newSessionSources).not.toContain('routeAvailable: !!activeDraftSourceRouteId,');
   });
 

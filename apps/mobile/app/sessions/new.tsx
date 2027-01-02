@@ -3564,6 +3564,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onEffortChange: changePluginEngineDraftEffort,
       };
     }
+    if (recoveredPluginEngineRoute) return null;
     if (remoteAgentPick) {
       const remoteModel = remoteAgentPillProvider
         ? getModel(remoteAgentPillProvider, remoteAgentPick.model, remoteAgentPick.agentKind)
@@ -3643,6 +3644,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [
     activeHostModelGroup,
     activePluginEngine,
+    recoveredPluginEngineRoute,
     activeSourceProvider,
     capabilities?.hasFastMode,
     catalogModel?.efforts,
@@ -5262,7 +5264,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       let effectiveDraft = applyPluginEnginePick(
         applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
       if (recoveredPluginEffort) effectiveDraft = { ...effectiveDraft, effort: recoveredPluginEffort };
-      if (recoveredPluginPermissionMode) effectiveDraft = { ...effectiveDraft, permissionMode: recoveredPluginPermissionMode };
+      if (recoveredPluginPermissionMode && effectiveDraft.permissionMode !== 'plan') {
+        effectiveDraft = { ...effectiveDraft, permissionMode: recoveredPluginPermissionMode };
+      }
       effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };
       if (effectiveModelGroupId) {
         effectiveDraft = {
@@ -6371,7 +6375,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
       let goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
-      if (recoveredPluginPermissionMode) goalBaseDraft = { ...goalBaseDraft, permissionMode: recoveredPluginPermissionMode };
+      if (recoveredPluginPermissionMode && goalBaseDraft.permissionMode !== 'plan') {
+        goalBaseDraft = { ...goalBaseDraft, permissionMode: recoveredPluginPermissionMode };
+      }
       if (goalModelGroupResult && isHostModelGroupFallbackBlocked(goalModelGroupResult, goalBaseDraft, deviceProvidersRef.current.providers)) {
         setGoalError(
           hostModelGroupUnavailableText(
