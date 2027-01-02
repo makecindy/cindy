@@ -115,22 +115,25 @@ describe('the switch that lets this computer move to the Host', () => {
     expect(readdirSync(appData).filter(name => name.startsWith('.cindy'))).toEqual(['.cindy-handover-switch-global.json']);
   });
 
-  it('does not open or count a packaged default-on switch as chosen when beta updates are off or unreadable', () => {
-    const nonBeta = start('on', [], 'global', () => false, () => false);
-    expect([nonBeta.open(), nonBeta.chosen(), nonBeta.started()]).toEqual([false, false, false]);
-    const unreadable = start('on', [], 'global', () => false, () => { throw new Error('unreadable'); });
-    expect([unreadable.open(), unreadable.chosen()]).toEqual([false, false]);
+  it('opens a packaged default-on switch without requiring beta updates, while keeping packaged off from auto-switching', () => {
+    const nonBetaOff = start('off', [], 'global', () => false, () => false);
+    expect([nonBetaOff.offered, nonBetaOff.open(), nonBetaOff.chosen(), nonBetaOff.started()]).toEqual([true, false, false, false]);
+    const nonBetaOn = start('on', [], 'global', () => false, () => false);
+    expect([nonBetaOn.offered, nonBetaOn.open(), nonBetaOn.chosen(), nonBetaOn.started()]).toEqual([true, true, false, false]);
+    const unreadableOn = start('on', [], 'global', () => false, () => { throw new Error('unreadable'); });
+    expect([unreadableOn.offered, unreadableOn.open(), unreadableOn.chosen()]).toEqual([true, true, false]);
     const betaOn = start('on', [], 'global', () => false, () => true);
-    expect([betaOn.open(), betaOn.chosen()]).toEqual([true, false]);
+    expect([betaOn.offered, betaOn.open(), betaOn.chosen()]).toEqual([true, true, false]);
     start('off').choose(true);
-    expect([nonBeta.open(), nonBeta.chosen()]).toEqual([true, true]);
-    expect([unreadable.open(), unreadable.chosen()]).toEqual([true, true]);
+    expect([nonBetaOff.open(), nonBetaOff.chosen()]).toEqual([true, true]);
+    expect([unreadableOn.open(), unreadableOn.chosen()]).toEqual([true, true]);
+    expect([start('stop', [], 'global', () => false, () => false).offered, start('stop', [], 'global', () => false, () => false).open()]).toEqual([false, false]);
     start('off').choose(false);
-    expect([nonBeta.open(), nonBeta.chosen()]).toEqual([false, false]);
+    expect([nonBetaOn.open(), nonBetaOn.chosen()]).toEqual([false, false]);
     expect(start('off', [], 'global', () => true, () => false).started()).toBe(true);
   });
 
-  it('reads beta state once per launch so turning beta off mid-session keeps a default-on switch visible and withdrawable until relaunch', () => {
+  it('reads beta state once per launch and keeps explicit opt-out effective across relaunch regardless of beta state', () => {
     let betaOn = true;
     const readBeta = vi.fn(() => betaOn);
     const first = start('on', [], 'global', () => false, readBeta);
@@ -148,7 +151,12 @@ describe('the switch that lets this computer move to the Host', () => {
         packaged: 'on', appData: relaunchAppData, region: 'global', argv: [],
         started: () => false, beta: () => betaOn,
       });
-      expect([nextWithoutSave.beta(), nextWithoutSave.open(), nextWithoutSave.chosen()]).toEqual([false, false, false]);
+      expect([nextWithoutSave.beta(), nextWithoutSave.open(), nextWithoutSave.chosen()]).toEqual([false, true, false]);
+      const nextOffWithoutSave = createHandoverSwitch({
+        packaged: 'off', appData: relaunchAppData, region: 'global', argv: [],
+        started: () => false, beta: () => betaOn,
+      });
+      expect([nextOffWithoutSave.offered, nextOffWithoutSave.open(), nextOffWithoutSave.chosen()]).toEqual([true, false, false]);
     } finally {
       rmSync(relaunchAppData, { recursive: true, force: true });
     }

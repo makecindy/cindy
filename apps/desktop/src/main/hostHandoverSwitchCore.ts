@@ -4,7 +4,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile
 
 export type PackagedHandover = 'off' | 'on' | 'stop';
 
-export const HANDOVER_SWITCH_REQUIRES_BETA = true;
+export const HANDOVER_SWITCH_REQUIRES_BETA = false;
 
 const ARGUMENT = '--handover-to-host';
 

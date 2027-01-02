@@ -139,31 +139,18 @@ it.each([['off', 1], ['unsaved', 0], ['refused', 0]] as const)('reopens Cindy af
   expect(mocks.app.quit).not.toHaveBeenCalled();
 });
 
-it('hides the switch and registers no IPC channels when beta updates are off and the switch was never used', () => {
-  beta = false;
-  open = true;
-  mocks.installed.mockReturnValue(current());
-  expect(registerHandoverSwitchIpc(true)).toBe(false);
-  expect(mocks.handlers.size).toBe(0);
-});
-
-it('shows the switch on the next launch after beta updates are enabled, without registering mid-session', () => {
+it('offers the switch and registers all IPC channels on non-beta computers without auto-switching a packaged-off app', () => {
   const appData = makeTempDir();
-  let enableBeta = false;
-  const firstLaunch = createHandoverSwitch({ packaged: 'off', appData, region: 'global', argv: [], started: () => false, beta: () => enableBeta });
-  mocks.installed.mockReturnValue(firstLaunch);
-  expect(registerHandoverSwitchIpc(true)).toBe(false);
-  expect(mocks.handlers.size).toBe(0);
-  enableBeta = true;
-  expect(mocks.handlers.size).toBe(0);
-  const nextLaunch = createHandoverSwitch({ packaged: 'off', appData, region: 'global', argv: [], started: () => false, beta: () => enableBeta });
-  mocks.installed.mockReturnValue(nextLaunch);
+  const offSwitch = createHandoverSwitch({ packaged: 'off', appData, region: 'global', argv: [], started: () => false, beta: () => false });
+  mocks.installed.mockReturnValue(offSwitch);
   expect(registerHandoverSwitchIpc(true)).toBe(true);
   expect([...mocks.handlers.keys()].sort()).toEqual([
     'update-host-switch-get',
     'update-host-switch-relaunch',
     'update-host-switch-set',
   ]);
+  expect(offSwitch.open()).toBe(false);
+  expect(call('get')).toEqual({ enabled: false, failed: false, postponed: false });
 });
 
 it.each([
@@ -180,7 +167,7 @@ it.each([
   expect(mocks.handlers.size).toBe(3);
 });
 
-it('keeps a damaged update-channel-settings.json intact on disk and treats it as beta off while keeping Rule 2 fallbacks working', () => {
+it('keeps a damaged update-channel-settings.json intact on disk while still offering the switch', () => {
   const appData = makeTempDir();
   const userData = makeTempDir();
   mocks.userData = userData;
@@ -192,14 +179,10 @@ it('keeps a damaged update-channel-settings.json intact on disk and treats it as
   };
   const first = createHandoverSwitch({ packaged: 'on', appData, region: 'global', argv: [], started: () => false, beta: readBeta });
   mocks.installed.mockReturnValue(first);
-  expect(first.open()).toBe(false);
-  expect(registerHandoverSwitchIpc(true)).toBe(false);
-  expect(mocks.handlers.size).toBe(0);
-  expect(existsSync(settingsFile)).toBe(true);
-  expect(readFileSync(settingsFile, 'utf8')).toBe('{broken-json');
-  first.choose(true);
+  expect(first.open()).toBe(true);
   expect(registerHandoverSwitchIpc(true)).toBe(true);
   expect(mocks.handlers.size).toBe(3);
+  expect(existsSync(settingsFile)).toBe(true);
   expect(readFileSync(settingsFile, 'utf8')).toBe('{broken-json');
 });
 
@@ -225,7 +208,7 @@ it('keeps a packaged default-on switch shown as enabled when beta is turned off 
   expect(choice.open()).toBe(false);
 });
 
-it('hides and does not switch a packaged default-on app on relaunch after turning beta off when no switch was scheduled', () => {
+it('keeps offering a packaged default-on app on relaunch after turning beta off unless the user opted out', () => {
   const appData = makeTempDir();
   const userData = makeTempDir();
   mocks.userData = userData;
@@ -242,14 +225,21 @@ it('hides and does not switch a packaged default-on app on relaunch after turnin
   mocks.handlers.clear();
   const next = createHandoverSwitch({ packaged: 'on', appData, region: 'global', argv: [], started: () => false, beta: readBeta });
   mocks.installed.mockReturnValue(next);
-  expect(next.open()).toBe(false);
-  expect(registerHandoverSwitchIpc(true)).toBe(false);
-  expect(mocks.handlers.size).toBe(0);
+  expect(next.open()).toBe(true);
+  expect(registerHandoverSwitchIpc(true)).toBe(true);
+  expect(mocks.handlers.size).toBe(3);
+  expect(call('set', false)).toEqual({ enabled: false, failed: false, postponed: false });
+  const afterOptOut = createHandoverSwitch({ packaged: 'on', appData, region: 'global', argv: [], started: () => false, beta: readBeta });
+  expect(afterOptOut.open()).toBe(false);
 });
 
-it('never offers the switch when the package disabled it even if beta updates and user choice are on', () => {
-  chosen = true;
-  mocks.installed.mockReturnValue(current(false));
+it('never offers or opens the switch when the package is stop, even if beta updates and user choice are on', () => {
+  const appData = makeTempDir();
+  createHandoverSwitch({ packaged: 'off', appData, region: 'global', argv: [], started: () => false, beta: () => false }).choose(true);
+  const stopSwitch = createHandoverSwitch({ packaged: 'stop', appData, region: 'global', argv: [], started: () => false, beta: () => true });
+  mocks.installed.mockReturnValue(stopSwitch);
+  expect(stopSwitch.offered).toBe(false);
+  expect(stopSwitch.open()).toBe(false);
   expect(registerHandoverSwitchIpc(true)).toBe(false);
   expect(mocks.handlers.size).toBe(0);
 });
