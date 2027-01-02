@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { getUserDataDir } from '../userDataPath.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { renameWithTransientRetry } from '../utils/renameWithTransientRetry.js';
 import { createLogger } from '../logger';
 
 const log = createLogger('skillhub:autoSyncPreferences');
@@ -141,7 +142,7 @@ async function writeStore(store: PreferenceStore, check?: () => boolean): Promis
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     await fs.promises.writeFile(tmpPath, `${JSON.stringify(store, null, 2)}\n`, 'utf-8');
-    await fs.promises.rename(tmpPath, filePath);
+    await renameWithTransientRetry(tmpPath, filePath, { assertCurrent: () => true });
   } catch (err) {
     await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined);
     throw err;

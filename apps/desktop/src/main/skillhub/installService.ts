@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import { stageIo } from './installStage.js';
+import {
+  renameWithTransientRetry,
+  TransientRetryAbortedError,
+  TransientRetrySourceChangedError,
+} from '../utils/renameWithTransientRetry.js';
 import { runInstallTransaction, type InstallTransactionGuard } from './installTransaction.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -181,12 +186,24 @@ function rand(): string {
   return crypto.randomBytes(4).toString('hex');
 }
 
+export async function pathEntryExists(p: string): Promise<boolean> {
+  try {
+    await fs.promises.lstat(p);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT';
+  }
+}
+
 async function movePersistentBackup(tempDir: string, skillName: string, userDataDir: string): Promise<string> {
   const root = path.join(userDataDir, 'skillhub', 'backups', skillName);
   await fs.promises.mkdir(root, { recursive: true });
   const dest = path.join(root, `${Date.now()}-${rand()}`);
   try {
-    await fs.promises.rename(tempDir, dest);
+    await renameWithTransientRetry(tempDir, dest, {
+      anchorPaths: [root],
+      assertCurrent: async () => !(await pathEntryExists(dest)),
+    });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
     await fs.promises.cp(tempDir, dest, { recursive: true, verbatimSymlinks: true });
@@ -201,11 +218,19 @@ async function rollbackFinalSwitch(
 ): Promise<void> {
   if (!state.finalDirCreated && !state.backupDir) return;
 
-  if (state.finalDirCreated || state.backupDir) {
+  if (state.finalDirCreated) {
     await fs.promises.rm(finalDir, { recursive: true, force: true });
+    state.finalDirCreated = false;
   }
   if (state.backupDir) {
-    await fs.promises.rename(state.backupDir, finalDir);
+    if (await pathEntryExists(finalDir)) {
+      throw new Error(`目标目录已被占用，未覆盖原目录；旧版本备份保留在 ${state.backupDir}`);
+    }
+    await renameWithTransientRetry(state.backupDir, finalDir, {
+      anchorPaths: [path.dirname(finalDir)],
+      assertCurrent: async () => !(await pathEntryExists(finalDir)),
+    });
+    state.backupDir = null;
   }
 }
 
@@ -242,7 +267,10 @@ async function quarantineRolledBackInstall(finalDir: string, skillName: string):
     path.dirname(finalDir),
     `.xdt-rollback-registry-failed-${skillName}-${Date.now()}-${rand()}`,
   );
-  await fs.promises.rename(finalDir, dest);
+  await renameWithTransientRetry(finalDir, dest, {
+    anchorPaths: [path.dirname(finalDir)],
+    assertCurrent: async () => !(await pathEntryExists(dest)),
+  });
   return dest;
 }
 
@@ -552,13 +580,14 @@ export async function install(
   const signal = transaction ? AbortSignal.any([ac.signal, transaction.signal]) : ac.signal;
   inflight.set(p.name, ac);
 
+  const isAborted = (): boolean =>
+    signal.aborted ||
+    (remoteGuard !== undefined && !remoteGuard.current()) ||
+    !ports.canUseSkillHubCloud() ||
+    ports.getCurrentDataOwnerId() !== installOwnerId;
+
   const checkAbort = (): boolean => {
-    if (
-      signal.aborted ||
-      (remoteGuard !== undefined && !remoteGuard.current()) ||
-      !ports.canUseSkillHubCloud() ||
-      ports.getCurrentDataOwnerId() !== installOwnerId
-    ) {
+    if (isAborted()) {
       ac.abort();
       onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
       return true;
@@ -759,46 +788,118 @@ export async function install(
       backupDir: null,
       finalDirCreated: false,
     };
+    const switchParentDir = path.dirname(finalDir);
+    let hadBackup = false;
+    let cancelledDuringSwitch = false;
+    let restoreError: unknown = null;
+    const assertSwitchDestinationFree = (dest: string) => async (): Promise<boolean> => {
+      if (
+        signal.aborted ||
+        (remoteGuard !== undefined && !(remoteGuard.current() && await remoteGuard.beforeCommit())) ||
+        !ports.canUseSkillHubCloud() ||
+        ports.getCurrentDataOwnerId() !== installOwnerId
+      ) {
+        cancelledDuringSwitch = true;
+        return false;
+      }
+      if (await pathEntryExists(dest)) {
+        throw new Error(`目标路径已被占用：${dest}`);
+      }
+      return true;
+    };
+    const failRollbackResult = (restoreErr: unknown, cancelled: boolean): InstallResult => {
+      const reason = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+      let message: string;
+      if (rollbackState.backupDir) {
+        const backupHint = !reason.includes(rollbackState.backupDir)
+          ? `；旧版本备份保留在 ${rollbackState.backupDir}`
+          : '';
+        message = cancelled
+          ? `安装已取消，但旧目录未能还原：${reason}${backupHint}`
+          : `安装失败，且旧目录未能还原：${reason}${backupHint}`;
+      } else {
+        message = cancelled
+          ? `安装已取消，但新目录清理失败：${reason}`
+          : `安装失败，且新目录清理失败：${reason}`;
+      }
+      onProgress({ phase: 'failed', name: p.name, errorCode: 'WRITE_FAILED', message });
+      return { success: false, errorCode: 'WRITE_FAILED', message };
+    };
+    const abortAndRollbackAfterSwitch = async (logLabel: string, cleanStaging = false): Promise<InstallResult> => {
+      ac.abort();
+      let rollbackErr: unknown = null;
+      try {
+        await rollbackFinalSwitch(finalDir, rollbackState);
+      } catch (err) {
+        rollbackErr = err;
+        log.error(`[skillInstall] ${logLabel}:`, err);
+      }
+      if (cleanStaging) {
+        await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      }
+      if (rollbackErr) {
+        return failRollbackResult(rollbackErr, true);
+      }
+      onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
+      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    };
     try {
       if (await pathExists(finalDir)) {
-        const replaceDir = path.join(path.dirname(finalDir), `.xdt-replacing-${p.name}-${rand()}`);
-        await fs.promises.rename(finalDir, replaceDir);
+        const replaceDir = path.join(switchParentDir, `.xdt-replacing-${p.name}-${rand()}`);
+        await renameWithTransientRetry(finalDir, replaceDir, {
+          anchorPaths: [switchParentDir],
+          assertCurrent: assertSwitchDestinationFree(replaceDir),
+        });
         rollbackState.backupDir = replaceDir;
+        hadBackup = true;
         try {
-          await fs.promises.rename(stagingDir, finalDir);
+          if (await pathEntryExists(finalDir)) {
+            throw new Error(`目标路径已被占用：${finalDir}`);
+          }
+          await renameWithTransientRetry(stagingDir, finalDir, {
+            anchorPaths: [switchParentDir],
+            assertCurrent: assertSwitchDestinationFree(finalDir),
+          });
           rollbackState.finalDirCreated = true;
         } catch (err) {
-          await rollbackFinalSwitch(finalDir, rollbackState).catch((restoreErr) => {
-            log.error('[skillInstall] restore replaced dir failed:', restoreErr);
-          });
+          try {
+            await rollbackFinalSwitch(finalDir, rollbackState);
+          } catch (rollbackErr) {
+            restoreError = rollbackErr;
+            log.error('[skillInstall] restore replaced dir failed:', rollbackErr);
+          }
           throw err;
         }
       } else {
-        await fs.promises.rename(stagingDir, finalDir);
+        await renameWithTransientRetry(stagingDir, finalDir, {
+          anchorPaths: [switchParentDir],
+          assertCurrent: assertSwitchDestinationFree(finalDir),
+        });
         rollbackState.finalDirCreated = true;
       }
     } catch (err) {
-      const prefix = rollbackState.backupDir ? '安装失败，已尝试恢复旧目录' : '安装失败';
-      const message = `${prefix}：${err instanceof Error ? err.message : String(err)}`;
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      if (restoreError) {
+        return failRollbackResult(restoreError, cancelledDuringSwitch);
+      }
+      if (cancelledDuringSwitch && err instanceof TransientRetryAbortedError && !(err instanceof TransientRetrySourceChangedError)) {
+        ac.abort();
+        onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
+        return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+      }
+      const prefix = hadBackup ? '安装失败，已尝试恢复旧目录' : '安装失败';
+      const message = `${prefix}：${err instanceof Error ? err.message : String(err)}`;
       onProgress({ phase: 'failed', name: p.name, errorCode: 'WRITE_FAILED', message });
       return { success: false, errorCode: 'WRITE_FAILED', message };
     }
 
-    if (checkAbort()) {
-      await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
-        log.error('[skillInstall] rollback after owner change failed:', rollbackErr);
-      });
-      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    if (isAborted()) {
+      return abortAndRollbackAfterSwitch('rollback after owner change failed', true);
     }
 
     onProgress({ phase: 'registering', name: p.name });
-    if (checkAbort()) {
-      await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
-        log.error('[skillInstall] rollback before registry commit failed:', rollbackErr);
-      });
-      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    if (isAborted()) {
+      return abortAndRollbackAfterSwitch('rollback before registry commit failed');
     }
 
     let authorId = await marketAuthor(ports, p, signal);
@@ -833,11 +934,8 @@ export async function install(
     const nextAutoSynced =
       p.autoSync === true ? true : existingRegistryEntry ? existingRegistryEntry.autoSynced : false;
 
-    if (checkAbort()) {
-      await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
-        log.error('[skillInstall] rollback before registry metadata commit failed:', rollbackErr);
-      });
-      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    if (isAborted()) {
+      return abortAndRollbackAfterSwitch('rollback before registry metadata commit failed');
     }
 
     let logicalRegistryWritten = false;

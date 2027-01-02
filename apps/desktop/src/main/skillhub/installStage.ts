@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
+import { renameWithTransientRetry } from '../utils/renameWithTransientRetry.js';
 
 export function inspectSkillInstallRoot(directory: string) {
   try {
@@ -64,9 +66,21 @@ export function stageIo(check?: () => void) {
       } finally { fs.closeSync(fd); }
     },
     rename(from: string, to: string) {
-      if (!check) return fs.promises.rename(from, to);
-      check();
-      if (!installIdentity(from, false) || installIdentity(to, false)) throw new Error('Skill staging entry changed');
+      if (!check) return renameWithTransientRetry(from, to, { assertCurrent: () => true });
+      let expected: string | null = null;
+      const verify = () => {
+        check();
+        const current = installIdentity(from, false);
+        if (!current || installIdentity(to, false) || (expected !== null && current !== expected)) {
+          throw new Error('Skill staging entry changed');
+        }
+        expected ??= current;
+      };
+      if (process.platform === 'win32') {
+        renameSyncWithRetry(from, to, true, verify);
+        return;
+      }
+      verify();
       fs.renameSync(from, to);
     },
   };

@@ -6,7 +6,9 @@ import { app, net } from 'electron';
 import { getCurrentUserId } from '../authManager';
 import { ensureBaseUrl } from '../manifestService';
 import { createLogger } from '../logger';
+import { renameWithTransientRetry } from '../utils/renameWithTransientRetry.js';
 import * as installService from './installService.desktop';
+import { pathEntryExists } from './installService';
 import { createDesktopSkillhubMarketService } from './marketService.desktop';
 import { listIgnoredAutoSyncSkills, recordAutoSyncCandidateSkills } from './autoSyncPreferences';
 import { registryService } from './registry';
@@ -596,7 +598,7 @@ async function savePendingCancellationCleanups(cleanups: CancelledInstallCleanup
       `${JSON.stringify({ schemaVersion: PENDING_CLEANUP_STORE_VERSION, cleanups }, null, 2)}\n`,
       'utf-8',
     );
-    await fs.promises.rename(tmpPath, filePath);
+    await renameWithTransientRetry(tmpPath, filePath, { assertCurrent: () => true });
   } catch (err) {
     await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined);
     throw err;
@@ -840,7 +842,10 @@ async function cleanupAutoSyncedGlobalInstallUnderLease({
 async function moveDirectory(from: string, to: string): Promise<void> {
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
   try {
-    await fs.promises.rename(from, to);
+    await renameWithTransientRetry(from, to, {
+      anchorPaths: [path.dirname(to)],
+      assertCurrent: async () => !(await pathEntryExists(to)),
+    });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
     await fs.promises.cp(from, to, { recursive: true, verbatimSymlinks: true });

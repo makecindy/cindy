@@ -5,6 +5,7 @@ import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { getAppDataDir } from '../userDataPath.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 import { isStandaloneSkillPath } from './localSkillTarget.js';
 import { isSkillMutationToken } from './sharedMutationLease.js';
 import { fileIdentity } from './uninstallJournal.js';
@@ -164,8 +165,17 @@ export async function runNativeSkillUninstall(raw: unknown, ports: {
       };
       checkStage();
       if (fileIdentity(staged)) throwIpcError('PRECONDITION_FAILED', 'Skill trash staging path is occupied');
+      const verifyBeforeRename = () => {
+        checkTarget();
+        checkStage();
+        if (fileIdentity(staged)) throwIpcError('PRECONDITION_FAILED', 'Skill trash staging path is occupied');
+      };
       await trackManualTeammateWrite({ path: source, crossProcess: true }, async () => {
-        fs.renameSync(source, staged);
+        if (process.platform === 'win32') {
+          renameSyncWithRetry(source, staged, true, verifyBeforeRename);
+        } else {
+          fs.renameSync(source, staged);
+        }
         checkStage();
         if (fileIdentity(staged) !== identity || fs.realpathSync.native(staged) !== staged) {
           throwIpcError('PRECONDITION_FAILED', 'Staged Skill changed');
