@@ -470,7 +470,7 @@ export interface GroupRelayLoad {
 
 export type GroupRelayPlan =
   | { kind: 'local'; load?: GroupRelayLoad }
-  | ({ kind: 'member'; load?: GroupRelayLoad; imageModelId?: string } & GroupRelayMember)
+  | ({ kind: 'member'; load?: GroupRelayLoad; imageModelId?: string; settlePick?(accepted: boolean): void } & GroupRelayMember)
   | { kind: 'unavailable'; full?: true; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo };
 
 function groupUnavailableAfterStartup(
