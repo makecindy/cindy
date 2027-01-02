@@ -1,6 +1,7 @@
 import { MemoryRouter, useInRouterContext, useNavigate } from 'react-router-dom';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft, type ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { Button } from '@/components/ui/button';
 
@@ -162,7 +163,6 @@ function ScopedSubagentsBody({
   const [detail, setDetail] = useState<SubagentRunDetail | null>(() => cachedDetailEntry ?? null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailRefreshVersion, setDetailRefreshVersion] = useState(0);
-  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<SubagentTranscriptEntry[]>([]);
   const [transcriptCursor, setTranscriptCursor] = useState<string | null>(null);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
@@ -180,6 +180,10 @@ function ScopedSubagentsBody({
     : (cachedDetailEntry && runMatchesSelection(cachedDetailEntry, selectedProvider, selectedRunAlias)
         ? cachedDetailEntry
         : null);
+  const stoppingSelectedRun = useStopPending(
+    selectedDetail ? backgroundTaskStopKey(ctx.sessionId, selectedDetail.id) : null,
+    selectedDetail?.status === 'running',
+  );
 
   const invalidateRunList = useCallback(() => {
     const reads = listReadsRef.current;
@@ -706,8 +710,7 @@ function ScopedSubagentsBody({
       const controlTaskId = run.provider === 'pi'
         ? run.parentToolUseId ?? run.logicalAgentId
         : run.logicalAgentId;
-      setStoppingRunId(run.id);
-      const request = remoteDevice
+      const request = () => remoteDevice
         ? run.provider === 'pi'
           ? window.electronAPI.deviceLink.invoke(
               ctx.deviceLinkDeviceId!,
@@ -728,11 +731,12 @@ function ScopedSubagentsBody({
               childId,
             })
           : api.stopAgentTask(ctx.sessionId, controlTaskId);
-      void request
-        .catch((error: unknown) => {
-          if (remoteDevice) reportBackgroundTaskStopFailure(error, t);
-        })
-        .finally(() => setStoppingRunId((current) => (current === run.id ? null : current)));
+      void trackStop(
+        backgroundTaskStopKey(ctx.sessionId, run.id),
+        () => request().then(() => !childId),
+      ).catch((error: unknown) => {
+        if (remoteDevice) reportBackgroundTaskStopFailure(error, t);
+      });
     },
     [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice, t],
   );
@@ -768,7 +772,7 @@ function ScopedSubagentsBody({
         loading={detailLoading}
         workdir={ctx.workdir}
         allowPrivilegedLinks={ctx.deviceLinkDeviceId === null && !ctx.remoteHostId}
-        stopping={selectedDetail !== null && stoppingRunId === selectedDetail.id}
+        stopping={stoppingSelectedRun}
         transcript={transcript}
         transcriptLoading={transcriptLoading}
         transcriptCursor={transcriptCursor}

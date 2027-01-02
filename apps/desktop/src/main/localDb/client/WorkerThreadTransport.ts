@@ -801,12 +801,13 @@ export class WorkerThreadTransport implements DbTransport {
 
   private replyTiming(msg: RpcResponse, rpc: RpcDispatch, receivedAt: number) {
     if (!msg.timing) return { ok: msg.ok, workerTiming: 'unknown' };
-    const { startedAt, finishedAt } = msg.timing;
+    const { startedAt, finishedAt, slowWrite } = msg.timing;
     return {
       ok: msg.ok,
       workerWaitMs: elapsedMs(rpc.dispatchedAt, startedAt),
       workerExecutionMs: elapsedMs(startedAt, finishedAt),
       deliveryMs: elapsedMs(finishedAt, receivedAt),
+      ...slowWrite,
     };
   }
 

@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 
 import { Session, type AgentEvent, type AgentSessionHandle, type BackgroundTaskSnapshot, type StartSessionOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,9 +24,8 @@ import { RemoteExecutor } from '../executor/executor';
 import { newRecoveryArchiveRunId } from '../archiveIdentity';
 import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS } from '../workspaceNames';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
-import { installExecutionReporting } from '../../usage/companyTokenFacts';
-import { collectGarbage, countAlive } from '../../../test/vitest/collectGarbage';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
+import { installExecutionReporting } from '../../usage/companyTokenFacts';
 import { GoalController } from '../../goal-host/controller';
 import type { GoalState } from '../../goal-host/types';
 
@@ -546,14 +547,10 @@ function newPool(): RemoteConnectionPool {
 
 const opened: AgentSessionHandle[] = [];
 
-async function start(
-  pool: RemoteConnectionPool | undefined,
-  extra: Partial<StartSessionOptions> = {},
-  overrides: Partial<StartRemoteAgentDeps> = {},
-): Promise<AgentSessionHandle> {
+async function start(pool: RemoteConnectionPool | undefined, extra: Partial<StartSessionOptions> = {}): Promise<AgentSessionHandle> {
   const handle = await startRemoteAgentSession('claude-code', {
     sessionId: randomUUID(), workingDir: project, model: 'm1', ...extra,
-  } as StartSessionOptions, { ...deps(pool), ...overrides });
+  } as StartSessionOptions, deps(pool));
   opened.push(handle);
   return handle;
 }
@@ -632,6 +629,69 @@ afterEach(async () => {
 });
 
 describe('remote connection pool with a real host', () => {
+  it.each([false, true])('frees uploaded task files once a run is open and its connection once released (company reporting=%s)', async reporting => {
+    v8.setFlagsFromString('--expose-gc');
+    const collect = vm.runInNewContext('gc') as () => void;
+    v8.setFlagsFromString('--no-expose-gc');
+    const uploaded: Array<WeakRef<object>> = [];
+    const connections: Array<WeakRef<object>> = [];
+    const retained = async (refs = uploaded) => {
+      for (let round = 0; round < 20 && refs.some(ref => ref.deref()); round += 1) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        collect();
+      }
+      return refs.filter(ref => ref.deref()).length;
+    };
+    const openConnection = RemoteAgentRunClient.prototype.open;
+    RemoteAgentRunClient.prototype.open = function (this: RemoteAgentRunClient, ...args) {
+      connections.push(new WeakRef(this));
+      return openConnection.apply(this, args);
+    };
+    if (reporting) installExecutionReporting({
+      available: () => true, direct: () => true, issue: async () => null, redeem: async () => undefined,
+      challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }),
+    });
+    try {
+      const pool = newPool();
+      const first = await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1',
+      }, {
+        ...deps(pool),
+        collectProjectFiles: async () => {
+          const files = [{ path: 'AGENTS.md', data: Buffer.from('rules').toString('base64') }];
+          uploaded.push(new WeakRef(files));
+          return files;
+        },
+        collectPersonal: async () => {
+          const personal = { files: [{ path: '.claude/skills/demo/SKILL.md', data: Buffer.from('demo').toString('base64') }] };
+          uploaded.push(new WeakRef(personal));
+          return { personal, roots: [] };
+        },
+      });
+      opened.push(first);
+      const events = watch(first);
+      expect(uploaded).toHaveLength(2);
+      expect.soft(await retained(), 'connected').toBe(0);
+
+      const second = await start(pool);
+      await vi.waitFor(() => expect(scenario.closes).toBe(1));
+      expect.soft(await retained(), 'released while idle').toBe(0);
+      expect(connections).toHaveLength(2);
+      expect.soft(await retained(connections.slice(0, 1)), 'released connection').toBe(0);
+
+      await second.close({ reason: 'navigation' });
+      expect(await ask(first, events, 'again')).toBe('ok:again');
+      expect(uploaded).toHaveLength(4);
+      expect.soft(await retained(), 'reconnected').toBe(0);
+
+      await first.close({ reason: 'navigation' });
+      expect.soft(await retained(), 'closed while the task still holds its handle').toBe(0);
+    } finally {
+      RemoteAgentRunClient.prototype.open = openConnection;
+      installExecutionReporting(undefined);
+    }
+  });
+
   it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED'])('requires manual retry when a shared poll ends with %s', async code => {
     const message = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
     let refused = false;
@@ -1229,70 +1289,6 @@ describe('remote connection pool with a real host', () => {
     })).rejects.toThrow();
     expect(attempts).toBe(1);
     expect(scenario.started).toHaveLength(0);
-  });
-
-  describe('startup files', () => {
-    const companyReporting = {
-      direct: () => false,
-      available: () => true,
-      challenge: (nonce: string) => ({ nonce, recipient: 'a'.repeat(64) }),
-      issue: async () => 'grant',
-      redeem: async () => ({ receipt: randomUUID(), record: () => {} }),
-    };
-
-    const openClient = RemoteAgentRunClient.prototype.open;
-
-    afterEach(() => {
-      RemoteAgentRunClient.prototype.open = openClient;
-      installExecutionReporting(undefined);
-    });
-
-    function trackStartup() {
-      const files: WeakRef<object>[] = [];
-      const clients: WeakRef<object>[] = [];
-      const file = (name: string) => {
-        const created = { path: name, data: Buffer.from(name).toString('base64') };
-        files.push(new WeakRef(created));
-        return created;
-      };
-      RemoteAgentRunClient.prototype.open = function (this: RemoteAgentRunClient, ...args) {
-        clients.push(new WeakRef(this));
-        return openClient.apply(this, args);
-      };
-      return {
-        files,
-        clients,
-        collectors: {
-          collectProjectFiles: async () => [file('CLAUDE.md')],
-          collectPersonal: async () => ({ roots: [], personal: { files: [file('skills/a/SKILL.md')] } }),
-        } satisfies Partial<StartRemoteAgentDeps>,
-      };
-    }
-
-    it.each([
-      ['without company reporting', undefined],
-      ['with company reporting', companyReporting],
-    ])('are freed once the task is open and stay freed across release and reconnect, %s', async (_label, reporting) => {
-      installExecutionReporting(reporting);
-      const pool = newPool();
-      const startup = trackStartup();
-      const a = await start(pool, {}, startup.collectors);
-      const events = watch(a);
-      expect(startup.files).toHaveLength(2);
-      await collectGarbage();
-      expect.soft(countAlive(startup.files), 'connected').toBe(0);
-
-      await ask(a, events, 'hello');
-      await vi.waitFor(async () => expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true));
-      await collectGarbage();
-      expect.soft(countAlive(startup.files), 'released').toBe(0);
-      expect.soft(countAlive(startup.clients), 'released connection').toBe(0);
-
-      expect(await ask(a, events, 'again')).toBe('ok:again');
-      expect(startup.files).toHaveLength(4);
-      await collectGarbage();
-      expect.soft(countAlive(startup.files), 'reconnected').toBe(0);
-    });
   });
 
   it('makes room when full, then reconnects the released task to the same conversation', async () => {

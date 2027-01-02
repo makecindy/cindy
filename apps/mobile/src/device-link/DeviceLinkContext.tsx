@@ -34,6 +34,8 @@ import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase }
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { recordSyncFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 import { observedHostModelGroupDeviceIds } from '@/session/hostModelGroups';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
+import { notifySessionsSubscriptionOutcome } from '@/device-link/sessionsSubscriptionOutcome';
 import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAcknowledgements } from './subscriptionAcknowledgements';
 import { SubscriptionWaits, type SubscriptionRound, type SubscriptionWait } from './subscriptionWait';
 import { isPeerNotReachedError, isPeerOfflineUnconfirmedError, TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
@@ -359,7 +361,7 @@ import { NO_DEVICE_CONNECTIONS, readDeviceConnections, type ReadDeviceConnection
 import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLinkTraffic';
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
-import { isFocusedRecoverySession, isRecoveringTaskScreen, recoveryFocusToken, subscribeRecoveryFocus } from './foregroundRecovery';
+import { isFocusedRecoveryDevice, isFocusedRecoverySession, isRecoveringTaskScreen, recoveryFocusToken, subscribeRecoveryFocus } from './foregroundRecovery';
 import { createLowPriorityReadGate, isLowPriorityRead, type LatestReadHandle, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { createReadInvokeDeduplicator, isDeduplicatedReadInvoke, type ReadInvokeDeduplicator } from './readInvokeDeduplicator';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
@@ -790,6 +792,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       (deviceId, round) => runPeerRecoveryRef.current(deviceId, round),
       {
         leadAfterCancel: true,
+        isPriorityPeer: id => getEffectiveAppState() === 'active' && isFocusedRecoveryDevice(id),
         onError: (deviceId, error) => mobileDeviceLinkLogger.warn(
           `peer recovery failed unexpectedly device=${deviceId.slice(0, 8)}`,
           error,
@@ -1373,6 +1376,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           return await sendSubscribeWithAccessHandling(client, deviceId, toSend, current, round);
         } catch (err) {
           if (err === superseded) return false;
+          if (toSend.includes('sessions') && isPeerAppNotRunningError(err) && current() && generation(toSend) === sentGeneration) {
+            notifySessionsSubscriptionOutcome(deviceId, 'appNotRunning');
+          }
           const errorCode = classifySyncErrorCode(err);
           mobileDebugLog('warn', 'recovery', 'subscription send failed', { stage, errorCode, topicCount: toSend.length });
           record?.('subscription', 'failed', undefined, errorCode);
@@ -1386,6 +1392,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         noteSessionLiveStreamsAcked(held);
         subscriptionWaits.forget(deviceId, held);
         if (held.length > 0) record?.('subscription', 'applied', held.length);
+        if (held.includes('sessions')) notifySessionsSubscriptionOutcome(deviceId, 'acknowledged');
         mobileDebugLog('debug', 'recovery', 'subscription acknowledged', { topicCount: held.length });
         if (held.includes('sessions') && recovery?.hasEarlier()) {
           deferredAliasReadsRef.current.add(deviceId);
@@ -3730,6 +3737,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     availabilityVersion,
     presenceVersion,
     rosterVersion,
+    subscriptionVersion,
     recoveringDeviceIds,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
@@ -3739,6 +3747,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     getConnectionEpoch: connectionEpochFor,
+    getSubscriptionIdentity,
   }));
   useLayoutEffect(() => {
     stateStore.publish({
@@ -3750,6 +3759,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       availabilityVersion,
       presenceVersion,
       rosterVersion,
+      subscriptionVersion,
       recoveringDeviceIds,
       providerShareCatalogVersions,
       lastPresenceSnapshot,
@@ -3759,6 +3769,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       getPresenceSnapshots,
       getDevicePresenceEpoch,
       getConnectionEpoch: connectionEpochFor,
+      getSubscriptionIdentity,
     });
   }, [
     stateStore,
@@ -3773,9 +3784,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     connectionEpochFor,
+    getSubscriptionIdentity,
     availabilityVersion,
     presenceVersion,
     rosterVersion,
+    subscriptionVersion,
     recoveringDeviceIds,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
@@ -3811,6 +3824,7 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
         availabilityVersion: value.availabilityVersion,
         presenceVersion: value.presenceVersion,
         rosterVersion: value.rosterVersion,
+        subscriptionVersion: 0,
         recoveringDeviceIds: value.recoveringDeviceIds,
         providerShareCatalogVersions: value.providerShareCatalogVersions,
         lastPresenceSnapshot: value.lastPresenceSnapshot,
@@ -3824,6 +3838,7 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
         getPresenceSnapshots: value.getPresenceSnapshots,
         getDevicePresenceEpoch: value.getDevicePresenceEpoch,
         getConnectionEpoch: value.getConnectionEpoch,
+        getSubscriptionIdentity: value.getSubscriptionIdentity,
       })
       : null
   ), [value]);
@@ -4420,6 +4435,7 @@ async function sendInvoke<T>(
       } },
     );
     result = await (opts?.viaTransport ? opts.viaTransport(handOff) : handOff());
+    if (slot.decision === 'probe') opts?.preSend?.();
   } catch (err) {
     settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err), err);
     throw err;

@@ -83,6 +83,16 @@ describe('remote resource discovery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('stops after two delayed retries while the app on the computer is not running', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn(async () => { throw Object.assign(new Error('CINDY_UPSTREAM_DISCONNECTED'), { code: 'IPC_ERROR' }); });
+    const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, [targets[0]], 'en', [], undefined, new AbortController().signal);
+    const rejected = expect(result).rejects.toThrow('CINDY_UPSTREAM_DISCONNECTED');
+    await vi.advanceTimersByTimeAsync(100_000);
+    await rejected;
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
   it.each(['CHANNEL_NOT_ALLOWED', 'ACCESS_REVOKED', 'REMOTE_DISABLED'])('does not retry %s', async (code) => {
     vi.useFakeTimers();
     const invoke = vi.fn(async () => { throw new DeviceLinkError(code as 'CHANNEL_NOT_ALLOWED', code); });

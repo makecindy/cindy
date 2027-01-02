@@ -1,4 +1,5 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
 
 export interface SubscriptionUsageRemotePorts {
@@ -20,6 +21,10 @@ function encodedIpcCode(message: string): string | null {
   return /(?:^|:\s*(?:Error:\s*)?)\[([A-Z0-9_]+)]/.exec(message)?.[1] ?? null;
 }
 
+function providerNotFound(): Error {
+  return codedError('SUBSCRIPTION_PROVIDER_NOT_FOUND', 'Subscription provider does not exist');
+}
+
 function mapRemoteUsageError(code: string, message: string): Error {
   const actual = code === 'IPC_ERROR' ? (encodedIpcCode(message) ?? code) : code;
   if (
@@ -31,6 +36,7 @@ function mapRemoteUsageError(code: string, message: string): Error {
   ) {
     return codedError('REMOTE_UNSUPPORTED', 'Destination computer does not support remote subscription usage reads');
   }
+  if (actual === 'NOT_FOUND') return providerNotFound();
   if (actual === 'DEVICE_OFFLINE') {
     return codedError('REMOTE_DEVICE_OFFLINE', 'Destination computer is offline');
   }
@@ -63,7 +69,9 @@ export async function runSubscriptionUsageRequest(
 ): Promise<Record<string, unknown>> {
   await assertCurrent();
   if (!request.device || request.device === 'local') {
-    const result = await ports.local(request.providerId);
+    const result = await ports.local(request.providerId).catch((error: unknown) => {
+      throw isIpcError(error) && error.code === 'NOT_FOUND' ? providerNotFound() : error;
+    });
     await assertCurrent();
     return result;
   }

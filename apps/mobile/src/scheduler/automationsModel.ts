@@ -33,6 +33,13 @@ export interface HostedAutomationItem {
   schedule: RemoteSchedule;
 }
 
+export type PendingAutomationStatuses = ReadonlyMap<string, 'active' | 'paused'>;
+
+export function withPendingStatus<T extends HostedAutomationItem | null>(item: T, pending: PendingAutomationStatuses): T {
+  const status = item && pending.get(item.key);
+  return item && status ? { ...item, schedule: { ...item.schedule, status } } : item;
+}
+
 export interface AutomationCadenceState {
   preset: AutomationCadencePreset;
   clock: string;
@@ -380,7 +387,9 @@ export function buildValidatedAutomationWriteInput(input: {
   if ((cadence.preset === 'daily' || cadence.preset === 'weekdays') && !isValidClockText(cadence.clock)) {
     return { ok: false, message: invalidClockMessage };
   }
-  const nextDraft = applyCadenceToScheduleDraft(draft, cadence, cadenceTouched);
+  const updatedDraft = applyCadenceToScheduleDraft(draft, cadence, cadenceTouched);
+  const unbind = !!input.initialSchedule?.persistentSession && !updatedDraft.persistentSession && updatedDraft.executionMode !== 'script';
+  const nextDraft = unbind ? { ...updatedDraft, targetSessionId: '' } : updatedDraft;
   const validation = validateMobileScheduleDraft(nextDraft, localizer);
   if (validation) {
     return { ok: false, message: validation.message, validation };
@@ -393,9 +402,11 @@ export function buildValidatedAutomationWriteInput(input: {
         manual: false,
       }
     : payload;
+  const result = withAutomationUpdateClears(base, input.initialSchedule, nextDraft);
+  if (unbind) (result as unknown as Record<string, unknown>).targetSessionId = null;
   return {
     ok: true,
-    payload: withAutomationUpdateClears(base, input.initialSchedule, nextDraft),
+    payload: result,
   };
 }
 

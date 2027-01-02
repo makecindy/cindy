@@ -1070,8 +1070,8 @@ async function prepareAndStartRemoteAgentSession(
     let startupSwitchToken: string | undefined;
     let reopenOfferReceivedAt: number | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
-    const openSwitchToken = payload.groupSwitchToken;
-    const offerTrace = openSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const { groupSwitchToken } = payload;
+    const offerTrace = groupSwitchToken ? deps.groupSwitch?.trace : undefined;
     const replacementTrace = offerTrace?.forOpen(runId);
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
@@ -1369,7 +1369,7 @@ async function prepareAndStartRemoteAgentSession(
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
         } : deps.onStartupOpenRequest, !!assertOffer,
-        assertOffer ? { signal, assertCurrent: () => assertOffer(openSwitchToken) } : undefined);
+        assertOffer ? { signal, assertCurrent: () => assertOffer(groupSwitchToken) } : undefined);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1672,20 +1672,6 @@ async function prepareAndStartRemoteAgentSession(
     };
   }
 
-  function createRunReservation(supportsReporting: boolean): () => string {
-    let reservedRunId: string;
-    return () => {
-      const id = deps.newId();
-      reservedRunId = id;
-      syncReporting.reset();
-      if (supportsReporting) {
-        syncReporting(id, () => reservedRunId === id && !signal.aborted &&
-          (stateNow() === 'connecting' || (stateNow() === 'connected' && active?.runId === id)), true);
-      }
-      return id;
-    };
-  }
-
   async function connect(
     reconnect: boolean,
     onOpened: (started: RemoteStartedInfo, runId: string) => void,
@@ -1742,7 +1728,17 @@ async function prepareAndStartRemoteAgentSession(
       await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
       requireOpen();
       const reporting = { supported: caps.companyTokenReporting === true, policyReady: companyExecutionReporting()?.available() === true };
-      const reserveRun = createRunReservation(reporting.supported);
+      let reservedRunId: string;
+      const reserveRun = () => {
+        const id = deps.newId();
+        reservedRunId = id;
+        syncReporting.reset();
+        if (reporting.supported) {
+          syncReporting(id, () => reservedRunId === id && !signal.aborted &&
+            (stateNow() === 'connecting' || (stateNow() === 'connected' && active?.runId === id)), true);
+        }
+        return id;
+      };
       const firstRun = reserveRun();
       let payload = await buildPayload(reconnect, timing, caps);
       requireOpen();
@@ -1751,15 +1747,16 @@ async function prepareAndStartRemoteAgentSession(
       let retriedCacheMiss = false;
       let runId = firstRun;
       for (;;) {
+        const attemptPayload = payload;
         try {
           openDispatched = true;
           const client = await timing.measure('remote-open', () =>
-            openRun(payload, reconnect, onOpened, reporting, runId),
+            openRun(attemptPayload, reconnect, onOpened, reporting, runId),
           );
           status = 'ok';
           return client;
         } catch (error) {
-          if (payload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
+          if (attemptPayload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
             retriedCacheMiss = true;
             requireOpen();
             deps.log?.warn('remote agent: retrying open with full personal and managed skills after cache miss', {

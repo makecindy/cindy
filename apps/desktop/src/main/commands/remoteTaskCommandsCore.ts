@@ -125,6 +125,7 @@ export function createWaitingDeviceMoves<S extends { root: string; assertCurrent
   const byMember = new Map<string, Waiting>();
   return {
     get: (id: string) => byMember.get(id),
+    all: () => new Set(byMember.values()),
     watch(record: { id: string; sessionId: string }, members: readonly string[], scope: S) {
       scope.assertCurrent();
       const original = byMember.get(record.sessionId);
