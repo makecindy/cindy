@@ -19,50 +19,62 @@ export interface ProviderGroupExternalLoad {
   trackRelay(providerId: string, memberKey: string): ProviderGroupLoadHandle;
 }
 
-interface LeaseSet {
-  seq: number;
+interface LoadTimestamp {
   at: number;
+  wallAt: number;
+}
+
+function elapsedMs(start: LoadTimestamp, now: LoadTimestamp): number {
+  return Math.max(now.at - start.at, now.wallAt - start.wallAt);
+}
+
+interface LeaseSet extends LoadTimestamp {
+  seq: number;
   entries: readonly ProviderGroupRemoteLease[];
 }
 
-interface Provisional {
+interface Provisional extends LoadTimestamp {
   controller: string;
   sessionId: string;
   providerId: string;
   memberKey: string;
-  until: number;
 }
 
-export function createProviderGroupExternalLoad(deps: { now(): number }): ProviderGroupExternalLoad {
+export function createProviderGroupExternalLoad(deps: { now(): number; wallNow?(): number }): ProviderGroupExternalLoad {
   const leases = new Map<string, LeaseSet>();
   const provisional = new Map<string, Provisional>();
   const relays = new Set<{ providerId: string; memberKey: string; running: boolean; pending: boolean }>();
   const provisionalKey = (controller: string, sessionId: string) => `${controller}\u0000${sessionId}`;
 
-  function liveLeases(controller: string): LeaseSet | null {
+  function timestamp(): LoadTimestamp {
+    const at = deps.now();
+    return { at, wallAt: deps.wallNow?.() ?? at };
+  }
+
+  function liveLeases(controller: string, now: LoadTimestamp): LeaseSet | null {
     const set = leases.get(controller);
     if (!set) return null;
-    if (deps.now() - set.at > PROVIDER_GROUP_LEASE_TTL_MS) {
+    if (elapsedMs(set, now) > PROVIDER_GROUP_LEASE_TTL_MS) {
       if (set.entries.length) leases.set(controller, { ...set, entries: [] });
       return null;
     }
     return set;
   }
 
-  function sweepProvisional(now: number): void {
+  function sweepProvisional(now: LoadTimestamp): void {
     for (const [key, entry] of provisional) {
-      if (entry.until <= now) provisional.delete(key);
+      if (elapsedMs(entry, now) >= PROVIDER_GROUP_PROVISIONAL_MS) provisional.delete(key);
     }
   }
 
   function load(providerId: string, memberKey: string) {
-    const now = deps.now();
+    const now = timestamp();
     sweepProvisional(now);
     let count = 0;
     let pending = 0;
     const reported = new Set<string>();
     for (const controller of leases.keys()) {
-      const set = liveLeases(controller);
+      const set = liveLeases(controller, now);
       if (!set) continue;
       for (const lease of set.entries) {
         reported.add(provisionalKey(controller, lease.sessionId));
@@ -109,7 +121,7 @@ export function createProviderGroupExternalLoad(deps: { now(): number }): Provid
     },
 
     recordPick(controller, sessionId, providerId, memberKey) {
-      const now = deps.now();
+      const now = timestamp();
       sweepProvisional(now);
       const key = provisionalKey(controller, sessionId);
       provisional.delete(key);
@@ -117,7 +129,7 @@ export function createProviderGroupExternalLoad(deps: { now(): number }): Provid
         const oldest = provisional.keys().next().value;
         if (oldest !== undefined) provisional.delete(oldest);
       }
-      provisional.set(key, { controller, sessionId, providerId, memberKey, until: now + PROVIDER_GROUP_PROVISIONAL_MS });
+      provisional.set(key, { controller, sessionId, providerId, memberKey, ...now });
     },
 
     replaceLeases(controller, seq, entries) {
@@ -134,7 +146,7 @@ export function createProviderGroupExternalLoad(deps: { now(): number }): Provid
         }
         if (oldestKey !== null) leases.delete(oldestKey);
       }
-      leases.set(controller, { seq, at: deps.now(), entries: [...entries] });
+      leases.set(controller, { seq, ...timestamp(), entries: [...entries] });
       for (const [key, entry] of provisional) {
         if (entry.controller === controller && entries.some((lease) => lease.sessionId === entry.sessionId)) {
           provisional.delete(key);

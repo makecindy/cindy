@@ -3,6 +3,7 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeProviderGroupConfig, providerGroupSummaryForWire, type ProviderGroupConfig } from '../../../shared/providerGroup.js';
+import { PROVIDER_GROUP_LEASE_TTL_MS, PROVIDER_GROUP_PROVISIONAL_MS } from '../externalLoad.js';
 import { PROVIDER_GROUP_PICK_QUICK_MS } from '../router.js';
 import { PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, providerGroupMemberUsageState } from '../usage.js';
 import { createGroupContinuityExecutor } from '../continuityExecutor.js';
@@ -242,6 +243,57 @@ describe('provider group runtime', () => {
     owner = 'owner-b';
     expect(router.coolingUntil('anthropic', 'local')).toBeNull();
     expect(router.triedThisTurn('s1').size).toBe(0);
+  });
+
+  it('expires provisional picks at the deadline across owner suspend and clock rollback', () => {
+    vi.useFakeTimers();
+    owner = 'provisional-clock-owner';
+    const { externalLoad, router } = getProviderGroupOwnerScope();
+    const start = Date.now();
+    externalLoad.recordPick('laptop', 's1', 'anthropic', 'local');
+    vi.setSystemTime(start + PROVIDER_GROUP_PROVISIONAL_MS - 1);
+    expect(router.running('anthropic', 'local')).toBe(1);
+    vi.setSystemTime(start + PROVIDER_GROUP_PROVISIONAL_MS);
+    expect(router.running('anthropic', 'local')).toBe(0);
+    vi.setSystemTime(start);
+    expect(externalLoad.pending('anthropic', 'local')).toBe(0);
+
+    externalLoad.recordPick('laptop', 's2', 'anthropic', 'local');
+    vi.setSystemTime(start - 3_600_000);
+    vi.advanceTimersByTime(PROVIDER_GROUP_PROVISIONAL_MS - 1);
+    expect(externalLoad.pending('anthropic', 'local')).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(router.running('anthropic', 'local')).toBe(0);
+  });
+
+  it('expires remote leases after the full TTL even when the owner clock rolls back', () => {
+    vi.useFakeTimers();
+    owner = 'lease-clock-owner';
+    const { externalLoad, router } = getProviderGroupOwnerScope();
+    externalLoad.replaceLeases('laptop', 1, [{ sessionId: 's1', providerId: 'anthropic', memberKey: 'local' }]);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    vi.advanceTimersByTime(PROVIDER_GROUP_LEASE_TTL_MS);
+    expect(router.running('anthropic', 'local')).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(router.running('anthropic', 'local')).toBe(0);
+  });
+
+  it('expires remote leases across owner suspend without reviving stale snapshots on clock rollback', () => {
+    vi.useFakeTimers();
+    owner = 'lease-suspended-owner';
+    const { externalLoad, router } = getProviderGroupOwnerScope();
+    const entries = [{ sessionId: 's1', providerId: 'anthropic', memberKey: 'local' }];
+    const start = Date.now();
+    externalLoad.replaceLeases('laptop', 1, entries);
+    vi.setSystemTime(start + PROVIDER_GROUP_LEASE_TTL_MS);
+    expect(router.running('anthropic', 'local')).toBe(1);
+    vi.setSystemTime(start + PROVIDER_GROUP_LEASE_TTL_MS + 1);
+    expect(router.running('anthropic', 'local')).toBe(0);
+    vi.setSystemTime(start);
+    expect(externalLoad.replaceLeases('laptop', 1, entries)).toBe(false);
+    expect(router.running('anthropic', 'local')).toBe(0);
+    expect(externalLoad.replaceLeases('laptop', 2, entries)).toBe(true);
+    expect(router.running('anthropic', 'local')).toBe(1);
   });
 
   it('keeps an assignment on the account it started with, even after switching accounts', () => {
