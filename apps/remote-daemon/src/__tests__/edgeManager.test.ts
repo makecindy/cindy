@@ -775,6 +775,9 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     await vi.waitFor(() => expect(edgeManager?.edge?.getActiveAgentNetSocket()).toBe(socket));
     expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string } } }).activeConfig.certificate?.signature)
       .toBe(renewedWhileStandby.certificate.signature);
+    const callsAfterStandbyResume = socket.replaceClient.mock.calls.length;
+    await edgeManager.applyConfig(renewedWhileStandby);
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsAfterStandbyResume);
 
     const renewedWithTurn = {
       ...createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 10_000, identity: initial }),
@@ -848,11 +851,16 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       }
       await baseWrite(cfg);
     };
+    const callsBeforeFailedStrip = socket.replaceClient.mock.calls.length;
     const failedStripRenewal = edgeManager.applyConfig(renewedWithFailedTurnStrip as never);
     await Promise.resolve();
     edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] });
     releaseFailedStripPersist();
     await expect(failedStripRenewal).rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsBeforeFailedStrip + 1);
+    expect(socket.replaceClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ certificate: renewedWithFailedTurnStrip.certificate }),
+    );
     expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string }; desktopTurn?: unknown } }).activeConfig)
       .toMatchObject({ certificate: renewedWithFailedTurnStrip.certificate, desktopTurn: undefined });
     await edgeManager.applyConfig({ ...renewedWithFailedTurnStrip, desktopTurn: undefined } as never);

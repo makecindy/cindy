@@ -527,7 +527,10 @@ export class RemoteDaemonEdgeManager {
         const turnRevoked = this.desktopTurnRevocationGeneration !== turnRevocationGen;
         const committed = turnRevoked ? { ...next, desktopTurn: undefined } : next;
         this.activeConfig = committed;
-        this.pendingLiveCertSignature = committed.certificate.signature;
+        if (this.activeEdge === activeEdge) {
+          this.pendingLiveCertSignature = committed.certificate.signature;
+        }
+        let correctivePersistError: unknown;
         if (turnRevoked && next.desktopTurn) {
           void this.revokeTurn(next).catch(() => {});
           if (this.credentialStore) {
@@ -536,21 +539,28 @@ export class RemoteDaemonEdgeManager {
               this.retryPersistence = false;
             } catch (error) {
               this.retryPersistence = true;
-              throw error;
-            }
-            if (this.disposed || this.activeConfig !== committed) {
-              return;
+              correctivePersistError = error;
             }
           }
         }
-        if (this.activeEdge === activeEdge && this.activeConfig === committed) {
+        if (!this.disposed && this.activeEdge === activeEdge && this.activeConfig === committed) {
           await this.syncLiveAgentNetClient(activeEdge, committed);
+        }
+        if (correctivePersistError !== undefined) {
+          throw correctivePersistError;
         }
         if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
           return;
         }
       } else {
         this.activeConfig = next;
+        if (
+          !this.disposed &&
+          this.activeEdge === activeEdge &&
+          this.pendingLiveCertSignature === next.certificate.signature
+        ) {
+          await this.syncLiveAgentNetClient(activeEdge, next);
+        }
         if (
           this.credentialStore &&
           (this.retryPersistence || !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn))
@@ -561,13 +571,6 @@ export class RemoteDaemonEdgeManager {
           } else {
             await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
           }
-        }
-        if (
-          !this.disposed &&
-          this.activeEdge === activeEdge &&
-          this.pendingLiveCertSignature === next.certificate.signature
-        ) {
-          await this.syncLiveAgentNetClient(activeEdge, next);
         }
       }
       if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {
@@ -639,6 +642,7 @@ export class RemoteDaemonEdgeManager {
 
   private startEdge(next: RemoteDaemonEdgeConfig): void {
     const edgeGeneration = ++this.edgeGeneration;
+    this.pendingLiveCertSignature = null;
     const edge = this.createEdge(next, edgeGeneration);
     this.activeEdge = edge;
     edge.start();
