@@ -13,7 +13,7 @@ const referenceWaitReasons = new Set([
 ]);
 const waitingReasons = new Set([
   ...referenceWaitReasons,
-  'files-changed', 'files-changed-before-removal', 'git-baseline-changed',
+  'include-files-changed', 'files-changed', 'files-changed-before-removal', 'git-baseline-changed',
   'git-baseline-changed-before-removal', 'residual-files-changed',
 ]);
 const permanentReasons = new Set([

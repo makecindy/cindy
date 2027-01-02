@@ -634,6 +634,305 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('local only\n');
   }, 30_000);
 
+  it('recycles a worktree when only the base repository has the .worktreeinclude file', async () => {
+    const meta = await createFixture('include-source-only');
+    const rules = path.join(repo, '.worktreeinclude');
+    const source = path.join(repo, '.env');
+    try {
+      await fs.unlink(path.join(meta.path, 'draft.txt'));
+      await fs.writeFile(rules, '.env\n');
+      await fs.writeFile(source, 'base');
+      expect(syncFs.existsSync(path.join(meta.path, '.env'))).toBe(false);
+      expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+      expect(syncFs.existsSync(meta.path)).toBe(false);
+      expect(await fs.readFile(source, 'utf8')).toBe('base');
+    } finally {
+      await fs.rm(rules, { force: true });
+      await fs.rm(source, { force: true });
+    }
+  }, 60_000);
+
+  it('checks .worktreeinclude copies even with an unreadable base directory', async () => {
+    const rules = path.join(repo, '.worktreeinclude');
+    const source = path.join(repo, '.env');
+    const locked = path.join(repo, 'ignored', 'locked');
+    const readdir = fs.readdir;
+    await fs.mkdir(locked, { recursive: true });
+    const spy = vi.spyOn(fs, 'readdir').mockImplementation(async (dir, options) => {
+      if (dir === locked) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return readdir(dir, options);
+    });
+    try {
+      await fs.writeFile(rules, '**/.env\n');
+      await fs.writeFile(source, 'base');
+      for (const content of ['base', 'edited']) {
+        const meta = await createFixture('include-unreadable-' + content);
+        const copy = path.join(meta.path, '.env');
+        await fs.unlink(path.join(meta.path, 'draft.txt'));
+        await fs.writeFile(copy, content);
+        spy.mockClear();
+        const removed = await recycleManagedWorktree(meta, { canRemove: async () => true });
+        expect(spy.mock.calls.some(([dir]) => dir === locked)).toBe(true);
+        expect.soft(removed).toBe(content === 'base');
+        if (content === 'base') expect.soft(syncFs.existsSync(meta.path)).toBe(false);
+        else {
+          expect(await fs.readFile(copy, 'utf8')).toBe('edited');
+          expect((await readRecycleRecord(meta.path))?.reason).toBe('include-files-changed');
+        }
+      }
+    } finally {
+      spy.mockRestore();
+      await fs.rmdir(locked);
+      await fs.rm(rules, { force: true });
+      await fs.rm(source, { force: true });
+    }
+  }, 90_000);
+
+  it.each([
+    ['.worktreeinclude', 'broken'],
+    ['.xdtworktreeinclude', 'broken'],
+    ['.worktreeinclude', 'healthy'],
+    ['.worktreeinclude', 'absent'],
+  ] as const)('checks .worktreeinclude rule paths before recycle: %s %s', async (name, mode) => {
+    const meta = await createFixture(`rule-link-${name.slice(1)}-${mode}`);
+    const rules = path.join(repo, name);
+    const target = path.join(repo, 'temporary-include-rules');
+    const source = path.join(repo, '.env');
+    const copy = path.join(meta.path, '.env');
+    const includes = await import('../worktree/includePatternsEngine');
+    await fs.unlink(path.join(meta.path, 'draft.txt'));
+    await fs.writeFile(target, '.env\n');
+    try {
+      await fs.symlink(path.basename(target), rules, 'file');
+      await fs.writeFile(source, 'base');
+      await includes.applyWorktreeIncludeFile(repo, meta.path);
+      expect(await fs.readFile(copy, 'utf8')).toBe('base');
+      if (mode === 'absent') await fs.unlink(rules);
+      else await fs.writeFile(copy, 'edit');
+      if (mode === 'broken') {
+        await fs.unlink(target);
+        expect((await fs.lstat(rules)).isSymbolicLink()).toBe(true);
+        await expect(fs.readFile(rules)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await includes.listChangedWorktreeIncludeFiles(repo, meta.path)).toEqual([]);
+      }
+      expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+      expect(await git(meta.path, 'check-ignore', '.env')).toBe('.env');
+      const removed = await recycleManagedWorktree(meta, { canRemove: async () => true });
+      const record = await readRecycleRecord(meta.path);
+      expect(record?.snapshot).toBeDefined();
+      const files = await git(repo, 'ls-tree', '-r', '--name-only', record!.snapshot!.tree);
+      expect(files.split('\n')).not.toContain('.env');
+      expect(await fs.readFile(source, 'utf8')).toBe('base');
+      expect(removed).toBe(mode === 'absent');
+      if (mode !== 'absent') {
+        expect(await fs.readFile(copy, 'utf8')).toBe('edit');
+        expect(record?.reason).toBe(mode === 'broken' ? 'include-check-failed' : 'include-files-changed');
+      }
+    } finally {
+      for (const item of [rules, target, source]) await fs.rm(item, { force: true });
+    }
+  }, 30_000);
+
+  it.each([
+    ['leading', ' .env'],
+    ...(process.platform === 'win32' ? [] : [['trailing', '.env ']]),
+    ['ordinary', 'other.env'],
+  ])('distinguishes ignored .worktreeinclude copies from tracked siblings: %s', async (kind, sibling) => {
+    const meta = await createFixture('sibling-' + kind);
+    const rules = path.join(repo, '.worktreeinclude');
+    const source = path.join(repo, '.env');
+    const copy = path.join(meta.path, '.env');
+    const includes = await import('../worktree/includePatternsEngine');
+    await fs.writeFile(rules, '.env\n');
+    try {
+      await fs.writeFile(source, 'base');
+      await includes.applyWorktreeIncludeFile(repo, meta.path);
+      expect(await fs.readFile(copy, 'utf8')).toBe('base');
+      await fs.writeFile(copy, 'edit');
+      await fs.unlink(path.join(meta.path, 'draft.txt'));
+      await fs.writeFile(path.join(meta.path, sibling), 'tracked sibling');
+      await git(meta.path, 'add', '-f', '--', sibling);
+      await git(meta.path, 'commit', '-m', 'track another file');
+      expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+      expect(await git(meta.path, 'check-ignore', '.env')).toBe('.env');
+      const removed = await recycleManagedWorktree(meta, { canRemove: async () => true });
+      const record = await readRecycleRecord(meta.path);
+      const { stdout: names } = await exec('git', ['ls-tree', '-r', '--name-only', '-z', record!.snapshot!.tree], { cwd: repo });
+      expect(names.split('\0')).toContain(sibling);
+      expect(names.split('\0')).not.toContain('.env');
+      expect(removed).toBe(false);
+      expect(record?.reason).toBe('include-files-changed');
+      expect(await fs.readFile(copy, 'utf8')).toBe('edit');
+      expect(await fs.readFile(source, 'utf8')).toBe('base');
+    } finally {
+      await fs.rm(rules, { force: true });
+      await fs.rm(source, { force: true });
+    }
+  }, 30_000);
+
+  it.each([
+    ['staged', 'edit'], ['committed', 'edit'], ['staged', 'base'], ['committed', 'base'],
+  ] as const)('compares .worktreeinclude copies after the base file is %s: %s', async (tracking, content) => {
+    const meta = await createFixture(`include-${tracking}-${content}`);
+    const includes = await import('../worktree/includePatternsEngine');
+    const rules = path.join(repo, '.worktreeinclude');
+    const source = path.join(repo, '.env');
+    const copy = path.join(meta.path, '.env');
+    const start = await git(repo, 'rev-parse', 'HEAD');
+    await fs.writeFile(rules, '.env\n');
+    await fs.writeFile(source, 'base');
+    try {
+      await includes.applyWorktreeIncludeFile(repo, meta.path);
+      expect(await fs.readFile(copy, 'utf8')).toBe('base');
+      if (content === 'edit') await fs.writeFile(copy, content);
+      await git(repo, 'add', '-f', '.env');
+      if (tracking === 'committed') await git(repo, 'commit', '-m', 'track example');
+      await fs.unlink(path.join(meta.path, 'draft.txt'));
+      expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+      expect(await git(meta.path, 'check-ignore', '.env')).toBe('.env');
+      expect(await includes.listChangedWorktreeIncludeFiles(repo, meta.path)).toEqual([]);
+      const removed = await recycleManagedWorktree(meta, { canRemove: async () => true });
+      const record = await readRecycleRecord(meta.path);
+      expect(record?.snapshot).toBeDefined();
+      const files = await git(repo, 'ls-tree', '-r', '--name-only', record!.snapshot!.tree);
+      expect(files.split('\n')).not.toContain('.env');
+      expect(await fs.readFile(source, 'utf8')).toBe('base');
+      expect(removed).toBe(content === 'base');
+      if (content === 'edit') {
+        expect(await fs.readFile(copy, 'utf8')).toBe('edit');
+        expect(record?.reason).toBe('include-files-changed');
+      } else {
+        expect(syncFs.existsSync(meta.path)).toBe(false);
+      }
+    } finally {
+      await git(repo, 'reset', '--mixed', start);
+      await fs.rm(rules, { force: true });
+      await fs.rm(source, { force: true });
+    }
+  }, 30_000);
+
+  it.each([
+    'unchanged', 'edited', 'worktree-only', 'source-deleted', 'retry', 'check-failed', 'unreadable-rules', 'multibox',
+  ] as const)(
+    'protects ignored .worktreeinclude files during recycle: %s',
+    async scenario => {
+      const includes = await import('../worktree/includePatternsEngine');
+      const meta = await createFixture('include-' + scenario);
+      const leases = await import('../worktree/runtimeLeases');
+      if (scenario === 'multibox') meta.multibox = true;
+      const rules = path.join(repo, '.worktreeinclude');
+      const source = path.join(repo, '.env');
+      const copy = path.join(meta.path, '.env');
+      await fs.unlink(path.join(meta.path, 'draft.txt'));
+      await fs.writeFile(rules, '.env\n');
+      try {
+        if (scenario !== 'worktree-only') {
+          await fs.writeFile(source, 'base');
+          await includes.applyWorktreeIncludeFile(repo, meta.path);
+          expect(await fs.readFile(copy, 'utf8')).toBe('base');
+        }
+        if (scenario === 'unreadable-rules') {
+          await fs.unlink(rules);
+          await fs.mkdir(rules);
+          await fs.writeFile(copy, 'edit');
+        }
+        if (scenario === 'source-deleted') await fs.unlink(source);
+        if (scenario === 'edited' || scenario === 'worktree-only' || scenario === 'retry') {
+          await fs.writeFile(copy, 'edit');
+        }
+        if (scenario === 'retry') {
+          const record = await newRecycleRecord(meta);
+          record.snapshot = await captureWorktreeContent(meta.path, 'refs/cindy/worktree-recovery/' + record.id + '/retry', {
+            includeUntracked: true,
+          });
+          record.phase = 'removing';
+          record.removingSince = Date.now() + 1000;
+          record.removalDiscardable = ['.env'];
+          await writeRecycleRecord(record);
+        }
+        expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+        const before = await fs.readFile(copy);
+        const failure = scenario === 'check-failed'
+          ? vi.spyOn(includes, 'listChangedWorktreeIncludeFiles').mockRejectedValue(new Error('comparison unavailable'))
+          : undefined;
+        const lateEdit = scenario === 'multibox'
+          ? vi.spyOn(leases, 'reapAbandonedWorktreeRuntimeLeases').mockImplementationOnce(async () => {
+            await fs.writeFile(copy, 'edit');
+            return 0;
+          })
+          : undefined;
+        let removed: boolean;
+        try {
+          removed = await recycleManagedWorktree(meta, { canRemove: async () => true });
+        } finally {
+          failure?.mockRestore();
+          lateEdit?.mockRestore();
+        }
+        const record = await readRecycleRecord(meta.path);
+        if (record?.snapshot) {
+          expect((await git(repo, 'ls-tree', '-r', '--name-only', record.snapshot.tree)).split('\n')).not.toContain('.env');
+        }
+        if (scenario === 'unchanged') {
+          expect(removed).toBe(true);
+          expect(syncFs.existsSync(meta.path)).toBe(false);
+          expect(await fs.readFile(source)).toEqual(before);
+        } else {
+          expect(removed).toBe(false);
+          expect(await fs.readFile(copy)).toEqual(scenario === 'multibox' ? Buffer.from('edit') : before);
+          const failed = scenario === 'check-failed' || scenario === 'unreadable-rules';
+          expect(record?.reason).toBe(failed ? 'include-check-failed' : 'include-files-changed');
+          expect(record?.retryPolicy?.state).toBe(failed ? 'retrying' : 'waiting');
+        }
+      } finally {
+        await fs.rm(rules, { recursive: true, force: true });
+        await fs.rm(source, { force: true });
+      }
+    },
+    30_000,
+  );
+
+  it.each(['fallback', 'rm-retry'] as const)('checks .worktreeinclude again before %s', async scenario => {
+    const meta = await createFixture('include-' + scenario);
+    const rules = path.join(repo, '.worktreeinclude');
+    const source = path.join(repo, '.env');
+    const copy = path.join(meta.path, '.env');
+    const originalGit = vi.mocked(gitExec).getMockImplementation()!;
+    const originalRm = fs.rm;
+    const edit = async () => {
+      await fs.writeFile(copy, 'late');
+      await fs.utimes(copy, 1, 1);
+    };
+    await fs.writeFile(rules, '.env\n');
+    await fs.writeFile(source, 'base');
+    await fs.writeFile(copy, 'base');
+    let attempts = 0;
+    const remove = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (String(target) === meta.path && ++attempts === 1 && scenario === 'rm-retry') {
+        await edit();
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return originalRm(target, options);
+    });
+    vi.mocked(gitExec).mockImplementation(async (args, cwd, options) => {
+      if (args.includes('remove') && args.includes(meta.path)) {
+        if (scenario === 'fallback') await edit();
+        throw new Error('worktree removal failed');
+      }
+      return originalGit(args, cwd, options);
+    });
+    try {
+      expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(false);
+      expect(await fs.readFile(copy, 'utf8')).toBe('late');
+      expect(attempts).toBe(scenario === 'fallback' ? 0 : 1);
+      expect((await readRecycleRecord(meta.path))?.reason).toBe('include-files-changed');
+    } finally {
+      remove.mockRestore();
+      vi.mocked(gitExec).mockImplementation(originalGit);
+      await fs.rm(rules, { force: true });
+      await fs.rm(source, { force: true });
+    }
+  }, 30_000);
+
   it('resumes a partial removal from the original snapshot and stops at a file written since', async () => {
     const meta = await createFixture('resumed');
     const record = await newRecycleRecord(meta);

@@ -256,15 +256,24 @@ const INCLUDE_FILES = [
   { name: '.worktreeinclude', toRuleMatcher: createGitignoreRuleMatcher },
 ] as const;
 
-async function readIncludeRuleMatcher(baseRepo: string): Promise<IncludeRuleMatcher | null> {
+async function readIncludeRuleMatcher(baseRepo: string, strict = false): Promise<IncludeRuleMatcher | null> {
   const contents = await Promise.all(
     INCLUDE_FILES.map(async ({ name, toRuleMatcher }) => {
+      const rulePath = path.join(baseRepo, name);
       try {
-        const content = await fsPromises.readFile(path.join(baseRepo, name), 'utf8');
+        const content = await fsPromises.readFile(rulePath, 'utf8');
         const patterns = includeRuleLines(content);
         return patterns.length > 0 ? toRuleMatcher(patterns) : null;
-      } catch {
-        return null;
+      } catch (error) {
+        if (!strict) return null;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        try {
+          await fsPromises.lstat(rulePath);
+        } catch (statError) {
+          if ((statError as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw statError;
+        }
+        throw error;
       }
     }),
   );
@@ -308,6 +317,7 @@ function listAllFiles(baseRepo: string): string[] {
 async function listMatchingFilesAsync(
   rootDir: string,
   matcher: IncludeRuleMatcher,
+  strict = false,
 ): Promise<string[]> {
   const out: string[] = [];
   const queue: Array<{ absDir: string; relDir: string }> = [{ absDir: rootDir, relDir: '' }];
@@ -319,7 +329,8 @@ async function listMatchingFilesAsync(
       let entries: fs.Dirent[];
       try {
         entries = await fsPromises.readdir(absDir, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+        if (strict) throw error;
         continue;
       }
       let pushed = false;
@@ -377,16 +388,14 @@ async function listMatchingFilesAsync(
   return out;
 }
 
-async function getTrackedFiles(baseRepo: string): Promise<Set<string>> {
+async function getTrackedFiles(baseRepo: string, strict = false): Promise<Set<string>> {
   try {
-    const { stdout } = await gitExec(['ls-files'], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
-    const set = new Set<string>();
-    for (const line of stdout.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed) set.add(trimmed);
-    }
-    return set;
-  } catch {
+    const args = strict ? ['ls-files', '-z'] : ['ls-files'];
+    const { stdout } = await gitExec(args, baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
+    const names = strict ? stdout.split('\0') : stdout.split(/\r?\n/).map(line => line.trim());
+    return new Set(names.filter(Boolean));
+  } catch (error) {
+    if (strict) throw error;
     return new Set<string>();
   }
 }
@@ -634,22 +643,24 @@ async function filesEqualAsync(srcAbs: string, destAbs: string): Promise<boolean
 export async function listChangedWorktreeIncludeFiles(
   baseRepo: string,
   destRoot: string,
+  { strict = false }: { strict?: boolean } = {},
 ): Promise<ChangedIncludeFile[]> {
-  const matcher = await readIncludeRuleMatcher(baseRepo);
+  const matcher = await readIncludeRuleMatcher(baseRepo, strict);
   if (!matcher) return [];
 
   const [trackedInBase, trackedInDest, srcFiles, destFiles] = await Promise.all([
-    getTrackedFiles(baseRepo),
-    getTrackedFiles(destRoot),
+    getTrackedFiles(baseRepo, strict),
+    getTrackedFiles(destRoot, strict),
     listMatchingFilesAsync(baseRepo, matcher),
-    listMatchingFilesAsync(destRoot, matcher),
+    listMatchingFilesAsync(destRoot, matcher, strict),
   ]);
   const conflictsWithTracked = trackedPathConflict([...trackedInBase, ...trackedInDest]);
+  const untrackedCopies = strict ? new Set(destFiles.filter(rel => !trackedInDest.has(rel))) : null;
   const changed: ChangedIncludeFile[] = [];
   const destRootResolved = path.resolve(destRoot);
 
   for (const rel of srcFiles) {
-    if (conflictsWithTracked(rel)) continue;
+    if (conflictsWithTracked(rel) && !untrackedCopies?.has(rel)) continue;
 
     const srcAbs = path.join(baseRepo, rel);
     const destAbs = path.join(destRoot, rel);
@@ -663,12 +674,14 @@ export async function listChangedWorktreeIncludeFiles(
     let destStat: fs.Stats;
     try {
       srcStat = await fsPromises.lstat(srcAbs);
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       continue;
     }
     try {
       destStat = await fsPromises.lstat(destAbs);
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       changed.push({ relpath: rel, reason: 'missing' });
       continue;
     }
@@ -710,7 +723,8 @@ export async function listChangedWorktreeIncludeFiles(
     let destStat: fs.Stats;
     try {
       destStat = await fsPromises.lstat(path.join(destRoot, rel));
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       continue;
     }
     if (!destStat.isFile() && !destStat.isSymbolicLink()) continue;

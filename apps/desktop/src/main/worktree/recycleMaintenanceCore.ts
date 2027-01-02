@@ -3,6 +3,7 @@ import { throwIpcError } from '../utils/ipcValidate';
 import { randomUUID } from 'node:crypto';
 import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
 import { readDirectoryIdentity, residualFilesCovered, residualFilesCoveredForUnmergedDiscard, type ResidualArchiveVerifier } from './residualRecovery';
+import { listChangedWorktreeIncludeFiles } from './includePatternsEngine';
 import { removeDirectoryWithBoundedRetries } from './removeDirectory';
 import { isManagedWorktreePath } from './safety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
@@ -1395,7 +1396,17 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
         await assertManagedResourcePath(meta, store.getAllPaths());
         if (!(await contentUnchanged())) return defer(resumingRemoval ? 'residual-files-changed' : 'git-baseline-changed');
+        const includeBlock = async () => {
+          try {
+            const changed = await listChangedWorktreeIncludeFiles(meta.baseRepo, meta.path, { strict: true });
+            return changed.some(file => file.reason !== 'missing') ? 'include-files-changed' : null;
+          } catch {
+            return 'include-check-failed';
+          }
+        };
         if (!resumingRemoval) {
+          const blocked = await includeBlock();
+          if (blocked) return defer(blocked);
           const since = Date.now();
           if (!(await canRemove())) return defer('referenced-before-removal');
           if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
@@ -1417,12 +1428,12 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
         }
         if (assertWritable && (!(await canRemove()) || !(await verifyResidualFiles()))) return defer('residual-files-changed');
         try {
-          if (useMultiboxForRemove) {
-            await reapAbandonedWorktreeRuntimeLeases(meta.path, assertWritable);
-            await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
-          } else {
-            await gitExec(removeArgs, meta.baseRepo);
-          }
+          if (useMultiboxForRemove) await reapAbandonedWorktreeRuntimeLeases(meta.path, assertWritable);
+          const blocked = await includeBlock();
+          if (blocked) return defer(blocked);
+          if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
+          assertWritable?.();
+          await gitExec(removeArgs, meta.baseRepo, useMultiboxForRemove ? { extraEnv: buildMultiboxGitEnv() } : undefined);
         } catch {
           if (await directoryIdentity(meta.path) !== identity) return defer('remove-unconfirmed');
           if (!(await canRemove())) return defer('referenced-before-fallback');
@@ -1430,7 +1441,12 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
           if (!(await verifyResidualFiles())) return defer('residual-files-changed');
           if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
           if (assertWritable) return defer('remove-unconfirmed');
-          await removeDirectoryWithBoundedRetries(fs.rm, meta.path);
+          await removeDirectoryWithBoundedRetries(async (target, options) => {
+            const code = await includeBlock()
+              ?? (await directoryIdentity(target) !== identity ? 'directory-replaced' : null);
+            if (code) throw Object.assign(new Error(code), { code });
+            return fs.rm(target, options);
+          }, meta.path);
         }
         if (await directoryIdentity(meta.path) !== null) return defer('directory-still-present');
         if (!assertWritable) await gitExec(['worktree', 'prune'], meta.baseRepo);
