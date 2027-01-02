@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as scrollModel from '@/session/messageScroll';
+import { stepMobileFocusSettle } from '@/session/messageHistoryAnchor';
 import { createMobileTailFollower } from '@/session/messageTailFollower';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { mobileDebugEnabled, mobileDebugLog, setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -117,7 +118,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     captureCurrentHistoryAnchor: vi.fn((): { key: string; viewportOffset: number } | null => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
-    ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
+    ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog, stepMobileFocusSettle,
     Platform: { OS: 'android' }, spacing,
     CANCEL_LEGEND_LIST_SCROLL_SENTINEL: {},
     sampleScrollDebug: createScrollDebugSampler(),

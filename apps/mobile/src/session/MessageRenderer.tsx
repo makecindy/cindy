@@ -1966,9 +1966,8 @@ export function MessageRenderer(incomingProps: {
         : resolvedTarget;
       const nativeOffset = scrollMetricsRef.current.offsetY;
       const nativeAligned = Math.abs(nativeOffset - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
-      if (turnTop && pending.nativeMissedFrames !== undefined && !nativeAligned
+      if (turnTop && pending.nativeMissedFrames !== undefined
         && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        pending.settle = undefined;
         pending.nativeMissedFrames++;
         if (pending.nativeMissedFrames < MOBILE_NATIVE_MISS_SETTLED_FRAMES) {
           reopeningFrameRef.current = requestAnimationFrame(step);
@@ -1977,10 +1976,14 @@ export function MessageRenderer(incomingProps: {
         pending.nativeMissedFrames = undefined;
         if (!historyActiveRef.current || readingOlderRef.current || isUserControllingScroll()
           || inlineEditorCountRef.current > 0 || processViewport.inspecting.current) return;
-        pending.corrections++;
-        markProgrammaticScroll(false);
-        listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
-        return;
+        if (!nativeAligned) {
+          pending.settle = undefined;
+          pending.corrections++;
+          markProgrammaticScroll(false);
+          listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
+          return;
+        }
+        releaseYieldingHome();
       }
       if (turnTop && !nativeAligned) pending.settle = undefined;
       if (focusing) {
@@ -2050,6 +2053,7 @@ export function MessageRenderer(incomingProps: {
             return;
           }
           reopeningAnchorRef.current = null;
+          return;
         }
         releaseYieldingHome();
         return;

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as scrollModel from '@/session/messageScroll';
 import { mobileRowIndexForItemKey } from '@/session/companionSilentTurns';
 import { MOBILE_FOCUS_SETTLE_MAX_MS, stepMobileFocusSettle } from '@/session/messageHistoryAnchor';
+import type { MessageReadingPosition } from '@/session/messageReadingPosition';
 import { createMobileTailFollower } from '@/session/messageTailFollower';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
@@ -797,7 +798,7 @@ function productionHarness(options: {
   const acknowledgeCompanionReadRef = ref(vi.fn());
   const reopeningAnchorRef = ref<any>(null);
   const itemsForStructureRef = ref<unknown[]>([]);
-  const entryBookmarkRef = ref(null);
+  const entryBookmarkRef = ref<MessageReadingPosition | null>(null);
   const readingTailRef = ref<{ clientId: string } | undefined>(undefined);
   const readingPositionActiveRef = ref(() => true);
   const initialAnchorDoneRef = ref(true);
