@@ -1450,6 +1450,7 @@ interface ElectronAPI {
   pageZoomReset: () => Promise<{ ok: true; zoomFactor: number }>;
   accessibilitySupport: import('../shared/accessibilitySupport').AccessibilitySupportBridge;
   unsentWork?: import('../shared/unsentWork').UnsentWorkApi;
+  windowMemorySample?: import('../shared/rendererMemorySample').WindowMemorySampleApi;
   composerClipboard: import('../shared/composerClipboard').ComposerClipboardBridge;
   /** Device screens of another computer shown inside this window (sidebar tab). */
   liveScreenEmbed?: import('../shared/remoteDesktopViewer').LiveScreenEmbedBridge;

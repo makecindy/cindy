@@ -25,6 +25,8 @@ import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createUnsentWorkBridge } from './unsentWorkBridge';
+import { createWindowMemorySampleBridge } from './windowMemorySampleBridge';
+import { formatMemorySampleError } from '../shared/rendererMemorySample';
 import { createComposerClipboardBridge } from './composerClipboard';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
@@ -1320,6 +1322,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   networkFileKey: readNetworkFileKeyFromArgv(process.argv),
   accessibilitySupport: createAccessibilitySupportBridge(),
   unsentWork: createUnsentWorkBridge(),
+  windowMemorySample: createWindowMemorySampleBridge((phase, error) => {
+    ipcRenderer.send(
+      'renderer:log',
+      'warn',
+      'windowMemorySample',
+      `preload ${phase} failed: ${formatMemorySampleError(error)}`,
+    );
+  }),
   composerClipboard: createComposerClipboardBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),
   liveScreenRelay: createLiveScreenRelayBridge(),

@@ -2,8 +2,10 @@ import { getHeapStatistics } from 'node:v8';
 import { readV8CodeSpace, readV8HeapCodeStatistics } from './v8-code-space.js';
 import { sampleWorkerMemory } from './worker-memory.js';
 import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 
 export interface MemoryLogMetric {
+  pid?: number;
   type: string;
   memory: { workingSetSize: number };
 }
@@ -21,6 +23,14 @@ const MB = 1024 * 1024;
 const toMb = (bytes: number): number => Math.round(bytes / MB);
 
 export type MemoryLogCounters = Readonly<Record<string, number>>;
+
+export function formatMemoryRecord(label: string, counters: MemoryLogCounters): string {
+  const fields = Object.entries(counters)
+    .filter(([, value]) => typeof value === 'number' && Number.isFinite(value))
+    .map(([key, value]) => `${key}=${Math.round(value)}`)
+    .join(' ');
+  return `sample ${label}{${fields}}`;
+}
 
 export function formatMemorySample(
   main: MainMemoryUsage,
@@ -77,6 +87,7 @@ export function createEventLoopDelayCounters(histogram: EventLoopDelayHistogram)
 export interface MemoryLogDeps {
   getMetrics?(): readonly MemoryLogMetric[];
   getProcessMemoryInfo?(): Promise<{ private: number; shared: number }>;
+  sampleExtraLines?(metrics: readonly MemoryLogMetric[] | undefined): Promise<readonly string[]>;
   memoryUsage(): MainMemoryUsage;
   counters?(): MemoryLogCounters;
   log: { info(message: string): void; warn(message: string, meta?: Record<string, unknown>): void };
@@ -100,9 +111,21 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
       try {
         codeStatistics = readV8HeapCodeStatistics();
       } catch (err) {
-        deps.log.warn('memory sample code statistics failed', { error: err instanceof Error ? err.message : String(err) });
+        deps.log.warn('memory sample code statistics failed', { error: describeErrorChain(err) });
       }
-      const workers = await sampleWorkerMemory(deps.getProcessMemoryInfo);
+      const [workers, extraLines] = await Promise.all([
+        sampleWorkerMemory(deps.getProcessMemoryInfo),
+        deps.sampleExtraLines
+          ? deps.sampleExtraLines(metrics).catch((err) => {
+              if (!stopped) {
+                deps.log.warn('memory sample extra failed', {
+                  error: describeErrorChain(err),
+                });
+              }
+              return [] as readonly string[];
+            })
+          : Promise.resolve([] as readonly string[]),
+      ]);
       if (stopped) return;
       deps.log.info(formatMemorySample(main, metrics, {
         ...counters,
@@ -120,8 +143,11 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
           ? { mainV8CpuProfilerMetadataBytes: codeStatistics.cpuProfilerMetadataBytes } : {}),
         ...workers,
       }));
+      for (const line of extraLines) {
+        if (line) deps.log.info(line);
+      }
     } catch (err) {
-      if (!stopped) deps.log.warn('memory sample failed', { error: err instanceof Error ? err.message : String(err) });
+      if (!stopped) deps.log.warn('memory sample failed', { error: describeErrorChain(err) });
     } finally {
       busy = false;
     }
