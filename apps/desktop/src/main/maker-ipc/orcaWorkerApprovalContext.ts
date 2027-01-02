@@ -22,6 +22,20 @@ const LIFECYCLE_ACTION_PREFIXES = [
   '{"toolName":"mcp:cindy_orca:call_tool",',
   '{"toolName":"mcp:cindy_orca",',
 ] as const;
+const SEND_TO_WORKER_ACTION_PREFIXES = [
+  '{"toolName":"mcp__cindy_orca__send_to_worker",',
+  '{"toolName":"mcp:cindy_orca:send_to_worker",',
+  '{"toolName":"mcp__cindy_orca__call_tool",',
+  '{"toolName":"mcp:cindy_orca:call_tool",',
+  '{"toolName":"mcp:cindy_orca",',
+] as const;
+const SEND_TO_WORKER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'mcp__cindy_orca__send_to_worker',
+  'mcp:cindy_orca:send_to_worker',
+]);
+const MAX_TARGET_REF_CHARS = 256;
+
+export type VerifiedOrcaWorkerTarget = NonNullable<AutoReviewRequest['verifiedOrcaWorkerTarget']>;
 
 export interface OrcaWorkerApprovalInput {
   owner: CurrentDbClientSnapshot;
@@ -115,6 +129,13 @@ function unwrapLifecycleCall(envelope: unknown): LifecycleCall | null {
     ? { name: 'create_worker', args: envelope.args } : null;
 }
 
+function unwrapSendToWorkerCallToolArgs(envelope: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(envelope)) return null;
+  if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
+  if (envelope.name !== 'send_to_worker') return null;
+  return isPlainObject(envelope.args) ? envelope.args : null;
+}
+
 function extractLifecycleCall(toolName: unknown, input: unknown): LifecycleCall | null {
   if (toolName === 'mcp__cindy_orca__create_worker' && isPlainObject(input)) {
     return { name: 'create_worker', args: input };
@@ -144,6 +165,26 @@ function extractLifecycleCall(toolName: unknown, input: unknown): LifecycleCall 
   return null;
 }
 
+function extractSendToWorkerArgs(toolName: unknown, input: unknown): Record<string, unknown> | null {
+  if (typeof toolName === 'string' && SEND_TO_WORKER_TOOL_NAMES.has(toolName)) {
+    return isPlainObject(input) ? input : null;
+  }
+  if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
+    return unwrapSendToWorkerCallToolArgs(input);
+  }
+  if (toolName === 'mcp:cindy_orca') {
+    if (!isPlainObject(input)) return null;
+    if ('serverName' in input && input.serverName !== 'cindy_orca') return null;
+    if (input.toolName === 'send_to_worker') {
+      return isPlainObject(input.toolParams) ? input.toolParams : null;
+    }
+    if (input.toolName === undefined || input.toolName === 'call_tool') {
+      return unwrapSendToWorkerCallToolArgs(input.toolParams);
+    }
+  }
+  return null;
+}
+
 function readLifecycleCall(action: AutoReviewRequest['action']) {
   if (action.kind !== 'other' || typeof action.description !== 'string' ||
       action.description.length > MAX_AUTO_REVIEW_ACTION_TEXT_CHARS ||
@@ -160,6 +201,21 @@ function readCreateWorkerRoute(args: Record<string, unknown>) {
       !AGENTS.some(kind => kind === agent) || typeof model !== 'string' || !model ||
       typeof provider !== 'string' || !provider) return null;
   return { target, agent: agent as AgentKind, model, provider };
+}
+
+function readSendToWorkerTargetRef(action: AutoReviewRequest['action']): string | null {
+  if (action.kind !== 'other' || typeof action.description !== 'string' ||
+      action.description.length > MAX_AUTO_REVIEW_ACTION_TEXT_CHARS ||
+      !SEND_TO_WORKER_ACTION_PREFIXES.some((prefix) => action.description!.startsWith(prefix))) return null;
+  let value: unknown;
+  try { value = JSON.parse(action.description); } catch { return null; }
+  if (!value || typeof value !== 'object' || !('toolName' in value) || !('input' in value)) return null;
+  const params = extractSendToWorkerArgs(value.toolName, value.input);
+  if (!params) return null;
+  const targetRef = params.target_session_id;
+  if (typeof targetRef !== 'string' || !targetRef || targetRef.length > MAX_TARGET_REF_CHARS ||
+      targetRef !== targetRef.trim()) return null;
+  return targetRef;
 }
 
 async function readTeamEvidence(
@@ -192,6 +248,7 @@ async function readTeamEvidence(
 export function createOrcaWorkerApprovalContext(ports: {
   readInput(sessionId: string): OrcaWorkerApprovalInput | null;
   captureTargetScope(): BindOrcaCatalogTarget;
+  readTargetWorker?(leadSessionId: string, targetRef: string, owner: CurrentDbClientSnapshot): Promise<VerifiedOrcaWorkerTarget | null>;
 }) {
   const bySession = new WeakMap<object, InputCatalogs>();
   let nextRevision = 0;
@@ -273,27 +330,46 @@ export function createOrcaWorkerApprovalContext(ports: {
   function reviewContext(resolve: ReviewResolver): ReviewResolver {
     return async request => {
       const call = request.subagentCall ? null : readLifecycleCall(request.action);
-      const scope = call && capture(request.sessionId);
-      const { verifiedOrcaWorkerRoute: _route, verifiedOrcaTeam: _team, ...prepared } = await resolve(request);
-      if (!call || !scope?.isCurrent() || !request.sessionId || prepared.sessionId !== request.sessionId ||
+      const targetRef = request.subagentCall || call || !ports.readTargetWorker
+        ? null
+        : readSendToWorkerTargetRef(request.action);
+      const scope = (call || targetRef) ? capture(request.sessionId) : null;
+      const prepared = { ...(await resolve(request)) };
+      delete prepared.verifiedOrcaWorkerRoute;
+      delete prepared.verifiedOrcaTeam;
+      delete prepared.verifiedOrcaWorkerTarget;
+      if (!scope?.isCurrent() || !request.sessionId || prepared.sessionId !== request.sessionId ||
           prepared.action !== request.action) return prepared;
       if (prepared.authorizationError || prepared.delegatedTask ||
           (prepared.authorizationContext && prepared.authorizationContext.requesterAuthority !== 'owner')) return prepared;
-      const team = await readTeamEvidence(scope.state.input, request.sessionId, call);
-      if (!scope.isCurrent()) return prepared;
-      const enriched = team ? { ...prepared, verifiedOrcaTeam: team } : prepared;
-      const route = call.name === 'create_worker' && readCreateWorkerRoute(call.args);
-      if (!route) return enriched;
-      const { directory, models } = scope.state;
-      const directoryCurrent = directory?.entries.get(route.target);
-      const catalog = models.get(routeKey(route.target, route.agent));
-      if (!directory || !directoryCurrent || !catalog?.entries?.models.has(modelKey(route.model, route.provider)) ||
-          !directoryCurrent() || !catalog.entries.isCurrent()) return enriched;
-      return { ...enriched, verifiedOrcaWorkerRoute: {
-        executionDeviceConfirmed: true,
-        modelSourceConfirmed: true,
-        revision: `${directory.revision}:${catalog.revision}`,
-      } };
+      if (call) {
+        const team = await readTeamEvidence(scope.state.input, request.sessionId, call);
+        if (!scope.isCurrent()) return prepared;
+        const enriched = team ? { ...prepared, verifiedOrcaTeam: team } : prepared;
+        const route = call.name === 'create_worker' && readCreateWorkerRoute(call.args);
+        if (!route) return enriched;
+        const { directory, models } = scope.state;
+        const directoryCurrent = directory?.entries.get(route.target);
+        const catalog = models.get(routeKey(route.target, route.agent));
+        if (!directory || !directoryCurrent || !catalog?.entries?.models.has(modelKey(route.model, route.provider)) ||
+            !directoryCurrent() || !catalog.entries.isCurrent()) return enriched;
+        return { ...enriched, verifiedOrcaWorkerRoute: {
+          executionDeviceConfirmed: true,
+          modelSourceConfirmed: true,
+          revision: `${directory.revision}:${catalog.revision}`,
+        } };
+      }
+      if (targetRef && ports.readTargetWorker) {
+        let target: VerifiedOrcaWorkerTarget | null;
+        try {
+          target = await ports.readTargetWorker(request.sessionId, targetRef, scope.state.input.owner);
+        } catch {
+          return prepared;
+        }
+        if (!target || !scope.isCurrent()) return prepared;
+        return { ...prepared, verifiedOrcaWorkerTarget: target };
+      }
+      return prepared;
     };
   }
 
