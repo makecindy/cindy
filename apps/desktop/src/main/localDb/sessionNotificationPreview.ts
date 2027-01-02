@@ -5,11 +5,15 @@ import { getSilentContinuationTiming } from './sessionActiveTurn.js';
 import { botProfiles, botSessionLinks, messages, sessions } from './schema.js';
 import { botDmThreadAuthoritySql } from './botDmThreadAuthorityCore.js';
 import { parseBotDmThreadRouteKey } from '../../shared/botDmThread.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
+import { createLogger } from '../logger.js';
 import { isTopLevelTitleAssistant } from './latestMessageText.logic.js';
 import { extractText } from '../sessionTaskSummary.logic.js';
 import { selectNotificationReply } from './sessionNotificationPreview.logic.js';
 import { notificationAvatar } from '../notificationAvatar.js';
 import type { NotificationAvatar } from '../notificationAvatar.js';
+
+const log = createLogger('sessionNotificationPreview');
 
 export interface NotificationTeammateIdentity {
   teammateBotId: string;
@@ -126,10 +130,25 @@ function matchHostBotForSession(
   return fallback;
 }
 
+function hostBotReadFailureCode(error: unknown): string | undefined {
+  if (isIpcError(error)) {
+    return error.code === 'UNSUPPORTED_CAPABILITY' || error.code === 'NOT_FOUND' ? undefined : error.code;
+  }
+  if (error instanceof Error && error.name === 'AbortError') return undefined;
+  if (error instanceof Error && error.name === 'TimeoutError') return 'TIMEOUT';
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  return error instanceof TypeError ? 'FETCH_FAILED' : 'REQUEST_FAILED';
+}
+
 async function hostNotificationBots(reader: HostNotificationPreviewReader, botId?: string): Promise<readonly HostNotificationBotSnapshot[]> {
   if (botId && reader.readBot) {
-    const bot = await reader.readBot(botId).catch(() => null);
-    if (bot) return bot.id === botId ? [bot] : [];
+    try {
+      const bot = await reader.readBot(botId);
+      if (bot) return bot.id === botId ? [bot] : [];
+    } catch (error) {
+      const code = hostBotReadFailureCode(error);
+      if (code) log.warn(`Host notification preview fallback stage=readBot code=${code}`);
+    }
   }
   const bots = await reader.listBots();
   return botId ? bots.filter(bot => bot.id === botId) : bots;
