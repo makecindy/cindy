@@ -163,6 +163,31 @@ describe('resolveHostRoutedPluginProviderModel', () => {
     expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), disabledModelProvider, 'deepseek-v4.1-flash')).toBeNull();
   });
 
+  it('rejects models whose upstream interface is unavailable', () => {
+    const unavailable = (providerModels: ProviderView['models']) => makeOpenCodeProvider({ models: providerModels });
+    const flash = { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', efforts: ['low'], interfaceUnavailable: true };
+    expect(resolveHostRoutedPluginProviderModel(
+      makeDshEngine(),
+      unavailable({ 'claude-code': [flash], codex: [], pi: [flash] } as unknown as ProviderView['models']),
+      'deepseek-v4.1-flash',
+    )).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(
+      makeDshEngine(),
+      unavailable({ 'claude-code': [flash], codex: [], pi: [{ ...flash, interfaceUnavailable: false }] } as unknown as ProviderView['models']),
+      'deepseek-v4.1-flash',
+    )).toMatchObject({ agents: ['pi'] });
+    const xaiProvider = {
+      id: 'xai',
+      name: 'xAI',
+      source: 'builtin',
+      connected: true,
+      auth: { method: 'oauth', native: 'xai' },
+      routing: { codex: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses' } },
+      models: { codex: [{ id: 'xai/grok-4', name: 'Grok 4', efforts: [], interfaceUnavailable: true }], 'claude-code': [], pi: [] },
+    } as unknown as ProviderView;
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), xaiProvider, 'grok-4')).toBeNull();
+  });
+
   it('matches xAI subscription providers and strips xai prefixes', () => {
     const xaiProvider = {
       id: 'xai',

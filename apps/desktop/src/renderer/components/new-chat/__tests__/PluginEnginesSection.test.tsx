@@ -1258,6 +1258,21 @@ describe('host-routed plugin engine trigger', () => {
     expect(levelOf(within(favorites).getByRole('option'))).toBe('high');
   });
 
+  it('keeps non-BYOK host-routed plugin favorites unselectable when the provider or model is no longer usable', () => {
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(grok.key, provider.id);
+    const saved = { uid: 'fav-xai', agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: grokId };
+    const withModel = (patch: Partial<CatalogModel>): ProviderView => ({
+      ...provider,
+      models: { codex: [{ ...row(grokId, 'Grok 4.7'), ...patch }] },
+    });
+    expect(resolvePluginEngineFavorite(saved, [grok], { providers: [provider] })?.engine.providerId).toBe(routedProviderId);
+    expect(resolvePluginEngineFavorite(saved, [grok], { providers: [{ ...provider, connected: false }] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [grok], { providers: [{ ...provider, suspended: true }] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [grok], { providers: [withModel({ disabled: true })] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [grok], { providers: [withModel({ interfaceUnavailable: true })] })).toBeNull();
+  });
+
   it('saves the active host-routed plugin from the ordinary model flyout and reselects it after rebuild', async () => {
     const view = { ...grok, iconDataUrl: DSH_ICON };
     const provider = hostRoutedFlyoutProvider();

@@ -613,6 +613,13 @@ export interface ResolvedHostRoutedPluginProviderModel {
   efforts: PluginEngineEffort[];
 }
 
+function isPluginHostModelSelectable(
+  model: CatalogModel,
+  options?: Parameters<typeof isModelSelectableForNewRoute>[1],
+): boolean {
+  return isModelSelectableForNewRoute(model, options) && model.interfaceUnavailable !== true;
+}
+
 export function resolveHostRoutedPluginProviderModel(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
   view: ProviderView,
@@ -630,7 +637,7 @@ export function resolveHostRoutedPluginProviderModel(
       const byokModel = view.byokPluginModels?.find(
         (item) => item.id === trimmedModel && item.byokPluginEngine?.wireProtocol === 'anthropic-messages',
       );
-      if (!byokModel || !isModelSelectableForNewRoute(byokModel) || !supportsPluginEngineHostModel(engine, view.id, trimmedModel)) return null;
+      if (!byokModel || !isPluginHostModelSelectable(byokModel) || !supportsPluginEngineHostModel(engine, view.id, trimmedModel)) return null;
       const model = view.models['claude-code']?.find((item) => item.id === trimmedModel);
       return {
         agent: 'claude-code',
@@ -644,7 +651,7 @@ export function resolveHostRoutedPluginProviderModel(
     const routing = view.routing?.['claude-code'];
     if (routing?.disabled || routing?.wireProtocol !== 'anthropic-messages') return null;
     const model = view.models['claude-code']?.find((item) => item.id === trimmedModel);
-    if (!model || !isModelSelectableForNewRoute(model)) return null;
+    if (!model || !isPluginHostModelSelectable(model)) return null;
     return {
       agent: 'claude-code',
       agents: ['claude-code'],
@@ -674,7 +681,7 @@ export function resolveHostRoutedPluginProviderModel(
       const entry = listed.find(
         (item) => item.id === trimmedModel || stripHostRoutedModelPrefix(item.id, view.id, true) === stripped,
       );
-      if (!entry || !isModelSelectableForNewRoute(entry, { userProvider: view.source === 'user' })) continue;
+      if (!entry || !isPluginHostModelSelectable(entry, { userProvider: view.source === 'user' })) continue;
       matches.push({ agent, model: entry });
     }
     if (matches.length > 0) {
@@ -714,7 +721,7 @@ export function resolveHostRoutedPluginProviderModel(
     if (!entry) continue;
     listedAnywhere = true;
     if (view.routing?.[agent]?.disabled) continue;
-    if (!isModelSelectableForNewRoute(entry, { userProvider: view.source === 'user' })) continue;
+    if (!isPluginHostModelSelectable(entry, { userProvider: view.source === 'user' })) continue;
     const outbound = modelProtocolComparison(view, { [agent]: entry }).forAgent(agent)?.outbound
       ?? view.routing?.[agent]?.wireProtocol
       ?? defaultHostRoutedAgentProtocol(agent);
