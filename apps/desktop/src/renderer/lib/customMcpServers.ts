@@ -1,3 +1,4 @@
+import { extractIpcError } from '@/utils/ipcError';
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 
 import type { CustomMcpConfig, CustomMcpListEntry, CustomMcpOAuthState } from '@/../shared/customMcp';
@@ -20,13 +21,13 @@ export async function listCustomMcpServers(): Promise<CustomMcpServerEntry[]> {
 
 export async function authorizeCustomMcpServer(
   config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>,
-): Promise<boolean> {
+): Promise<boolean | 'tools_unavailable'> {
   const authorize = window.electronAPI.maker.authorizeCustomMcp;
   if (typeof authorize !== 'function') return false;
   try {
     return await authorize(config);
-  } catch {
-    return false;
+  } catch (error) {
+    return extractIpcError(error)?.code === 'MCP_TOOL_LIST_FAILED' ? 'tools_unavailable' : false;
   }
 }
 

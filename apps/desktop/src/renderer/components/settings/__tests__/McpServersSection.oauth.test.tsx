@@ -120,6 +120,18 @@ it('authorizes, signs in again and disconnects then refreshes the list', async (
   await waitFor(() => expect(api.list).toHaveBeenCalledTimes(4));
 });
 
+it('refreshes a reconnected grant and reports a tool error without another login', async () => {
+  const user = userEvent.setup();
+  api.list.mockResolvedValueOnce([{ ...servers[0], oauthState: 'needs_relogin' }])
+    .mockResolvedValue([{ ...servers[0], oauthState: 'connected' }]);
+  api.authorize.mockResolvedValueOnce('tools_unavailable');
+  render(<McpServersSection />);
+  await user.click(await screen.findByRole('button', { name: 'settings.mcp.oauthRelogin' }));
+  await screen.findByText('settings.mcp.oauthConnected');
+  expect(api.authorize).toHaveBeenCalledOnce();
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith('settings.mcp.oauthToolsFailed');
+});
+
 it('blocks duplicate OAuth actions while busy and reports failures', async () => {
   const user = userEvent.setup();
   let resolveAuthorize!: (value: boolean) => void;

@@ -46,7 +46,8 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import { AppConnection } from '../../mcp-apps/connection.js';
-import { desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
+import { getCustomMcpServer } from '../../maker-host/custom-mcp-store.desktop.js';
+import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
 
 afterEach(() => {
   setMcpOAuthReloginListener(undefined);
@@ -134,6 +135,50 @@ it.each(['rejected', 'rotated'])('notifies only after a tool call leaves OAuth n
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+it.each(['invalid-list', 'owner-changed', 'login-denied'] as const)(
+  'reports unavailable tools only for the current signed-in account (%s)', async mode => {
+    const server = createServer(async (req, res) => {
+      if (!req.headers.authorization) return void res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+      if (req.method !== 'POST') return void res.writeHead(405).end();
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { method, id } = JSON.parse(body);
+      if (id == null) return void res.writeHead(202).end();
+      if (method === 'tools/list' && mode === 'owner-changed') state.owner = {};
+      const result = method === 'initialize'
+        ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } }
+        : { tools: [{ name: 'private-server-data' }] };
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+    const config = { id: 'assets', name: 'Assets', transport: 'http' as const, url: origin + '/mcp', headers: {} };
+    try {
+      vi.mocked(getCustomMcpServer).mockResolvedValueOnce(config);
+      const oauth = desktopMcpOAuth(config)!;
+      oauth.login = vi.fn(async () => {
+        if (mode === 'login-denied') throw new Error('private-login-error');
+        oauth.write(JSON.stringify(grant(origin)));
+      });
+      state.log.warn.mockClear();
+      if (mode === 'invalid-list') {
+        await expect(authorizeMcp(config)).resolves.toBe('tools_unavailable');
+        expect(oauth.state()).toBe('connected');
+        expect(state.log.warn).toHaveBeenCalledExactlyOnceWith('MCP_TOOL_LIST_FAILED');
+      } else {
+        await expect(authorizeMcp(config)).rejects.toThrow('MCP_OAUTH_FAILED');
+        expect(state.log.warn).toHaveBeenCalledExactlyOnceWith('MCP_OAUTH_FAILED');
+      }
+      expect(oauth.login).toHaveBeenCalledOnce();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
 
 it('does not notify for obsolete bindings, previous owners or failed writes', () => {
   const config = { id: 'assets', name: 'Assets', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };

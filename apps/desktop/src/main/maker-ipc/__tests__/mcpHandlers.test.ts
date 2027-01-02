@@ -120,6 +120,22 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.refreshProviders).toHaveBeenCalledOnce();
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
   });
+  it('refreshes a saved grant but rejects an unavailable tool list with a safe IPC error', async () => {
+    const harness = new IpcHarness();
+    const authorizeMcp = vi.fn<NonNullable<McpHandlerDeps['authorizeMcp']>>()
+      .mockRejectedValueOnce(new Error('login failed'))
+      .mockResolvedValueOnce('tools_unavailable');
+    const deps = makeDeps({ authorizeMcp });
+    registerMcpHandlers(harness, deps);
+    const { id, url, transport } = validConfig;
+    const invoke = () => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, { id, url, transport });
+    expect(await invoke()).toBe(false);
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+    await expect(invoke()).rejects.toMatchObject({ code: 'MCP_TOOL_LIST_FAILED' });
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+    expect(deps.invalidateCodex).toHaveBeenCalledOnce();
+  });
   it('rejects untrusted duplicate reads and writes before accessing preferences', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listDuplicates: vi.fn(), chooseDuplicate: vi.fn() });

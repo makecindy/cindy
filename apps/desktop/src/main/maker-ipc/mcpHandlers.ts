@@ -22,7 +22,7 @@ import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 
 export interface McpHandlerDeps {
-  authorizeMcp?(config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>): Promise<void>;
+  authorizeMcp?(config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>): Promise<void | 'tools_unavailable'>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
   readInitializeIssue?(id: string): import('../../shared/customMcp.js').CustomMcpInitializeIssue | undefined;
@@ -177,13 +177,15 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     const parsed = z.object({ id: z.string().min(1), url: z.string(), transport: z.enum(['http', 'sse']) }).strict().safeParse(input);
     if (!parsed.success || !deps.authorizeMcp) return false;
+    let result;
     try {
-      await deps.authorizeMcp(parsed.data);
+      result = await deps.authorizeMcp(parsed.data);
       await afterChange();
-      return true;
     } catch {
       return false;
     }
+    if (result === 'tools_unavailable') throwIpcError('MCP_TOOL_LIST_FAILED', 'Could not load the MCP tool list');
+    return true;
   });
 
   registry.handle(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, async (event, mcpId: unknown) => {

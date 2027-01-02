@@ -120,6 +120,7 @@ test('real Host process executes cutover custom MCP OAuth, refreshes expired tok
   const validTokens = new Set<string>(['desktop-cutover-access-1']);
   const refreshTokensSeen: string[] = [];
   const browserUrlsOpened: string[] = [];
+  let repeatCursor = false;
   let tokenSeq = 1;
   let fakeOrigin = '';
 
@@ -253,6 +254,7 @@ test('real Host process executes cutover custom MCP OAuth, refreshes expired tok
           jsonrpc: '2.0',
           id: message.id,
           result: {
+            ...(repeatCursor ? { nextCursor: 'private-cursor' } : {}),
             tools: [{
               name: 'ping',
               description: 'Ping',
@@ -413,6 +415,18 @@ test('real Host process executes cutover custom MCP OAuth, refreshes expired tok
   const reauthCall = await callRealHostTool('oauth_reauth');
   assert.equal(reauthCall.ok, true, JSON.stringify(reauthCall));
   assert.match(reauthCall.result?.content?.[0]?.text ?? '', /^real-host-pong:real-host-reauth-access-/);
+
+  repeatCursor = true;
+  const listFailure = await client.invoke<boolean>('desktop:mcp:authorize', [
+    { id: 'oauth_reauth', url: mcpUrl, transport: 'http' },
+  ]);
+  assert.equal(listFailure.body.error?.code, 'MCP_TOOL_LIST_FAILED');
+  assert.equal(listFailure.body.result, undefined);
+  assert.doesNotMatch(JSON.stringify(listFailure.body), /private-cursor|real-host-reauth-access/);
+  const afterFailure = await client.invoke<{ servers: Array<{ id: string; oauthState?: string }> }>('maker:mcp:custom:list:v2', []);
+  assert.equal(afterFailure.body.result?.servers.find((s) => s.id === 'oauth_reauth')?.oauthState, 'connected');
+  assert.equal(browserUrlsOpened.length, 2);
+  repeatCursor = false;
 
   const disconnectResult = await client.invoke<boolean>('desktop:mcp:disconnect', ['oauth_reauth']);
   assert.equal(disconnectResult.status, 200, JSON.stringify(disconnectResult));

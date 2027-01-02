@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  authorizeCustomMcpServer,
   createCustomMcpServer,
   readCustomMcpToken,
   updateCustomMcpServer,
@@ -169,10 +170,9 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
         toast.success(t('settings.mcp.toast.created'));
       }
       if (authorize && !persistence) {
-        const ok = await window.electronAPI.maker.authorizeCustomMcp({
-          id: configId, url: trimmedUrl, transport,
-        }).catch(() => false);
-        if (!ok) toast.error(t('settings.mcp.oauthFailed'));
+        const result = await authorizeCustomMcpServer({ id: configId, url: trimmedUrl, transport });
+        if (result === 'tools_unavailable') toast.error(t('settings.mcp.oauthToolsFailed'));
+        else if (!result) toast.error(t('settings.mcp.oauthFailed'));
       }
       onSaved(configId);
     } catch (e) {

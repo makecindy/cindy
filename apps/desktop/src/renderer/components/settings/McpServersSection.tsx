@@ -257,12 +257,13 @@ export function McpServersSection() {
       if (oauthBusy) return;
       setOauthBusy(config.id);
       try {
-        const ok = await authorizeCustomMcpServer({
+        const result = await authorizeCustomMcpServer({
           id: config.id,
           url: config.url,
           transport: config.transport,
         });
-        if (!ok) toast.error(t('settings.mcp.oauthActionFailed'));
+        if (result === 'tools_unavailable') toast.error(t('settings.mcp.oauthToolsFailed'));
+        else if (!result) toast.error(t('settings.mcp.oauthActionFailed'));
       } finally {
         setOauthBusy(null);
         void refetch();

@@ -267,7 +267,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
   async function authorizeMcp(
     request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>,
     callerSignal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<void | 'tools_unavailable'> {
     const capturedGeneration = ports.profileHoldGeneration();
     const cycleSignal = syncCycle();
     const operationSignal = callerSignal ? AbortSignal.any([cycleSignal, callerSignal]) : cycleSignal;
@@ -332,9 +332,10 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     try {
       await connection.authorize();
       assertOperational(capturedGeneration, operationSignal);
-      if (!boundOAuth.read()) throw new Error('MCP_OAUTH_REQUIRED');
-      await connection.tools(operationSignal);
+      const result = await connection.checkAuthorizedTools(operationSignal);
       assertOperational(capturedGeneration, operationSignal);
+      if (result) log.warn('MCP_TOOL_LIST_FAILED');
+      return result;
     } catch (error) {
       log.warn('MCP_OAUTH_FAILED');
       if (operationSignal.aborted || (error instanceof Error && (error.message === 'MCP_OAUTH_CHANGED' || error.message === 'MCP_OAUTH_STOPPED'))) {

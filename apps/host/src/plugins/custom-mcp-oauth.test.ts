@@ -24,6 +24,7 @@ function createFakeOAuthMcpServer() {
   let activeAccessTokens = new Set<string>(['desktop-access-1']);
   let expectedRefreshToken = 'desktop-refresh-1';
   let tokenCounter = 1;
+  let listMode: 'ok' | 'pagination' | 'invalid' | 'forbidden' | 'revoked' = 'ok';
   let rejectRefresh = false;
   let refreshGate: Promise<void> | null = null;
   let onTokenRequest: (() => void) | null = null;
@@ -147,11 +148,16 @@ function createFakeOAuthMcpServer() {
         return;
       }
       if (message.method === 'tools/list') {
+        if (listMode === 'forbidden' || listMode === 'revoked') {
+          res.writeHead(listMode === 'forbidden' ? 403 : 401).end();
+          return;
+        }
         res.end(JSON.stringify({
           jsonrpc: '2.0',
           id: message.id,
           result: {
-            tools: [{
+            ...(listMode === 'pagination' ? { nextCursor: 'same-cursor' } : {}),
+            tools: listMode === 'invalid' ? [{ name: 'private-server-data' }] : [{
               name: 'ping',
               description: 'Ping fake OAuth MCP',
               inputSchema: { type: 'object', properties: {} },
@@ -192,6 +198,9 @@ function createFakeOAuthMcpServer() {
     },
     get origin() {
       return origin;
+    },
+    setListMode(mode: typeof listMode) {
+      listMode = mode;
     },
     authHeadersSeen,
     refreshCalls,
@@ -428,6 +437,22 @@ test('refresh failure marks needs_relogin, re-auth recovers end-to-end, and forg
   assert.equal(hostOAuth.oauthState(config), 'connected');
   const recovered = JSON.parse(Buffer.from(fs.readFileSync(encPath, 'utf8'), 'base64').toString('utf8')) as { value: string };
   assert.match(JSON.parse(recovered.value).tokens.access_token, /^authorized-access-/);
+
+  for (const mode of ['pagination', 'invalid'] as const) {
+    fakeServer.setListMode(mode);
+    assert.equal(await hostOAuth.authorizeMcp(config), 'tools_unavailable');
+    assert.equal(hostOAuth.oauthState(config), 'connected');
+    assert.equal(reloginEvents, 1);
+  }
+  fakeServer.setListMode('forbidden');
+  await assert.rejects(hostOAuth.authorizeMcp(config), /MCP_OAUTH_FAILED/);
+  fakeServer.setListMode('revoked');
+  fakeServer.setRejectRefresh(true);
+  await assert.rejects(hostOAuth.authorizeMcp(config), /MCP_OAUTH_FAILED/);
+  assert.equal(hostOAuth.oauthState(config), 'needs_relogin');
+  fakeServer.setRejectRefresh(false);
+  fakeServer.setListMode('ok');
+  assert.equal(await hostOAuth.authorizeMcp(config), undefined);
 
   hostOAuth.forgetMcpOAuth(config.id, { ...config, headers: { 'X-Tenant': 'acme' } });
   assert.equal(hostOAuth.oauthState(config), 'connected');

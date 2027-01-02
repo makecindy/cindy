@@ -51,7 +51,7 @@ export interface HostCustomMcpIpcPort {
   updateCustomMcpServer(id: string, config: CustomMcpConfig): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
-  authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
+  authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void | 'tools_unavailable'>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
   readInitializeIssue?(id: string): CustomMcpInitializeIssue | undefined;
@@ -476,14 +476,17 @@ export function makerMcpIpcBindings(
       const customMcp = requireCustomMcp();
       if (!customMcp.authorizeMcp) return false;
       const input = raw as Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>;
+      let result;
       try {
-        await customMcp.authorizeMcp(input, ctx.signal);
+        result = await customMcp.authorizeMcp(input, ctx.signal);
         if (!deps.isOwnerCurrent(ctx.owner)) return false;
         await afterChange(ctx.owner);
-        return true;
       } catch {
         return false;
       }
+      if (ctx.signal.aborted || !deps.isOwnerCurrent(ctx.owner)) return false;
+      if (result === 'tools_unavailable') throwIpcError('MCP_TOOL_LIST_FAILED', 'Could not load the MCP tool list');
+      return true;
     },
 
     'desktop:mcp:disconnect': async ([mcpId], ctx) => {
