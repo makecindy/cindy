@@ -6,7 +6,7 @@ import type { TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import type { RemoteSessionCreation, RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
 import { resolveSessionExecutionSelection, type SessionExecutionSelection } from './sessionExecutionSelection.js';
 import { resolveSendToSessionPluginEngineConfig } from './sendToSessionExecutionConfig.js';
-import { isPluginEngineEffort, type PluginEngineView } from '../../shared/pluginEngines.js';
+import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 import { runCancellableHandoffWorktree } from './handoffWorktree.js';
@@ -73,7 +73,7 @@ export function createRemoteSessionExecutionResolver(deps: {
           agentKind: 'acp',
           providerId: remoteDefault?.providerId,
           model: remoteDefault?.model ?? '',
-          effort: isPluginEngineEffort(remoteDefault?.effort) ? remoteDefault.effort : undefined,
+          effort: remoteDefault?.effort,
           fastMode: remoteDefault?.fastMode,
           permissionMode: input.permissionMode,
         },
