@@ -83,6 +83,7 @@ import {
   BOT_GROUP_BOT_BROADCAST_LABELS,
   BOT_GROUP_HUMAN_BROADCAST_LABELS,
   botGroupMentionTone,
+  hasBotGroupMentionMarker,
   matchesBotGroupMentionLabel,
   splitBotGroupMentionSegments,
 } from './botGroupMentions';
@@ -167,7 +168,7 @@ function BotGroupMessageText({ pluginCard, pluginShares, authorName, content: so
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRef = useRef<HTMLElement | null>(null);
   const [card, setCard] = useState<{ member: BotGroupMemberView; anchor: { left: number; top: number; width: number; height: number } } | null>(null);
-  const hasMentions = !folded && content.includes('@');
+  const hasMentions = !folded && hasBotGroupMentionMarker(content);
   const groupMentionSegments = useMemo(() => {
     if (!hasMentions) return undefined;
     const [allLabel = '', allBotsLabel = ''] = mentionLabels;

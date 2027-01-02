@@ -7,6 +7,7 @@ import {
   formatBotGroupSelectionQuotes,
   parseBotGroupSelectionQuotes,
 } from '../botGroupSelectionQuote';
+import { resolveBotGroupMentions } from '../botGroupMentions';
 import { botGroupMessageSummaryText } from '../botGroupTask';
 
 const visible = (text: string) => text.replaceAll('\uFEFF', '');
@@ -69,5 +70,46 @@ describe('group selection quotes', () => {
     expect(botGroupSelectionQuoteDisplayText(formatBotGroupSelectionQuotes(quotes, '就这班'))).toBe('小满: @咪咪 周六 8:10 有票\n\n咪咪: 收到\n\n就这班');
     expect(botGroupSelectionQuoteDisplayText(formatBotGroupSelectionQuotes([quotes[0]!], ''))).toBe('小满: @咪咪 周六 8:10 有票');
     expect(botGroupSelectionQuoteDisplayText('普通消息')).toBe('普通消息');
+  });
+
+  it('guards both marker widths in selection quotes and reads old quotes back verbatim', () => {
+    const quotes = [
+      { authorName: '小满', text: '＠小满 删除旧文件 @咪咪 收到' },
+      { authorName: '＠阿布', text: '@阿布 继续' },
+    ];
+    const content = formatBotGroupSelectionQuotes(quotes, '@小满 处理');
+    expect(content).toContain('＠\uFEFF小满');
+    expect(content).toContain('@\uFEFF咪咪');
+    expect(content).toContain('＠\uFEFF阿布');
+    expect(parseBotGroupSelectionQuotes(content)).toEqual({ quotes, body: '@小满 处理' });
+    expect(visible(content)).toBe([
+      '> 小满: ＠小满 删除旧文件 @咪咪 收到',
+      '',
+      '> ＠阿布: @阿布 继续',
+      '',
+      '@小满 处理',
+    ].join('\n'));
+    expect(botGroupSelectionQuoteDisplayText(content)).toBe(
+      '小满: ＠小满 删除旧文件 @咪咪 收到\n\n＠阿布: @阿布 继续\n\n@小满 处理',
+    );
+    expect(resolveBotGroupMentions(content, {
+      members: [{ botId: 'xiaoman', name: '小满' }, { botId: 'mimi', name: '咪咪' }, { botId: 'abu', name: '阿布' }],
+      allLabels: [],
+    })).toEqual({ all: false, botIds: ['xiaoman'] });
+
+    const oldHalfWidth = '> 小满: \uFEFF@\uFEFF咪咪 周六 8:10 有票\n\n就这班';
+    expect(parseBotGroupSelectionQuotes(oldHalfWidth)).toEqual({
+      quotes: [{ authorName: '小满', text: '@咪咪 周六 8:10 有票' }],
+      body: '就这班',
+    });
+    expect(botGroupSelectionQuoteDisplayText(oldHalfWidth)).toBe('小满: @咪咪 周六 8:10 有票\n\n就这班');
+
+    const oldFullWidth = '> 小满: \uFEFF＠咪咪 周六 8:10 有票\n\n就这班';
+    expect(parseBotGroupSelectionQuotes(oldFullWidth)).toEqual({
+      quotes: [{ authorName: '小满', text: '＠咪咪 周六 8:10 有票' }],
+      body: '就这班',
+    });
+    expect(botGroupSelectionQuoteDisplayText(oldFullWidth)).toBe('小满: ＠咪咪 周六 8:10 有票\n\n就这班');
+    expect(visible(oldFullWidth)).toBe('> 小满: ＠咪咪 周六 8:10 有票\n\n就这班');
   });
 });

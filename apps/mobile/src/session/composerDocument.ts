@@ -14,6 +14,7 @@ import {
   slashCommandDisplayLabel,
   type ComposerAtResourceItem,
 } from '@cindy/maker-shared/composer-palette';
+import { silenceMentions, unsilenceMentions } from '@cindy/maker-shared/botGroupChat';
 import { parseProjectDeepLinkUrl, parseSessionDeepLinkUrl } from '@/session/sessionLinks';
 import {
   buildSentInlineTokens,
@@ -732,7 +733,8 @@ function serializeSessionLink(node: ComposerSessionLinkNode): string {
 }
 
 export function sanitizeComposerLinkLabel(label: string): string {
-  return label.replace(/[[\]]/g, ' ').replace(/@/g, '＠').replace(/\s+/g, ' ').trim();
+  const plain = unsilenceMentions(label).replace(/[[\]]/g, ' ').replace(/@/g, '＠');
+  return silenceMentions(plain.replace(/\s+/g, ' ').trim());
 }
 
 function composerNodeFromSentToken(token: SentInlineToken): ComposerNode {

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { formatQuoteForSend } from '@cindy/maker-shared/chat-quotes';
+import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { buildTodoReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendComposerNode,
+  sanitizeComposerLinkLabel,
   applyRemoteSyncedDraftText,
   composerDocumentFromEncodedMessage,
   composerDocumentFromSerializedMessage,
@@ -30,8 +32,32 @@ import {
   slashCommandTextNode,
   textComposerDocument,
 } from '@/session/composerDocument';
+import { botGroupMentionMember, splitMobileBotGroupMentionSegments } from '@/session/botGroupMentions';
 
 describe('mobile composer document', () => {
+  it.each(['@', '＠'])('keeps a session title containing %s from mentioning anyone, however often it is cleaned', (marker) => {
+    const once = sanitizeComposerLinkLabel(`${marker}小满 的会`);
+    expect(once).toBe('＠\uFEFF小满 的会');
+    expect(sanitizeComposerLinkLabel(once)).toBe(once);
+    const { text } = serializeComposerDocument({ version: 1, nodes: [
+      { type: 'session-link', href: 'cindy://session/s1', label: `${marker}小满 的会`, titled: true },
+    ] });
+    expect(text).toBe(`[${once}](cindy://session/s1)`);
+    expect(resolveBotGroupMentions(text, { members: [{ botId: 'xiaoman', name: '小满' }], allLabels: [] }).botIds)
+      .toEqual([]);
+  });
+
+  it('highlights full-width mentions in mobile group messages', () => {
+    const member = { botId: 'xiaoman', name: '小满' } as never;
+    const context = { members: [member], mentions: { all: false, botIds: ['xiaoman'] }, serverBacked: false,
+      labels: ['小满'], allLabels: [], allBotsLabels: [], onPress: () => {} };
+    for (const known of [undefined, context]) {
+      expect(splitMobileBotGroupMentionSegments('＠小满 和 ＠小满', ['小满'], known)
+        .filter(part => part.mention).map(part => part.text)).toEqual(['＠小满', '＠小满']);
+    }
+    expect(botGroupMentionMember('＠小满', context)).toBe(member);
+  });
+
   it.each([
     [0, 2, 0, 1, 'voice'],
     [1, 1, 0, 1, 'avoiceb'],

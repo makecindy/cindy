@@ -14,6 +14,7 @@ import {
   retainBotGroupTrackedMentions,
   splitBotGroupMentionSegments,
   splitBotGroupRelaySteps,
+  stripLeadingBotGroupMentions,
 } from '../botGroupMentions';
 import {
   continuableRoundEndId,
@@ -402,5 +403,50 @@ describe('prependBotGroupMention', () => {
     ['@Alice done', 'Alice Smith', '@Alice done'],
   ])('compares the complete leading name in %s against %s', (text, other, expected) => {
     expect(prependBotGroupMention(text, 'Alice', [other])).toBe(expected);
+  });
+});
+
+describe('full-width bot group mentions', () => {
+  const input = { members, allLabels: ['所有人'] };
+  const resolve = (text: string, override: Parameters<typeof resolveBotGroupMentions>[1] = input) =>
+    resolveBotGroupMentions(text, override);
+
+  it('matches half-width candidate queries, resolution, ambiguity, relay steps and stripped bodies', () => {
+    expect(findBotGroupMentionQuery('＠小满', 3, members)).toEqual({ start: 0, query: '小满' });
+    expect(findBotGroupMentionQuery('＠小满', 3, members)).toEqual(findBotGroupMentionQuery('@小满', 3, members));
+    for (const [fullWidth, halfWidth] of [
+      ['＠小满 帮我看下', '@小满 帮我看下'],
+      ['＠小满，＠阿布 一起看', '@小满，@阿布 一起看'],
+    ] as const) {
+      expect(resolve(fullWidth)).toEqual(resolve(halfWidth));
+      expect(stripLeadingBotGroupMentions(fullWidth, input)).toBe(stripLeadingBotGroupMentions(halfWidth, input));
+    }
+    expect(resolve('＠小满 帮我看下').botIds).toEqual(['xiaoman']);
+    expect(resolve('＠小满，＠阿布 一起看').botIds).toEqual(['xiaoman', 'abu']);
+    expect(stripLeadingBotGroupMentions('＠小满，＠阿布 一起看', input)).toBe('一起看');
+
+    const namesakes = { ...input, members: [{ botId: 'a', name: '小满' }, { botId: 'b', name: '小满' }] };
+    expect(ambiguousBotGroupMentionLabels('＠小满', namesakes)).toEqual(['小满']);
+    expect(ambiguousBotGroupMentionLabels('＠小满', namesakes))
+      .toEqual(ambiguousBotGroupMentionLabels('@小满', namesakes));
+    expect(resolve('＠小满', namesakes)).toEqual({ all: false, botIds: [] });
+
+    const relay = '＠小满 出方案，然后 ＠阿布 实现';
+    expect(splitBotGroupRelaySteps(relay, input)).toEqual([
+      { botId: 'xiaoman', task: '出方案' },
+      { botId: 'abu', task: '实现' },
+    ]);
+    expect(splitBotGroupRelaySteps(relay, input))
+      .toEqual(splitBotGroupRelaySteps('@小满 出方案，然后 @阿布 实现', input));
+
+    expect(resolve('＠所有人 周六去哪？')).toEqual(resolve('@所有人 周六去哪？'));
+    expect(resolve('＠所有人 周六去哪？')).toEqual({ all: true, botIds: [] });
+
+    expect(botGroupMentionRanges('@小满 和 ＠小满', '小满'))
+      .toEqual([{ start: 0, end: 3 }, { start: 6, end: 9 }]);
+
+    const picked = insertBotGroupMemberMention('＠小满', [], { start: 0, end: 3 }, members[1]);
+    expect(picked?.text).toBe('@小满 ');
+    expect(resolve(picked!.text, { ...input, tracked: picked!.tracked })).toEqual({ all: false, botIds: ['xiaoman'] });
   });
 });

@@ -1,6 +1,6 @@
 import type { Element, ElementContent, Root } from 'hast';
 import type { Plugin } from 'unified';
-import type { BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
+import { hasBotGroupMentionMarker, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 
 type MentionSegment = BotGroupTextSegment & { tone?: 'plain' | 'all' | 'self'; memberId?: string };
 export type BotGroupMentionSegments = (text: string) => readonly MentionSegment[];
@@ -65,7 +65,7 @@ function crossesFormatting(parts: readonly InlinePart[], start: number, end: num
 function decorateInlines(nodes: ElementContent[], split: BotGroupMentionSegments): ElementContent[] {
   const stream = { text: '', barriers: [] as InlinePart[] };
   const parts = inlineParts(nodes, stream);
-  if (!stream.text.includes('@')) return nodes;
+  if (!hasBotGroupMentionMarker(stream.text)) return nodes;
   const result: ElementContent[] = [];
   let cursor = 0;
   let start = 0;

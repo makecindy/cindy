@@ -4,7 +4,7 @@ import type { BotGroupMemberView, BotGroupMention } from '../../../shared/botGro
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
-import { BOT_GROUP_BOT_BROADCAST_LABELS, BOT_GROUP_HUMAN_BROADCAST_LABELS, matchesBotGroupMentionLabel } from '@cindy/maker-shared/botGroupMentions';
+import { BOT_GROUP_BOT_BROADCAST_LABELS, BOT_GROUP_HUMAN_BROADCAST_LABELS, matchesBotGroupMentionLabel, stripBotGroupMentionMarker } from '@cindy/maker-shared/botGroupMentions';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
 export { BOT_GROUP_BOT_BROADCAST_LABELS };
@@ -13,7 +13,7 @@ const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 
 export function botGroupMentionMember(label: string, members: readonly BotGroupMemberView[],
   mentions: BotGroupMention, allLabel: string, serverBacked = false): BotGroupMemberView | undefined {
-  const name = label.replace(/^@/, '').trim();
+  const name = stripBotGroupMentionMarker(label).trim();
   const fallback = serverBacked && !mentions.all && !mentions.allBots && mentions.botIds.length === 0;
   const broadcast = matchesBotGroupMentionLabel(`@${name}`, [allLabel, ...BOT_GROUP_HUMAN_BROADCAST_LABELS]);
   if ((mentions.all || fallback) && broadcast) return undefined;

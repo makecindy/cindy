@@ -1,3 +1,4 @@
+import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { describe, expect, it } from 'vitest';
 import type { Editor } from '@tiptap/core';
 
@@ -19,6 +20,19 @@ describe('sanitizeSessionChipTitle', () => {
   it('replaces ascii square brackets and collapses whitespace', () => {
     expect(sanitizeSessionChipTitle('[WIP] 修复  白屏')).toBe('WIP 修复 白屏');
     expect(sanitizeSessionChipTitle('  正常标题 ')).toBe('正常标题');
+  });
+});
+
+describe('session titles in a link label', () => {
+  it.each(['@', '＠'])('a title containing %s mentions nobody, however often it is cleaned', (marker) => {
+    const once = sanitizeSessionChipTitle(`${marker}小满 的会`);
+    expect(once).toBe('＠\uFEFF小满 的会');
+    expect(sanitizeSessionChipTitle(once)).toBe(once);
+    const href = 'cindy://session/s1';
+    const wire = serializeSessionChipText(pastedSessionChipAttrs({ href, label: `${marker}小满 的会` }));
+    expect(wire).toBe(`[${once}](${href})`);
+    const members = [{ botId: 'xiaoman', name: '小满' }];
+    expect(resolveBotGroupMentions(wire, { members, allLabels: [] }).botIds).toEqual([]);
   });
 });
 

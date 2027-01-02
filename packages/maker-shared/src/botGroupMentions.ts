@@ -30,6 +30,30 @@ const MAX_MENTION_QUERY_CHARS = 32;
 const WORD_BEFORE_AT = /[A-Za-z0-9._%+-]/;
 const LATIN_WORD_CHAR = /[A-Za-z0-9_]/;
 
+export function isBotGroupMentionMarker(char: string | undefined): boolean {
+  return char === '@' || char === '＠';
+}
+
+export function hasBotGroupMentionMarker(text: string): boolean {
+  return text.includes('@') || text.includes('＠');
+}
+
+export function stripBotGroupMentionMarker(text: string): string {
+  return isBotGroupMentionMarker(text[0]) ? text.slice(1) : text;
+}
+
+function createNextBotGroupMentionMarkerIndex(text: string): (from: number) => number {
+  let half = text.indexOf('@');
+  let full = text.indexOf('＠');
+  return (from) => {
+    if (half >= 0 && half < from) half = text.indexOf('@', from);
+    if (full >= 0 && full < from) full = text.indexOf('＠', from);
+    if (half < 0) return full;
+    if (full < 0) return half;
+    return Math.min(half, full);
+  };
+}
+
 function isMentionStart(text: string, at: number): boolean {
   return at === 0 || !WORD_BEFORE_AT.test(text[at - 1] ?? '');
 }
@@ -93,8 +117,8 @@ interface MentionToken {
 function validPickedLabel(text: string, mention: BotGroupTrackedMention): string | undefined {
   const { start } = mention;
   const label = mention.label.trim();
-  return label && start >= 0 && isMentionStart(text, start)
-    && text.startsWith(`@${label}`, start) && endsAtBoundary(label, text[start + 1 + label.length])
+  return label && start >= 0 && isBotGroupMentionMarker(text[start]) && isMentionStart(text, start)
+    && text.startsWith(label, start + 1) && endsAtBoundary(label, text[start + 1 + label.length])
     ? label : undefined;
 }
 
@@ -117,7 +141,8 @@ function scanMentionTokens(text: string, entries: readonly LabelEntry[], tracked
 function scanMentionRanges(text: string, entries: readonly LabelEntry[], reserved: readonly MentionToken[] = []): MentionToken[] {
   let reservedIndex = 0;
   const tokens: MentionToken[] = [];
-  let index = text.indexOf('@');
+  const nextMarkerIndex = createNextBotGroupMentionMarkerIndex(text);
+  let index = nextMarkerIndex(0);
   while (index >= 0) {
     let next = index + 1;
     while (reserved[reservedIndex] && reserved[reservedIndex]!.start < index) reservedIndex++;
@@ -138,7 +163,7 @@ function scanMentionRanges(text: string, entries: readonly LabelEntry[], reserve
         next = end;
       }
     }
-    index = text.indexOf('@', next);
+    index = nextMarkerIndex(next);
   }
   return tokens;
 }
@@ -193,7 +218,7 @@ export function splitBotGroupRelaySteps(
 ): BotGroupRelayStep[] | null {
   const tokens = scanMentionTokens(text, buildLabelEntries(input.members, input.allLabels, input.allBotLabels));
   if (!tokens.length) return null;
-  if (/@\S/.test(text.slice(0, tokens[0]!.start))) return null;
+  if (/[@＠]\S/.test(text.slice(0, tokens[0]!.start))) return null;
   const steps: BotGroupRelayStep[] = [];
   for (const [index, token] of tokens.entries()) {
     const [botId] = token.entry.all || token.entry.allBots ? [] : typedTargets(token.entry).botIds;
@@ -201,7 +226,7 @@ export function splitBotGroupRelaySteps(
     if (index > 0 && !STEP_BOUNDARY.test(text.slice(tokens[index - 1]!.end, token.start).replace(STEP_CONNECTOR, ''))) return null;
     const span = text.slice(token.end, tokens[index + 1]?.start ?? text.length);
     const task = (index + 1 < tokens.length ? span.replace(STEP_CONNECTOR, '') : span).replace(STEP_EDGE, '');
-    if (!task || /@\S/.test(task)) return null;
+    if (!task || /[@＠]\S/.test(task)) return null;
     steps.push({ botId, task });
   }
   return steps;
@@ -328,8 +353,9 @@ export function insertBotGroupMemberMention(
       const tokenStart = probeEnd - 1 - label.length;
       if (
         tokenStart >= 0
+        && isBotGroupMentionMarker(text[tokenStart])
         && isMentionStart(text, tokenStart)
-        && text.slice(tokenStart, probeEnd) === `@${label}`
+        && text.slice(tokenStart + 1, probeEnd) === label
         && endsAtBoundary(label, text[probeEnd])
       ) {
         return { text, caret: start, tracked: [...tracked, { botId: member.botId, label, start: tokenStart }], duplicated: false };
@@ -366,9 +392,10 @@ export function botGroupMentionRanges(text: string, rawLabel: string): { start: 
   const label = rawLabel.trim();
   if (!label) return [];
   const ranges: { start: number; end: number }[] = [];
-  const needle = `@${label}`;
-  for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + 1)) {
-    const end = start + needle.length;
+  const nextMarkerIndex = createNextBotGroupMentionMarkerIndex(text);
+  for (let start = nextMarkerIndex(0); start >= 0; start = nextMarkerIndex(start + 1)) {
+    if (!text.startsWith(label, start + 1)) continue;
+    const end = start + 1 + label.length;
     if (isMentionStart(text, start) && endsAtBoundary(label, text[end])) ranges.push({ start, end });
   }
   return ranges;

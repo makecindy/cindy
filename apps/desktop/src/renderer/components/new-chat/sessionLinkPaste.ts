@@ -4,6 +4,7 @@ import {
   boundAgentReferenceText,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
+import { silenceMentions, unsilenceMentions } from '@cindy/maker-shared/botGroupChat';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import {
@@ -28,7 +29,8 @@ export function summarizeSessionMessageChipLabel(text: string): string {
 }
 
 export function sanitizeSessionChipTitle(title: string): string {
-  return title.replace(/[[\]]/g, ' ').replace(/@/g, '＠').replace(/\s+/g, ' ').trim();
+  const label = unsilenceMentions(title).replace(/[[\]]/g, ' ').replace(/@/g, '＠');
+  return silenceMentions(label.replace(/\s+/g, ' ').trim());
 }
 
 function resolvedMessageAttrs(value: string) {
