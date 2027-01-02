@@ -53,7 +53,8 @@ it('finishes owner disposal and detaches its listener when a watcher never emits
   }
 });
 
-it('rebuilds instead of reusing a result while the Skill folder is not being watched', async () => {
+it.each(['darwin', 'linux'] as const)('rebuilds instead of reusing a result while the Skill folder is not being watched (%s)', async system => {
+  vi.mocked(platform).mockReturnValue(system);
   const watchers: Array<EventEmitter & { live: boolean; close(): void }> = [];
   const restore = setPathWatchBackend(() => {
     const watcher = Object.assign(new EventEmitter(), { live: true, close() { watcher.emit('close'); } });
@@ -61,6 +62,8 @@ it('rebuilds instead of reusing a result while the Skill folder is not being wat
     return watcher;
   });
   try {
+    await fs.mkdir(path.join(root, 'skills', 'fixture'), { recursive: true });
+    await fs.writeFile(path.join(root, 'skills', 'fixture', 'SKILL.md'), 'fixture');
     await fs.writeFile(path.join(root, 'SKILL.md'), 'fixture');
     const build = vi.fn(async () => ({ ...projection('fixture'), artifacts: [] }));
     await cachedBotSkillRuntime(root, build);
