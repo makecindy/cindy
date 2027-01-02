@@ -2503,11 +2503,7 @@ export class AcpSession {
       }
     }
     if (typeof params.sessionId !== 'string') return;
-    if (replay && update.sessionUpdate === 'subagent_update') {
-      this.subagents.announce(this.id, params.sessionId, update, true);
-      return;
-    }
-    if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
+    if (this.subagents.handle(this.id, params.sessionId, update, replay) || params.sessionId !== this.id) return;
     if (!replay && !isToolCall && updatedToolCallId && this.cancelledToolCallIds.has(updatedToolCallId)) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':

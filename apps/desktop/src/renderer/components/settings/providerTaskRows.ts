@@ -330,8 +330,9 @@ function recordedRouteModel(
   index: ProviderTaskRouteIndex,
 ): string | undefined {
   const route = findModelGroupRoute(config, selection);
-  if (!route || route.exceptions?.length || !route.candidates.some(candidate => !candidate.off)) return undefined;
-  const models = new Set(route.candidates.map(candidate => taskRouteProvider(index, {
+  const activeCandidates = route?.candidates.filter(candidate => !candidate.off) ?? [];
+  if (!route || route.exceptions?.length || activeCandidates.length === 0) return undefined;
+  const models = new Set(activeCandidates.map(candidate => taskRouteProvider(index, {
     ...candidate, deviceId: providerTaskDeviceId(candidate.agentDeviceId, index),
   }).modelKey));
   const [model] = models;

@@ -1019,22 +1019,39 @@ it('warns only on the remote candidate of a merged Claude source', async () => {
   expect(onPickMerged).toHaveBeenCalledWith('route-1', expect.objectContaining({ modelId: 'claude-opus-5-6' }));
 });
 
-it('shows the supplier version on a verified Claude favorite in all sources before selection', async () => {
+it('hides the supplier version on verified remote Claude favorites, rows, and merged routes when versions differ', async () => {
   test.prefs.favorites = [{ uid: 'remote', providerId: studioSource, modelId: 'claude-opus-5-6', agent: 'claude-code', effort: 'high', fast: false }];
   const { onSelect } = await mountClaudeCatalog({ differentVersion: true });
-  const row = test.view.groups.find((group: any) => group.key === 'favorites').rows[0];
+  const favRow = test.view.groups.find((group: any) => group.key === 'favorites').rows[0];
+  const remoteRow = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
   expect(test.view.warningNotice).toBeNull();
-  expect(row.windowNotice).toBe('message.queue.remoteModelVersions');
-  await act(async () => test.view.onOptions(row));
+  expect(favRow.windowNotice).toBeUndefined();
+  expect(remoteRow.windowNotice).toBeUndefined();
+  await act(async () => test.view.onOptions(favRow));
   expect(test.view.options.context).toContain('models.picker.contextSuffix');
-  expect(test.view.options.context).toContain('message.queue.remoteModelVersions');
+  expect(test.view.options.context).not.toContain('message.queue.remoteModelVersions');
   await act(async () => test.view.onBack());
-  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.198' });
-  await act(async () => test.view.onSelect(row));
+  await act(async () => test.view.onSelect(favRow));
   expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'claude-opus-5-6' }), { deviceId: studioCatalog.deviceId });
+
+  test.prefs.favorites = [];
+  await mountClaudeCatalog({ merged: true, verified: true, differentVersion: true });
+  const mergedRows = test.view.groups.flatMap((group: any) => group.rows).filter((r: any) => r.entry.providerId === 'sroute:mixed');
+  expect(mergedRows.find((r: any) => r.config.modelId === 'claude-opus-5-6').windowNotice).toBeUndefined();
+  expect(test.view.warningNotice).toBeNull();
 });
 
-it('shows a version difference when choosing a remote Claude model without disabling selection', async () => {
+it('shows the supplier version on an unverified merged remote Claude candidate without a panel warning', async () => {
+  await mountClaudeCatalog({ merged: true, verified: false, differentVersion: true });
+  const mergedRows = test.view.groups.flatMap((group: any) => group.rows).filter((r: any) => r.entry.providerId === 'sroute:mixed');
+  const mergedRemote = mergedRows.find((r: any) => r.config.modelId === 'claude-opus-5-6');
+  expect(mergedRows.find((r: any) => r.config.modelId === 'claude-opus-5-5').windowNotice).toBeUndefined();
+  expect(mergedRemote.windowNotice).toBe('models.picker.windowUnverified · message.queue.remoteModelVersions');
+  expect(test.view.warningNotice).toBeNull();
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.198' });
+});
+
+it('shows the supplier version on an unverified single-device remote Claude row without disabling selection', async () => {
   const onSelect = vi.fn(async () => true);
   const entry = test.entries[0];
   test.entries = [{ ...entry, candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
@@ -1051,7 +1068,8 @@ it('shows a version difference when choosing a remote Claude model without disab
   const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
   expect(row.config.agent).toBe('claude-code');
   expect(row.disabled).toBe(false);
-  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(test.view.warningNotice).toBeNull();
+  expect(row.windowNotice).toBe('models.picker.windowUnverified · message.queue.remoteModelVersions');
   await act(async () => test.view.onSelect(row));
   expect(onSelect).toHaveBeenCalledOnce();
 });
@@ -1094,7 +1112,7 @@ it('marks a remote Claude model with an unverified context window when a window 
   const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
   expect(row.windowNotice).toBe('models.picker.windowUnverified');
 });
-it('shows the version difference for the remote computer being browsed and hides it on local tabs', async () => {
+it('shows per-computer version differences on unverified remote rows without a panel warning across tabs', async () => {
   const onSelect = vi.fn(async () => true);
   const entry = test.entries[0];
   test.entriesFor = (providers) => providers.map((provider) => ({ ...entry, providerId: provider.id,
@@ -1114,15 +1132,20 @@ it('shows the version difference for the remote computer being browsed and hides
       remote: { catalogs: [studioCatalog, officeCatalog], selectedDeviceId: studioCatalog.deviceId,
         hostDeviceId: 'host', getPresenceSnapshots } },
   });
-  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
-  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.198' });
+  expect(test.view.warningNotice).toBeNull();
+  expect(test.view.groups.find((group: any) => group.key === remoteId).rows[0].windowNotice)
+    .toBe('models.picker.windowUnverified · message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.some((item) => item.host === '0.1.192' && item.supplier === '0.1.198')).toBe(true);
   await act(async () => test.view.onFilter('remote:["device-office-pc","office-account"]'));
-  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
-  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.190' });
+  expect(test.view.warningNotice).toBeNull();
+  expect(test.view.groups.find((group: any) => group.key === 'remote:["device-office-pc","office-account"]').rows[0].windowNotice)
+    .toBe('models.picker.windowUnverified · message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.some((item) => item.host === '0.1.192' && item.supplier === '0.1.190')).toBe(true);
   await act(async () => test.view.onFilter('all'));
   expect(test.view.warningNotice).toBeNull();
+  expect(test.view.groups.find((group: any) => group.key === 'recommended').rows[0].windowNotice).toBeUndefined();
 });
-it('shows the browsed remote version difference when the session runs on the task host', async () => {
+it('shows the browsed remote version difference on unverified rows when the session runs on the task host', async () => {
   const onSelect = vi.fn(async () => true);
   const entry = test.entries[0];
   test.entriesFor = (providers) => providers.map((provider) => ({ ...entry, providerId: provider.id,
@@ -1142,7 +1165,9 @@ it('shows the browsed remote version difference when the session runs on the tas
   });
   expect(test.view.warningNotice).toBeNull();
   await act(async () => test.view.onFilter('remote:["device-office-pc","office-account"]'));
-  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(test.view.warningNotice).toBeNull();
+  expect(test.view.groups.find((group: any) => group.key === 'remote:["device-office-pc","office-account"]').rows[0].windowNotice)
+    .toBe('models.picker.windowUnverified · message.queue.remoteModelVersions');
   expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.190' });
 });
 

@@ -118,3 +118,49 @@ it('waits for a late relay factory and its original socket close after thread ex
     await new Promise<void>(done => relay.close(() => done()));
   }
 });
+
+it('waits for an in-flight parent controlRequest fetch before resolving executorClosed', async () => {
+  const requested = gate(), release = gate();
+  const client = {
+    base: 'http://127.0.0.1',
+    path: (v: string) => v,
+    identity: { deviceId: 'worker' },
+    certificate: { subject: 'unit' },
+    transport: {
+      async fetch() {
+        requested.resolve();
+        await release.promise;
+        return new Response('{}', { status: 200 });
+      },
+    },
+  } as unknown as AgentNetClient;
+  const requester = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    parentPort.on('message', m => {
+      if (m.type === 'close') parentPort.postMessage({ type: 'closed', code: 1000 });
+      if (m.type !== 'init') return;
+      parentPort.postMessage({ type: 'ready' });
+      parentPort.postMessage({ type: 'http-request', id: 1, method: 'GET', url: m.client.base + '/api/agent-net/info', headers: {} });
+    });
+  `));
+  const socket = await AgentNetWorkerSocket.open({ workerFile: requester, client, userId: 'unit' } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
+  const exited = gate();
+  const original = Worker.prototype.terminate;
+  const spy = vi.spyOn(Worker.prototype, 'terminate').mockImplementation(async function (this: Worker) {
+    const code = await original.call(this);
+    exited.resolve();
+    return code;
+  });
+  try {
+    await requested.promise;
+    socket.close();
+    await exited.promise;
+    const result = socket.executorClosed.then(() => 'closed');
+    expect(await Promise.race([result, turn('waiting')])).toBe('waiting');
+    release.resolve();
+    expect(await result).toBe('closed');
+  } finally {
+    spy.mockRestore();
+    release.resolve();
+  }
+});

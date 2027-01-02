@@ -4,6 +4,7 @@ import { isThemeColorValue } from './themeColorValue';
 import { parseThemeDecorations, type ThemeDecorations } from './themeDecorations';
 
 export const LOCAL_THEME_SUFFIX = '-local';
+export const LOCAL_THEME_ID_MAX_LENGTH = 256;
 
 export function isLocalThemeId(id: string): boolean {
   return id.endsWith(LOCAL_THEME_SUFFIX);

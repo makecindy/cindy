@@ -60,6 +60,8 @@ export async function readChatServerFile(
   };
   const saved = await lookup();
   if (saved || !active()) return saved;
+  const hasSpace = await disk.prune(authorized.size * 2, source).catch(() => false);
+  if (!hasSpace || !active()) return null;
   const download = await downloadRemoteMediaShareTemp(authorized.url, authorized.mimeType, undefined, signal);
   if (!download) return null;
   try {

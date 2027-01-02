@@ -853,6 +853,31 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally { begin.mockRestore(); match.mockRestore(); }
   });
 
+  it('releases a late-resolving Feishu delivery handle when signal aborts during preparation', async () => {
+    const delivery = await import('../feishuDelivery.js');
+    const match = vi.spyOn(delivery, 'scheduledFeishuTarget').mockReturnValue('official');
+    const release = vi.fn();
+    let resolveDelivery!: (value: { finish: () => Promise<undefined>; release: () => void }) => void;
+    const begin = vi.spyOn(delivery, 'beginScheduledFeishuDelivery').mockImplementation(
+      () => new Promise((resolve) => { resolveDelivery = resolve; }),
+    );
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: false });
+      const { runner } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule();
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => false } as unknown as Scheduler);
+      const ctx = createFireContext();
+      const fire = runner.fire(schedule, ctx);
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledOnce());
+      ctx.abortController.abort();
+      await expect(fire).rejects.toThrow();
+      expect(release).not.toHaveBeenCalled();
+      resolveDelivery({ finish: async () => undefined, release });
+      await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    } finally { begin.mockRestore(); match.mockRestore(); }
+  });
+
   it.each([
     { result: '  NO_REPLY  ', group: true, stop: true },
     { result: 'The literal NO_REPLY is documented', group: true, stop: false },

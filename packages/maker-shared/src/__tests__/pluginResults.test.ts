@@ -190,7 +190,23 @@ describe('portable plugin results', () => {
       { ok: true, _xdt_render_image: false, result: { xdt_image_url: blob('png') } },
       { ok: true, result: { _xdt_render_image: false }, xdt_media_produced: [blob('png')] },
       { ok: false, result: { xdt_image_url: blob('png') } },
-    ]) expect(media(JSON.stringify(result))).toEqual([]);
+    ]) {
+      expect(media(JSON.stringify(result))).toEqual([]);
+      expect(hasVisibleHistoryResult(JSON.stringify(result))).toBe(false);
+    }
+  });
+  it('identifies delivered files and receipts after a long output without exposing commented URLs', () => {
+    const url = 'xdt-file:///work/result.pdf';
+    const prefix = 'x'.repeat(16384);
+    for (const text of [prefix + ' // ' + url, prefix + ' /* ' + url + ' */', prefix + ' = "' + url + '"']) {
+      expect(hasVisibleHistoryResult(text)).toBe(false);
+      expect(files(text)).toEqual([]);
+    }
+    const visible = prefix + ' https://example.org/ ' + url;
+    expect(hasVisibleHistoryResult(visible)).toBe(true);
+    expect(files(visible)).toEqual([{ url, title: 'result.pdf' }]);
+    expect(hasVisibleHistoryResult(JSON.stringify({ output: prefix, ok: true, target_session_id: 's', wake_kind: 'created' }))).toBe(true);
+    expect(hasVisibleHistoryResult('{"ok":true,"result":{"\\u0078dt_anchor_card_id":"one"}}')).toBe(true);
   });
   it('retains managed file and model entries without inventing arbitrary local-path access', () => {
     const result = JSON.stringify({ ok: true, result: { _xdt_model_files: [{ url: blob('glb'), name: 'scene.glb' }, { url: 'file:///secret' }], note: 'Saved xdt-file://open?path=%2Ftmp%2Freport.pdf' } });
@@ -302,6 +318,25 @@ describe('portable plugin results', () => {
       expect(files(JSON.stringify({ text: source }))).toEqual([]);
       expect(files(source + '\nFile: ' + literal)).toEqual([{ url, title: 'fixture.pdf' }]);
     }
+  });
+  it('tracks separate conditional ranges, quoted object properties and prose in long output', () => {
+    const fixture = 'xdt-file:///tmp/fixture.pdf';
+    const first = 'xdt-file:///tmp/first.pdf';
+    const last = 'xdt-file:///tmp/last.pdf';
+    const report = [
+      ('{ "title": "hello", $value: "' + fixture + '" }\n').repeat(1500),
+      'selected ? one\r\n\t: "' + fixture + '"; Saved: "' + first + '"',
+      'enabled ? fallback : "' + fixture + '"',
+      'Saved: "' + last + '"',
+    ].join('\n');
+    expect(files(report)).toEqual([{ url: first, title: 'first.pdf' }, { url: last, title: 'last.pdf' }]);
+    expect(files(JSON.stringify({ _xdt_model_files: [{ url: last, name: 'Final' }], text: report })))
+      .toEqual([{ url: last, title: 'Final' }, { url: first, title: 'first.pdf' }]);
+  });
+  it('retains every distinct file in order across repeated delivery lists', () => {
+    const entries = Array.from({ length: 2000 }, (_, i) => ({ url: 'xdt-file:///tmp/' + i, title: String(i) }));
+    const urls = entries.map(file => file.url).join('\n');
+    expect(files(urls + '\n' + urls)).toEqual(entries);
   });
   it('retains adjacent prose references for every quote style without reviving source arrays', () => {
     const a = 'xdt-file:///tmp/first.pdf';

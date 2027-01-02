@@ -5983,6 +5983,7 @@ describe('shared startup lease budget', () => {
       maxRuns: 10, idleReclaimMinutes: undefined as number | undefined, extraMethods: [] as string[],
       beforeAllocate: undefined as (() => Promise<void>) | undefined, canCheckBeforeSend: true, replyTimeout: undefined as Promise<void> | undefined,
       blockPrepare: false, preparing: false, blockAllocation: false, ownerOffline: false, ownerPaused: false, loseGrantOnOpen: false,
+      nextGeneration: '22222222-2222-4222-8222-222222222222',
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
     const toolHandshakes = new Map<string, Run>();
@@ -6043,7 +6044,7 @@ describe('shared startup lease budget', () => {
         if (request.preferredExecutorDeviceId && request.sessionId) renewals.set(request.sessionId, Date.now());
         if (state.authorityOffline) return { ok: true, result: { standbyRetry: true } };
         if (state.localFirst) return { ok: true, result: { canPrepareStandby: true } };
-        const grant = ++allocations === 1 ? generation : '22222222-2222-4222-8222-222222222222';
+        const grant = ++allocations === 1 ? generation : state.nextGeneration;
         if (state.blockAllocation) await allocation.promise;
         return { ok: true, result: { deviceId: state.device, generation: grant,
           ...(state.directStatusBatch ? { directStatusBatch: true } : {}),
@@ -7655,6 +7656,130 @@ describe('shared startup lease budget', () => {
       await vi.advanceTimersByTimeAsync(25 * 60_000);
       expect(t.allocations()).toBe(allocated);
     } finally { await t.session.close(); }
+  });
+
+  async function closeDuringRenewal(change: 'renewal' | 'model' = 'renewal') {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
+    const renewed = '22222222-2222-4222-8222-222222222222';
+    const first = await f.open('history-renew');
+    f.state.blockAllocation = true;
+    if (change === 'model') void first.setModel!('m2').catch(() => undefined);
+    else await vi.advanceTimersByTimeAsync(20 * 60_000 + 1);
+    await flush();
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+    f.state.nextGeneration = '33333333-3333-4333-8333-333333333333';
+    const releases = () => f.calls.filter(call => call.op === 'direct-release');
+    return { f, first, renewed, releases,
+      reply: async () => { f.state.blockAllocation = false; f.allocation.resolve(); await flush(); },
+      deliverRevocation: async () => {
+        if (releases().some(call => call.generation === renewed)) {
+          f.emit([...f.runs.values()].at(-1)!, { t: 'closed', reason: 'access-revoked' });
+        }
+        await flush();
+      } };
+  }
+
+  it.each(['before', 'after'] as const)('keeps a reopened task usable when the renewal of its closed predecessor is answered %s it registers', async timing => {
+    const t = await closeDuringRenewal();
+    const caps = deferred();
+    let reopened: AgentSessionHandle | undefined;
+    try {
+      await t.first.close({ reason: 'navigation' });
+      const invoke = t.f.remoteInvoke.getMockImplementation()!;
+      let checking = false;
+      t.f.remoteInvoke.mockImplementation(async (...args) => {
+        if (args[0] === t.f.target && (args[2][0] as { op: string }).op === 'caps' && !checking) {
+          checking = true;
+          await caps.promise;
+        }
+        return invoke(...args);
+      });
+      const opening = t.f.open('history-renew', t.f.owner, 'm', 'native-only-on-m');
+      await flush();
+      expect(checking).toBe(true);
+      expect(liveDirectGuestSession('history-renew')).toBeNull();
+      if (timing === 'before') await t.reply();
+      caps.resolve();
+      reopened = await opening;
+      expect(liveDirectGuestSession('history-renew')).not.toBeNull();
+      if (timing === 'after') await t.reply();
+      expect(t.f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      await t.deliverRevocation();
+      expect(t.releases()).toEqual([]);
+      const session = new Session({ id: 'history-renew', agentKind: 'codex', workDir: project,
+        handle: reopened, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+      expect(await session.send('continue')).toMatchObject({ accepted: true });
+      await flush();
+      expect(session.getStatus()).toBe('active');
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+      await session.close();
+    } finally { caps.resolve(); await t.reply(); await reopened?.close(); await t.first.close(); }
+  });
+
+  it('keeps the late renewal of a task closed by navigation until it is reopened or expires', async () => {
+    const t = await closeDuringRenewal();
+    let reopened: AgentSessionHandle | undefined;
+    try {
+      await t.first.close({ reason: 'navigation' });
+      await t.reply();
+      expect(t.releases()).toEqual([]);
+      reopened = await t.f.open('history-renew', t.f.owner, 'm', 'native-only-on-m');
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+      expect(t.f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+    } finally { await t.reply(); await reopened?.close(); }
+  });
+
+  it.each(['closed', 'detached', 'reopened-then-closed', 'revoked', 'member', 'account', 'executor-link-closed', 'expired', 'model'] as const)(
+    'releases a late renewal when nothing can use it any more: %s', async end => {
+      const t = await closeDuringRenewal(end === 'model' ? 'model' : 'renewal');
+      const session = getActiveAppSession();
+      try {
+        if (end === 'detached') await t.first.detach!({ reason: 'app-quit' });
+        else await t.first.close(end === 'closed' ? undefined : { reason: 'navigation' });
+        if (end === 'reopened-then-closed') {
+          const reopened = await t.f.open('history-renew', t.f.owner, 'm', 'native-only-on-m');
+          await reopened.close();
+        }
+        if (end === 'revoked') guestPermission.epoch++;
+        if (end === 'member') guestPermission.availabilityOwner!.memberId = 'another-member';
+        if (end === 'account') commitVolatileAppSession('cloud', 'another-account');
+        if (end === 'executor-link-closed') historyCloseEpoch.mockImplementation(peer => peer === t.f.target ? 1 : 0);
+        if (end === 'expired') await vi.advanceTimersByTimeAsync(9 * 60_000);
+        expect(t.releases()).toEqual([]);
+        await t.reply();
+        expect(t.releases()).toEqual([expect.objectContaining({
+          device: t.f.owner, sessionId: 'history-renew', generation: t.renewed,
+        })]);
+      } finally {
+        await t.reply();
+        if (end === 'account') commitVolatileAppSession(session.mode, session.dataOwnerId);
+      }
+    });
+
+  it('keeps a reopened task usable when the late renewal arrives in the last minute of its reused grant', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    let reopened: AgentSessionHandle | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(9 * 60_000 + 54_000);
+      f.state.blockAllocation = true;
+      await resumed.send({ type: 'user', content: 'short turn' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await flush();
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      f.state.nextGeneration = '33333333-3333-4333-8333-333333333333';
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: false } });
+      await resumed.close({ reason: 'navigation' });
+      reopened = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      f.state.blockAllocation = false;
+      f.allocation.resolve();
+      await flush();
+      expect(f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+      await reopened.send({ type: 'user', content: 'continue' });
+      expect(f.calls.filter(call => call.op === 'call' && call.method === 'send')).toHaveLength(2);
+    } finally { f.allocation.resolve(); await flush(); await reopened?.close(); await resumed.close(); }
   });
 
   it('requests an overdue renewal as soon as a restored online turn starts', async () => {
