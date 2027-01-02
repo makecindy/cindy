@@ -177,10 +177,8 @@ export function AddRemoteProjectDialog({
   const isComposingRef = useRef(false);
   const blurredDuringCompositionRef = useRef(false);
   const autocompleteSeqRef = useRef(0);
-  const autocompleteCacheEpochRef = useRef(0);
-  const autocompleteCacheWriteSeqRef = useRef(0);
   const autocompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const autocompleteCacheRef = useRef<Map<string, { resolvedPath: string; entries: BrowseEntry[]; seq: number }>>(new Map());
+  const autocompleteCacheRef = useRef<Map<string, BrowseEntry[]>>(new Map());
   const listedSymlinksRef = useRef<string[]>([]);
   listedSymlinksRef.current = listedSymlinks;
   const authorizedRootRef = useRef<string | null>(null);
@@ -198,36 +196,18 @@ export function AddRemoteProjectDialog({
     setSuggestionsOpen(false);
     setActiveSuggestionIndex(-1);
     if (options?.clearCache) {
-      autocompleteCacheEpochRef.current += 1;
       autocompleteCacheRef.current.clear();
     }
   }, []);
 
-  const cacheAutocompleteListing = useCallback(
-    (
-      dirPath: string,
-      listing: { resolvedPath: string; entries: BrowseEntry[] },
-      writeSeq: number,
-      cacheEpoch: number,
-    ) => {
-      if (cacheEpoch !== autocompleteCacheEpochRef.current) return;
-      const cache = autocompleteCacheRef.current;
-      const put = (key: string) => {
-        const existing = cache.get(key);
-        if (existing && existing.seq > writeSeq) return;
-        if (cache.size >= 16 && !existing) {
-          const oldestKey = cache.keys().next().value;
-          if (oldestKey !== undefined) cache.delete(oldestKey);
-        }
-        cache.set(key, { ...listing, seq: writeSeq });
-      };
-      put(dirPath);
-      if (listing.resolvedPath && listing.resolvedPath !== dirPath) {
-        put(listing.resolvedPath);
-      }
-    },
-    [],
-  );
+  const cacheAutocompleteListing = useCallback((dirPath: string, nextEntries: BrowseEntry[]) => {
+    const cache = autocompleteCacheRef.current;
+    if (cache.size >= 16 && !cache.has(dirPath)) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+    cache.set(dirPath, nextEntries);
+  }, []);
 
   const adapter = useMemo<RemoteBrowseAdapter | null>(() => {
     if (!selectedTarget) return null;
@@ -363,9 +343,9 @@ export function AddRemoteProjectDialog({
         && modeRef.current === 'browse'
         && (!browseApi.selectProject || authorizedRootRef.current === restrictedRoot);
 
-      const cachedListing = autocompleteCacheRef.current.get(query.dirPath);
-      if (cachedListing) {
-        const filtered = filterAutocompleteEntries(cachedListing.entries, query.prefix, {
+      const cachedEntries = autocompleteCacheRef.current.get(query.dirPath);
+      if (cachedEntries) {
+        const filtered = filterAutocompleteEntries(cachedEntries, query.prefix, {
           restrictedRoot,
           listedSymlinks: listedSymlinksRef.current,
           withinProject,
@@ -383,10 +363,8 @@ export function AddRemoteProjectDialog({
 
       const run = async () => {
         if (!isCurrent()) return;
-        let listing: { resolvedPath: string; entries: BrowseEntry[] } | undefined = autocompleteCacheRef.current.get(query.dirPath);
-        if (!listing) {
-          const cacheEpoch = autocompleteCacheEpochRef.current;
-          const writeSeq = ++autocompleteCacheWriteSeqRef.current;
+        let nextEntries = autocompleteCacheRef.current.get(query.dirPath);
+        if (!nextEntries) {
           try {
             if (browseApi.selectProject && query.dirPath !== restrictedRoot) {
               const stat = await browseApi.statPath(query.dirPath);
@@ -413,8 +391,8 @@ export function AddRemoteProjectDialog({
                 return next;
               });
             }
-            listing = { resolvedPath: res.resolvedPath, entries: res.entries };
-            cacheAutocompleteListing(query.dirPath, listing, writeSeq, cacheEpoch);
+            nextEntries = res.entries;
+            cacheAutocompleteListing(query.dirPath, nextEntries);
           } catch {
             if (!isCurrent()) return;
             setSuggestions([]);
@@ -423,7 +401,7 @@ export function AddRemoteProjectDialog({
             return;
           }
         }
-        const filtered = filterAutocompleteEntries(listing.entries, query.prefix, {
+        const filtered = filterAutocompleteEntries(nextEntries, query.prefix, {
           restrictedRoot,
           listedSymlinks: listedSymlinksRef.current,
           withinProject,
@@ -463,8 +441,6 @@ export function AddRemoteProjectDialog({
     }: { root?: string | null; fromInput?: boolean } = {}) => {
       if (browseApi.selectProject && !withinProject(root, targetPath)) return;
       const mySeq = ++requestSeqRef.current;
-      const cacheEpoch = autocompleteCacheEpochRef.current;
-      const writeSeq = ++autocompleteCacheWriteSeqRef.current;
       const isCurrent = () => mySeq === requestSeqRef.current && currentBrowseRef.current.open
         && currentBrowseRef.current.adapter === browseApi;
       setLoadingList(true);
@@ -485,7 +461,6 @@ export function AddRemoteProjectDialog({
           const listing = res;
           setListedSymlinks(links => replaceListedSymlinks(links, listing));
         }
-        cacheAutocompleteListing(targetPath, { resolvedPath: res.resolvedPath, entries: res.entries }, writeSeq, cacheEpoch);
         setDrives(res.drives ?? []);
         const resolvedPath = res.resolvedPath;
         if (resolvedPath) {
@@ -507,7 +482,7 @@ export function AddRemoteProjectDialog({
         if (mySeq === requestSeqRef.current) setLoadingList(false);
       }
     },
-    [t, authorizedRoot, resetRoot, cacheAutocompleteListing],
+    [t, authorizedRoot, resetRoot],
   );
 
   useEffect(() => {
