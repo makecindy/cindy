@@ -140,10 +140,6 @@ function passphraseController(parent: BrowserWindow): ResourceUsageWindowControl
   return controller;
 }
 
-export function prewarmSshPassphraseWindow(parent: BrowserWindow): void {
-  if (isTrustedAppRendererWindow(parent) && parent.isVisible()) passphraseController(parent).prewarm();
-}
-
 async function requestPassphrase(parent: BrowserWindow, target: string, signal: AbortSignal) {
   signal.throwIfAborted();
   const previous = passphraseTails.get(parent);

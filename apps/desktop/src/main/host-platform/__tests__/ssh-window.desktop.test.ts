@@ -54,7 +54,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (window: { trusted: boolean } | null) => window?.trusted === true,
 }));
 
-import { prewarmSshPassphraseWindow, runSshWindowRequest } from '../ssh-window.desktop.js';
+import { runSshWindowRequest } from '../ssh-window.desktop.js';
 
 const first = {
   method: 'ssh.hostKey',
@@ -105,7 +105,14 @@ describe('Host SSH window authorization', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('prewarms, waits for each presentation, and reuses the isolated modal without accepting a stale reply', async () => {
+  it('does not create a passphrase window for an expired request', async () => {
+    const { window } = windowFixture();
+    native.constructed.mockClear();
+    await expect(runSshWindowRequest(window, phrase, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+    expect(native.constructed).not.toHaveBeenCalled();
+  });
+
+  it('creates on demand, waits for each presentation, and reuses the isolated modal without accepting a stale reply', async () => {
     const { source, window } = windowFixture();
     const signal = new AbortController().signal;
     native.constructed.mockClear();
@@ -114,16 +121,17 @@ describe('Host SSH window authorization', () => {
     const ready = Promise.withResolvers<boolean>();
     const preparing = Promise.withResolvers<void>();
     native.ready.mockImplementationOnce(() => { preparing.resolve(); return ready.promise; });
-    prewarmSshPassphraseWindow(window);
+    native.destroyed.mockClear();
     native.password.mockResolvedValueOnce('synthetic-passphrase');
     const first = runSshWindowRequest(window, phrase, signal);
     await preparing.promise;
     expect(native.shown).not.toHaveBeenCalled();
     ready.resolve(true);
     await expect(first).resolves.toBe('synthetic-passphrase');
+    expect(native.shown).toHaveBeenCalledOnce();
     expect(native.constructed).toHaveBeenLastCalledWith(expect.objectContaining({
       parent: window, modal: true, show: false,
-      webPreferences: expect.objectContaining({ sandbox: true, nodeIntegration: false, devTools: false }),
+      webPreferences: expect.objectContaining({ sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false }),
     }));
     const modal = native.window.mock.lastCall![0] as unknown as { webContents: unknown };
     expect(native.isolated).toHaveBeenCalledWith(modal.webContents, expect.any(String));
@@ -136,6 +144,7 @@ describe('Host SSH window authorization', () => {
     await started.promise;
     expect(native.constructed).toHaveBeenCalledTimes(1);
     source.emit('closed');
+    expect(native.destroyed).toHaveBeenCalledOnce();
     reply.resolve('late-fixture-passphrase');
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
