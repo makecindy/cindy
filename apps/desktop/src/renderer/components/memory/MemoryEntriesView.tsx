@@ -60,6 +60,7 @@ export interface MemoryEntriesSource {
   sharing?: {
     approved: ReadonlySet<string>;
     set(input: { filename: string; expectedUpdatedAt: string; shared: boolean }): Promise<void>;
+    refresh(): Promise<void>;
   };
 }
 
@@ -507,6 +508,7 @@ function MemoryDetail({
       if (isConflict(error)) {
         setChanged(true);
         setReload((value) => value + 1);
+        await source.sharing.refresh();
       } else {
         toast.error(t('bots.memory.saveFailed'));
       }

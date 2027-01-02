@@ -37,15 +37,22 @@ async function readParentRecord(ctx: WithStoreContext, filename: string): Promis
   throw new MemoryError('not-found', `memory not found: ${filename}`);
 }
 
+const separatorKey = (filename: string): string => filename.toLowerCase().replace(/[-_]+/g, '-');
+
+function findApproved(records: readonly MemoryRecord[], filename: string): MemoryRecord | undefined {
+  const exact = records.find((record) => record.filename === filename);
+  if (exact) return exact;
+  const loose = records.filter((record) => separatorKey(record.filename) === separatorKey(filename));
+  return loose.length === 1 ? loose[0] : undefined;
+}
+
 async function readRecord(
   ctx: WithStoreContext,
   filename: string,
   scope: ReadScopeName | undefined,
 ): Promise<{ record: MemoryRecord; scope: ReadScopeName }> {
   const fallback = { allowSeparatorFallback: true };
-  const approved = scope === 'project' || scope === 'parent'
-    ? undefined
-    : ctx.approvedUser.find((record) => record.filename === filename);
+  const approved = scope === 'project' || scope === 'parent' ? undefined : findApproved(ctx.approvedUser, filename);
   if (approved && scope === 'user') return { record: approved, scope: 'user' };
   if (scope === 'parent') {
     if (!ctx.parents.length) throw new MemoryError('invalid-scope', 'scope "parent" is unavailable in this task');

@@ -539,6 +539,16 @@ describe('MemoryEntriesPanel (Cindy memory)', () => {
     expect(entries.sharing).not.toHaveBeenCalled();
   });
 
+  it('reloads the approved set when switching hits a version conflict', async () => {
+    renderPanel(null);
+    await openDetail();
+    const sw = await screen.findByRole('switch', { name: 'settings.memory.entries.shareLabel' });
+    entries.setSharing.mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', BOT_MEMORY_CHANGED));
+    entries.sharing.mockClear();
+    fireEvent.click(sw);
+    await waitFor(() => expect(entries.sharing).toHaveBeenCalledTimes(1));
+  });
+
   it('keeps memories readable without the switch when the sharing state cannot be read', async () => {
     entries.sharing.mockRejectedValueOnce(new Error('unavailable'));
     renderPanel(null);

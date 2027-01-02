@@ -296,6 +296,18 @@ describe('cindy_memory projectOnly shared-provider isolation', () => {
     expect((await store.read('feedback_reply-style.md')).body).toBe('BODY_reply-style');
   });
 
+  it('finds an approved account entry when the name differs only by _ and -', async () => {
+    const store = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+    await store.write({ type: 'feedback', name: 'reply-style', title: 'reply-style', description: 'x', body: 'BODY_reply-style' });
+    const { frontmatter } = await store.read('feedback_reply-style.md');
+    await manager.setUserMemorySharing({
+      filename: 'feedback_reply-style.md', expectedUpdatedAt: frontmatter.updatedAt, shared: true,
+    });
+    const { registry } = setupRegistry();
+    const read = await registry.call('memory_read', { filename: 'feedback_reply_style.md', force: true });
+    expect(JSON.stringify(read)).toContain('BODY_reply-style');
+  });
+
   it('immediately revokes all memory and session_search calls when shared-provider trust is turned off', async () => {
     let trusted = true;
     const { registry } = setupRegistry({ allowed: () => trusted });

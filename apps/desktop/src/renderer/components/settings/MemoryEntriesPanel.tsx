@@ -153,6 +153,7 @@ export function MemoryEntriesPanel({
               ? {
                   sharing: {
                     approved,
+                    refresh: loadSharing,
                     set: async (input) => {
                       const reqOwner = getDataOwnerGeneration();
                       applySharing((await api().setSharing(input)).approved, reqOwner);
