@@ -166,37 +166,41 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
   if (parent.status !== 'active' || !scope) return { kind: 'list' };
   const cachedEntry = getCachedSideChats(deviceId, parent.id);
   const cachedHostIds = cachedEntry?.confirmedHostIds;
+  const initialConfirmationRevision = cachedEntry?.confirmedHostIdsRevision ?? 0;
   let hostIds: readonly string[] | undefined = cachedHostIds?.length || !remoteAvailable ? cachedHostIds : undefined;
   if (!hostIds && remoteAvailable) {
     try {
       const requestRevision = claimSideChatConfirmationRevision();
       const listedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
       const latestEntry = getCachedSideChats(deviceId, parent.id);
-      if (
-        latestEntry?.confirmedHostIds !== undefined
-        && (latestEntry.confirmedHostIdsRevision ?? 0) > requestRevision
-      ) {
-        if ((latestEntry.confirmedHostIds.length === 0) !== (listedIds.length === 0)) {
-          if (!isSideChatsCacheScopeCurrent(scope)) return { kind: 'list' };
-          const recheckRevision = claimSideChatConfirmationRevision();
-          const recheckedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
-          const postRecheckEntry = getCachedSideChats(deviceId, parent.id);
-          if (
-            postRecheckEntry?.confirmedHostIds !== undefined
-            && (postRecheckEntry.confirmedHostIdsRevision ?? 0) > recheckRevision
-          ) {
-            hostIds = postRecheckEntry.confirmedHostIds;
-          } else {
-            hostIds = recheckedIds;
-            putCachedSideChats(scope, deviceId, parent.id, {
-              confirmedHostIds: hostIds,
-              confirmedHostIdsRevision: recheckRevision,
-              count: Math.max(hostIds.length, postRecheckEntry?.count ?? 0),
-            });
-          }
+      const latestRevision = latestEntry?.confirmedHostIdsRevision ?? 0;
+      const shouldRecheck = latestEntry?.confirmedHostIds !== undefined && (
+        latestRevision > requestRevision
+          ? (latestEntry.confirmedHostIds.length === 0) !== (listedIds.length === 0)
+          : latestRevision > initialConfirmationRevision
+            && latestEntry.confirmedHostIds.length > 0
+            && listedIds.length === 0
+      );
+      if (shouldRecheck) {
+        if (!isSideChatsCacheScopeCurrent(scope)) return { kind: 'list' };
+        const recheckRevision = claimSideChatConfirmationRevision();
+        const recheckedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
+        const postRecheckEntry = getCachedSideChats(deviceId, parent.id);
+        if (
+          postRecheckEntry?.confirmedHostIds !== undefined
+          && (postRecheckEntry.confirmedHostIdsRevision ?? 0) > recheckRevision
+        ) {
+          hostIds = postRecheckEntry.confirmedHostIds;
         } else {
-          hostIds = latestEntry.confirmedHostIds;
+          hostIds = recheckedIds;
+          putCachedSideChats(scope, deviceId, parent.id, {
+            confirmedHostIds: hostIds,
+            confirmedHostIdsRevision: recheckRevision,
+            count: Math.max(hostIds.length, postRecheckEntry?.count ?? 0),
+          });
         }
+      } else if (latestEntry?.confirmedHostIds !== undefined && latestRevision > requestRevision) {
+        hostIds = latestEntry.confirmedHostIds;
       } else {
         hostIds = listedIds;
         if (cachedHostIds || latestEntry?.confirmedHostIds !== undefined) {
