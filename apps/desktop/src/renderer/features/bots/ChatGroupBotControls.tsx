@@ -1129,6 +1129,7 @@ export function RemoteGroupBotControls({
   const deviceLabel = deviceName.trim() || t('bots.cloud.unknownDevice');
   const canInvoke = typeof window.electronAPI.deviceLink?.invoke === 'function';
   const [support, setSupport] = useState<RemoteSupportState>('checking');
+  const [readFailedBotId, setReadFailedBotId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -1136,6 +1137,7 @@ export function RemoteGroupBotControls({
     const owner = getDataOwnerGeneration();
     let cancelled = false;
     setSupport('checking');
+    setReadFailedBotId(null);
     void (async () => {
       try {
         if (!(await hostDeclaresBotSettings(deviceId))) {
@@ -1186,16 +1188,17 @@ export function RemoteGroupBotControls({
     );
   }
 
-  if (support === 'ready') {
+  if (support === 'ready' && readFailedBotId !== effectiveBotId) {
+    const targetBotId = effectiveBotId;
     return (
       <ChatGroupBotControls
-        key={`${deviceId}:${effectiveBotId}`}
+        key={`${deviceId}:${targetBotId}`}
         group={group}
         member={member}
-        remoteTarget={{ deviceId, botId: effectiveBotId, deviceName: deviceLabel }}
+        remoteTarget={{ deviceId, botId: targetBotId, deviceName: deviceLabel }}
         disabled={disabled}
         onSettingsChanged={onSettingsChanged}
-        onReadError={() => setSupport('failed')}
+        onReadError={() => setReadFailedBotId(targetBotId)}
       />
     );
   }
@@ -1214,7 +1217,14 @@ export function RemoteGroupBotControls({
       <SettingsNotice
         tone="error"
         action={(
-          <Button variant="secondary" size="xs" onClick={() => setAttempt((value) => value + 1)}>
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => {
+              setReadFailedBotId(null);
+              setAttempt((value) => value + 1);
+            }}
+          >
             {t(`${K}.remoteRetry`)}
           </Button>
         )}

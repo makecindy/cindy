@@ -1916,3 +1916,62 @@ it('does not leak stale effort when picking a remote model group without an expl
   mocks.hostLocations = undefined;
   mocks.devicePluginEngines = new Map();
 });
+
+it('recovers remote group bot controls when effectiveBotId resolves from actor id to external bot id', async () => {
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
+      return { collections: [{ id: 'teammates', actions: [{ id: BOT_SETTINGS_ACTION_ID }] }] };
+    }
+    const req = args[0] as { resourceRef?: { id?: string }; input?: { op?: string } };
+    if (req.input?.op === 'caps') {
+      return { result: { ok: true, value: { version: 1, ops: ['caps', 'groupSettings.get', 'groupSettings.set', 'groupSettings.resumeGuests'] } } };
+    }
+    if (req.input?.op === 'groupSettings.get') {
+      if (req.resourceRef?.id === 'filo-actor') {
+        throw new Error('NOT_FOUND');
+      }
+      return {
+        result: {
+          ok: true,
+          value: {
+            settings: {
+              projectMode: 'follow', projectDir: null, modelRoute: null,
+              systemPrompt: '', allowGuestMemory: false, whoCanAsk: 'all', trustedMemberIds: [],
+              guestPermission: 'chat', idleGuestLimitEnabled: false, idleGuestLimitMax: 5,
+            },
+            runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+            effectiveProjectDir: '/repos/filo', availableProjects: [{ path: '/repos/filo', name: 'filo' }],
+          },
+        },
+      };
+    }
+    throw new Error(`unexpected ${channel}`);
+  });
+  window.electronAPI.deviceLink = { invoke } as unknown as typeof window.electronAPI.deviceLink;
+  mocks.deviceList = [{ deviceId: 'mac-studio', name: 'Mac Studio', online: true, remoteControlEnabled: true, isSelf: false }];
+  mocks.cloudActors = [];
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'filo-actor', botId: 'filo-actor', actorKind: 'bot', isOwned: true, homeDeviceId: 'mac-studio', name: 'Filo', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  const view = renderAt(data, 'companion:filo-actor');
+  await screen.findByTestId('remote-group-bot-controls-fallback');
+  mocks.cloudActors = [{ id: 'filo-actor', externalId: 'filo', homeDeviceId: 'mac-studio', online: true, name: 'Filo' }];
+  view.rerender(
+    <MemoryRouter initialEntries={['/groups/g1/settings?section=companion:filo-actor']}>
+      <ChatGroupSettings group={data} onBack={vi.fn()} />
+    </MemoryRouter>,
+  );
+  await screen.findByTestId('chat-group-bot-controls');
+  expect(invoke).toHaveBeenCalledWith(
+    'mac-studio',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({
+      resourceRef: expect.objectContaining({ id: 'filo' }),
+      input: expect.objectContaining({ op: 'groupSettings.get' }),
+    })],
+  );
+});
