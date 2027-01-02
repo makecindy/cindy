@@ -10187,6 +10187,7 @@ export function ChatInput({
                   extraDirsCount={
                     countUserExtraDirs(extraDirs ?? []) + countUserExtraDirs(writableDirs ?? [])
                   }
+                  extraDirs={[...(extraDirs ?? []), ...(writableDirs ?? [])]}
                   hasReferenceDirs={
                     !settingsLocked &&
                     (onExtraDirsChange !== undefined || onWritableDirsChange !== undefined)
