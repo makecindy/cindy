@@ -4826,6 +4826,26 @@ describe('Scheduler', () => {
     expect(omitScheduleRemoteSource('[REMOTE_AGENT_A]'.repeat(50_000))).toHaveLength(16 * 50_000);
   });
 
+  it.each([
+    ['AbortBench', 'schedule route unavailable: [REMOTE_AGENT_UNAVAILABLE] Cindy is updating on the remote computer.', 'failed'],
+    ['Office', 'schedule route unavailable: [REMOTE_AGENT_UNAVAILABLE] the remote turn was aborted', 'aborted'],
+  ] as const)('judges cancellation from the reason, not the source name %s', async (sourceName, reason, status) => {
+    const local = makeHarness({
+      runnerImpl: async () => {
+        throw new ScheduleRemoteSourceError(reason, sourceName);
+      },
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    await local.scheduler.tick();
+    const [run] = await local.scheduler.listRuns(sch.id);
+    expect(run.status).toBe(status);
+    expect(run.errorMsg).toBe(status === 'failed'
+      ? `${reason}\nSource: ${sourceName}`
+      : 'cancelled by user (schedule deleted or paused)');
+    expect(run.readAt === undefined).toBe(status === 'failed');
+  });
+
   it("script 任务失败消息含 'abort' 字样不误判成 aborted:记 failed 且照常重排(codex review 966)", async () => {
     const local = makeHarness({
       runnerImpl: async () => {

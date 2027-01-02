@@ -3899,7 +3899,7 @@ export class Scheduler extends EventEmitter {
   private wasRunAborted(schedule: Schedule, signal: AbortSignal, runError: string | undefined): boolean {
     if (signal.aborted) return true;
     if ((schedule.executionMode ?? 'agent') === 'script') return false;
-    return runError !== undefined && /abort/i.test(runError);
+    return runError !== undefined && /abort/i.test(omitScheduleRemoteSource(runError));
   }
 
   private registerInflight(scheduleId: string, runId: string, controller: AbortController): void {
