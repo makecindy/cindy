@@ -47,6 +47,12 @@ import {
 } from '@cindy/device-link';
 import { createLogger, maskPath } from './logger';
 import {
+  classifyUpdateApplyFailure,
+  classifyUpdateDownloadFailure,
+  recordUpdateOutcome,
+  stagePendingUpdate,
+} from './log-upload/outcomeDiagnosticsCore.js';
+import {
   readAutoUpdateSettings,
   isIdleAutoUpdateCustomized,
   readAutoUpdateSettingsState,
@@ -297,6 +303,7 @@ function formatLinuxProbeError(error: unknown, exePath: string): string {
 }
 
 function blockWindowsUpdaterForMissingRuntime(missingFiles: readonly string[]): false {
+  recordUpdateOutcome(classifyUpdateApplyFailure('runtime_missing', readyVersion));
   log.error(
     'Windows updater prerequisites missing (%s); keeping patch staged',
     missingFiles.join(', '),
@@ -1546,6 +1553,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         return 'idle';
       }
       log.info('Superseding download failed — rolling back to ready v%s', previousReadyVersion);
+      recordUpdateOutcome(classifyUpdateDownloadFailure(err instanceof DownloadError ? err.code : undefined, latestVersion));
       readyVersion = previousReadyVersion;
       readyFilePath = previousReadyFilePath;
       readyChannelEpoch = previousReadyChannelEpoch;
@@ -1554,6 +1562,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       return 'ready';
     }
 
+    recordUpdateOutcome(classifyUpdateDownloadFailure(err instanceof DownloadError ? err.code : undefined, latestVersion));
     lastDownloadProgress = undefined;
     downloadingVersion = undefined;
     broadcastUpdateProgress({
@@ -1580,6 +1589,7 @@ function keepsInterruptedMacRecord(reason: string): boolean {
 }
 
 function handleApplyFailure(reason: string): void {
+  recordUpdateOutcome(classifyUpdateApplyFailure(reason, readyVersion));
   cancelStartupUpdateMarkers();
   log.error('Update apply failed (reason=%s), notifying renderer', reason);
   if (!reason.startsWith('mac_handoff_') && !keepsInterruptedMacRecord(reason)) removePatchInfo();
@@ -1709,6 +1719,7 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
     settled = true;
     clearTimeout(spawnTimeout);
     child.unref();
+    stagePendingUpdate(readyVersion);
     forceQuit();
   });
 
@@ -1774,6 +1785,7 @@ async function executeUpdateMacOS(zipPath: string, applyAttempts: number | undef
     return;
   }
   prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
+  stagePendingUpdate(readyVersion);
   forceQuit();
 }
 
@@ -1989,6 +2001,7 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
     settled = true;
     clearTimeout(spawnTimeout);
     child.unref();
+    stagePendingUpdate(readyVersion);
     forceQuit();
   });
 
@@ -2041,6 +2054,7 @@ async function executeRelaunchUnguarded(
   isRelaunching = true;
 
   if (isMacAppTranslocated()) {
+    recordUpdateOutcome({ category: 'update-result', stage: 'replace', status: 'failed', code: 'UPDATE_TRANSLOCATED', targetVersion: readyVersion });
     log.error('macOS App Translocation detected — update cannot be applied from read-only path');
     isRelaunching = false;
     autoRelaunchInProgress = false;
@@ -2397,6 +2411,7 @@ export async function installBetaRelease(
   }
   preparedBetaRelease = undefined;
   discardBetaPatchAfterHandoff();
+  stagePendingUpdate(version);
   forceQuit();
 }
 

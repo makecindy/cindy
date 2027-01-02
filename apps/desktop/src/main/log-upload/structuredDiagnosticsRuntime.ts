@@ -7,6 +7,7 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import {
   STRUCTURED_DIAGNOSTICS_STATUS_CHANGE_CHANNEL,
   type CrashSummaryUploadResult,
+  type StructuredDiagnosticPreviewEvent,
   type StructuredDiagnosticsPreviewPayload,
   type StructuredDiagnosticsReceipt,
   type StructuredDiagnosticsStatusPayload,
@@ -22,6 +23,7 @@ import { createDiagnosticQueueFileStorage } from './diagnosticQueueFile';
 import { setStructuredDiagnosticRecorder } from './diagnosticSink';
 import {
   DiagnosticsUnavailableError,
+  PREVIEW_EVENT_LIMIT,
   STRUCTURED_DIAGNOSTICS_FILE_NAME,
   createStructuredDiagnosticsService,
   type AutoDiagnosticsPolicy,
@@ -37,6 +39,7 @@ export interface DesktopStructuredDiagnosticsOptions {
   resolveTarget(): LogUploadTarget | null;
   countPendingCrashMarkers(): number;
   onNetworkOnline(): void;
+  getExtraPreviewEvents?(): StructuredDiagnosticPreviewEvent[];
 }
 
 let service: StructuredDiagnosticsService | null = null;
@@ -168,7 +171,16 @@ function registerIpc(options: DesktopStructuredDiagnosticsOptions): void {
 
   ipcMain.handle('log-upload:diagnostics-preview', (event): StructuredDiagnosticsPreviewPayload | null => {
     assertTrustedAppRendererEvent(event);
-    return service?.preview() ?? null;
+    if (!service) return null;
+    const base = service.preview();
+    const extra = options.getExtraPreviewEvents?.() ?? [];
+    if (extra.length === 0) return base;
+    return {
+      ...base,
+      events: [...base.events, ...extra]
+        .sort((left, right) => right.ts - left.ts)
+        .slice(0, PREVIEW_EVENT_LIMIT),
+    };
   });
 
   ipcMain.handle('log-upload:diagnostics-send-crash-summary', async (event, raw: unknown): Promise<CrashSummaryUploadResult> => {

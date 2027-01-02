@@ -47,7 +47,7 @@ import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from 
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
-import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { installHandoverSwitch, installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { inspectUpdateChannelSettings } from './updateChannelStore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
@@ -359,7 +359,9 @@ async function startDesktop(): Promise<void> {
           await app.whenReady();
           safeStorage.isEncryptionAvailable();
         })).catch((error: unknown) => {
-          if (switching || handoverSwitch.abandon() === 'refused') throw error;
+          let stage: string | undefined;
+          try { stage = recoveryStage(error); } catch { }
+          if (switching || handoverSwitch.abandon(stage) === 'refused') throw error;
           handover.reject(error);
           return 'legacy' as const;
         });
@@ -537,6 +539,10 @@ async function startDesktop(): Promise<void> {
       ? t('profileHandover.SERVICE_UPDATE')
       : recoveryMessage(await resolveRestart(error, linuxPaths), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
     await showStartupErrorBox(app, dialog, message);
+    try {
+      installedHandoverSwitch()?.noteFailure(recoveryStage(error));
+    } catch {
+    }
     abort(1);
   }
   const occupied = new Set<string>();

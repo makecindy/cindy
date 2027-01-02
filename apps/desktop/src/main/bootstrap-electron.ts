@@ -12760,7 +12760,7 @@ async function initializeReadyDesktop(): Promise<void> {
     report: usageReporting.reportTokenUsage,
   }, hostClientMode);
   initLogUploadService();
-  initStructuredDiagnosticsService();
+  initStructuredDiagnosticsService({ hostClientMode });
   initCrashDiagnosisService(hostClientMode);
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {

@@ -59,11 +59,25 @@ import { submitPerformanceReport } from '../performance-trace/upload';
 import { readAutoDiagnosticsDefaultForDisplay } from './autoDiagnosticsDefault';
 import type { AutoDiagnosticsPolicy } from './structuredDiagnostics';
 import {
+  clearPendingOutcomeData,
+  initDesktopOutcomeDiagnostics,
+  noteOutcomeDiagnosticsAuthSettled,
+  notifyOutcomeDiagnosticsOnline,
+  previewDesktopOutcomeDiagnostics,
+  refreshOutcomeDiagnosticsPolicy,
+} from './outcomeDiagnosticsRuntime';
+import {
   getDesktopStructuredDiagnostics,
   initDesktopStructuredDiagnostics,
+  noteStructuredDiagnosticsAuthSettled as noteStructuredAuthSettled,
 } from './structuredDiagnosticsRuntime';
 
-export { noteStructuredDiagnosticsAuthSettled } from './structuredDiagnosticsRuntime';
+export { createPendingReportId, isOutcomeDiagnosticsEnabledNow } from './outcomeDiagnosticsRuntime';
+
+export function noteStructuredDiagnosticsAuthSettled(): void {
+  noteStructuredAuthSettled();
+  noteOutcomeDiagnosticsAuthSettled();
+}
 
 const log = createLogger('log-upload');
 
@@ -550,6 +564,7 @@ async function attemptCrashBackfill(trigger: 'startup' | 'retry' | 'online'): Pr
 }
 
 export function notifyCrashBackfillNetworkOnline(): void {
+  notifyOutcomeDiagnosticsOnline();
   if (!crashBackfillAwaitingRetry || crashBackfillRunning) return;
   void attemptCrashBackfill('online');
 }
@@ -580,9 +595,10 @@ function refreshStructuredDiagnosticsPolicy(): void {
   } catch (err) {
     log.warn('refresh structured diagnostics policy failed (non-fatal)', err);
   }
+  refreshOutcomeDiagnosticsPolicy();
 }
 
-export function initStructuredDiagnosticsService(): void {
+export function initStructuredDiagnosticsService(options?: { hostClientMode?: boolean }): void {
   try {
     initDesktopStructuredDiagnostics({
       evaluatePolicy: evaluateAutoDiagnosticsPolicy,
@@ -590,9 +606,19 @@ export function initStructuredDiagnosticsService(): void {
       resolveTarget: currentTarget,
       countPendingCrashMarkers: () => ensureMarkerStore().countPending(),
       onNetworkOnline: notifyCrashBackfillNetworkOnline,
+      getExtraPreviewEvents: previewDesktopOutcomeDiagnostics,
     });
   } catch (err) {
     log.warn('structured diagnostics init failed (non-fatal)', err);
+  }
+  try {
+    initDesktopOutcomeDiagnostics({
+      evaluatePolicy: evaluateAutoDiagnosticsPolicy,
+      resolveTarget: currentTarget,
+      hostClientMode: options?.hostClientMode === true,
+    });
+  } catch (err) {
+    log.warn('outcome diagnostics init failed (non-fatal)', err);
   }
 }
 
@@ -643,6 +669,7 @@ export function initLogUploadService(): void {
     }
     if (!enabled) {
       clearCrashBackfillRetry();
+      clearPendingOutcomeData();
       const removed = ensureMarkerStore().clearAll();
       if (removed > 0) {
         log.info(`crash auto-upload disabled — cleared ${removed} pending marker(s)`);
@@ -665,6 +692,7 @@ export function initLogUploadService(): void {
     try {
       if (!isCrashAutoUploadEnabled()) {
         clearCrashBackfillRetry();
+        clearPendingOutcomeData();
         ensureMarkerStore().clearAll();
       }
     } catch (err) {
