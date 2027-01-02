@@ -41,6 +41,7 @@ const listHarness = vi.hoisted(() => {
   let mvcp: MvcpProp = undefined;
   let viewportHeight = 800;
   let headerHeight = 0;
+  let footerHeight = 0;
   let scrollOffset = 0;
   let ignoreScrollFromMVCP = false;
   let ignoreMvcpTimer: ReturnType<typeof setTimeout> | null = null;
@@ -55,7 +56,7 @@ const listHarness = vi.hoisted(() => {
   let scrollToIndexCount = 0;
 
   const sizeOf = (item: MobileMessageRenderItem) => sizes.get(item.key) ?? 100;
-  const contentHeight = () => headerHeight + data.reduce((sum, item) => sum + sizeOf(item), 0);
+  const contentHeight = () => headerHeight + data.reduce((sum, item) => sum + sizeOf(item), 0) + footerHeight;
   const positionAtIndex = (index: number): number | undefined => {
     if (index < 0 || index >= data.length) return undefined;
     let offset = 0;
@@ -171,6 +172,7 @@ const listHarness = vi.hoisted(() => {
       mvcp = undefined;
       viewportHeight = 800;
       headerHeight = 0;
+      footerHeight = 0;
       scrollOffset = 0;
       unreported = 0;
       recycledRow = undefined;
@@ -209,8 +211,9 @@ const listHarness = vi.hoisted(() => {
         contentWidth: props.extraData?.contentWidth,
       });
     },
-    emitMetrics() {
-      latestProps?.onMetricsChange?.({ headerSize: headerHeight, footerSize: 0 });
+    emitMetrics(nextFooterHeight = footerHeight) {
+      footerHeight = nextFooterHeight;
+      latestProps?.onMetricsChange?.({ headerSize: headerHeight, footerSize: footerHeight });
     },
     sizes,
     textRuns,
@@ -848,6 +851,42 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
       view.unmount();
       onRender.mockRestore();
     }
+  });
+
+  it('lands at the same final offset as scrollToEnd when the footer height arrives asynchronously', async () => {
+    platformState.os = 'ios';
+    const items = makeLongReplies();
+    const runPath = async (opensAtMessage: boolean) => {
+      listHarness.reset();
+      const view = await mountRenderer(MessageRenderer, {
+        items, scrollResetKey: opensAtMessage ? 'async-footer-ref' : 'async-footer-fast',
+        contentBottomInset: 0, queueFooter: createElement('div'), opensAtMessage,
+      });
+      try {
+        act(() => { vi.advanceTimersByTime(64); });
+        const beforeFooter = listHarness.offsetY;
+        act(() => {
+          listHarness.emitMetrics(40);
+          vi.advanceTimersByTime(64);
+        });
+        return {
+          beforeFooter,
+          afterFooter: listHarness.offsetY,
+          scrollToEndCount: listHarness.scrollToEndCount,
+          scrollToIndexCount: listHarness.scrollToIndexCount,
+        };
+      } finally {
+        view.unmount();
+      }
+    };
+    const reference = await runPath(true);
+    const opened = await runPath(false);
+    expect([reference.scrollToEndCount, reference.scrollToIndexCount]).toEqual([1, 0]);
+    expect(opened.scrollToEndCount).toBe(0);
+    expect(opened.scrollToIndexCount).toBeGreaterThan(0);
+    expect(opened.beforeFooter).toBe(items.length * 100 - 800);
+    expect(opened.afterFooter).toBe(items.length * 100 + 40 - 800);
+    expect(opened.afterFooter).toBe(reference.afterFooter);
   });
 
   it.each([

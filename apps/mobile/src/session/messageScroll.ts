@@ -1162,13 +1162,13 @@ export function estimateMobileEntryRowHeight(items: readonly MobileMessageRender
 export function seekMobileMessageListEnd(
   list: Pick<LegendListRef, 'getState' | 'scrollToEnd' | 'scrollToIndex'> | null,
   animated: boolean,
-  trailing: { bottomPadding: number; footerSize: number },
+  bottomPadding: number,
 ): Promise<void> | undefined {
   const state = list?.getState();
   const index = (state?.data?.length ?? 0) - 1;
   const nothingMeasured = state?.sizes instanceof Map && state.sizes.size === 0;
   if (!list || animated || index < 0 || !nothingMeasured) return list?.scrollToEnd({ animated });
   return list.scrollToIndex({
-    animated, index, viewPosition: 1, viewOffset: -trailing.bottomPadding - trailing.footerSize,
+    animated, index, viewPosition: 1, viewOffset: -bottomPadding,
   });
 }

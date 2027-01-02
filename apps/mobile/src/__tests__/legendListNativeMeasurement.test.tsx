@@ -448,10 +448,9 @@ it.each([undefined, 'thread'])('keeps one budget while the same data set keeps u
 const longReply = (key: string) => ({ key, type: 'message', message: { kind: 'assistant', body: '一段会折行的正文。\n'.repeat(60) } }) as unknown as MobileMessageRenderItem;
 
 it.each([
-  ['top-aligned', false, false, 0],
-  ['bottom-aligned with a footer', true, true, 40],
-  ['bottom-aligned with a footer nobody has reported yet', true, true, 0],
-])('opens a long %s history on its last reply without rendering the oldest ones', async (_name, alignItemsAtEnd, footer, footerSize) => {
+  ['top-aligned', false, false],
+  ['bottom-aligned with a footer', true, true],
+])('opens a long %s history on its last reply without rendering the oldest ones', async (_name, alignItemsAtEnd, footer) => {
   const replies = Array.from({ length: 30 }, (_, index) => `reply${index}`);
   const { LegendList } = await vi.importActual<typeof import('@legendapp/list/react-native')>(nativeEntry);
   const open = async (seek: () => void) => {
@@ -468,15 +467,20 @@ it.each([
     }
     await act(async () => { root.render(el(History, { key: String(seek) })); });
     await advance(1_000);
-    return { rendered, pastEnd: native.offset - (list.current!.getState().contentLength - native.viewport) };
+    const state = list.current!.getState();
+    const maxOffset = Math.max(0, state.contentLength - native.viewport);
+    const clampedOffset = Math.min(native.offset, maxOffset);
+    const lastRowBottom = state.positionAtIndex(replies.length - 1)! + heightOf('reply29') - clampedOffset;
+    return { rendered, pastEnd: native.offset - maxOffset, trailingBelowLastRow: native.viewport - lastRowBottom };
   };
   const reference = await open(() => { void list.current!.scrollToEnd({ animated: false }); });
-  const opened = await open(() => { void seekMobileMessageListEnd(list.current, false, { bottomPadding: 24, footerSize }); });
+  const opened = await open(() => { void seekMobileMessageListEnd(list.current, false, 24); });
   expect(reference.rendered).toContain('reply0');
   expect([...opened.rendered].map(row => Number(row.slice(5))).sort((a, b) => a - b)[0]).toBeGreaterThanOrEqual(26);
   expect(opened.rendered).toContain('reply29');
-  expect(reference.pastEnd).toBe(footer ? 40 : 0);
-  expect(opened.pastEnd).toBe(footerSize);
+  expect(opened.pastEnd).toBe(0);
+  expect(opened.trailingBelowLastRow).toBe(reference.trailingBelowLastRow);
+  expect(opened.trailingBelowLastRow).toBe(24 + (footer ? 40 : 0));
   expect(failures).toEqual([]);
 });
 
@@ -485,7 +489,7 @@ it('leaves later jumps to the end to the list once a row has been measured', asy
   const handle = list.current!;
   const scrollToEnd = vi.fn(async () => {});
   const scrollToIndex = vi.fn(async () => {});
-  const seek = () => seekMobileMessageListEnd({ getState: handle.getState, scrollToEnd, scrollToIndex }, false, { bottomPadding: 0, footerSize: 0 });
+  const seek = () => seekMobileMessageListEnd({ getState: handle.getState, scrollToEnd, scrollToIndex }, false, 0);
   await layoutRows(['b']);
   expect(handle.getState().sizes.size).toBeGreaterThan(0);
   await seek();
@@ -555,7 +559,7 @@ describe.each([400, 800])('with %i points rendered ahead', drawDistance => {
   it('fills the screen when a history opened on long replies later jumps to short rows', async () => {
     const opened = await openHistory(shortRowsBetweenLongReplies, drawDistance,
       estimateMobileEntryRowHeight(shortRowsBetweenLongReplies.map(messageOf)),
-      () => seekMobileMessageListEnd(list.current, false, { bottomPadding: 0, footerSize: 0 }));
+      () => seekMobileMessageListEnd(list.current, false, 0));
     for (let index = 0; index < 50; index++) await frame();
     expect(pastEnd()).toBe(0);
     await opened.jump(25);
@@ -574,7 +578,7 @@ describe.each([400, 800])('with %i points rendered ahead', drawDistance => {
     ['less than one screen', rowsOf(60, 3, 'only')],
   ])('opens %s at the end with the screen full from the moment it lands', async (_name, rows) => {
     const opened = await openHistory(rows, drawDistance, estimateMobileEntryRowHeight(rows.map(messageOf)),
-      () => seekMobileMessageListEnd(list.current, false, { bottomPadding: 0, footerSize: 0 }));
+      () => seekMobileMessageListEnd(list.current, false, 0));
     const frames: number[] = [];
     for (let index = 0; index < 30; index++) { await frame(); if (opened.landed.length === 1) frames.push(blankHeight()); }
     expect(frames.length).toBeGreaterThan(0);

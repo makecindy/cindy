@@ -1798,9 +1798,7 @@ export function MessageRenderer(incomingProps: {
         seekEnd: (animated) => {
           markProgrammaticScroll(animated);
           if (opensAwayFromEndRef.current) return listRef.current?.scrollToEnd({ animated });
-          return seekMobileMessageListEnd(listRef.current, animated, {
-            bottomPadding: listBottomPaddingRef.current, footerSize: listMetricsRef.current.footerSize,
-          });
+          return seekMobileMessageListEnd(listRef.current, animated, listBottomPaddingRef.current);
         },
         correctOffset: (offset) => {
           markProgrammaticScroll(false);
@@ -4278,9 +4276,15 @@ export function MessageRenderer(incomingProps: {
   ]);
 
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
+    const previousFooterSize = listMetricsRef.current.footerSize;
     listMetricsRef.current = metrics;
     reconcileReopeningAnchor();
-    if (!readingOlderRef.current) return;
+    if (!readingOlderRef.current) {
+      if (metrics.footerSize !== previousFooterSize) {
+        getTailFollower().contentChanged();
+      }
+      return;
+    }
     const transaction = historyPrependTransactionRef.current;
     if (!transaction) return;
     if (
@@ -4290,7 +4294,7 @@ export function MessageRenderer(incomingProps: {
     ) {
       scheduleHistoryAnchorRestore(transaction.generation);
     }
-  }, [reconcileReopeningAnchor, scheduleHistoryAnchorRestore]);
+  }, [getTailFollower, reconcileReopeningAnchor, scheduleHistoryAnchorRestore]);
 
   const holdForOpenDisclosure = useCallback(() => {
     if (nearBottomRef.current) disclosureFollowSuspendedRef.current = true;
