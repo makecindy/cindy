@@ -795,4 +795,38 @@ describe('atomic SKILL.md writes', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('rejects non-regular stat target before calling writeFile or rename', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-nonregular-'));
+    try {
+      const skillDir = path.join(botSkillsDir(dir, 'bot_a'), 'nonreg');
+      await fs.mkdir(skillDir, { recursive: true });
+      const filePath = path.join(skillDir, 'SKILL.md');
+      await fs.writeFile(filePath, '---\nname: nonreg\ndescription: ok\n---\norig\n', 'utf8');
+      const origStat = fs.stat.bind(fs);
+      const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (target, opts) => {
+        const res = await origStat(target, opts as never);
+        if (String(target) === filePath) {
+          return Object.assign(Object.create(Object.getPrototypeOf(res)), res, { isFile: () => false });
+        }
+        return res;
+      });
+      const writeSpy = vi.spyOn(fs, 'writeFile');
+      const renameSpy = vi.spyOn(fs, 'rename');
+      try {
+        await expect(
+          saveBotSkillSource(dir, 'bot_a', 'nonreg', '---\nname: nonreg\ndescription: new\n---\nbad\n'),
+        ).rejects.toMatchObject({ errorCode: 'INVALID_ARGS' });
+        expect(writeSpy).not.toHaveBeenCalledWith(filePath, expect.anything(), expect.anything());
+        expect(renameSpy).not.toHaveBeenCalled();
+      } finally {
+        renameSpy.mockRestore();
+        writeSpy.mockRestore();
+        statSpy.mockRestore();
+      }
+      expect(await fs.readFile(filePath, 'utf8')).toContain('orig');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

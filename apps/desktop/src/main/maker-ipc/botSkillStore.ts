@@ -215,6 +215,7 @@ async function writeSkillFileAtomic(filePath: string, content: string): Promise<
   let target = filePath;
   let existingMode: number | undefined;
   let writeInPlace = false;
+  let nonRegular = false;
   try {
     const linkStat = await fs.lstat(filePath);
     if (linkStat.isSymbolicLink()) {
@@ -227,7 +228,9 @@ async function writeSkillFileAtomic(filePath: string, content: string): Promise<
     }
     if (!writeInPlace) {
       const targetStat = await fs.stat(target);
-      if (!targetStat.isFile() || targetStat.nlink > 1) {
+      if (!targetStat.isFile()) {
+        nonRegular = true;
+      } else if (targetStat.nlink > 1) {
         writeInPlace = true;
       } else {
         existingMode = targetStat.mode & 0o777;
@@ -235,6 +238,9 @@ async function writeSkillFileAtomic(filePath: string, content: string): Promise<
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  if (nonRegular) {
+    throw new BotSkillStoreError('INVALID_ARGS', 'Skill entrypoint is not a regular file');
   }
   if (writeInPlace) {
     await fs.writeFile(target, content, 'utf8');
