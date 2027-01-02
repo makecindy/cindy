@@ -1,7 +1,10 @@
-import { readBotGroupThreadShareCard, type BotGroupMessageView, type BotGroupThreadSummary, type BotGroupThreadUnread } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupMessageView, BotGroupThreadSummary, BotGroupThreadUnread } from '@cindy/maker-shared/botGroupChat';
 import { describeBotGroupThreadRootFallback, extractBotGroupThreadCodeRefsFromMessages } from '@cindy/maker-shared/botGroupPresentation';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
-import { chatMediaNames, type Member, type Message, type Snapshot } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
+import {
+  chatMediaNames, hasGroupThreadReplyHydrationHint, isStandaloneGroupTopicRoot,
+  resolveGroupThreadSummaryLocked, type Member, type Message, type Snapshot,
+} from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { threadPreviewText, type createThreadProjection } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import {
   THREAD_INDEX_CACHE_MAX_DELETED_ROOTS, THREAD_INDEX_CACHE_MAX_ENTRIES, THREAD_INDEX_CACHE_VERSION,
@@ -247,13 +250,7 @@ export function createHostThreadIndex(ports: {
       if (!existing || (m.revision ?? 0) >= (existing.revision ?? 0)) map.set(m.id, m);
     };
     const isTopicMode = s.room.chat_mode === 'topic';
-    const isStandaloneTopicRoot = (m: Message) =>
-      !m.threadRootId && !m.deleted && m.origin !== 'system' && m.origin !== 'integration'
-      && !readBotGroupThreadShareCard(m)
-      && !m.content.some(block =>
-        block.type === 'card'
-        && (block.namespace === 'cindy.plan' || block.namespace === 'cindy.group-notice' || block.namespace === 'cindy.local-history'),
-      );
+    const isStandaloneTopicRoot = isStandaloneGroupTopicRoot;
     for (const m of known) {
       if (m.threadRootId) {
         if (m.deleted) {
@@ -319,8 +316,13 @@ export function createHostThreadIndex(ports: {
       const liveReplies = repliesByRoot.get(rootId);
       const liveCount = liveReplies?.size ?? 0;
       const cached = cachedEntries[rootId];
-      const hasReplyHint = followed.has(rootId)
-        || (root ? (readSeqByRoot.get(rootId) ?? 0n) > BigInt(root.seq) : priorityRootIds.has(rootId));
+      const hasReplyHint = hasGroupThreadReplyHydrationHint({
+        rootId,
+        rootSeq: root?.seq,
+        followedRootIds: followed,
+        readSeqByRoot,
+        priorityRootIds,
+      });
       if (root && (root.replyCount ?? 0) === 0 && liveCount === 0 && !hasReplyHint && (!cached || (!cached.dirty && cached.summary.replyCount === 0))) return false;
       if (cached?.dirty) return true;
       if (cached && cached.summary.replyCount > 0 && !cached.summary.lastReply) return true;
@@ -420,9 +422,10 @@ export function createHostThreadIndex(ports: {
         : canMerge
           ? (minSnapshotSeq !== null && minSnapshotSeq <= cachedSeq ? Math.max(cached.hydratedReplyCount + unseenCount, root?.replyCount ?? 0, replies.length) : cached.hydratedReplyCount + unseenCount)
           : replies.length;
+      const summaryLocked = resolveGroupThreadSummaryLocked(root, cached?.summary.locked);
       const summary: BotGroupThreadSummary = {
         rootId, rootAuthorName, rootAuthorBotId,
-        ...(root ? { locked: Boolean(root.locked) } : cached?.summary.locked !== undefined ? { locked: cached.summary.locked } : {}),
+        ...(summaryLocked !== undefined ? { locked: summaryLocked } : {}),
         rootText: root ? (rootPlainText || rootFallback?.text || '') : (cached?.summary.rootText ?? ''),
         ...(rootKind ? { rootKind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),

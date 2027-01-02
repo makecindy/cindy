@@ -12,9 +12,9 @@ import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
   applyActorChangedEvent, attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatOperationId as operationId, chatMediaNames, createChatGroupProjection, displayText,
-  createChatGroupManagement, groupActionInput,
-  isGroupRoom, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
-  readChatMessages, readChatRooms, readChatSnapshot, type Actor, type Member, type Message, type Room, type Snapshot,
+  createChatGroupManagement, groupActionInput, hasGroupThreadReplyHydrationHint,
+  isGroupRoom, isStandaloneGroupTopicRoot, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
+  readChatMessages, readChatRooms, readChatSnapshot, resolveGroupThreadSummaryLocked, type Actor, type Member, type Message, type Room, type Snapshot,
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { chatWorkBackoffMs, createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
@@ -2570,13 +2570,7 @@ function createChatServer(
       if (!existing || (m.revision ?? 0) >= (existing.revision ?? 0)) map.set(m.id, m);
     };
     const isTopicMode = s.room.chat_mode === 'topic';
-    const isStandaloneTopicRoot = (m: Message) =>
-      !m.threadRootId && !m.deleted && m.origin !== 'system' && m.origin !== 'integration'
-      && !readBotGroupThreadShareCard(m)
-      && !m.content.some(block =>
-        block.type === 'card'
-        && (block.namespace === 'cindy.plan' || block.namespace === 'cindy.group-notice' || block.namespace === 'cindy.local-history'),
-      );
+    const isStandaloneTopicRoot = isStandaloneGroupTopicRoot;
     for (const m of known) {
       if (m.threadRootId) {
         if (m.deleted) {
@@ -2658,9 +2652,14 @@ function createChatServer(
       const liveReplies = repliesByRoot.get(rootId);
       const liveCount = liveReplies?.size ?? 0;
       const cached = cachedEntries[rootId];
-      const hasReplyHint = mentionRootIds.has(rootId)
-        || followed.has(rootId)
-        || (root ? (readSeqByRoot.get(rootId) ?? 0n) > BigInt(root.seq) : priorityRootIds.has(rootId));
+      const hasReplyHint = hasGroupThreadReplyHydrationHint({
+        rootId,
+        rootSeq: root?.seq,
+        followedRootIds: followed,
+        mentionRootIds,
+        readSeqByRoot,
+        priorityRootIds,
+      });
       if (root && (root.replyCount ?? 0) === 0 && liveCount === 0 && !hasReplyHint && (!cached || (!cached.dirty && cached.summary.replyCount === 0))) return false;
       if (cached?.dirty) return true;
       if (cached && cached.summary.replyCount > 0 && !cached.summary.lastReply) return true;
@@ -2757,9 +2756,10 @@ function createChatServer(
         : canMerge
           ? (minSnapshotSeq !== null && minSnapshotSeq <= cachedSeq ? Math.max(cached.hydratedReplyCount + unseenCount, root?.replyCount ?? 0, replies.length) : cached.hydratedReplyCount + unseenCount)
           : replies.length;
+      const summaryLocked = resolveGroupThreadSummaryLocked(root, cached?.summary.locked);
       const summary: BotGroupThreadSummary = {
         rootId, rootAuthorName, rootAuthorBotId,
-        ...(root ? { locked: Boolean(root.locked) } : cached?.summary.locked !== undefined ? { locked: cached.summary.locked } : {}),
+        ...(summaryLocked !== undefined ? { locked: summaryLocked } : {}),
         rootText: root ? (rootPlainText || rootFallback?.text || '') : (cached?.summary.rootText ?? ''),
         ...(rootKind ? { rootKind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
