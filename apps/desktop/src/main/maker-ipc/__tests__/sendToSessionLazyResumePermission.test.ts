@@ -4623,11 +4623,11 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       const removedWorktrees: string[] = [];
       let currentOwner: Record<string, unknown> = { owner: 'account-A' };
       const cancelProvisioning = vi.fn();
-      let duringRemoveGuard: {
+      const duringRemoveGuards: Array<{
         assertWriteAllowedPassed: boolean;
         assertWriteError: unknown;
         canRemoveResult: boolean | undefined;
-      } | null = null;
+      }> = [];
       const removeWorktreeForSession = vi.fn(
         async (
           id: string,
@@ -4644,7 +4644,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
               assertWriteError = error;
             }
             const canRemoveResult = await options?.canRemove?.();
-            duringRemoveGuard = { assertWriteAllowedPassed, assertWriteError, canRemoveResult };
+            duringRemoveGuards.push({ assertWriteAllowedPassed, assertWriteError, canRemoveResult });
             return;
           }
           removedWorktrees.push(id);
@@ -4727,11 +4727,12 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         expect(removeWorktreeForSession).not.toHaveBeenCalled();
       } else {
         expect(removeWorktreeForSession).toHaveBeenCalledTimes(1);
-        expect(duringRemoveGuard).not.toBeNull();
-        expect(duringRemoveGuard?.assertWriteAllowedPassed).toBe(false);
-        expect(duringRemoveGuard?.assertWriteError).toBeInstanceOf(Error);
-        expect((duringRemoveGuard?.assertWriteError as Error).message).toContain('worktree cleanup owner changed');
-        expect(duringRemoveGuard?.canRemoveResult).toBe(false);
+        expect(duringRemoveGuards).toHaveLength(1);
+        const [guard] = duringRemoveGuards;
+        expect(guard?.assertWriteAllowedPassed).toBe(false);
+        expect(guard?.assertWriteError).toBeInstanceOf(Error);
+        expect((guard?.assertWriteError as Error).message).toContain('worktree cleanup owner changed');
+        expect(guard?.canRemoveResult).toBe(false);
       }
     },
   );
