@@ -16,6 +16,8 @@ vi.mock('../../maker-host/subscription-account-auth.js', () => ({
 vi.mock('../../maker-host/grok-oauth-login.desktop.js', () => ({
   hasGrokOAuthLogin: (id: string) => state.tokens.has(id),
   getGrokAccessToken: async (id: string) => state.tokens.get(id),
+  getGrokOAuthCredentialGeneration: () => 1,
+  isGrokRenewalPending: () => false,
   grokAccountIdentity: (id: string) => `identity-${id}`,
 }));
 vi.mock('../../maker-host/provider-route.js', () => ({
@@ -100,5 +102,24 @@ describe('subscription provider quota isolation', () => {
     resolve({ updatedAt: 4 });
     await settle();
     expect(broadcast).not.toHaveBeenCalledWith(id, expect.objectContaining({ updatedAt: 4 }));
+  });
+  it('xai cacheOnly returns cached snapshot without triggering a live fetch', async () => {
+    const id = 'xai-cache-only';
+    state.tokens.set(id, 'test-token-cache');
+    state.fetchXai.mockResolvedValue({ updatedAt: 9, creditUsagePercent: 18 });
+    expect(await readSubscriptionAccountUsage(id, { cacheOnly: true })).toBeNull();
+    await settle();
+    expect(state.fetchXai).not.toHaveBeenCalled();
+
+    await readSubscriptionAccountUsage(id);
+    await settle();
+    expect(state.fetchXai).toHaveBeenCalledTimes(1);
+    expect(await readSubscriptionAccountUsage(id, { cacheOnly: true })).toMatchObject({ updatedAt: 9 });
+    await settle();
+    expect(state.fetchXai).toHaveBeenCalledTimes(1);
+
+    state.tokens.delete(id);
+    expect(await readSubscriptionAccountUsage(id, { cacheOnly: true })).toBeNull();
+    expect(state.fetchXai).toHaveBeenCalledTimes(1);
   });
 });

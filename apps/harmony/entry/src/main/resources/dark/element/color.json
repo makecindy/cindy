@@ -1,5 +1,9 @@
 {
   "color": [
+    { "name": "accessible_done", "value": "#56B4E9" },
+    { "name": "accessible_running", "value": "#F0AD49" },
+    { "name": "accessible_error", "value": "#EC91BF" },
+    { "name": "accessible_awaiting", "value": "#8BD6CA" },
     { "name": "group_mention_text", "value": "#93C5FD" },
     {
       "name": "splash",

@@ -160,7 +160,7 @@ describe('completed unread handoff file', () => {
     });
 
     it('collects pending questions per session, skipping one that cannot be read and keeping tasks run elsewhere', () => {
-      const session = (id: string, over: Record<string, unknown> = {}, questions = [{ status: 'pending' }]) => ({
+      const session = (id: string, over: Record<string, unknown> = {}, questions: unknown[] = [{ status: 'pending', request_id: `q-${id}` }]) => ({
         id, agentKind: 'codex', getStatus: () => 'active', manageAsyncUserQuestions: () => ({ questions }), ...over,
       });
       expect(collectPendingAsyncQuestions([
@@ -171,10 +171,42 @@ describe('completed unread handoff file', () => {
         session('remote-host', { remoteHostId: 'host-1' }),
         session('remote-device', { agentDeviceId: 'device-1' }),
       ] as unknown as Parameters<typeof collectPendingAsyncQuestions>[0], () => 120)).toEqual([
-        { sessionId: 'local', minutes: 120 },
-        { sessionId: 'remote-host', minutes: 0 },
-        { sessionId: 'remote-device', minutes: 0 },
+        { sessionId: 'local', minutes: 120, questions: [] },
+        { sessionId: 'remote-host', minutes: 0, questions: [] },
+        { sessionId: 'remote-device', minutes: 0, questions: [] },
       ]);
+    });
+
+    it('records the exact card of every pending question it can identify, without the question text', () => {
+      const session = (id: string, questions: unknown[]) => ({
+        id, agentKind: 'codex', getStatus: () => 'active', manageAsyncUserQuestions: () => ({ questions }),
+      });
+      const persisted = new Map([['s1:q1', 'card-1'], ['s1:q2', 'card-2']]);
+      expect(collectPendingAsyncQuestions([
+        session('s1', [
+          { status: 'pending', request_id: 'q1', question: 'Which week?' },
+          { status: 'answer_in_flight', request_id: 'q3' },
+          { status: 'pending', request_id: 'q2' },
+          { status: 'pending', request_id: 'unpersisted' },
+        ]),
+      ] as unknown as Parameters<typeof collectPendingAsyncQuestions>[0], () => 120, (sessionId, requestId) => persisted.get(`${sessionId}:${requestId}`)))
+        .toEqual([{ sessionId: 's1', minutes: 120, questions: [{ clientId: 'card-1', requestId: 'q1' }, { clientId: 'card-2', requestId: 'q2' }] }]);
+    });
+
+    it('writes card ids with their original deadlines and drops malformed or ended cards on read', () => {
+      const dir = userData();
+      const cards = [
+        { clientId: 'card-1', requestId: 'q1', until: NOW + 60_000 },
+        { clientId: 'card-2', requestId: 'q2', until: NOW + 120_000 },
+      ];
+      writeCompletedUnreadHandoff(dir, 'owner-a', [], [{ sessionId: 's1', until: NOW + 120_000, questions: cards }]);
+      expect(readFileSync(handoffFile(dir), 'utf8')).not.toContain('Which week?');
+      expect(takeUnreadHandoff(dir, 'owner-a', NOW).awaitingQuestions).toEqual([{ sessionId: 's1', until: NOW + 120_000, questions: cards }]);
+      writeRaw(dir, JSON.stringify({ version: 1, entries: [], awaitingQuestions: [{ sessionId: 's1', until: NOW + 120_000, questions: [
+        cards[0], { clientId: 'card-ended', requestId: 'q3', until: NOW }, { clientId: '', requestId: 'q4', until: NOW + 1 },
+        { clientId: 'card-5', requestId: 'q5', until: 'later' }, { clientId: 'card-far', requestId: 'q6', until: NOW + DAY + 1 }, null,
+      ] }] }));
+      expect(takeUnreadHandoff(dir, 'owner-a', NOW).awaitingQuestions).toEqual([{ sessionId: 's1', until: NOW + 120_000, questions: [cards[0]] }]);
     });
   });
 });

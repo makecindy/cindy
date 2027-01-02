@@ -225,6 +225,94 @@ describe('composerDraft protocol', () => {
       updatedAt: 456,
     });
   });
+
+  it('round-trips image annotation strokes, crop marks, and image size while stripping invalid or non-image annotations', () => {
+    const strokes = [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+      { kind: 'text' as const, ink: 'blue' as const, size: 2 as const, text: 'mask', points: [{ x: 0.3, y: 0.3 }] },
+      { kind: 'crop' as const, points: [{ x: 0.1, y: 0.1 }, { x: 0.8, y: 0.8 }] },
+    ];
+    const imageSize = { width: 1200, height: 800 };
+    const mutation = parseComposerDraftMutation({
+      op: 'addAttachment',
+      sessionKey: 'sess-annot',
+      attachment: {
+        id: 'att-img',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: VALID_BLOB,
+        annotationStrokes: [
+          { kind: 'pen', ink: 'red', size: 1, points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+          strokes[1],
+          strokes[2],
+        ],
+        annotationImageSize: imageSize,
+      },
+    });
+    expect(mutation).toMatchObject({
+      op: 'addAttachment',
+      attachment: {
+        id: 'att-img',
+        annotationStrokes: strokes,
+        annotationImageSize: imageSize,
+      },
+    });
+
+    const record = parseComposerDraftRecord({
+      sessionKey: 'sess-annot',
+      text: '',
+      attachments: [
+        {
+          id: 'att-img',
+          name: 'shot.png',
+          mimeType: 'image/png',
+          size: 1024,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: VALID_BLOB,
+          annotationStrokes: strokes,
+          annotationImageSize: imageSize,
+          addedAt: 1000,
+        },
+        {
+          id: 'att-pdf',
+          name: 'doc.pdf',
+          mimeType: 'application/pdf',
+          size: 2048,
+          ext: '.pdf',
+          category: 'pdf',
+          stagedPath: '/tmp/doc.pdf',
+          annotationStrokes: strokes,
+          annotationImageSize: imageSize,
+          addedAt: 1001,
+        },
+        {
+          id: 'att-bad-marks',
+          name: 'shot2.png',
+          mimeType: 'image/png',
+          size: 512,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: VALID_BLOB,
+          annotationStrokes: [{ kind: 'future-kind', points: [{ x: 0, y: 0 }] }],
+          annotationImageSize: { width: -1, height: 0 },
+          addedAt: 1002,
+        },
+      ],
+      revision: 1,
+      updatedAt: 1002,
+    });
+    expect(record?.attachments).toHaveLength(3);
+    expect(record?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    expect(record?.attachments[0]?.annotationImageSize).toEqual(imageSize);
+    expect(record?.attachments[1]?.annotationStrokes).toBeUndefined();
+    expect(record?.attachments[1]?.annotationImageSize).toBeUndefined();
+    expect(record?.attachments[2]?.annotationStrokes).toBeUndefined();
+    expect(record?.attachments[2]?.annotationImageSize).toBeUndefined();
+  });
 });
 
 describe('composer draft unsupported peer verdicts', () => {
@@ -260,5 +348,113 @@ describe('composer draft unsupported peer verdicts', () => {
     expect(peers.has('peer-43')).toBe(false);
     expect(peers.has('peer-44')).toBe(true);
     expect(peers.has('peer-299')).toBe(true);
+  });
+
+  it('parses optional browserComments on draft records and setBrowserComments mutations', () => {
+    const blobUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+    const sampleComment = {
+      id: 'bc-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/app',
+      target: {
+        kind: 'element' as const,
+        point: { x: 100, y: 200 },
+        viewport: { width: 1440, height: 900 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Submit',
+        targetRole: 'button',
+        targetSelector: '#submit',
+        targetPath: 'html > body > button',
+        nearbyText: 'Form',
+        themeVariant: 'dark' as const,
+        designBaseline: {
+          styles: { color: 'rgb(0, 0, 0)' },
+          editableText: 'Submit',
+          provenance: { color: '.btn' },
+        },
+        markerNumber: 1,
+      },
+      comment: 'increase contrast',
+      screenshot: {
+        id: 'shot-1',
+        name: 'browser-comment-1.png',
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: blobUrl,
+        base64: 'IGNORED_INLINE_DATA',
+        addedAt: 1000,
+      },
+      styleChanges: [{ property: 'color', previousValue: 'rgb(0, 0, 0)', value: '#ffffff' }],
+    };
+
+    const parsedMutation = parseComposerDraftMutation({
+      op: 'setBrowserComments',
+      sessionKey: 'sess-bc',
+      browserComments: [sampleComment],
+      baseRevision: 1,
+      updatedAt: 2000,
+    });
+    expect(parsedMutation).toMatchObject({
+      op: 'setBrowserComments',
+      sessionKey: 'sess-bc',
+      baseRevision: 1,
+      updatedAt: 2000,
+    });
+    if (parsedMutation?.op === 'setBrowserComments') {
+      expect(parsedMutation.browserComments).toHaveLength(1);
+      expect(parsedMutation.browserComments[0]?.screenshot.mediaUrl).toBe(blobUrl);
+      expect('base64' in parsedMutation.browserComments[0]!.screenshot).toBe(false);
+    }
+
+    const emptyMutation = parseComposerDraftMutation({
+      op: 'setBrowserComments',
+      sessionKey: 'sess-bc',
+      browserComments: [],
+    });
+    expect(emptyMutation).toEqual({
+      op: 'setBrowserComments',
+      sessionKey: 'sess-bc',
+      browserComments: [],
+    });
+
+    const recordWithNonBlobUrl = parseComposerDraftRecord({
+      sessionKey: 'sess-bc',
+      text: 'hello',
+      attachments: [],
+      browserComments: [
+        {
+          ...sampleComment,
+          screenshot: {
+            ...sampleComment.screenshot,
+            mediaUrl: 'data:image/png;base64,AAAA',
+          },
+        },
+      ],
+      revision: 2,
+      updatedAt: 3000,
+    });
+    expect(recordWithNonBlobUrl?.browserComments?.[0]?.screenshot.mediaUrl).toBeUndefined();
+
+    const legacyRecord = parseComposerDraftRecord({
+      sessionKey: 'sess-legacy',
+      text: 'legacy',
+      attachments: [],
+      revision: 1,
+      updatedAt: 1000,
+    });
+    expect(legacyRecord?.browserComments).toBeUndefined();
+
+    expect(
+      parseComposerDraftMutation({
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc',
+        browserComments: [{ ...sampleComment, comment: 'x'.repeat(300_000) }],
+      }),
+    ).toBeNull();
   });
 });

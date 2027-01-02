@@ -1446,6 +1446,42 @@ it('moves only the team card ahead of folded work and keeps it below the user me
   }
 });
 
+it('keeps a team card below a running Agent as deferred reads arrive', async () => {
+  const sessionId = sid();
+  vi.mocked(window.electronAPI.localDb.messages.historyView).mockImplementation(async id => ({
+    version: 1, items: projectHistoryView(rowsBySession.get(id) ?? [], true, true), hasMore: false, nextCursor: null,
+  }));
+  persist(dbMessage(sessionId, 'lead-prompt', 'Inspect files', '2026-09-28T00:00:00.000Z', 'user'));
+  persist({
+    ...dbMessage(sessionId, 'agent', '', '2026-09-28T00:00:00.500Z', 'tool_use'),
+    content: { toolName: 'Agent', input: { description: 'Inspect files' }, toolUseId: 'agent' },
+    toolUseId: 'agent',
+  });
+  const read = (toolUseId: string, createdAt: string) => persist({
+    ...dbMessage(sessionId, toolUseId, '', createdAt, 'tool_use'),
+    content: { toolName: 'Read', input: { file_path: toolUseId }, toolUseId },
+    toolUseId, agentMeta: { parentUuid: 'agent' },
+  });
+  read('first.txt', '2026-09-28T00:00:00.700Z');
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const cardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'team', createdAt: '2026-09-28T00:00:01.000Z',
+    });
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', 'task-agent', cardId]);
+    read('second.txt', '2026-09-28T00:00:02.000Z');
+    await getRemoteHistoryView(sessionId)!.refresh();
+    await flush();
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', 'task-agent', cardId]);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+  }
+});
+
 it('puts a team card before overlapping folded work and restores the tool order when expanded', async () => {
   const sessionId = sid();
   persist(dbMessage(sessionId, 'lead-prompt', 'Read two files', '2026-09-28T00:00:00.000Z', 'user'));
@@ -1482,6 +1518,10 @@ it('puts a team card before overlapping folded work and restores the tool order 
     await view.loadDetails(summary);
     await flush();
     expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', 'work', cardId, 'work', 'finished']);
+
+    view.setExpanded(summary.key, false);
+    await flush();
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', cardId, 'work', 'finished']);
   } finally {
     leave();
     makerChatStore.purgeSession(sessionId);

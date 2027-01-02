@@ -5,6 +5,8 @@ export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
+export const TURN_OUTCOME_UNKNOWN_REASON = 'send-outcome-unknown';
+export const TURN_OUTCOME_UNKNOWN_MESSAGE = '[REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE] This message may already have run. Check for changes before sending it again.';
 export const CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE =
   'The safety policy blocked the original response. Claude Code tried a fallback model, but the provider could not serve it (model_not_found).';
 
@@ -301,6 +303,12 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
 
 export const ACP_SOURCE_UNAVAILABLE_MESSAGE = 'The current model source is unavailable.';
 
+export const ACP_MCP_SETUP_FAILED_CODE = 'ACP_MCP_SETUP_FAILED';
+
+export function isAcpMcpSetupErrorMessage(message: string): boolean {
+  return /(?:^|: Error: )(?:(?:Error|AcpRpcError):\s*)?(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|agent-start-failed):\s*)?(?:AcpRpcError:\s*)?ACP session\/new failed \(-32603\): \[ACP_MCP_SETUP_FAILED\] MCP server "/.test(message);
+}
+
 export function isAcpSourceUnavailableError(message: string, reason?: unknown): boolean {
   return reason === 'provider_auth_or_access' && message.trim() === ACP_SOURCE_UNAVAILABLE_MESSAGE;
 }
@@ -360,12 +368,24 @@ export function isAcpModelNotOfferedStartupError(message: string): boolean {
   return detail === ACP_MODEL_NOT_OFFERED_MESSAGE || /^The agent does not offer model "[^"\r\n]+"$/.test(detail ?? '');
 }
 
+export const ACP_SPEED_UNAVAILABLE_CODE = '[ACP_SPEED_UNAVAILABLE]';
+
+export const ACP_SPEED_NOT_OFFERED_MESSAGE = `${ACP_SPEED_UNAVAILABLE_CODE} The plugin engine does not offer`;
+
+export function isAcpSpeedNotOfferedError(message: string): boolean {
+  return message.includes(ACP_SPEED_NOT_OFFERED_MESSAGE);
+}
+
+export function isAcpSpeedUnavailableError(message: string): boolean {
+  return message.includes(ACP_SPEED_UNAVAILABLE_CODE);
+}
+
 export function isAcpSignInRequiredStartupError(message: string): boolean {
   return message.trimEnd().endsWith(ACP_SIGN_IN_REQUIRED_MESSAGE);
 }
 
 export function isProviderSafetyRefusalError(message: string, reason?: unknown): boolean {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return false;
   if (reason === PROVIDER_SAFETY_REFUSAL_REASON || message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return true;
   if (!message) return false;
   const sample = message.length > 64_000 ? message.slice(0, 64_000) : message;
@@ -402,6 +422,7 @@ export function redactSensitiveText(input: string): string {
 }
 
 export const ACP_ACTION_REQUIRED_REASON = 'acp-action-required';
+export const ACP_POLICY_REFUSAL_REASON = 'acp-policy-refusal';
 
 export interface AcpActionRequiredDetails {
   userMessages?: Record<string, string>;
@@ -847,7 +868,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
-const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'quotaUnreadable', 'tight', 'noVision']);
 
 export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
   return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
@@ -910,12 +931,15 @@ export function providerGroupCoolingModel(value: unknown): string | undefined {
   return model && redactSensitiveText(model) === model ? model : undefined;
 }
 
+const CLAUDE_AUTH_FAILURE_LEAD_RE = /^Failed to authenticate\.\s+(?=API Error\b)/;
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string; model?: string }) => string,
   locale?: string,
 ): string | null {
-  const parsed = parseAgentErrorCode(message);
+  const parsed = parseAgentErrorCode(message)
+    ?? parseAgentErrorCode(unwrapUpstreamErrorBody(message.trim().replace(CLAUDE_AUTH_FAILURE_LEAD_RE, '')));
   switch (parsed?.code) {
     case 'REMOTE_AGENT_GROUP_COOLING': {
       const model = providerGroupCoolingModel(/(?:^|\n)model=([^\r\n]{1,512})(?:\n|$)/.exec(parsed.fallback)?.[1]);

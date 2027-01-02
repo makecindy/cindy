@@ -161,6 +161,10 @@ const effortControlSource = ts.transpileModule(
    return (${pageCallbacks.get('composerEffortShortcut')})();`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
+const isCurrentComposerTaskSource = ts.transpileModule(
+  `return (${pageCallbacks.get('isCurrentComposerTask')});`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
 
 const account = (providerId: string) => ({ agentKind: 'codex' as const, providerId, model: 'gpt-6' });
 const mergedTask = {
@@ -179,7 +183,7 @@ function effortControl(state: Record<string, unknown> = {}) {
   const applied = vi.fn(async () => true);
   const env = {
     canConfigureSessionModel: true, composerSelectedSourceDisconnected: false, t: (key: string) => key,
-    sessionId: 'task', currentSession: { model: 'gpt-6' }, maker: {}, showTransientNotice: vi.fn(),
+    sessionId: 'task', deviceId: 'mac', isCurrentComposerTask: () => true, currentSession: { model: 'gpt-6' }, maker: {}, showTransientNotice: vi.fn(),
     composerDisplaySession: { providerId: 'account-a', model: 'gpt-6', effort: 'medium' },
     composerDisplayAgentKind: 'codex', composerActiveSourceProvider: { id: 'account-a' },
     composerCatalogModel: { efforts: ['medium', 'high'], supportsFastMode: true },
@@ -189,8 +193,8 @@ function effortControl(state: Record<string, unknown> = {}) {
     activeSessionModelGroupBinding: null, sessionHostModelGroupsPayload: null,
     composerPluginEngine: null, pluginEngineTask: false, pluginEngineSwitchIntent: null,
     pluginEngineTargetIsRemote: false, pluginEngineTargetId: null,
-    runControlAction: applied, writeSessionAgentSwitchIntent: applied, selectComposerPluginEngine: applied,
-    updatePendingRouteDeferredEffort: applied,
+    stableRunControlAction: applied, stableWriteSessionAgentSwitchIntent: applied, stableSelectComposerPluginEngine: applied,
+    stableUpdatePendingRouteDeferredEffort: applied,
     resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL, isModelSetSuperseded, rememberModelChoice,
     remoteAgentModelMemoryFor: otherComputerMemory.remoteAgentModelMemoryFor,
     sessionModelMemory: makeSessionModelMemory('mac', send),
@@ -247,6 +251,34 @@ describe('the effort and speed control beside the input box', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['the running model', {}],
+    ['a model picked for the next message', { agentSwitchIntent: { targetAgentKind: 'codex' } }],
+    ['a merged model picked for the next message', { pendingMergedSourceInfo: { efforts: ['medium', 'high'], effortLabel: '', source: null } }],
+    ['a plugin engine model', { composerPluginEngine: { modelId: 'gemini', engine: { providerId: 'acp-plugin:agy', models: [{ id: 'gemini', efforts: ['low', 'high'] }] } } }],
+    ['a custom route', { activeSessionModelGroupBinding: { selection: { type: 'route', id: 'mine' } }, activeManagedRouteQuickEffort: { efforts: ['medium', 'high'], effort: 'medium' } }],
+  ])('does nothing for %s once the page shows another task or computer', async (_name, state) => {
+    const isShowing = (deviceId: string, sessionId: string) => new Function(
+      'deviceId', 'sessionId', isCurrentComposerTaskSource,
+    )(deviceId, sessionId) as (deviceId: string, sessionId: string) => boolean;
+    for (const [showing, applies] of [[isShowing('mac', 'next-task'), false], [isShowing('studio', 'task'), false], [isShowing('mac', 'task'), true]] as const) {
+      const apply = vi.fn(async () => true);
+      const follow = vi.fn();
+      const { control } = effortControl({
+        stableRunControlAction: apply, stableWriteSessionAgentSwitchIntent: apply,
+        stableSelectComposerPluginEngine: apply, stableUpdatePendingRouteDeferredEffort: apply,
+        ...state, isCurrentComposerTask: showing,
+        ...('activeManagedRouteQuickEffort' in state
+          ? { activeManagedRouteQuickEffort: { ...state.activeManagedRouteQuickEffort, onChange: apply, customOption: { label: 'Follow the route', onSelect: follow } } } : {}),
+      });
+      expect(await control.onEffortChange('high')).toBe(applies);
+      expect(await control.speed?.onChange(true) ?? applies).toBe(applies);
+      expect(apply.mock.calls.length > 0).toBe(applies);
+      control.followOption?.onSelect();
+      expect(follow.mock.calls.length > 0).toBe(applies && Boolean(control.followOption));
+    }
+  });
+
   it('remembers a plugin engine model', async () => {
     const { control } = effortControl({
       composerPluginEngine: {
@@ -259,7 +291,7 @@ describe('the effort and speed control beside the input box', () => {
   });
 
   it.each([
-    ['the computer did not apply it', { runControlAction: async () => false }],
+    ['the computer did not apply it', { stableRunControlAction: async () => false }],
     ['a custom route runs the task', customRouteTask],
   ])('remembers nothing when %s', async (_name, state) => {
     const { control, send } = effortControl(state);

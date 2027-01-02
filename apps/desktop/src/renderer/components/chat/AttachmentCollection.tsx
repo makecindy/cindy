@@ -47,7 +47,9 @@ export function AttachmentCollectionPreview({
   const fileContext = useChatSessionFile();
   const [origin] = useState(fileContext);
   const beforeLeave = useRef<((leave: () => void) => void) | null>(null);
-  const item = items[index]!;
+  const snapshot = items[index]!;
+  const latest = openingItems.find((next) => next.id === snapshot.id);
+  const item = latest?.image ? { ...snapshot, image: latest.image } : snapshot;
   const closing = useRef(false);
   const close = () => {
     closing.current = true;

@@ -1,3 +1,5 @@
+import { RelaySettings } from './relaySettings';
+import { ComputerSettings } from './computerSettings';
 import { DictionaryView } from './workspace';
 
 export interface OnlineHostItem {
@@ -63,6 +65,14 @@ export interface ProviderShareRequest {
   pairingCode: string;
 }
 
+export function shareExpiry(locale: string, remaining: number): string;
+
+export interface UnusedShareLink {
+  linkId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface ProviderShareItem {
   deviceId: string;
   deviceName: string;
@@ -70,6 +80,7 @@ export interface ProviderShareItem {
   providerId: string;
   providerName: string;
   status: string;
+  links: UnusedShareLink[];
   members: ProviderShareMember[];
   requests: ProviderShareRequest[];
 }
@@ -90,7 +101,7 @@ export interface ShareableProvider {
 export interface ShareableProviderPickResult { current: boolean; providers: ShareableProvider[]; error: string; }
 export interface ShareableProviderLinkResult { current: boolean; link: string; error: string; }
 export interface ProviderShareLinkEffects {
-  onLink?: (link: string) => void;
+  onLink?: (link: string, expiresAt: number) => void;
   copyLink?: (link: string) => Promise<void>;
   onCopied?: () => void;
   refresh?: () => Promise<void>;
@@ -114,6 +125,8 @@ export interface DiagnosticRow {
 }
 
 export class SettingsService {
+  readonly relays: RelaySettings;
+  computerSettings(): ComputerSettings;
   onlineHosts(): OnlineHostItem[];
   pairedDesktopVersions(): OnlineHostItem[];
   mutateVoiceDictionary(hostId: string, input: DictionaryMutation): Promise<DictionaryView>;
@@ -126,8 +139,12 @@ export class SettingsService {
   listShareableProviders(deviceId: string): Promise<ShareableProvider[]>;
   createProviderSharePicker(): ProviderSharePicker;
   createProviderShareLink(deviceId: string, providerId: string): Promise<ShareLinkResult>;
+  revokeProviderShareLink(deviceId: string, linkId: string): Promise<void>;
   decideProviderShareRequest(deviceId: string, requestId: string, decision: 'approve' | 'reject'): Promise<void>;
   updateProviderShareMember(deviceId: string, shareId: string, memberId: string, action: 'pause-member' | 'resume-member' | 'remove-member'): Promise<void>;
   diagnosticSummary(): DiagnosticRow[];
+  setDiagnostics(enabled: boolean): void;
+  diagnosticLog(): string;
+  clearDiagnostics(): void;
   clearLocalCache(): Promise<void>;
 }

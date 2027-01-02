@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { TgCallbackQuery } from '../api.js';
 import { buildCardPayload, parseCallbackQuery } from '../components.js';
+import { stripTelegramHtmlTags } from '../markdown.js';
 
 describe('buildCardPayload', () => {
   it('标题加粗 + 按钮生成 callback_data', () => {
@@ -93,5 +94,32 @@ describe('parseCallbackQuery', () => {
 
   it('过期/未知 callback_data 返回 null', () => {
     expect(parseCallbackQuery(query('private', 'r:gone'))).toBeNull();
+  });
+});
+
+describe('授权卡片完整、原样显示命令', () => {
+  it.each([
+    'rm -rf **/dist/** && python tools/__main__.py',
+    'echo `cat token.txt` "[done]($(date))"',
+    'cat <<E\n```\n**a** `b` <b>c</b>\n```\nE',
+    "printf '```x```' && echo **y** `z`",
+  ])('卡片和处理后的卡片都原样显示命令 %#', (command) => {
+    const body = `**Params**\n\`\`\`\n${command}\n\`\`\``;
+    const verbatim = { text: command, full: command };
+    const shown = (text: string) =>
+      stripTelegramHtmlTags(buildCardPayload({ title: 'T', body: text, buttons: [], verbatim }).html);
+    expect(shown(body)).toBe(`T\n\nParams\n${command}`);
+    expect(shown(`${body}\n\n**Allowed**`)).toBe(`T\n\nParams\n${command}\n\nAllowed`);
+  });
+
+  it('保留代码块语言, 说明文字照常排版', () => {
+    const { html } = buildCardPayload({
+      body: '**Note**\n\n```json\n{"a": "<b>"}\n```\n\n_x_ **y**',
+      buttons: [],
+      verbatim: { text: '{"a": "<b>"}', full: '{"a": "<b>"}' },
+    });
+    expect(html).toBe(
+      '<b>Note</b>\n\n<pre><code class="language-json">{"a": "&lt;b&gt;"}</code></pre>\n\n_x_ <b>y</b>',
+    );
   });
 });

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { mobileRowIndexForItemKey } from '@/session/companionSilentTurns';
 import { MOBILE_FOCUS_SETTLE_MAX_MS } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 import {
@@ -31,15 +32,24 @@ function callback(marker: string, bindings: Record<string, unknown>) {
   return new Function(...Object.keys(bindings), `${compiled}; return callback;`)(...Object.values(bindings));
 }
 const ref = <T>(current: T) => ({ current });
+function awaitingMessages(listData: unknown[], syncingWhileEmpty: boolean): boolean {
+  let value = '';
+  (function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'awaitingMessages') value = node.initializer!.getText(source);
+    ts.forEachChild(node, visit);
+  })(source);
+  return new Function('listData', 'syncingWhileEmpty', `return ${value};`)(listData, syncingWhileEmpty);
+}
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
     historyPositioning: true, companion: false, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
+    setSilentTurnsRevealedAtRef: { current: vi.fn() }, mobileRowIndexForItemKey,
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
-    Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
+    Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300, SILENT_TURN_FOLD_RENDER_MS: 100,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
     anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
@@ -74,6 +84,40 @@ function fixture(focused: string | null = null, saved?: object) {
 }
 
 describe('message entry lifecycle', () => {
+  it.each([
+    ['waits for the first messages of a task that is still loading', true, false],
+    ['lets the sidebar go at once in a task that has no messages', false, true],
+  ])('%s', (_name, syncingWhileEmpty, releasedWhileEmpty) => {
+    const releaseYieldingHome = vi.fn(), hide = vi.fn(), stop = vi.fn(), trackShownBody = vi.fn(() => hide);
+    let ready = () => false;
+    const releaseYieldingHomeWhen = (check: () => boolean) => {
+      ready = check;
+      if (check()) releaseYieldingHome();
+      return stop;
+    };
+    const show = (listData: unknown[], opening: Record<string, unknown> = {}) => callback('trackShownBody()', {
+      historyActive: true, historyPositioning: true, listRevealed: true, reopeningAnchorRef: ref(null), releaseYieldingHomeWhen, trackShownBody,
+      awaitingMessages: awaitingMessages(listData, syncingWhileEmpty), ...opening,
+    })();
+    show([]);
+    expect(releaseYieldingHome).toHaveBeenCalledTimes(releasedWhileEmpty ? 1 : 0);
+    expect(trackShownBody).toHaveBeenCalledTimes(releasedWhileEmpty ? 1 : 0);
+    releaseYieldingHome.mockClear();
+    for (const hidden of ['historyActive', 'historyPositioning', 'listRevealed']) expect(show([{ key: 'latest' }], { [hidden]: false })).toBeUndefined();
+    const reopeningAnchorRef = ref<object | null>({ anchor: { key: 'latest' } });
+    const leave = show([{ key: 'latest' }], { reopeningAnchorRef });
+    expect(releaseYieldingHome).not.toHaveBeenCalled();
+    expect(ready()).toBe(false);
+    reopeningAnchorRef.current = null;
+    expect(ready()).toBe(true);
+    hide.mockClear();
+    stop.mockClear();
+    leave();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(hide).toHaveBeenCalledOnce();
+    show([{ key: 'latest' }]);
+    expect(releaseYieldingHome).toHaveBeenCalledOnce();
+  });
   it('does not consume initial bookmark positioning while the history is hidden', () => {
     const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
     h.bindings.historyPositioning = false;
@@ -220,13 +264,11 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     const disclosure = {
       nearBottomRef: nearBottom,
       previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
-      disclosureResizePendingRef: ref(new Map<string, boolean>()),
-      disclosureUnmeasuredRef: ref(new Set<string>()),
+      disclosureResizePendingRef: ref(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>()),
       disclosureViewportRef: ref(null),
     };
     const bindings = {
       ...disclosure,
-      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
       scrollMetricsRef: metrics, readingOlderRef: readingOlder,
       focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),

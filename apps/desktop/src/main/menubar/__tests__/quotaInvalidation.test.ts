@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => ({
   providerCustomName: false,
   applyDraftRoute: vi.fn(),
   connectivity: new Set<(signal: DeviceLinkConnectivitySignal) => void>(),
-  settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, deviceLink: false, listDevices: vi.fn(), remoteInvoke: vi.fn(),
+  settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, saveRefused: false, deviceLink: false, listDevices: vi.fn(), remoteInvoke: vi.fn(),
 }));
 vi.mock('electron', () => ({
   app: mocks.app, ipcMain: { on: vi.fn(), removeListener: vi.fn() },
@@ -154,7 +154,10 @@ vi.mock('../../usageBroadcaster.js', () => ({
     return () => { mocks.usageListeners.delete(listener); };
   },
 }));
-vi.mock('../settingsStore.js', () => ({ readMenubarSettings: () => ({ ...DEFAULT_MENUBAR_SETTINGS, ...mocks.settings }), writeMenubarSettings: (value: object) => ({ ...DEFAULT_MENUBAR_SETTINGS, ...value }) }));
+vi.mock('../settingsStore.js', () => ({ readMenubarSettings: () => ({ ...DEFAULT_MENUBAR_SETTINGS, ...mocks.settings }), writeMenubarSettings: (value: object) => {
+  if (mocks.saveRefused) throw new Error('menubar settings were unreadable when this change was prepared');
+  return { ...DEFAULT_MENUBAR_SETTINGS, ...value };
+} }));
 vi.mock('../MacMenubarNativeHost.js', () => ({ MacMenubarNativeHost: class {
   constructor(options: { onMessage: (message: MenubarHelperMessage) => void }) { mocks.onHelperMessage = options.onMessage; }
   resetFailure() {} prepare() {} suspend() {} stop() {} publish(view: unknown) { mocks.publish(view); }
@@ -528,6 +531,7 @@ it('coalesces plugin model evidence notifications into one overview and widget u
   try {
     await vi.advanceTimersByTimeAsync(0);
     expect(overview.latest()?.view.sources[0]).toMatchObject({ id: providerId, value: '91' });
+    expect(mocks.pluginPoolRead).toHaveBeenLastCalledWith(providerId, undefined, { background: true });
     const readsBefore = mocks.pluginPoolRead.mock.calls.length;
     mocks.pluginQuotaModels = ['orion-sonnet'];
     for (let i = 0; i < 3; i++) for (const notify of mocks.pluginQuotaModelListeners) notify();
@@ -536,6 +540,12 @@ it('coalesces plugin model evidence notifications into one overview and widget u
     expect(view?.sources[0]).toMatchObject({ id: providerId, value: '21' });
     expect(view && buildUsageWidgetSnapshot(view, Date.now(), () => null)?.sources[0]).toMatchObject({ id: providerId, value: '21' });
     expect(mocks.pluginPoolRead).toHaveBeenCalledTimes(readsBefore + 1);
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.pluginPoolRead).toHaveBeenLastCalledWith(providerId, undefined, false);
+    overview.refresh(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.pluginPoolRead).toHaveBeenLastCalledWith(providerId, undefined, true);
   } finally { stop(); }
   expect(mocks.pluginQuotaModelListeners.size).toBe(0);
 });
@@ -1009,6 +1019,8 @@ it('never serves a build read for the previous account', async () => {
     expect(await next).not.toBe(old);
   } finally {
     mocks.auth.dataOwnerId = 'owner';
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    getQuotaOverviewService().acquire()();
   }
 });
 
@@ -1124,6 +1136,40 @@ it.each([{ lowAlert: false }, { lowAlert: true }])('a closed hover card reads fo
   expect(await readsDuring(0)).toBeGreaterThan(0);
   panel.handle({ type: 'panel', open: false });
   expect(await readsDuring(30 * 60_000) > 0).toBe(lowAlert);
+  panel.stop();
+});
+
+it('puts the panel back to the saved options when a change cannot be saved', async () => {
+  mocks.settings = { lowAlert: false };
+  overview = new QuotaOverviewService();
+  mocks.collect.mockImplementation(async () => emptyMenubarInputs(Date.now(), 'Fixture'));
+  const publish = vi.fn();
+  const panel = new QuotaPanelController({ publish, open() {} }, { openNewTask() {}, overview });
+  panel.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const saved = panel.view;
+  expect(saved).not.toBeNull();
+  vi.spyOn(overview, 'updateSettings').mockImplementation(() => { throw new Error('menubar settings file is unreadable'); });
+  publish.mockClear();
+  expect(() => panel.handle({ type: 'settings', patch: { currency: 'USD' } })).not.toThrow();
+  expect(publish).toHaveBeenCalledExactlyOnceWith(saved);
+  panel.stop();
+});
+
+it('shows the saved options after a refused change, so trying again does not save the defaults over them', async () => {
+  overview = new QuotaOverviewService();
+  mocks.collect.mockImplementation(async () => emptyMenubarInputs(Date.now(), 'Fixture'));
+  const panel = new QuotaPanelController({ publish() {}, open() {} }, { openNewTask() {}, overview });
+  panel.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel.view?.settings.hidden).toEqual([]);
+
+  mocks.settings = { hidden: ['gemini'] };
+  mocks.saveRefused = true;
+  panel.handle({ type: 'settings', patch: { hidden: ['codex'] } });
+  mocks.saveRefused = false;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel.view?.settings.hidden).toEqual(['gemini']);
   panel.stop();
 });
 
@@ -1301,6 +1347,103 @@ it.each(['logout', 'owner', 'session-invalidated'])('clears the presented share 
     expect(JSON.stringify(mocks.publish.mock.lastCall?.[0])).not.toContain('Private sharer');
   } finally {
     finishOverview?.(collected);
+    service.stop();
+    releaseBoundary?.();
+  }
+});
+
+function prepareAccountSwitchPanel() {
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.balanceFetch.mockImplementation(async () => creditUsageFixture('7'));
+  mocks.sharedRead.mockImplementation(async () => ({ version: 1, capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: Date.now(), balance: null,
+      windows: [{ kind: 'week', remainingPercent: 82, resetsAt: Date.now() + 60 * 60_000, windowMinutes: 10080, label: null }] }] },
+  }));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+}
+const presentedSourceIds = () => (mocks.publish.mock.lastCall?.[0] as MenubarView).sources.map(source => source.id).sort();
+
+it.each(['idle', 'usage-changed', 'collecting'])('restores the original account quota as soon as a failed account switch rolls back (%s)', async during => {
+  prepareAccountSwitchPanel();
+  const service = new MenubarService({ openNewTask() {}, overview });
+  let releaseBoundary: (() => void) | undefined;
+  try {
+    service.init();
+    await vi.advanceTimersByTimeAsync(0);
+    const original = presentedSourceIds();
+    expect(original).toEqual(['cindy', 'share:share-one']);
+
+    let finishCollect: (() => void) | undefined;
+    if (during === 'collecting') {
+      mocks.collect.mockImplementationOnce(async () => {
+        await new Promise<void>(done => { finishCollect = done; });
+        return emptyMenubarInputs(Date.now(), 'Fixture');
+      });
+      overview.rebuildSoon();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    releaseBoundary = beginAppSessionBoundary();
+    expect(presentedSourceIds()).toEqual([]);
+    if (during === 'usage-changed') for (const listener of mocks.usageListeners) listener();
+    finishCollect?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(presentedSourceIds()).toEqual([]);
+
+    const collects = mocks.collect.mock.calls.length;
+    releaseBoundary();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(presentedSourceIds()).toEqual(original);
+    expect(mocks.collect).toHaveBeenCalledTimes(collects + 1);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(presentedSourceIds()).toEqual(original);
+    expect(mocks.collect).toHaveBeenCalledTimes(collects + 1);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+  } finally {
+    service.stop();
+    releaseBoundary?.();
+  }
+});
+
+it('reads the new account once after a successful switch and keeps serving its cached quota', async () => {
+  prepareAccountSwitchPanel();
+  const service = new MenubarService({ openNewTask() {}, overview });
+  let releaseBoundary: (() => void) | undefined;
+  try {
+    service.init();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    releaseBoundary = beginAppSessionBoundary();
+    mocks.auth.dataOwnerId = 'other';
+    mocks.auth.ownerGeneration++;
+    releaseBoundary();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(presentedSourceIds()).toEqual([]);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+
+    mocks.balanceFetch.mockImplementation(async () => creditUsageFixture('3'));
+    for (const changed of [...mocks.authListeners]) changed({ isAuthenticated: true });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(presentedSourceIds()).toEqual(['cindy', 'share:share-one']);
+    expect(overview.latest()).toMatchObject({ ownerId: 'other' });
+    expect(overview.cachedBalance()?.available).toBe(3);
+    expect(mocks.collect).toHaveBeenCalledTimes(2);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(mocks.collect).toHaveBeenCalledTimes(3);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+  } finally {
     service.stop();
     releaseBoundary?.();
   }

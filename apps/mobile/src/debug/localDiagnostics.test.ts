@@ -58,7 +58,148 @@ beforeEach(() => {
   files.share.mockReset().mockResolvedValue(undefined);
   files.available.mockReset().mockResolvedValue(true);
 });
+
+function recordedLoopStalls() {
+  return files.append.mock.calls.flatMap(([batch]) => batch.trim().split("\n"))
+    .filter(Boolean).map(line => JSON.parse(line)).filter(row => row.args[0] === "loop stall");
+}
+
 describe("local journal persistence", () => {
+  it("attributes a four-second local loop stall without automatic diagnostics", async () => {
+    vi.useFakeTimers();
+    let monotonic = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    const log = await import("./localDiagnostics");
+    const { timedStallWork } = await import("./stallWork");
+    const addHomeWork = timedStallWork("home_build", (ms: number) => { monotonic += ms; });
+    const addNotifyWork = timedStallWork("store_notify", (ms: number) => { monotonic += ms; });
+    const stop = log.startLocalDiagnostics();
+    const sample = async (idleMs: number) => {
+      monotonic += idleMs;
+      await vi.advanceTimersByTimeAsync(250);
+      await log.flushDiagnostics();
+      return recordedLoopStalls();
+    };
+    try {
+      await log.hydrateDiagnostics();
+      timedStallWork("home_build", () => {
+        monotonic += 1_000;
+        addNotifyWork(1_500);
+      })();
+      addNotifyWork(1_500);
+      const stalls = await sample(250);
+      expect(stalls).toHaveLength(1);
+      expect(stalls[0].args[1]).toMatchObject({ lagMs: 4_000, phase: "store_notify", phaseMs: 3_000 });
+      addHomeWork(200);
+      await sample(50);
+      const empty = await sample(1_250);
+      expect(empty).toHaveLength(2);
+      expect(empty[1].args[1]).toMatchObject({ lagMs: 1_000 });
+      expect(empty[1].args[1]).not.toHaveProperty("phase");
+      addHomeWork(400);
+      await log.setDiagnosticsEnabled(false);
+      expect(vi.getTimerCount()).toBe(0);
+      clock.mockClear();
+      addHomeWork(4_000);
+      expect(clock).not.toHaveBeenCalled();
+      await log.setDiagnosticsEnabled(true);
+      const restarted = await sample(1_250);
+      expect(restarted).toHaveLength(3);
+      expect(restarted[2].args[1]).not.toHaveProperty("phase");
+    } finally {
+      stop();
+      clock.mockRestore();
+    }
+  });
+
+  it.each([false, true])("preserves the automatic stall window with local recording %s", async (recording) => {
+    vi.useFakeTimers();
+    vi.stubEnv("EXPO_PUBLIC_CINDY_DIAGNOSTICS", recording ? "1" : "0");
+    let monotonic = 0;
+    let automaticNow = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    const log = await import("./localDiagnostics");
+    const { timedStallWork } = await import("./stallWork");
+    const { startSevereJsStallMonitor } = await import("./jsStallWatchdog");
+    const stopLocal = log.startLocalDiagnostics();
+    let automaticTick = () => {};
+    const report = vi.fn();
+    const stopAutomatic = startSevereJsStallMonitor(report, {
+      now: () => automaticNow,
+      getAppState: () => "active",
+      subscribeAppState: () => ({ remove() {} }),
+      setInterval: callback => { automaticTick = callback; },
+      clearInterval: () => {},
+    }, { reportHealth: vi.fn() });
+    const advanceWork = (ms: number) => { monotonic += ms; automaticNow += ms; };
+    try {
+      await log.hydrateDiagnostics();
+      timedStallWork("home_build", advanceWork)(200);
+      monotonic += 50;
+      await vi.advanceTimersByTimeAsync(250);
+      timedStallWork("store_notify", advanceWork)(3_900);
+      timedStallWork("messageBuildMs", advanceWork)(75);
+      timedStallWork("cryptoMs", advanceWork)(25);
+      monotonic += 250;
+      await vi.advanceTimersByTimeAsync(250);
+      await log.flushDiagnostics();
+      const stalls = recordedLoopStalls();
+      expect(stalls.map(row => row.args[1])).toEqual(recording
+        ? [expect.objectContaining({ lagMs: 4_000, phase: "store_notify", phaseMs: 3_900 })]
+        : []);
+      automaticNow += 1_800;
+      await log.setDiagnosticsEnabled(false);
+      automaticTick();
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(report).toHaveBeenCalledWith(5_000, expect.objectContaining({
+        home_build: 200, store_notify: 3_900, messageBuildMs: 75, cryptoMs: 25,
+      }));
+    } finally {
+      stopAutomatic();
+      stopLocal();
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    { name: "message versus home", home: 20, frame: 0, message: 4_000, other: 0, phase: "message_build", ms: 4_000 },
+    { name: "message only", home: 0, frame: 0, message: 4_000, other: 0, phase: "message_build", ms: 4_000 },
+    { name: "synthetic crypto counter only", home: 0, frame: 0, message: 0, other: 4_000, phase: "crypto", ms: 4_000 },
+    { name: "existing phase wins ties", home: 500, frame: 500, message: 500, other: 500, phase: "home_build", ms: 500 },
+    { name: "frame wins ties with newly eligible keys", home: 0, frame: 500, message: 500, other: 500, phase: "frame_handle", ms: 500 },
+    { name: "compare before rounding", home: 500.1, frame: 0, message: 500.4, other: 0, phase: "message_build", ms: 500 },
+  ])("selects the longest local stall phase for $name", async ({ home, frame, message, other, phase, ms }) => {
+    const { startLocalStallWork, timedStallWork } = await import("./stallWork");
+    let now = 0;
+    const advance = (elapsed: number) => { now += elapsed; };
+    const local = startLocalStallWork(() => now);
+    try {
+      timedStallWork("home_build", advance)(home);
+      timedStallWork("frameHandleMs", advance)(frame);
+      timedStallWork("messageBuildMs", advance)(message);
+      timedStallWork("cryptoMs", advance)(other);
+      expect(local.takePhase(true)).toEqual({ phase, phaseMs: ms });
+      expect(local.takePhase(true)).toBeUndefined();
+    } finally {
+      local.stop();
+    }
+  });
+
+  it("selects exclusive message work inside a local frame", async () => {
+    const { startLocalStallWork, timedStallWork } = await import("./stallWork");
+    let now = 0;
+    const local = startLocalStallWork(() => now);
+    try {
+      timedStallWork("frameHandleMs", () => {
+        now += 200;
+        timedStallWork("messageBuildMs", () => { now += 4_000; })();
+      })();
+      expect(local.takePhase(true)).toEqual({ phase: "message_build", phaseMs: 4_000 });
+    } finally {
+      local.stop();
+    }
+  });
+
   it("restores an unexpired card deadline and stops at the deadline", async () => {
     vi.useFakeTimers();
     const now = Date.now();

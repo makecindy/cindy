@@ -468,7 +468,7 @@ describe('shared Home drawer host', () => {
         <SharedTaskListProvider>
           {isNew
             ? <NewSessionLayout creatingRef={creatingRef}><textarea /></NewSessionLayout>
-            : <SessionListDrawer {...props} persistent width={400} retainedHeight={669} />}
+            : <SessionListDrawer {...props} yieldsToBody persistent width={400} retainedHeight={669} />}
         </SharedTaskListProvider>
       </ResidentHomeListProvider>));
     };
@@ -488,6 +488,7 @@ describe('shared Home drawer host', () => {
     for (const isNew of [false, true, false]) {
       await show(isNew);
       expect(native.home?.currentSessionId).toBe(isNew ? '' : 's1');
+      expect(native.home?.yieldsToBody).toBe(isNew ? undefined : true);
       expect(container.querySelector('[data-testid="native.sharedSlot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="home.retainedSearch"]')).toBe(input);
       expect(input.value).toBe('kept search');
@@ -1432,6 +1433,29 @@ describe('shared Home drawer host', () => {
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
     await act(async () => native.modalOnShow?.());
     expect(native.modalVisible).toBe(false);
+  });
+  it('removes a rotation handoff Modal that iOS never presented, then hosts a new one on the next open', async () => {
+    native.handoffAvailable = true;
+    const render = (persistent: boolean, open: boolean) => root.render(<SessionListDrawer {...props}
+      open={open} persistent={persistent} aboveSystemBar={!persistent} retainedHeight={900} />);
+    await act(async () => render(false, false));
+    expect(native.modalMounts).toBe(0);
+    await act(async () => render(true, true));
+    expect(native.modalMounts).toBe(1);
+    expect(native.modalVisible).toBe(true);
+    await act(async () => native.dock!());
+    await act(async () => vi.advanceTimersByTime(600));
+    expect(native.modalVisible).toBe(false);
+    expect(native.modalUnmounts).toBe(0);
+    await act(async () => vi.advanceTimersByTime(600));
+    expect(native.modalUnmounts).toBe(1);
+    await act(async () => render(false, false));
+    expect(native.modalMounts).toBe(1);
+    await act(async () => render(false, true));
+    expect(native.modalMounts).toBe(2);
+    expect(native.modalVisible).toBe(true);
+    await act(async () => native.modalOnShow?.());
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
   });
   it('settles immediately when immediateExit is requested on a visible modal', async () => {
     native.reduceMotion = false;

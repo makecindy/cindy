@@ -226,6 +226,43 @@ describe('openBotGlanceTab', () => {
     },
   );
 
+  it.each(['partner', 'toggle', 'another task'] as const)(
+    'keeps the latest selection when clicking %s during explicit tab creation',
+    async (action) => {
+      const sessionId = 'partner-creating';
+      const createIpc = Promise.withResolvers<void>();
+      vi.mocked(rightSidebarStore.addOrFocusSingletonTab).mockImplementationOnce(
+        async (id, kind, state) => {
+          const bucket = getOrCreateBucket(id);
+          const tab = { id: 'glance', kind, state };
+          bucket.tabs.push(tab);
+          bucket.activeTabId = tab.id;
+          await createIpc.promise;
+          return tab;
+        },
+      );
+
+      const opening = openBotGlanceTab({
+        sessionId, bot, selectedTaskId: 'first', selectedTaskDeviceId: 'remote',
+      });
+      if (action === 'partner') {
+        await resetBotGlanceToOverview(sessionId);
+      } else if (action === 'toggle') {
+        await toggleBotGlanceTab({ sessionId, bot, rightSidebarCollapsed: false });
+      } else {
+        await openBotGlanceTab({ sessionId, bot, selectedTaskId: 'second' });
+      }
+      createIpc.resolve();
+      await opening;
+
+      expect(getOrCreateBucket(sessionId).tabs[0]?.state).toMatchObject({
+        activeSubTab: 'overview',
+        selectedTaskId: action === 'another task' ? 'second' : null,
+        selectedTaskDeviceId: null,
+      });
+    },
+  );
+
   it('preserves task selection made while ensureBotGlanceOverviewTab awaits tab creation IPC', async () => {
     mocks.buckets.set('partner-race', { hydrated: true, tabs: [], activeTabId: null });
     const createIpc = Promise.withResolvers<void>();

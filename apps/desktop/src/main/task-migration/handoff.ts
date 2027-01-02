@@ -21,6 +21,7 @@ export interface MigrationHandoff {
   autoContinue?: boolean;
   wholeFolder?: true;
   waitingForTurn?: number;
+  waitingFor?: 'queue' | 'directory';
   targetDeviceName?: string;
   confirming?: true;
   pausedBindings?: TaskMoveBinding[];

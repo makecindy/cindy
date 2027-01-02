@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { RemoteSessionListItem } from '@/session/sessionList';
+import { resolveSingleRowStatus } from './sessionRightStatus';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -13,7 +14,9 @@ export function automationGroupPreview(
 ): string {
   const info = item.scheduleInfo;
   const unread = info?.unreadCount ?? 0;
-  const waiting = item.pendingInteractionCount;
+  const waiting = item.pendingInteractionCount + (item.automationGroup?.items.filter(
+    (run) => run.pendingInteractionCount === 0 && resolveSingleRowStatus(run, false) === 'awaiting',
+  ).length ?? 0);
   if (unread > 0 || waiting > 0) {
     return [
       unread > 0 ? t('devices.list.preview.needAttention', { count: unread }) : null,

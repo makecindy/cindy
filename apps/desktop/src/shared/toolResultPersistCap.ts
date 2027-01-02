@@ -28,9 +28,19 @@ export function compactToolCardResultWithProjection(
   try {
     const payload = JSON.parse(text);
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    const encoder = new TextEncoder();
+    if (
+      preservePresentation
+      && payload.truncated === true
+      && encoder.encode(text).length <= limit
+      && Object.keys(payload).every(
+        key => key === 'ok' || key === 'truncated' || key === 'diagnostics' || key === 'preview' || presentationField.test(key),
+      )
+    ) {
+      return null;
+    }
     const source = projectPresentation(payload);
 
-    const encoder = new TextEncoder();
     const summary: Record<string, unknown> = {};
     let hasReference = false;
     const fits = (): boolean => encoder.encode(JSON.stringify(summary)).length <= limit;

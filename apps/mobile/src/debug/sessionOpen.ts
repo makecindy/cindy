@@ -13,7 +13,12 @@ function createTrace(deviceId: string, sessionId: string, start: number) {
   let pending: ReadTimes | undefined;
   let published: ReadTimes | undefined;
   function record(stage: 'tap' | 'visible' | 'latest' | 'left') {
-    mobileDebugLog('debug', 'performance', 'session open', { openId, stage, elapsedMs: now(), ...times, ...(published ?? pending) });
+    const pendingLink = times.linkOpenAtMs === undefined && times.linkReadyAtMs === undefined;
+    mobileDebugLog('debug', 'performance', 'session open', {
+      openId, stage, elapsedMs: now(), ...times, ...(published ?? pending),
+      ...(stage === 'latest' && pendingLink ? { linkPendingAtLatest: true } : {}),
+      ...(stage === 'left' && pendingLink ? { linkPendingAtLeft: true } : {}),
+    });
   }
   record('tap');
   const trace = {
@@ -86,6 +91,7 @@ export function observeSessionTail(
   if (!trace || !key) return;
   let frame: number | undefined;
   let opening = rows?.openingKey;
+  let layoutRechecks = rows && receipt ? 2 : 0;
   const check = () => {
     if (current !== trace || frame !== undefined || (!rows && !visibility.isOnScreen(key))) return;
     frame = requestAnimationFrame(() => {
@@ -98,6 +104,10 @@ export function observeSessionTail(
       const listed = visibility.isOnScreen(key);
       const measured = rows?.measure(key);
       if (measured ?? listed) trace.shown(receipt, measured === true && !listed);
+      else if (layoutRechecks > 0) {
+        layoutRechecks--;
+        check();
+      }
     });
   };
   const unsubscribe = visibility.subscribe(key, check);

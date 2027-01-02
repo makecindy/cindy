@@ -27,7 +27,7 @@ import {
 } from '@/voice-input/refinementContext';
 import { resolveVoiceInputStartGuards } from '@/voice-input/startGuards';
 import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
-import { captureEventDiagnostic } from '@/voice-input/captureDiagnostics';
+import { captureEventDebugDetails, captureEventDiagnostic } from '@/voice-input/captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from '@/voice-input/pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from '@/voice-input/failedAudioReplay';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
@@ -494,7 +494,7 @@ export function useAskUserDictation(
           if (diagnostic) {
             log.warn('ask-user microphone capture failed', diagnostic);
           } else {
-            log.debug('ask-user microphone engine', event, details);
+            log.debug('ask-user microphone engine', event, captureEventDebugDetails(details));
           }
         },
         getFallbackMessage: () => t('settings.voiceInput.microphone.errors.fallbackToAuto'),
@@ -534,9 +534,12 @@ export function useAskUserDictation(
       }
       if (attemptRef.current !== attempt) return;
       if (!guards.ok) {
-        const message = guards.permission.ok
+        const rawMessage = guards.permission.ok
           ? (guards.readiness.error ?? t('settings.voiceInput.serviceSource.credentialError.customAsrConfigMissing'))
           : guards.permission.error;
+        const message = guards.permission.ok && guards.readiness.failureReason === 'local-asr-model-unavailable'
+          ? formatError(rawMessage)
+          : rawMessage;
         setVoiceState('error');
         anchorRef.current = null;
         await stopEngine();

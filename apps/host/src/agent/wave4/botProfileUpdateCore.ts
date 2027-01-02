@@ -302,6 +302,7 @@ export function createBotProfileUpdateCore(ports: BotProfileUpdateCorePorts) {
             deliver();
             const projected = await readBotProfileProjection(owner, row, canonical.sessionId, null, {
               isTurnRunning: ports.isTurnRunning,
+              readTopicActivity: async () => new Map(),
               readModelChain: config => ports.readEffectiveBotModelChain(config),
             });
             deliver();

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -271,4 +272,181 @@ it('rejects linked retry files before swapping the database', async () => {
   expect(fs.readFileSync(file, 'utf8')).toBe('latest messages');
   expect(fs.readFileSync(network, 'utf8')).toBe(record);
   expect(fs.readFileSync(quota, 'utf8')).toBe(record);
+});
+
+function installDevRenumbering(targetRoot: string) {
+  const realDev = fs.lstatSync(targetRoot, { bigint: true }).dev;
+  let shift = 0n;
+  const translatePath = (value: unknown): unknown => {
+    if (shift === 0n || process.platform !== 'darwin') return value;
+    const shiftedPrefix = `/.vol/${realDev + shift}/`;
+    const realPrefix = `/.vol/${realDev}/`;
+    if (typeof value === 'string' && value.startsWith(shiftedPrefix)) {
+      return realPrefix + value.slice(shiftedPrefix.length);
+    }
+    if (Buffer.isBuffer(value)) {
+      const text = value.toString('utf8');
+      if (text.startsWith(shiftedPrefix)) {
+        return Buffer.from(realPrefix + text.slice(shiftedPrefix.length), 'utf8');
+      }
+    }
+    return value;
+  };
+  const rewriteStat = <T>(stat: T): T => {
+    if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+    const entry = stat as { dev: bigint | number };
+    if (BigInt(entry.dev) !== realDev) return stat;
+    entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+    return stat;
+  };
+  const originals: Array<[object, string, unknown]> = [];
+  const patch = (owner: object, name: string, wrap: (orig: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown) => {
+    const orig = Reflect.get(owner, name) as (...args: unknown[]) => unknown;
+    originals.push([owner, name, orig]);
+    Reflect.set(owner, name, wrap(orig));
+  };
+  for (const name of ['lstatSync', 'statSync'] as const) {
+    patch(fs, name, orig => function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      return rewriteStat(Reflect.apply(orig, this, args));
+    });
+  }
+  patch(fs, 'fstatSync', orig => function (this: unknown, ...args: unknown[]) {
+    return rewriteStat(Reflect.apply(orig, this, args));
+  });
+  const origRealpath = fs.realpathSync;
+  const origRealpathNative = fs.realpathSync.native;
+  originals.push([fs, 'realpathSync', origRealpath]);
+  Reflect.set(fs, 'realpathSync', Object.assign(
+    function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      return Reflect.apply(origRealpath, this, args);
+    },
+    {
+      native(this: unknown, ...args: unknown[]) {
+        if (args.length > 0) args[0] = translatePath(args[0]);
+        return Reflect.apply(origRealpathNative, this, args);
+      },
+    },
+  ));
+  for (const name of [
+    'openSync', 'mkdirSync', 'readdirSync', 'unlinkSync', 'rmSync',
+    'renameSync', 'linkSync', 'writeFileSync', 'readFileSync',
+  ] as const) {
+    patch(fs, name, orig => function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      if ((name === 'renameSync' || name === 'linkSync') && args.length > 1) args[1] = translatePath(args[1]);
+      return Reflect.apply(orig, this, args);
+    });
+  }
+  syncBuiltinESMExports();
+  return {
+    restore() {
+      for (const [owner, name, orig] of originals.reverse()) Reflect.set(owner, name, orig);
+      syncBuiltinESMExports();
+    },
+    bump(files: readonly string[]) {
+      const before = files.map(target => fs.lstatSync(target, { bigint: true }));
+      shift += 3n;
+      for (const [index, target] of files.entries()) {
+        const after = fs.lstatSync(target, { bigint: true });
+        expect(after.dev).not.toBe(before[index]!.dev);
+        expect([after.ino, after.birthtimeNs]).toEqual([before[index]!.ino, before[index]!.birthtimeNs]);
+      }
+    },
+  };
+}
+
+it.skipIf(process.platform === 'win32')('applies armed recovery, re-arms, and manages history across repeated reboot st_dev changes', async () => {
+  const { dir, network, quota, record } = savedWaits();
+  arm();
+  const dev = installDevRenumbering(root);
+  try {
+    dev.bump([file, snapshot, network, quota]);
+    const cancel = store.arm(root, '0.1.185', schema, [plan]);
+    cancel();
+    dev.bump([file, snapshot, network, quota]);
+    await run();
+    expect(fs.readFileSync(file, 'utf8')).toBe('earlier messages');
+    const saved = store.history(file)!.saved;
+    expect(fs.readFileSync(saved, 'utf8')).toBe('latest messages');
+
+    dev.bump([file, saved]);
+    expect(store.history(file)?.prompt).toBe(true);
+    store.dismiss(file);
+    expect(store.history(file)?.prompt).toBe(false);
+
+    dev.bump([file, saved]);
+    store.discard(file);
+    expect(store.history(file)).toBeUndefined();
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(fs.readFileSync(snapshot, 'utf8')).toBe('earlier messages');
+    expect(record.length).toBeGreaterThan(0);
+  } finally {
+    dev.restore();
+  }
+});
+
+it.skipIf(process.platform === 'win32').each(['before', 'after'] as const)('recovers interruption %s atomic switch across reboot st_dev change', async when => {
+  const { dir, network, record } = savedWaits();
+  arm();
+  const rename = fs.renameSync;
+  const fault = vi.spyOn(fs, 'renameSync').mockImplementation((src, dst) => {
+    if (dst === file && when === 'before') throw new Error('simulated interruption');
+    rename(src, dst);
+    if (dst === file && when === 'after') throw new Error('simulated interruption');
+  });
+  await expect(run()).rejects.toThrow('simulated interruption');
+  fault.mockRestore();
+  if (when === 'after') fs.appendFileSync(file, ' retained');
+
+  const dev = installDevRenumbering(root);
+  try {
+    dev.bump([file, snapshot, network]);
+    await run();
+    expect(fs.readFileSync(file, 'utf8')).toBe('earlier messages' + (when === 'after' ? ' retained' : ''));
+    const saved = store.history(file)!.saved;
+    expect(fs.readFileSync(saved, 'utf8')).toBe('latest messages');
+    const archivedFiles = fs.readdirSync(dir);
+    expect(archivedFiles).toHaveLength(2);
+    for (const name of archivedFiles) expect(fs.readFileSync(path.join(dir, name), 'utf8')).toBe(record);
+  } finally {
+    dev.restore();
+  }
+});
+
+it.skipIf(process.platform === 'win32')('still rejects replaced files after reboot and same-run st_dev drift during apply', async () => {
+  const dev = installDevRenumbering(root);
+  try {
+    arm();
+    dev.bump([file, snapshot]);
+    vi.mocked(stageBetaDatabase).mockImplementationOnce(async (target, source) => {
+      fs.writeFileSync(target, source ? fs.readFileSync(source) : 'empty', { flag: 'wx' });
+      dev.bump([file, snapshot]);
+    });
+    await expect(run()).rejects.toThrow('BETA_RECOVERY_UNVERIFIED');
+    expect(fs.readFileSync(file, 'utf8')).toBe('latest messages');
+
+    fs.renameSync(file, `${file}.orig`);
+    fs.writeFileSync(file, 'replaced-db');
+    await expect(run()).rejects.toThrow('BETA_RECOVERY_UNVERIFIED');
+    fs.unlinkSync(file);
+    fs.renameSync(`${file}.orig`, file);
+
+    fs.renameSync(snapshot, `${snapshot}.orig`);
+    fs.writeFileSync(snapshot, 'earlier messages');
+    await expect(run()).rejects.toThrow('BETA_RECOVERY_UNVERIFIED');
+    fs.unlinkSync(snapshot);
+    fs.renameSync(`${snapshot}.orig`, snapshot);
+
+    await run();
+    const saved = store.history(file)!.saved;
+    dev.bump([file, saved]);
+    fs.renameSync(saved, `${saved}.orig`);
+    fs.writeFileSync(saved, 'latest messages');
+    expect(() => store.history(file)).toThrow('BETA_RECOVERY_UNVERIFIED');
+    expect(() => store.discard(file)).toThrow('BETA_RECOVERY_UNVERIFIED');
+  } finally {
+    dev.restore();
+  }
 });

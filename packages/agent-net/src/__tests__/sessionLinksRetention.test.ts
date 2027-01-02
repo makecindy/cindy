@@ -126,4 +126,53 @@ describe('AgentNetSessionLinks background cache retention', () => {
       error: { message: expect.stringContaining('GITHUB_READ_UNSUPPORTED') },
     });
   });
+
+  it('re-arms direct null-RTT stall watch when an invoke retries after SESSION_REPLACED onto a direct path', async () => {
+    vi.useFakeTimers();
+    try {
+      let currentPath: 'relay' | 'direct' = 'relay';
+      let resolveRetry!: (result: SessionResult) => void;
+      const onDirectStall = vi.fn();
+
+      const session2 = createMockSession(() => ({ ok: true, result: null }));
+      session2.request = vi.fn(
+        () => new Promise<SessionResult>((resolve) => {
+          resolveRetry = resolve;
+        }),
+      );
+
+      let currentSession: SessionHandle;
+      const session1 = createMockSession(() => ({ ok: true, result: null }));
+      session1.request = vi.fn(async () => {
+        currentSession = session2;
+        currentPath = 'direct';
+        return { ok: false as const, error: { code: 'SESSION_REPLACED', message: 'replaced' } };
+      });
+      currentSession = session1;
+
+      const links = new AgentNetSessionLinks({
+        session: () => currentSession,
+        connectionEpoch: () => 1,
+        selfDeviceId: () => 'mobile-1',
+        path: () => currentPath,
+        rttMs: () => null,
+        onDirectStall,
+        log: { debug() {}, info() {}, warn() {}, error() {} },
+      });
+
+      await links.openLink('desktop', {});
+      const pending = links.invoke('desktop', { channel: 'local-db:sessions:list', args: [] }, 10_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(session2.request).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(onDirectStall).toHaveBeenCalledWith('desktop');
+
+      resolveRetry({ ok: true, result: { ok: true, result: [] } });
+      await expect(pending).resolves.toMatchObject({ ok: true, result: [] });
+      links.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

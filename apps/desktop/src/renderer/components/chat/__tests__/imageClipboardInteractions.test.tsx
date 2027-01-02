@@ -9,6 +9,7 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { AssistantMessage } from '../AssistantMessage';
 import { ChatImageView } from '../ChatImageView';
+import { inlineCloneImages, prepareShareMessageClone } from '@/lib/shareConversationImage';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ImageLightbox } from '../ImageLightbox';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
@@ -19,7 +20,13 @@ import {
   parseRemoteMediaUrl,
   stripRemoteMediaPreview,
   stripRemoteMediaRetry,
+  toRequestedRemoteMediaUrl,
 } from '../../../../shared/remoteMediaUrl';
+
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useAuth: () => ({ user: { id: 'test-owner' } }),
+}));
 
 const PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
@@ -105,6 +112,35 @@ async function previewAction(key: string) {
 }
 
 describe('shared production image interactions', () => {
+  it.each(['user-attached', 'tool-output'] as const)(
+    'uses a managed thumbnail for %s but opens and exports the original', async (variant) => {
+      const { container } = render(<ChatImageView src={managed} filename="input" variant={variant} />);
+      const image = screen.getByAltText('input');
+      expect(image.getAttribute('src')).toBe(`${managed}?composer-preview=1`);
+      expect(image.getAttribute('data-gallery-src')).toBe(managed);
+      const clone = prepareShareMessageClone(container)!;
+      await inlineCloneImages(clone);
+      expect(readBytes).toHaveBeenCalledExactlyOnceWith({ url: managed });
+      fireEvent.click(image);
+      expect(document.querySelector('[data-lightbox-layer] img')?.getAttribute('src')).toBe(managed);
+    },
+  );
+
+  it('uses managed thumbnails in Markdown and cindy-ui grids without changing the zoom target', () => {
+    const content = [
+      `![inline](${managed})`, '', '```cindy-ui',
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'grid', kind: 'grid', props: { columns: 2 } }),
+      JSON.stringify({ seq: 2, op: 'create', id: 'pic', parent: 'grid', kind: 'image', props: { src: managed, alt: 'tile' } }),
+      '```',
+    ].join('\n');
+    render(<MarkdownRenderer workingDir="/fixture" renderRichAnswers content={content} />);
+    const tile = screen.getByAltText('tile');
+    expect([tile, screen.getByAltText('inline')].map(image => image.getAttribute('src')))
+      .toEqual([`${managed}?composer-preview=1`, `${managed}?composer-preview=1`]);
+    fireEvent.click(tile);
+    expect(document.querySelector('[data-lightbox-layer] img')?.getAttribute('src')).toBe(managed);
+  });
+
   it.each([false, true])(
     'assistant local Markdown image menu, simplified=%s',
     async (simplified) => {
@@ -192,7 +228,7 @@ describe('shared production image interactions', () => {
     expect(Boolean(parseRemoteMediaPreview(remoteSrc))).toBe(origin.kind === 'device');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalledTimes(1));
-    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(canonicalSrc) });
     await downloadFromMenu(img);
     expect(save).toHaveBeenCalledWith({ url: canonicalSrc });
     save.mockClear();
@@ -253,6 +289,26 @@ describe('shared production image interactions', () => {
     expect(fileCopy).not.toHaveBeenCalled();
     expect(webCopy).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith(label('chat.media.imageCopied'));
+  });
+
+  it('reads a remote picture ahead of thumbnails when saving it with annotations', async () => {
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+      drawImage: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(200);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(100);
+    vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation((callback) => callback(new Blob(['png'], { type: 'image/png' })));
+    const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
+    render(
+      <ImageLightbox
+        src={remoteSrc}
+        initialStrokes={[{ points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.5 }] }]}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
+    await waitFor(() => expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(remoteSrc) }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ url: expect.stringMatching(/^data:image\/png/) }));
   });
 
   it.each(['returned', 'thrown'])(
@@ -321,7 +377,7 @@ describe('shared production image interactions', () => {
     expect(img.style.display).toBe('');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalled());
-    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(canonicalSrc) });
     expect(fileCopy).not.toHaveBeenCalled();
   });
 
@@ -379,13 +435,13 @@ describe('shared production image interactions', () => {
     const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
     render(<ImageLightbox src={remoteSrc} onClose={vi.fn()} />);
     const img = document.querySelector('[data-lightbox-layer] img')!;
-    expect(img.getAttribute('src')).toBe(remoteSrc);
+    expect(img.getAttribute('src')).toBe(toRequestedRemoteMediaUrl(remoteSrc));
     fireEvent.error(img);
     fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.retry') }));
     await waitFor(() => {
       const retried = document.querySelector('[data-lightbox-layer] img')?.getAttribute('src') ?? '';
       expect(parseRemoteMediaManualRetry(retried)).toBeTruthy();
-      expect(stripRemoteMediaRetry(retried)).toBe(remoteSrc);
+      expect(stripRemoteMediaRetry(retried)).toBe(toRequestedRemoteMediaUrl(remoteSrc));
     });
     fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ url: remoteSrc }));

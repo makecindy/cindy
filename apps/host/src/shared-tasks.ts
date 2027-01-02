@@ -206,26 +206,31 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
     },
   };
   routes();
-  async function guestClient(r: AgentNetSharingRoute, current: () => void) {
-    if (!r.memberId || !r.seed || !r.guest || r.retired) throw new Error('PERMISSION_DENIED');
-    const { client, identity } = business(r);
-    const subject = r.v === 3 ? 'guest:' + identity.signingKey : agentNetSharingSubject(owner, net.realm, r.region);
-    const applicant = identityFromSeed(JSON.stringify(['cindy-agent-net/sharing-transport/2', r.rootPublicKey, r.kind, r.resourceId]),
-      r.seed, r.v === 3 ? subject : device);
-    const grant = new AgentNetSharingTransport({
-      client, applicant: { identity: applicant, random: async () => randomBytes(18).toString('base64url'),
-        sign: async data => signature(applicant.signingPrivateKey, data) },
-      scope: { ...r, memberId: r.memberId, guestSubject: subject },
-      verifyCertificate, verifyDelegation, assertCurrent: current,
-    });
-    try {
-      const delegation = await grant.acquire();
-      current();
-      return new AgentNetClient(r.server, applicant, delegation.issuerCertificate, r.rootPublicKey, delegation, {
-        fetch: (...args) => { current(); return net.fetch(...args); },
-        createWebSocket: (...args) => { current(); return net.createWebSocket(...args); },
-      });
-    } finally { grant.close(); client.close(); }
-  }
+  const guestClient = (r: AgentNetSharingRoute, current: () => void) => openHostGuestClient(vault, net, owner, device, r, current);
   return { tasks, routeFor, guestClient };
+}
+
+export async function openHostGuestClient(
+  vault: ReturnType<typeof createHostAgentNetShareRoutes>, net: HostSharingNetwork, owner: string, device: string,
+  r: AgentNetSharingRoute, current: () => void,
+) {
+  if (!r.memberId || !r.seed || !r.guest || r.retired) throw new Error('PERMISSION_DENIED');
+  const { client, identity } = vault.business(r, { refuseRetired: true });
+  const subject = r.v === 3 ? 'guest:' + identity.signingKey : agentNetSharingSubject(owner, net.realm, r.region);
+  const applicant = identityFromSeed(JSON.stringify(['cindy-agent-net/sharing-transport/2', r.rootPublicKey, r.kind, r.resourceId]),
+    r.seed, r.v === 3 ? subject : device);
+  const grant = new AgentNetSharingTransport({
+    client, applicant: { identity: applicant, random: async () => randomBytes(18).toString('base64url'),
+      sign: async data => signature(applicant.signingPrivateKey, data) },
+    scope: { ...r, memberId: r.memberId, guestSubject: subject },
+    verifyCertificate, verifyDelegation, assertCurrent: current,
+  });
+  try {
+    const delegation = await grant.acquire();
+    current();
+    return new AgentNetClient(r.server, applicant, delegation.issuerCertificate, r.rootPublicKey, delegation, {
+      fetch: (...args) => { current(); return net.fetch(...args); },
+      createWebSocket: (...args) => { current(); return net.createWebSocket(...args); },
+    });
+  } finally { grant.close(); client.close(); }
 }

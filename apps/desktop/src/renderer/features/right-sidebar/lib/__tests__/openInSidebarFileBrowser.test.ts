@@ -234,6 +234,24 @@ describe('openInSidebarFileBrowser', () => {
     });
   });
 
+  it.each(['existing', 'new'] as const)('reveals the %s folder tab', async (kind) => {
+    if (kind === 'existing') {
+      bucket = { tabs: [{ id: 't1', kind: 'file-browser', state: {} }], activeTabId: 'other' };
+    }
+
+    await openDirInSidebarFileBrowser('s1', 'src/components');
+
+    const tabId = kind === 'existing' ? 't1' : 't_new';
+    expect(requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith('s1', tabId);
+    const preparation = kind === 'existing' ? patchTabState : addTab;
+    expect(vi.mocked(preparation).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(requestRevealSessionTab).mock.invocationCallOrder[0]!,
+    );
+    expect(vi.mocked(requestRevealSessionTab).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(requestRightSidebarVisibility).mock.invocationCallOrder[0]!,
+    );
+  });
+
   it('writes an external-file request for FileBrowserBody to consume through the drop path', async () => {
     await openExternalFileInSidebarFileBrowser('s1', 'C:\\tmp\\note.md');
 

@@ -1,3 +1,4 @@
+import { startStallWork } from '@/debug/stallWork';
 import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
@@ -335,6 +336,64 @@ describe('persistent history integration', () => {
     expect(read.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
+  it.each(['one window', 'earlier windows'])('measures only what changed since the last save of a long history with %s', layout => {
+    const reads: string[] = [];
+    const item = (id: string): HistoryViewSnapshot<RemoteMessage>['items'][number] => ({
+      type: 'messages', key: id,
+      messages: [{ id, clientId: id, sessionId: 's', role: 'assistant',
+        get content() { reads.push(id); return 'x'.repeat(1024 * 1024); },
+        createdAt: '2026-09-08T00:00:00Z', toolUseId: null, agentMeta: null }],
+    });
+    const base = { ...snapshot('small'), items: ['e', 'f', 'g', 'h', 'i'].map(item),
+      ...(layout === 'earlier windows' ? { earlier: { loading: false, windows: [
+        { items: ['a', 'b', 'c', 'd'].map(item), hasMore: true, nextCursor: 'older' }] } } : {}) };
+    const first = fitHistorySnapshotForDisk(base);
+    expect(first?.items).toBe(base.items);
+    expect(first?.earlier).toBeUndefined();
+
+    reads.length = 0;
+    const unchanged = fitHistorySnapshotForDisk({ ...base, items: [...base.items] });
+    expect(reads).toEqual([]);
+    expect(unchanged?.items.map(entry => entry.key)).toEqual(['e', 'f', 'g', 'h', 'i']);
+    const updated = [...base.items.slice(0, -1), item('new')];
+    const next = fitHistorySnapshotForDisk({ ...base, items: updated });
+    expect(new Set(reads)).toEqual(new Set(['new']));
+    expect(next?.items.map(entry => entry.key)).toEqual(['e', 'f', 'g', 'h', 'new']);
+  });
+
+  it('keeps the same content after edits as a history measured for the first time', () => {
+    let state = 11;
+    const random = (max: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+      return (state >>> 8) % max;
+    };
+    let nextId = 0;
+    const row = (): RemoteMessage => {
+      const id = `m${nextId += 1}`;
+      return { id, clientId: id, sessionId: 's', role: 'assistant', toolUseId: null, agentMeta: null,
+        content: ['a', '中', '\n', '\ud800'][random(4)]!.repeat(random(1_200_000)), createdAt: '2026-09-08T00:00:00Z' };
+    };
+    const items = (count: number): HistoryViewSnapshot<RemoteMessage>['items'] =>
+      Array.from({ length: count }, () => ({ type: 'messages', key: `k${nextId}`, messages: [row()] }));
+    const detail = () => ({ messages: [row()], revision: 'r', lastMessageId: 'm', loading: false, complete: true, error: null });
+    let value: HistoryViewSnapshot<RemoteMessage> = { ...snapshot('small'), items: items(4) };
+    const outcomes = new Set<string>();
+    for (let step = 0; step < 24; step += 1) {
+      const kept = fitHistorySnapshotForDisk(value);
+      expect(kept).toEqual(fitHistorySnapshotForDisk(structuredClone(value)));
+      outcomes.add(!kept ? 'skipped' : kept.items.length < value.items.length ? 'trimmed'
+        : kept.details.size < value.details.size ? 'without details' : value.earlier && !kept.earlier ? 'without earlier' : 'whole');
+      const edit = random(5);
+      if (edit === 0) value = { ...value, items: [...value.items, ...items(2)] };
+      else if (edit === 1) value = { ...value, items: [...value.items.slice(-2), ...items(1)] };
+      else if (edit === 2) value = { ...value, details: new Map([[`d${step}`, detail()], ...[...value.details].slice(0, 1)]) };
+      else if (edit === 3) value = { ...value, earlier: { loading: false, windows: [
+        { items: value.items.slice(-2), hasMore: true, nextCursor: 'older' }] }, items: items(2) };
+      else value = { ...value, earlier: undefined };
+    }
+    expect([...outcomes].sort()).toEqual(['trimmed', 'whole', 'without details', 'without earlier']);
+  });
+
   it('shrinks oversized details and item windows before serializing, and skips irreducibly oversized items', async () => {
     setMobileAuthOwner('a');
     const auth = historyDiskAuthority('d', 's');
@@ -578,6 +637,25 @@ describe('persistent history integration', () => {
     expect(await readHistoryDisk(auth)).toBeNull();
     setMobileAuthOwner('a');
     expect(await readHistoryDisk(historyDiskAuthority('d', 's'))).not.toBeNull();
+  });
+  it('restores already read history above pages that were still missing when the task was left', async () => {
+    setMobileAuthOwner('a');
+    const auth = historyDiskAuthority('d', 's');
+    const earlier = { windows: [{ items: snapshot('read before').items, hasMore: true, nextCursor: 'oldest' }], loading: true };
+    const value = { ...snapshot('newest'), earlier };
+    await writeHistoryDisk(auth, value);
+    expect((await readHistoryDisk(auth))?.earlier).toEqual({ ...earlier, loading: false });
+    const writes = gate.writeCount;
+    await writeHistoryDisk(auth, { ...value });
+    expect(gate.writeCount).toBe(writes);
+    await writeHistoryDisk(auth, { ...value, earlier: undefined });
+    expect((await readHistoryDisk(auth))?.earlier).toBeUndefined();
+
+    const heavy = snapshot('x'.repeat(5 * 1024 * 1024)).items;
+    const fitted = fitHistorySnapshotForDisk({ ...value, items: heavy,
+      earlier: { windows: [{ items: heavy, hasMore: true, nextCursor: 'oldest' }], loading: true } });
+    expect(fitted?.items).toBe(heavy);
+    expect(fitted?.earlier).toBeUndefined();
   });
   it('invalidates old writes on deletion without disabling another task cache', async () => {
     setMobileAuthOwner('a');
@@ -878,11 +956,12 @@ describe('persistent history integration', () => {
       expect(diskMidGap?.items).toHaveLength(40);
       expect(diskMidGap?.items[0]?.key).toBe('m-1');
       release1();
-      expect(detachedRemoteHistorySnapshot('host-gap', 's-gap')).toBeNull();
+      expect(detachedRemoteHistorySnapshot('host-gap', 's-gap')?.earlier?.windows.map(window => window.items.length)).toEqual([40]);
       await flushParkedHistoryDiskWrites();
       const diskAfterLeave = await readHistoryDisk(auth);
       expect(diskAfterLeave?.items).toHaveLength(20);
       expect(diskAfterLeave?.items.at(-1)?.key).toBe('m-65');
+      expect(diskAfterLeave?.earlier?.windows.map(window => window.items.length)).toEqual([40]);
       releaseFirstGap({ version: 1, items: projectHistoryView(bridgeRows, false), hasMore: true, nextCursor: 'm-40' });
 
       const release2 = mountRemoteHistoryView(entry, reader, true);
@@ -939,6 +1018,7 @@ describe('persistent history integration', () => {
     expect(reopened?.items.at(-1)?.key).toBe('row-99');
     expect(reopened?.nextCursor).toBe('row-90');
     expect(reopened?.hasMore).toBe(true);
+    expect(reopened?.earlier?.windows.map(window => window.items.map(item => item.key))).toEqual([['row-1', 'row-2', 'row-3', 'row-4']]);
   });
   it('commits the fresh latest page to disk once bounded gap-bridge retries exhaust on a quiet task', async () => {
     vi.useFakeTimers();
@@ -1066,10 +1146,10 @@ describe('persistent history integration', () => {
     expect(gate.writeCount).toBeGreaterThan(writesBeforeExpand);
 
     const writeBatch = async () => {
-      const batch: Array<WeakRef<readonly unknown[]>> = [];
+      const batch: Array<WeakRef<object>> = [];
       for (let i = 0; i < 30; i += 1) {
         const snap = snapshot(`gc-task-${i}`);
-        batch.push(new WeakRef(snap.items));
+        batch.push(new WeakRef(snap.items), new WeakRef(snap.items[0]!));
         await writeHistoryDisk(historyDiskAuthority('d', `gc-${i}`), snap);
       }
       return batch;
@@ -1112,4 +1192,41 @@ describe('persistent history integration', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('separates history preparation from serialization and decoding', async () => {
+  setMobileAuthOwner('disk-timing');
+  const authority = historyDiskAuthority('host', 'task');
+  const original = snapshot('example');
+  let now = 0;
+  const work = startStallWork(() => ++now);
+  try {
+    expect(await writeHistoryDisk(authority, original)).toBe(true);
+    const write = work.take();
+    expect(write?.history_fit).toBeGreaterThan(0);
+    expect(write?.history_json).toBe(1);
+    expect(await readHistoryDisk(authority)).toMatchObject({ items: original.items });
+    expect(work.take()).toMatchObject({ history_json: 1, history_fit: 0 });
+  } finally {
+    work.stop();
+  }
+});
+
+it('times the comparison that keeps unchanged history items on refresh', () => {
+  const entry = getRemoteHistoryView('host', 'compare-task', {
+    readHistoryView: vi.fn(), readWorkDetails: vi.fn(), setHistoryExpanded: vi.fn(async () => undefined),
+  });
+  entry.view.setActive(false);
+  entry.view.applyPrefetchedSnapshot(snapshot('example'));
+  const loaded = entry.view.getSnapshot().items;
+  expect(loaded.length).toBeGreaterThan(0);
+  let now = 0;
+  const work = startStallWork(() => ++now);
+  try {
+    entry.view.applyPrefetchedSnapshot(snapshot('example'));
+    expect(entry.view.getSnapshot().items).toBe(loaded);
+    expect(work.take()?.history_compare).toBe(loaded.length);
+  } finally {
+    work.stop();
+  }
 });

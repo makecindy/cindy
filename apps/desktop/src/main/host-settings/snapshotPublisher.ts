@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { retryAfterDelayMs } from './retryAfter.js';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline';
 
 import {
   SETTINGS_SNAPSHOT_FRESHNESS_MS,
@@ -196,7 +197,7 @@ export function createSettingsSnapshotPublisher(deps: {
   let revision = 0;
   let nextAllowedAt = 0;
   let protocol: { version: 1 | 2; expiresAt: number } | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: (() => void) | undefined;
   let request: AbortController | null = null;
 
   function currentContext(): SnapshotPublishContext | null {
@@ -224,9 +225,9 @@ export function createSettingsSnapshotPublisher(deps: {
   }
   function schedule(delay: number): void {
     if (!active || running) return;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => { timer = undefined; void run(); }, Math.max(0, delay, nextAllowedAt - now()));
-    timer.unref?.();
+    timer?.();
+    const nowMs = now();
+    timer = scheduleUnrefDeadline(() => { timer = undefined; void run(); }, nowMs + Math.max(0, delay, nextAllowedAt - nowMs), now);
   }
   async function run(): Promise<void> {
     if (!active || running) return;
@@ -313,7 +314,7 @@ export function createSettingsSnapshotPublisher(deps: {
     stop() {
       active = false;
       generation += 1;
-      if (timer) clearTimeout(timer);
+      timer?.();
       timer = undefined;
       request?.abort();
       scope = null;

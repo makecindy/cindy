@@ -412,3 +412,105 @@ it('explains how to grant screen recording on the remote Mac when clicked', asyn
   expect(action.getAttribute('aria-label')).toContain('On the remote Mac, allow screen recording for the app named in the remote desktop guide');
   expect(action.getAttribute('aria-label')).not.toContain('accessibility');
 });
+
+const HOST_REFUSAL =
+  "Error invoking remote method 'device-link:invoke': Error: [NOT_SUPPORTED] requestRemoteDesktop is not available on this Host";
+const MINUTE_MS = 60_000;
+
+async function rerenderEveryMinute(view: ReturnType<typeof render>, minutes: number) {
+  const labels = new Set<string | null>();
+  for (let minute = 0; minute < minutes; minute += 1) {
+    await act(async () => vi.advanceTimersByTimeAsync(MINUTE_MS));
+    view.rerender(header());
+    labels.add(row().querySelector('[data-device-header-action]')!.getAttribute('aria-label'));
+    await act(async () => {});
+  }
+  return labels;
+}
+
+it('keeps an explicit unsupported answer for an hour without asking again or showing a spinner', async () => {
+  invoke.mockRejectedValue(new Error(HOST_REFUSAL));
+  const view = render(header());
+  await act(async () => {});
+  const label = unavailable().getAttribute('aria-label');
+  expect(label).toContain('This device does not support remote desktop.');
+  expect(await rerenderEveryMinute(view, 59)).toEqual(new Set([label]));
+  await hover();
+  expect(invoke).toHaveBeenCalledOnce();
+});
+
+it.each([
+  '[IPC_ERROR] desktop probe failed',
+  "Error invoking remote method 'device-link:invoke': Error: requestRemoteDesktop is not a function",
+  "Error invoking remote method 'device-link:invoke': Error: [NOT_SUPPORTED] another feature is not available on this Host",
+  "Error invoking remote method 'device-link:invoke': Error: DESKTOP_UNAVAILABLE",
+])('keeps checking every five minutes when the peer does not clearly say unsupported: %s', async (message) => {
+  invoke.mockRejectedValue(new Error(message));
+  const view = render(header());
+  await act(async () => {});
+  expect(unavailable().getAttribute('aria-label')).toContain(
+    i18n.t('remoteDesktop.shortcut.checkFailed'),
+  );
+  expect(await rerenderEveryMinute(view, 59)).toContain('Checking remote desktop…');
+  expect(invoke).toHaveBeenCalledTimes(12);
+});
+
+it.each(['version upgrade', 'declared support', 'back online', 'link reopened'])(
+  'finds out that an unsupported computer became supported: %s',
+  async (change) => {
+    let presence!: (event: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void;
+    let reset!: (event: { deviceId: string }) => void;
+    let reopen!: typeof reset;
+    Object.assign(window.electronAPI, {
+      deviceLink: {
+        invoke,
+        onPresenceChanged: (cb: typeof presence) => { presence = cb; return () => {}; },
+        onPeerLinkReset: (cb: typeof reset) => { reset = cb; return () => {}; },
+        onPeerLinkReopened: (cb: typeof reopen) => { reopen = cb; return () => {}; },
+      },
+    });
+    invoke.mockRejectedValue(new Error(HOST_REFUSAL));
+    const view = render(header());
+    await act(async () => {});
+    await rerenderEveryMinute(view, 10);
+    expect(invoke).toHaveBeenCalledOnce();
+
+    invoke.mockResolvedValue(capabilities);
+    const peer = { deviceId: 'remote' };
+    if (change === 'version upgrade') fixture.devices = [{ ...device(), appVersion: '2' }];
+    if (change === 'declared support') fixture.devices = [{ ...device(), remoteDesktopEnabled: true }];
+    if (change === 'back online') {
+      await act(async () => presence({ ...peer, online: false, remoteControlEnabled: false }));
+      await act(async () => presence({ ...peer, online: true, remoteControlEnabled: true }));
+    }
+    if (change === 'link reopened') {
+      await act(async () => reset(peer));
+      await act(async () => reopen(peer));
+    }
+    view.rerender(header());
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('does not ask an unsupported computer more than once in five minutes when its link flaps', async () => {
+  let reset!: (event: { deviceId: string }) => void;
+  let reopen!: typeof reset;
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke,
+      onPeerLinkReset: (cb: typeof reset) => { reset = cb; return () => {}; },
+      onPeerLinkReopened: (cb: typeof reopen) => { reopen = cb; return () => {}; },
+    },
+  });
+  invoke.mockRejectedValue(new Error(HOST_REFUSAL));
+  render(header());
+  await act(async () => {});
+  for (let minute = 0; minute < 59; minute += 1) {
+    await act(async () => vi.advanceTimersByTimeAsync(MINUTE_MS));
+    await act(async () => reset({ deviceId: 'remote' }));
+    await act(async () => reopen({ deviceId: 'remote' }));
+  }
+  expect(invoke).toHaveBeenCalledTimes(12);
+});

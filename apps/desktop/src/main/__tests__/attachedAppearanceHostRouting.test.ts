@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../shared/ipc-errors';
 import { DEFAULT_APPEARANCE_SETTINGS, normalizeAppearanceSettings, type AppearanceSettings } from '../../shared/appearanceSettings';
@@ -11,6 +12,7 @@ const state = vi.hoisted(() => ({
   appData: '',
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: { isDestroyed: () => boolean; send: ReturnType<typeof vi.fn>; setZoomFactor: ReturnType<typeof vi.fn> } }>,
   trustedReadWindow: vi.fn(() => true),
+  pick: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -21,7 +23,7 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: { getAllWindows: () => state.windows, fromWebContents: vi.fn() },
   ipcMain: { on: vi.fn(), handle: vi.fn() },
-  dialog: { showOpenDialog: vi.fn() },
+  dialog: { showOpenDialog: state.pick },
   nativeTheme: { shouldUseDarkColors: false },
 }));
 vi.mock('../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) } }));
@@ -35,9 +37,9 @@ import { appearanceService, invalidateAppearanceStoresForHost, readAppearanceSet
 import { customWallpaperStore, readCustomWallpaperUrl } from '../custom-wallpaper-settings';
 import { companionWallpaperStore, readCompanionWallpapers } from '../companion-wallpaper-settings';
 import { wallpaperPlaylist } from '../wallpaper-playlist-store';
-import { importCompanionCustomWallpaper, importCustomWallpaper, recycleUnusedWallpapers } from '../custom-wallpaper';
+import { changeWallpaperPlaylist, importCompanionCustomWallpaper, importCustomWallpaper, recycleUnusedWallpapers } from '../custom-wallpaper';
 import { resolveThemeAppearance } from '../appearance/themes';
-import { publishHostAppearanceChanged } from '../appearance-settings-ipc';
+import { publishHostAppearanceChanged, registerAppearanceSettingsIpc } from '../appearance-settings-ipc';
 import { markAppContentWindow } from '../windowFocusClassifier';
 import { createHostThemeSelectionController, runHostCompanionWallpaperImport, runHostGlobalWallpaperImport, runHostResetAppearanceFields } from '../attachedAppearanceClientCore';
 
@@ -105,6 +107,37 @@ describe('attached appearance client routing and read-only isolation', () => {
     for (const file of ['appearance-settings.json', 'custom-wallpaper.json', 'companion-wallpapers.json', 'wallpaper-playlist.json']) {
       expect(fs.existsSync(path.join(layout!.root, file))).toBe(false);
     }
+  });
+
+  it('refuses playlist changes before choosing or storing files, and never advances the Host playlist by timer', async () => {
+    const layout = prepareAttachedClientDataDir({ appDataDir: state.appData, profileDir: businessDir, region: 'global', platform: 'darwin', sameDirectoryCutover: true });
+    applyAttachedClientElectronPaths({ setPath: (k, v) => { if (k === 'userData') state.userData = v; } }, layout!);
+    const picked = path.join(tmpRoot, 'picked.webp');
+    fs.writeFileSync(picked, await sharp({ create: { width: 8, height: 4, channels: 3, background: 'blue' } }).webp().toBuffer());
+    state.pick.mockReset().mockResolvedValue({ canceled: false, filePaths: [picked] });
+    const file = path.join(businessDir, 'wallpaper-playlist.json');
+    const entries = ['dune-dawn', 'dune-sphere'].map(key => ({ key, name: '' }));
+    const saved = JSON.stringify({ entries, current: 'dune-dawn', trigger: 'interval', order: 'sequence', minutes: 1 });
+    fs.writeFileSync(file, saved);
+    const files = () => (fs.readdirSync(businessDir, { recursive: true }) as string[]).sort();
+    const before = files();
+    setHostClientMode(true);
+    invalidateAppearanceStoresForHost();
+
+    await expect(changeWallpaperPlaylist({ type: 'import' }, {} as never)).rejects.toThrow('Host owns wallpaper playlist storage');
+    await expect(changeWallpaperPlaylist({ type: 'next' })).rejects.toThrow('Host owns wallpaper playlist storage');
+    expect(state.pick).not.toHaveBeenCalled();
+    expect((await changeWallpaperPlaylist({ type: 'get' })).entries).toEqual(entries);
+
+    vi.useFakeTimers();
+    try {
+      registerAppearanceSettingsIpc();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe(saved);
+    expect(files()).toEqual(before);
   });
 
   it('keeps ordinary mode local writes and Linux standalone layout intact', async () => {

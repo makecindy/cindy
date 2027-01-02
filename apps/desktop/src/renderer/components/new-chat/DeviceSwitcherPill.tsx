@@ -10,11 +10,15 @@ import { sortDevicesByOnlineAndRecency } from '@/features/device-link/deviceSort
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { DeviceInstanceLabel } from '@/features/remote-device/DeviceInstanceLabel';
 import type { SelectableDevice } from '@/hooks/useControllableDevices';
+import type { DeviceShareView } from '../../../shared/deviceShare';
 
 export type DeviceSwitcherValue = string | null;
 
 interface Props {
   devices: readonly SelectableDevice[];
+  shared?: readonly DeviceShareView[];
+  selectedShare?: { shareId: string; deviceName: string };
+  onSelectShare?: (share: DeviceShareView) => void;
   lastUsedAtByDeviceId?: Readonly<Record<string, number>>;
   value: DeviceSwitcherValue;
   onChange: (deviceId: DeviceSwitcherValue, deviceName: string | null) => void;
@@ -35,6 +39,9 @@ export function resolveDeviceLabel(
 
 export function DeviceSwitcherPill({
   devices,
+  shared = [],
+  selectedShare,
+  onSelectShare,
   lastUsedAtByDeviceId,
   value,
   onChange,
@@ -58,10 +65,10 @@ export function DeviceSwitcherPill({
     [devices, lastUsedAtByDeviceId],
   );
 
-  if (devices.length === 0) return null;
+  if (devices.length === 0 && !shared.length && !selectedShare) return null;
 
   const localLabel = t('ccAgent.sidebar.machineSwitcher.localMachine');
-  const label = resolveDeviceLabel(devices, value, localLabel);
+  const label = selectedShare?.deviceName ?? resolveDeviceLabel(devices, value, localLabel);
   const current = value == null ? null : devices.find((d) => d.deviceId === value);
   const showDot = current != null;
   const identityOf = (device: SelectableDevice | DeviceLinkDeviceView | null | undefined) => ({
@@ -69,7 +76,7 @@ export function DeviceSwitcherPill({
     development: device ? isDevelopmentDevice(identities.known.get(device.deviceId) ?? device) : false,
   });
   const localIdentity = identityOf(identities.self);
-  const triggerIdentity = value == null ? localIdentity : identityOf(current);
+  const triggerIdentity = selectedShare ? identityOf(null) : value == null ? localIdentity : identityOf(current);
   const displayLabel = [label, triggerIdentity.suffix, triggerIdentity.development ? 'DEV' : undefined].filter(Boolean).join(' · ');
   const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;
 
@@ -145,7 +152,7 @@ export function DeviceSwitcherPill({
           name={localLabel}
           {...localIdentity}
           hint={t('newChat.deviceSwitcher.localHint')}
-          selected={value == null}
+          selected={!selectedShare && value == null}
           onSelect={() => select(null, null)}
         />
 
@@ -174,6 +181,21 @@ export function DeviceSwitcherPill({
               disabled={!device.online}
               selected={value === device.deviceId}
               onSelect={() => select(device.deviceId, device.name)}
+            />
+          ))}
+          {shared.length > 0 && <div className="px-3 py-2 text-xs text-[var(--folder-label)]">
+            {t('deviceShare.received')}
+          </div>}
+          {shared.map((share) => (
+            <DeviceRow
+              key={share.shareId}
+              icon={<Laptop size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />}
+              name={share.deviceName}
+              hint={share.online ? share.policy?.directories[0] ?? t('deviceShare.unavailable') : t('newChat.deviceSwitcher.offlineHint')}
+              online={share.online}
+              disabled={!share.online || !share.policy?.directories.length || !onSelectShare}
+              selected={selectedShare?.shareId === share.shareId}
+              onSelect={() => { onOpenChange(false); onSelectShare?.(share); }}
             />
           ))}
         </div>

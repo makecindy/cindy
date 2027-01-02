@@ -1,3 +1,4 @@
+import { inheritedSessionSpeed } from '../../../shared/pluginEngines.js';
 import { NEW_BOT_DEFAULT_PI_MODEL, NEW_BOT_DEFAULT_PI_PROVIDER } from '../../../shared/botDefaults.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import type { OpenedSessionRow } from '../sessionOpening.js';
@@ -46,7 +47,7 @@ export function botSessionRouteFields(config: Record<string, unknown>, primaryRo
         ? config.model.trim()
         : defaultBotModelForConfig(config)),
     providerId:
-      primaryRoute?.providerId ??
+      primaryRoute ? primaryRoute.providerId :
       (typeof config.providerId === 'string' && config.providerId.trim()
         ? config.providerId.trim()
         : config.providerId === null
@@ -55,7 +56,7 @@ export function botSessionRouteFields(config: Record<string, unknown>, primaryRo
             ? NEW_BOT_DEFAULT_PI_PROVIDER
             : undefined),
     effort: primaryRoute?.effort || (primaryRoute?.agentDeviceId ? '' : undefined),
-    fastMode: agentKind === 'acp' ? false : (primaryRoute?.fastMode ?? config.fastMode === true),
+    ...inheritedSessionSpeed(agentKind, primaryRoute?.fastMode ?? (agentKind !== 'acp' && config.fastMode === true)),
     agentDeviceId: primaryRoute?.agentDeviceId ?? null,
     agentKind,
     permissionMode: botSessionPermissionMode(config),

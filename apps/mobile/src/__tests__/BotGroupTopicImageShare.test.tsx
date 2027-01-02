@@ -105,7 +105,7 @@ it.each(volatileUpdates)('still opens the share sheet when a selected message ga
   expect(busyAfterUpdate).toBe('true');
   expect(h.alert).not.toHaveBeenCalled();
   expect(h.prepare).toHaveBeenCalledWith(
-    [expect.objectContaining({ clientId: 'm1', body: 'hello' })], expect.any(Function), { allShareableIds: ['m1'] }, expect.any(Function),
+    [expect.objectContaining({ clientId: 'm1', body: 'hello' })], expect.any(Function), { allShareableIds: ['m1'], contentWidth: 390 }, expect.any(Function),
   );
 });
 

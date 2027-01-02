@@ -11,7 +11,11 @@ import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { MODEL_SELECTION_RETRY_DELAY_MS, modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
-import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
+import { createLatestWriteGuard, createPendingWriteTracker, createSessionWriteQueue } from '@/session/swipeRowRegistry';
+import { isSamePluginEngineChoice } from '@/session/pluginEngines';
+import { remoteSessionStore, SESSION_CONTROL_WRITES, sessionMetaWriteGuard, sessionMetaWriteQueue, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { isAgentSwitchSuperseded, isModelSetSuperseded, recoverOptimisticControlPatch } from '@/session/sessionModelSwitchControl';
+import type { RemoteSession } from '@/session/types';
 import {
   applyHostModelGroupResult,
   bindHostModelGroupSession,
@@ -41,7 +45,7 @@ import {
   resolveHostModelGroup,
 } from '@/session/hostModelGroups';
 import {
-  implicitMobileSourceRouteSelection,
+  mobileSourceRouteForModel,
   isMobileSourceRouteProviderId,
   parseHostModelGroupsPayload,
   resolveMobileSourceRouteStoredIdentity,
@@ -715,7 +719,7 @@ describe('host model group strategies', () => {
       expect(merged.shownAs('p1')).toBeNull();
       expect(merged.shownAs('p1', 'sr1:claude-opus')).toBe('sroute:sr1');
       expect(merged.hit('sroute:sr1', 'claude-opus')?.route.id).toBe('sr1:claude-opus');
-      expect(implicitMobileSourceRouteSelection(payload, { providerId: 'p1', model: 'claude-opus' })).toEqual({ type: 'route', id: 'sr1:claude-opus' });
+      expect(mobileSourceRouteForModel(payload, { agent: 'claude-code', providerId: 'p1', agentDeviceId: null, modelId: 'claude-opus' })).toBe(payload?.expandedRoutes[0]);
     } finally {
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
@@ -787,6 +791,29 @@ describe('host model group strategies', () => {
     }]);
   });
 
+  it('keeps a matching attached route and rejects a restored route for a different model', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [],
+      expandedRoutes: [
+        ['src:helium', 'gemini-helium'],
+        ['src:neon', 'gemini-4-neon'],
+      ].map(([id, model]) => ({
+        id,
+        name: model,
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId, model }],
+      })),
+    });
+    const selected = { agent: 'acp' as const, providerId, modelId: 'gemini-4-neon', agentDeviceId: null };
+
+    expect(mobileSourceRouteForModel(payload, selected, 'src:helium')?.id).toBe('src:neon');
+    expect(mobileSourceRouteForModel(payload, selected, 'src:neon')?.id).toBe('src:neon');
+    expect(mobileSourceRouteForModel(payload, { ...selected, modelId: 'gemini-other' }, 'src:helium')).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { ...selected, agentDeviceId: 'share:other' }, 'src:neon')).toBeNull();
+  });
+
   it('leaves turned-off source route members listed independently on mobile', () => {
     const provider = (id: string) => ({
       id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
@@ -818,8 +845,23 @@ describe('host model group strategies', () => {
     expect(listed.mergedOf('own-gpt', 'gpt-6')).toBeNull();
     expect(listed.mergedOf('openai', 'gpt-6', 'share:s1')).toBeNull();
     expect(listed.mergedOf('openai', 'gpt-6')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6' });
-    expect(implicitMobileSourceRouteSelection(payload, { providerId: 'own-gpt', model: 'gpt-6' })).toBeNull();
-    expect(implicitMobileSourceRouteSelection(payload, { providerId: 'openai', model: 'gpt-6', agentDeviceId: 'share:s1' })).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { agent: 'codex', providerId: 'own-gpt', agentDeviceId: null, modelId: 'gpt-6' })).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { agent: 'codex', providerId: 'openai', modelId: 'gpt-6', agentDeviceId: 'share:s1' })).toBeNull();
+  });
+
+  it('honors an attached member before implicit routes and rejects stale or disabled sources', () => {
+    const candidate = { agentKind: 'pi', providerId: 'p', model: 'm' } as const;
+    const parent = { id: 'pool', name: 'Pool' };
+    const first = { id: 'src:first', name: 'First', parent, candidates: [candidate] };
+    const saved = { ...first, id: 'src:saved' };
+    const current = { agent: 'pi', providerId: 'p', modelId: 'm', agentDeviceId: null } as const;
+    const payload = { groups: [], sourceRoutes: [], expandedRoutes: [first, saved] };
+    expect(mobileSourceRouteForModel(payload, current, saved.id)).toBe(saved);
+    expect(mobileSourceRouteForModel(payload, current, 'src:removed')).toBe(first);
+    const disabled = { ...saved, candidates: [{ ...candidate, off: true }] };
+    expect(mobileSourceRouteForModel({ ...payload, expandedRoutes: [disabled, first] }, current, saved.id)).toBe(first);
+    expect(mobileSourceRouteForModel({ ...payload, expandedRoutes: [disabled] }, current, saved.id)).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { ...current, providerId: 'other' }, saved.id)).toBeNull();
   });
 
   it('keeps detached current member visible and maps cross-prefix member wire id on mobile', () => {
@@ -853,6 +895,10 @@ describe('host model group strategies', () => {
       payload,
       remote,
     );
+    const byok = { agent: 'codex', providerId: 'byok-1', agentDeviceId: null, modelId: 'byok/gpt-6' } as const;
+    expect(mobileSourceRouteForModel(payload, byok, 'src:gpt-6')?.id).toBe('src:gpt-6');
+    expect(mobileSourceRouteForModel(payload, { ...byok, agent: 'pi' }, 'src:gpt-6')).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { ...byok, agentDeviceId: 'share:s1' }, 'src:gpt-6')).toBeNull();
     expect(listed.shownAs('openai', null, 'share:s1')).toBeNull();
     expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'openai', 'byok-1']);
     expect(listed.shownModelId('byok-1', 'byok/gpt-6', 'src:gpt-6')).toBe('gpt-6');
@@ -1269,17 +1315,17 @@ describe('host model group strategies', () => {
       modelId: 'gemini-4-neon',
     });
 
-    expect(implicitMobileSourceRouteSelection(payload, {
-      providerId: 'acp-plugin:antigravity:agy',
-      model: 'gemini-4-neon',
-    })).toEqual({ type: 'route', id: 'auto:agy:gemini-4-neon' });
-    expect(implicitMobileSourceRouteSelection(payload, {
-      providerId: 'acp-plugin:antigravity:agy',
-      model: 'claude-opus',
+    expect(mobileSourceRouteForModel(payload, {
+      agent: 'acp', providerId: 'acp-plugin:antigravity:agy',
+      agentDeviceId: null, modelId: 'gemini-4-neon',
+    })).toMatchObject({ id: 'auto:agy:gemini-4-neon' });
+    expect(mobileSourceRouteForModel(payload, {
+      agent: 'acp', providerId: 'acp-plugin:antigravity:agy',
+      agentDeviceId: null, modelId: 'claude-opus',
     })).toBeNull();
-    expect(implicitMobileSourceRouteSelection(payload, {
-      providerId: 'acp-plugin:other:eng',
-      model: 'm1',
+    expect(mobileSourceRouteForModel(payload, {
+      agent: 'acp', providerId: 'acp-plugin:other:eng',
+      agentDeviceId: null, modelId: 'm1',
     })).toBeNull();
 
     const anthropic = {
@@ -1358,18 +1404,181 @@ function existingTaskPicker(scenario: {
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String, ModelSwitchFailure,
     noteSafetyRefusalModelSwitched: vi.fn(),
     parseHostModelGroupSessionBinding,
-    sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(),
+    sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(), sessionMetaWriteQueue: createSessionWriteQueue(), SESSION_CONTROL_WRITES,
     SESSION_MODEL_SELECTION_FIELDS,
     remoteSessionStore: {
       noteLocalSessionMutation: vi.fn(), applySessionPatch: vi.fn(),
       getSessionDeviceId: () => 'desk', getSessions: vi.fn<() => unknown[]>(() => []),
     },
-    safetySwitchInFlightCountRef: { current: 0 },
+    safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   return { pick, bind, readBinding, result, deps, model: () => currentModel };
 }
+
+it.each([
+  'cleared', 'saved-default', 'concurrent-change',
+  'metadata-before-response', 'metadata-round-trip', 'metadata-same-value', 'list-round-trip', 'patch-round-trip',
+] as const)(
+  'confirms a same-ACP route switch across the server-resolved effort echo: %s', async scenario => {
+    const deviceId = 'desk';
+    const sessionId = `acp-effort-echo-${scenario}`;
+    const resolvedEffort = scenario === 'cleared' ? '' : 'medium';
+    const pushedEffort = scenario === 'concurrent-change' ? 'low' : resolvedEffort;
+    const binding = { selection: { type: 'route', id: 'r' }, routeName: 'Daily' };
+    const currentSession = {
+      id: sessionId,
+      agentKind: 'acp',
+      providerId: 'acp-plugin:test:engine',
+      agentDeviceId: null,
+      model: 'A',
+      effort: 'high',
+      status: 'active',
+      title: 'Task',
+      updatedAt: '2026-12-26T00:00:00.000Z',
+      modelGroupBinding: null,
+    } as unknown as RemoteSession;
+
+    const screenSource = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
+    const ast = ts.createSourceFile('screen.tsx', screenSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const extracted = new Map<string, string>();
+    const names = ['runControlAction', 'selectComposerPluginEngine', 'refreshSessionGroupBinding', 'switchSessionByModelGroup'];
+    function collect(node: ts.Node) {
+      if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(ast))) {
+        const init = node.initializer;
+        const fn = init && ts.isCallExpression(init) && init.expression.getText(ast) === 'useCallback'
+          ? init.arguments[0]
+          : init;
+        if (!fn || !ts.isArrowFunction(fn)) throw new Error(`Expected arrow function for ${node.name.getText(ast)}`);
+        extracted.set(node.name.getText(ast), fn.getText(ast));
+      }
+      ts.forEachChild(node, collect);
+    }
+    collect(ast);
+
+    const bind = vi.fn(async () => ({}));
+    let finishRead!: () => void;
+    let makerRead!: ReturnType<typeof vi.fn>;
+    const readStarted = new Promise<void>(resolve => {
+      makerRead = vi.fn(() => new Promise(done => {
+        finishRead = () => done(binding);
+        resolve();
+      }));
+    });
+    const snapshotEfforts = scenario.endsWith('-round-trip') ? ['low', 'high']
+      : scenario === 'metadata-before-response' ? ['low']
+      : scenario === 'metadata-same-value' ? ['high'] : [];
+    const setModel = vi.fn(async () => {
+      for (const effort of snapshotEfforts) {
+        const snapshot = { ...currentSession, model: 'B', effort };
+        if (scenario === 'list-round-trip') remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [snapshot]);
+        else if (scenario === 'patch-round-trip') remoteSessionStore.applySessionPatch(deviceId, sessionId, { effort });
+        else remoteSessionStore.upsertDeviceSession(deviceId, 'Mac', snapshot);
+      }
+      return { deferred: false, superseded: false, effectiveEffort: resolvedEffort };
+    });
+    const maker = {
+      setModel,
+      bindModelGroupSession: bind,
+      getModelGroupSessionBinding: vi.fn((...args: unknown[]) => makerRead(...args)),
+      commitModelGroupDecision: vi.fn(async () => {}),
+    };
+    const showTransientNotice = vi.fn();
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [currentSession]);
+    const deps: Record<string, unknown> = {
+      ...modelRoute,
+      useCallback: (fn: unknown) => fn,
+      deviceId,
+      deviceIdRef: { current: deviceId },
+      sessionId,
+      currentSession,
+      pluginEngineTask: true,
+      currentPluginEngineIsRemote: false,
+      pluginEngineSwitchEligible: true,
+      sessionAgentSwitchSupported: true,
+      canUseRemoteSessionControls: true,
+      controlBusy: false,
+      outboxConnectionDispatchBlocked: false,
+      setControlBusy: vi.fn(),
+      setError: vi.fn(),
+      formatRemoteError: String,
+      recoverOptimisticControlPatch,
+      requestPostSettleModelSync: vi.fn(),
+      isBoundByokRoute: () => false,
+      boundByokEngines: [],
+      isSamePluginEngineChoice,
+      isAgentSwitchSuperseded,
+      isModelSetSuperseded,
+      noteSafetyRefusalModelSwitched: vi.fn(),
+      showTransientNotice,
+      t: (key: string) => key,
+      i18nInstance: { language: 'en', resolvedLanguage: 'en' },
+      sessionHostModelGroups: [],
+      maker,
+      nextAgentDeviceId: null,
+      agentLocationMovable: true,
+      selectUnifiedComposerModel: vi.fn(),
+      modelSelectionCapabilityReader,
+      loadComposerAgentCapabilities: vi.fn(),
+      modelPickerAbortRef: { current: null as AbortController | null },
+      resolveHostModelGroup: async () => ({
+        ...routed,
+        supportsDeferredSessionSelection: true,
+        route: { agentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'B' },
+      }),
+      isPluginEngineEffort: (value: unknown) => typeof value === 'string' && value.length > 0,
+      stageHostSessionModelGroup,
+      applyHostModelGroupResult,
+      remoteAgentCatalogs: [],
+      knownDevices: [],
+      remotePluginEngines: { engines: [] },
+      resolveHostModelGroupLocationName,
+      getCachedProviderShareCatalogs: () => undefined,
+      hostModelGroupUnavailableText,
+      isHostModelGroupTaskMissing,
+      humanizeRemoteError: String,
+      ModelSwitchFailure,
+      parseHostModelGroupSessionBinding,
+      getMobileAuthOwner,
+      isMobileAuthOwnerCurrent,
+      sessionMetaWriteGuard,
+      sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
+      SESSION_MODEL_SELECTION_FIELDS,
+      remoteSessionStore,
+      safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
+      setSafetySwitchSettledSeq: vi.fn(),
+    };
+    const snippet = names.map(name => `const ${name} = ${extracted.get(name)};`).join('\n') + '\nreturn switchSessionByModelGroup;';
+    const compiled = ts.transpileModule(snippet, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const switchRoute = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+
+    try {
+      const switching = switchRoute('r');
+      await readStarted;
+      expect(setModel).toHaveBeenCalledExactlyOnceWith(sessionId, 'B', undefined, { effort: null, fastMode: false });
+      if (!snapshotEfforts.length) {
+        remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+          sessionId,
+          patch: { model: 'B', effort: pushedEffort },
+        });
+      }
+      finishRead();
+      const ok = await switching;
+      if (snapshotEfforts.length) {
+        expect(remoteSessionStore.getSessions().find(row => row.id === sessionId)?.effort).toBe(snapshotEfforts.at(-1));
+      }
+      const expectSuccess = scenario !== 'concurrent-change';
+      expect(ok).toBe(expectSuccess);
+      expect(showTransientNotice.mock.calls.some(([key]) => key === 'models.modelGroups.picker.switched')).toBe(expectSuccess);
+      expect(remoteSessionStore.getSessions().find(row => row.id === sessionId)?.modelGroupBinding?.selection.id)
+        .toBe(expectSuccess ? 'r' : undefined);
+    } finally {
+      remoteSessionStore.clear();
+    }
+  },
+);
 
 it('keeps a failed route selection and its per-source reasons inside the picker', async () => {
   const { pick, bind, deps, result, model } = existingTaskPicker({
@@ -1681,8 +1890,8 @@ it('preserves custom automatic smart provider names on mobile without scrubbing 
 
 it('clears staged safety-refusal model state when detaching a mobile Smart Routing route', async () => {
   const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
-  const stageStart = source.indexOf('  const switchSessionByModelGroup = useCallback(');
-  const detachStart = source.indexOf('  const detachSessionModelGroup = useCallback(');
+  const stageStart = source.indexOf('  const switchSessionByModelGroup = async (');
+  const detachStart = source.indexOf('  const detachSessionModelGroup = async (');
   const detachEnd = source.indexOf('  const updatePendingRouteDeferredEffort =', detachStart);
   const snippet = [
     source.slice(stageStart, detachStart),
@@ -1761,11 +1970,11 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     noteSafetyRefusalModelSwitched,
     clearStagedSafetyRefusalModelSwitch,
     refreshSessionGroupBinding: vi.fn(),
-    safetySwitchInFlightCountRef: { current: 0 },
+    safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
     requestPostSettleModelSync: vi.fn(),
     sessionMetaWriteGuard: createLatestWriteGuard(),
-    sessionPendingWrites: createPendingWriteTracker(),
+    sessionPendingWrites: createPendingWriteTracker(), sessionMetaWriteQueue: createSessionWriteQueue(), SESSION_CONTROL_WRITES,
     remoteSessionStore: {
       applySessionPatch: vi.fn(),
       noteLocalSessionMutation: vi.fn(),

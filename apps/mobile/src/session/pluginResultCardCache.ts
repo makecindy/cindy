@@ -359,9 +359,12 @@ export function beginPluginResourceRead(
       version,
     );
   const promise = Promise.resolve()
-    .then(() => readSpawnCard(meta,
-      () => isStillCurrent() && [...activeConsumers].some(isActive => isActive()),
-      () => options.loader(isStillCurrent)))
+    .then(() => {
+      if (!isStillCurrent()) throw new Error(PLUGIN_RESOURCE_SUPERSEDED_ERROR);
+      return readSpawnCard(meta,
+        () => isStillCurrent() && [...activeConsumers].some(isActive => isActive()),
+        () => options.loader(isStillCurrent));
+    })
     .then(
       (snapshot) => {
         commitPluginResourceCache(meta, snapshot, handleRef, options.connectionEpoch);

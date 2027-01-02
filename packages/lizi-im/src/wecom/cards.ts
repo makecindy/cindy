@@ -5,6 +5,8 @@ import type {
 
 import type { InteractiveCardButton, InteractiveCardSpec } from '../types.js';
 import { tt } from '../transportText.js';
+import { commandReference, FENCE, splitVerbatim, withCommandReference } from '../verbatim.js';
+import { WECOM_MAX_MESSAGE_BYTES } from './codec.js';
 
 export const WECOM_CARD_MAX_BUTTONS = 6;
 export const WECOM_CARD_PAGE_SIZE = 4;
@@ -15,6 +17,7 @@ const MAX_SUBTITLE_CHARS = 112;
 const MAX_QUOTE_CHARS = 480;
 const MAX_BUTTON_LABEL_CHARS = 12;
 const LONG_BODY_COMPANION_THRESHOLD = 360;
+const CODE_BLOCK = /^[ \t]*(`{3,})[^`\n]*\n(?:([\s\S]*?)\n)??[ \t]*\1`*[ \t]*$/gm;
 
 export const WECOM_BUTTON_KEY_PREFIX = 'btn:';
 export const WECOM_PAGE_KEY_PREFIX = '__page:';
@@ -24,6 +27,7 @@ export interface BuiltWecomCard {
   page: number;
   totalPages: number;
   longBodyMarkdown?: string;
+  verbatimFileText?: string;
 }
 
 export function parseWecomButtonKey(
@@ -40,9 +44,12 @@ export function parseWecomButtonKey(
   return null;
 }
 
-export function stripMarkdownForWecomCard(source: string): string {
+function normalizeNewlines(source: string): string {
+  return source.replace(/\r\n?/g, '\n');
+}
+
+function stripProse(source: string): string {
   return source
-    .replace(/\r\n?/g, '\n')
     .replace(/```[^\n]*\n?([\s\S]*?)```/g, '$1')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
@@ -52,8 +59,36 @@ export function stripMarkdownForWecomCard(source: string): string {
     .replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:，。！？；：])/g, '$1$2')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+function stripAroundCodeBlocks(source: string): string {
+  let plain = '';
+  let end = 0;
+  for (const match of source.matchAll(CODE_BLOCK)) {
+    plain += stripProse(source.slice(end, match.index)) + (match[2] ?? '');
+    end = match.index + match[0].length;
+  }
+  return plain + stripProse(source.slice(end));
+}
+
+export function stripMarkdownForWecomCard(source: string): string {
+  return stripAroundCodeBlocks(normalizeNewlines(source)).trim();
+}
+
+function verbatimCompanion(
+  reference: string,
+  before: string,
+  full: string,
+): Pick<BuiltWecomCard, 'longBodyMarkdown' | 'verbatimFileText'> {
+  const note = before.trim();
+  const prose = [`[${reference}]`, note].filter(Boolean).join('\n');
+  const markdown = [prose, FENCE, full, FENCE].join('\n');
+  if (![prose, full].some((part) => part.includes(FENCE)) &&
+    Buffer.byteLength(markdown, 'utf8') <= WECOM_MAX_MESSAGE_BYTES) {
+    return { longBodyMarkdown: markdown };
+  }
+  return { ...(note ? { longBodyMarkdown: prose } : {}), verbatimFileText: full };
 }
 
 function truncateLine(text: string, maxChars: number): string {
@@ -86,13 +121,18 @@ export function buildWecomTemplateCard(
   requestedPage = 0,
 ): BuiltWecomCard {
   const plainTitle = stripMarkdownForWecomCard(spec.title ?? '');
-  const plainBody = stripMarkdownForWecomCard(spec.body ?? '');
+  const body = normalizeNewlines(spec.body ?? '');
+  const verbatim = splitVerbatim(body, spec.verbatim && normalizeNewlines(spec.verbatim.text));
+  const plainBody = verbatim
+    ? `${stripAroundCodeBlocks(verbatim.before)}${verbatim.text}${stripAroundCodeBlocks(verbatim.after)}`.trim()
+    : stripMarkdownForWecomCard(body);
+  const hasCode = verbatim !== null || body.search(CODE_BLOCK) >= 0;
   const bodyLines = plainBody.split('\n').map((l) => l.trim()).filter(Boolean);
   const resolvedTitle = truncateLine(
     plainTitle || bodyLines[0] || 'Cindy',
     MAX_TITLE_CHARS,
   );
-  const bodyForCard = plainTitle || (bodyLines[0]?.length ?? 0) > MAX_TITLE_CHARS
+  const bodyForCard = plainTitle || hasCode || (bodyLines[0]?.length ?? 0) > MAX_TITLE_CHARS
     ? plainBody
     : bodyLines.slice(1).join('\n').trim();
 
@@ -227,10 +267,15 @@ export function buildWecomTemplateCard(
   const companionMarkdown = bodyForCard.length > bodyQuoteLimit
     ? markdownBody
     : longBodyMarkdown;
-  return {
-    card,
-    page,
-    totalPages,
-    ...(companionMarkdown ? { longBodyMarkdown: companionMarkdown } : {}),
-  };
+  if (verbatim && spec.verbatim) {
+    if (bodyForCard === subTitle && spec.verbatim.full === spec.verbatim.text) return { card, page, totalPages };
+    const reference = commandReference(taskId);
+    card.main_title = {
+      ...card.main_title,
+      title: truncateLine(withCommandReference(resolvedTitle, reference), MAX_TITLE_CHARS),
+    };
+    return { card, page, totalPages, ...verbatimCompanion(reference, verbatim.before, spec.verbatim.full) };
+  }
+  const companion = companionMarkdown ? { longBodyMarkdown: companionMarkdown } : {};
+  return { card, page, totalPages, ...companion };
 }

@@ -25,6 +25,7 @@ export interface PutMyPluginReview {
 export interface PluginReviewsPage {
   items: (PluginReview & { isMine?: true })[];
   textCount?: number;
+  unrepliedCount?: number;
   nextCursor: string | null;
   summary: PluginRatingSummary;
 }
@@ -126,6 +127,9 @@ export function parsePluginReviewsPage(value: unknown): PluginReviewsPage {
   const summary = parsePluginRatingSummary(raw.summary);
   const textCount = raw.textCount === undefined ? undefined : count(raw.textCount);
   if (textCount !== undefined && textCount > summary.count) throw new PluginProtocolError('Invalid text review count');
+  const unrepliedCount = raw.unrepliedCount === undefined ? undefined : count(raw.unrepliedCount);
+  if (unrepliedCount !== undefined && unrepliedCount > summary.count) throw new PluginProtocolError('Invalid unreplied review count');
   return { items, nextCursor: nextCursor(raw.nextCursor, 'nextCursor'), summary,
-    ...(textCount === undefined ? {} : { textCount }) };
+    ...(textCount === undefined ? {} : { textCount }),
+    ...(unrepliedCount === undefined ? {} : { unrepliedCount }) };
 }

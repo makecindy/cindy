@@ -19,6 +19,7 @@ function harness() {
     authenticated: true,
     defaultBound: true,
     reads: [] as string[],
+    seenReserves: [] as Array<number | undefined>,
     onFacts: undefined as undefined | (() => void),
     failFacts: false,
     skipCheck: false,
@@ -34,8 +35,9 @@ function harness() {
     readPool: () => state.pool,
     accountsOf: (_provider, accounts) => [...accounts],
     ownerOf: (provider, accountId) => accountId === 'owned' ? 'created-route' : provider,
-    async facts(provider, accountId, check): Promise<HostPoolAccountFacts | null> {
+    async facts(provider, accountId, check, { reservePercent } = {}): Promise<HostPoolAccountFacts | null> {
       state.reads.push(`${provider}:${accountId}`);
+      state.seenReserves.push(reservePercent);
       state.onFacts?.();
       await Promise.resolve();
       if (!state.skipCheck) check();
@@ -67,8 +69,9 @@ test('the reserve verdict follows the bound account window and treats the reserv
   state.used.set('a', 100);
   assert.equal(await read('anthropic', 'claude-sonnet-5', 0), true);
   state.used.set('a', null);
-  assert.equal(await read('anthropic', 'claude-sonnet-5', 10), undefined);
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 10), true);
   assert.deepEqual([...new Set(state.reads)], ['anthropic:a']);
+  assert.deepEqual(state.seenReserves, [10, 9, 11, 0, 10]);
 });
 
 test('the other pool member never decides the bound verdict', async () => {
@@ -134,7 +137,8 @@ test('an unknown route, an unbound task, a mismatched route or an unusable accou
   assert.equal(await read('anthropic'), undefined);
   state.authenticated = true;
   state.used.delete('a');
-  assert.equal(await read('anthropic'), undefined);
+  assert.equal(await read('openai', 'gpt-6'), true);
+  assert.equal(await read('openai', 'gpt-6', 0), undefined);
 });
 
 test('a disconnected route and an unbound default account are unknown before any read', async () => {
@@ -184,12 +188,25 @@ test('an account switch, a hold, a rebinding or a pool change during the read di
   assert.equal(await quiet.read(), true);
 });
 
-test('a failed or throwing read is unknown instead of an error', async () => {
+test('a failed OpenAI read holds the task only while a reserve applies', async () => {
   const { state, read } = harness();
+  assert.equal(await read('openai', 'gpt-6', 5), false);
   state.failFacts = true;
-  assert.equal(await read(), undefined);
+  assert.equal(await read('openai', 'gpt-6', 5), true);
+  assert.equal(await read('openai', 'gpt-6', 0), undefined);
   state.failFacts = false;
-  assert.equal(await read(), true);
+  assert.equal(await read('openai', 'gpt-6', 5), false);
+});
+
+test('an unreadable Claude quota holds the task only while a reserve applies', async () => {
+  const { state, read } = harness();
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 5), false);
+  state.failFacts = true;
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 5), true);
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 0), undefined);
+  state.failFacts = false;
+  state.used.delete('a');
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 5), true);
 });
 
 test('a facts source that ignores the check callback is still fenced by the reader', async () => {

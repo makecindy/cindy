@@ -8,7 +8,7 @@ import {
   TASK_MIGRATION_RECEIVE_TIMEOUT_MS,
 } from './taskMigration.js';
 import { isOrcaRemoteWorkerWorktreeStatus, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from './orcaRemoteWorker.js';
-import type { InvokePayload } from './protocol.js';
+import { DEVICE_SHARE_CHANNEL, type InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
@@ -16,10 +16,12 @@ import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
 import { REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from './remoteResources.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
+import { isWebTunnelReadInvoke, isWebTunnelTeardownInvoke, webTunnelInvokeHoldMs } from './webTunnel.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
   REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
+  REMOTE_VOICE_PREVIEW_TIMEOUT_MS,
   REMOTE_VOICE_CALL_START_TIMEOUT_MS,
 } from './voiceCall.js';
 import {
@@ -173,8 +175,14 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
 }
 
+function isRemoteTextRelease(channel: string, request: unknown): boolean {
+  return channel === REMOTE_AGENT_CHANNEL && !!request && typeof request === 'object' && !Array.isArray(request)
+    && 'op' in request && request.op === 'text' && 'action' in request && request.action === 'release';
+}
+
 export function isBestEffortTeardownInvoke(channel: string, args?: readonly unknown[]): boolean {
-  if (isSshTunnelCloseInvoke(channel, args)) return true;
+  if (isRemoteTextRelease(channel, args?.[0])) return true;
+  if (isSshTunnelCloseInvoke(channel, args) || isWebTunnelTeardownInvoke(channel, args)) return true;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
   if (channel === FILE_PEER_CHANNEL) return (request as { action?: unknown }).action === 'close';
@@ -186,7 +194,9 @@ export function isBestEffortTeardownInvoke(channel: string, args?: readonly unkn
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
+  if (isWebTunnelReadInvoke(payload.channel, payload.args) || isWebTunnelTeardownInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];
+  if (isRemoteTextRelease(payload.channel, request)) return true;
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
     return true;
@@ -233,6 +243,8 @@ export const MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS = 120_000;
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
 export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
+export const DEVICE_SHARE_EXECUTE_TIMEOUT_MS = 16 * 60_000;
+export const DEVICE_SHARE_REQUEST_TIMEOUT_MS = 120_000;
 
 const PROJECT_CLONE_INVOKE_TIMEOUT_MS = 61 * 60_000;
 
@@ -242,6 +254,8 @@ export const ACTION_INVOKE_TIMEOUTS_MS: readonly number[] = [
   MCP_APP_OPEN_TIMEOUT_MS,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   TASK_MIGRATION_RECEIVE_TIMEOUT_MS,
+  DEVICE_SHARE_EXECUTE_TIMEOUT_MS,
+  DEVICE_SHARE_REQUEST_TIMEOUT_MS,
 ];
 
 export function resolveRemoteInvokeTimeoutMs(
@@ -309,6 +323,7 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
+    if (op === 'preview-voice') return REMOTE_VOICE_PREVIEW_TIMEOUT_MS;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;
@@ -319,6 +334,12 @@ export function resolveRemoteInvokeTimeoutMs(
       : undefined;
     if (op === 'profile' || op === 'probe') return WOL_PROBE_TIMEOUT_MS;
     return WOL_WAKE_TIMEOUT_MS;
+  }
+  if (channel === DEVICE_SHARE_CHANNEL) {
+    const op = request && typeof request === 'object' && !Array.isArray(request)
+      ? (request as { op?: unknown }).op
+      : undefined;
+    return op === 'execute' ? DEVICE_SHARE_EXECUTE_TIMEOUT_MS : DEVICE_SHARE_REQUEST_TIMEOUT_MS;
   }
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_REMOTE_TERMINAL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
@@ -389,11 +410,12 @@ export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): b
   if (channel === DL_HISTORY_QUERY_CHANNEL) return true;
   if (channel === 'maker:provider:list' || channel === 'maker:list-plugin-engines') return !args?.length;
   return (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL && isOrcaRemoteWorkerWorktreeStatus(args?.[0]))
-    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
+    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args)
+    || isSshTunnelReadInvoke(channel, args) || isWebTunnelReadInvoke(channel, args);
 }
 
 export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number {
-  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args);
+  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args) || webTunnelInvokeHoldMs(channel, args);
 }
 
 export function isPeerResetRetryableReadChannel(channel: string): boolean {

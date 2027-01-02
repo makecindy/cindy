@@ -7,7 +7,9 @@ import {
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  botGroupPluginCardSignature,
   isBotGroupRuntimeFailureCode,
+  isBotGroupPluginCard,
   normalizeBotGroupTopicTitle,
   readBotGroupRuntimeFailureReason,
   isBotGroupCapabilityNoticeCode,
@@ -24,6 +26,7 @@ import {
   type BotGroupMemberStatus,
   type BotGroupMemberView,
   type BotGroupMention,
+  type BotGroupPluginCard,
   type BotGroupMessageView,
   type BotGroupOpenPlanSummary,
   type BotGroupPlanStepView,
@@ -314,6 +317,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     kind,
     authorKind,
     maskAttribution,
+    ...(kind === 'message' && record.deleted !== true && isBotGroupPluginCard(record.pluginCard) ? { pluginCard: record.pluginCard } : {}),
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
     ...(optionalId(record.threadRootId) ? { threadRootId: optionalId(record.threadRootId) } : {}),
     authorBotId: optionalId(record.authorBotId),
@@ -565,6 +569,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     supportsReadReceipts: record.supportsReadReceipts === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
     supportsPersonalMask: record.supportsPersonalMask === true,
+    supportsPluginCards: record.supportsPluginCards === true,
     replyMode: record.replyMode === 'mentioned' ? 'mentioned' : 'all',
     speakingMode: record.speakingMode === 'sequential' ? 'sequential' : 'auto',
     members,
@@ -655,6 +660,7 @@ export function botGroupMemberAvatar(member: Pick<BotGroupMemberView, 'avatar' |
 }
 
 export interface BotGroupSendAttempt {
+  pluginSignature?: string;
   text: string;
   division: boolean;
   attachmentIds: readonly string[];
@@ -673,11 +679,13 @@ export function nextBotGroupSendAttempt(
   mentions?: BotGroupMention,
   quoteMessageId?: string,
   topicTitle?: string,
+  pluginCard?: BotGroupPluginCard,
 ): BotGroupSendAttempt {
+  const pluginSignature = botGroupPluginCardSignature(pluginCard);
   const mentionSignature = mentions === undefined ? undefined : JSON.stringify([mentions.all, mentions.allBots === true, mentions.botIds]);
   return previous && previous.text === text && previous.division === division
     && previous.quoteMessageId === quoteMessageId
-    && previous.topicTitle === topicTitle
+    && previous.topicTitle === topicTitle && previous.pluginSignature === pluginSignature
     && previous.mentionSignature === mentionSignature
     && previous.attachmentIds.length === attachmentIds.length
     && previous.attachmentIds.every((attachmentId, index) => attachmentId === attachmentIds[index])
@@ -685,5 +693,5 @@ export function nextBotGroupSendAttempt(
     : { text, division, attachmentIds: [...attachmentIds], clientId: newClientId(),
       ...(mentionSignature === undefined ? {} : { mentionSignature }),
       ...(quoteMessageId ? { quoteMessageId } : {}),
-      ...(topicTitle ? { topicTitle } : {}) };
+      ...(pluginSignature ? { pluginSignature } : {}), ...(topicTitle ? { topicTitle } : {}) };
 }

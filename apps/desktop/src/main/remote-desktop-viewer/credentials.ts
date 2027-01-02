@@ -3,6 +3,11 @@ import type { RemoteViewerCredentialState } from '../../shared/remoteDesktopView
 import { RemoteCredentialHost, remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { getResolvedMainLocale } from '../i18n.desktop';
 import { nativeTheme } from 'electron';
+import { getActiveAttachedClientData } from '../attachedClientDataCore';
+
+export const VIEWER_CREDENTIAL_NOTES = Object.freeze([
+  'After the switch the saved-password identity stays in the folder that Host owns, and the first use creates it. Viewers therefore use it only while Host is connected: a file created while Host is stopped would make the next start ask for a computer restart.',
+]);
 
 const unavailable: RemoteViewerCredentialState = {
   available: false,
@@ -12,10 +17,19 @@ const unavailable: RemoteViewerCredentialState = {
 };
 
 let idleNative: RemoteCredentialHost | null = null;
+let hostConnected = false;
+const running = new Set<ViewerCredentials>();
 
 export function disposeIdleViewerCredentials(): void {
   idleNative?.dispose();
   idleNative = null;
+}
+
+export function setViewerHostConnected(connected: boolean): void {
+  hostConnected = connected;
+  if (connected) return;
+  disposeIdleViewerCredentials();
+  for (const viewer of [...running]) viewer.dispose();
 }
 
 export class ViewerCredentials {
@@ -35,6 +49,7 @@ export class ViewerCredentials {
     this.revision++;
     this.native?.dispose();
     this.native = null;
+    running.delete(this);
   }
   async run(
     target: string,
@@ -51,11 +66,13 @@ export class ViewerCredentials {
     )
       throw new Error('CREDENTIAL_INVALID_MESSAGE');
     if (this.native) throw new Error('CREDENTIAL_AUTHENTICATION_BUSY');
+    if (getActiveAttachedClientData() && !hostConnected) throw new Error('CREDENTIAL_UNAVAILABLE');
     const credentials = remoteCredentialHost.currentIdentity?.();
     if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
     const native = idleNative ?? new RemoteCredentialHost();
     idleNative = null;
     this.native = native;
+    running.add(this);
     const revision = this.revision;
     const current = () => {
       check();
@@ -190,6 +207,7 @@ export class ViewerCredentials {
         }
         if (this.native === native) {
           this.native = null;
+          running.delete(this);
           if (reusable && !idleNative) idleNative = native;
           else native.dispose();
         }

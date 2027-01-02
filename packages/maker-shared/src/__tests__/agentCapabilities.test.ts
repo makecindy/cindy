@@ -4,6 +4,9 @@ import {
   buildSessionRuntimeOptions,
   categorizeMobileModel,
   compactEnglishEffortLabel,
+  convergeFastMode,
+  normalizeModelSpeeds,
+  offersFastMode,
   normalizeMobileAgentCapabilities,
   reconcileRuntimeDraftWithCapabilities,
   shouldBlockLegacyRemoteModelWindowSwitch,
@@ -356,5 +359,25 @@ describe('agent capabilities shared model', () => {
       toCategory: 'ungrouped',
       toLabel: '未分组',
     });
+  });
+});
+
+describe('per-model speeds', () => {
+  it('keeps only declared accelerated sets in canonical order', () => {
+    expect(normalizeModelSpeeds(['ultrafast', 'standard', 'ultrafast'])).toEqual(['standard', 'ultrafast']);
+    expect(normalizeModelSpeeds(['standard'])).toBeUndefined();
+    expect(normalizeModelSpeeds('fast')).toBeUndefined();
+  });
+
+  it.each([
+    [undefined, true, false],
+    [undefined, false, false],
+    [['standard', 'fast'], 'ultrafast', false],
+    [['standard', 'ultrafast'], true, false],
+    [['standard', 'ultrafast'], 'ultrafast', 'ultrafast'],
+    [['fast', 'ultrafast'], false, true],
+  ] as const)('with %j turns %s into %s', (speeds, requested, expected) => {
+    expect(convergeFastMode(speeds, requested)).toBe(expected);
+    expect(offersFastMode(speeds, requested)).toBe(requested === expected);
   });
 });

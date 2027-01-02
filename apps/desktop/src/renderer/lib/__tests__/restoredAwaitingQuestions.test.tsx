@@ -39,6 +39,15 @@ describe('restored awaiting questions in the sidebar', () => {
     expect(dotToneOf('s2', new Set(['s2']), new Map(), new Set())).toBe('done');
   });
 
+  it('keeps the restored dot ahead of running on the row and the collapsed lamp, like the phone', () => {
+    const status = (isRunning: boolean) => resolveSessionRowRightStatus(projectSidebarSessionActivity({
+      sessionId: 's1', attentionKind: undefined, isUrgentFromContext: false, isRunning, hasAttentionNotification: false,
+      restoredAwaitingQuestion: true,
+    }), false);
+    expect(status(true)).toBe('awaiting');
+    expect(status(false)).toBe('awaiting');
+  });
+
   it('follows the main process when the list changes and forgets it on an account switch', async () => {
     restored = [];
     changed();

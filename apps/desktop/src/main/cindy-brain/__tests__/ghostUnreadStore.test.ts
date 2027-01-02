@@ -24,6 +24,18 @@ describe('ghostUnreadStore · normalizeGhostUnreadEntries', () => {
     ]);
   });
 
+  it('keeps actionable entries alongside legacy and malformed flags', () => {
+    expect(normalizeGhostUnreadEntries({
+      inbox: { at: 3, needsAction: true },
+      feed: { at: 2 },
+      updates: { at: 1, needsAction: 'yes' },
+    })).toEqual([
+      { ghostId: 'inbox', at: 3, needsAction: true },
+      { ghostId: 'feed', at: 2 },
+      { ghostId: 'updates', at: 1 },
+    ]);
+  });
+
   it('坏 summary 只丢文案不丢点 —— 角标是"有新内容"这条事实,不该被一段坏文案连坐', () => {
     expect(
       normalizeGhostUnreadEntries({

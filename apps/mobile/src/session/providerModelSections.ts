@@ -21,6 +21,7 @@ import {
 import type { AgentKind } from '@cindy/model-providers/types';
 
 import type { MobileModelMemoryAccessors } from './draftModelMemory';
+import { modelNeedsReselection } from './modelReselection';
 import { isPluginEngineProviderId } from './pluginEngines';
 
 export interface ProviderModelRow {
@@ -122,6 +123,20 @@ export function isSelectedSourceDisconnected(args: {
   return !chatEligibleSourcesForModel([...args.providers], args.modelId, args.agentKind, {
     includeDisabled: true,
   }).some((provider) => provider.id === args.providerId);
+}
+
+export function unavailableSelectionMessageKey(args: {
+  providers: readonly ProviderView[];
+  providerId: string | null | undefined;
+  modelId: string;
+  agentKind: AgentKind;
+  visibility: Readonly<Record<string, boolean>> | null | undefined;
+}) {
+  const turnedOff = !!args.providerId
+    && modelNeedsReselection(args.visibility, args.agentKind, args.modelId, args.providerId)
+    && connectedProvidersForAgent([...args.providers], args.agentKind, { includeSuspended: true })
+      .some((provider) => provider.id === args.providerId);
+  return turnedOff ? 'models.unified.draftModelUnavailable' : 'models.unified.draftSourceUnavailable';
 }
 
 export interface SessionComposerSourceCatalog {

@@ -10,6 +10,7 @@ import {
   routeSessionPeers,
   type AgentNetIceServer,
 } from '@cindy/agent-net/portable';
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { ensureOnlineForRequest } from '@/device-link/connectReady';
 import { createPrivateNetwork, generateIdentity, verifyCertificate } from '../../../../packages/agent-net-relay/src/index.js';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -70,8 +71,8 @@ import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
-  isMobileAgentNetDirectoryPending, mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged,
-  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory, verifyMobileAgentNetTransportProof } from '@/device-link/agentNetRuntime';
+  isMobileAgentNetDirectoryPending, isMobileAgentNetPeerSlow, mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged,
+  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory, subscribeMobileAgentNetFailedDial, subscribeMobileAgentNetReachability, verifyMobileAgentNetTransportProof } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -127,6 +128,86 @@ it('signals pending sends once per restored relay only for enabled online relay 
     off();
     stopMobileAgentNetRuntime();
   }
+});
+
+it('records every computer dial with its wait and reason, and announces only failures of computers listed online', async () => {
+  fake.enabled = true;
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(), checkControllerOpen: vi.fn() });
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  fake.open.mockResolvedValue(socket);
+  const logged: Array<{ level: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, _scope, args) => { logged.push({ level, args }); });
+  const failed = vi.fn(), changed = vi.fn();
+  const offs = [subscribeMobileAgentNetFailedDial(failed), subscribeMobileAgentNetReachability(changed)];
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    const options: PortableSocketOptions = fake.open.mock.lastCall![0];
+    changed.mockClear();
+    const release = focusRecoverySession('studio', 'active-session');
+    try {
+      expect(socket.checkControllerOpen).toHaveBeenCalledWith('studio');
+      expect(options.shouldProbeControllerOpen?.('studio')).toBe(true);
+      expect(options.shouldProbeControllerOpen?.('another-device')).toBe(false);
+      options.onControllerProbe?.('started', 4000);
+      expect(logged.find(entry => entry.args[0] === 'agent-net controller probe')?.args[1]).toEqual({ outcome: 'started', elapsedMs: 4000 });
+    } finally { release(); }
+    expect(options.shouldProbeControllerOpen?.('studio')).toBe(false);
+    const report = { outcome: 'failed', route: 'relay', attempt: 2, reason: 'NATIVE_CONNECT_TIMEOUT', elapsedMs: 30_010, timeoutMs: 30_000,
+      timeoutBasis: 'relay-rtt', rttMs: 26_500, lanTried: false, listedOnline: true, relayConnected: true } as const;
+    options.onPeerDial?.('studio', report);
+    options.onPeerDial?.('studio', { ...report, listedOnline: false });
+    options.onPeerDial?.('studio', { ...report, outcome: 'connected', attempt: null, reason: null });
+    expect(failed.mock.calls).toEqual([['studio']]);
+    options.onPeerDialSlow?.('studio');
+    expect(changed).toHaveBeenCalledTimes(4);
+    const dials = logged.filter(entry => entry.args[0] === 'agent-net dial');
+    expect(dials.map(entry => entry.level)).toEqual(['warn', 'warn', 'info']);
+    expect(dials[0]!.args[1]).toEqual({ peer: 'studio', outcome: 'failed', attempt: 2, reason: 'NATIVE_CONNECT_TIMEOUT', waitedMs: 30_010,
+      limitMs: 30_000, limitBasis: 'relay-rtt', rttMs: 26_500, route: 'relay', lanTried: false, listedOnline: true, relayConnected: true });
+    stopMobileAgentNetRuntime();
+    changed.mockClear();
+    options.onPeerDial?.('studio', report);
+    options.onPeerDialSlow?.('studio');
+    expect(failed).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+  } finally {
+    offs.forEach(off => off());
+    setMobileDebugSink(undefined);
+    stopMobileAgentNetRuntime();
+  }
+});
+
+it('calls a computer slow while it is being retried or the relay cannot be reached, never once it is connected or confirmed offline', async () => {
+  fake.enabled = true;
+  let path: string | null = null, retrying = false, relay = true, listed = true;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(), close: vi.fn(), relayConnected: () => relay, knowsPeer: (id: string) => id === 'studio',
+    pathTo: () => path, isRetryingPeer: () => retrying, supports: () => listed,
+  });
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  fake.open.mockResolvedValue(socket);
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    const options: PortableSocketOptions = fake.open.mock.lastCall![0];
+    expect(isMobileAgentNetPeerSlow('studio')).toBe(false);
+    retrying = true;
+    expect(isMobileAgentNetPeerSlow('studio')).toBe(true);
+    expect(isMobileAgentNetPeerSlow('unknown')).toBe(false);
+    path = 'relay';
+    expect(isMobileAgentNetPeerSlow('studio')).toBe(false);
+    path = null; retrying = false; relay = false;
+    options.onRelayConnectFailed?.('AGENT_NET_HANDSHAKE_TIMEOUT', 1, 1_000);
+    expect(isMobileAgentNetPeerSlow('studio')).toBe(true);
+    options.onDirectory?.([]);
+    expect(isMobileAgentNetPeerSlow('studio')).toBe(true);
+    listed = false;
+    expect(isMobileAgentNetPeerSlow('studio')).toBe(false);
+    listed = true; relay = true;
+    options.onRelayConnected?.(2);
+    expect(isMobileAgentNetPeerSlow('studio')).toBe(false);
+  } finally { stopMobileAgentNetRuntime(); }
 });
 
 it('wakes reused sessions after silent relay replacement, late path selection and direct recovery', async () => {
@@ -639,6 +720,26 @@ it('waits for a newly signed-in phone to reach the account list instead of enrol
   } finally { socket.close(); stopMobileAgentNetRuntime(); }
 });
 
+it('does not enroll a newly signed-in phone while the account device list cannot be read', async () => {
+  fake.enabled = true; fake.joined = false;
+  const events = new EventEmitter();
+  const socket = Object.assign(events, { restrictPeers: vi.fn(), close: () => events.emit('close', 1000) });
+  fake.open.mockResolvedValue(socket);
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 48 * 60 * 60_000 } },
+    signer: {}, newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  const open = () => openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' });
+  try {
+    fake.rawFetch.mockRejectedValue(new Error('AGENT_NET_NETWORK_ERROR'));
+    await expect(open()).rejects.toThrow('AGENT_NET_DEVICE_REGISTRATION_PENDING');
+    expect(fake.identity).not.toHaveBeenCalled();
+    expect(fake.open).not.toHaveBeenCalled();
+    expect(fake.setPreferences).not.toHaveBeenCalled();
+    expect(mobileAgentNetIdentityRefused()).toBe(false);
+    fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'desktop' }, { deviceId: 'phone' }] });
+    await expect(open()).resolves.toBe(socket);
+  } finally { socket.close(); stopMobileAgentNetRuntime(); }
+});
+
 it('starts the official device-list check in parallel with identity setup and scopes remembered direct addresses to the same local route', async () => {
   fake.enabled = true;
   const phone = generateIdentity('phone'), desktop = generateIdentity('desktop-lan');
@@ -797,8 +898,9 @@ it.each([
 it('supplements peer official region STUN on mobile official network without changing relayUdpServer', async () => {
   fake.enabled = true;
   fake.agentNetOnly = false;
-  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(), replaceRelayConnection: vi.fn(),
-    networkChanged: vi.fn() });
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(), close: vi.fn(), networkChanged: vi.fn(), replaceRelayConnection: vi.fn(),
+  });
   const suspend = vi.fn();
   Object.assign(fake.presentation, { rtcOffer: vi.fn(), rtcAnswer: vi.fn(), rtcSend: vi.fn(), rtcClose: vi.fn(),
     rtcSuspend: suspend, addListener: () => ({ remove() {} }) });
@@ -846,6 +948,9 @@ it('supplements peer official region STUN on mobile official network without cha
     const retries: Map<string, unknown> = transportOptions.webrtcRetryMemory;
     retries.set('desktop', { failures: 4, negotiationFailures: 4, retryAt: 0 });
     notifyMobileAgentNetNetworkChanged({ routeChanged: false });
+    expect(socket.networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
+    expect(closed).not.toHaveBeenCalled();
+    expect(socket.replaceRelayConnection).not.toHaveBeenCalled();
     expect(retries.size).toBe(1);
     notifyMobileAgentNetNetworkChanged({ routeChanged: true });
     expect(retries.size).toBe(0);

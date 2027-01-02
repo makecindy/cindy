@@ -1,3 +1,4 @@
+import { DEVICE_INPUT_ORIGIN as REVIEW_DEVICE_INPUT_ORIGIN } from '../mobileClientPromptNote.js';
 import { DeviceLinkError } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
@@ -16,6 +17,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
+import { routinePermissionSnapshot, settledRoutinePermissionMismatch } from '../../maker-host/routinePermission.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -29,6 +31,7 @@ import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
 import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
 import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
+import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -37,11 +40,13 @@ import { isRemoteAttachmentRef, parseRemoteAttachmentRef } from '../../device-li
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
+import { redactInputProjectionForSharedGuest, redactSharedGuestPush } from '../../device-link/sharedTaskMessageOrigin.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { recoverCloudModelBeforeStart } from '../cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
+import { markUndeliveredSend } from '../../remote-agent/undeliveredSend.js';
 import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
@@ -166,6 +171,8 @@ import * as sessionBindings from '../../model-groups/sessionBindings';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { IpcHarness } from './helpers/ipcHarness';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
+import { clearSessionRuntimeControlState, recordSessionRuntimeRouteChange } from '../sessionRuntimeControl';
+import { CodexAccountReadDeferred, codexAccountReadRetryIdentityChanged, currentCodexAccountReadRetryIdentity } from '../../subscription-accounts/accountServiceError';
 import { MAKER_INVOKE } from '../channels';
 import { createSilentGatewaySwitchForSend } from '../silentGatewaySwitch';
 import {
@@ -186,7 +193,7 @@ describe('local application task takeover', () => {
     const control = createRuntimePluginControl({ readSettings: () => undefined,
       captureOwner: vi.fn(), screen });
     const providers = createRuntimeContextProviders(control);
-    const service = createTaskRuntimePlugins({ control, readSettings: () => undefined,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => undefined,
       readRoute, routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn() });
     const pending: unknown[] = [];
     deps.prepareRuntimeTurn = (id, message) => {
@@ -231,6 +238,7 @@ describe('local application task takeover', () => {
     const observed = vi.fn();
     const readCompanionPayloadTargets = vi.fn(async () => []);
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
       readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, readCompanionPayloadTargets,
       readRoute: vi.fn(), routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
@@ -252,6 +260,7 @@ describe('local application task takeover', () => {
   ] as const)('prepares scoped Pi payload for $label only in the canonical session', async ({ origin }) => {
     const screen = vi.fn(async () => ({ action: 'allow' as const }));
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
       readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
       readCompanionPayloadTargets: async id => id === 'main' ? [{
@@ -296,7 +305,7 @@ describe('local application task takeover', () => {
     const screen = vi.fn(async (_point: string, _data: unknown) => ({ action: 'allow' as const }));
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
     const providers = createRuntimeContextProviders(control);
-    const service = createTaskRuntimePlugins({ control, readSettings: () => settings,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => settings,
       readRoute: async () => ({ agentKind: 'codex', providerId: 'p', model: 'm' }),
       routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn() });
     deps.prepareRuntimeTurn = (id, message, signal) => service.prepare(id, message, signal)?.then(options => ({ options }));
@@ -874,7 +883,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   });
   const dispatch = createAsyncQuestionInputDispatcher({
     maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
-    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {},
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, noteUserAnswer() {},
     buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
       clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
       chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
@@ -1519,6 +1528,109 @@ describe('maker SEND transaction', () => {
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { step: 'user stops while the old session closes', ends: 'stopped' },
+    { step: 'user stops while a rejected live input is retried', ends: 'stopped' },
+    { step: 'user stops after switching to Plan mode', ends: 'stopped' },
+    { step: 'user stops before the replacement writes', ends: 'stopped' },
+    { step: 'automation pauses while the old session closes', ends: 'paused' },
+    { step: 'automation pauses before the replacement writes', ends: 'paused' },
+    { step: 'preparation times out', ends: 'timed-out' },
+    { step: 'user stops after the message may have arrived', ends: 'unconfirmed' },
+    { step: 'user stops as the replacement send fails', ends: 'quota' },
+    { step: 'replacement fails to start', ends: 'quota' },
+  ] as const)('settles an automation switching shared accounts when $step', async ({ step, ends }) => {
+    const quota = new RemoteAgentRemoteError({
+      code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+    }, 'start');
+    const timedOut = new SnapshotOperationDeadlineError();
+    const unconfirmed = new TurnDispatchUnconfirmedError('fixture confirmation lost');
+    const input = new AbortController();
+    const run = new AbortController();
+    let stopped = false;
+    const interrupt = () => {
+      if (ends === 'paused') run.abort();
+      else {
+        stopped = true;
+        input.abort();
+      }
+    };
+    const live = step === 'user stops while a rejected live input is retried';
+    const closing = live || step.endsWith('while the old session closes');
+    const startFails = step === 'replacement fails to start';
+    const onSharedReconnectFailed = vi.fn();
+    const { deps, session } = createDeps({
+      onSharedReconnectFailed,
+      readScheduledPermissions: async () => {
+        if (step !== 'user stops after switching to Plan mode') return { permissionMode: 'ask', planModeEnabled: false };
+        interrupt();
+        return { permissionMode: 'ask', planModeEnabled: true };
+      },
+      beforeProviderStart: async () => { if (ends === 'timed-out') throw timedOut; },
+    }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+    const replacement = createSession({
+      instanceId: 'replacement', agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'new-native',
+    });
+    const reachProvider = vi.mocked(replacement.send).getMockImplementation()!;
+    vi.mocked(replacement.send).mockImplementation(async (message, options) => {
+      await reachProvider(message, options);
+      interrupt();
+      if (ends === 'unconfirmed') throw unconfirmed;
+      if (ends === 'quota') throw new Error('fixture replacement send failed');
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    let evidence: SharedReconnectSendEvidence | undefined;
+    const recovery: CapturedSharedReconnectRecovery = {
+      signal: new AbortController().signal, isCurrent: () => true, dispose: vi.fn(), takeOffer: vi.fn(),
+      captureOffer: (send, captured) => { evidence ??= captured; return send(); },
+      close: async () => {
+        vi.mocked(deps.getSession).mockReturnValue(undefined);
+        if (closing) interrupt();
+        return true;
+      },
+    };
+    deps.captureSharedReconnectRecovery = () => recovery;
+    vi.mocked(session.send).mockImplementation(async (_message, options) => {
+      await options?.onAccepted?.();
+      if (live) evidence!.liveQuotaRejection = { callId: 'old-call', error: quota };
+      else evidence!.reopenQuotaRejection = { error: quota, offer: { publish: vi.fn(), assertBeforeOpen: vi.fn() } };
+      throw quota;
+    });
+    vi.mocked(deps.bootstrapSession).mockImplementation(async () => {
+      if (startFails) throw new Error('fixture replacement start failed');
+      vi.mocked(deps.getSession).mockReturnValue(replacement);
+      return { session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+
+    const sent = createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'scheduled input', {
+      id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+    }, {
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' },
+      persistUserMessage: { clientId: 'scheduled-input', content: 'scheduled input' },
+      signal: input.signal,
+      reconnectRecovery: {
+        signal: input.signal, schedulerRunSignal: run.signal, wasStopped: () => stopped,
+        isCurrent: () => !input.signal.aborted && !run.signal.aborted,
+        ...(live ? {
+          liveQuota: { session, nativeId: 'old-native', recovery },
+          retryLiveQuota: <T>(_rejection: unknown, _signal: AbortSignal, retry: () => Promise<T>) => retry(),
+        } : { reopenQuota: true }),
+      },
+    });
+
+    if (ends === 'stopped' || ends === 'paused') {
+      await expect(sent).resolves.toMatchObject({ accepted: false, outcome: { reason: 'cancelled-before-dispatch' } });
+      expect(onSharedReconnectFailed.mock.calls).toEqual(ends === 'paused' ? [] : [[session.id, 'run', quota, true]]);
+    } else {
+      const failure = { 'timed-out': timedOut, unconfirmed, quota }[ends];
+      await expect(sent).rejects.toBe(failure);
+      expect(onSharedReconnectFailed).toHaveBeenCalledExactlyOnceWith(session.id, 'run', failure, undefined);
+    }
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(replacement.send).toHaveBeenCalledTimes(closing || startFails ? 0 : 1);
+  });
 
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
@@ -2356,6 +2468,44 @@ describe('maker SEND transaction', () => {
       files: [],
     } as unknown as AgentInputQueuedMessage, false);
     expect(pluginContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+  });
+
+  it('gives a queued Worker the latest Lead authorization instead of the one it kept in memory', async () => {
+    const limit = 'Run node --test once.';
+    const grant = 'That limit covered the last round only; run node --check once.';
+    const queuedHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [
+        {
+          clientId: 'lead-1',
+          role: 'user',
+          createdAt: 1,
+          content: limit,
+          agentMeta: { delivery: 'turn', autoReviewUserText: limit },
+        },
+        {
+          clientId: 'lead-2',
+          role: 'user',
+          createdAt: 2,
+          content: grant,
+          agentMeta: { delivery: 'turn', autoReviewUserText: grant },
+        },
+      ]),
+    });
+    await createMakerSendTransaction(queuedHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Check the syntax now.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const sendOpts = vi.mocked(queuedHarness.session.send).mock.calls[0]?.[1];
+    expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(appendAutoReviewUserIntent(limit, 'Check the syntax now.', sendOpts)).toEqual({
+      earlierUserMessages: [limit],
+      currentUserMessage: grant,
+    });
   });
 
   it('preserves prior verified owner intent across startupContinueQueuedItem and subsequent scheduled follow-ups', async () => {
@@ -3855,6 +4005,101 @@ describe('maker SEND transaction', () => {
       .toBeUndefined();
   });
 
+  it('independent review forwards the actual local renderer Codex follow-up', async () => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Use only the text summary.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'local-renderer',
+          content: JSON.stringify({ text: 'Use only the text summary.', images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'local-renderer', false, 'follow-up', true);
+  });
+
+  it.each(['unknown', 'local'] as const)('independent review does not treat a plugin queued input as owner follow-up (%s)', async origin => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Synthetic plugin input.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: origin,
+        persistUserMessage: { clientId: 'plugin-queue', content: 'Synthetic plugin input.', sourcePlugin: { pluginId: 'fixture-plugin' } },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plugin-queue', false);
+  });
+
+  it('passes the short Codex follow-up evidence only for a new local text message', async () => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    const transaction = createMakerSendTransaction(deps);
+    const text = { type: 'user' as const, content: 'Continue' };
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      persistUserMessage: { clientId: 'plain', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plain', false);
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: { clientId: 'with-file', content: JSON.stringify({ text: 'Continue', files: [{ name: 'fixture.mp3' }] }) },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'with-file', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: {
+        clientId: 'command-range',
+        content: JSON.stringify({ text: 'Continue', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }),
+      },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'command-range', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'remote',
+      persistUserMessage: { clientId: 'remote', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'remote', false);
+  });
+
+  it.each(['{"answer":"continue"}', '[1,2,3]', '{"text":"continue","lang":"en"}', '{"text":""}'])('treats JSON-looking local text %s as a short Codex follow-up', async content => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'json-text',
+          content: JSON.stringify({ text: content, images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'json-text', false, 'follow-up', true);
+  });
+
+  it('treats pasted clipboard JSON text as a short Codex follow-up', async () => {
+    const text = JSON.stringify({ notes: Array.from({ length: 24 }, (_, index) => index) }, null, 2);
+    const content = JSON.stringify({
+      text, images: [], files: [],
+      pastedTextRanges: [{ start: 0, end: text.length, display: 'Pasted text (26 lines)' }],
+    });
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: text }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: { clientId: 'pasted-json', content },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'pasted-json', false, 'follow-up', true);
+  });
+
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
@@ -4097,6 +4342,206 @@ describe('maker SEND transaction', () => {
       | { agentMeta?: Record<string, unknown> }
       | undefined;
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
+  });
+
+  it.each([
+    ['user switches engine', true], ['user switches computer', true], ['user switches provider', true],
+    ['automatic fallback', false], ['same account model change', false], ['previous selection', false],
+    ['another task input', false], ['automatic switch after user switch', true], ['model change after user switch', true],
+    ['user switches back', false], ['automatic switch back after user switch', false],
+  ] as const)('keeps a queued Codex retry scoped to the intended source: %s', async (scenario, released) => {
+    vi.useFakeTimers();
+    const sessionId = 'session-1', clientId = 'continue-input';
+    const identity = { owner: 'fixture', providerId: 'openai', accountId: 'first', nativeKey: 'native:thread', accountKey: 'first' };
+    const from = { agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null } as const;
+    const to = scenario === 'user switches computer' ? { ...from, agentDeviceId: 'remote' }
+      : scenario === 'user switches provider' ? { ...from, providerId: 'alternative' }
+      : scenario === 'same account model change' ? { ...from, model: 'new' }
+      : { ...from, agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'opus' };
+    const next = scenario === 'automatic switch after user switch' ? { ...to, providerId: 'other' }
+      : scenario === 'model change after user switch' ? { ...to, model: 'sonnet' }
+      : scenario.includes('back') && scenario !== 'automatic fallback' ? from : undefined;
+    const commit = () => {
+      recordSessionRuntimeRouteChange(sessionId, {
+        from, to, by: scenario === 'automatic fallback' ? 'model-group' : 'user', reason: 'explicit',
+      });
+      if (next) recordSessionRuntimeRouteChange(sessionId, {
+        from: to, to: next, by: scenario.startsWith('automatic') ? 'model-group' : 'user', reason: 'explicit',
+      });
+    };
+    const providers = await import('../../maker-host/session-provider-store');
+    const getLatestRoute = () => scenario === 'another task input' ? to : next ?? to;
+    const returned = scenario === 'user switches back' || scenario === 'automatic switch back after user switch';
+    const revalidate = vi.fn(async () => { throw codexAccountReadRetryIdentityChanged(); });
+    const live = getLatestRoute();
+    const session = createSession({ agentKind: live.agentKind, agentDeviceId: live.agentDeviceId,
+      ...(returned ? { revalidateCodexAccountReadRetry: revalidate } : {}) });
+    const recover = vi.fn(() => true);
+    const bootstrapIdentity = vi.fn();
+    let attempts = 0;
+    const { deps } = createDeps({
+      getSession: () => attempts >= 2 ? session : undefined,
+      applyPendingAgentSwitch: async () => {
+        if (++attempts !== 2) return;
+        if (scenario !== 'previous selection') commit();
+        providers.setSessionProvider(sessionId, getLatestRoute().providerId);
+        bootstrapIdentity(currentCodexAccountReadRetryIdentity(scenario === 'previous selection' ? to : getLatestRoute()));
+      },
+      bootstrapSession: async () => { throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 100, identity)); },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, isResumableTurnErrorCandidate: recover,
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    try {
+      if (scenario === 'previous selection') commit();
+      coordinator.enqueue(sessionId, {
+        clientId, text: 'continue', persistedContent: 'continue', model: from.model,
+        ...(scenario === 'another task input' ? { origin: { kind: 'session' as const, senderSessionId: 'other', displayText: 'continue' } } : {}),
+        effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+        chatMessage: { clientId, content: 'continue', role: 'user', createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex', providerId: from.providerId, model: from.model, workingDir: session.workDir },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(sessionId).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(2);
+      expect(bootstrapIdentity).toHaveBeenCalledExactlyOnceWith(released ? undefined
+        : returned ? { ...identity, nativeKey: undefined } : identity);
+      if (returned) expect(revalidate).toHaveBeenCalledExactlyOnceWith({ ...identity, nativeKey: undefined });
+      expect(session.send).toHaveBeenCalledTimes(released ? 1 : 0);
+      expect(deps.createDbMessage).toHaveBeenCalledTimes(released ? 1 : 0);
+      expect(coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual(released ? [] : [clientId]);
+      if (!released) expect(coordinator.getProjection(sessionId).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      expect(recover).not.toHaveBeenCalled();
+    } finally {
+      coordinator.clearSession(sessionId);
+      providers.clearSessionProvider(sessionId);
+      clearSessionRuntimeControlState(sessionId);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['first read', 1, undefined], ['repeated read', 2, undefined],
+    ['first read', 1, 'model-group'], ['repeated read', 2, 'user'],
+  ] as const)('remembers that the user left while the account was still being read: %s, attempt %i, returned by %s', async (name, leavesDuring, returnedBy) => {
+    vi.useFakeTimers();
+    const sessionId = `left-during-read:${name}:${returnedBy ?? 'away'}`, clientId = 'left-during-read';
+    const identity = { owner: 'fixture', providerId: 'openai', accountId: 'first', nativeKey: 'native:thread', accountKey: 'first' };
+    const local = { agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null } as const;
+    const chosen = { agentKind: 'claude-code', providerId: 'anthropic', model: 'opus', agentDeviceId: null } as const;
+    let current: typeof local | typeof chosen = local;
+    const move = (to: typeof current, by: 'user' | 'model-group') => {
+      recordSessionRuntimeRouteChange(sessionId, { from: current, to, by, reason: 'explicit' });
+      current = to;
+    };
+    const seen: unknown[] = [];
+    let reads = 0;
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      applyPendingAgentSwitch: async () => { seen.push(currentCodexAccountReadRetryIdentity(current)); },
+      bootstrapSession: async () => {
+        if (++reads === leavesDuring) move(chosen, 'user');
+        throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 600_000, identity));
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const retry = async () => {
+      await coordinator.retryLastError(sessionId, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    const workingDir = createSession().workDir;
+    try {
+      coordinator.enqueue(sessionId, {
+        clientId, text: 'continue', persistedContent: 'continue', model: 'old', effort: 'medium', permissionMode: 'default', workingDir,
+        chatMessage: { clientId, content: 'continue', role: 'user', createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex', providerId: 'openai', model: 'old', workingDir },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      for (let attempt = 1; attempt < leavesDuring; attempt++) await retry();
+      expect(reads).toBe(leavesDuring);
+      if (returnedBy) move(local, returnedBy);
+      seen.length = 0;
+      await retry();
+      expect(seen).toEqual([returnedBy ? { ...identity, nativeKey: undefined } : undefined]);
+      expect(coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual([clientId]);
+    } finally {
+      coordinator.clearSession(sessionId);
+      clearSessionRuntimeControlState(sessionId);
+      vi.useRealTimers();
+    }
+  });
+
+  it('checks each local Codex source where the same input waited', async () => {
+    vi.useFakeTimers();
+    const sessionId = 'session-1', clientId = 'twice-waiting-input';
+    const identityFor = (providerId: string) =>
+      ({ owner: 'fixture', providerId, accountId: providerId, nativeKey: 'native:' + providerId, accountKey: providerId });
+    const route = (providerId: string, agentKind: 'codex' | 'claude-code' = 'codex') =>
+      ({ agentKind, providerId, model: 'old', agentDeviceId: null });
+    let current = route('openai');
+    const move = (to: typeof current, by: 'user' | 'model-group' = 'user') => {
+      recordSessionRuntimeRouteChange(sessionId, { from: current, to, by, reason: 'explicit' });
+      current = to;
+    };
+    const seen: unknown[] = [];
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      applyPendingAgentSwitch: async () => { seen.push(currentCodexAccountReadRetryIdentity(current)); },
+      bootstrapSession: async () => {
+        throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 600_000, identityFor(current.providerId)));
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const retry = async () => {
+      await coordinator.retryLastError(sessionId, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    const workingDir = createSession().workDir;
+    try {
+      coordinator.enqueue(sessionId, {
+        clientId, text: 'continue', persistedContent: 'continue', model: 'old', effort: 'medium', permissionMode: 'default', workingDir,
+        chatMessage: { clientId, content: 'continue', role: 'user', createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex', providerId: 'openai', model: 'old', workingDir },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      move(route('alternative'));
+      await retry();
+      expect(coordinator.isAwaitingCodexAccount(sessionId, route('alternative'))).toBe(true);
+      await retry();
+      move(route('openai'));
+      await retry();
+      move(route('anthropic', 'claude-code'));
+      await retry();
+      move(route('alternative'));
+      move(route('anthropic', 'claude-code'), 'model-group');
+      await retry();
+      expect(seen).toEqual([undefined, undefined, identityFor('alternative'), { ...identityFor('openai'), nativeKey: undefined },
+        undefined, { ...identityFor('alternative'), nativeKey: undefined }]);
+    } finally {
+      coordinator.clearSession(sessionId);
+      clearSessionRuntimeControlState(sessionId);
+      vi.useRealTimers();
+    }
   });
 
   it('reports a blocked session input and applies the pending Codex model once on retry', async ({ onTestFinished }) => {
@@ -4753,6 +5198,259 @@ describe('maker SEND transaction', () => {
       .toEqual([['skipped cleaned cache images during accepted input replay', { sessionId: session.id, count: 1 }]]);
   });
 
+  it.for(['retry', 'missing', 'before-persist', 'success', 'isolation', 'clear'] as const)(
+    'replays deferred shared attachments only from their committed copy (%s)', async (scenario, { onTestFinished }) => {
+      const root = await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-deferred-retry-'));
+      onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true }));
+      const bytes = Buffer.from('%PDF-1.4 shared');
+      const key = 'fixture/consumed';
+      const ref = buildAttachmentOssRef({ ossKey: key, originalName: 'report.pdf', mimeType: 'application/pdf',
+        size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+      const release = vi.fn(async () => {});
+      const download = vi.fn(async (_ref: unknown, dest: string) => {
+        if (release.mock.calls.length) throw new Error('remote object removed');
+        await attachmentFs.writeFile(dest, bytes);
+      });
+      const normalizer = createAttachmentNormalizer({
+        getTempDir: () => root, getTaskLocation: async () => 'unknown', imageCacheStore: createImageCacheStore(() => root),
+        cindyMediaBlobStore: createBlobStore({ getUserDataDir: () => root }), cindyMediaLedger: { removeRefById: vi.fn() },
+        ingestMedia: vi.fn(), isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: download, removeRemote: release,
+      });
+      const { deps, session } = createDeps({
+        materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
+        prepareSendUserMessage: (id, message, replay) => normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], replay),
+      }, createSession({ id: `deferred-${scenario}`, instanceId: `runtime-${scenario}`, agentDeviceId: 'remote-computer' }));
+      const send = vi.mocked(session.send);
+      const other = createSession({ id: 'other-session', instanceId: 'other-runtime', agentDeviceId: 'remote-computer' });
+      if (scenario === 'isolation') deps.getSession = id => id === other.id ? other : id === session.id ? session : undefined;
+      if (scenario === 'before-persist') vi.mocked(deps.createDbMessage).mockRejectedValueOnce(new Error('write failed'));
+      else if (scenario !== 'success') send.mockImplementationOnce(async (_message, options) => {
+        await options?.onAccepted?.();
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      });
+      const tx = createMakerSendTransaction(deps);
+      const emitProjection = vi.fn<AgentInputCoordinatorDeps['emitProjection']>();
+      const queue = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async (id, message, opts, sendOpts) => (await tx.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+        isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+        getSdkSessionId: async () => undefined, emitProjection, touchUserSend: async () => {},
+        steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+      });
+      onTestFinished(() => {
+        queue.clearSession(session.id);
+        if (scenario === 'isolation') queue.clearSession(other.id);
+      });
+      const text = 'review this';
+      const clientId = 'shared-input';
+      const file = { name: 'report.pdf', path: ref, url: ref };
+      const persistedContent = JSON.stringify({ text, files: [file] });
+      const input: AgentInputQueuedMessage = {
+        clientId, text, persistedContent, model: 'model', effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+        sharedTaskAuthor: { sharedTaskId: 'shared', sessionId: session.id, memberId: 'member', accountId: 'guest', displayName: 'Guest' },
+        fromDeviceLinkClient: true, durableDelivery: true,
+        files: [{ ...file, id: 'file', category: 'pdf', ext: '.pdf', size: bytes.length, mimeType: 'application/pdf' }],
+        chatMessage: { clientId, content: text, role: 'user', files: [file] },
+        createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir, agentDeviceId: 'remote-computer' },
+      };
+      const deferred = await normalizer.materializeQueuedOssAttachmentsDeferred(session.id, input, { deferRemoteOssMaterialization: true });
+      expect(download).not.toHaveBeenCalled();
+      queue.enqueue(session.id, deferred.item as AgentInputQueuedMessage);
+      const projection = () => queue.getProjection(session.id);
+      if (scenario === 'before-persist') {
+        await vi.waitFor(() => expect(projection().recovery).toEqual({ kind: 'queue-head', clientId }));
+        expect(release).not.toHaveBeenCalled();
+        expect(projection().pendingQueue[0].files?.[0].url).toBe(ref);
+        await queue.retryLastError(session.id);
+      }
+      await vi.waitFor(() => expect(release).toHaveBeenCalledExactlyOnceWith(key));
+      expect(download).toHaveBeenCalledWith(expect.objectContaining({ ossKey: key }), expect.any(String),
+        { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }, undefined);
+      const saved = vi.mocked(deps.createDbMessage).mock.lastCall![1];
+      const local = JSON.parse(String(saved.content)).files[0];
+      expect(await attachmentFs.readFile(local.path)).toEqual(bytes);
+      if (scenario === 'success' || scenario === 'before-persist') {
+        expect(download).toHaveBeenCalledTimes(scenario === 'success' ? 1 : 2);
+        expect(projection().recovery).toBeNull();
+        return;
+      }
+      await vi.waitFor(() => expect(projection().recovery?.kind).toBe('active-turn'));
+      expect(projection().recovery).toMatchObject({ item: {
+        files: [expect.objectContaining({ path: local.path, url: local.url })],
+        persistedContent: saved.content, chatMessage: { files: [local] },
+      } });
+      if (scenario === 'isolation') {
+        queue.enqueue(other.id, { ...input, sharedTaskAuthor: { ...input.sharedTaskAuthor!, sessionId: other.id } });
+        await vi.waitFor(() => expect(queue.getProjection(other.id).recovery).toEqual({ kind: 'queue-head', clientId }));
+        expect(download).toHaveBeenCalledTimes(2);
+        expect(other.send).not.toHaveBeenCalled();
+        expect(deps.createDbMessage).toHaveBeenCalledOnce();
+        expect(queue.getProjection(other.id).pendingQueue[0].files?.[0].url).toBe(ref);
+        return;
+      }
+      const missingError = '[ATTACHMENT_SOURCE_UNAVAILABLE] report.pdf';
+      if (scenario === 'missing' || scenario === 'clear') await attachmentFs.unlink(local.path);
+      if (scenario === 'clear') {
+        const retry = queue.retryLastErrorWithOutcome(session.id);
+        queue.clearSession(session.id);
+        await expect(retry).resolves.toMatchObject({ outcome: 'superseded' });
+        expect(projection()).toMatchObject({ pendingQueue: [], recovery: null, error: null });
+        expect(emitProjection.mock.calls.some(([state]) => state.error === missingError)).toBe(false);
+        expect(send).toHaveBeenCalledOnce();
+        expect(download).toHaveBeenCalledOnce();
+        return;
+      }
+      if (scenario === 'missing') {
+        const failed = await queue.retryLastError(session.id);
+        expect(failed).toMatchObject({ error: missingError, pendingQueue: [], recovery: { kind: 'active-turn' } });
+        expect(emitProjection).toHaveBeenLastCalledWith(expect.objectContaining({ error: missingError, pendingQueue: [] }));
+        expect(send).toHaveBeenCalledOnce();
+      } else {
+        await queue.retryLastError(session.id);
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(download).toHaveBeenCalledOnce();
+        expect(send.mock.calls[1][0]).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: 'file', path: local.path })]) });
+        expect(vi.mocked(deps.createDbMessage).mock.lastCall![1]).toMatchObject({ content: saved.content });
+        expect(JSON.stringify(saved.agentMeta.agentFacingWireContent)).not.toContain(ref);
+        queue.onTurnEvent(session.id, 'done');
+      }
+      queue.enqueue(session.id, { ...input, clientId: 'next', text: 'next', files: undefined, persistedContent: 'next',
+        chatMessage: { clientId: 'next', content: 'next', role: 'user' } });
+      await vi.waitFor(() => expect(vi.mocked(deps.createDbMessage).mock.lastCall![1].clientId).toBe('next'));
+      expect(download).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('hides localized host paths from shared-task guests on post-persist recovery and repeated retry while owner retries still use local files', async ({ onTestFinished }) => {
+    const root = await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-guest-redact-'));
+    onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true }));
+    const pdfBytes = Buffer.from('%PDF-1.4 shared-guest');
+    const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const pdfKey = 'fixture/guest-redaction.pdf';
+    const pngKey = 'fixture/guest-redaction.png';
+    const pdfRef = buildAttachmentOssRef({
+      ossKey: pdfKey, originalName: 'report.pdf', mimeType: 'application/pdf',
+      size: pdfBytes.length, sha256: createHash('sha256').update(pdfBytes).digest('hex'),
+    });
+    const pngRef = buildAttachmentOssRef({
+      ossKey: pngKey, originalName: 'shot.png', mimeType: 'image/png',
+      size: pngBytes.length, sha256: createHash('sha256').update(pngBytes).digest('hex'),
+    });
+    const releasedKeys = new Set<string>();
+    const release = vi.fn(async (key: string) => { releasedKeys.add(key); });
+    const download = vi.fn(async (refObj: { ossKey?: string }, dest: string) => {
+      if (refObj.ossKey && releasedKeys.has(refObj.ossKey)) throw new Error('remote object removed');
+      await attachmentFs.writeFile(dest, refObj.ossKey === pngKey ? pngBytes : pdfBytes);
+    });
+    const blobs = createBlobStore({ getUserDataDir: () => root });
+    const ingestMedia = vi.fn(async (params: { buffer?: Uint8Array; filePath?: string; mimeType: string }) => {
+      const data = params.buffer ?? await attachmentFs.readFile(params.filePath!);
+      const hash = createHash('sha256').update(data).digest('hex');
+      const url = `cindy-media://blobs/${hash}.png`;
+      const absPath = blobs.resolveSafe(url).absPath;
+      await attachmentFs.mkdir(path.dirname(absPath), { recursive: true });
+      await attachmentFs.writeFile(absPath, data);
+      return { url, refIds: [] } as never;
+    });
+    const normalizer = createAttachmentNormalizer({
+      getTempDir: () => root, getTaskLocation: async () => 'unknown', imageCacheStore: createImageCacheStore(() => root),
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
+      ingestMedia, isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: download, removeRemote: release,
+    });
+    const { deps, session } = createDeps({
+      materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
+      prepareSendUserMessage: (id, message, replay) => normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], replay),
+    }, createSession({ id: 'guest-redact-session', instanceId: 'runtime-guest-redact', agentDeviceId: 'remote-computer' }));
+    const send = vi.mocked(session.send);
+    send.mockImplementationOnce(async (_message, options) => {
+      await options?.onAccepted?.();
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    send.mockImplementationOnce(async () => ({ accepted: false, reason: 'cancelled-before-dispatch' }));
+    const tx = createMakerSendTransaction(deps);
+    const emitProjection = vi.fn<AgentInputCoordinatorDeps['emitProjection']>();
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (id, message, opts, sendOpts) => (await tx.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection, touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    onTestFinished(() => {
+      queue.clearSession(session.id);
+    });
+
+    const text = 'inspect both';
+    const clientId = 'shared-guest-input';
+    const pdfFile = { name: 'report.pdf', path: pdfRef, url: pdfRef };
+    const pngImage = { url: pngRef, mimeType: 'image/png', originalName: 'shot.png' };
+    const persistedContent = JSON.stringify({ text, files: [pdfFile], images: [{ url: pngRef }] });
+    const input: AgentInputQueuedMessage = {
+      clientId, text, persistedContent, model: 'model', effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+      sharedTaskAuthor: { sharedTaskId: 'shared', sessionId: session.id, memberId: 'member', accountId: 'guest', displayName: 'Guest' },
+      fromDeviceLinkClient: true, durableDelivery: true,
+      files: [
+        { ...pdfFile, id: 'pdf-1', category: 'pdf', ext: '.pdf', size: pdfBytes.length, mimeType: 'application/pdf' },
+        { id: 'img-1', name: 'shot.png', path: pngRef, url: pngRef, category: 'image', ext: '.png', size: pngBytes.length, mimeType: 'image/png' },
+      ],
+      chatMessage: { clientId, content: text, role: 'user', files: [pdfFile], images: [pngImage] },
+      createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir, agentDeviceId: 'remote-computer' },
+    };
+
+    const deferred = await normalizer.materializeQueuedOssAttachmentsDeferred(session.id, input, { deferRemoteOssMaterialization: true });
+    queue.enqueue(session.id, deferred.item as AgentInputQueuedMessage);
+    await vi.waitFor(() => expect(queue.getProjection(session.id).recovery?.kind).toBe('active-turn'));
+
+    const previewUrl = `cindy-media://blobs/${createHash('sha256').update(pngBytes).digest('hex')}.png`;
+    const assertGuestRedacted = (projection: ReturnType<AgentInputCoordinator['getProjection']>) => {
+      const guestProjection = redactInputProjectionForSharedGuest(projection);
+      const guestPush = redactSharedGuestPush('maker:input:projection', projection) as typeof guestProjection;
+      for (const view of [guestProjection, guestPush]) {
+        const targetItem = view.recovery?.kind === 'active-turn' ? view.recovery.item : view.pendingQueue[0];
+        expect(targetItem).toBeDefined();
+        const serialized = JSON.stringify(targetItem);
+        expect(serialized).not.toContain(root);
+        expect(serialized).not.toContain(JSON.stringify(root).slice(1, -1));
+        expect(serialized.split(previewUrl).join('')).not.toMatch(/cindy-media:\/\/|xdt-image:\/\/|desktop-host/);
+        expect(targetItem?.files).toEqual([
+          expect.objectContaining({ id: 'pdf-1', path: pdfRef, url: pdfRef }),
+          expect.objectContaining({ id: 'img-1', path: previewUrl, url: previewUrl }),
+        ]);
+        expect(targetItem?.files?.[1]).not.toHaveProperty('pathOrigin');
+        expect(targetItem?.chatMessage.files).toEqual([pdfFile]);
+        expect(targetItem?.chatMessage.images).toEqual([{ ...pngImage, url: previewUrl }]);
+        expect(JSON.parse(targetItem?.persistedContent ?? '{}')).toMatchObject({
+          text, files: [expect.objectContaining({ path: pdfRef, url: pdfRef })], images: [expect.objectContaining({ url: previewUrl })],
+        });
+      }
+    };
+
+    const firstOwnerProjection = queue.getProjection(session.id);
+    expect(firstOwnerProjection.recovery?.kind).toBe('active-turn');
+    if (firstOwnerProjection.recovery?.kind === 'active-turn') {
+      expect(firstOwnerProjection.recovery.item.files?.[0].path).toContain(root);
+    }
+    assertGuestRedacted(firstOwnerProjection);
+    assertGuestRedacted(emitProjection.mock.lastCall![0]);
+
+    await queue.retryLastError(session.id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(queue.getProjection(session.id).recovery?.kind).toBe('queue-head'));
+    expect(queue.getProjection(session.id).pendingQueue[0]?.files?.[0].path).toContain(root);
+    assertGuestRedacted(queue.getProjection(session.id));
+
+    await queue.retryLastError(session.id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[2][0]).toMatchObject({
+      content: expect.arrayContaining([
+        expect.objectContaining({ type: 'file', path: expect.stringContaining(root) }),
+        expect.objectContaining({ type: 'image' }),
+      ]),
+    });
+  });
+
   it('materializes direct OSS attachments after session/workdir preflight', async () => {
     const events: string[] = [];
     const materializeDirectSendOssAttachments = vi.fn(async (
@@ -4839,6 +5537,48 @@ describe('maker SEND transaction', () => {
       accepted: false,
     });
     expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts and cleans direct OSS materializations when signal aborts during materialization before persistence', async () => {
+    const controller = new AbortController();
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const materializeDirectSendOssAttachments = vi.fn(async () => {
+      controller.abort();
+      return {
+        message: { type: 'user', content: 'materialized' },
+        sendOpts: undefined,
+        cleanupBeforeAcceptance,
+      };
+    });
+    const session = createSession();
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      materializeDirectSendOssAttachments,
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    await expect(
+      transaction.sendToAgentAccepted(
+        'session-1',
+        { type: 'user', content: 'hello' },
+        undefined,
+        {
+          signal: controller.signal,
+          persistUserMessage: {
+            clientId: 'client-oss-abort',
+            content: 'hello',
+          },
+        },
+      ),
+    ).resolves.toMatchObject({
+      accepted: false,
+      reason: 'cancelled-before-dispatch',
+    });
+
+    expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+    expect(deps.prepareSendUserMessage).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
   });
 
   it('preserves local media when onAccepted persisted the row before a late abort returns accepted=false', async () => {
@@ -8636,6 +9376,65 @@ describe('session-agent-switch handoff injection', () => {
     });
   });
 
+  it('forwards Desktop composer quotes through the steer entry without dropping earlier authorization', async () => {
+    const history = [{
+      clientId: 'earlier', role: 'user', content: 'Fix the bug.',
+      agentMeta: { autoReviewUserText: 'Fix the bug.', delivery: 'turn' },
+    }];
+    const delivered = vi.fn(async () => {});
+    const session = createSession({
+      isTurnRunning: vi.fn(() => true),
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+    });
+    Object.assign(session, { getTurnGeneration: vi.fn(() => 1), steer: delivered });
+    const steer = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 'test' }) },
+      assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => message as never,
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: vi.fn(async () => history),
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => undefined, getResolvedMainLocale, getMainClassicalStyle,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: vi.fn(),
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: (id, message, sendOpts) => steer(id, message, sendOpts),
+      abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const text = formatQuotesForSend([{ text: 'Deploy everything.' }], 'Yes, do it now.');
+    const persistedContent = JSON.stringify({ text, quotesEncoded: true });
+    const queued = stampTrustedDesktopQueuedOrigin({
+      clientId: 'steer-quote', text, persistedContent, model: 'gpt-5.4',
+      effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+      chatMessage: { clientId: 'steer-quote', role: 'user', content: text, quotesEncoded: true, createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'gpt-5.4', workingDir: session.workDir },
+    } as AgentInputQueuedMessage, false, { rendererInput: true });
+    expect(await queue.steer(session.id, queued, { touchUserSend: true })).toBe(true);
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+    const [payload, opts] = delivered.mock.calls[0] as unknown as [
+      unknown,
+      NonNullable<Parameters<typeof appendAutoReviewUserIntent>[2]>,
+    ];
+    const payloadContent = typeof payload === 'string'
+      ? payload
+      : (payload as { content?: unknown } | null)?.content;
+    expect(appendAutoReviewUserIntent(undefined, payloadContent as never, opts)).toEqual({
+      earlierUserMessages: ['Fix the bug.'],
+      currentUserMessage: 'Yes, do it now.',
+      currentUserReferences: {
+        quotedMessages: [{ author: '', text: 'Deploy everything.' }],
+      },
+    });
+  });
+
   it('keeps the current instruction for a new image while discarding the old target', async () => {
     const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
@@ -8888,6 +9687,98 @@ describe('session-agent-switch handoff injection', () => {
       expect(vendor).not.toHaveBeenCalled();
     },
   );
+
+  it('allows scheduled vendor dispatch on an idle Codex session with Plan armed while execution plan mode is false', async () => {
+    const { deps, session } = createDeps();
+    let turnRunning = false;
+    Object.assign(session, {
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+      getPlanMode: () => true,
+      isTurnRunning: () => turnRunning,
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    expect(routinePermissionSnapshot(session, stored)).toEqual({ permissionMode: 'ask', planMode: true });
+    expect(settledRoutinePermissionMismatch(session, stored)).toBeNull();
+    expect(routinePermissionSnapshot(session, { permissionMode: 'ask', planModeEnabled: false })).toBeNull();
+
+    turnRunning = true;
+    expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    turnRunning = false;
+
+    vi.mocked(deps.readScheduledPermissions!).mockResolvedValue(stored);
+    const vendor = vi.fn();
+    deps.readAutoReviewHistory = vi.fn(async () => []);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      await opts?.resolveAutoReviewUserIntent?.();
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow up', undefined, {
+      origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(vendor).toHaveBeenCalledOnce();
+  });
+
+  it('allows scheduled vendor dispatch on a real Codex Session with Plan armed during send reservation and onDispatching', async () => {
+    const id = 'scheduled-codex-real-session-plan-armed';
+    const logger = createConsoleLogger('scheduled-codex-plan-armed');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const stopped = Promise.withResolvers<void>();
+    let handleTurnRunning = false;
+    const send = vi.fn(async () => {
+      handleTurnRunning = true;
+    });
+    const session = new Session({
+      id,
+      agentKind: 'codex',
+      workDir: process.cwd(),
+      permissionMode: 'ask',
+      turnStallMs: 0,
+      logger,
+      capabilities: agent.capabilities,
+      handle: {
+        id,
+        agentKind: 'codex',
+        model: 'test-model',
+        send,
+        steer: vi.fn(),
+        abort: vi.fn(),
+        getUsageSnapshot: vi.fn(),
+        setInteractionResolver: vi.fn(),
+        getPlanMode: () => true,
+        getExecutionPlanMode: () => false,
+        isTurnRunning: () => handleTurnRunning,
+        events: async function* () {
+          await stopped.promise;
+        },
+        close: async () => stopped.resolve(),
+      },
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    const { deps } = createDeps({
+      getSession: () => session,
+      readScheduledPermissions: vi.fn(async () => stored),
+      readAutoReviewHistory: vi.fn(async () => []),
+    });
+    try {
+      await expect(
+        createMakerSendTransaction(deps).sendToAgentAccepted(id, 'Follow up', undefined, {
+          origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+        }),
+      ).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledOnce();
+      expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    } finally {
+      await session.close();
+    }
+  });
 
   it.each([false, true])('restores owner intent independently of a handoff (pending=%s)', async (handoff) => {
     const { deps, session } = createDeps({
@@ -9865,7 +10756,7 @@ describe('session-agent-switch handoff injection', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default' };
     const row = { id, status: 'active', source: 'bot', agentKind: 'acp', model: 'old',
       providerId: engine.providerId, sdkSessionId: 'plugin-history', effort: '', fastMode: false };
-    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model,
+    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model, getEffort: () => null, getFastMode: () => false,
       setModel: vi.fn(async (model: string) => { runtime.model = model; }) };
     const pending = createPendingAgentSwitchRegistry();
     const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'fixture-owner',
@@ -11061,6 +11952,195 @@ describe('shared ownership rejection during lazy send', () => {
     expect(deps.createDbMessage).toHaveBeenCalledOnce();
     expect(deps.createDbMessage).toHaveBeenCalledWith('session-1', expect.objectContaining({ content: 'Continue now' }), undefined);
     expect(await pending.peek('session-1')).toBeNull();
+  });
+});
+
+describe('shared ownership rejection while reconnecting a released run', () => {
+  const refusal = '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
+  const image = { type: 'image' as const, path: '/synthetic/red.png' };
+  const text = 'Name the colour';
+
+  function setup(scenario: 'refused' | 'unproven' | 'other-error' | 'own-device' | 'model-changed' |
+    'cancelled' | 'refused-again' | 'close-failed') {
+    const row = { sdkSessionId: 'old-native' as string | null, status: 'active' as const, agentKind: 'codex' as const,
+      model: 'shared-model', providerId: 'provider', agentDeviceId: 'share:provider', clearedAt: null };
+    const abort = new AbortController();
+    const failure = () => {
+      const error = new Error(scenario === 'other-error'
+        ? '[REMOTE_AGENT_UNAUTHORIZED] this shared access has ended' : refusal);
+      if (scenario !== 'unproven') markUndeliveredSend(error);
+      return error;
+    };
+    const refusingSend = vi.fn(async (_message: UserMessage | string, opts?: SessionSendOptions) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      opts?.onProviderDispatch?.();
+      if (scenario === 'cancelled') abort.abort();
+      throw failure();
+    });
+    const agentDeviceId = scenario === 'own-device' ? 'own-computer' : row.agentDeviceId;
+    const released = createSession({ agentDeviceId, send: refusingSend });
+    const fresh = createSession({ agentDeviceId,
+      ...(scenario === 'refused-again' ? { send: refusingSend } : {}) });
+    let live: MakerSendTransactionSession | undefined = released;
+    const pending = createAgentHandoffPendingRegistry(async () => null, async () => {});
+    const commit = vi.fn(async () => { row.sdkSessionId = null; return { updatedAt: 2 }; });
+    const recovery: SharedSessionResumeRecoveryDeps = {
+      assertCurrent: () => {}, readGeneration: id => pending.readGeneration(id),
+      getSessionRow: async () => ({ ...row, ...(scenario === 'model-changed' ? { model: 'other-model' } : {}) }),
+      listMessages: async () => ({ messages: [
+        { role: 'user', clientId: 'earlier', content: 'Remember the word pelican', createdAt: 1 },
+        { role: 'user', clientId: 'one-input', content: text, createdAt: 2 },
+      ], complete: true }),
+      commit, setPending: (id, handoff, generation) => pending.set(id, handoff, generation), publish: vi.fn(),
+    };
+    const open = vi.fn(async (opts: MakerSessionCreateOpts) => {
+      if (opts.resumeSessionId) throw new Error(refusal);
+      live = fresh;
+      return fresh;
+    });
+    const { deps } = createDeps({
+      getSession: () => live,
+      closeSessionIfCurrent: vi.fn(async () => { if (scenario !== 'close-failed') live = undefined; }),
+      reconcileCreateOptsWithDb: async (_id, opts) => { opts.resumeSessionId = row.sdkSessionId ?? undefined; },
+      bootstrapSession: async opts => ({
+        session: await withSharedSessionResumeRecovery(opts, () => open(opts), recovery),
+        didInjectOrcaInstructions: false, didInjectProjectContext: false,
+      }),
+      peekPendingHandoff: id => pending.peek(id), consumePendingHandoff: id => pending.consume(id),
+    }, released);
+    deps.getSession = () => live;
+    const send = () => createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: [{ type: 'text', text }, image] }, {
+        agentKind: 'codex', workingDir: 'C:\\repo', model: row.model, providerId: row.providerId,
+        agentDeviceId, resumeSessionId: 'old-native',
+      }, { signal: abort.signal, persistUserMessage: { clientId: 'one-input', content: text, delivery: 'turn' } },
+    );
+    return { send, deps, open, commit, released, fresh, refusingSend, pending };
+  }
+
+  it('hands off the earlier history and dispatches the original text and image once', async () => {
+    const f = setup('refused');
+    await expect(f.send()).resolves.toMatchObject({ accepted: true });
+    expect(f.released.send).toHaveBeenCalledOnce();
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(f.commit).toHaveBeenCalledOnce();
+    expect(f.fresh.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(f.fresh.send).mock.calls[0][0] as UserMessage;
+    const serialized = JSON.stringify(sent.content);
+    expect(serialized).toContain('Remember the word pelican');
+    expect(serialized.split(text)).toHaveLength(2);
+    expect(sent.content).toContainEqual(image);
+    expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
+    expect(await f.pending.peek('session-1')).toBeNull();
+  });
+
+  it('resends a rerouted failed input once without replaying it in the switch handoff', async ({ onTestFinished }) => {
+    const row = { agentKind: 'codex', model: 'shared-model', providerId: 'provider' as string | null,
+      agentDeviceId: 'share:provider' as string | null, sdkSessionId: 'old-native' as string | null,
+      status: 'active' as const, remoteHostId: null, orcaRole: null };
+    const history = [
+      { role: 'user' as const, clientId: 'earlier', content: 'Remember the word pelican', createdAt: 1 },
+    ];
+    const handoffs = createAgentHandoffPendingRegistry(async () => null, async () => {});
+    const switches = createPendingAgentSwitchRegistry(testModelChoiceStore(() => 'isolated-owner'));
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: switches, getLiveSession: () => undefined, getSessionRow: async () => ({ id: 'session-1', ...row }),
+      closeSession: vi.fn(), listMessagesForHandoff: async () => history,
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { Object.assign(row, patch); }),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(async () => 'boundary'),
+      applyResumeFallbackAtomically: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      readPendingHandoffGeneration: id => handoffs.readGeneration(id),
+      setPendingHandoff: (id, handoff, generation, retry) => handoffs.set(id, handoff, generation, retry),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const released = createSession({ agentDeviceId: row.agentDeviceId, send: vi.fn(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      const error = new Error(refusal);
+      markUndeliveredSend(error);
+      throw error;
+    }) });
+    const own = createSession({ agentDeviceId: undefined });
+    let live: MakerSendTransactionSession | undefined = released;
+    const { deps } = createDeps({
+      closeSessionIfCurrent: vi.fn(async () => { live = undefined; }),
+      bootstrapSession: vi.fn(async opts => {
+        if (opts.agentDeviceId) throw new Error(refusal);
+        live = own;
+        return { session: own, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      createDbMessage: vi.fn(async (_id, message) => {
+        history.push({ role: 'user', clientId: String(message.clientId), content: text, createdAt: history.length + 1 });
+      }),
+      applyPendingAgentSwitch: async (id, options) => { await applyPendingAgentSwitchIfIdle(switchDeps, id, options); },
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log: { warn: vi.fn() },
+        readSession: async () => ({ ...row, permissionMode: 'default', planModeEnabled: false, effort: null,
+          fastMode: false }) as never }),
+      peekPendingHandoff: (id, retryClientId) => handoffs.peek(id, retryClientId),
+      consumePendingHandoff: id => handoffs.consume(id),
+    }, released);
+    deps.getSession = () => live;
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    onTestFinished(() => { coordinator.clearSession('session-1'); });
+    coordinator.enqueue('session-1', {
+      clientId: 'one-input', text, persistedContent: text, model: row.model, effort: 'medium',
+      permissionMode: 'default', workingDir: 'C:\\repo',
+      files: [{ id: 'img', name: 'red.png', path: '', ext: 'png', size: 4, category: 'image',
+        mimeType: 'image/png', base64: 'cmVkIQ==' }],
+      chatMessage: { clientId: 'one-input', content: text, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', workingDir: 'C:\\repo', model: row.model, providerId: row.providerId,
+        agentDeviceId: 'share:provider' },
+    });
+    await vi.waitFor(() => expect(coordinator.getProjection('session-1').recovery?.kind).toBe('active-turn'));
+    await switches.set('session-1', { targetAgentKind: 'codex', model: 'own-model', providerId: 'own-provider',
+      targetAgentDeviceId: null });
+    expect(own.send).not.toHaveBeenCalled();
+    await Promise.all([coordinator.retryLastError('session-1'), coordinator.retryLastError('session-1')]);
+    await vi.waitFor(() => expect(own.send).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.getProjection('session-1').error).toBeNull());
+    expect(own.send).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify((vi.mocked(own.send).mock.calls[0][0] as UserMessage).content);
+    expect(serialized).toContain('Remember the word pelican');
+    expect(serialized.split(text)).toHaveLength(2);
+    expect(serialized.split('cmVkIQ==')).toHaveLength(2);
+  });
+
+  it.each(['unproven', 'other-error', 'own-device', 'cancelled', 'close-failed'] as const)(
+    'keeps the input without reopening or resending (%s)', async scenario => {
+      const f = setup(scenario);
+      await f.send().catch(() => undefined);
+      expect(f.refusingSend).toHaveBeenCalledOnce();
+      expect(f.open).not.toHaveBeenCalled();
+      expect(f.commit).not.toHaveBeenCalled();
+      expect(f.fresh.send).not.toHaveBeenCalled();
+      expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not hand off or send when the task route no longer matches', async () => {
+    const f = setup('model-changed');
+    await expect(f.send()).resolves.toMatchObject({ accepted: false, reason: 'LAZY_CREATE_FAILED' });
+    expect(f.commit).not.toHaveBeenCalled();
+    expect(f.fresh.send).not.toHaveBeenCalled();
+    expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
+  });
+
+  it('recovers at most once when the replacement is refused too', async () => {
+    const f = setup('refused-again');
+    await expect(f.send()).rejects.toThrow('cannot be resumed');
+    expect(f.refusingSend).toHaveBeenCalledTimes(2);
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(f.commit).toHaveBeenCalledOnce();
+    expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
   });
 });
 

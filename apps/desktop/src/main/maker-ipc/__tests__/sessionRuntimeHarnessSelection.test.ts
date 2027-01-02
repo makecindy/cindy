@@ -1,3 +1,4 @@
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { describe, expect, it, vi } from 'vitest';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import {
@@ -15,6 +16,7 @@ import {
 } from '../sessionRuntimeHarnessSelection';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
 import {
+  acceptSessionRuntimeMutation,
   clearAllSessionRuntimeControlStates,
   getSessionRuntimeControlSnapshot,
   type SessionRuntimeProfile,
@@ -336,7 +338,6 @@ describe('runtime harness selection', () => {
     { remoteHostId: 'ssh-host', orcaRole: 'worker' },
     { source: 'review' },
     { status: 'deleted' },
-    { status: 'archived' },
   ])('preserves existing intent when target is ineligible: %j', async (overrides) => {
     const h = setup();
     const previous = { targetAgentKind: 'pi' as const, model: 'old-choice', providerId: null };
@@ -349,6 +350,19 @@ describe('runtime harness selection', () => {
     });
     expect(h.pending.get('s1')).toBe(previous);
     expect(h.close).not.toHaveBeenCalled();
+  });
+
+  it('stages a harness change on an archived task until its next message', async () => {
+    const h = setup();
+    const read = h.switchDeps.getSessionRow;
+    h.switchDeps.getSessionRow = async (id) => ({ ...(await read(id))!, status: 'archived' });
+    expect(await setSessionRuntimeHarness(h.deps, request)).toMatchObject({
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send', effectiveProfile: h.effective,
+      pendingMutation: { source: 'agent', profile: { agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
+    });
+    expect(h.pending.get('s1')).toMatchObject({ targetAgentKind: 'codex', model: 'gpt-6-astra', runtimeSource: 'agent' });
+    expect(h.close).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
   });
 
   it('preserves selections after target route validation fails', async () => {
@@ -688,15 +702,17 @@ describe('runtime harness selection', () => {
       effort: 'xhigh' as const,
       fastMode: false,
     };
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Antigravity',
     }));
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Antigravity',
     }));
@@ -764,7 +780,10 @@ describe('runtime harness selection', () => {
       targetSessionId: 'acp-s1',
       expectedGeneration: 0,
       patch: { fastMode: true },
-    })).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    })).toMatchObject({ ok: true });
+    expect(applySessionRuntimeSelection.mock.lastCall as unknown[]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fastMode: true }),
+    ]));
 
     expect(await writer({
       targetSessionId: 'acp-s1',
@@ -941,7 +960,7 @@ describe('runtime harness selection', () => {
       effort: 'high' as const,
       fastMode: true,
     };
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' && target.effort ? target.effort : 'high',
       permissionMode: 'ask',
@@ -1043,15 +1062,17 @@ describe('runtime harness selection', () => {
     };
     const rowSpy = vi.spyOn(sessionDispatchSnapshot, 'getSessionRowSnapshotStrict')
       .mockImplementation(async (id) => (id === 'acp-byok-s1' ? sessionRow as never : null));
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Sample BYOK',
     }));
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Sample BYOK',
     }));
@@ -1115,11 +1136,12 @@ describe('runtime harness selection', () => {
           },
         },
       });
-      expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', {
+      expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', expect.objectContaining({
         providerId: byokProviderId,
         model: 'grok-4',
         effort: 'high',
-      });
+        carriedFastMode: false,
+      }));
 
       const movedLocal = await writer({
         targetSessionId: 'acp-byok-s1',
@@ -1142,11 +1164,12 @@ describe('runtime harness selection', () => {
           },
         },
       });
-      expect(admitPluginEngineTarget).toHaveBeenCalledWith({
+      expect(admitPluginEngineTarget).toHaveBeenCalledWith(expect.objectContaining({
         providerId: byokProviderId,
         model: 'grok-4',
         effort: 'high',
-      });
+        carriedFastMode: false,
+      }));
 
       for (const malformed of [
         'invalid private value',
@@ -1159,5 +1182,252 @@ describe('runtime harness selection', () => {
       rowSpy.mockRestore();
       clearAllSessionRuntimeControlStates();
     }
+  });
+
+  it('projects user-staged switches ahead of deferred control updates when reading ACP runtime profiles', async () => {
+    clearAllSessionRuntimeControlStates();
+    const sessionRow = {
+      id: 'acp-user-staged-s1',
+      source: 'desktop',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'acp-model-1',
+      providerId: 'acp-plugin:sample:engine',
+      effort: 'low',
+      permissionMode: 'ask',
+      status: 'active',
+      remoteHostId: null,
+      orcaRole: null,
+      sdkSessionId: 'native-acp-user-staged-1',
+    };
+    const rowSpy = vi.spyOn(sessionDispatchSnapshot, 'getSessionRowSnapshotStrict')
+      .mockImplementation(async (id) => (id === 'acp-user-staged-s1' ? sessionRow as never : null));
+    const userIntent = {
+      targetAgentKind: 'claude-code' as const,
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      targetAgentDeviceId: null,
+    };
+
+    try {
+      const stagedOnly = await readAcpSessionRuntimeProfiles('acp-user-staged-s1', () => undefined, userIntent);
+      expect(stagedOnly?.pendingMutation).toEqual({
+        generation: 0,
+        source: 'user',
+        profile: {
+          agentKind: 'claude-code',
+          agentDeviceId: null,
+          model: 'claude-sonnet-4-6',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+      });
+
+      const generation = acceptSessionRuntimeMutation({
+        sessionId: 'acp-user-staged-s1',
+        source: 'agent',
+        deferred: true,
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: null,
+          providerId: 'acp-plugin:sample:engine',
+          model: 'acp-model-2',
+          effort: 'medium',
+          fastMode: false,
+        },
+      });
+      const stagedOverDeferred = await readAcpSessionRuntimeProfiles('acp-user-staged-s1', () => undefined, userIntent);
+      expect(stagedOverDeferred?.pendingMutation).toEqual({
+        generation,
+        source: 'user',
+        profile: {
+          agentKind: 'claude-code',
+          agentDeviceId: null,
+          model: 'claude-sonnet-4-6',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+      });
+    } finally {
+      rowSpy.mockRestore();
+      clearAllSessionRuntimeControlStates();
+    }
+  });
+
+  it('rejects explicit ACP effort when plugin admission substitutes a different effort', async () => {
+    clearAllSessionRuntimeControlStates();
+    const pending = createPendingAgentSwitchRegistry();
+    const builtinEffective = {
+      agentKind: 'codex' as const,
+      agentDeviceId: null,
+      model: 'gpt-6-astra',
+      providerId: 'openai',
+      effort: 'high' as const,
+      fastMode: false,
+    };
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
+      model: target.model,
+      effort: target.effort === 'xhigh' ? 'high' : (target.effort === 'low' ? '' : 'high'),
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
+      permissionMode: 'ask',
+      engineName: 'Antigravity',
+    }));
+    const switchDeps = {
+      getSessionRow: vi.fn(async () => ({
+        id: 'acp-effort-s1',
+        source: 'desktop',
+        agentKind: 'codex',
+        agentDeviceId: null,
+        model: 'gpt-6-astra',
+        providerId: 'openai',
+        status: 'active',
+        remoteHostId: null,
+        orcaRole: null,
+        sdkSessionId: 'native-codex-effort-1',
+      })),
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      admitPluginEngineTarget,
+      pendingSwitches: pending,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [] as never) }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => undefined) },
+        updateScheduledPreference: vi.fn(async () => true),
+      }),
+      readSessionRuntimeProfiles: vi.fn(async () => ({
+        baseline: builtinEffective,
+        effective: builtinEffective,
+        control: getSessionRuntimeControlSnapshot('acp-effort-s1'),
+        pendingMutation: null,
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    });
+
+    for (const effort of ['xhigh', 'low'] as const) {
+      expect(await writer({
+        targetSessionId: 'acp-effort-s1',
+        expectedGeneration: 0,
+        patch: {
+          harness: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          model: 'gemini-4-neon',
+          effort,
+        },
+      })).toMatchObject({
+        ok: false,
+        errorCode: 'ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('target model runtime axes unavailable: effort-unavailable'),
+      });
+      expect(pending.get('acp-effort-s1')).toBeUndefined();
+    }
+
+    expect(await writer({
+      targetSessionId: 'acp-effort-s1',
+      expectedGeneration: 0,
+      patch: {
+        harness: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        model: 'gemini-4-neon',
+        effort: null,
+      },
+    })).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      pendingMutation: { profile: { agentKind: 'acp', effort: 'high' } },
+    });
+    clearAllSessionRuntimeControlStates();
+  });
+
+  it('carries omitted effort and fastMode across built-in harness switches while resetting across ACP boundaries', async () => {
+    const h = setup();
+    h.effective.effort = 'high';
+    h.effective.fastMode = true;
+    h.switchDeps.admitPluginEngineTarget = vi.fn((target) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
+      permissionMode: 'ask',
+      engineName: 'Sample',
+    }));
+
+    const toCodex = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 4,
+      patch: { harness: 'codex', model: 'gpt-6-astra' },
+    });
+    expect(toCodex).toMatchObject({
+      ok: true,
+      pendingMutation: { profile: { agentKind: 'codex', effort: 'high', fastMode: true } },
+    });
+    expect(h.deps.resolve).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentKind: 'codex', effort: 'high', fastMode: true }),
+      { effort: false, fast: false },
+    );
+
+    const toPi = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 5,
+      patch: { harness: 'pi', model: 'pi-model' },
+    });
+    expect(toPi).toMatchObject({
+      ok: true,
+      pendingMutation: { profile: { agentKind: 'pi', effort: 'high', fastMode: true } },
+    });
+    expect(h.deps.resolve).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentKind: 'pi', effort: 'high', fastMode: true }),
+      { effort: false, fast: false },
+    );
+
+    const toAcp = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 6,
+      patch: { harness: 'acp', providerId: 'acp-plugin:sample:engine', model: 'acp-model' },
+    });
+    expect(toAcp).toMatchObject({
+      ok: true,
+      pendingMutation: { profile: { agentKind: 'acp', effort: null, fastMode: false } },
+    });
+    expect(h.deps.resolve).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentKind: 'acp', effort: null, fastMode: false }),
+      { effort: false, fast: false },
+    );
+
+    const fromAcp = setup();
+    fromAcp.deps.read = vi.fn(async () => ({
+      agentKind: 'acp' as const,
+      model: 'acp-model',
+      providerId: 'acp-plugin:sample:engine',
+      effort: 'high' as const,
+      fastMode: true,
+    }));
+    const backToCodex = await setSessionRuntimeHarness(fromAcp.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 4,
+      patch: { harness: 'codex', model: 'gpt-6-astra' },
+    });
+    expect(backToCodex).toMatchObject({
+      ok: true,
+      pendingMutation: { profile: { agentKind: 'codex', effort: null, fastMode: false } },
+    });
+    expect(fromAcp.deps.resolve).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentKind: 'codex', effort: null, fastMode: false }),
+      { effort: false, fast: false },
+    );
   });
 });

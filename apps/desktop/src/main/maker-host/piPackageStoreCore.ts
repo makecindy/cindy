@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs, statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from 'node:fs';
+import { promises as fs, statSync, unwatchFile, watchFile, type Stats } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -11,7 +11,7 @@ import type {
   PiManagedCommandFailure,
   PiNativePackageEntry,
 } from '@cindy/maker-core';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import {
@@ -24,6 +24,7 @@ import {
   type PiPackageView,
 } from '../../shared/piPackages.js';
 import { createLogger } from '../logger.js';
+import { watchPath, type PathWatcher } from '../pathWatch.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import {
@@ -148,7 +149,7 @@ let lastNotifiedRuntimeChangeToken: string | null | undefined;
 let lastExternallyNotifiedRuntimeChangeToken: string | null | undefined;
 let changeTokenReadInFlight: Promise<void> | undefined;
 let changeTokenReadQueued = false;
-let changeTokenDirectoryWatcher: FSWatcher | undefined;
+let changeTokenDirectoryWatcher: PathWatcher | undefined;
 let changeTokenDirectoryIdentity: string | undefined;
 const changeTokenWatchListener = () => {
   detachReplacedChangeTokenDirectoryWatcher();
@@ -375,10 +376,10 @@ function stopPiPackageChangeTokenWatcher(): void {
 
 function watchPiPackageChangeTokenDirectory(): void {
   if (!changeTokenWatcherActive || changeTokenDirectoryWatcher) return;
-  let watcher: FSWatcher;
+  let watcher: PathWatcher;
   const directoryName = path.basename(packageHome());
   try {
-    watcher = watch(packageHome(), { persistent: false }, (_event, fileName) => {
+    watcher = watchPath(packageHome(), { persistent: false }, (_event, fileName) => {
       const name = fileName ? String(fileName) : null;
       if (name === directoryName) {
         if (changeTokenDirectoryWatcher === watcher) {
@@ -929,7 +930,8 @@ function emptyState(): PiPackageState {
 
 async function readState(): Promise<PiPackageStateReadResult> {
   try {
-    const parsed = JSON.parse(await fs.readFile(statePath(), 'utf8')) as Record<string, unknown>;
+    const text = await fs.readFile(statePath(), 'utf8');
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, unknown>;
     const fingerprints = parseApprovedExtensionFingerprints(
       parsed.approvedExtensionFingerprints,
     );
@@ -1798,7 +1800,7 @@ async function collectSkills(
     let name = path.basename(file, path.extname(file));
     let description: string | undefined;
     try {
-      const parsed = matter(await readInspectionMetadata(file, budget, confinementRoot));
+      const parsed = parseFrontmatterDocument(await readInspectionMetadata(file, budget, confinementRoot));
       if (typeof parsed.data.name === 'string' && parsed.data.name.trim()) name = parsed.data.name.trim();
       if (typeof parsed.data.description === 'string' && parsed.data.description.trim()) {
         description = parsed.data.description.trim();
@@ -1903,7 +1905,7 @@ async function promptCommand(
     MAX_DISPLAY_NAME_BYTES,
   );
   try {
-    const parsed = matter(await readInspectionMetadata(file, budget, confinementRoot));
+    const parsed = parseFrontmatterDocument(await readInspectionMetadata(file, budget, confinementRoot));
     const description = typeof parsed.data.description === 'string'
       ? parsed.data.description.trim()
       : '';
@@ -2720,7 +2722,8 @@ async function readNativePackageSettingsText(home: string): Promise<string> {
 async function readNativePackageObjectSpecs(): Promise<Map<string, Record<string, unknown>> | null> {
   try {
     const home = await fs.realpath(packageHome());
-    const parsed = JSON.parse(await readNativePackageSettingsText(home)) as { packages?: unknown };
+    const text = await readNativePackageSettingsText(home);
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as { packages?: unknown };
     if (!Array.isArray(parsed.packages)) return new Map();
     return new Map(parsed.packages.flatMap((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];

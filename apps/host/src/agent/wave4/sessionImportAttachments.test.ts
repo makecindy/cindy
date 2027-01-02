@@ -180,6 +180,7 @@ async function createAttachmentFixture(t: TestContext, sources: readonly SourceA
     homeDir: home,
     sources,
     admission: () => state.active ? lease : null,
+    maker: () => null,
     hostWriteRefusal: () => state.refusal || (state.held ? 'held' : null),
     profileHoldReason: () => state.held ? 'held' : null,
     profileHoldGeneration: () => state.generation,
@@ -753,6 +754,7 @@ test('desktop message sink skips missing or unreadable local images without logg
   const ingested: Buffer[] = [];
   installImportRuntime({
     scanPaths: () => ({ userData: f.profile, appData: f.base, dialogues: [], homeDir: f.home }),
+    allocateDialogueWorkspace: async (sessionId) => path.join(f.profile, 'dialogues', sessionId),
     startProbe: () => { throw Error('unexpected probe'); },
     resolveRoute: async () => ({ agentKind: 'cc', model: 'test', providerId: null, effort: 'high', permissionMode: 'ask' }),
     sessionCreated() {},

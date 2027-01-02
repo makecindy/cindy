@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement, createRef } from 'react';
 
 import tailwindConfig from '../../../../../../../tailwind.config';
-import { BrowserChrome, type BrowserChromeHandle } from '../BrowserChrome';
+import { BrowserChrome, type BrowserChromeHandle, type BrowserChromeProps } from '../BrowserChrome';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -56,34 +57,120 @@ function renderChrome(
   const onOpenInSystemBrowser = vi.fn();
   const onCopyLink = vi.fn();
   const ref = createRef<BrowserChromeHandle>();
-  render(
-    createElement(BrowserChrome, {
-      ref,
-      url,
-      isLoading: extra.isLoading ?? false,
-      canGoBack: extra.canGoBack ?? false,
-      canGoForward: extra.canGoForward ?? false,
-      onNavigate,
-      onReload: extra.onReload ?? vi.fn(),
-      onStop: extra.onStop ?? vi.fn(),
-      onGoBack: vi.fn(),
-      onGoForward: vi.fn(),
-      onCaptureScreenshot: vi.fn(),
-      commentActive: extra.commentActive ?? false,
-      onToggleComment: vi.fn(),
-      onOpenInSystemBrowser,
-      onCopyLink,
-      commentSupported: extra.commentSupported,
-      canOpenInSystemBrowser: extra.canOpenInSystemBrowser ?? true,
-    }),
+  const props: BrowserChromeProps = {
+    visible: true,
+    url,
+    isLoading: extra.isLoading ?? false,
+    canGoBack: extra.canGoBack ?? false,
+    canGoForward: extra.canGoForward ?? false,
+    onNavigate,
+    onReload: extra.onReload ?? vi.fn(),
+    onStop: extra.onStop ?? vi.fn(),
+    onGoBack: vi.fn(),
+    onGoForward: vi.fn(),
+    onCaptureScreenshot: vi.fn(),
+    commentActive: extra.commentActive ?? false,
+    onToggleComment: vi.fn(),
+    onOpenInSystemBrowser,
+    onCopyLink,
+    commentSupported: extra.commentSupported,
+    canOpenInSystemBrowser: extra.canOpenInSystemBrowser ?? true,
+  };
+  const chromeWithPage = (nextUrl: string) => createElement('div', null,
+    createElement(BrowserChrome, { ...props, url: nextUrl, ref }),
+    createElement('button', { type: 'button' }, 'Page content'),
+    createElement('button', { type: 'button', 'data-cancel-address-edit': '' }, 'Cancel address edit'),
   );
-  return { onNavigate, onOpenInSystemBrowser, onCopyLink, ref };
+  const view = render(chromeWithPage(url));
+  return {
+    onNavigate, onOpenInSystemBrowser, onCopyLink, ref,
+    setPageUrl: (nextUrl: string) => view.rerender(chromeWithPage(nextUrl)),
+  };
 }
 
 describe('BrowserChrome', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it.each(['Tab', 'pointer'] as const)('leaves an unchanged address without navigating by %s', async (method) => {
+    const user = userEvent.setup();
+    const { onNavigate } = renderChrome();
+    await user.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox');
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    if (method === 'Tab') await user.tab();
+    else await user.click(screen.getByRole('button', { name: 'Page content' }));
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate after changing the address back to the initial text', () => {
+    const { onNavigate } = renderChrome();
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'other.test' } });
+    fireEvent.change(input, { target: { value: 'https://www.taptap.cn/' } });
+    fireEvent.blur(input);
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate back to the old page if the page redirects during untouched address editing', () => {
+    const { onNavigate, setPageUrl } = renderChrome();
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    setPageUrl('https://redirected.test/');
+    expect(input.value).toBe('https://www.taptap.cn/');
+    fireEvent.blur(input);
+
+    expect(screen.getByRole('button', { name: 'https://redirected.test/' })).toBeTruthy();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('leaves a new tab on its start page when the address is unchanged', () => {
+    const { onNavigate } = renderChrome('about:blank');
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    expect(input.value).toBe('about:blank');
+    fireEvent.blur(input);
+
+    expect(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' })).toBeTruthy();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate on blur when editing starts through the address-bar shortcut', async () => {
+    const { onNavigate, ref } = renderChrome();
+    act(() => ref.current?.focusUrlBar());
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(input.selectionEnd).toBe(input.value.length);
+    fireEvent.blur(input);
+
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('still reloads the same address when Enter is pressed', () => {
+    const { onNavigate } = renderChrome();
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('https://www.taptap.cn/');
+  });
+
+  it.each(['Escape', 'cancel target'] as const)('does not navigate to a changed address after %s', (method) => {
+    const { onNavigate } = renderChrome();
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'other.test' } });
+    if (method === 'Escape') fireEvent.keyDown(input, { key: 'Escape' });
+    else fireEvent.blur(input, { relatedTarget: screen.getByRole('button', { name: 'Cancel address edit' }) });
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(onNavigate).not.toHaveBeenCalled();
   });
 
   it('submits Ctrl+Enter once and suppresses the following blur submit', () => {

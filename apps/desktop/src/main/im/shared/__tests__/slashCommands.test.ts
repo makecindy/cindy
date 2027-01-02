@@ -515,7 +515,7 @@ describe('IM slash commands', () => {
     const turnRunner = makeTurnRunner({ resolveRouteTarget: vi.fn(async () => ({ row, attached: false })) as never });
     const { handlers, cards } = makeHarness({ turnRunner });
     await handlers.handleSlashCommand('/model', { botContextId: 'bot', userId: 'ou_user' });
-    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith('acp-plugin:agy:agy');
+    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith({ selection: 'all', providerId: 'acp-plugin:agy:agy' });
     expect(cards.buildModelPickerCard).toHaveBeenCalledWith(expect.objectContaining({
       currentProviderId: 'acp-plugin:agy:agy',
       sections: [expect.objectContaining({ models: [expect.objectContaining({ id: 'gemini-3-pro' })] })],

@@ -9,13 +9,15 @@ import {
 } from "@/session/messageMarkdown";
 import { isDirectPreviewableMediaUrl } from "./remoteMedia";
 import { youtubeVideo } from "@cindy/maker-shared/rich-answer";
-import type {
-  ConversationShareImage,
-  ConversationShareMessage,
+import {
+  CONVERSATION_SHARE_PADDING_X,
+  type ConversationShareImage,
+  type ConversationShareMessage,
 } from "@/session/conversationShareWebViewHtml";
 
 export interface ConversationShareImageContext {
   allShareableIds?: readonly string[];
+  contentWidth?: number;
   workdir?: string;
   remoteHostId?: string;
   sessionId?: string;
@@ -27,6 +29,7 @@ export interface ConversationShareImageContext {
 const MAX_IMAGE_PIXELS = 4_000_000;
 const MAX_EXPORT_IMAGE_PIXELS = 8_000_000;
 const IMAGE_PREPARATION_CONCURRENCY = 3;
+const AUTHOR_COLUMN_INSET = 38;
 
 export async function prepareConversationShareImages(
   messages: readonly ConversationShareMessage[],
@@ -69,8 +72,17 @@ export async function prepareConversationShareImages(
         )
       : [message.body];
     if (message.secondaryBody) texts.push(message.secondaryBody);
+    const shareWidth =
+      context.contentWidth === undefined
+        ? undefined
+        : Math.max(
+            120,
+            Math.max(280, Math.round(context.contentWidth)) -
+              CONVERSATION_SHARE_PADDING_X * 2 -
+              (message.author ? AUTHOR_COLUMN_INSET : 0),
+          );
     for (const text of texts) {
-      const videos = conversationShareVideoSources(message, text);
+      const videos = conversationShareVideoSources(message, text, shareWidth);
       for (const source of videos) {
         if (youtubeVideo(source)) continue;
         const url = isDirectPreviewableMediaUrl(source) || /^xdt-video:\/\//i.test(source)
@@ -82,7 +94,7 @@ export async function prepareConversationShareImages(
         }
       }
       for (const image of collectMobileMarkdownImages(
-        conversationShareReadableBody(message, text),
+        conversationShareReadableBody(message, text, shareWidth),
       )) {
         if (videos.includes(image.url)) continue;
         const url = mobileMarkdownImageUrlForWorkdir(

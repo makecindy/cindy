@@ -8,7 +8,7 @@ import { providerDisplayName, requireNeutralProvider } from './officialSettingsC
 
 const LINK_ERRORS = new Set(['TelegramDeepLinkValidationError', 'XLinkValidationError', 'FeishuLinkValidationError', 'DiscordLinkValidationError']);
 
-export type OfficialBindingManager = Pick<HookControlManager, 'providerBindStart' | 'providerBindCancel' | 'providerBindSelect'
+export type OfficialBindingManager = Pick<HookControlManager, 'providerBindStart' | 'providerBindCancel' | 'providerBindConfirm' | 'providerBindSelect'
   | 'openProviderAction' | 'cancelPendingBind' | 'getTelegramBehavior' | 'snapshot'>;
 
 export interface OfficialBindingPorts {
@@ -80,6 +80,17 @@ export function createOfficialBindingControl(ports: OfficialBindingPorts) {
       const provider = requireNeutralProvider(payload);
       lanes.delete(provider);
       if (!manager.providerBindCancel(provider))
+        throwIpcError('HOOK_NOT_CONNECTED', `${providerDisplayName(provider)} binding attempt is not active`);
+      return { hook: manager.snapshot() };
+    },
+
+    bindConfirm(payload: unknown) {
+      const { manager } = scope();
+      const provider = requireNeutralProvider(payload);
+      const request = requireObject(payload);
+      const attemptId = requireString(request.attemptId, 'attemptId');
+      const principalId = requireString(request.principalId, 'principalId');
+      if (!manager.providerBindConfirm(provider, attemptId, principalId))
         throwIpcError('HOOK_NOT_CONNECTED', `${providerDisplayName(provider)} binding attempt is not active`);
       return { hook: manager.snapshot() };
     },

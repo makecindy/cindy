@@ -1,3 +1,4 @@
+import type { HtmlPreviewProgress } from '@/session/mobileHtmlPreview';
 import { createPreviewTransfer, type PreviewReader } from './pluginPreviewTransfer';
 
 const playerUrl = 'https://play.taptap.com/create/app-preview-v1.json';
@@ -67,6 +68,10 @@ export function playSource(shell: NonNullable<Awaited<ReturnType<typeof prepareP
 
 export function playCoveredScript(covered: boolean) {
   return `window.__feed?.setNativeCovered?.(${covered}); true;`;
+}
+
+export function playProgressScript({ bytesPerSecond, download }: HtmlPreviewProgress) {
+  return `window.xdLocalEdition?.remoteFiles?.progress?.(${JSON.stringify({ ...download, bytesPerSecond })}); true;`;
 }
 
 export function allowPlayNavigation(request: { url: string; isTopFrame?: boolean }, shellUrl: string, entry: string | undefined,

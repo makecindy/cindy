@@ -282,13 +282,38 @@ interface ReferencePriceOptions {
   variant?: 'standard' | 'priority' | 'batch' | 'fast';
 }
 
+function isExplicitFreeModelId(modelId: string): boolean {
+  return /(?:^|\/)free$/i.test(modelId) || /[:\-]free$/i.test(modelId);
+}
+
+function isZeroModelCost(cost: NonNullable<CatalogModel['cost']>): boolean {
+  return (
+    cost.input === 0 &&
+    cost.output === 0 &&
+    (cost.cacheRead === undefined || cost.cacheRead === 0) &&
+    (cost.cacheWrite === undefined || cost.cacheWrite === 0) &&
+    (cost.tiers === undefined ||
+      cost.tiers.every(
+        tier =>
+          (tier.input === undefined || tier.input === 0) &&
+          (tier.output === undefined || tier.output === 0) &&
+          (tier.cacheRead === undefined || tier.cacheRead === 0) &&
+          (tier.cacheWrite === undefined || tier.cacheWrite === 0),
+      ))
+  );
+}
+
 export function modelCostQuote(
   providerId: string,
   model: Pick<CatalogModel, 'id' | 'cost'>,
+  options: { allowFreeModel?: boolean } = {},
 ): ModelPriceQuote | undefined {
   const cost = model.cost;
   if (cost?.input === undefined || cost.output === undefined) return undefined;
   if (![cost.input, cost.output].every(value => Number.isFinite(value) && value >= 0)) return undefined;
+  if (!options.allowFreeModel && isZeroModelCost(cost) && !isExplicitFreeModelId(model.id)) {
+    return undefined;
+  }
   const tiers = (cost.tiers ?? [])
     .filter(tier => Number.isFinite(tier.inputTokensAbove) && tier.inputTokensAbove >= 0)
     .sort((a, b) => a.inputTokensAbove - b.inputTokensAbove);
@@ -609,11 +634,16 @@ export function catalogModelReferencePriceQuote(
 export function resolveCatalogModelReferencePrice(
   modelId: string,
   registry: ModelRegistry | null | undefined,
-  options: { at: Date; aggregateInputTokens: number; requireNoInteractiveVariants?: boolean },
+  options: {
+    at: Date;
+    aggregateInputTokens: number;
+    requireNoInteractiveVariants?: boolean;
+    requireStandardOnly?: boolean;
+  },
 ): ModelReferencePrice | undefined {
   const normalized = normalizeCatalogReferenceModelId(modelId);
   if (!normalized || normalized === 'unknown') return undefined;
-  const { at, aggregateInputTokens, requireNoInteractiveVariants } = options;
+  const { at, aggregateInputTokens, requireNoInteractiveVariants, requireStandardOnly } = options;
   if (!Number.isFinite(at.getTime())) return undefined;
   const resolvedModelId = findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
   const match =
@@ -624,16 +654,18 @@ export function resolveCatalogModelReferencePrice(
   if (!price || (price.maxInputTokens !== undefined && aggregateInputTokens >= price.maxInputTokens)) {
     return undefined;
   }
-  if (requireNoInteractiveVariants) {
+  if (requireNoInteractiveVariants || requireStandardOnly) {
     const day = referencePriceCalendarDate(at);
-    const hasInteractiveVariant = match.model.referencePriceGroups?.some((group) =>
+    const hasDisallowedVariant = match.model.referencePriceGroups?.some((group) =>
       group.prices.some((candidate) =>
-        (candidate.variant === 'fast' || candidate.variant === 'priority') &&
+        (requireStandardOnly
+          ? candidate.variant !== 'standard'
+          : candidate.variant === 'fast' || candidate.variant === 'priority') &&
         day >= candidate.effectiveFrom &&
         (candidate.effectiveUntil === undefined || day < candidate.effectiveUntil),
       ),
     );
-    if (hasInteractiveVariant) return undefined;
+    if (hasDisallowedVariant) return undefined;
   }
   return price;
 }

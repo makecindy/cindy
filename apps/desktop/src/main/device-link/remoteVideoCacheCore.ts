@@ -7,8 +7,8 @@ type Span = { start: number; end: number; file: string };
 type Fetch = (start: number, end: number) => Promise<Buffer | null>;
 
 export function videoCacheKey(owner: string, device: string, url: string,
-  media: { size: number; mimeType: string; version?: string; ossKey: string }) {
-  if (!owner || isScopedPeer(device) || !media.mimeType.startsWith('video/') ||
+  media: { size: number; mimeType: string; version?: string; ossKey: string }, anyType = false) {
+  if (!owner || isScopedPeer(device) || !(anyType || media.mimeType.startsWith('video/')) ||
     !Number.isSafeInteger(media.size) || media.size <= 0) return;
   const revision = validFileVersion(media.version) ? ['version', media.version] :
     media.ossKey ? ['object', media.ossKey] : undefined;
@@ -81,6 +81,26 @@ export function createVideoRangeCache(root: string, key: string, size: number, c
       check();
     }
   }
+  async function adopt(file: string, received: number) {
+    if (!Number.isSafeInteger(received) || received < FILE_PEER_RANGE_BYTES || received > size) return false;
+    await load();
+    check();
+    if (full) return false;
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      for (let start = 0; start < received;) {
+        const known = [...spans.values()].find(span => span.start <= start && span.end >= start);
+        if (known) { start = known.end + 1; continue; }
+        const bytes = Buffer.alloc(Math.min(FILE_PEER_RANGE_BYTES, received - start));
+        const { bytesRead } = await handle.read(bytes, 0, bytes.length, start);
+        if (bytesRead !== bytes.length) break;
+        await store(start, bytes);
+        start += bytes.length;
+      }
+    } finally { await handle.close(); }
+    check();
+    return spans.size > 0;
+  }
   async function next(start: number, end: number): Promise<{ bytes?: Buffer; end: number }> {
     await load();
     check();
@@ -130,7 +150,7 @@ export function createVideoRangeCache(root: string, key: string, size: number, c
     }
     return parts.length === 1 ? parts[0]! : Buffer.concat(parts);
   }
-  return { read, next, store, check, hasParts, publish };
+  return { read, next, store, check, hasParts, publish, adopt };
 }
 
 export type VideoRangeCache = ReturnType<typeof createVideoRangeCache>;

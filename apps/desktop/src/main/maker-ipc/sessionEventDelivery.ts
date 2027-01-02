@@ -96,7 +96,13 @@ export function deliverSessionEvent(
   if (isGatewayProxyTokenRecovery) deps.reportAgentCindyGatewayKeyRejected?.();
   const workerTerminalCapture =
     !isContinuationBoundary && (event.type === 'done' || isTerminalTurnErrorEvent(event))
-      ? deps.orcaTeamServiceForEvents?.captureWorkerTerminalTurn(session.id)
+      ? deps.orcaTeamServiceForEvents?.captureWorkerTerminalTurn(session.id, {
+          ...(prepared.terminalDeliveredTurn !== undefined
+            ? { deliveredTurn: prepared.terminalDeliveredTurn }
+            : {}),
+          vendorTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        })
       : undefined;
   const autoResumeWouldSuppressPersist = isSessionErrorSuppressed(
     deps.agentInputCoordinatorHolder,

@@ -13,6 +13,7 @@ vi.mock('@/session/mobileDurableOutbox', () => ({
   persistCancelledCreationDraft: persistCancelledDraft,
   suspendCreationDraftForCleanup: vi.fn(async () => {}),
   getCurrentMobileOutboxRecords: editOutbox.records,
+  holdDurableOutboxCreation: () => () => {},
   isDurableOutboxCreationHeld: () => false,
   mobileDurableOutbox: { update: editOutbox.update, subscribe: () => () => {}, reconcileDrafts: async () => {} },
 }));
@@ -1169,6 +1170,30 @@ describe('newSessionCreation pipeline', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('返回编辑的清理在重试等待中换了账号 → 静默收起旧任务,不再请求旧电脑', async () => {
+    const precreated = {
+      sessionId: 's24', deviceId: 'dev-1', path: '/repo/.cindy-worktrees/auto-four',
+      recoveryKey: 'recovery-key-4444444444', originalWorkingDir: '/repo',
+    };
+    const maker = makeMaker();
+    startNewSessionCreation(makeParams('s24', maker, {
+      draft: { ...DRAFT, workingDir: precreated.path },
+      precreatedWorktree: precreated,
+      precreatedWorktreeAccountId: 'owner-a',
+      confirmUnauthenticated: async () => ({ unauthenticated: true, fresh: null }),
+    }));
+    await flushPipeline();
+    expect(getNewSessionCreationTask('s24')?.status).toBe('create-failed');
+    maker.worktree.discardPrecreated.mockImplementation(async () => {
+      setTimeout(() => setMobileAuthOwner('owner-b'), 0);
+      throw new Error('LINK_NOT_OPEN');
+    });
+    await expect(prepareNewSessionCreationForEdit('s24')).resolves.toBeNull();
+    expect(maker.worktree.discardPrecreated).toHaveBeenCalledTimes(1);
+    setMobileAuthOwner('owner-a');
+    expect(getNewSessionCreationTask('s24')).toBeNull();
   });
 
   it('createSession 返回的 id 与预生成 id 不一致 → 确定性 create-failed,不把首条消息发进错误会话', async () => {

@@ -171,7 +171,10 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
 export const deepseekAdapter: SourceAdapter = {
   id: 'deepseek',
   label: 'DeepSeek Harness',
-  preferredPluginEngine: 'deepseek',
+  preferredPluginEngine(engine) {
+    const hay = `${engine.ghostId} ${engine.harnessId} ${engine.providerId} ${engine.name}`.toLowerCase();
+    return hay.includes('deepseek') || /(?:^|[:_-])dsh(?:$|[:_-])/.test(hay);
+  },
   list,
   read,
 };

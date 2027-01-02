@@ -5,6 +5,7 @@ export default {
   real: 'RemoteDesktopViewerWindow, DesktopViewerController, shared error classification and localized text',
   notCovered: 'Host API is a scenario fixture; actual XTest injection and Air-to-GX102 transport are not exercised',
   cases: {
+    floating: { about: 'The same live desktop fits a compact window with local-only controls' },
     'privacy-active': { about: 'Windows shows the physical double Esc gesture after coverage is confirmed' },
     'privacy-unsupported': { about: 'An older Windows host keeps ordinary viewing and disables protected startup' },
     'file-progress': { about: 'A file transfer shows its progress and can be cancelled' },
@@ -15,6 +16,30 @@ export default {
     'saved-unlock': { about: 'The security panel shows the saved Keychain preference before the first frame' },
   },
   async check(page, ui) {
+    if (ui.case === 'floating') {
+      const enter = page.getByRole('button', { name: await ui.t('remoteDesktop.viewer.floatingWindow') });
+      await enter.click();
+      const restore = page.getByRole('button', { name: await ui.t('remoteDesktop.viewer.restoreWindow') });
+      await restore.waitFor();
+      await page.setViewportSize({ width: 400, height: 259 });
+      await page.locator('#image[src]').waitFor({ state: 'attached' });
+      await ui.capture('floating');
+      await page.setViewportSize({ width: 320, height: 216 });
+      await page.getByRole('button', { name: await ui.t('remoteDesktop.disconnect'), exact: true }).click();
+      const dialog = page.getByRole('alertdialog');
+      const cancel = dialog.getByRole('button', { name: await ui.t('commonUi.confirmDialog.cancel') });
+      await cancel.waitFor();
+      const description = dialog.getByText(await ui.t('remoteDesktop.viewer.confirmDisconnectHint'));
+      assert.ok(await description.evaluate((text) => text.parentElement.clientHeight >= parseFloat(getComputedStyle(text).lineHeight)));
+      await ui.capture('confirm-disconnect');
+      await cancel.click();
+      await dialog.waitFor({ state: 'hidden' });
+      await restore.waitFor();
+      await page.locator('.remote-viewer-floating-surface').dblclick();
+      await enter.waitFor();
+      await page.setViewportSize({ width: 1000, height: 700 });
+      return;
+    }
     if (ui.case.startsWith('privacy-')) {
       const active = ui.case === 'privacy-active';
       await page.getByRole('button', { name: await ui.t('remoteDesktop.viewer.securityPanel') }).click();

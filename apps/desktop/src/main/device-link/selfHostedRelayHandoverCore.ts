@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { watchPath } from '../pathWatch.js';
 import type { RelayHostHandOverSteps } from './selfHostedRelayHostRunnerCore.js';
 
 export const RELAY_HANDOVER_FILE = 'host-handover.json';
@@ -111,7 +112,7 @@ export interface RelayHandoverReturnOptions {
 }
 
 const watchDirectory: RelayHandoverWatch = (directory, changed, failed) => {
-  const watcher = fs.watch(directory, (_event, name) => changed(name === null ? null : String(name)));
+  const watcher = watchPath(directory, {}, (_event, name) => changed(name === null ? null : String(name)));
   watcher.on('error', failed);
   return watcher;
 };

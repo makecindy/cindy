@@ -9,8 +9,8 @@ export const agentResourceSettings = defineSettings({
     titleKey: 'settings.agentResource.preset',
     sectionKey: 'settings.sections.agentResource',
     options: [
-      { value: 'full', labelKey: 'settings.agentResource.presets.full' },
       { value: 'balanced', labelKey: 'settings.agentResource.presets.balanced' },
+      { value: 'full', labelKey: 'settings.agentResource.presets.full' },
       { value: 'background', labelKey: 'settings.agentResource.presets.background' },
     ],
   },
@@ -22,6 +22,15 @@ export const agentResourceSettings = defineSettings({
     titleKey: 'settings.agentResource.maxConcurrent',
     sectionKey: 'settings.sections.agentResource',
     descriptionKey: 'settings.agentResource.maxConcurrentHint',
+  },
+  delegationDepth: {
+    id: 'settings.agentResource.delegationDepth',
+    fallbackTargetId: 'settings-agent-resource',
+    tab: 'general',
+    targetId: 'settings-search-settings-agentResource-delegationDepth',
+    titleKey: 'settings.agentResource.delegationDepth',
+    sectionKey: 'settings.sections.agentResource',
+    descriptionKey: 'settings.agentResource.delegationDepthHint',
   },
   priority: {
     id: 'settings.agentResource.priority',
@@ -45,6 +54,15 @@ export const agentResourceSettings = defineSettings({
     titleKey: 'settings.agentResource.capThreads',
     sectionKey: 'settings.sections.agentResource',
     descriptionKey: 'settings.agentResource.capThreadsHint',
+  },
+  powerSaving: {
+    id: 'settings.agentResource.powerSaving',
+    fallbackTargetId: 'settings-agent-resource',
+    tab: 'general',
+    targetId: 'settings-search-settings-agentResource-powerSaving',
+    titleKey: 'settings.agentResource.powerSaving',
+    sectionKey: 'settings.sections.agentResource',
+    descriptionKey: 'settings.agentResource.powerSavingHint',
   },
 });
 

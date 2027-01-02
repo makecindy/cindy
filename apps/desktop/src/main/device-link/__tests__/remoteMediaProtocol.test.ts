@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { readRemoteDeviceFile } from '../fileAccess';
 import { Readable } from 'node:stream';
 import { promises as files } from 'node:fs';
@@ -73,8 +73,9 @@ vi.mock('../remoteMediaCacheStore', () => ({
   sweepIdleLocalEntries: vi.fn(),
   __testing: { STREAM_TTL_MS: 1000 },
 }));
+const warn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn, error: vi.fn() }),
 }));
 
 const serveSshRemoteMedia = vi.hoisted(() => vi.fn());
@@ -104,7 +105,10 @@ import {
   toRemoteMediaManualRetryUrl,
   toRemoteMediaPreviewUrl,
 } from '../../../shared/remoteMediaUrl';
+import { createMediaTransfer, type MediaTransferPorts } from '../mediaTransfer';
+import { installAgentNetMediaBackend } from '../agentNetMediaRouting';
 import { svgPreviewUrl } from '../../../shared/svgPreviewUrl';
+import { videoCoverUrl } from '../../../shared/videoCoverUrl';
 import { invalidateRemoteMediaPersistentWrites } from '../remoteMediaPersistentCache';
 import { invalidateFilePeerScopes } from '../filePeerScope';
 
@@ -269,6 +273,81 @@ describe('handleRemoteMedia', () => {
     expect((await reader.read()).value).toEqual(new Uint8Array([1]));
     await reader.cancel();
     expect(releaseStream).toHaveBeenCalledTimes(2);
+  });
+
+  describe('while a stream is being played', () => {
+    const RELAYED = 'video';
+    const ENCRYPTED = 'agent-net-v3/encrypted-reference';
+    const play = async (ossKey: string) => {
+      lookup.mockReturnValue({ kind: 'stream', ossKey, mimeType: 'video/mp4', size: 32 });
+      let send!: (byte: number) => void;
+      const open = async () => new Response(new ReadableStream({
+        start(controller) { send = (byte) => controller.enqueue(Uint8Array.of(byte)); },
+      }));
+      installAgentNetMediaBackend({ guard: () => () => {}, available: () => true, cacheScope: () => 'test',
+        upload: async () => null, remove: async () => {}, open });
+      openMediaStream.mockImplementation(createMediaTransfer({
+        fetch: open,
+        deviceLinkApiFetch: async () => ({ getUrl: 'https://storage.example/video' }),
+        requireAppCapability: () => {},
+      } as unknown as MediaTransferPorts).openMediaStream);
+      const response = await handleRemoteMedia(URL_VID, null);
+      const reader = response.body!.getReader();
+      const next = () => {
+        const outcome: { byte?: number; error?: string } = {};
+        void reader.read().then(({ value }) => { outcome.byte = value![0]; }, (error) => { outcome.error = error.code; });
+        return outcome;
+      };
+      return { send, next, upstream: openMediaStream.mock.calls[0][2] as AbortSignal };
+    };
+    beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+    afterEach(() => {
+      vi.useRealTimers();
+      installAgentNetMediaBackend(null);
+      openMediaStream.mockReset();
+    });
+
+    it('ends the response and frees the upstream when requested bytes stop arriving', async () => {
+      const { send, next, upstream } = await play(RELAYED);
+      send(1);
+      const first = next();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first).toEqual({ byte: 1 });
+      const second = next();
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(second).toEqual({});
+      await vi.advanceTimersByTimeAsync(1);
+      expect(second).toEqual({ error: 'OSS_DOWNLOAD_STALLED' });
+      expect(upstream.aborted).toBe(true);
+      expect(releaseStream).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith('remote media stream ended early: OSS_DOWNLOAD_STALLED');
+    });
+
+    it('keeps playing when bytes arrive slowly or the player pauses for an hour', async () => {
+      const { send, next, upstream } = await play(RELAYED);
+      for (const byte of [1, 2, 3]) {
+        const read = next();
+        await vi.advanceTimersByTimeAsync(14_000);
+        send(byte);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toEqual({ byte });
+      }
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(upstream.aborted).toBe(false);
+      const resumed = next();
+      send(4);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).toEqual({ byte: 4 });
+    });
+
+    it('leaves encrypted media alone, whose blocks only appear once fully received', async () => {
+      const { send, next } = await play(ENCRYPTED);
+      const block = next();
+      await vi.advanceTimersByTimeAsync(60_000);
+      send(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(block).toEqual({ byte: 1 });
+    });
   });
 
   it('checks a warm relay video version once per window and still replays it when the origin is unreachable', async () => {
@@ -534,6 +613,32 @@ describe('handleRemoteMedia', () => {
       expect((await open('xdt-file://local/?path=%2Fwork%2Fown.svg')).headers.has('content-security-policy')).toBe(false);
     });
 
+    it('asks the other computer for a video cover and never for the video itself', async () => {
+      registerRemoteMediaProtocolHandler();
+      const serve = vi.mocked(protocol.handle).mock.lastCall![1];
+      const video = 'xdt-file://local/?path=%2Fwork%2Fclip.mp4';
+      const open = (url: string) => serve(new Request(videoCoverUrl(buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, url))) as never);
+      const answer = (result: object) => remoteInvoke.mockResolvedValueOnce({ ok: true, result: { ossKey: '', size: 4, ...result } });
+
+      answer({ mimeType: 'image/jpeg', inlineBase64: Buffer.from('jpeg').toString('base64') });
+      const cover = await open(video);
+      expect([cover.status, cover.headers.get('content-type'), await cover.text()]).toEqual([200, 'image/jpeg', 'jpeg']);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('dev-1', 'device-link:media:fetch', [
+        { url: video, prepareOnly: true, metadataOnly: true, thumbnail: true },
+      ]);
+
+      answer({ mimeType: 'video/mp4', transferRequired: true });
+      expect((await open(video)).status).toBe(422);
+      answer({ mimeType: 'video/mp4', inlineBase64: 'dmlkZW8=' });
+      expect((await open(video)).status).toBe(422);
+      remoteInvoke.mockRejectedValueOnce(new Error('offline'));
+      expect((await open(video)).status).toBe(422);
+      remoteInvoke.mockClear();
+      expect((await open(video + '&sessionId=s&remoteHostId=h&workdir=%2Fwork')).status).toBe(422);
+      expect(remoteInvoke).not.toHaveBeenCalled();
+      expect(downloadToBuffer).not.toHaveBeenCalled();
+    });
+
     it('对端 SVG 的预览请求轮到时才取件，并且只返回渲染后的图片', async () => {
       const turns: Array<() => Promise<Response>> = [];
       const png = new Response('png', { headers: { 'Content-Type': 'image/png' } });
@@ -648,7 +753,7 @@ describe('handleRemoteMedia', () => {
       { url: 'xdt-image://s/a.png', prepareOnly: true, metadataOnly: true },
     ]);
     expect(downloadToBuffer).toHaveBeenCalledWith('oss/k.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/k.png');
+    expect(removeRemote).toHaveBeenCalledWith('oss/k.png', expect.any(Function));
     expect(recordLocal).toHaveBeenCalledWith(
       'dev-1',
       'xdt-image://s/a.png',
@@ -1256,8 +1361,8 @@ describe('handleRemoteMedia', () => {
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', remoteInvoke.mock.calls[1]?.[2], 'desktop'))
       .toBe(MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS);
     expect(downloadToBuffer).toHaveBeenNthCalledWith(2, 'oss/fresh.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/stale.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/fresh.png');
+    expect(removeRemote).toHaveBeenCalledWith('oss/stale.png', expect.any(Function));
+    expect(removeRemote).toHaveBeenCalledWith('oss/fresh.png', expect.any(Function));
     expect(r.status).toBe(200);
   });
 

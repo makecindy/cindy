@@ -72,6 +72,7 @@ export interface HostPluginCindyRequestPorts {
 
 export interface HostPluginCindyRequests {
   handles(payload: unknown): boolean;
+  anyInflightWork(): boolean;
   handle(id: string, payload: unknown, isLive: () => boolean, signal?: AbortSignal, prepareSignal?: AbortSignal): Promise<unknown>;
 }
 
@@ -185,6 +186,7 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
   });
 
   return {
+    anyInflightWork: () => slot.anyInflightWork(),
     handles: payload => kinds.has(String((payload as { kind?: unknown } | null)?.kind)),
     handle: (id, payload, isLive, signal, prepareSignal) => {
       const request = payload as { kind?: unknown; callId?: unknown } | null;

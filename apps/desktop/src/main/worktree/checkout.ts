@@ -7,6 +7,7 @@ import { gitExec, GitExecError, readCommittedGitResult } from './gitExec';
 import { gitPathOutput } from './gitPathOutput';
 import { CONSECUTIVE_STATUS_TIMEOUT_LIMIT, createConsecutiveTimeoutBreaker } from './gitProbeBreaker';
 import { fetchCheckoutSource, withBranchMutation } from './branchSync';
+import { hasDirtySubmodule } from './checkoutCore';
 import type {
   CheckoutStatus,
   CheckoutSession,
@@ -362,7 +363,6 @@ export function createCheckoutService(
     const gitDir = verifiedGitDir ?? await git(repo, 'rev-parse', '--absolute-git-dir');
     for (const marker of [
       'MERGE_HEAD',
-      'REBASE_HEAD',
       'CHERRY_PICK_HEAD',
       'REVERT_HEAD',
       'rebase-apply',
@@ -569,6 +569,8 @@ export function createCheckoutService(
         const target = localBranch(branch);
         let fetchedCommits = 0;
         if (branch.startsWith('refs/remotes/origin/')) {
+          if (strategy === 'stash' && before.files.length && await hasDirtySubmodule(repo, gitExec, scanOpts))
+            return { status: before, blocked: 'dirtySubmodule' };
           assertScope();
           const fetched = await fetchCheckoutSource({ baseRepo: repo, branch });
           if (fetched.status.blocked) return { status: before, blocked: 'git' };
@@ -602,6 +604,8 @@ export function createCheckoutService(
             : undefined;
         let stash: string | undefined;
         if (strategy === 'stash' && before.files.length) {
+          if (await hasDirtySubmodule(repo, gitExec, scanOpts)) return { status: before, blocked: 'dirtySubmodule' };
+          assertScope();
           const previousStash = await optional(repo, 'rev-parse', '--verify', 'refs/stash');
           await write(
             repo,

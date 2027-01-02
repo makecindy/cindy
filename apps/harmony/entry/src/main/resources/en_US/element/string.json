@@ -241,6 +241,10 @@
       "value": "Stop"
     },
     {
+      "name": "stopping",
+      "value": "Stopping…"
+    },
+    {
       "name": "resume",
       "value": "Resume queue"
     },
@@ -2983,6 +2987,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "Stop sharing"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "Opening another task will discard your draft and attachments. Continue?"
     },
     {
       "name": "guest_leave_confirm",

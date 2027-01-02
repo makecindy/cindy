@@ -75,7 +75,7 @@ vi.mock('../../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), war
 function seed(db: Database.Database, owner: string) {
   db.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, updated_at INTEGER,
-      user_send_at INTEGER, working_dir TEXT, project_dir TEXT, remote_host_id TEXT);
+      user_send_at INTEGER, working_dir TEXT, project_dir TEXT, worktree_path TEXT, remote_host_id TEXT);
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, display_name TEXT, description TEXT, avatar TEXT,
       avatar_color TEXT, status TEXT, hidden_at INTEGER, pinned_at INTEGER, attention_reason TEXT,
       attention_at INTEGER, current_version INTEGER, canonical_session_id TEXT, created_at INTEGER, updated_at INTEGER);
@@ -84,7 +84,7 @@ function seed(db: Database.Database, owner: string) {
     CREATE TABLE mcp_app_view_states (message_id TEXT, session_id TEXT);
     CREATE TABLE bot_delegations (id TEXT, target_bot_id TEXT);
     CREATE TABLE media_refs (id TEXT, ref_kind TEXT, ref_id TEXT);
-    INSERT INTO sessions VALUES ('task','bot','archived',1,1,NULL,NULL,NULL);
+    INSERT INTO sessions VALUES ('task','bot','archived',1,1,NULL,NULL,NULL,NULL);
     INSERT INTO mcp_app_view_states VALUES ('view','task');
     INSERT INTO bot_delegations VALUES ('inbound','bot');
     INSERT INTO media_refs VALUES ('avatar','bot-avatar','bot');

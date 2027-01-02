@@ -46,6 +46,13 @@ export class CardActionPendingTracker {
 
   constructor(private readonly deps: CardActionPendingTrackerDeps) {}
 
+  hasPendingForGhost(ghostId: string): boolean {
+    for (const entry of this.byCall.values()) {
+      if (entry.ghostId === ghostId && isGhostCardPendingLocking(entry.record)) return true;
+    }
+    return false;
+  }
+
   isLocked(callId: string): boolean {
     const entry = this.byCall.get(callId);
     return !!entry?.record.label && isGhostCardPendingLocking(entry.record);
@@ -135,7 +142,11 @@ export class CardActionPendingTracker {
     const entry = this.byCall.get(callId);
     if (entry?.record.clickId !== clickId) return;
     entry.holdingForRestore = false;
-    if (!isGhostCardPendingLocking(entry.record) || entry.record.label === label) return;
+    if (!isGhostCardPendingLocking(entry.record)) return;
+    if (entry.record.label === label) {
+      this.schedule(callId, entry);
+      return;
+    }
     const next = { ...entry.record };
     if (label) next.label = label;
     else {
@@ -171,6 +182,7 @@ export class CardActionPendingTracker {
       if (this.byCall.get(callId) !== entry) return;
       const next = advanceGhostCardPending(entry.record, this.deps.now());
       if (!next) { this.drop(callId, entry, true); return; }
+      if (entry.holdingForRestore && !isGhostCardPendingLocking(next)) return;
       if (next !== entry.record) {
         entry.record = next;
         if (!isGhostCardPendingLocking(next)) {

@@ -462,3 +462,28 @@ it('drains a pending read queued after a recovery flush already started or compl
   });
   expect(invoke).toHaveBeenCalledWith('remote-device', 'maker:schedule:mark-run-read', ['run-arrived-during-flush']);
 });
+
+it('marks remote runs read without an error when the peer answers the second refresh', async () => {
+  vi.useFakeTimers();
+  setDataOwnerGeneration('owner', 1);
+  vi.mocked(refreshRemoteScheduleMirror).mockReset();
+  try {
+    let refreshes = 0;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel !== 'maker:schedule:list-sidebar-index-runs') return undefined;
+      refreshes += 1;
+      if (refreshes === 1) {
+        throw new Error('[DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet');
+      }
+      return { runs: [] };
+    });
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    const marked = markScheduleRunsReadAndSync(['run-1'], 'studio');
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(marked).resolves.toEqual({ processed: ['run-1'], failed: [] });
+    expect(refreshes).toBe(2);
+  } finally {
+    setDataOwnerGeneration(null);
+    vi.useRealTimers();
+  }
+});

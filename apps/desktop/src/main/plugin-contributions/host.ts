@@ -90,6 +90,10 @@ export const {
   setPluginAnonymity,
   myPluginSubmission,
   myPluginReleases,
+  readReviews,
+  markReviewRead,
+  replyToReview,
+  delistPlugin,
   cancelPluginReview,
   myPluginReviewTarget,
 } = runtime;

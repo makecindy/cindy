@@ -8,7 +8,7 @@ import { remoteInvocationModels } from '@cindy/model-providers';
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
-import { resolveVerifiedContextWindow } from '../../shared/sessionContextWindow';
+import { resolveRemoteContextWindow } from '../../shared/sessionContextWindow';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 import { isAgentSwitchEchoConfigConsistent, resolveAgentSwitchAckAction } from '../components/new-chat/agentSwitchConfirmation';
 import { resolveProviderModelContextWindow } from '../lib/providerModels';
@@ -123,7 +123,7 @@ function setup(options: {
     effectiveSourceIdForModel: (list: unknown, id: string | null | undefined) =>
       id ?? (list as Array<{ id: string }>)[0]?.id ?? null,
     resolveProviderModelContextWindow,
-    resolveVerifiedContextWindow,
+    resolveRemoteContextWindow,
     remoteInvocationModels,
     readProviderShareGroupSize,
     normalizeContextWindowBudget,
@@ -517,6 +517,71 @@ describe('local non-Pi model switch confirmation window', () => {
     );
   });
 
+  it('honors a custom user provider override above declared max on peer Orca switches while capping provider shares', async () => {
+    const customRow = {
+      id: 'Qwen3.8-FN-NVFP4-DQ6_K',
+      name: 'Qwen3.8',
+      contextWindow: 262_144,
+      contextWindowMax: 262_144,
+      contextWindowOverride: 524_288,
+      contextWindowVerified: true,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const basalt = {
+      id: 'basalt',
+      name: 'Basalt',
+      source: 'user',
+      auth: { method: 'apiKey' },
+      connected: true,
+      remoteInvocationEnabled: true,
+      agents: ['pi'],
+      routing: { pi: {} },
+      models: { pi: [customRow] },
+    };
+    const peer = setup({
+      providers: [basalt],
+      used: 250_000,
+      current: 524_288,
+      runtimeAgentKind: 'pi',
+      currentModelAgentKind: 'pi',
+      orcaRole: 'worker',
+      agentDeviceId: 'executor',
+    });
+    await withBounds(boundsFor(), async () => {
+      await expect(
+        peer.performAgentSwitch('pi', customRow.id, 'basalt'),
+      ).resolves.toBe(true);
+    });
+    expect(peer.switchSessionAgent).toHaveBeenCalledWith(
+      's1', 'pi', customRow.id, 'basalt', 'high', false,
+      { confirmedContextWindow: 524_288 }, undefined,
+    );
+    expect(peer.toast.warning).not.toHaveBeenCalled();
+
+    const share = setup({
+      providers: [basalt],
+      used: 250_000,
+      current: 524_288,
+      runtimeAgentKind: 'pi',
+      currentModelAgentKind: 'pi',
+      orcaRole: 'worker',
+      agentDeviceId: 'share:team',
+    });
+    await withBounds(boundsFor({ budget: null }), async () => {
+      await expect(
+        share.performAgentSwitch('pi', customRow.id, 'basalt'),
+      ).resolves.toBe(true);
+    }, { shareLimit: null });
+    expect(share.switchSessionAgent).toHaveBeenCalledWith(
+      's1', 'pi', customRow.id, 'basalt', 'high', false,
+      { confirmedContextWindow: 262_144 }, undefined,
+    );
+    expect(share.toast.warning).toHaveBeenCalledWith(
+      'newChat.chatInput.modelSwitchContextGuard.condensedToast', { duration: 4000 },
+    );
+  });
+
   it('only considers remote-invocable providers when confirming a remote Orca switch', async () => {
     const localOnly = provider([{
       id: 'custom-model', name: 'Custom Model', contextWindow: 500_000,
@@ -655,7 +720,7 @@ describe('local non-Pi model switch confirmation window', () => {
     );
   });
 
-  it('keeps protecting remote tasks whose target window is unknown', async () => {
+  it('keeps protecting remote tasks whose target window is unknown and explains why', async () => {
     const h = setup({
       providers: [],
       used: 240_000,
@@ -664,6 +729,15 @@ describe('local non-Pi model switch confirmation window', () => {
     await expect(
       h.guard('custom-model', undefined, 'custom-source'),
     ).resolves.toBe(false);
+    expect(h.toast.error).toHaveBeenCalledWith('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', { duration: 5000 });
+  });
+
+  it('explains why final window confirmation is rejected when usage is unknown', async () => {
+    const h = setup({ providers: [provider([verifiedSmall])], used: 100_000 });
+    await expect(
+      h.guard('small-model', undefined, 'custom-source', 200_000, undefined, true, true),
+    ).resolves.toBe(false);
+    expect(h.toast.error).toHaveBeenCalledWith('ipcError.MODEL_CONTEXT_USAGE_UNKNOWN', { duration: 5000 });
   });
 
   it('resolves the catalog current window for SSH Claude Code tasks before runtime usage reports a window, while still blocking overflow', async () => {

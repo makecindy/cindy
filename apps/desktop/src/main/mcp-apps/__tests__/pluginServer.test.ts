@@ -92,15 +92,17 @@ async function fixture() {
   };
 }
 describe('plugin virtual App server', () => {
-  it.each([null, 'task', 'plugin-task', 'reply-view'])('opens and calls a named plugin page outside legacy page approval (%s)', async sessionId => {
+  it.each([null, 'task', 'plugin-task', 'reply-view', 'remote-view'])('opens and calls a named plugin page outside legacy page approval (%s)', async sessionId => {
     const pageSession = sessionId === 'plugin-task';
+    const deviceId = sessionId === 'remote-view' ? 'device-b' : undefined;
+    const readOnly = sessionId === 'reply-view' || deviceId !== undefined;
     const caller = pageSession ? 'device:browser-provider' : 'renderer:1';
     const { client, grant, events, grants } = await fixture();
     const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
       plugin: { instance: grant.instance, revision: grant.revision, domains: ['https://api.example.com'],
         directory: '/installed/fixture', title: 'Named', trust: 'unverified', packageSha256: 'fixture',
         createTransport: () => { throw new Error('Use the fixture connection'); },
-        browserFeatures: uri => sessionId && sessionId !== 'reply-view' && uri === 'ui://planner' ? ['worker', 'wasm'] : undefined,
+        browserFeatures: uri => sessionId && !readOnly && uri === 'ui://planner' ? ['worker', 'wasm'] : undefined,
         assetPage: () => sessionId === 'task' ? { file: 'ui/planner.html', assetRoot: 'ui' } : undefined,
         assertCurrent() {} } };
     const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
@@ -120,6 +122,7 @@ describe('plugin virtual App server', () => {
     try {
       const binding: McpAppResourceBinding = { config, id: 'named', title: 'Named',
         ...(sessionId === 'reply-view' ? { messageDisplay: true as const } : {}),
+        ...(deviceId ? { remoteDeviceId: deviceId } : {}),
         serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: 'ui://planner', assertCurrent: grant.assertCurrent,
         readyWhen: 'document-load', ...(pageSession ? { pluginSession: true } : {}) };
       if (sessionId === 'task') {
@@ -135,7 +138,7 @@ describe('plugin virtual App server', () => {
       const response = initial.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
       const advertised = response && 'result' in response ? response.result.hostCapabilities : undefined;
       expect(advertised).toBeDefined();
-      if (sessionId === 'reply-view') {
+      if (readOnly) {
         expect(advertised).not.toHaveProperty(['experimental', 'cindy/composer-attachment']);
         expect(composerDrag).not.toHaveBeenCalled();
       }
@@ -161,7 +164,7 @@ describe('plugin virtual App server', () => {
       const result = await host.poll(caller, sessionId, document.viewId, initial.at(-1)!.seq);
       expect(result).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 2,
         result: { content: [{ type: 'text', text: '{"value":"saved"}' }] } }) }));
-      if (sessionId === 'reply-view') {
+      if (readOnly) {
         const content = [{ type: 'text', text: 'Plugin content' }];
         let after = result.at(-1)!.seq;
         for (const [id, method, params] of [[3, 'ui/message', { role: 'user', content }],
@@ -176,13 +179,14 @@ describe('plugin virtual App server', () => {
         expect(advertised).not.toHaveProperty('updateModelContext');
         expect(sendMessage).not.toHaveBeenCalled();
         expect(sendComposerAttachment).not.toHaveBeenCalled();
-        expect((await host.modelContext(sessionId)).text).toBe('');
+        expect((await host.modelContext(sessionId!)).text).toBe('');
       }
       expect(grants[0]?.pluginSession).toBe(pageSession ? true : undefined);
+      expect(grants[0]?.deviceId).toBe(deviceId);
       expect(authorizeTool).not.toHaveBeenCalled();
     } finally { await host.reset(); }
   });
-  it.each([null, 'task'])('runs a native action without Agent approval and preserves its source ticket (%s)', async sessionId => {
+  it.each([[null, undefined], ['task', undefined], ['task', 'device-b']])('runs a native action without Agent approval and preserves its source ticket (%s, %s)', async (sessionId, deviceId) => {
     const { client, grants } = await fixture();
     const owner = {};
     const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
@@ -194,10 +198,11 @@ describe('plugin virtual App server', () => {
       connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as AppConnection,
       authorizeTool, readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
     const args = { attachment: { name: 'input.pdf', size: 5, mimeType: 'application/pdf' } };
-    const result = await host.callPluginAction('renderer:1', sessionId, { config, id: 'parse', title: 'Parse',
+    const result = await host.callPluginAction('renderer:1', sessionId, { config, id: 'parse', title: 'Parse', ...(deviceId ? { deviceId } : {}),
       attachmentBytes: new Uint8Array(5), assertCurrent() {} }, 'save', args, new AbortController().signal);
     expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual(args);
     expect(grants[0]).toMatchObject({ sessionId, attachmentBytes: new Uint8Array(5) });
+    expect(grants[0]?.deviceId).toBe(deviceId);
     expect(authorizeTool).not.toHaveBeenCalled();
     await host.reset();
   });

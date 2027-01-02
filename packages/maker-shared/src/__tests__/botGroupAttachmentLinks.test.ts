@@ -47,7 +47,66 @@ describe('botGroupAttachmentLinks', () => {
   it('cleans truncated attachment link tails after length clipping', () => {
     expect(stripDanglingBotGroupAttachmentLinkTail('结果 [查看](cindy-attachment://60000000-00'))
       .toBe('结果 查看');
+    expect(stripDanglingBotGroupAttachmentLinkTail('See [report](cindy-attachment://report-att…'))
+      .toBe('See report…');
+    expect(stripDanglingBotGroupAttachmentLinkTail('结果 [查看](  <cindy-attachment://60000000-00>'))
+      .toBe('结果 查看');
+    expect(stripDanglingBotGroupAttachmentLinkTail('结果 [查看](\n\t <CINDY-ATTACHMENT://A.b_c:d-9>…'))
+      .toBe('结果 查看…');
+    expect(stripDanglingBotGroupAttachmentLinkTail('结果 [查看](\u00a0cindy-attachment://'))
+      .toBe('结果 查看');
+    expect(stripDanglingBotGroupAttachmentLinkTail('前缀 [外[内](cindy-attachment://id'))
+      .toBe('前缀 外[内');
+    expect(stripDanglingBotGroupAttachmentLinkTail('前缀 [[](cindy-attachment://id'))
+      .toBe('前缀 [');
+    expect(stripDanglingBotGroupAttachmentLinkTail('前缀 [a[](cindy-attachment://id'))
+      .toBe('前缀 a[');
+    expect(stripDanglingBotGroupAttachmentLinkTail('前缀 [已闭合] [后[续](cindy-attachment://id…'))
+      .toBe('前缀 [已闭合] 后[续…');
     expect(stripDanglingBotGroupAttachmentLinkTail('普通文本 [保留](https://example.com'))
       .toBe('普通文本 [保留](https://example.com');
+  });
+
+  it('leaves malformed, closed, multiline, or empty-label tails unchanged', () => {
+    const unchangedCases = [
+      '',
+      '前缀 [](cindy-attachment://id',
+      '前缀 [跨行\n标签](cindy-attachment://id',
+      '前缀 [跨行\r标签](cindy-attachment://id',
+      '前缀 [查看]( < cindy-attachment://id',
+      '前缀 [查看](<<cindy-attachment://id',
+      '前缀 [查看](cindy-attachment://id>>',
+      '前缀 [查看](cindy-attachment://id……',
+      '前缀 [查看](cindy-attachment://id…>',
+      '前缀 [查看](cindy-attachment://id)',
+      '前缀 [查看](cindy-attachment://id ',
+      '前缀 [查看](cindy-attachment://a/b',
+      '前缀 [查看](cindy-attachment:',
+      '前缀 [查看](cİndy-attachment://id',
+    ];
+    for (const input of unchangedCases) {
+      expect(stripDanglingBotGroupAttachmentLinkTail(input)).toBe(input);
+    }
+  });
+
+  it('handles adversarial repeated brackets and long tails in linear time', () => {
+    const repeatedBrackets = '[a'.repeat(40_000);
+    const repeatedWithTail = `${repeatedBrackets}](cindy-attachment://abc`;
+    const longSpacesWithTail = `[a](${' '.repeat(40_000)}cindy-attachment://abc…`;
+    const longIdTail = `[a](cindy-attachment://${'a'.repeat(40_000)}`;
+    const longIdOnly = 'a'.repeat(40_000);
+
+    const measureCpu = typeof process.threadCpuUsage === 'function'
+      ? (previous?: NodeJS.CpuUsage) => process.threadCpuUsage(previous)
+      : (previous?: NodeJS.CpuUsage) => process.cpuUsage(previous);
+    const started = measureCpu();
+    expect(stripDanglingBotGroupAttachmentLinkTail(repeatedBrackets)).toBe(repeatedBrackets);
+    expect(stripDanglingBotGroupAttachmentLinkTail(repeatedWithTail)).toBe(repeatedBrackets.slice(1));
+    expect(stripDanglingBotGroupAttachmentLinkTail(longSpacesWithTail)).toBe('a…');
+    expect(stripDanglingBotGroupAttachmentLinkTail(longIdTail)).toBe('a');
+    expect(stripDanglingBotGroupAttachmentLinkTail(longIdOnly)).toBe(longIdOnly);
+    const cpu = measureCpu(started);
+
+    expect((cpu.user + cpu.system) / 1_000).toBeLessThan(500);
   });
 });

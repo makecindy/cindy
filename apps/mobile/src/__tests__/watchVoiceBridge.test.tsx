@@ -203,7 +203,11 @@ import {
   SimulatedAppleWatchVoiceClient,
 } from '@/watch-voice/simulator';
 import { watchVoiceAudioBridge } from '@/watch-voice/watchAudioHandle';
-import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import {
+  WatchVoiceBridge,
+  buildWatchTranscriptItems,
+} from '@/watch-voice/WatchVoiceBridge';
+import type { MobileVoiceCallSnapshot } from '@/voice-call/MobileVoiceCallController';
 
 function makeSinePcm16(sampleCount: number, amplitude: number, sampleRate = 16_000): Uint8Array {
   const samples = new Int16Array(sampleCount);
@@ -1590,5 +1594,71 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       call: { callId, level: nextLevel },
     });
     watch.dispose();
+  });
+
+  it('preserves multiple handoffs per turn in buildWatchTranscriptItems and merges updates for the same handoff id', () => {
+    const baseSnapshot: MobileVoiceCallSnapshot = {
+      phase: 'listening',
+      callId: 'call-watch-multi',
+      mode: 'realtime',
+      muted: false,
+      level: 0,
+      transcript: '',
+      modelName: 'Cindy Realtime',
+      voice: 'marin',
+      reconnecting: null,
+      speakerFiltered: false,
+      exitCountdown: null,
+      error: null,
+      callRecord: {
+        callId: 'call-watch-multi',
+        startedAt: 1_000,
+        turns: [
+          { id: 'u1', role: 'user', text: '帮我看一下构建状态', at: 1_100 },
+          {
+            id: 'u2',
+            role: 'user',
+            text: '查一下明天的天气，再给小王发消息说会议改到三点',
+            at: 2_100,
+          },
+        ],
+        handoffs: [
+          { id: 'voice-task:call-watch-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'sending' },
+          { id: 'voice-task:call-watch-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'accepted' },
+          { id: 'voice-task:call-watch-multi:u2', inputId: 'u2', text: '查一下明天的天气', state: 'failed' },
+          { id: 'voice-task:call-watch-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'sending' },
+          { id: 'voice-task:call-watch-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'accepted' },
+          { id: 'voice-task:call-watch-multi:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+          { id: 'voice-task:call-watch-multi:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+        ],
+      },
+    };
+
+    const { items } = buildWatchTranscriptItems(baseSnapshot, true);
+    expect(
+      items.map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        text: item.text,
+        handoffState: item.handoffState,
+      })),
+    ).toEqual([
+      { id: 'voice-task:call-watch-multi:2:orphan', kind: 'task', text: '补发任务二', handoffState: 'failed' },
+      { id: 'voice-task:call-watch-multi:orphan', kind: 'task', text: '补发任务一', handoffState: 'completed' },
+      {
+        id: 'voice-task:call-watch-multi:2:u2',
+        kind: 'task',
+        text: '给小王发消息说会议改到三点',
+        handoffState: 'accepted',
+      },
+      { id: 'voice-task:call-watch-multi:u2', kind: 'task', text: '查一下明天的天气', handoffState: 'failed' },
+      {
+        id: 'u2',
+        kind: 'user',
+        text: '查一下明天的天气，再给小王发消息说会议改到三点',
+        handoffState: undefined,
+      },
+      { id: 'u1', kind: 'user', text: '帮我看一下构建状态', handoffState: 'accepted' },
+    ]);
   });
 });

@@ -24,7 +24,7 @@ import {
   XaiSubscriptionUsageUnauthorizedError,
   fetchXaiSubscriptionUsageSnapshot,
 } from '../usage/xaiSubscriptionUsage.js';
-import { createXaiSubscriptionUsageReader } from '../usage/xaiSubscriptionUsageRefresh.js';
+import { createXaiSubscriptionUsageReader, readXaiUsageCredentials } from '../usage/xaiSubscriptionUsageRefresh.js';
 import { createCodexAccountUsageSnapshotReader } from '../usage/codexAccountUsageRefresh.js';
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getDisplayReferenceModelPricing } from '../usage/referenceModelPricing.js';
@@ -60,6 +60,7 @@ import {
   clearXaiSubscriptionUsageSnapshot,
   readAgentTodayUsage,
   readClaudeSubscriptionUsageSnapshot,
+  peekCodexAccountUsageSnapshot,
   readCodexAccountUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordClaudeSubscriptionUsageSnapshot,
@@ -67,7 +68,7 @@ import {
   recordXaiSubscriptionUsageSnapshot,
 } from '../usageBroadcaster.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { isCodexAccountProvider } from '../maker-host/codex-account-auth.desktop.js';
+import { codexAccountHome, isCodexAccountProvider } from '../maker-host/codex-account-auth.desktop.js';
 import { desktopCodexAuthAdapter } from '../maker-host/auth-adapters.js';
 import { hasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status.js';
@@ -80,7 +81,7 @@ import {
   pooledCodexResetTarget,
   refreshCodexSubscriptionAccountAfterReset,
 } from '../subscription-accounts/runtime.js';
-import { getGrokAccessToken, hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
+import { getGrokAccessToken, getGrokOAuthCredentialGeneration, hasGrokOAuthLogin, isGrokRenewalPending } from '../maker-host/grok-oauth-login.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import {
   CodexResetAutoUse,
@@ -90,6 +91,7 @@ import {
 import {
   detachedDefaultCodexHome,
   readCodexWebUsageCredentials,
+  readCodexWebUsageLogin,
   readDefaultCodexHomeIdentity,
   withDetachedDefaultCodexHome,
 } from '../usage/codexDefaultAccountHome.js';
@@ -102,7 +104,7 @@ import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { registerMakerUsageHandlers } from './usageHandlers.js';
 import {
   clearClaudeAccountCapacity,
-  clearCodexProviderCapacityQuota,
+  clearCodexProviderCapacityQuota, codexProviderCapacityObservedAt,
   reconcileCodexProviderCapacityAccount,
   flushSubscriptionCapacityStore,
   observeClaudeCapacityQuota,
@@ -163,11 +165,12 @@ export function syncClaudeSubscriptionUsageForAuthChange(providerId?: string): v
   });
 }
 
-async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null> {
+async function readXaiCredentialsInfo(options: { trigger: 'user' | 'background' }) {
   if (!hasGrokOAuthLogin()) return null;
   try {
-    const accessToken = await getGrokAccessToken();
-    return accessToken ? { accessToken } : null;
+    return await readXaiUsageCredentials(
+      { getGrokAccessToken, getGrokOAuthCredentialGeneration, isGrokRenewalPending }, 'xai', options,
+    );
   } catch {
     return null;
   }
@@ -175,6 +178,8 @@ async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null>
 
 const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
   captureBillingRecovery: () => captureScheduledBillingRecovery('xai'),
+  hasCredentials: () => hasGrokOAuthLogin(),
+  loginGeneration: () => getGrokOAuthCredentialGeneration('xai'),
   readCredentials: readXaiCredentialsInfo,
   fetchSnapshot: (credentials) =>
     fetchXaiSubscriptionUsageSnapshot({
@@ -209,16 +214,26 @@ export function triggerXaiSubscriptionUsageRefresh(
   );
 }
 
-export async function readXaiSubscriptionUsageSnapshotForDeviceLink(providerId?: string): Promise<XaiSubscriptionUsageSnapshot | null> {
-  if (!providerId || providerId === 'xai') return xaiSubscriptionUsageReader.read();
+export async function readXaiSubscriptionUsageSnapshotForDeviceLink(
+  providerId?: string,
+  options?: { fresh?: boolean; cacheOnly?: boolean },
+): Promise<XaiSubscriptionUsageSnapshot | null> {
+  const readOptions = options?.cacheOnly ? { cacheOnly: true } : undefined;
+  if (!providerId || providerId === 'xai') return xaiSubscriptionUsageReader.read(readOptions);
   if (subscriptionAccountKind(providerId) !== 'xai') return null;
-  return await readSubscriptionAccountUsage(providerId) as XaiSubscriptionUsageSnapshot | null;
+  return await readSubscriptionAccountUsage(providerId, readOptions) as XaiSubscriptionUsageSnapshot | null;
 }
 
-export async function readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId?: string, options?: { fresh?: boolean; background?: boolean }): Promise<import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null> {
+export async function readClaudeSubscriptionUsageSnapshotForDeviceLink(
+  providerId?: string,
+  options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
+): Promise<import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null> {
   if (!providerId || providerId === 'anthropic') return claudeSubscriptionUsageReader.read(options);
   if (subscriptionAccountKind(providerId) !== 'claude') return null;
-  return await readSubscriptionAccountUsage(providerId) as import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null;
+  return await readSubscriptionAccountUsage(
+    providerId,
+    options?.cacheOnly ? { cacheOnly: true } : undefined,
+  ) as import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null;
 }
 
 export function syncXaiSubscriptionUsageForAuthChange(providerId?: string): Promise<void> {
@@ -256,6 +271,7 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       if (!current()) throw new Error('Account scope changed');
       return credentials;
     },
+    readLogin: accessToken => readCodexWebUsageLogin(providerId, accessToken, codexAccountHome),
     fetchWebUsageSnapshot: fetchCodexWebUsageSnapshot,
     recordSnapshot: (snapshot) => {
       if (scope !== activeOwnerScopeKey()) return Promise.resolve();
@@ -270,6 +286,8 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       return clearCodexAccountUsageSnapshot(providerId);
     },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
+    peekCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? peekCodexAccountUsageSnapshot(providerId) : null,
+    capacityObservedAt: () => codexProviderCapacityObservedAt(providerId),
     now: () => Date.now(),
     isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
     onRefreshError: (err) => {

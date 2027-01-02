@@ -303,3 +303,199 @@ test('evicts direct decrypt cache entries on write and remove for pre-existing r
   assert.equal(store.decrypt(removeCiphertext), 'old-remove-secret');
   assert.equal(decryptCalls, 5);
 });
+
+test('reads and snapshots fall back to .enc.bak only on primary ENOENT, writes clear stale .bak, and remove clears .bak before .enc', async (t) => {
+  const userDataDir = tempProfile(t);
+  const store = await createPreparedLinuxCredentialStore({ userDataDir, keyPromise: Promise.resolve(testKey()) });
+  const storageDir = path.join(userDataDir, 'safe-storage');
+  const primaryFile = path.join(storageDir, 'cindy_auth_session_v1.enc');
+  const backupFile = `${primaryFile}.bak`;
+
+  store.write('cindy_auth_session_v1', 'session-from-bak');
+  fs.renameSync(primaryFile, backupFile);
+  assert.equal(fs.existsSync(primaryFile), false);
+  assert.equal(fs.existsSync(backupFile), true);
+
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-from-bak');
+  assert.equal(await store.readSnapshot('cindy_auth_session_v1'), 'session-from-bak');
+  const backupStat = fs.statSync(backupFile, { bigint: true });
+  const backupRev = `bak:${[backupStat.dev, backupStat.ino, backupStat.size, backupStat.mtimeNs, backupStat.ctimeNs].join(':')}`;
+  assert.equal(store.revision('cindy_auth_session_v1'), backupRev);
+
+  const replacedBak = encryptOsCryptPayload('session-from-bak-v2', testKey());
+  fs.writeFileSync(backupFile, replacedBak, { mode: 0o600 });
+  const replacedRev = store.revision('cindy_auth_session_v1');
+  assert.equal(typeof replacedRev, 'string');
+  assert.equal(replacedRev?.startsWith('bak:'), true);
+  assert.notEqual(replacedRev, backupRev);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-from-bak-v2');
+
+  fs.rmSync(backupFile);
+  assert.equal(store.revision('cindy_auth_session_v1'), null);
+  assert.equal(store.read('cindy_auth_session_v1'), null);
+  fs.writeFileSync(backupFile, replacedBak, { mode: 0o600 });
+  const restoredBakRev = store.revision('cindy_auth_session_v1');
+  assert.equal(restoredBakRev?.startsWith('bak:'), true);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-from-bak-v2');
+
+  fs.writeFileSync(primaryFile, 'corrupted-not-valid-base64-ciphertext', { mode: 0o600 });
+  assert.throws(() => store.read('cindy_auth_session_v1'));
+  await assert.rejects(() => store.readSnapshot('cindy_auth_session_v1'));
+
+  fs.rmSync(primaryFile);
+  fs.mkdirSync(primaryFile);
+  assert.throws(() => store.read('cindy_auth_session_v1'), { code: 'EISDIR' });
+  await assert.rejects(() => store.readSnapshot('cindy_auth_session_v1'), { code: 'EISDIR' });
+  fs.rmdirSync(primaryFile);
+
+  store.write('cindy_auth_session_v1', 'session-fresh');
+  assert.equal(fs.existsSync(primaryFile), true);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-fresh');
+  const primaryStat = fs.statSync(primaryFile, { bigint: true });
+  const primaryRev = [primaryStat.dev, primaryStat.ino, primaryStat.size, primaryStat.mtimeNs, primaryStat.ctimeNs].join(':');
+  assert.equal(store.revision('cindy_auth_session_v1'), primaryRev);
+  assert.notEqual(primaryRev, restoredBakRev);
+
+  const watched = [];
+  const unwatched = [];
+  const watchMock = t.mock.method(fs, 'watchFile', (target) => { watched.push(String(target)); });
+  const unwatchMock = t.mock.method(fs, 'unwatchFile', (target) => { unwatched.push(String(target)); });
+  const stopObserve = store.observeSnapshot('cindy_auth_session_v1', () => {});
+  assert.deepEqual(watched, [primaryFile, backupFile]);
+  stopObserve();
+  assert.deepEqual(unwatched, [primaryFile, backupFile]);
+  watchMock.mock.restore();
+  unwatchMock.mock.restore();
+
+  fs.renameSync(primaryFile, backupFile);
+  let writeChecks = 0;
+  assert.throws(() => store.write('cindy_auth_session_v1', 'session-hold-before-bak-clean', () => {
+    writeChecks += 1;
+    if (writeChecks === 3) throw new Error('hold_before_bak_delete');
+  }), /hold_before_bak_delete/);
+  assert.equal(fs.existsSync(primaryFile), true);
+  assert.equal(fs.existsSync(backupFile), true);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-hold-before-bak-clean');
+
+  fs.copyFileSync(primaryFile, backupFile);
+  let commitChecks = 0;
+  assert.throws(() => store.remove('cindy_auth_session_v1', () => {
+    commitChecks += 1;
+    if (commitChecks === 3) throw new Error('hold_between_bak_and_primary');
+  }), /hold_between_bak_and_primary/);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(fs.existsSync(primaryFile), true);
+
+  fs.copyFileSync(primaryFile, backupFile);
+  store.remove('cindy_auth_session_v1');
+  assert.equal(fs.existsSync(primaryFile), false);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(store.read('cindy_auth_session_v1'), null);
+  assert.equal(await store.readSnapshot('cindy_auth_session_v1'), null);
+  assert.equal(store.revision('cindy_auth_session_v1'), null);
+});
+
+test('write preserves sole .enc.bak on EPERM, rechecks assertCommit on rename retry, and cleans failed temp writes', async (t) => {
+  const userDataDir = tempProfile(t);
+  const store = await createPreparedLinuxCredentialStore({ userDataDir, keyPromise: Promise.resolve(testKey()) });
+  const storageDir = path.join(userDataDir, 'safe-storage');
+  const primaryFile = path.join(storageDir, 'cindy_auth_session_v1.enc');
+  const backupFile = `${primaryFile}.bak`;
+
+  store.write('cindy_auth_session_v1', 'sole-backup-secret');
+  fs.renameSync(primaryFile, backupFile);
+  const realRenameSync = fs.renameSync;
+  const epermMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (String(to) === primaryFile) {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    }
+    return realRenameSync(from, to);
+  });
+  assert.throws(() => store.write('cindy_auth_session_v1', 'replacement-secret'), { code: 'EPERM' });
+  epermMock.mock.restore();
+  assert.equal(fs.existsSync(backupFile), true);
+  assert.equal(store.read('cindy_auth_session_v1'), 'sole-backup-secret');
+  assert.deepEqual(fs.readdirSync(storageDir).filter((name) => name.includes('.tmp-')), []);
+
+  store.write('cindy_auth_session_v1', 'before-retry-hold');
+  let retryFailedOnce = false;
+  let heldDuringRetry = false;
+  const ebusyMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!retryFailedOnce && String(to) === primaryFile) {
+      retryFailedOnce = true;
+      heldDuringRetry = true;
+      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    }
+    return realRenameSync(from, to);
+  });
+  assert.throws(() => store.write('cindy_auth_session_v1', 'after-retry-hold', () => {
+    if (heldDuringRetry) throw new Error('held_before_retry');
+  }), /held_before_retry/);
+  ebusyMock.mock.restore();
+  assert.equal(store.read('cindy_auth_session_v1'), 'before-retry-hold');
+  assert.deepEqual(fs.readdirSync(storageDir).filter((name) => name.includes('.tmp-')), []);
+
+  const realWriteFileSync = fs.writeFileSync;
+  const enospcMock = t.mock.method(fs, 'writeFileSync', (target, data, options) => {
+    if (String(target).includes('.tmp-')) {
+      realWriteFileSync(target, 'partial-ciphertext', options);
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    }
+    return realWriteFileSync(target, data, options);
+  });
+  assert.throws(() => store.write('cindy_auth_session_v1', 'never-written'), { code: 'ENOSPC' });
+  enospcMock.mock.restore();
+  assert.deepEqual(fs.readdirSync(storageDir).filter((name) => name.includes('.tmp-')), []);
+  assert.equal(store.read('cindy_auth_session_v1'), 'before-retry-hold');
+});
+
+test('readDetailed reads .enc.bak when primary is absent and restoreRawCiphertext uses EPERM swap recovery', async (t) => {
+  const userDataDir = tempProfile(t);
+  const store = await createPreparedLinuxCredentialStore({ userDataDir, keyPromise: Promise.resolve(testKey()) });
+  const storageDir = path.join(userDataDir, 'safe-storage');
+  const primaryFile = path.join(storageDir, 'cindy_auth_session_v1.enc');
+  const backupFile = `${primaryFile}.bak`;
+
+  assert.deepEqual(store.readDetailed('cindy_auth_session_v1'), { status: 'absent' });
+
+  store.write('cindy_auth_session_v1', 'from-backup-detailed');
+  const bakCiphertext = fs.readFileSync(primaryFile, 'utf8');
+  fs.renameSync(primaryFile, backupFile);
+
+  const okRead = store.readDetailed('cindy_auth_session_v1');
+  assert.equal(okRead.status, 'ok');
+  assert.equal(okRead.value, 'from-backup-detailed');
+  assert.equal(okRead.rawCiphertext, bakCiphertext);
+  assert.equal(store.revision('cindy_auth_session_v1')?.startsWith('bak:'), true);
+
+  fs.writeFileSync(backupFile, 'corrupt-bak-ciphertext', { mode: 0o600 });
+  const corruptRead = store.readDetailed('cindy_auth_session_v1');
+  assert.equal(corruptRead.status, 'decrypt-failed');
+  assert.equal(corruptRead.ciphertext, 'corrupt-bak-ciphertext');
+
+  store.remove('cindy_auth_session_v1');
+  assert.equal(fs.existsSync(primaryFile), false);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.deepEqual(store.readDetailed('cindy_auth_session_v1'), { status: 'absent' });
+
+  store.write('cindy_auth_session_v1', 'current-value');
+  const realRenameSync = fs.renameSync;
+  let injectedEperm = false;
+  let sawBackupSwap = false;
+  const swapMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!injectedEperm && String(from).includes('.tmp-') && String(to) === primaryFile) {
+      injectedEperm = true;
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    }
+    if (String(from) === primaryFile && String(to) === backupFile) {
+      sawBackupSwap = true;
+    }
+    return realRenameSync(from, to);
+  });
+  store.restoreRawCiphertext('cindy_auth_session_v1', bakCiphertext);
+  swapMock.mock.restore();
+  assert.equal(sawBackupSwap, true);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(store.read('cindy_auth_session_v1'), 'from-backup-detailed');
+});
