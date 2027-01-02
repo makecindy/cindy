@@ -155,7 +155,10 @@ export interface BotGroupChatServiceDeps {
   }) => Promise<DispatchResult>;
   ensureGroupAssistantSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created: boolean; modelFallback?: { name?: string } } | { ok: false; errorCode: string; message: string }>;
-  onGroupAssistantReplyDelivered?: (sessionId: string) => void | Promise<void>;
+  onGroupAssistantReplyDelivered?: (
+    sessionId: string,
+    turn?: { clientIds?: readonly string[]; resultMessageClientId?: string | null; settledAt?: number },
+  ) => void | Promise<void>;
   prepareAttachments?: (input: {
     groupId: string;
     attachments: readonly unknown[];

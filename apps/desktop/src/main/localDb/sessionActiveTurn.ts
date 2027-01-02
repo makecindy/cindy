@@ -221,44 +221,99 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
   }, durable);
 }
 
+export interface DeliveredElsewhereTurnExpectation {
+  clientIds?: readonly string[];
+  resultMessageClientId?: string | null;
+  settledAt?: number;
+}
+
 export function recordSessionTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null): Promise<void> {
-  return queueTurnInboxPolicy(sessionId, policy);
+  return queueTurnInboxPolicy(sessionId, policy).then(() => undefined);
 }
 
-export function recordSessionTurnDeliveredElsewhere(sessionId: string, handledAt = Date.now()): Promise<void> {
-  return queueTurnInboxPolicy(sessionId, 'silent', handledAt);
+export function recordSessionTurnDeliveredElsewhere(
+  sessionId: string,
+  handledAt = Date.now(),
+  expectedTurn?: DeliveredElsewhereTurnExpectation,
+): Promise<boolean> {
+  return queueTurnInboxPolicy(sessionId, 'silent', handledAt, expectedTurn);
 }
 
-function queueTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null, handledAt?: number): Promise<void> {
-  if (_quitFrozen) return Promise.resolve();
+function queueTurnInboxPolicy(
+  sessionId: string,
+  policy: TurnInboxPolicy | null,
+  handledAt?: number,
+  expectedTurn?: DeliveredElsewhereTurnExpectation,
+): Promise<boolean> {
+  if (_quitFrozen) return Promise.resolve(false);
   const db = captureMarkerDb();
   const notifyContext = captureTurnEndedPersistedContext();
-  return chainWrite(sessionId, () => writeTurnInboxPolicy(sessionId, policy, db, notifyContext, handledAt));
+  let recorded = false;
+  return chainWrite(sessionId, async () => {
+    recorded = await writeTurnInboxPolicy(sessionId, policy, db, notifyContext, handledAt, expectedTurn);
+  }).then(() => recorded);
 }
 
 async function writeTurnInboxPolicy(
   sessionId: string, policy: TurnInboxPolicy | null, db: ReturnType<typeof captureMarkerDb>, notifyContext: unknown,
   handledAt?: number,
-): Promise<void> {
-  if (!db) return;
+  expectedTurn?: DeliveredElsewhereTurnExpectation,
+): Promise<boolean> {
+  if (!db) return false;
   try {
+    if (expectedTurn) {
+      if (expectedTurn.clientIds && expectedTurn.clientIds.length > 0) {
+        const [latestUser] = await db
+          .select({ clientId: messages.clientId })
+          .from(messages)
+          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), isNull(messages.rewindAt)))
+          .orderBy(desc(messages.createdAt), desc(sql.raw('"messages"."rowid"')))
+          .limit(1);
+        if (latestUser && !expectedTurn.clientIds.includes(latestUser.clientId)) return false;
+      }
+      if (expectedTurn.resultMessageClientId || expectedTurn.settledAt !== undefined) {
+        const [latestAssistant] = await db
+          .select({ clientId: messages.clientId, createdAt: messages.createdAt })
+          .from(messages)
+          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt)))
+          .orderBy(desc(messages.createdAt), desc(sql.raw('"messages"."rowid"')))
+          .limit(1);
+        if (latestAssistant) {
+          if (expectedTurn.resultMessageClientId && latestAssistant.clientId !== expectedTurn.resultMessageClientId) {
+            return false;
+          }
+          if (
+            !expectedTurn.resultMessageClientId &&
+            expectedTurn.settledAt !== undefined &&
+            latestAssistant.createdAt > expectedTurn.settledAt
+          ) {
+            return false;
+          }
+        }
+      }
+    }
     const result = await db.update(sessions)
       .set({ lastTurnInboxPolicy: policy, ...(handledAt === undefined ? {} : { inboxHandledAt: handledAt }) })
       .where(and(
         eq(sessions.id, sessionId),
+        expectedTurn ? isNull(sessions.activeTurnStartedAt) : undefined,
         handledAt === undefined ? sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}` : undefined,
       ))
       .run();
-    if (result.changes === 0 || !_onTurnEndedPersisted) return;
-    _onTurnEndedPersisted(sessionId, {
-      lastTurnInboxPolicy: policy,
-      ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
-    }, notifyContext);
+    if (result.changes === 0) return false;
+    if (_onTurnEndedPersisted) {
+      _onTurnEndedPersisted(sessionId, {
+        lastTurnInboxPolicy: policy,
+        ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
+      }, notifyContext);
+    }
+    return true;
   } catch (err) {
     log.warn('record turn inbox policy failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 

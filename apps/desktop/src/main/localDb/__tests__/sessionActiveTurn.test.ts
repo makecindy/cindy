@@ -609,6 +609,60 @@ describe('sessionActiveTurn', () => {
     expect(await section()).toBe('inbox');
   });
 
+  it('does not silence a newer completed turn when an older group reply finishes settling late', async () => {
+    const { recordSessionTurnDeliveredElsewhere, setOnSessionTurnEndedPersisted } =
+      await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-stale-group-reply');
+    const t1 = Date.now() - 2_000;
+    const t2 = t1 + 500;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'turn 1', ?),
+              (?, ?, ?, 'assistant', 'reply 1', ?),
+              (?, ?, ?, 'user', 'turn 2', ?),
+              (?, ?, ?, 'assistant', 'reply 2', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-stale-group-reply', t1,
+        'm-a1', 'cid-a1', 's-stale-group-reply', t1 + 10,
+        'm-u2', 'cid-u2', 's-stale-group-reply', t2,
+        'm-a2', 'cid-a2', 's-stale-group-reply', t2 + 10,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET last_turn_inbox_policy = NULL, inbox_handled_at = NULL, last_activity_at = ? WHERE id = ?',
+      [t2 + 10, 's-stale-group-reply'],
+    );
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    const staleRecorded = await recordSessionTurnDeliveredElsewhere('s-stale-group-reply', t2 + 100, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-a1',
+      settledAt: t1 + 20,
+    });
+    expect(staleRecorded).toBe(false);
+    expect(patches).toHaveLength(0);
+    const afterStale = await client.queryOne<{ p: string | null; h: number | null }>(
+      'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h FROM sessions WHERE id = ?',
+      ['s-stale-group-reply'],
+    );
+    expect(afterStale).toEqual({ p: null, h: null });
+
+    const latestRecorded = await recordSessionTurnDeliveredElsewhere('s-stale-group-reply', t2 + 200, {
+      clientIds: ['cid-u2'],
+      resultMessageClientId: 'cid-a2',
+      settledAt: t2 + 20,
+    });
+    expect(latestRecorded).toBe(true);
+    expect(patches).toHaveLength(1);
+    const afterLatest = await client.queryOne<{ p: string | null; h: number | null }>(
+      'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h FROM sessions WHERE id = ?',
+      ['s-stale-group-reply'],
+    );
+    expect(afterLatest).toEqual({ p: 'silent', h: t2 + 200 });
+  });
+
   it('freezes the notify context before an async barrier settles', async () => {
     const { markSessionTurnEndedAfterBarrier, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');

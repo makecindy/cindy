@@ -134,7 +134,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     if (!run.settlement) {
       run.lifecycle.beginSettlement(terminal, cancelled);
       run.durationMs = Math.max(0, Date.now() - run.started);
-      run.settlement = { terminal: { ...terminal }, retryAt: 0, ...(cancelled ? { cancelled, payload: {} } : {}) };
+      run.settlement = { terminal: { ...terminal }, retryAt: 0, settledAt: Date.now(), ...(cancelled ? { cancelled, payload: {} } : {}) };
       run.releaseToolAuthority?.();
       if (abort) await stopRunSession(run);
     }
@@ -502,7 +502,18 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
         if (action === 'complete' && run.assistant && run.sessionId) {
-          void Promise.resolve(deps.onGroupAssistantReplyDelivered?.(run.sessionId)).catch(() => undefined);
+          const deliveredClientIds = [
+            ...(run.clientId ? [run.clientId] : []),
+            ...(pending.terminal.activeInputClientId ? [pending.terminal.activeInputClientId] : []),
+            ...(pending.terminal.activeInputClientIds ?? []),
+          ];
+          void Promise.resolve(deps.onGroupAssistantReplyDelivered?.(run.sessionId, {
+            ...(deliveredClientIds.length > 0 ? { clientIds: [...new Set(deliveredClientIds)] } : {}),
+            ...(pending.terminal.resultMessageClientId !== undefined
+              ? { resultMessageClientId: pending.terminal.resultMessageClientId }
+              : {}),
+            ...(pending.settledAt !== undefined ? { settledAt: pending.settledAt } : {}),
+          })).catch(() => undefined);
         }
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {

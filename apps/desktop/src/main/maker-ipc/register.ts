@@ -18749,17 +18749,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     isGroupInputLive: (sessionId, clientId) => agentInputCoordinatorHolder?.isInputLive(sessionId, clientId) ?? false,
-    onGroupAssistantReplyDelivered: (sessionId) => {
-      if (
+    onGroupAssistantReplyDelivered: async (sessionId, turn) => {
+      const isBusyOrWaiting = () =>
         isSessionInTurn(sessionId) ||
         Boolean(maker.getSession(sessionId)?.isTurnRunning()) ||
         hasPendingAgentInteractionForSession(sessionId) ||
-        Boolean(agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }))
-      ) {
-        return;
-      }
+        Boolean(agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }));
+      if (isBusyOrWaiting()) return;
+      const recorded = await recordSessionTurnDeliveredElsewhere(sessionId, Date.now(), turn);
+      if (!recorded || isBusyOrWaiting()) return;
       clearSessionAttention(sessionId, 'explicit');
-      return recordSessionTurnDeliveredElsewhere(sessionId);
     },
     readGroupTaskStatus: async (taskId, options) => {
       const [row] = await getDbClient().drizzle.select({ title: sessions.title, status: sessions.status, model: sessions.model })

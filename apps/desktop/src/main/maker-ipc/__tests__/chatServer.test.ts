@@ -4458,10 +4458,18 @@ describe('Chat Server result delivery and refresh', () => {
         .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机用户`);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: 'typed-here', resultText: 'Mine' })).toBe(false);
       expect(deliveredAssistantSessions).toEqual([]);
-      expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12' })).toBe(true);
+      expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12', resultMessageClientId: 'assistant-msg-12' })).toBe(true);
       expect(deliveries()).toHaveLength(1);
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Fixed in #12' });
       expect(deliveredAssistantSessions).toEqual(['group-task-1']);
+      expect(deps.onGroupAssistantReplyDelivered).toHaveBeenCalledWith(
+        'group-task-1',
+        expect.objectContaining({
+          clientIds: [input!.clientId],
+          resultMessageClientId: 'assistant-msg-12',
+          settledAt: expect.any(Number),
+        }),
+      );
       expect(fixture.requests.filter(r => r.url.includes('/executions/') && r.url.endsWith(request(5).id)).every(r => r.actor === cindyId)).toBe(true);
       expect(deps.abortLane).not.toHaveBeenCalled();
     });
