@@ -1,8 +1,9 @@
 import { MediaScrubber } from '@/components/ui/media-scrubber';
 import { MediaSidebarAction } from './MediaSidebarAction';
-import { CHAT_MEDIA_PLAY_BUTTON_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
+import { AudioPlaybackStatus, AudioPlayButton } from './AudioPlaybackControls';
+import { CHAT_ICON_BUTTON_CLASS } from './chatChrome';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, FolderOpen, Music, Pause, Play } from 'lucide-react';
+import { Copy, FolderOpen, Music } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -16,6 +17,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
+import { useToolAudioPlayback } from '@/hooks/useToolAudioPlayback';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { useSessionFileOrigin } from './ChatSessionFileContext';
 import type { ToolAudioTrack } from './AgentActionRow';
@@ -46,11 +48,10 @@ function getLocalAudioPath(audioUrl: string): string | null {
 
 export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   const { t } = useTranslation();
-  const displayAudioUrl = useRemoteMediaUrl(track.audioUrl, sessionId);
   const displayCoverUrl = useRemoteMediaUrl(track.coverUrl ?? '', sessionId);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const { displayUrl: displayAudioUrl, src, playback } = useToolAudioPlayback(track.audioUrl, sessionId, audioRef);
   const [coverFailed, setCoverFailed] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [duration, setDuration] = useState(track.durationSeconds || 0);
@@ -62,24 +63,14 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
     const onMeta = (): void => {
       if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
     };
-    const onPlay = (): void => setPlaying(true);
-    const onPause = (): void => setPlaying(false);
-    const onEnded = (): void => {
-      setPlaying(false);
-      setCurrentTime(0);
-    };
+    const onEnded = (): void => setCurrentTime(0);
     el.addEventListener('timeupdate', onTime);
     el.addEventListener('loadedmetadata', onMeta);
-    el.addEventListener('play', onPlay);
-    el.addEventListener('pause', onPause);
     el.addEventListener('ended', onEnded);
-    setPlaying(!el.paused && !el.ended);
     if (el.ended) setCurrentTime(0);
     return (): void => {
       el.removeEventListener('timeupdate', onTime);
       el.removeEventListener('loadedmetadata', onMeta);
-      el.removeEventListener('play', onPlay);
-      el.removeEventListener('pause', onPause);
       el.removeEventListener('ended', onEnded);
     };
   }, []);
@@ -99,16 +90,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   const canReveal = localAudioPath !== null || displayAudioUrl.startsWith('cindy-media://');
   const durationLabel = useMemo(() => formatDuration(duration), [duration]);
   const currentLabel = useMemo(() => formatDuration(currentTime), [currentTime]);
-
-  function handleTogglePlay(): void {
-    const el = audioRef.current;
-    if (!el) return;
-    if (el.paused) {
-      void el.play().catch(() => undefined);
-    } else {
-      el.pause();
-    }
-  }
 
   async function handleCopyDescription(): Promise<void> {
     const text = track.tags?.trim();
@@ -218,20 +199,7 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
         ) : null}
 
         <div data-chat-copy-exclude className="flex items-center gap-3">
-          <Tip text={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}>
-            <button
-              type="button"
-              onClick={handleTogglePlay}
-              aria-label={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}
-              className={CHAT_MEDIA_PLAY_BUTTON_CLASS}
-            >
-              {playing ? (
-                <Pause size={14} fill="currentColor" />
-              ) : (
-                <Play size={14} fill="currentColor" style={{ marginLeft: 'var(--space-px)' }} />
-              )}
-            </button>
-          </Tip>
+          <AudioPlayButton state={playback} onToggle={playback.toggle} />
 
           <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--msg-tool-card-chevron)]">
             {currentLabel}
@@ -251,6 +219,7 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
           </span>
           <MediaSidebarAction kind="audio" src={displayAudioUrl} filename={title} sessionId={sessionId} mediaRef={audioRef} />
         </div>
+        <AudioPlaybackStatus state={playback} onRetry={playback.retry} />
       </div>
 
       {canReveal ? (
@@ -272,7 +241,7 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
 
       <audio
         ref={audioRef}
-        src={displayAudioUrl}
+        src={src}
         preload="metadata"
         className="hidden"
       />

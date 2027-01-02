@@ -1,16 +1,17 @@
 import syncFs, { promises as fs } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { sessions, messages } from '../localDb/schema';
 import * as schema from '../localDb/schema';
 import { createDbClientForHandle } from '../localDb/client/createDbClientForHandle';
 import { createDbClient, type DbClient } from '../localDb/client/DbClient';
+import type { CurrentDbClientSnapshot } from '../localDb/client/current';
 import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../localDb/client/DbTransport';
 import { buildDbWorkerBundle } from '../localDb/__tests__/dbWorkerTestUtils';
 
@@ -23,7 +24,10 @@ import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-i
 import { projectSessionContextWindow } from '../../shared/sessionContextWindow';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import { findPendingAgentHandoff } from '../localDb/agentHandoffPendingQueries.js';
+import { readReplayHistoryPage } from '../localDb/agentHandoffHistory.js';
 import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersistence.js';
+import { planMessageDelete } from '../localDb/worker/opHandlers/messageDeletePlan.js';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { writeMessageRow } from '../localDb/messageWrite.js';
 import { messageToCamel } from '../localDb/mapper.js';
 import { admitTaskAction } from '../maker-ipc/taskActionAuthorization.js';
@@ -31,6 +35,7 @@ import { configureUserDataDir } from '../userDataPath.js';
 import { configureOwnerContext, ownerScopedPath } from '../ownerContext.js';
 import { runDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { setSessionRouteLockImplementation } from '../localDb/sessionRouteLock.js';
+import { markAppContentWindow } from '../windowFocusClassifier.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import type { ForkRequest, ForkTarget } from '@cindy/maker-shared/fork-request';
@@ -54,11 +59,13 @@ function forkRecoveryContentFromTx(): Record<string, unknown> {
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';
 
-const { ipcHandlers, sessionCreatedMock, readBoundClaudeConfigDirMock } = vi.hoisted(() => ({
+const { ipcHandlers, sessionCreatedMock, readBoundClaudeConfigDirMock, fromWebContentsMock } = vi.hoisted(() => ({
   ipcHandlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
   sessionCreatedMock: vi.fn(),
   readBoundClaudeConfigDirMock: vi.fn<(_sdkSessionId: string) => string | undefined>(),
+  fromWebContentsMock: vi.fn(),
 }));
 vi.mock('../subscription-accounts/store.js', () => ({
   readBoundClaudeConfigDir: readBoundClaudeConfigDirMock,
@@ -72,6 +79,7 @@ vi.mock('electron', () => ({
       ipcHandlers.set(channel, handler);
     },
   },
+  BrowserWindow: { fromWebContents: fromWebContentsMock, getAllWindows: () => [] },
   app: {
     getPath: (name: string) => (
       name === 'userData' || name === 'temp' ? userDataDirRef.current : `/tmp/cindy-fork-test/${name}`
@@ -126,6 +134,7 @@ type SelectStep = unknown[] | Error;
 const selectQueue: SelectStep[] = [];
 let messageDb: ReturnType<typeof drizzle> | null = null;
 let snapshotClient: DbClient | null = null;
+let dbSnapshot: CurrentDbClientSnapshot | null = null;
 const txCalls: Array<{ name: string; args: unknown }> = [];
 
 type SelectChain = Record<string, unknown> & {
@@ -163,7 +172,9 @@ vi.mock('../localDb/ipc/messages.js', () => ({
   createMessage: createMessageMock as never,
 }));
 
-vi.mock('../localDb/client/current', () => ({
+vi.mock('../localDb/client/current', async importOriginal => ({
+  ...await importOriginal<typeof import('../localDb/client/current')>(),
+  getCurrentDbClientSnapshot: () => dbSnapshot,
   getDbClient: () => snapshotClient ?? ({
     drizzle: fakeDb,
     tx: txMock,
@@ -291,12 +302,15 @@ async function writeClaudeJsonlInConfigDir(
   return filePath;
 }
 
-async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => Promise<void>) {
+async function withForkReceiptDb(
+  operation: (db: ReturnType<typeof drizzle>) => Promise<void>,
+  ...additionalTables: SQLiteTable[]
+) {
   const sqlite = new Database(':memory:');
   configureOwnerContext({ read: () => ({ dataOwnerId: 'fixture-owner', generation: 1, boundaryPending: false }),
     fallbackBaseDir: () => userDataDirRef.current });
   try {
-    for (const table of [sessions, messages]) {
+    for (const table of [sessions, messages, ...additionalTables]) {
       const config = getTableConfig(table);
       sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
         `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
@@ -311,9 +325,11 @@ async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => 
       { id: 'next', clientId: 'next', sessionId: 'src-session', role: 'user', content: '"excluded turn"', createdAt: 200 },
     ]).run();
     snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+    dbSnapshot = { client: snapshotClient, userId: 'fixture-owner', clientEpoch: 1 };
     configureForkTargetAdmission(async target => target);
     await operation(db);
   } finally {
+    dbSnapshot = null;
     await snapshotClient?.dispose(); snapshotClient = null; sqlite.close();
     configureOwnerContext({ read: () => ({ dataOwnerId: null, generation: 0, boundaryPending: false }),
       fallbackBaseDir: () => userDataDirRef.current });
@@ -322,6 +338,374 @@ async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => 
 
 const receiptRequest = (target?: ForkTarget): ForkRequest => ({ version: 1, action: 'create', requestId: randomUUID(),
   sourceSessionId: 'src-session', messageClientId: 'a', ...(target ? { target } : {}) });
+
+describe('side chat IPC after rebuilding task history', () => {
+  const sessionId = 'src-session';
+
+  beforeEach(async () => {
+    const { registerMakerForkIpc } = await import('../maker-ipc/fork.js');
+    registerMakerForkIpc();
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+    vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    fromWebContentsMock.mockReset();
+  });
+
+  function openSideChat(parentSessionId: string, childId: string) {
+    const frame = { url: 'http://localhost:5173/', parent: null };
+    const window = { isDestroyed: () => false };
+    markAppContentWindow(window as unknown as Electron.BrowserWindow);
+    fromWebContentsMock.mockReturnValue(window);
+    return ipcHandlers.get(MAKER_INVOKE.SIDE_CHAT)!(
+      { sender: { mainFrame: frame }, senderFrame: frame }, { parentSessionId, childId },
+    );
+  }
+
+  async function expectFollowUpHistory(
+    db: ReturnType<typeof drizzle>, parentSessionId: string, included: string[], excluded: string[] = [],
+  ) {
+    const childId = randomUUID();
+    await expect(openSideChat(parentSessionId, childId)).resolves.toMatchObject({
+      id: childId, source: 'side-chat', parentSessionId,
+    });
+    const rows = db.select().from(messages).where(eq(messages.sessionId, childId)).all();
+    const visible = rows.filter(row => row.rewindAt === null).map(row => row.content);
+    const handoff = await findPendingAgentHandoff(childId);
+    for (const text of included) {
+      expect(visible).toContain(JSON.stringify(text));
+      expect(handoff).toContain(text);
+    }
+    for (const text of excluded) {
+      expect(visible).not.toContain(JSON.stringify(text));
+      expect(handoff).not.toContain(text);
+    }
+  }
+
+  async function deleteParentMessage(db: ReturnType<typeof drizzle>, clientId: string, replyContent = 'deleted reply') {
+    db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null,
+      activeTurnStartedAt: 200, lastTurnEndedAt: 220 }).where(eq(sessions.id, sessionId)).run();
+    db.insert(messages).values({
+      id: 'a2', clientId: 'a2', sessionId, role: 'assistant', content: JSON.stringify(replyContent), createdAt: 210,
+    }).run();
+    vi.setSystemTime(250);
+    await expect(deleteMessage(db, sessionId, clientId)).resolves.toMatchObject({ clientIds: [clientId] });
+  }
+
+  async function deleteMessage(db: ReturnType<typeof drizzle>, sessionId: string, clientId: string) {
+    const { performMessageDeletion } = await import('../maker-ipc/messageDeleteHandler.js');
+    const { getMessageDeletionTarget, commitMessageDeletion } =
+      await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
+    return performMessageDeletion({
+      getSessionRow: async id => db.select().from(sessions).where(eq(sessions.id, id)).get() ?? null,
+      getMessage: getMessageDeletionTarget,
+      listMessagesForContext: readReplayHistoryPage,
+      getLiveSession: () => undefined,
+      hasBackgroundActivity: () => false,
+      closeSession: async () => {},
+      drainPersistQueue: async () => {},
+      commitDeletion: commitMessageDeletion,
+      setPendingHandoff: () => {},
+      onCommitted: () => {},
+      withCloseSuppressed: (_id, run) => run(),
+      log: { info: () => {} },
+    }, { sessionId, clientId });
+  }
+
+  async function rewindQuestion(editing: boolean, taskId = sessionId, clientId = 'next') {
+    const { createRewindOrchestration } = await import('../maker-orchestration/rewind.js');
+    const rewind = createRewindOrchestration({
+      getMaker: () => ({ getSession: () => undefined, getSessionMeta: async () => null, closeSession: async () => {} }),
+      resolveHandoffWindow: async () => null,
+      setLastAssistantTranscriptUuid: () => {},
+    });
+    vi.setSystemTime(300);
+    await rewind.commitRewindAtMessage(taskId, clientId, { requireLatestUser: editing, allowFileRestore: false });
+  }
+
+  it('opens a follow-up from the first ACP reply after deleting the second reply', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'a2');
+      await expectFollowUpHistory(db, sessionId, ['question', 'answer'], ['excluded turn', 'deleted reply']);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('keeps the retained later reply when deleting the earlier reply from a side chat', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      const childId = randomUUID();
+      await expect(openSideChat(sessionId, childId)).resolves.toMatchObject({ forkedAtMessageId: 'a2' });
+      const childRows = () => db.select().from(messages).where(eq(messages.sessionId, childId)).all();
+      const firstReply = childRows().find(row => row.content === '"answer"')!;
+      const laterReply = childRows().find(row => row.content === '"later reply"')!;
+      const handoff = await findPendingAgentHandoff(childId);
+      expect(handoff).toContain('later reply');
+      expect(handoff).not.toContain('excluded turn');
+      expect(childRows().some(row => row.content.includes('excluded turn'))).toBe(false);
+
+      db.insert(messages).values([
+        { id: 'child-question', clientId: 'child-question', sessionId: childId, role: 'user',
+          content: '"child question"', createdAt: 260 },
+        { id: 'child-reply', clientId: 'child-reply', sessionId: childId, role: 'assistant',
+          content: '"child reply"', createdAt: 270 },
+      ]).run();
+      await rewindQuestion(true, childId, 'child-question');
+      expect(childRows().find(row => row.id === 'child-reply')?.rewindAt).toBe(300);
+      expect(childRows().find(row => row.id === firstReply.id)?.rewindAt).toBeNull();
+      expect(childRows().find(row => row.id === laterReply.id)?.rewindAt).toBeNull();
+
+      vi.setSystemTime(350);
+      await expect(deleteMessage(db, childId, firstReply.clientId)).resolves.toMatchObject({
+        clientIds: [firstReply.clientId],
+      });
+      expect(childRows().find(row => row.id === laterReply.id)).toMatchObject({ role: 'assistant', rewindAt: null });
+      expect(childRows().some(row => row.content.includes('excluded turn'))).toBe(false);
+      expect(db.select().from(messages).where(eq(messages.id, 'a')).get()).toMatchObject({ role: 'assistant', rewindAt: null });
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('forks the earlier ACP reply without the retained answer after deleting the second question', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+      expect(rows.slice(0, 2).map(row => JSON.parse(row.content))).toEqual(['question', 'answer']);
+      expect(JSON.parse(rows[2].content)).toMatchObject({ reason: 'native-session-recovery', consumed: false });
+      const handoff = await findPendingAgentHandoff(child.id);
+      expect(handoff).toContain('question');
+      expect(handoff).toContain('answer');
+      expect(handoff).not.toContain('excluded turn');
+      expect(handoff).not.toContain('later reply');
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('keeps ordinary fork database responses bounded when many later questions exist', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null })
+        .where(eq(sessions.id, sessionId)).run();
+      db.insert(messages).values(Array.from({ length: 3000 }, (_, index) => ({
+        id: `later-${index}`, clientId: `later-${index}`, sessionId, role: 'user' as const,
+        content: JSON.stringify(`later question ${index}`), createdAt: 201 + index,
+        agentMeta: JSON.stringify({ uuid: `later-${index}` }),
+      }))).run();
+      const reads: Array<{ rows: number; bytes: number }> = [];
+      snapshotClient!.withMemberDatabase!(rawDb => {
+        const sqlite = rawDb as unknown as {
+          prepare: (...args: unknown[]) => { all: (...params: unknown[]) => unknown[] };
+        };
+        const prepare = sqlite.prepare.bind(sqlite);
+        sqlite.prepare = (...args: unknown[]) => {
+          const statement = prepare(...args);
+          const all = statement.all.bind(statement);
+          statement.all = (...params: unknown[]) => {
+            const rows = all(...params);
+            reads.push({ rows: rows.length, bytes: JSON.stringify(rows).length });
+            return rows;
+          };
+          return statement;
+        };
+      });
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+      expect(reads.length).toBeGreaterThan(0);
+      expect(Math.max(...reads.map(read => read.rows))).toBeLessThanOrEqual(4);
+      expect(Math.max(...reads.map(read => read.bytes))).toBeLessThan(20_000);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('rejects a historical fork when a deleted question tombstone lacks round evidence', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      db.update(messages).set({ agentMeta: null }).where(eq(messages.role, 'message_tombstone')).run();
+      await expect(forkSessionAtMessage(sessionId, 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('rejects a side chat when a deleted question before the anchor lacks round evidence', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      db.update(messages).set({ agentMeta: null }).where(eq(messages.id, 'next')).run();
+      const hashTool = (tool: string) => createHash('sha256').update(tool).digest('hex');
+      snapshotClient!.withMemberDatabase!(rawDb => {
+        expect(() => planMessageDelete(rawDb, sessionId, 'a', hashTool, UI_ACTION_TRIGGER_PREFIX))
+          .toThrow('Cannot establish deletion round');
+      });
+
+      await expect(openSideChat(sessionId, randomUUID())).rejects.toMatchObject({ code: 'FORK_UNSUPPORTED_HISTORY' });
+      await expect(forkSessionAtMessage(sessionId, 'a2')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it.each([
+    ['head:1', { deleteEvidence: 1, messageId: 'tomb', head: 1, round: 'tomb', tool: null }],
+    ['deleteEvidence:true', { deleteEvidence: true, messageId: 'tomb', head: true, round: 'tomb', tool: null }],
+  ])('keeps the same-round tail when a tombstone has mismatched JSON types (%s)', async (_label, meta) => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null })
+        .where(eq(sessions.id, sessionId)).run();
+      db.insert(messages).values([
+        { id: 'tomb', clientId: 'tomb', sessionId, role: 'message_tombstone', content: 'null',
+          createdAt: 110, rewindAt: 150, agentMeta: JSON.stringify(meta) },
+        { id: 'tail', clientId: 'tail', sessionId, role: 'assistant', content: JSON.stringify('same-round tail'),
+          createdAt: 120 },
+      ]).run();
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      const visible = rows.filter(row => row.rewindAt === null).map(row => row.content);
+      expect(visible).toContain(JSON.stringify('question'));
+      expect(visible).toContain(JSON.stringify('answer'));
+      expect(visible).toContain(JSON.stringify('same-round tail'));
+      expect(visible).not.toContain(JSON.stringify('excluded turn'));
+      const handoff = await findPendingAgentHandoff(child.id);
+      expect(handoff).toContain('same-round tail');
+      expect(handoff).not.toContain('excluded turn');
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('forks the earlier ACP reply after deletion and rewind with a fresh history handoff', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'a2');
+      await rewindQuestion(false);
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+      expect(rows.slice(0, 2).map(row => JSON.parse(row.content))).toEqual(['question', 'answer']);
+      expect(JSON.parse(rows[2].content)).toMatchObject({ reason: 'native-session-recovery', consumed: false });
+      expect(JSON.parse(rows[3].agentMeta!)).toMatchObject({ contextRebuild: { reason: 'native-session-recovery' } });
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it.each([null, 300])('rejects a historical fork across a device move (rewindAt=%s)', async rewindAt => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'a2');
+      db.update(sessions).set({ agentDeviceId: 'device-b' }).where(eq(sessions.id, sessionId)).run();
+      db.insert(messages).values({
+        id: 'device-move', clientId: 'device-move', sessionId, role: 'agent_switch', createdAt: 260, rewindAt,
+        content: JSON.stringify({ fromAgentKind: 'acp', toAgentKind: 'acp', fromAgentDeviceId: 'device-a' }),
+      }).run();
+      await expect(openSideChat(sessionId, randomUUID())).rejects.toMatchObject({ code: 'FORK_UNSUPPORTED_HISTORY' });
+      await expect(forkSessionAtMessage(sessionId, 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it.each([
+    { stage: 'after rewind', resent: false, turnEnded: false, hasReply: false },
+    { stage: 'during an edited resend', resent: true, turnEnded: false, hasReply: true },
+    { stage: 'after the edited resend ended without a reply', resent: true, turnEnded: true, hasReply: false },
+    { stage: 'after the new reply completed', resent: true, turnEnded: true, hasReply: true },
+  ])(
+    'opens a follow-up from completed ACP history after deleting a reply ($stage)',
+    async ({ resent, turnEnded, hasReply }) => {
+      await withForkReceiptDb(async db => {
+        await deleteParentMessage(db, 'a2');
+        await rewindQuestion(resent);
+        if (resent) {
+          db.update(sessions).set({
+            activeTurnStartedAt: 400,
+            ...(turnEnded ? { lastTurnEndedAt: 420 } : {}),
+          }).where(eq(sessions.id, sessionId)).run();
+          db.insert(messages).values({
+            id: 'u3', clientId: 'u3', sessionId, role: 'user', content: '"edited question"', createdAt: 400,
+          }).run();
+          if (hasReply) {
+            db.insert(messages).values({
+              id: 'a3', clientId: 'a3', sessionId, role: 'assistant', content: '"new reply"', createdAt: 410,
+            }).run();
+          }
+          vi.setSystemTime(425);
+        }
+        const included = ['question', 'answer'];
+        const excluded = ['excluded turn', 'deleted reply'];
+        (turnEnded && hasReply ? included : excluded).push('edited question', 'new reply');
+        await expectFollowUpHistory(db, sessionId, included, excluded);
+      }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+    },
+  );
+
+  it.each([
+    { hasReply: true, hasUnansweredInput: false },
+    { hasReply: true, hasUnansweredInput: true },
+    { hasReply: false, hasUnansweredInput: false },
+  ])('anchors ACP handoff imports to completed replies ($hasReply, $hasUnansweredInput)', async ({
+    hasReply, hasUnansweredInput,
+  }) => {
+    const { createMessageSink, writeImportCards, runImportTx } = await import('../session-import/writer.js');
+    const { buildImportHandoffMarker } = await import('../session-import/handoff.js');
+    await withForkReceiptDb(async db => {
+      const importedId = 'imported-session';
+      db.run(sql`CREATE UNIQUE INDEX message_client ON messages(session_id, client_id)`);
+      await runImportTx({
+        action: 'begin', now: 200,
+        session: { id: importedId, title: 'Imported conversation', workingDir: '/fixture-work',
+          workspaceKind: 'project', model: 'source-model', providerId: PLUGIN_PROVIDER, effort: 'high',
+          permissionMode: 'auto', status: 'active', tokensUsed: 0, userSendAt: 100, agentKind: 'acp',
+          createdAt: 100, updatedAt: 101 },
+        record: { source: 'gemini', sourceSessionId: 'gemini-session', fingerprint: null, version: null,
+          mode: 'handoff', originalCwd: null, requestId: null },
+      });
+      const sink = createMessageSink({ sessionId: importedId, agentKind: null });
+      await sink.push({ key: 'user', role: 'user', content: 'imported question', createdAt: 100 });
+      if (hasReply) await sink.push({ key: 'assistant', role: 'assistant', content: 'imported reply', createdAt: 101 });
+      if (hasUnansweredInput) {
+        await sink.push({ key: 'unanswered', role: 'user', content: 'unanswered input', createdAt: 102 });
+      }
+      await sink.flush();
+      await writeImportCards({
+        sessionId: importedId, agentKind: null, firstCreatedAt: sink.firstCreatedAt, lastCreatedAt: sink.lastCreatedAt,
+        meta: { source: 'gemini', sourceLabel: 'Gemini CLI', importedAt: 200, originalCwd: null, mode: 'handoff', harness: 'acp' },
+      });
+      const marker = await buildImportHandoffMarker({ sessionId: importedId, fromLabel: 'Gemini CLI', toHarness: 'acp' });
+      await runImportTx({ action: 'commit', sessionId: importedId, now: 201, status: 'ready', mode: 'handoff', issue: null,
+        unhide: true, sessionPatch: { sdkSessionId: null, onlyIfHidden: true }, marker });
+      if (hasReply) {
+        await expectFollowUpHistory(db, importedId, ['imported question', 'imported reply'], ['unanswered input']);
+      } else {
+        await expect(openSideChat(importedId, randomUUID())).rejects.toMatchObject({ code: 'NO_PRIOR_ASSISTANT' });
+        expect(db.select().from(sessions).where(eq(sessions.parentSessionId, importedId)).all()).toHaveLength(0);
+      }
+    }, schema.sessionImports);
+  });
+
+  it('opens a follow-up immediately after automatic rotation of a companion main chat', async () => {
+    const { rotateOversizedBotCanonicalSessions, DEFAULT_BOT_CANONICAL_ROTATION_POLICY } =
+      await import('../localDb/ipc/botCanonicalRotationCore.js');
+    const { createAgentHandoffPendingRegistry } = await import('../maker-ipc/agentHandoff.js');
+    await withForkReceiptDb(async db => {
+      db.delete(messages).where(eq(messages.id, 'next')).run();
+      db.update(sessions).set({ source: 'bot', lastTurnEndedAt: 110 }).where(eq(sessions.id, sessionId)).run();
+      db.insert(schema.botProfiles).values({
+        id: 'bot', displayName: 'Companion', canonicalSessionId: sessionId, createdAt: 1, updatedAt: 1,
+      }).run();
+      db.insert(schema.botSessionLinks).values({
+        id: 'link', botId: 'bot', sessionId, role: 'canonical', createdAt: 1,
+      }).run();
+      vi.setSystemTime(200);
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        client: dbSnapshot!.client, assertCurrent: () => {}, closeSession: async () => {},
+        pendingHandoff: createAgentHandoffPendingRegistry(findPendingAgentHandoff),
+        policy: { ...DEFAULT_BOT_CANONICAL_ROTATION_POLICY, hardMessages: 2 },
+      });
+      expect(rotated).toMatchObject([{ sessionId }]);
+      await expectFollowUpHistory(db, sessionId, ['question', 'answer']);
+    }, schema.botProfiles, schema.botSessionLinks);
+  });
+});
 
 describe('recoverable fork requests', () => {
   it.each(['owners', 'owner', 'requests'])('refuses fork receipts under a linked %s directory', async level => {
@@ -407,6 +791,219 @@ describe('recoverable fork requests', () => {
     });
   });
 
+  it.each([
+    'pi get_tree failed: RPC response exceeded 16 MiB and was discarded.',
+    'pi fork target unavailable (drop=3, userMessages=2)',
+  ])('retries the same mobile child after a pre-write Pi fork failure (%s)', async (message) => {
+    await withForkReceiptDb(async db => {
+      const childId = randomUUID();
+      forkSdkSessionMock.mockRejectedValueOnce(new Error(message));
+      await expect(createSideChat('src-session', childId)).rejects.toThrow(message);
+      expect(db.select().from(sessions).where(eq(sessions.id, childId)).all()).toHaveLength(0);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId, parentSessionId: 'src-session' });
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it.each(['pi', 'codex'] as const)(
+    'counts each queued turn batch once when computing tailTurnsToDrop for %s forks',
+    async (agentKind) => {
+      await withForkReceiptDb(async db => {
+        db.update(sessions).set({ agentKind }).where(eq(sessions.id, 'src-session')).run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          {
+            id: 'b1-head',
+            clientId: 'b1-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 200,
+          },
+          {
+            id: 'b1-m2',
+            clientId: 'b1-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 201,
+          },
+          {
+            id: 'b1-m3',
+            clientId: 'b1-m3',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 3"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 202,
+          },
+          { id: 'b1-reply', clientId: 'b1-reply', sessionId: 'src-session', role: 'assistant', content: '"r1"', createdAt: 205 },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ tailTurnsToDrop: 1 }),
+        );
+      });
+
+      forkSdkSessionMock.mockClear();
+
+      await withForkReceiptDb(async db => {
+        db.update(sessions).set({ agentKind }).where(eq(sessions.id, 'src-session')).run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          {
+            id: 'b1-head',
+            clientId: 'b1-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 200,
+          },
+          {
+            id: 'b1-m2',
+            clientId: 'b1-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 201,
+          },
+          { id: 'b1-reply', clientId: 'b1-reply', sessionId: 'src-session', role: 'assistant', content: '"r1"', createdAt: 205 },
+          {
+            id: 'b2-head',
+            clientId: 'b2-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 2 item 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b2-head' }),
+            createdAt: 300,
+          },
+          {
+            id: 'b2-m2',
+            clientId: 'b2-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 2 item 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b2-head' }),
+            createdAt: 301,
+          },
+          {
+            id: 'b2-m3',
+            clientId: 'b2-m3',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 2 item 3"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b2-head' }),
+            createdAt: 302,
+          },
+          { id: 'b2-reply', clientId: 'b2-reply', sessionId: 'src-session', role: 'assistant', content: '"r2"', createdAt: 305 },
+          { id: 'plain-3', clientId: 'plain-3', sessionId: 'src-session', role: 'user', content: '"single turn"', createdAt: 400 },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ tailTurnsToDrop: 3 }),
+        );
+      });
+
+      forkSdkSessionMock.mockClear();
+
+      await withForkReceiptDb(async db => {
+        db.update(sessions).set({ agentKind }).where(eq(sessions.id, 'src-session')).run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          { id: 'plain-1', clientId: 'plain-1', sessionId: 'src-session', role: 'user', content: '"turn 2"', createdAt: 200 },
+          { id: 'plain-2', clientId: 'plain-2', sessionId: 'src-session', role: 'user', content: '"turn 3"', createdAt: 300 },
+          { id: 'plain-3', clientId: 'plain-3', sessionId: 'src-session', role: 'user', content: '"turn 4"', createdAt: 400 },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ tailTurnsToDrop: 3 }),
+        );
+      });
+
+      forkSdkSessionMock.mockClear();
+
+      await withForkReceiptDb(async db => {
+        db.update(sessions)
+          .set({ agentKind: 'cc', sdkSessionId: 'cc-current' })
+          .where(eq(sessions.id, 'src-session'))
+          .run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          {
+            id: 'b1-head',
+            clientId: 'b1-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"source batch 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 200,
+          },
+          {
+            id: 'b1-m2',
+            clientId: 'b1-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"source batch 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 201,
+          },
+          {
+            id: 'switch-1',
+            clientId: 'switch-1',
+            sessionId: 'src-session',
+            role: 'agent_switch',
+            content: JSON.stringify({
+              fromAgentKind: agentKind,
+              toAgentKind: 'cc',
+              fromSdkSessionId: 'native-source',
+              fromModel: 'source-model',
+              fromProviderId: 'source-provider',
+            }),
+            createdAt: 250,
+          },
+          {
+            id: 'cc-b-head',
+            clientId: 'cc-b-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"other engine batch 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'cc-b-head' }),
+            createdAt: 300,
+          },
+          {
+            id: 'cc-b-m2',
+            clientId: 'cc-b-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"other engine batch 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'cc-b-head' }),
+            createdAt: 301,
+          },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ sourceSdkSessionId: 'native-source', tailTurnsToDrop: 1 }),
+        );
+      });
+    },
+  );
+
   it('keeps a child reserved when a native clone may already exist', async () => {
     await withForkReceiptDb(async () => {
       const childId = randomUUID();
@@ -432,6 +1029,28 @@ describe('recoverable fork requests', () => {
       expect(JSON.parse(await fs.readFile(file, 'utf8')).claimId).toBe('replacement');
       await expect(createSideChat('src-session', childId)).rejects.toThrow('creation request');
       expect(forkSdkSessionMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('retries the same mobile side chat after shared source lookup fails before child allocation', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentDeviceId: 'share:side-chat-share' }).run();
+      const childId = randomUUID();
+      remoteInvokeMock.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'unavailable' } })
+        .mockImplementation(async (_device, _channel, [request]) => {
+          if (request.op === 'direct-locate') return { ok: true, result: { deviceId: 'executor-m' } };
+          if (request.op === 'allocate') return { ok: true, result: { deviceId: 'executor-m', generation: randomUUID() } };
+          if (request.op === 'caps') return { ok: true, result: {
+            version: 1, agents: [{ kind: 'pi', available: true }], maxRuns: 16, uploadChunkBytes: 1024,
+            maxPayloadBytes: 2048, nativeFork: true, directGuestExecution: true,
+          } };
+          if (request.op === 'fork') return { ok: true, result: { newSdkSessionId: 'native-child', uuidMap: [] } };
+          throw new Error('Unexpected operation ' + request.op);
+        });
+      await expect(createSideChat('src-session', childId)).rejects.toThrow();
+      expect(remoteInvokeMock.mock.calls.map(([, , [request]]) => request.op)).toEqual(['direct-locate']);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId, parentSessionId: 'src-session' });
+      expect(remoteInvokeMock.mock.calls.filter(([, , [request]]) => request.op === 'fork')).toHaveLength(1);
     });
   });
 
@@ -1413,8 +2032,10 @@ describe('forkSessionAtMessage', () => {
     const sqlite = new Database(':memory:');
     try {
       sqlite.exec(`CREATE TABLE messages (id TEXT, client_id TEXT, session_id TEXT,
-        role TEXT, created_at INTEGER, rewind_at INTEGER)`);
-      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL)');
+        role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT)`);
+      const insert = sqlite.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL)',
+      );
       for (const [id, role, at] of [
         ['old-question', 'user', 2000], ['reply', 'assistant', 2500],
         ['busy-question', 'user', questionAt], ['partial', 'assistant', 3100],
@@ -2828,7 +3449,6 @@ describe('forkSessionAtMessage', () => {
     expect(sized.length).toBeLessThan(unsized.length);
   });
 
-  const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';
   it.each([
     {
       name: 'a task running on a plugin engine',

@@ -47,6 +47,7 @@ export class RemoteViewerConnection {
   private starting: { lockScreen: boolean } | null = null;
   private pending = 0;
   private attempted = false;
+  private handoffEnd: 'finished' | 'recorded' | null = null;
   private mediaAttempt: string | null = null;
   private readonly pendingReads = new Map<AbortController, RemoteDesktopRequest['op']>();
   private controlling = false;
@@ -167,6 +168,7 @@ export class RemoteViewerConnection {
     this.owner = owner;
     this.target = target;
     this.attempted = false;
+    this.handoffEnd = null;
     this.caps = null;
     this.currentDisplayValue = null;
     this.preferencesValue = this.deps.preferences?.(target.deviceId) ?? {
@@ -225,6 +227,15 @@ export class RemoteViewerConnection {
       this.owner !== this.deps.owner()
     )
       throw new Error('DESKTOP_STOPPED');
+  }
+  hasEnded(generation: unknown): boolean {
+    return typeof generation === 'number' && generation < this.generation;
+  }
+  settleHandoffEnd(code: string): 'first' | 'repeat' | null {
+    if (code !== 'DESKTOP_HANDOFF_ENDED' || !this.handoffEnd) return null;
+    const first = this.handoffEnd === 'finished';
+    this.handoffEnd = 'recorded';
+    return first ? 'first' : 'repeat';
   }
   peer(generation: number): string {
     this.check(generation);
@@ -416,7 +427,17 @@ export class RemoteViewerConnection {
                       : {}),
                   }
                 : request;
-          const result = await this.send(outgoing, check);
+          const result = await this.send(outgoing, check).catch((error: unknown) => {
+            if (
+              target.handoff &&
+              'lease' in request &&
+              generation === this.generation &&
+              error instanceof Error &&
+              error.message === 'DESKTOP_HANDOFF_ENDED'
+            )
+              this.handoffEnd ??= 'finished';
+            throw error;
+          });
           if (request.op === 'capabilities') {
             check();
             const caps = result as RemoteDesktopCapabilities;
@@ -794,11 +815,13 @@ export class RemoteViewerConnection {
     if (outcome.kind === 'error') throw new Error(outcome.code);
     return relay();
   }
-  channelReply(generation: number, id: unknown, outcome: unknown): void {
+  channelReply(generation: number, id: unknown, outcome: unknown): boolean {
     this.check(generation);
     const parsed = parseRemoteViewerChannelOutcome(outcome);
     if (typeof id !== 'string' || !parsed) throw new Error('INVALID_REQUEST');
-    this.channelRequests.get(id)?.(parsed);
+    const settle = this.channelRequests.get(id);
+    settle?.(parsed);
+    return settle !== undefined;
   }
   async resolution(
     generation: number,

@@ -19,6 +19,7 @@ import { feedbackError } from './interfaceFeedback';
 import { questionFollowUpInput } from './taskQuestions';
 import { decisionFor, hasMessageContent, presentCards, taskPage } from './taskModel';
 import { messageMedia } from './media';
+import { StopRequest, outgoingMessage, stopFailure } from './taskStop';
 
 const unavailable = new Set([
   'FORBIDDEN',
@@ -155,6 +156,9 @@ export class GuestTasks {
     this.refreshTimer = undefined;
     if (!active) return;
     active.stopWatching?.();
+    const stopping = active.stopping?.visible;
+    active.stopping?.end();
+    if (stopping) this.app.show({ guestStopping: false });
     if (active.guest) {
       Promise.resolve(active.client.closeLink(active.peer, 'user')).catch(() => {});
     } else if (
@@ -203,17 +207,34 @@ export class GuestTasks {
       ].includes(channel)
     )
       return;
+    if (channel === 'maker:done' && active.stopping?.visible) {
+      active.stopping.settle();
+      this.showStopping(active);
+    }
     if (this.refreshTimer) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
       if (this.active === active) this.app.show({ guestRevision: (this.app.state.guestRevision || 0) + 1 });
     }, 150);
   }
-  async open(id) {
+  async linkTarget({ task, host, message }, { allowMissing = false } = {}) {
+    if (allowMissing && !supportsSharing(this.app.client)) return;
+    const matches = (await this.api.list()).filter(row =>
+      row.sessionId === task && !isCindyMakeSource(row.sessionSource) &&
+      (host ? sharedTaskHostPeer(row.sharedTaskId, row.hostDeviceId) === host : row.ownerAccountId !== this.app.session?.id));
+    if (allowMissing && !matches.length) return;
+    if (matches.length !== 1) throw feedbackError('guest_closed');
+    const match = matches[0];
+    return { id: match.sharedTaskId, task, host: match.hostDeviceId, message: message || '' };
+  }
+  async open(id, expected) {
     this.close();
     const generation = this.generation;
     const listed = (await this.api.list()).find((t) => t.sharedTaskId === id && !isCindyMakeSource(t.sessionSource));
-    if (!listed || generation !== this.generation) throw feedbackError('guest_closed');
+    if (!listed || generation !== this.generation || (expected &&
+        (id !== expected.id || listed.hostDeviceId !== expected.host || listed.sessionId !== expected.task))) {
+      throw feedbackError('guest_closed');
+    }
     const guest = listed.ownerAccountId !== this.app.session.id;
     if (!guest && !this.app.available(listed.hostDeviceId)) throw feedbackError('guest_closed');
     const peer = guest ? sharedTaskHostPeer(id, listed.hostDeviceId) : listed.hostDeviceId;
@@ -223,6 +244,7 @@ export class GuestTasks {
       guest,
       client: this.app.client,
       task: listed.sessionId,
+      host: listed.hostDeviceId,
       owner: this.app.session.id,
       epoch: this.app.authEpoch,
       title: listed.title,
@@ -238,7 +260,9 @@ export class GuestTasks {
         { topics: ['session:' + active.task], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES },
       ]);
       active.subscribed = true;
-      const page = await this.history();
+      const latest = await this.history();
+      if (this.active !== active) throw feedbackError('guest_closed');
+      const page = expected?.message ? await this.historyForLink(expected, latest) : latest;
       if (this.active !== active) throw feedbackError('guest_closed');
       active.opened = true;
       this.watchAccess();
@@ -247,6 +271,36 @@ export class GuestTasks {
       if (this.active === active) this.close();
       throw e;
     }
+  }
+  async historyForLink(target, page, current = () => true) {
+    const active = this.active;
+    const checkAccess = () => {
+      if (!active || this.active !== active || active.id !== target.id || active.host !== target.host ||
+          active.task !== target.task || active.client !== this.app.client || active.epoch !== this.app.authEpoch ||
+          active.owner !== this.app.session?.id) throw feedbackError('guest_closed');
+    };
+    checkAccess();
+    const matches = row => row.id === target.message || row.clientId === target.message;
+    if (!target.message || !page.before || page.rows.some(matches)) return page;
+    const visited = new Set();
+    const known = new Set(page.rows.map(row => row.id));
+    const pages = [page.rows];
+    let before = page.before;
+    while (before && this.foreground && current()) {
+      visited.add(before);
+      const older = await this.history(before);
+      checkAccess();
+      if (!current()) return page;
+      const rows = older.rows.filter(row => {
+        if (known.has(row.id)) return false;
+        known.add(row.id);
+        return true;
+      });
+      pages.push(rows);
+      before = visited.has(older.before) ? '' : older.before;
+      if (rows.some(matches)) break;
+    }
+    return { ...page, rows: pages.reverse().flat(), before };
   }
   async invoke(active, channel, args) {
     const guard = () => {
@@ -339,7 +393,14 @@ export class GuestTasks {
   async stop() {
     const a = this.active;
     if (!a) throw feedbackError('guest_closed');
-    await this.invoke(a, 'maker:input:stop', [a.task, { keepQueue: true, pauseQueue: true }]);
+    a.stopping ??= new StopRequest(async () => {
+      try { await this.invoke(a, 'maker:input:stop', [a.task, { keepQueue: true, pauseQueue: true }]); }
+      catch (error) { throw stopFailure(error); }
+    }, () => this.showStopping(a));
+    await a.stopping.press(a.outgoing ? [a.outgoing] : [], true);
+  }
+  showStopping(active) {
+    if (this.active === active) this.app.show({ guestStopping: active.stopping.visible });
   }
   async pendingApprovals() {
     const a = this.active;
@@ -348,22 +409,28 @@ export class GuestTasks {
       const rows = await this.invoke(a, 'maker:get-pending-interactions', [a.task]);
       const entries = Array.isArray(rows) ? rows.filter((entry) => entry?.request?.requestId) : [];
       a.requests = entries;
-      return presentCards(entries, new Map(), new Map())
-        .filter((card) => card.kind === 'permission' || card.kind === 'plan_review')
-        .map((card) => ({
-          id: card.id,
-          title: card.title || 'Approval',
-          detail: [card.detail, card.code].filter(Boolean).join('\n'),
-          ...(card.risk ? { risk: card.risk } : {}),
-          ...(card.approvalKey ? { approvalKey: card.approvalKey } : {}),
-        }));
+      return this.approvals();
     } catch {
       return [];
     }
   }
+  approvals() {
+    const a = this.active;
+    return presentCards((a?.requests || []).filter((entry) => !a.deciding?.has(entry.request.requestId)), new Map(), new Map())
+      .filter((card) => card.kind === 'permission' || card.kind === 'plan_review')
+      .map((card) => ({
+        id: card.id,
+        title: card.title || 'Approval',
+        detail: [card.detail, card.code].filter(Boolean).join('\n'),
+        ...(card.risk ? { risk: card.risk } : {}),
+        ...(card.approvalKey ? { approvalKey: card.approvalKey } : {}),
+      }));
+  }
   async resolveApproval(requestId, approved, confirmedKey) {
     const a = this.active;
     if (!a || !requestId) throw feedbackError('guest_closed');
+    a.deciding ??= new Set();
+    if (a.deciding.has(requestId)) return;
     const entry = (a.requests || []).find((item) => item?.request?.requestId === requestId);
     const req = entry?.request;
     if (approved && entry) {
@@ -372,10 +439,12 @@ export class GuestTasks {
     }
     const choice = approved ? 'allow' : 'deny';
     const decision = req ? decisionFor(req, undefined, choice) : { kind: 'permission', behavior: choice };
-    await this.invoke(a, 'maker:resolve-interaction', [requestId, decision]);
-    if (Array.isArray(a.requests)) {
-      a.requests = a.requests.filter((item) => item?.request?.requestId !== requestId);
-    }
+    a.deciding.add(requestId);
+    try {
+      const receipt = await this.invoke(a, 'maker:resolve-interaction', [requestId, decision]);
+      a.requests = (a.requests || []).filter((item) => item?.request?.requestId !== requestId);
+      if (receipt?.accepted === false) throw feedbackError('request_closed');
+    } finally { a.deciding.delete(requestId); }
   }
   async pickAttachments(kind, existing = []) {
     const a = this.active;
@@ -444,6 +513,10 @@ export class GuestTasks {
       };
     }
     a.sending = true;
+    const message = outgoingMessage(a.pending.payload.clientId);
+    a.outgoing = message;
+    a.stopping?.hide();
+    if (a.stopping) this.showStopping(a);
     try {
       await this.invoke(a, 'maker:input:enqueue', [
         a.task,
@@ -453,6 +526,8 @@ export class GuestTasks {
       a.pending = undefined;
     } finally {
       a.sending = false;
+      a.outgoing = undefined;
+      message.settle(true);
     }
   }
 }

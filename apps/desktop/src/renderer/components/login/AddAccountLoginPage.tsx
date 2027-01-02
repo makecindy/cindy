@@ -19,6 +19,7 @@ export function AddAccountLoginPage() {
   const location = useLocation();
   const { t } = useTranslation();
   const initializedRef = useRef(false);
+  const mounted = useRef(false);
   const flowFinishedRef = useRef(false);
   const closeStartedRef = useRef(false);
   const [flowInitialized, setFlowInitialized] = useState(false);
@@ -40,8 +41,17 @@ export function AddAccountLoginPage() {
     if (initializedRef.current) return;
     initializedRef.current = true;
     void beginAddAccount()
-      .then(() => setFlowInitialized(true))
+      .then(result => {
+        if (!mounted.current || closeStartedRef.current) return;
+        if (!result.success && result.code === 'AUTH_FLOW_SUPERSEDED') {
+          closeStartedRef.current = true;
+          navigate(returnTo, { replace: true });
+          return;
+        }
+        setFlowInitialized(true);
+      })
       .catch((error) => {
+        if (!mounted.current || closeStartedRef.current) return;
         const holdKey = hostProfileHoldI18nKey(error);
         toast.error(t(holdKey ?? 'sidebar.accountSwitcher.startFailed'));
         navigate(returnTo, { replace: true });
@@ -55,13 +65,15 @@ export function AddAccountLoginPage() {
     navigate(returnTo, { replace: true });
   }, [flowInitialized, loginState?.step, navigate, returnTo]);
 
-  useEffect(
-    () => () => {
-      if (flowFinishedRef.current || closeStartedRef.current) return;
-      void cancelAddAccount();
-    },
-    [cancelAddAccount],
-  );
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (!mounted.current && !flowFinishedRef.current && !closeStartedRef.current) void cancelAddAccount();
+      });
+    };
+  }, [cancelAddAccount]);
 
   const cancel = async () => {
     closeStartedRef.current = true;

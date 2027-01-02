@@ -897,6 +897,62 @@ describe("ChatInput 的入口门控与调用路由", () => {
 });
 
 describe('上下文环压缩请求按 sessionId 隔离(#1927 并发/生命周期回归)', () => {
+  it.each(['success', 'failure'] as const)('keeps manual compaction pending until %s is known', async (outcome) => {
+    const source = readFileSync(resolve(process.cwd(), 'src/renderer/features/cc-agent/CCAgentSessionView.tsx'), 'utf8');
+    const parsed = ts.createSourceFile('CCAgentSessionView.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    function findCallback(node: ts.Node): ts.Node | undefined {
+      if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === 'handleCompactRequest'
+        && node.initializer && ts.isCallExpression(node.initializer)) {
+        return node.initializer.arguments[0];
+      }
+      return ts.forEachChild(node, findCallback);
+    }
+    const callback = findCallback(parsed);
+    if (!callback) throw new Error('Manual compaction callback was not found');
+    const compactRequestGuard = createSessionScopedRequestGuard();
+    compactRequestGuard.setCurrentSession('local-pi');
+    let pending: ReadonlySet<string> = new Set();
+    let finish!: () => void;
+    const reply = new Promise<void>((resolve) => { finish = resolve; });
+    const request = vi.fn(async () => {
+      await reply;
+      if (outcome === 'failure') throw new Error('Pi process exited');
+      return {};
+    });
+    const toast = { success: vi.fn(), warning: vi.fn() };
+    const bindings = {
+      session: { id: 'local-pi' }, compactChannel: 'compact-session', compactRequestGuard,
+      compactChannelRef: { current: 'compact-session' }, compactWriteBlockedRef: { current: false },
+      isRunningRef: { current: false }, agentStatus: { contextWindow: 100, contextTokens: 90 },
+      providers: [], catalogDeviceId: undefined, contextCompactionPending: false,
+      resolveDisplayContextWindow: () => 100, resolveSessionContextWindow: () => 100,
+      getModelContextWindow: () => 100, formatTokenCount: String, t: (key: string) => key,
+      confirmDialog: async () => true, makerApiForSticky: () => ({ compactSession: request }),
+      setPendingContextCompactions: (update: (value: ReadonlySet<string>) => ReadonlySet<string>) => {
+        pending = update(pending);
+      },
+      toast, log: { warn: vi.fn() }, extractIpcError: () => undefined,
+    };
+    const compiled = ts.transpileModule(`return ${callback.getText(parsed)};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const compact = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
+    const operation = compact();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledExactlyOnceWith('local-pi');
+    expect(pending.has('local-pi')).toBe(true);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+    finish();
+    await operation;
+    expect(pending.has('local-pi')).toBe(false);
+    if (outcome === 'success') {
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith('ccAgent.sidebar.sessionMenu.compactSuccess');
+    } else {
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith('ccAgent.sidebar.sessionMenu.compactFailed');
+    }
+  });
+
   it('A 在途时 B 可独立开始，A 的迟到 release 不会清掉 B 的锁', () => {
     const guard = createSessionScopedRequestGuard();
     guard.setCurrentSession('A');

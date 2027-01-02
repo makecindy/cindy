@@ -1,7 +1,8 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import { AcpActionRequiredError, AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
   ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
   isAcpSourceUnavailableError,
@@ -161,6 +162,7 @@ const STAY_REASONS: ReadonlyMap<string, ProviderGroupStayReason> = new Map([
   ['codex_history_oversized', 'context'],
   ['output-limit', 'context'],
   [PROVIDER_SAFETY_REFUSAL_REASON, 'policy'],
+  [ACP_POLICY_REFUSAL_REASON, 'policy'],
   ['tool_use_loop_detected', 'tool-loop'],
   ['user-denied', 'user'],
   ['user_rejected', 'user'],
@@ -212,8 +214,14 @@ function errorCodeOf(message: string): string | null {
 
 export function providerGroupFailureSignals(error: unknown): InterruptedTurnErrorSignals {
   if (error instanceof Error) {
-    if (error instanceof AcpActionRequiredError || error.cause instanceof AcpActionRequiredError) {
-      return { reason: ACP_ACTION_REQUIRED_REASON };
+    const visited = new Set<unknown>();
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current instanceof Error && !visited.has(current); depth += 1) {
+      visited.add(current);
+      if (current.name === 'AcpActionRequiredError' || (current as { reason?: unknown }).reason === ACP_ACTION_REQUIRED_REASON) {
+        return { message: ACP_ACTION_REQUIRED_REASON, reason: ACP_ACTION_REQUIRED_REASON };
+      }
+      current = (current as { cause?: unknown }).cause;
     }
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
@@ -250,6 +258,7 @@ export function decideProviderGroupFailure(
 ): ProviderGroupFailureDecision {
   if (!signals) return { action: 'stay', why: 'no-signal' };
   if (signals.reason === ACP_ACTION_REQUIRED_REASON) return { action: 'stay', why: 'action-required' };
+  if (signals.reason === ACP_POLICY_REFUSAL_REASON) return { action: 'stay', why: 'policy' };
   const message = typeof signals.message === 'string' ? signals.message : '';
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (!message && !reason && !signals.sdkError && signals.errorStatus === undefined
@@ -351,7 +360,7 @@ export function describeProviderGroupFailure(
   signals: InterruptedTurnErrorSignals | null | undefined,
   decision: ProviderGroupFailureDecision,
 ): Record<string, unknown> {
-  const code = signals?.reason !== ACP_ACTION_REQUIRED_REASON && typeof signals?.message === 'string'
+  const code = signals?.reason !== ACP_ACTION_REQUIRED_REASON && signals?.reason !== ACP_POLICY_REFUSAL_REASON && typeof signals?.message === 'string'
     ? errorCodeOf(signals.message) : null;
   return {
     action: decision.action,

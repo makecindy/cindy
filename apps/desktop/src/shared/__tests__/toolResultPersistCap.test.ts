@@ -32,6 +32,20 @@ describe('capToolResultTextForPersist', () => {
     expect(capToolResultTextForPersist(text)).toBe(prefix.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
   });
 
+  it('keeps fixed browser diagnostics through the persistence cap and drops unknown redacted fields', () => {
+    const text = JSON.stringify({
+      type: 'tool_result_redacted', isError: true, ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      browserError: 'CHROME_OPERATION_FAILED', browserCause: 'FRAME_NOT_READY',
+      message: 'x'.repeat(9000), browserReason: 'PRIVATE', path: 'PRIVATE',
+    });
+    const capped = capToolResultTextForPersist(text);
+    expect(capped).not.toContain('PRIVATE');
+    expect(extractToolResultDiagnostics(capped)).toEqual({
+      isError: true, ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      browserError: 'CHROME_OPERATION_FAILED', browserCause: 'FRAME_NOT_READY',
+    });
+  });
+
   it('retains only bounded diagnostic fields before truncation', () => {
     const text = JSON.stringify({ body: 'x'.repeat(9000), ok: false, errorCode: 'STALE_SNAPSHOT', message: 'PRIVATE' });
     const capped = capToolResultTextForPersist(text);
@@ -152,5 +166,16 @@ describe('capImportedToolResultContent', () => {
     });
     expect(compactToolCardResult(withProcessMedia, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
     expect(compactToolCardResult(withFileLink, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
+  });
+
+  it('does not re-compact an already truncated presentation payload with multi-byte preview text', () => {
+    const input = JSON.stringify({
+      ok: true,
+      xdt_image_urls: ['cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+      output: '图'.repeat(3000),
+    });
+    const first = compactToolCardResult(input, TOOL_RESULT_PERSIST_CONTENT_LIMIT, { ok: true }, true);
+    expect(first).not.toBeNull();
+    expect(compactToolCardResult(first!, TOOL_RESULT_PERSIST_CONTENT_LIMIT, { ok: true }, true)).toBeNull();
   });
 });

@@ -203,8 +203,8 @@ describe('resolveProviderModelEfforts', () => {
     expect(source.slice(agentSwitchStart, agentSwitchEnd)).toMatch(
       /sameEngineReselectRef\.current\.byProvider\(\s*providerId,\s*newModelId,\s*result\.sameEngineRevision,\s*newEffort,\s*targetFast,/,
     );
-    expect(source).toContain(
-      'performProviderChange(providerId, modelId, effort, expectedRevision, fastMode)',
+    expect(source).toMatch(
+      /performProviderChange\(\s*providerId,\s*modelId,\s*effort,\s*expectedRevision,\s*fastMode,\s*undefined,\s*onSelectionApplied,?\s*\)/,
     );
     expect(source.slice(modelChangeStart, modelChangeEnd)).toMatch(
       /resolveModelEfforts\(\s*newModelId,\s*effectiveSourceId,?\s*\)/,

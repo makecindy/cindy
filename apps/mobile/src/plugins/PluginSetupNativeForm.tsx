@@ -76,6 +76,7 @@ export default function PluginSetupNativeForm({
     operation = useRef(0);
   const release = useRef<(() => void) | undefined>(undefined);
   const [disconnected, setDisconnected] = useState(false);
+  const [lostReply, setLostReply] = useState(false);
   const [codeClipboard] = useState(createCopiedCodeClipboard);
   const live = useRef({ focused, epoch: link.connectionEpoch, status: link.status });
   live.current = { focused, epoch: link.connectionEpoch, status: link.status };
@@ -116,7 +117,7 @@ export default function PluginSetupNativeForm({
         requestRevision !== initialAction.action.expectedRevision)
     )
       close();
-  }, [requestIdentity, requestRevision, disconnected && !busy, stepUnfinished]);
+  }, [requestIdentity, requestRevision, disconnected && !busy, busy, stepUnfinished]);
   const submit = async (action: MobilePluginSetupAction) => {
     if (
       lock.current ||
@@ -130,6 +131,7 @@ export default function PluginSetupNativeForm({
       return;
     lock.current = true;
     setBusy(true);
+    setLostReply(false);
     const generation = ++operation.current,
       epoch = link.connectionEpoch;
     const connectionChanged = () => (link.getConnectionEpoch?.(deviceId) ?? live.current.epoch) !== epoch;
@@ -260,8 +262,10 @@ export default function PluginSetupNativeForm({
         isMobileAuthOwnerCurrent(owner) &&
         generation === operation.current
       ) {
-        if (action.kind === "oauth" && (connectionChanged() || live.current.status !== "online"))
+        if (action.kind === "oauth" && (connectionChanged() || live.current.status !== "online")) {
+          setLostReply(true);
           return setDisconnected(true);
+        }
         const identityChanged =
           e instanceof Error &&
           e.message === "PLUGIN_AUTHORIZATION_IDENTITY_CHANGED";
@@ -395,7 +399,7 @@ export default function PluginSetupNativeForm({
                 ) : null}
               </>
             ) : null}
-            {disconnected && !busy ? <Text style={styles.hint}>{t("plugins.authorizationDisconnected")}</Text> : null}
+            {lostReply && !busy ? <Text style={styles.hint}>{t("plugins.authorizationDisconnected")}</Text> : null}
             {busy ? (
               <View style={styles.row}>
                 <ActivityIndicator color={colors.textSecondary} />

@@ -4,8 +4,16 @@ import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
+
+const userDataDir = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-bot-lifecycle-test-'));
+});
+
+afterAll(() => fs.rm(userDataDir, { recursive: true, force: true }));
 
 const h = vi.hoisted(() => ({
   broadcastRemoteResourceChanged: vi.fn(),
@@ -14,7 +22,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/cindy-bot-lifecycle-test' },
+  app: { getPath: () => userDataDir },
   BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: vi.fn() },
 }));
@@ -321,6 +329,32 @@ describe('Bot lifecycle coordinator', () => {
     const result = await service({ onDeleted }).run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper' });
     expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
     expect(result).toMatchObject({ status: 'deleted', warnings: ['IMPORTED_ENVIRONMENT_CLEANUP_PENDING'] });
+  });
+
+  it('includes skipped imported automation restore warnings on completed deletion', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-lifecycle-import-warnings-'));
+    onTestFinished(() => fs.rm(tempRoot, { recursive: true, force: true }));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(tempRoot);
+    const onBeforeDelete = vi.fn(async () => {
+      const dir = path.join(tempRoot, 'companion-imports');
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, 'skipped-restore-request-12345.json'),
+        JSON.stringify({
+          result: { botId: 'bot-1', requestId: 'skipped-restore-request-12345', status: 'needs-attention', checks: [] },
+          routines: {
+            'task-1': {
+              id: 'routine-1',
+              phase: 'complete',
+              sourceRestoreSkipped: { code: 'SOURCE_AUTOMATION_CHANGED', name: 'Daily Digest' },
+            },
+          },
+        }),
+      );
+    });
+    const result = await service({ onBeforeDelete }).run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper' });
+    expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+    expect(result).toMatchObject({ status: 'deleted', warnings: ['IMPORTED_AUTOMATION_RESTORE_SKIPPED:Daily Digest'] });
   });
 
   it('uses the canonical registry even when the compatibility mirror disagrees', async () => {
@@ -986,6 +1020,88 @@ describe('Bot lifecycle coordinator', () => {
     } finally {
       runtime.dispose();
       companionHomes.reset();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rewrites local worktree_path (including borrowed local sessions and canonical symlinked ownerRoot) while skipping remote sessions on bots.deleteProfile', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bot-delete-wt-tx-'));
+    const realOwner = path.join(root, 'real-owner');
+    const linkedOwner = path.join(root, 'linked-owner');
+    await fs.mkdir(path.join(realOwner, 'bots', 'bot-1', 'workspace'), { recursive: true });
+    await fs.symlink(realOwner, linkedOwner, process.platform === 'win32' ? 'junction' : 'dir');
+    const oldLogical = path.join(linkedOwner, 'bots', 'bot-1', 'workspace');
+    const oldCanonical = path.join(await fs.realpath(realOwner), 'bots', 'bot-1', 'workspace');
+    const retained = path.join(root, 'Projects', 'Helper');
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT NOT NULL);
+      CREATE TABLE bot_session_links (bot_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL);
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        status TEXT NOT NULL,
+        working_dir TEXT,
+        project_dir TEXT,
+        worktree_path TEXT,
+        remote_host_id TEXT,
+        user_send_at INTEGER,
+        updated_at INTEGER
+      );
+      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT, client_id TEXT, agent_kind TEXT, agent_meta TEXT, content TEXT);
+      CREATE TABLE mcp_app_view_states (message_id TEXT, session_id TEXT);
+      CREATE TABLE bot_lifecycle_events (bot_id TEXT, session_id TEXT, event_type TEXT);
+    `);
+    try {
+      sqlite.prepare("INSERT INTO bot_profiles VALUES ('bot-1', 'archived')").run();
+      sqlite.prepare("INSERT INTO bot_session_links VALUES ('bot-1', 'bot-owned', 'canonical')").run();
+      sqlite.prepare(
+        "INSERT INTO sessions VALUES ('bot-owned', 'bot', 'active', ?, ?, ?, NULL, 100, 1)",
+      ).run(`${oldLogical}/.cindy-worktrees/wt-1`, oldLogical, `${oldLogical}/.cindy-worktrees/wt-1`);
+      sqlite.prepare(
+        "INSERT INTO sessions VALUES ('borrowed-local', 'desktop', 'active', '/other/dir', '/other/dir', ?, NULL, 100, 1)",
+      ).run(`${oldCanonical}/.cindy-worktrees/wt-2`);
+      sqlite.prepare(
+        "INSERT INTO sessions VALUES ('remote-session', 'desktop', 'active', ?, ?, ?, 'host-remote-1', 100, 1)",
+      ).run(oldLogical, oldLogical, `${oldLogical}/.cindy-worktrees/wt-remote`);
+
+      await runWorkerTx(sqlite, {
+        name: 'bots.deleteProfile',
+        args: {
+          botId: 'bot-1',
+          sessionIds: ['bot-owned'],
+          projectSessionIds: [],
+          keepTaskHistory: true,
+          preserveProjectSessions: true,
+          oldProjectDir: oldLogical,
+          retainedProjectDir: retained,
+          at: 999,
+        },
+      });
+
+      const owned = sqlite.prepare('SELECT working_dir, project_dir, worktree_path FROM sessions WHERE id = ?').get('bot-owned') as {
+        working_dir: string;
+        project_dir: string;
+        worktree_path: string;
+      };
+      const borrowed = sqlite.prepare('SELECT worktree_path FROM sessions WHERE id = ?').get('borrowed-local') as {
+        worktree_path: string;
+      };
+      const remote = sqlite.prepare('SELECT working_dir, project_dir, worktree_path FROM sessions WHERE id = ?').get('remote-session') as {
+        working_dir: string;
+        project_dir: string;
+        worktree_path: string;
+      };
+
+      const normalizedRetained = retained.replace(/\\/g, '/');
+      expect(owned.working_dir).toBe(`${normalizedRetained}/.cindy-worktrees/wt-1`);
+      expect(owned.project_dir).toBe(normalizedRetained);
+      expect(owned.worktree_path.replace(/\\/g, '/')).toBe(`${normalizedRetained}/.cindy-worktrees/wt-1`);
+      expect(borrowed.worktree_path.replace(/\\/g, '/')).toBe(`${normalizedRetained}/.cindy-worktrees/wt-2`);
+      expect(remote.working_dir).toBe(oldLogical);
+      expect(remote.worktree_path).toBe(`${oldLogical}/.cindy-worktrees/wt-remote`);
+    } finally {
+      sqlite.close();
       await fs.rm(root, { recursive: true, force: true });
     }
   });

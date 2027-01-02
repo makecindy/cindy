@@ -11,6 +11,7 @@ import {
   isSessionComposerSourceDisconnected,
   reconcileEffortForModel,
   resolveRowSelection,
+  unavailableSelectionMessageKey,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
 
@@ -523,5 +524,45 @@ describe('reconcileEffortForModel', () => {
   });
   it('模型不支持 effort → 空串', () => {
     expect(reconcileEffortForModel(m([], null), 'medium')).toBe('');
+  });
+});
+
+describe('unavailableSelectionMessageKey', () => {
+  const sourceId = 'opencode-go';
+  const modelId = 'deepseek-v4.1-flash-1214';
+  const key = `codex:${sourceId}:${modelId}`;
+  const source = provider(sourceId, { codex: [model('synthetic-enabled')] });
+  const messageKey = (
+    providers: ProviderView[],
+    visibility: Record<string, boolean> | undefined,
+    providerId: string | null = sourceId,
+  ) => unavailableSelectionMessageKey({ providers, providerId, modelId, agentKind: 'codex', visibility });
+
+  it('blames the model, not the source, when the host stripped a turned-off model', () => {
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: sourceId, model: modelId },
+      agentKind: 'codex',
+      catalog: { providers: [source], loading: false, error: null, ready: true },
+      pluginEngineActive: false,
+    })).toBe(true);
+    expect(messageKey([source], { [key]: false })).toBe('models.unified.draftModelUnavailable');
+    expect(messageKey([{ ...source, suspended: true }], { [key]: false })).toBe('models.unified.draftModelUnavailable');
+  });
+
+  it('still blames the source when it is gone, offline, incompatible or merely same-named', () => {
+    const hidden = { [key]: false };
+    const unavailable = 'models.unified.draftSourceUnavailable';
+    expect(messageKey([], hidden)).toBe(unavailable);
+    expect(messageKey([{ ...source, connected: false }], hidden)).toBe(unavailable);
+    expect(messageKey([provider(sourceId, { agents: ['claude-code'] })], hidden)).toBe(unavailable);
+    expect(messageKey([{ ...source, id: 'other', name: sourceId }], hidden)).toBe(unavailable);
+  });
+
+  it('does not guess that a model was turned off without the host saying so', () => {
+    const unavailable = 'models.unified.draftSourceUnavailable';
+    expect(messageKey([source], undefined)).toBe(unavailable);
+    expect(messageKey([source], {})).toBe(unavailable);
+    expect(messageKey([source], { [`codex:other:${modelId}`]: false })).toBe(unavailable);
+    expect(messageKey([source], { [key]: false }, null)).toBe(unavailable);
   });
 });

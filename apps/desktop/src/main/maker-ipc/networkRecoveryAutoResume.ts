@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -64,6 +64,14 @@ export interface NetworkRecoveryErrorSignals extends InterruptedTurnErrorSignals
 const REMOTE_DEVICE_UNREACHABLE_RE =
   /\[REMOTE_AGENT_(?:DEVICE_)?UNREACHABLE\]|\[REMOTE_AGENT_UNAVAILABLE\]|computer that would run the agent is not reachable|computer running this agent is unreachable|remote device.{0,40}(?:offline|unreachable)/i;
 
+const SHARED_PROVIDER_UNAVAILABLE_RE = /\[REMOTE_AGENT_SHARE_UNAVAILABLE\]/;
+const SHARED_PROVIDER_NOT_ALLOWED_RE = /\[REMOTE_AGENT_PROVIDER_NOT_ALLOWED\]/;
+
+export function isSharedProviderUnavailableMessage(message: string | null | undefined): boolean {
+  return typeof message === 'string'
+    && SHARED_PROVIDER_UNAVAILABLE_RE.test(message) && !SHARED_PROVIDER_NOT_ALLOWED_RE.test(message);
+}
+
 const HARD_LOCAL_OFFLINE_RE =
   /outbound proxy\b[^\n]{0,120}\bunreachable|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ERR_INTERNET_DISCONNECTED|ERR_PROXY_CONNECTION_FAILED|ERR_CONNECTION_REFUSED|ERR_NAME_NOT_RESOLVED|network is unreachable/i;
 
@@ -80,7 +88,7 @@ export function classifyNetworkRecoveryReason(
   const code = typeof signals.code === 'string' ? signals.code : '';
   const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
 
-  if (reason === ACP_ACTION_REQUIRED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
@@ -126,6 +134,7 @@ export function classifyNetworkRecoveryReason(
     reason === 'remote_agent_closed' ||
     reason === REMOTE_RUN_ENDED_REASON ||
     REMOTE_DEVICE_UNREACHABLE_RE.test(message) ||
+    (signals.waitForSharedProvider === true && isSharedProviderUnavailableMessage(message)) ||
     ((code === 'LAZY_CREATE_FAILED' ||
       code === 'REHYDRATE_FAILED' ||
       reason === 'LAZY_CREATE_FAILED' ||
@@ -229,9 +238,11 @@ export interface NetworkRecoveryAutoResumeDeps {
   getAgentDeviceId?(sessionId: string): Promise<string | null>;
   resolveRemoteDevicePeer?(agentDeviceId: string): string | null;
   isLocallyOffline?(): boolean;
+  isSystemReportedOffline?(): boolean;
   probeConnectivity(): Promise<boolean>;
   isRemoteDeviceReachable?(agentDeviceId: string): boolean;
   remoteDeviceProbe?: {
+    isRequired?(sessionId: string, token: number): boolean;
     authorizationEpoch(sessionId: string, token: number, peer: string): number | null;
     probe(peer: string): Promise<boolean>;
   };
@@ -275,7 +286,12 @@ export class NetworkRecoveryAutoResume {
   private outboundProbeGeneration = 0;
   private probeRequestedDuringFlight = false;
   private lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
-  private recoveryProbeSample: { result: Promise<boolean>; validUntil: number } | null = null;
+  private recoveryProbeSample: {
+    result: Promise<boolean>;
+    generation: number;
+    validUntil: number;
+    online?: boolean;
+  } | null = null;
   private readonly remoteDeviceProbeSamples = new Map<string, RemoteDeviceProbeSample>();
   private suspendEpoch = 0;
   private disposed = false;
@@ -314,7 +330,10 @@ export class NetworkRecoveryAutoResume {
         signals.code === 'REHYDRATE_FAILED' ||
         signals.reason === 'MODEL_SELECTION_UNAVAILABLE' ||
         signals.reason === 'LAZY_CREATE_FAILED' ||
-        signals.reason === 'REHYDRATE_FAILED')
+        signals.reason === 'REHYDRATE_FAILED' ||
+        (signals.isOffline === undefined &&
+          this.deps.isSystemReportedOffline?.() === true &&
+          classifyNetworkRecoveryReason({ ...signals, isOffline: true }) !== null))
     ) {
       generation = this.bumpGeneration(sessionId);
       const online = await this.deps.probeConnectivity().catch(() => false);
@@ -564,17 +583,39 @@ export class NetworkRecoveryAutoResume {
     this.probeStep = 0;
     for (const sample of this.remoteDeviceProbeSamples.values()) this.resetRemoteDeviceProbeBackoff(sample);
     if (this.waits.size === 0) return;
-    for (const wait of this.waits.values()) {
-      if (wait.wakingTimer === null || !this.needsOutboundProbe(wait)) continue;
-      this.deps.clearTimer(wait.wakingTimer);
-      wait.wakingTimer = null;
-    }
+    this.cancelOutboundWakes();
     if (source === 'system-resume') {
       this.deps.observeSleepDecision?.('would-defer', { source, waitingCount: this.waits.size });
     }
     if (!this.hasRunnableWaits()) return;
     this.deps.log('network-recovery wake signal received', { source, waitingCount: this.waits.size });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+  }
+
+  notifyOutboundOffline(): void {
+    if (this.disposed) return;
+    this.outboundProbeGeneration += 1;
+    this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
+    const wakesCancelled = this.cancelOutboundWakes();
+    if (this.recoveryProbeSample?.online) this.recoveryProbeSample = null;
+    if (wakesCancelled) this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    else this.ensureProbeScheduled();
+  }
+
+  notifyOutboundProbeSucceeded(): void {
+    const sample = this.recoveryProbeSample;
+    if (sample && sample.online === undefined) sample.generation = this.outboundProbeGeneration;
+  }
+
+  private cancelOutboundWakes(): boolean {
+    let cancelled = false;
+    for (const wait of this.waits.values()) {
+      if (wait.wakingTimer === null || !this.needsOutboundProbe(wait)) continue;
+      this.deps.clearTimer(wait.wakingTimer);
+      wait.wakingTimer = null;
+      cancelled = true;
+    }
+    return cancelled;
   }
 
   notifyRemoteDeviceOnline(agentDeviceId: string): void {
@@ -612,7 +653,9 @@ export class NetworkRecoveryAutoResume {
     };
     const peer = wait.agentDeviceId ? this.resolveRemoteDevicePeer(wait.agentDeviceId) : null;
     if (!peer) return observe('directory-unavailable');
-    if ((!wait.needsFreshPeerProbe || !this.deps.remoteDeviceProbe)
+    const probeRequired = wait.needsFreshPeerProbe
+      || this.deps.remoteDeviceProbe?.isRequired?.(sessionId, wait.token) === true;
+    if ((!probeRequired || !this.deps.remoteDeviceProbe)
       && this.deps.isRemoteDeviceReachable?.(peer) === true) return observe('ready');
     const probe = this.deps.remoteDeviceProbe;
     if (!probe) return observe('target-unreachable');
@@ -657,19 +700,23 @@ export class NetworkRecoveryAutoResume {
     this.scheduleProbeIn(500);
   }
 
+  private hasRecentConfirmation(): boolean {
+    return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
+  }
+
   probeWaitingConnectivity(): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
-    const now = this.deps.now();
-    if (now - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS) {
-      return Promise.resolve(true);
-    }
+    if (this.hasRecentConfirmation()) return Promise.resolve(true);
     const current = this.recoveryProbeSample;
-    if (current && now < current.validUntil) return current.result;
-    const sample = {
+    if (current && this.deps.now() < current.validUntil) return current.result;
+    const sample: NonNullable<typeof this.recoveryProbeSample> = {
+      generation: this.outboundProbeGeneration,
       validUntil: Number.POSITIVE_INFINITY,
       result: this.deps.probeConnectivity().catch(() => false).then((online) => {
-        if (this.recoveryProbeSample !== sample) {
-          return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
+        if (this.recoveryProbeSample !== sample) return this.hasRecentConfirmation();
+        if (online && sample.generation !== this.outboundProbeGeneration) {
+          this.recoveryProbeSample = null;
+          return false;
         }
         this.probeStep = online || this.waits.size === 0
           ? 0
@@ -678,6 +725,7 @@ export class NetworkRecoveryAutoResume {
           ? NETWORK_RECOVERY_STAGGER_MAX_MS + NETWORK_RECOVERY_EVENT_DEBOUNCE_MS
           : NETWORK_RECOVERY_PROBE_BACKOFF_MS[this.probeStep];
         sample.validUntil = this.deps.now() + reuseMs;
+        sample.online = online;
         return online;
       }),
     };
@@ -780,8 +828,13 @@ export class NetworkRecoveryAutoResume {
       }
 
       if (needsNetworkProbe) {
-        const online = await this.probeWaitingConnectivity();
+        const generation = this.outboundProbeGeneration;
+        const online = await this.probeWaitingConnectivity()
+          && (this.recoveryProbeSample?.online === true || this.hasRecentConfirmation());
         if (this.disposed) return;
+        if (!online && generation !== this.outboundProbeGeneration && !this.recoveryProbeSample) {
+          this.probeRequestedDuringFlight = true;
+        }
         recordSendDiagnostic('network recovery check', online ? 'network-online' : 'network-offline', () => ({
           source: 'general-connectivity', outcome: online ? 'network-online' : 'network-offline',
         }));

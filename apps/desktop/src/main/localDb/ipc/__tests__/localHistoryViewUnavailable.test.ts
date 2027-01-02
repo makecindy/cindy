@@ -118,7 +118,29 @@ describeWithDb('history pages that cannot be served', () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
+  it('pages one unfinished turn from the database past the scan budget', async () => {
+    sqlite.exec("UPDATE messages SET role = 'user', agent_meta = NULL WHERE id = 'm-0'");
+    const reader = createLocalHistoryViewReader({ running: () => true, live: () => [] });
+    const ranges: [number, number][] = [];
+    let before: string | undefined;
+    do {
+      const page = await reader.page('oversized-task', before, true);
+      const order = (id: string) => Number(id.slice(2));
+      ranges.unshift(...page.items.map((item): [number, number] => item.type === 'messages'
+        ? [order(item.messages[0].id), order(item.messages.at(-1)!.id)]
+        : [order(item.summary.firstMessageId), order(item.summary.lastMessageId)]));
+      before = page.nextCursor ?? undefined;
+      expect(ranges.length).toBeLessThan(20);
+    } while (before);
+    expect(ranges[0][0]).toBe(0);
+    expect(ranges.at(-1)![1]).toBe(199);
+    ranges.slice(1).forEach(([first], index) => expect(first).toBe(ranges[index][1] + 1));
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
   it('logs the reason once a minute for each direction', async () => {
+    const oversized = JSON.stringify({ padding: 'x'.repeat(8 * 1024 * 1024) });
+    sqlite.prepare("UPDATE messages SET agent_meta = ? WHERE id IN ('m-189', 'm-199')").run(oversized);
     const reader = createLocalHistoryViewReader({ running: () => false, live: () => [] });
     const readPage = (before?: string) => expect(reader.page('oversized-task', before, true))
       .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
