@@ -639,22 +639,15 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'android-control.read': readAndroid,
   'android-control.update': async ({ defaultDevice, adbPath }) => {
-    const sameAccount = pinAccount();
     const android = api().maker.android;
-    sameAccount();
     const previous = (await android.getConfig()).value.adbPathOverride;
-    sameAccount();
     const savePath = async (path: string | null) =>
       saveAndroidAdbPath(path, (await api().maker.plugins.getState('android')).effectiveEnabled);
-    sameAccount();
     if (adbPath !== undefined) await savePath(adbPath);
-    sameAccount();
     if (defaultDevice && !(await android.status()).devices.some(device => device.device_serial === defaultDevice)) {
-      sameAccount();
       if (adbPath !== undefined) await savePath(previous);
       missing('DEVICE_NOT_FOUND', '没有找到这台 Android 设备，请确认已连接。没有做任何修改。');
     }
-    sameAccount();
     if (defaultDevice !== undefined) await android.setDefaultDevice(defaultDevice);
     return readAndroid();
   },
@@ -725,7 +718,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const bots: ImBotTarget[] = (await Promise.all(PERSONAL_BOTS.map(async channel =>
       (await readPersonalConnection(channel)).configured ? [{ channel, name: PERSONAL_BOT_NAMES[channel] }] : []))).flat();
     sameAccount();
-    const result = await changeAllImModels(api(), choice, bots, { defaults: '共用默认', chat: '对话', tasks: '已有任务' });
+    const result = await changeAllImModels(api(), choice, bots, { defaults: '共用默认', chat: '对话', tasks: '已有任务' }, sameAccount);
     if (result.failed.length > 0) missing('PARTLY_APPLIED', `这些没有更换成功：${result.failed.join('、')}。其余已更换。`);
     return { existingTasks: result.tasks, notSupportedBy: result.unsupported };
   },

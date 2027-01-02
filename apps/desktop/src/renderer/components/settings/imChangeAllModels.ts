@@ -104,9 +104,11 @@ export async function changeAllImModels(
   choice: ImModelChoice,
   bots: readonly ImBotTarget[],
   labels: { defaults: string; chat: string; tasks: string },
+  assertCurrent?: () => void,
 ): Promise<ImChangeAllResult> {
   const result: ImChangeAllResult = { failed: [], unsupported: [], tasks: 0 };
   const attempt = async (name: string, run: () => Promise<unknown>) => {
+    assertCurrent?.();
     try {
       await run();
     } catch {
@@ -125,6 +127,7 @@ export async function changeAllImModels(
           return;
         }
       }
+      assertCurrent?.();
       await api.maker.imDefaultSettingsSet(patch, channel);
     });
   }
@@ -133,6 +136,7 @@ export async function changeAllImModels(
   await attempt(labels.chat, async () => { projects = await readProjectsWithOwnModel(api); });
   for (const workspace of projects) {
     await attempt(workspace === HOOK_CHAT_WORKSPACE_ALIAS ? labels.chat : workspace, async () => {
+      assertCurrent?.();
       await saveImProjectModel(api, workspace, choice);
     });
   }
@@ -140,9 +144,11 @@ export async function changeAllImModels(
 
   await attempt(labels.tasks, async () => {
     const skipped = new Set<string>(bots.filter(({ name }) => result.unsupported.includes(name)).map(({ channel }) => channel));
+    assertCurrent?.();
     const { tasks } = await api.maker.imExistingTasksList();
     const reached = tasks.filter((task) => !(task.personal && task.workspace === null && skipped.has(task.channel)));
     const apart = reached.filter((task) => !task.followsDefault).map((task) => task.sessionId);
+    assertCurrent?.();
     if (apart.length > 0) await api.maker.imExistingTasksFollowDefault(apart);
     result.tasks = reached.length;
   });

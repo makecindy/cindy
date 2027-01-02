@@ -130,19 +130,14 @@ async function readKeypad() {
 export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'voice.read': readVoice,
   'voice.update': async (patch) => {
-    const sameAccount = pinAccount();
     const voice = api().voiceInput;
-    sameAccount();
     const before = await readVoice();
     if (patch.microphoneDeviceId && !before.microphones.some(device => device.id === patch.microphoneDeviceId))
       throw new AppActionError('NOT_FOUND', '找不到这个麦克风。');
     if (patch.speakerFilterEnabled && !before.speakerFilter.supported) unavailable('这台电脑不支持只听我的声音。');
     if ((patch.offlineAsrEnabled || patch.offlineAsrAlwaysLocal) && !before.offlineAsr.supported) unavailable('这台电脑不支持离线识别。');
-    sameAccount();
     requireApplied(matches(patch, await voice.updateSettings(patch)));
-    sameAccount();
     if (patch.speakerFilterEnabled && voiceModelNeedsDownload(before.speakerFilter)) await voice.speakerFilter.downloadModels();
-    sameAccount();
     if (patch.offlineAsrEnabled && voiceModelNeedsDownload(before.offlineAsr)) await voice.localAsr.downloadModel();
     return readVoice();
   },
