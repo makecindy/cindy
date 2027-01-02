@@ -359,6 +359,38 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(crossScope.removedToolUseCount).toBe(1);
     expect(crossScope.removedToolResultCount).toBe(1);
     expect(parseLines(crossScope.text).map((entry) => entry.uuid)).toEqual(['a_main_ok', 'a_sub_bad', 'r_sub_other']);
+
+    const sameScopeReuseText = [
+      assistantLine('a_turn1_ok', [validToolUse('toolu_a')], { parentUuid: 'u0' }),
+      userLine('r_turn1_ok', [{ type: 'tool_result', tool_use_id: 'toolu_a', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_turn1_ok',
+      }),
+      assistantLine('a_turn2_mix', [unparsedToolUse('toolu_a'), validToolUse('toolu_b')], {
+        parentUuid: 'r_turn1_ok',
+      }),
+      userLine('r_turn2_b', [{ type: 'tool_result', tool_use_id: 'toolu_b', is_error: false, content: 'ok-b' }], {
+        parentUuid: 'a_turn2_mix',
+      }),
+      userLine('r_turn2_a_bad', [parseFailureResult('toolu_a')], {
+        parentUuid: 'r_turn2_b',
+      }),
+      assistantLine('a_turn3', [{ type: 'text', text: 'done' }], { parentUuid: 'r_turn2_a_bad' }),
+    ].join('\n');
+    const sameScopeReuse = cleanupClaudeJsonlUnparsedToolBlocksText(sameScopeReuseText);
+    expect(sameScopeReuse.changed).toBe(true);
+    expect(sameScopeReuse.removedToolUseCount).toBe(1);
+    expect(sameScopeReuse.removedToolResultCount).toBe(1);
+    const sameScopeEntries = parseLines(sameScopeReuse.text);
+    expect(sameScopeEntries.map((entry) => entry.uuid)).toEqual([
+      'a_turn1_ok',
+      'r_turn1_ok',
+      'a_turn2_mix',
+      'r_turn2_b',
+      'a_turn3',
+    ]);
+    expect((sameScopeEntries[0]!.message as { content: Array<{ id?: string }> }).content.map((b) => b.id)).toEqual(['toolu_a']);
+    expect((sameScopeEntries[2]!.message as { content: Array<{ id?: string }> }).content.map((b) => b.id)).toEqual(['toolu_b']);
+    expect(sameScopeEntries[4]!.parentUuid).toBe('r_turn2_b');
   });
 
   it('keeps a malformed tail line while cleaning earlier lines', () => {
