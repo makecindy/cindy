@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  TencentIlinkTransport,
   WechatIlinkError,
   type WechatCredentials,
   type WechatTransport,
@@ -41,6 +42,34 @@ beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
 describe('WechatIM host boundary', () => {
+  it('logs only the QR poll operation, phase and controlled code for each outage', async () => {
+    const log = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ qrcode: 'private-qr', qrcode_img_content: 'https://weixin.qq.com/private-qr' }))
+      .mockRejectedValueOnce(new TypeError('private-url?token=private-value'))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ status: 'wait' }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const im = new WechatIM(deps({
+      host: { ...host(), createLogger: () => log },
+      createTransport: ({ onAuthorizationEvent }) => new TencentIlinkTransport({
+        baseUrl: 'https://ilinkai.weixin.qq.com', botAgent: 'Cindy/1.0.0',
+        fetch, authorizationObserver: { onEvent: onAuthorizationEvent },
+      }),
+    }));
+    vi.useFakeTimers();
+    try {
+      await im.authorize();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(fetch).toHaveBeenCalledTimes(5);
+      expect(log.warn.mock.calls).toEqual([['WeChat QR poll', { stage: 'poll-retrying', code: 'NETWORK_ERROR' }]]);
+      expect(log.info.mock.calls).toEqual([['WeChat QR poll', { stage: 'poll-recovered', code: 'NETWORK_ERROR' }]]);
+    } finally {
+      vi.useRealTimers();
+      await im.dispose();
+    }
+  });
+
   it('blocks attachment delivery when the caller changes during upload', async () => {
     const { im, db, transport } = restoredConnection(() => 0);
     const query = vi.mocked(db.queryOne);

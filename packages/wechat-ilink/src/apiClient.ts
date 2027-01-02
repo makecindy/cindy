@@ -178,6 +178,7 @@ function combineSignal(
 }
 
 export class IlinkApiClient {
+  static readonly pollTimeout = Object.freeze({ status: "wait" } as const);
   private readonly fetchImpl: FetchLike;
   private readonly baseUrl: URL;
 
@@ -311,7 +312,7 @@ export class IlinkApiClient {
       )) as unknown as QrStatusResponse;
     } catch (error) {
       if (error instanceof WechatIlinkError && error.code === "TIMEOUT") {
-        return { status: "wait" };
+        return IlinkApiClient.pollTimeout;
       }
       throw error;
     }

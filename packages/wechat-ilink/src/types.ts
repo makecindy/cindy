@@ -76,7 +76,10 @@ export interface WechatCredentials {
   baseUrl: string;
 }
 
+export type WechatPollFailureCode = "NETWORK_ERROR" | "HTTP_ERROR";
+
 export type WechatAuthorizationEvent =
+  | { status: "poll-retrying" | "poll-recovered"; code: WechatPollFailureCode }
   | { status: "waiting" | "scanned" }
   | { status: "verification-required"; retry: boolean }
   | { status: "qr-refreshed"; challenge: WechatAuthChallenge };

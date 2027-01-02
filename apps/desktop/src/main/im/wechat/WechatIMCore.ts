@@ -542,7 +542,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           return;
         }
         try { scope?.assertCurrent(); } catch { return; }
-        if (event.status === 'waiting' || event.status === 'scanned') {
+        if (event.status === 'poll-retrying' || event.status === 'poll-recovered') {
+          if (event.code !== 'NETWORK_ERROR' && event.code !== 'HTTP_ERROR') return;
+          const detail = { stage: event.status, code: event.code };
+          if (event.status === 'poll-retrying') this.log.warn('WeChat QR poll', detail);
+          else this.log.info('WeChat QR poll', detail);
+        } else if (event.status === 'waiting' || event.status === 'scanned') {
           this.#setState({ ...this.#state, phase: 'waiting_confirmation' });
         } else if (event.status === 'qr-refreshed') {
           void openUrl(event.challenge.qrCodeUrl).catch(() => cancelOwn());
