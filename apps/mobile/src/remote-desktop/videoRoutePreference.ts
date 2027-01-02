@@ -72,11 +72,13 @@ export class MobileVideoRoute {
     return this.chosen;
   }
 
-  attemptEnded(reason: unknown) {
+  attemptEnded(reason: unknown, silentDirect = false) {
     const noPicture = reason === "first-frame-timeout";
     const connectionFailed = CONNECTION_FAILURES.has(reason);
     if (noPicture && this.chosen === "direct" && this.preference !== "direct")
-      this.directWithoutPicture++;
+      this.directWithoutPicture = silentDirect && this.preference === "auto"
+        ? MAX_DIRECT_WITHOUT_PICTURE
+        : this.directWithoutPicture + 1;
     else if (connectionFailed && this.chosen === "relay" && !this.relayShowedPicture)
       this.directWithoutPicture = 0;
     else this.forgetMissingPicture();

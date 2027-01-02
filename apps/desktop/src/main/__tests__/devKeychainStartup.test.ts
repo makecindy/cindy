@@ -107,8 +107,11 @@ describe('default Desktop profile rejection', () => {
     ['ledger', 'handover', 'adopted', 'ledger-identity', ''],
     ['manifest', 'handover', 'adopted', 'migration-manifest', ''],
     ['sqlite', 'profile-admission', 'embedded', 'ledger-sqlite-read', ' code=SQLITE_IOERR'],
-  ])('records the first failing %s check before showing the dialog', (scenario, phase, branch, check, code) => {
-    const profile = mkdtempSync(path.join(tmpdir(), 'private-profile-sentinel-'));
+    ['ledger', 'handover', 'adopted', 'ledger-identity', '', '--profile-handover-result=CLIENT'],
+  ])('records the first failing %s check before showing the dialog', (scenario, phase, branch, check, code, argument?: string) => {
+    const appData = mkdtempSync(path.join(tmpdir(), 'private-app-data-'));
+    const profile = path.join(appData, 'private-profile-sentinel');
+    mkdirSync(profile);
     try {
       const ledger = path.join(profile, 'writer-admission.sqlite');
       if (scenario === 'ledger') mkdirSync(ledger);
@@ -121,6 +124,7 @@ describe('default Desktop profile rejection', () => {
         path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, '', scenario,
       ], {
         encoding: 'utf8', env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '',
+          CINDY_TEST_EXTRA_ARGV: JSON.stringify(argument ? [argument] : []),
           XDT_USER_DATA_DIR: '', XDT_DEVICE_ID_OVERRIDE: '', XDT_ISOLATED_NAME: '', XDT_ISOLATED: '' },
       });
       if (child.error) throw child.error;
@@ -133,8 +137,10 @@ describe('default Desktop profile rejection', () => {
       ));
       expect(lines.indexOf('dialog-shown')).toBeGreaterThan(diagnostic);
       expect(child.stderr).not.toContain('private-');
+      expect(readFileSync(path.join(appData, '.cindy-startup-checks-global.log'), 'utf8'))
+        .toMatch(new RegExp(`^\\d{4}-[\\d:.TZ-]+ ${lines[diagnostic].replace(/[[\]]/g, '\\$&')}\n$`));
     } finally {
-      rmSync(profile, { recursive: true, force: true });
+      rmSync(appData, { recursive: true, force: true });
     }
   });
 });

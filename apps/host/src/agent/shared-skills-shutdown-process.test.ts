@@ -602,3 +602,30 @@ test('a Host stopped right after a task was deleted waits for each kind of task 
   }
   assertIsolated(env, pids);
 });
+
+test('a background Pi subtask that ignores the stop is ended with the Host, so reopening needs no restart', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'pi-subtask', false);
+  const task = '00000000-0000-4000-8000-000000000002';
+  const runs = path.join(env.profile, 'pi-agent-home', 'runtime', 'pi-subagent-runs', task);
+  const read = (...name: string[]) => {
+    try { return fs.readFileSync(path.join(runs, fs.readdirSync(runs)[0]!, ...name), 'utf8'); } catch { return ''; }
+  };
+  const pi = () => Number(read('sessions', 'session.jsonl').split('\n')[0]);
+  const h1 = await spawnHost(context, env, 'pi-subtask-h1', { CINDY_HOST_TEST_PI_BACKGROUND_RUN: task });
+  await waitFor(context, h1, env.profile, 'background Pi subtask', () => {
+    assert.deepEqual(hostEvents(env, h1.pid, 'pi_run_failed'), []);
+    return pi() > 0 && /"state":"running"/.test(read('status.json')) && companionSettled(env.profile);
+  });
+  const subtask = pi();
+  const runner = JSON.parse(read('status.json')).runnerPid as number;
+  env.t.after(() => { for (const pid of [runner, subtask]) try { process.kill(pid, 'SIGKILL'); } catch {} });
+  process.kill(runner, 'SIGSTOP');
+  const stop1 = await h1.stopClean('pi-subtask-h1');
+  for (const pid of [runner, subtask]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.match(read('status.json'), /"state":"failed"/);
+
+  const h2 = await spawnHost(context, env, 'pi-subtask-h2');
+  const stop2 = await h2.stopClean('pi-subtask-h2');
+  assertIsolated(env, [h1.pid, h2.pid]);
+  context.diagnostic(JSON.stringify({ h1: { pid: h1.pid, ...stop1 }, h2: { pid: h2.pid, ...stop2 } }));
+});

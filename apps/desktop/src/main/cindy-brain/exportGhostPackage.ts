@@ -97,9 +97,48 @@ interface PackageReads {
   read(file: string, maxBytes: number): Promise<{ bytes: Buffer; stat: fs.BigIntStats }>;
 }
 
-function pinnedPackage(root: string, extra?: PackageReads) {
+type ChildKind = 'dir' | 'file' | 'link' | 'other';
+
+const YIELD_DIR_BATCH = 16;
+const yieldEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+interface ChildIdentity {
+  dev: bigint;
+  ino: bigint;
+  kind: ChildKind;
+  ctimeNs: bigint;
+  mtimeNs: bigint;
+}
+
+const childKind = (stat: fs.BigIntStats): ChildKind =>
+  stat.isSymbolicLink() ? 'link'
+    : stat.isDirectory() ? 'dir'
+    : stat.isFile() ? 'file'
+    : 'other';
+
+const toChildIdentity = (stat: fs.BigIntStats, kind = childKind(stat)): ChildIdentity => ({
+  dev: stat.dev,
+  ino: stat.ino,
+  kind,
+  ctimeNs: stat.ctimeNs,
+  mtimeNs: stat.mtimeNs,
+});
+
+const sameChildIdentity = (actual: ChildIdentity, expected: ChildIdentity): boolean => {
+  if (actual.kind !== expected.kind || actual.dev !== expected.dev) return false;
+  if (expected.ino !== 0n || actual.ino !== 0n) {
+    return actual.ino === expected.ino;
+  }
+  return actual.ctimeNs === expected.ctimeNs && actual.mtimeNs === expected.mtimeNs;
+};
+
+const sameChild = (stat: fs.BigIntStats, expected: ChildIdentity) =>
+  sameChildIdentity(toChildIdentity(stat), expected);
+
+function pinnedPackage(root: string, maxEntries: number, extra?: PackageReads) {
   const pins = new Map<string, { pin: ReturnType<typeof pinDirectory>; refs: number }>();
   const stats = new Map<string, fs.BigIntStats>();
+  const children = new Map<string, Map<string, ChildIdentity>>();
   const changed = () => { throw new Error('Installed plugin directory changed'); };
   const sameDir = (a: fs.BigIntStats, b: fs.BigIntStats) =>
     a.isDirectory() && b.isDirectory() && a.dev === b.dev && a.ino === b.ino &&
@@ -107,6 +146,74 @@ function pinnedPackage(root: string, extra?: PackageReads) {
   function checkRelative(dir: string): void {
     const rel = path.relative(root, dir);
     if (rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel)) return changed();
+  }
+  function readDirectChildren(pinnedDir: string): Map<string, ChildIdentity> {
+    const entries = new Map<string, ChildIdentity>();
+    for (const name of fs.readdirSync(pinnedDir)) {
+      const stat = fs.lstatSync(path.join(pinnedDir, name), { bigint: true });
+      entries.set(name, toChildIdentity(stat));
+    }
+    return entries;
+  }
+  function verifyChild(parentDir: string, childName: string, stat: fs.BigIntStats): void {
+    const expected = children.get(parentDir)?.get(childName);
+    if (!expected || !sameChild(stat, expected)) return changed();
+  }
+  function verifyDirectoryChildren(dir: string, pinnedDir: string): void {
+    const expected = children.get(dir);
+    if (!expected) return changed();
+    const actual = readDirectChildren(pinnedDir);
+    if (actual.size !== expected.size) return changed();
+    for (const [name, exp] of expected) {
+      const cur = actual.get(name);
+      if (!cur || !sameChildIdentity(cur, exp)) return changed();
+    }
+  }
+  async function captureSubtree(
+    dir: string,
+    pinnedDir: string,
+    statPath: string,
+    dirStat: fs.BigIntStats,
+    relBase: string,
+    budget: { entriesLeft: number; dirsSinceYield: number },
+  ): Promise<void> {
+    const direct = new Map<string, ChildIdentity>();
+    const subdirs: Array<{ name: string; stat: fs.BigIntStats; identity: ChildIdentity }> = [];
+    for (const name of fs.readdirSync(pinnedDir)) {
+      const stat = fs.lstatSync(path.join(pinnedDir, name), { bigint: true });
+      const kind = childKind(stat);
+      const identity = toChildIdentity(stat, kind);
+      direct.set(name, identity);
+      if (shouldSkipExportEntry(name, relBase) || kind === 'link') continue;
+      budget.entriesLeft -= 1;
+      if (budget.entriesLeft < 0) throw new ExportTooLargeError();
+      if (kind === 'dir') subdirs.push({ name, stat, identity });
+    }
+    if (!sameDir(fs.lstatSync(statPath, { bigint: true }), dirStat)) return changed();
+    children.set(dir, direct);
+    budget.dirsSinceYield += 1;
+    if (budget.dirsSinceYield >= YIELD_DIR_BATCH) {
+      budget.dirsSinceYield = 0;
+      await yieldEventLoop();
+      if (!sameDir(fs.lstatSync(statPath, { bigint: true }), dirStat)) return changed();
+    }
+    for (const { name, stat, identity } of subdirs) {
+      const childDir = path.join(dir, name);
+      const childPath = path.join(pinnedDir, name);
+      const current = fs.lstatSync(childPath, { bigint: true });
+      if (!sameDir(current, stat) || !sameChild(current, identity)) return changed();
+      extra?.directory(childDir);
+      stats.set(childDir, current);
+      await captureSubtree(
+        childDir,
+        childPath,
+        childPath,
+        current,
+        relBase ? `${relBase}/${name}` : name,
+        budget,
+      );
+    }
+    if (!sameDir(fs.lstatSync(statPath, { bigint: true }), dirStat)) return changed();
   }
   function release(acquired: string[]): void {
     for (let i = acquired.length - 1; i >= 0; i--) {
@@ -126,14 +233,26 @@ function pinnedPackage(root: string, extra?: PackageReads) {
     try {
       const parent = dir === root ? undefined : acquireChain(path.dirname(dir));
       if (parent) acquired.push(...parent.acquired);
-      const name = dir === root ? root : path.join(parent!.path, path.basename(dir));
+      const parentDir = dir === root ? undefined : path.dirname(dir);
+      const baseName = dir === root ? undefined : path.basename(dir);
+      const name = dir === root ? root : path.join(parent!.path, baseName!);
       let entry = pins.get(dir);
       if (!entry) {
+        if (parentDir !== undefined) {
+          verifyChild(parentDir, baseName!, fs.lstatSync(name, { bigint: true }));
+        }
         const pin = pinDirectory(root, dir);
         const expected = stats.get(dir);
         if (expected && !sameDir(pin.stat, expected)) {
           pin.close();
           return changed();
+        }
+        if (parentDir !== undefined) {
+          const expectedChild = children.get(parentDir)?.get(baseName!);
+          if (!expectedChild || !sameChild(pin.stat, expectedChild)) {
+            pin.close();
+            return changed();
+          }
         }
         stats.set(dir, pin.stat);
         entry = { pin, refs: 0 };
@@ -144,6 +263,7 @@ function pinnedPackage(root: string, extra?: PackageReads) {
       extra?.directory(dir);
       const stat = fs.lstatSync(name, { bigint: true });
       if (!sameDir(stat, entry.pin.stat)) return changed();
+      if (parentDir !== undefined) verifyChild(parentDir, baseName!, stat);
       return { path: entry.pin.path, acquired };
     } catch (error) {
       release(acquired);
@@ -170,12 +290,39 @@ function pinnedPackage(root: string, extra?: PackageReads) {
   }
   return {
     directory,
+    async captureTree() {
+      if (children.has(root)) return;
+      const entry = pins.get(root);
+      if (!entry) return changed();
+      await captureSubtree(root, entry.pin.path, root, entry.pin.stat, '', {
+        entriesLeft: maxEntries,
+        dirsSinceYield: 0,
+      });
+    },
+    verifyEntry(dir: string, pinnedDir: string, entryName: string) {
+      verifyChild(dir, entryName, fs.lstatSync(path.join(pinnedDir, entryName), { bigint: true }));
+    },
+    verifyEntryCount(dir: string, seenCount: number) {
+      directory(dir);
+      const expected = children.get(dir);
+      if (!expected || expected.size !== seenCount) return changed();
+    },
     withDirectory,
     async read(file: string, limit: number, verifySize = false) {
       const parent = path.dirname(file);
+      const baseName = path.basename(file);
       return withDirectory(parent, async (pinnedParent) => {
-        const name = path.join(pinnedParent, path.basename(file));
-        const named = fs.lstatSync(name, { bigint: true });
+        const name = path.join(pinnedParent, baseName);
+        let named: fs.BigIntStats;
+        try {
+          named = fs.lstatSync(name, { bigint: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT' && children.get(parent)?.has(baseName)) {
+            return changed();
+          }
+          throw error;
+        }
+        verifyChild(parent, baseName, named);
         if (!named.isFile() || named.nlink !== 1n) return changed();
         if (verifySize && named.size !== BigInt(limit)) return changed();
         if (named.size > BigInt(limit)) throw new ExportTooLargeError();
@@ -183,6 +330,7 @@ function pinnedPackage(root: string, extra?: PackageReads) {
         try {
           const stat = await handle.stat({ bigint: true });
           if (stat.nlink !== 1n || !sameStableFileState(named, stat)) return changed();
+          verifyChild(parent, baseName, stat);
           directory(parent);
           const expectedSize = Number(stat.size);
           const bytes = await readToLength(handle, expectedSize);
@@ -195,15 +343,32 @@ function pinnedPackage(root: string, extra?: PackageReads) {
                 !sameStableFileState(after, verified)) return changed();
           }
           directory(parent);
-          if (!sameStableFileState(stat, fs.lstatSync(name, { bigint: true }))) return changed();
+          const current = fs.lstatSync(name, { bigint: true });
+          if (!sameStableFileState(stat, current)) return changed();
+          verifyChild(parent, baseName, current);
           return { bytes, stat };
         } finally { await handle.close(); }
       });
     },
-    verify() {
+    async verify() {
+      let dirsSinceYield = 0;
+      let yielded = false;
       for (const dir of stats.keys()) {
         const held = acquireChain(dir);
-        release(held.acquired);
+        try {
+          verifyDirectoryChildren(dir, held.path);
+        } finally {
+          release(held.acquired);
+        }
+        dirsSinceYield += 1;
+        if (dirsSinceYield >= YIELD_DIR_BATCH) {
+          dirsSinceYield = 0;
+          yielded = true;
+          await yieldEventLoop();
+        }
+      }
+      if (yielded) {
+        verifyDirectoryChildren(root, directory(root));
       }
     },
     close() {
@@ -322,10 +487,14 @@ async function walkTree(
   const walk = async (cur: string, relBase: string): Promise<boolean> =>
     reads.withDirectory(cur, async (pinnedDir) => {
       let hasContent = false;
+      const seen = new Set<string>();
       for await (const entry of await fs.promises.opendir(pinnedDir)) {
         reads.directory(cur);
-        if (shouldSkipExportEntry(entry.name, relBase)) continue;
-        if (entry.isSymbolicLink()) continue;
+        seen.add(entry.name);
+        if (shouldSkipExportEntry(entry.name, relBase) || entry.isSymbolicLink()) {
+          reads.verifyEntry(cur, pinnedDir, entry.name);
+          continue;
+        }
         const abs = path.join(cur, entry.name);
         const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
@@ -357,6 +526,7 @@ async function walkTree(
             const expectedSize = expect.get(rel);
             const protectedRead = expectedSize !== undefined ? await reads.read(abs, expectedSize, true) : undefined;
             if (!protectedRead || Number(protectedRead.stat.size) !== expectedSize) {
+              reads.verifyEntry(cur, pinnedDir, entry.name);
               items.push({ rel, sha256: '', unixPermissions: 0 });
             } else {
               const { bytes: data, stat } = protectedRead;
@@ -368,9 +538,11 @@ async function walkTree(
             }
           }
           hasContent = true;
+        } else {
+          reads.verifyEntry(cur, pinnedDir, entry.name);
         }
       }
-      reads.directory(cur);
+      reads.verifyEntryCount(cur, seen.size);
       return hasContent;
     });
   await walk(dir, '');
@@ -427,10 +599,14 @@ async function collectEmptyDirs(
   const walk = async (cur: string, relBase: string): Promise<boolean> =>
     reads.withDirectory(cur, async (pinnedDir) => {
       let hasContent = false;
+      const seen = new Set<string>();
       for await (const entry of await fs.promises.opendir(pinnedDir)) {
         reads.directory(cur);
-        if (shouldSkipExportEntry(entry.name, relBase)) continue;
-        if (entry.isSymbolicLink()) continue;
+        seen.add(entry.name);
+        if (shouldSkipExportEntry(entry.name, relBase) || entry.isSymbolicLink()) {
+          reads.verifyEntry(cur, pinnedDir, entry.name);
+          continue;
+        }
         budget.entriesLeft -= 1;
         if (budget.entriesLeft < 0) throw new ExportTooLargeError();
         const abs = path.join(cur, entry.name);
@@ -439,11 +615,12 @@ async function collectEmptyDirs(
           const subHas = await walk(abs, rel);
           if (!subHas) empty.push(rel);
           hasContent = hasContent || subHas;
-        } else if (entry.isFile()) {
-          if (keep(rel)) hasContent = true;
+        } else {
+          reads.verifyEntry(cur, pinnedDir, entry.name);
+          if (entry.isFile() && keep(rel)) hasContent = true;
         }
       }
-      reads.directory(cur);
+      reads.verifyEntryCount(cur, seen.size);
       return hasContent;
     });
   await walk(dir, '');
@@ -510,23 +687,25 @@ async function withInstalledGhostContent<T>(
   const ghost = findInstalledGhostByInstanceId(deps.listInstalled(), id);
   if (!ghost) return { status: 'not_installed' };
 
-  const reads = pinnedPackage(ghost.dir, deps.reads);
+  const isNode = Boolean(ghost.manifest.node);
+  const limits: SnapshotLimits = {
+    maxEntries: isNode ? MAX_NODE_ZIP_ENTRIES : MAX_BASIC_ZIP_ENTRIES,
+    maxUncompressed: isNode ? MAX_NODE_UNCOMPRESSED_BYTES : MAX_BASIC_UNCOMPRESSED_BYTES,
+  };
+  const maxArchive = isNode ? MAX_NODE_CINDY_FILE_BYTES : MAX_BASIC_CINDY_FILE_BYTES;
+  const reads = pinnedPackage(ghost.dir, limits.maxEntries, deps.reads);
   try {
     return await reads.withDirectory(ghost.dir, async () => {
-      const isNode = Boolean(ghost.manifest.node);
-      const limits: SnapshotLimits = {
-        maxEntries: isNode ? MAX_NODE_ZIP_ENTRIES : MAX_BASIC_ZIP_ENTRIES,
-        maxUncompressed: isNode ? MAX_NODE_UNCOMPRESSED_BYTES : MAX_BASIC_UNCOMPRESSED_BYTES,
-      };
-      const maxArchive = isNode ? MAX_NODE_CINDY_FILE_BYTES : MAX_BASIC_CINDY_FILE_BYTES;
+      await reads.captureTree();
       const snapshot = await snapshotPackage(ghost.dir, limits, reads);
       if (snapshot === 'too_large') return { status: 'error', code: 'too_large' };
       if (!snapshot) return { status: 'error', code: 'read_failed' };
       const result = await consume({ ghost, snapshot, maxEntries: limits.maxEntries, maxArchive });
-      reads.verify();
+      await reads.verify();
       return result;
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof ExportTooLargeError) return { status: 'error', code: 'too_large' };
     return { status: 'error', code: 'read_failed' };
   } finally { reads.close(); }
 }

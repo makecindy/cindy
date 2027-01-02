@@ -88,7 +88,8 @@ export class AgentNetSocket extends PortableSocket {
         const client = activeClient as AgentNetClient;
         options.assertCurrent?.();
         let ciphertext = '';
-        for (const payload of notificationCandidates(input)) {
+        const envelope = { networkId: client.certificate.networkId, from: client.identity.deviceId, to: recipient.certificate.deviceId };
+        for (const payload of notificationCandidates(input, envelope)) {
           try {
             ciphertext = sealNotification(client.rootPublicKey, client.certificate.networkId, client.identity, recipient, payload);
             break;

@@ -7,6 +7,7 @@ import type {
 } from '@cindy/device-link';
 
 export const REMOTE_VIEWER = {
+  PREPARE: 'remote-desktop-viewer:prepare',
   OPEN: 'remote-desktop-viewer:open',
   STATE: 'remote-desktop-viewer:state',
   REQUEST: 'remote-desktop-viewer:request',
