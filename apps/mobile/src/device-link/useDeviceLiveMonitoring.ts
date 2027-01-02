@@ -287,9 +287,14 @@ export function useSingleDeviceLiveMonitoring(
     if (allRows && allRows.length > 0) {
       const devices = allRows.map((row) => row.device);
       syncMobileWolOnlineDevices(devices, { loaded: true });
-      syncMobileRemoteDesktopPeers(devices, { loaded: true });
+      syncMobileRemoteDesktopPeers(
+        device
+          ? devices.map((item) => (item.deviceId === device.deviceId ? device : item))
+          : devices,
+        { loaded: true },
+      );
     }
-  }, [allRows]);
+  }, [allRows, device]);
 
   const activeOnline = focused && foreground && link.status === 'online';
   const activeOnlineRef = useRef(activeOnline);

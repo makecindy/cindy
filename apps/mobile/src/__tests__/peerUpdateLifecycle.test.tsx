@@ -143,13 +143,19 @@ const device = {
 let root: ReturnType<typeof createRoot>;
 let result: ReturnType<typeof useSingleDeviceLiveMonitoring>;
 
-function Probe({ focused }: { focused: boolean }) {
-  result = useSingleDeviceLiveMonitoring(device, true, focused);
+function Probe({
+  focused,
+  allRows,
+}: {
+  focused: boolean;
+  allRows?: Parameters<typeof useSingleDeviceLiveMonitoring>[3];
+}) {
+  result = useSingleDeviceLiveMonitoring(device, true, focused, allRows);
   return null;
 }
 
-async function render(focused = true) {
-  await act(async () => root.render(createElement(Probe, { focused })));
+async function render(focused = true, allRows?: Parameters<typeof useSingleDeviceLiveMonitoring>[3]) {
+  await act(async () => root.render(createElement(Probe, { focused, allRows })));
 }
 
 beforeEach(() => {
@@ -756,4 +762,30 @@ it('revalidates a disabled peer when returning to the detail page within the 15s
     await vi.advanceTimersByTimeAsync(15_000);
   });
   expect(sessionProbes).toBe(3);
+});
+
+it('keeps an in-flight remote desktop probe when directory rows lag behind a presence-overridden online device', async () => {
+  let resolveSessions!: (reply: unknown) => void;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      return new Promise((resolve) => {
+        resolveSessions = resolve;
+      });
+    }
+    return null;
+  });
+
+  const staleDirectoryRows = [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+    typeof useSingleDeviceLiveMonitoring
+  >[3];
+  await render(true, staleDirectoryRows);
+  expect(resolveSessions).toBeTypeOf('function');
+
+  await render(true, [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+    typeof useSingleDeviceLiveMonitoring
+  >[3]);
+  await act(async () => {
+    resolveSessions({ version: 1, sessions: [] });
+  });
+  expect(result.remoteSessionEntry?.kind).toBe('ready');
 });
