@@ -137,6 +137,26 @@ describe('projectLiveView', () => {
   });
 });
 
+describe('canvas mirroring', () => {
+  it('clears the mirrored canvas before every repaint so transparent frames do not stack', async () => {
+    const { host, view } = createDocuments('<canvas width="4" height="3"></canvas>');
+    const calls: string[] = [];
+    const context = {
+      clearRect: vi.fn(() => calls.push('clearRect')),
+      drawImage: vi.fn(() => calls.push('drawImage')),
+    };
+    const canvasPrototype = Object.getPrototypeOf(view.createElement('canvas'));
+    vi.spyOn(canvasPrototype, 'getContext').mockReturnValue(context);
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(240);
+    expect(context.drawImage.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(context.clearRect).toHaveBeenCalledWith(0, 0, 4, 3);
+    expect(calls.length % 2).toBe(0);
+    calls.forEach((call, index) => expect(call).toBe(index % 2 === 0 ? 'clearRect' : 'drawImage'));
+  });
+});
+
 function webviewFixture(
   content = '<div data-browser-tab-slot="b"></div><div data-browser-tab-slot="a"></div>' +
     '<div data-pool-tab-id="a" data-pool-presentation="visible">' +
