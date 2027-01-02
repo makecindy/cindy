@@ -3605,6 +3605,9 @@ class McpHttpClient {
       signal,
     );
     if (msg.error) {
+      if (method === 'tools/list' && msg.error.code === -32603 && msg.error.message === 'MCP_TOOL_SCHEMA_INVALID') {
+        throw new McpBridgeError('MCP tools/list returned an invalid tool schema');
+      }
       const invalidParams = msg.error.code === -32602;
       throw new McpBridgeError('MCP ' + method + (invalidParams ? ' rejected invalid parameters' : ' returned an error'), invalidParams);
     }
