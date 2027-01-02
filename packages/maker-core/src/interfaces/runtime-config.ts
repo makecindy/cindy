@@ -5,6 +5,7 @@ export interface BehaviorFlagsContext {
   credentialMode?: AgentCredentialMode;
   sessionProviderId?: string | null;
   spawnMode?: 'local' | 'remote';
+  claudeConfigDir?: string;
 }
 
 export interface AgentRuntimeConfig {
@@ -16,6 +17,7 @@ export interface AgentRuntimeConfig {
 
   behaviorFlags?: Record<string, string> | ((ctx: BehaviorFlagsContext) => Record<string, string>);
   resolveClaudeToolSearch?: (ctx: BehaviorFlagsContext) => Promise<string>;
+  resolveClaudeArtifact?: (ctx: BehaviorFlagsContext) => Promise<string>;
 
   needsClaudeMidConversationSystemFallback?: (opts: {
     sessionId?: string;

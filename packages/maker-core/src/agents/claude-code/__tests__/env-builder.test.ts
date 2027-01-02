@@ -1045,6 +1045,81 @@ describe('buildClaudeEnv', () => {
         process.off('unhandledRejection', onUnhandled);
       }
     });
+
+    it('overrides shell-inherited CLAUDE_CODE_ARTIFACT with default-off while respecting resolveClaudeArtifact and configDir', async () => {
+      const originalArtifact = process.env.CLAUDE_CODE_ARTIFACT;
+      process.env.CLAUDE_CODE_ARTIFACT = '1';
+      try {
+        const defaultOff = await buildClaudeEnv(
+          createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-test' }),
+          {
+            behaviorFlags: { CLAUDE_CODE_ARTIFACT: '0' },
+            resolveClaudeArtifact: async () => '0',
+          },
+          { mode: 'local', credentialMode: 'gateway-key' },
+        );
+        expect(defaultOff.CLAUDE_CODE_ARTIFACT).toBe('0');
+
+        const resolveClaudeArtifact = vi.fn(async (ctx: { claudeConfigDir?: string }) =>
+          ctx.claudeConfigDir === '/tmp/isolated-claude-account' ? '1' : '0',
+        );
+        const isolatedAccountEnv = await buildClaudeEnv(
+          createAuthAdapter({ CLAUDE_CONFIG_DIR: '/tmp/isolated-claude-account' }),
+          {
+            behaviorFlags: { CLAUDE_CODE_ARTIFACT: '0' },
+            resolveClaudeArtifact,
+          },
+          {
+            mode: 'local',
+            nativeCliAuth: true,
+            nativeSubscriptionAccount: {
+              id: 'acct-work',
+              configDir: '/tmp/isolated-claude-account',
+              defaultProfile: false,
+              assertCurrent: () => {},
+              readState: async () => ({ authenticated: true }),
+            },
+          },
+        );
+        expect(isolatedAccountEnv.CLAUDE_CODE_ARTIFACT).toBe('1');
+        expect(resolveClaudeArtifact).toHaveBeenCalledTimes(1);
+        expect(resolveClaudeArtifact).toHaveBeenCalledWith(
+          expect.objectContaining({
+            spawnMode: 'local',
+            claudeConfigDir: '/tmp/isolated-claude-account',
+          }),
+        );
+
+        const dynamicConfigDirResolver = vi.fn(async (ctx: { claudeConfigDir?: string }) =>
+          ctx.claudeConfigDir === '/tmp/dynamic-claude-account' ? 'true' : '0',
+        );
+        const dynamicEnv = await buildClaudeEnv(
+          createAuthAdapter({ CLAUDE_CONFIG_DIR: '/tmp/dynamic-claude-account' }),
+          {
+            behaviorFlags: { CLAUDE_CODE_ARTIFACT: '0' },
+            resolveClaudeArtifact: dynamicConfigDirResolver,
+          },
+          { mode: 'local', nativeCliAuth: true },
+        );
+        expect(dynamicEnv.CLAUDE_CODE_ARTIFACT).toBe('true');
+        expect(dynamicConfigDirResolver).toHaveBeenCalledTimes(2);
+
+        const restrictedResolver = vi.fn(async () => '1');
+        const restrictedEnv = await buildClaudeEnv(
+          createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-test' }),
+          {
+            behaviorFlags: { CLAUDE_CODE_ARTIFACT: '0' },
+            resolveClaudeArtifact: restrictedResolver,
+          },
+          { mode: 'local', allowUserSettingsOverride: false },
+        );
+        expect(restrictedEnv.CLAUDE_CODE_ARTIFACT).toBe('0');
+        expect(restrictedResolver).not.toHaveBeenCalled();
+      } finally {
+        if (originalArtifact === undefined) delete process.env.CLAUDE_CODE_ARTIFACT;
+        else process.env.CLAUDE_CODE_ARTIFACT = originalArtifact;
+      }
+    });
   });
 });
 

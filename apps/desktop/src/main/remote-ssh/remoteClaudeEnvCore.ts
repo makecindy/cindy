@@ -8,6 +8,7 @@ export function remoteClaudeEnv(apiKey: string | null, baseUrl: string): Record<
     CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
     ENABLE_TOOL_SEARCH: 'true',
     CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+    CLAUDE_CODE_ARTIFACT: '0',
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     OTEL_SDK_DISABLED: 'true',

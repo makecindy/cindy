@@ -256,6 +256,8 @@ test('every engine the Host assembles gets the desktop runtime config: product p
   assert.equal(claudeFlags.CLAUDE_CODE_ATTRIBUTION_HEADER, '0');
   assert.ok('ENABLE_TOOL_SEARCH' in claudeFlags);
   assert.equal(claudeFlags.CLAUDE_CODE_ENABLE_TODO_TOOLS, '1');
+  assert.equal(claudeFlags.CLAUDE_CODE_ARTIFACT, '0');
+  assert.equal(typeof claude.resolveClaudeArtifact, 'function');
   assert.equal(claude.autoCompactThresholdPct, undefined);
   assert.equal(pi.piAutoCompactThresholdPct, undefined);
   assert.equal(typeof claude.shouldHandoffAfterContextAssessment, 'function');
