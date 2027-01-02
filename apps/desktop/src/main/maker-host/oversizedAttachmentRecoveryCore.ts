@@ -10,6 +10,7 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions, mediaRefs } from '../localDb/schema.js';
 import { addRef, removeRefById } from '../cindy-media/ledger.js';
 import { createLogger } from '../logger.js';
+import { mediaTurn } from './priorMediaCore.js';
 import { attachmentMimeType, hostedAttachmentPreservation, type PreserveAttachment, type PreserveAttachmentBatch } from './attachmentPreservation.js';
 
 
@@ -21,6 +22,20 @@ export function createAttachmentRecoveryService(ports: {
 }) {
 const { getUserDataDir } = ports;
 const log = createLogger('request-size-control');
+const lastFallback = new Map<string, number>();
+
+function warnPriorMediaFallback(stage: 'preserve' | 'validate', error: unknown) {
+  const raw = error instanceof Error && 'code' in error ? error.code : undefined;
+  const code = typeof raw === 'string' && ['EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO'].includes(raw)
+    ? raw : 'PRIOR_MEDIA_FAILED';
+  const key = stage + '/' + code;
+  const now = Date.now();
+  const last = lastFallback.get(key);
+  if (last !== undefined && now - last < 60_000) return;
+  lastFallback.set(key, now);
+  log.warn('prior media fallback', { stage, code });
+}
+
 const { blobUrl, extForMime, resolveSafe, ingestMedia, captureMediaRefCompensationScope, withMediaRefCompensation } = ports.media;
 
 
@@ -211,9 +226,14 @@ function createRequestSizeController(
       const observer: RequestSizeControlObserver = value => { controlDiagnostics = value; };
       const overBudget = body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)
         && policy.allowRemoval !== false && controller.enabled?.() !== false;
-      if (!hasRequestMediaMarkers(body, format === 'responses' && overBudget)) {
+      const headers = policy.context?.headers ?? {};
+      const track = format === 'responses' && policy.allowRemoval === true && controller.enabled?.()
+        && !!process.env.CINDY_FEISHU_PRIOR_MEDIA_LANE && !policy.reason?.startsWith('retry:')
+        && /\/responses(?:\?|$)/.test(policy.context?.url ?? '');
+      const markers = hasRequestMediaMarkers(body, format === 'responses' && overBudget);
+      if (!markers) {
         if (overBudget) throw new Error('REQUEST_TEXT_TOO_LARGE');
-        return null;
+        if (!track || !hasRequestMediaMarkers(body, true)) return null;
       }
       let imageCount = 0;
       const countingPreprocessor: InlineImagePreprocessor = {
@@ -263,7 +283,9 @@ function createRequestSizeController(
         return result;
       };
       try {
-        const hostedId = resolveSession(policy.context?.headers ?? {});
+        const hostedId = resolveSession(headers);
+        const live = track && hostedId ? mediaTurn(hostedId, headers) : undefined;
+        if (!markers && !live) return null;
         const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
         if (hosted) return await hosted(policy.signal, preserve => controlRequestSize(
           body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
@@ -271,23 +293,57 @@ function createRequestSizeController(
         const snapshot = getCurrentDbClientSnapshot();
         if (!snapshot) return await compressOnly('no-db');
         const db = snapshot.client.drizzle;
-        const sessionId = resolveSession(policy.context?.headers ?? {});
+        const sessionId = hostedId;
         if (!sessionId || !/^[\w-]+$/.test(sessionId)) return await compressOnly('no-session');
-        const session = await db.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
+        const readSession = () => db.select({
+          feishuBotAppId: sessions.feishuBotAppId, feishuOpenId: sessions.feishuOpenId,
+          status: sessions.status, remoteHostId: sessions.remoteHostId, source: sessions.source,
+          parentSessionId: sessions.parentSessionId, sdkSessionId: sessions.sdkSessionId, agentKind: sessions.agentKind,
+          activeTurnStartedAt: sessions.activeTurnStartedAt, lastTurnEndedAt: sessions.lastTurnEndedAt,
+        }).from(sessions).where(eq(sessions.id, sessionId)).get();
+        const turnSession = live ? await readSession() : undefined;
+        const session = live ? turnSession : await db.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
           .from(sessions).where(eq(sessions.id, sessionId)).get();
         if (!session || session.status === 'deleted') return await compressOnly('session-missing');
         if (session.remoteHostId) return await compressOnly('remote-session');
+        const proof = turnSession ? live?.bind(snapshot, turnSession) : undefined;
+        if (!markers && !proof) return null;
         const scope = captureMediaRefCompensationScope();
         const assertCurrent = () => {
           policy.signal.throwIfAborted();
           scope.assertStillValid();
-          if (getCurrentDbClientSnapshot() !== snapshot || resolveSession(policy.context?.headers ?? {}) !== sessionId) {
+          if (getCurrentDbClientSnapshot() !== snapshot || resolveSession(headers) !== sessionId || (proof && !live?.current())) {
             throw new Error('Attachment recovery owner changed');
           }
         };
-        return await attachmentPreservation(sessionId, assertCurrent)(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
-        ));
+        let stage: 'preserve' | 'validate' = 'preserve';
+        const run = (project: boolean) => attachmentPreservation(sessionId, assertCurrent)(policy.signal, async preserve => {
+          const result = await controlRequestSize(body, format, {
+            ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor,
+            priorMedia: project && proof ? { sharedPrefix: proof.sharedPrefix, find: preserve.find } : undefined,
+          }, preserve, observer);
+          if (project && proof?.projecting) {
+            stage = 'validate';
+            proof.validate(await readSession());
+            stage = 'preserve';
+          }
+          return result;
+        });
+        if (!proof) return await run(false);
+        try {
+          const result = await run(true);
+          stage = 'validate';
+          assertCurrent();
+          proof.validate(await readSession());
+          assertCurrent();
+          proof.commit();
+          return result;
+        } catch (error) {
+          assertCurrent();
+          if (!proof.projecting) throw error;
+          warnPriorMediaFallback(stage, error);
+          return markers ? await run(false) : null;
+        }
       } catch (error) {
         if (error instanceof Error && error.message === 'REQUEST_TEXT_TOO_LARGE') throw error;
         await skipped('error', error);

@@ -60,6 +60,10 @@ export interface RequestSizePolicy {
   reason?: string;
   allowRemoval?: boolean;
   parsedBody?: unknown;
+  priorMedia?: {
+    sharedPrefix: (items: readonly string[], latestUser: number) => number;
+    find?: (hash: string, mimeType: string) => Promise<string | null>;
+  };
 }
 
 export type RequestSizeControlStage = 'media_scan' | 'rewrite' | 'serialize' | 'json_parse' | 'output_too_large';
@@ -241,14 +245,19 @@ interface MediaCandidate {
   textType: 'text' | 'input_text';
   assistantCount: number;
   audio: boolean;
+  priorEligible?: boolean;
   preserveDimensions?: boolean;
   path: Array<string | number>;
 }
+
+const MAX_HISTORY_ITEMS = 4096;
 
 interface ScannedFormatResult {
   candidates: MediaCandidate[];
   assistantCount: number;
   latestUserInput: number;
+  items?: Array<{ start: number; end: number }>;
+  incremental?: boolean;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -351,7 +360,9 @@ class BufferJsonMediaScanner {
   private latestUserInput = -1;
   private readonly len: number;
 
-  constructor(private readonly buf: Buffer) {
+  private items?: ScannedFormatResult['items'];
+
+  constructor(private readonly buf: Buffer, private readonly trackHistory = false) {
     this.len = buf.length;
   }
 
@@ -388,13 +399,20 @@ class BufferJsonMediaScanner {
       const keyRange = this.readStringRange();
       this.ws();
       if (this.offset >= this.len || this.buf[this.offset++] !== 0x3a) throw new Error('invalid JSON object');
-      const key = this.decodeKeyIfShort(keyRange, 8);
+      const key = this.decodeKeyIfShort(keyRange, this.trackHistory ? 20 : 8);
+      if (this.trackHistory && (key === 'previous_response_id' || key === 'conversation')) {
+        results.get('responses')!.incremental = true;
+      }
       if (wantInput && key === 'input') {
         const entry = results.get('responses')!;
         entry.candidates.length = 0;
         entry.assistantCount = 0;
         const state = { count: 0 };
         this.latestUserInput = -1;
+        if (this.trackHistory) {
+          if (entry.items) entry.incremental = true;
+          this.items = entry.items = [];
+        }
         pathStack.push('input');
         this.scanTopArray('responses', entry.candidates, state, pathStack);
         pathStack.pop();
@@ -464,7 +482,10 @@ class BufferJsonMediaScanner {
     let index = 0;
     while (this.offset < this.len) {
       pathStack.push(index);
+      if (this.items) this.ws();
+      const start = this.offset;
       this.walkValue(format, out, assistants, pathStack);
+      if (this.items && this.items.length <= MAX_HISTORY_ITEMS) this.items.push({ start, end: this.offset });
       pathStack.pop();
       index++;
       this.ws();
@@ -615,6 +636,7 @@ class BufferJsonMediaScanner {
       const audioContainer = isResponsesToolOutput ? 'output' : isUserMessage ? 'content' : undefined;
       let kept = occurrenceStartIdx;
       for (let i = occurrenceStartIdx; i < out.length; i++) {
+        if (this.items && out[i].path[2] !== audioContainer) out[i].priorEligible = false;
         if (!out[i].audio || out[i].path[2] === audioContainer) out[kept++] = out[i];
       }
       out.length = kept;
@@ -659,6 +681,8 @@ class BufferJsonMediaScanner {
           valueEnd: sourceRange.end,
           ...candidate,
           audio,
+          priorEligible: !!this.items && pathStack.length === 4 && typeof pathStack[3] === 'number'
+            && (audio || (objectType === 'input_image' && isImageMimeType(candidate.mimeType))),
           assistantCount: assistantCountBefore + (isAssistant ? 1 : 0),
           path: pathStack.slice(),
         };
@@ -1083,12 +1107,13 @@ export async function controlRequestSize(
   observer?: RequestSizeControlObserver,
 ): Promise<RequestSizeResult | null> {
   const disableRemoval = policy.allowRemoval === false;
+  const history = !disableRemoval && format === 'responses' ? policy.priorMedia : undefined;
   const trigger = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER;
   const target = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.targetBytes ?? DEFAULT_REQUEST_SIZE_TARGET;
   const familyPolicy = disableRemoval ? undefined : policy.triggerImages === undefined ? familyLimit(policy.modelFamily)
     : { trigger: policy.triggerImages, keep: policy.targetImages ?? Math.floor(policy.triggerImages * 0.44) };
   const quickLimit = Math.min(trigger, DEFAULT_QUICK_PATH_BYTES);
-  if (body.length <= quickLimit && !hasRequestMediaMarkers(body, false)) return null;
+  if (body.length <= quickLimit && !hasRequestMediaMarkers(body, !!history)) return null;
 
   const diagnostics: RequestSizeControlDiagnostics = {
     originalBytes: body.length,
@@ -1114,7 +1139,7 @@ export async function controlRequestSize(
   report({ stage: 'media_scan' });
   let scanned: ScannedFormatResult;
   try {
-    scanned = new BufferJsonMediaScanner(body).scan([format]).get(format)!;
+    scanned = new BufferJsonMediaScanner(body, !!history).scan([format]).get(format)!;
   } catch (error) {
     return fail(error, 'media_scan', { rawJsonParseable: false });
   }
@@ -1152,9 +1177,30 @@ export async function controlRequestSize(
   const route = policy.route ?? {};
   const signal = policy.signal ?? new AbortController().signal;
 
+  const prior = new Set<MediaCandidate>();
+  let priorImages = 0;
+  if (history && !scanned.incremental && scanned.items && scanned.items.length <= MAX_HISTORY_ITEMS && scanned.latestUserInput >= 0) {
+    const digests: string[] = [];
+    for (const item of scanned.items) {
+      signal.throwIfAborted();
+      digests.push(await sha256HexChunked(body.subarray(item.start, item.end)));
+    }
+    const count = Math.min(history.sharedPrefix(digests, scanned.latestUserInput), scanned.latestUserInput);
+    for (const candidate of rawCandidates) {
+      const index = candidate.path[1];
+      if (!candidate.priorEligible || typeof index !== 'number' || index >= count) continue;
+      if (candidate.rawBuf.length % 4 === 0 && isStrictBase64Buffer(candidate.rawBuf, false)) prior.add(candidate);
+    }
+  }
+
   for (const candidate of rawCandidates) {
     policy.signal?.throwIfAborted();
     await maybeYield();
+    if (prior.has(candidate)) {
+      if (!candidate.audio) priorImages++;
+      occurrences.push(candidate);
+      continue;
+    }
     if (!isImageMimeType(candidate.mimeType)) {
       if (!isStrictBase64Buffer(candidate.rawBuf, candidate.allowEmpty)) continue;
       occurrences.push(candidate);
@@ -1287,7 +1333,10 @@ export async function controlRequestSize(
     const item = prepared.get(index);
     const bytesToPreserve = item?.bytes ?? decodeBase64Buffer(occurrence.rawBuf);
     const mimeType = item?.mimeType ?? occurrence.mimeType;
-    const localPath = await preserve(bytesToPreserve, mimeType, index);
+    const existing = prior.has(occurrence) && history?.find
+      ? await history.find(await sha256HexChunked(bytesToPreserve), mimeType) : null;
+    const localPath = existing ?? await preserve(bytesToPreserve, mimeType, index);
+    if (prior.has(occurrence) && !localPath) throw new Error('Attachment unavailable');
     const replacement: Record<string, unknown> = {
       type: occurrence.textType,
       text: replacementText(localPath, occurrence.assistantCount < assistantCount, occurrence.audio),
@@ -1323,8 +1372,8 @@ export async function controlRequestSize(
     prefixBytes += (occurrence.byteStart - prefixEnd) + inlineBytes[index];
     prefixEnd = occurrence.byteEnd;
     const image = prepared.get(index);
-    if (image) retainedImageCount++;
-    if (!disableRemoval && policy.singleImageMaxBytes !== undefined && image && image.byteLength > policy.singleImageMaxBytes) {
+    if (isImageMimeType(occurrence.mimeType)) retainedImageCount++;
+    if (prior.has(occurrence) || (!disableRemoval && policy.singleImageMaxBytes !== undefined && image && image.byteLength > policy.singleImageMaxBytes)) {
       await omitMedia(index, occurrence.assistantCount);
     } else retained.push(index);
     await compactPrefix(occurrence.assistantCount);
@@ -1340,7 +1389,7 @@ export async function controlRequestSize(
   }
   if (rewrites.size === 0) {
     report({ processedBytes: null, processedSha256: null });
-    observer?.({ ...diagnostics, imageCount: prepared.size, removedImages });
+    observer?.({ ...diagnostics, imageCount: prepared.size + priorImages, removedImages });
     return null;
   }
 
@@ -1398,7 +1447,7 @@ export async function controlRequestSize(
     rawJsonParseable: diagnostics.rawJsonParseable ?? true,
     processedBytes: result.length,
     processedSha256,
-    imageCount: prepared.size,
+    imageCount: prepared.size + priorImages,
     removedImages,
   };
   observer?.({ ...finishedDiagnostics });
@@ -1409,8 +1458,8 @@ export async function controlRequestSize(
     originalBytes: body.length,
     bytes: result.length,
     removedImages,
-    imageCount: prepared.size,
-    reason: policy.reason ?? (removed.size ? 'budget' : 'preprocessed'),
+    imageCount: prepared.size + priorImages,
+    reason: policy.reason ?? (prior.size ? 'prior-media' : removed.size ? 'budget' : 'preprocessed'),
     diagnostics: finishedDiagnostics,
   };
   } catch (error) {

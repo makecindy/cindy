@@ -1,3 +1,4 @@
+import { readChannelToolScope } from './channelToolScope.js';
 import type { GroupHistorySearchLane } from './groupHistorySearch';
 
 export type GroupHistoryAccessLevel = 'lane' | 'owner';
@@ -56,6 +57,19 @@ export function readGroupHistoryAccess(args: {
   const active = activeBySession.get(args.sessionId);
   if (!active || active.sessionInstanceId !== args.sessionInstanceId) return null;
   return active.scope;
+}
+
+export function activeFeishuGroupTurn(sessionId: string, appId: string, chatId: string) {
+  const active = activeBySession.get(sessionId);
+  const lane = active?.scope.lane;
+  if (!active || active.scope.access !== 'lane' || !lane || lane.provider !== 'feishu-personal:' + appId
+    || lane.chatId !== chatId) return;
+  const instance = { sessionId, sessionInstanceId: active.sessionInstanceId };
+  const scope = readChannelToolScope(instance);
+  if (scope?.channel !== 'feishu' || scope.companion || scope.chatKind !== 'group' || scope.botId !== appId
+    || scope.chatId !== chatId || scope.threadId !== lane.threadId || !scope.assertCurrent) return;
+  const current = () => activeBySession.get(sessionId) === active && readChannelToolScope(instance) === scope;
+  return { token: active.token, topic: lane.threadId, userId: scope.laneUserId, current, assertConnected: scope.assertCurrent };
 }
 
 export function resetGroupHistoryAccessForTests(): void {
