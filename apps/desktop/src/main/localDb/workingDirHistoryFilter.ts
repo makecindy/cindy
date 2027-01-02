@@ -13,7 +13,10 @@ const isWindowsDrivePath = (dir: string): boolean =>
 export function historyWorkingDirKey(raw: string | null | undefined): string | null {
   const normalized = normalizeWorkingDirForStorage(raw);
   return normalized && isWindowsDrivePath(normalized)
-    ? normalized.replace(/[^/]+/g, (segment) => `${segment.toLowerCase()}\0${segment.toUpperCase()}`)
+    ? normalized.replace(/[^/]+/g, (segment) => JSON.stringify(Array.from(segment, (ch) => {
+        const upper = ch.toUpperCase();
+        return upper.length === 1 ? upper : ch;
+      })))
     : normalized;
 }
 

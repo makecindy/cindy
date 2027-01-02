@@ -470,6 +470,35 @@ describe('Windows drive-letter case-insensitive history matching', () => {
     expect(ascPage.items[0]!.workingDir).toBe('D:/Users/Alice/Repo');
   });
 
+  it('matches spellings whose lowercase forms differ but Windows uppercase forms are identical', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const db = useDb();
+    insertSession(db, 'upper', 'D:/Projects/ISIK', 1_000);
+    insertSession(db, 'lower', 'd:\\projects\\\u0131s\u0131k', 2_000, 'codex');
+    insertSession(db, 'other', 'D:/Projects/ISIK2', 3_000);
+
+    expect((await resolveStoredWorkingDirCandidates('D:/Projects/ISIK')).sort()).toEqual(
+      ['D:/Projects/ISIK', 'd:\\projects\\\u0131s\u0131k'].sort(),
+    );
+
+    const workdirs = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
+    expect(workdirs.items).toMatchObject([
+      { workingDir: 'D:/Projects/ISIK2', sessionCount: 1 },
+      { workingDir: 'd:/projects/\u0131s\u0131k', sessionCount: 2, firstSessionAt: 1_000, lastSessionAt: 2_000 },
+    ]);
+    const sessions = await listSessionsForHistory({
+      workdir: 'D:/Projects/ISIK',
+      fromMs: null,
+      toMs: null,
+      agentKind: null,
+      includeDeleted: false,
+      limit: 10,
+      cursor: null,
+      order: 'desc',
+    });
+    expect(sessions.items.map((s) => s.id).sort()).toEqual(['lower', 'upper']);
+  });
+
   it('keeps managed Windows dialogues out of project groups and resolves only the exact child', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     vi.spyOn(dialogueWorkspaceSettings, 'dialogueWorkspaceRoots').mockReturnValue(['D:\\Dialogues']);
