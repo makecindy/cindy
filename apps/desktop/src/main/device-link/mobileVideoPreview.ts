@@ -126,15 +126,22 @@ async function movieDuration(file: FileHandle, size: number) {
   return 0;
 }
 
+type TranscodeResult =
+  | { status: 'encoded'; bytes: Buffer; quality: Quality }
+  | { status: 'ineligible' }
+  | { status: 'failed' };
+
 async function transcode(
   file: FileHandle,
   size: number,
   quality: Quality,
   encoder: Encoder,
   allowCompactFallback = true,
-): Promise<{ bytes: Buffer; quality: Quality } | undefined> {
+): Promise<TranscodeResult> {
   const duration = await movieDuration(file, size);
-  if (!(duration >= 3 && duration <= 150) || size * 8 / duration < (quality === 'compact' ? 650_000 : 1_600_000)) return;
+  if (!(duration >= 3 && duration <= 150) || size * 8 / duration < (quality === 'compact' ? 650_000 : 1_600_000)) {
+    return { status: 'ineligible' };
+  }
   const startedAt = performance.now();
   const dir = await mkdtemp(join(tmpdir(), 'cindy-playback-'));
   try {
@@ -144,7 +151,7 @@ async function transcode(
       const chunk = Buffer.alloc(COPY_CHUNK_BYTES);
       for (let pos = 0; pos < size;) {
         const read = await file.read(chunk, 0, Math.min(size - pos, chunk.length), pos);
-        if (!read.bytesRead) return;
+        if (!read.bytesRead) return { status: 'failed' };
         await copy.writeFile(chunk.subarray(0, read.bytesRead));
         pos += read.bytesRead;
       }
@@ -174,15 +181,15 @@ async function transcode(
       return await readFile(output);
     };
     const primary = await attempt(quality, PRIMARY_ENCODE_TIMEOUT_MS);
-    if (primary) return { bytes: primary, quality };
+    if (primary) return { status: 'encoded', bytes: primary, quality };
     if (quality === 'mobile' && allowCompactFallback) {
       const remaining = TOTAL_TRANSCODE_BUDGET_MS - (performance.now() - startedAt);
       if (remaining >= FALLBACK_MIN_BUDGET_MS) {
         const fallback = await attempt('compact', Math.floor(remaining));
-        if (fallback) return { bytes: fallback, quality: 'compact' };
+        if (fallback) return { status: 'encoded', bytes: fallback, quality: 'compact' };
       }
     }
-    return;
+    return { status: 'failed' };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -212,8 +219,10 @@ export function createVideoPreviewCache(encoder: Encoder | undefined) {
     }
     const prepare = async (): Promise<Preview | undefined> => {
       const compactKey = JSON.stringify([scope, version, 'compact']);
-      const encoded = await transcode(file, size, quality, encoder, !cache.has(compactKey)).catch(() => undefined);
-      if (!encoded) {
+      const result = await transcode(file, size, quality, encoder, !cache.has(compactKey))
+        .catch((): TranscodeResult => ({ status: 'failed' }));
+      if (result.status === 'ineligible') return;
+      if (result.status === 'failed') {
         if (quality === 'mobile') {
           const cachedCompact = cache.get(compactKey);
           if (cachedCompact) {
@@ -226,6 +235,7 @@ export function createVideoPreviewCache(encoder: Encoder | undefined) {
         }
         return;
       }
+      const encoded = result;
       if ((await readFileVersion(file, path, await file.stat(), sourceVersion)).version !== version)
         throw new Error('FILE_PEER_CHANGED');
       const actualKey = JSON.stringify([scope, version, encoded.quality]);
