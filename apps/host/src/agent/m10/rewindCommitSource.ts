@@ -98,7 +98,7 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
     AND role IN ('user','assistant','tool_use','tool_result','thinking','agent_switch','context_rebuild')
-    ORDER BY created_at, rowid`).all(session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & {
+    ORDER BY created_at, id`).all(session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & {
       id: string;
       clientId: string;
       boundaryConsumed: number;

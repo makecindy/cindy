@@ -356,6 +356,7 @@ test('failed compensation before dispatch blocks both retry modes', async t => {
 test('readTimeline breaks same-millisecond created_at ties by id like tx.ts under slow-disk drain', async t => {
   const slowGate = Promise.withResolvers<void>();
   const f = await fixture(t, 'normal', {
+    tailTurnsToDrop: 2,
     ids: ['later-turn', 'q', 'reply'],
     onDrainAsync: () => slowGate.promise,
   });
