@@ -465,8 +465,11 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
       isRemoteAllowed: providerId => activeSources.isRemoteProviderInvocationAllowed(providerId),
       readGroup: providerId => storage.groups.readProviderGroup(providerId),
-      acceptReportedUsage: (controller, report, admit) => (activeSources.partyUsage?.()
-        ?? throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot record usage reports from linked computers yet')).acceptReport(controller, report, admit),
+      ...(activeSources.partyUsage ? {
+        canAcceptReportedUsage: () => activeSources.partyUsage?.() != null,
+        acceptReportedUsage: (controller, report, admit) => (activeSources.partyUsage?.()
+          ?? throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot record usage reports from linked computers yet')).acceptReport(controller, report, admit),
+      } : {}),
       ...(activePool ? { readBoundSubscriptionBelowReserve: activePool.readBoundSubscriptionBelowReserve } : {}),
       readLocalReservePercent: readHostProviderShareReserve,
       continuity: activeContinuity,

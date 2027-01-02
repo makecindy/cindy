@@ -37,6 +37,7 @@ export interface HostProviderGroupRemoteSources {
   isRemoteAllowed(providerId: string): boolean;
   readGroup(providerId: string): ProviderGroupConfig | null;
   acceptReportedUsage?: ProviderGroupInboundSources['acceptReportedUsage'];
+  canAcceptReportedUsage?(): boolean;
   readBoundSubscriptionBelowReserve?: HostReadBoundSubscriptionBelowReserve;
   readLocalReservePercent: (providerId: string) => number;
   readonly continuity?: Pick<ProviderGroupInboundSources, 'prepareContinuity' | 'continuity' | 'runningTurns'>;
@@ -122,8 +123,14 @@ export function createHostProviderGroupRemoteSource(sources: HostProviderGroupRe
       scope: () => bundle.runtime.ownerScope(),
       now: () => Date.now(),
       ...(sources.acceptReportedUsage ? {
-        acceptReportedUsage: (controller, report, admit) =>
-          markCommitted(sources.acceptReportedUsage!(controller, report, admit), applied => applied === true),
+        get acceptReportedUsage() {
+          if (sources.canAcceptReportedUsage && !sources.canAcceptReportedUsage()) return undefined;
+          return (
+            controller: string,
+            report: Parameters<NonNullable<ProviderGroupInboundSources['acceptReportedUsage']>>[1],
+            admit: () => void,
+          ) => markCommitted(sources.acceptReportedUsage!(controller, report, admit), applied => applied === true);
+        },
       } : {}),
       ...(sources.readBoundSubscriptionBelowReserve ? { readBoundReserve: readBoundReserve(sources.readBoundSubscriptionBelowReserve) } : {}),
       readLocalReservePercent: providerId => sources.readLocalReservePercent(providerId),
