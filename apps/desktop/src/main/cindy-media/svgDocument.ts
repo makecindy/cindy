@@ -7,7 +7,7 @@ export const DECLARED_SVG_PROBE_BYTES = 64 * 1024;
 const NO_SCRIPTS_OR_NETWORK = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const SKIPPED = [['<?', '?>'], ['<!--', '-->'], ['<!', '>']] as const;
 const PLAIN_ROOT = /^<svg[\s/>]/;
-const DECLARED_ROOT = /^<(?:[A-Za-z_][\w.-]*:)?svg[\s/>]/;
+const DECLARED_ROOT = /^<(?:[\p{ID_Start}_][\p{ID_Continue}.-]*:)?svg[\s/>]/u;
 
 function doctypeEnd(text: string): number {
   let subsetDepth = 0;

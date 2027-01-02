@@ -40,6 +40,7 @@ describe('SVG documents', () => {
 
   it.each([
     ['a prefixed root', '<svg:svg xmlns:svg="http://www.w3.org/2000/svg"/>'],
+    ['a Unicode prefixed root', '<图:svg xmlns:图="http://www.w3.org/2000/svg"/>'],
     ['a doctype with entities', `<!DOCTYPE svg [<!ENTITY ns "http://www.w3.org/2000/svg">]>${RED_SQUARE}`],
     ['a doctype subset with commented markup', `<!DOCTYPE svg [<!-- it's a "quote" ] > --><!ENTITY ns "http://www.w3.org/2000/svg">]>${RED_SQUARE}`],
     ['a long leading comment', `<!--${' '.repeat(5000)}-->${RED_SQUARE}`],
@@ -54,6 +55,8 @@ describe('SVG documents', () => {
     ['a JSON error', '{"error":{"message":"quota exceeded"}}'],
     ['plain text', 'Internal Server Error'],
     ['an XML document that is not an SVG', '<?xml version="1.0"?><error><code>500</code></error>'],
+    ['a Unicode prefixed non-SVG root', '<图:error xmlns:图="http://example.com"/>'],
+    ['a Unicode prefixed non-SVG local name starting with svg', '<图:svgfoo xmlns:图="http://www.w3.org/2000/svg"/>'],
     ['an empty body', ''],
   ])('does not accept %s just because the provider declared an SVG', (_label, text) => {
     expect(isSvg(bytes(text), 'image/svg+xml')).toBe(false);
