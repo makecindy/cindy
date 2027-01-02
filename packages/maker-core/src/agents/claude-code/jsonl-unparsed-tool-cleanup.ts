@@ -17,11 +17,11 @@ const UNPARSED_MARKER_RE = /__unparsedToolInput/;
 const UNPARSED_VALIDATION_RE = /InputValidationError:[\s\S]*could not be parsed as JSON/;
 const UNPARSED_TOOL_RESULT_RE = /InputValidationError:[\s\S]*(?:JSON parse failed|could not be parsed as JSON)/;
 
-interface UnparsedCall {
-  id: string;
+interface ToolUseCall {
   lineIndex: number;
   assistantUuid?: string;
-  parentKey?: string;
+  parentToolUseId?: string;
+  unparsed: boolean;
 }
 
 interface CleanupPlan {
@@ -85,10 +85,6 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function parentKeyOf(entry: JsonObject): string | undefined {
-  return nonEmptyString(entry.parent_tool_use_id) ?? nonEmptyString(entry.parentUuid);
-}
-
 function toolResultBlockText(block: JsonObject): string {
   const content = block.content;
   if (typeof content === 'string') return content;
@@ -108,43 +104,118 @@ function isUnparsedValidationResultBlock(block: unknown, unparsedIds: ReadonlySe
   return block.is_error === true && UNPARSED_VALIDATION_RE.test(toolResultBlockText(block));
 }
 
-function collectUnparsedCalls(
+function collectToolUseCalls(
   entry: JsonObject,
   lineIndex: number,
   unparsedIds: Set<string>,
-  callsById: Map<string, UnparsedCall[]>,
+  callsById: Map<string, ToolUseCall[]>,
 ): void {
+  if (entry.type === 'api-request-blob') return;
   if (entry.type !== 'assistant' && messageRole(entry) !== 'assistant') return;
   const blocks = messageContentBlocks(entry);
   if (!blocks) return;
   const assistantUuid = nonEmptyString(entry.uuid);
-  const parentKey = parentKeyOf(entry);
+  const parentToolUseId = nonEmptyString(entry.parent_tool_use_id);
   for (const block of blocks) {
-    if (!isUnparsedToolUseBlock(block)) continue;
-    const id = (block as JsonObject & { id: string }).id;
-    unparsedIds.add(id);
+    if (!isToolUseBlock(block)) continue;
+    const unparsed = isUnparsedToolInput(block.input);
+    const id = block.id;
+    if (unparsed) unparsedIds.add(id);
     const calls = callsById.get(id) ?? [];
-    calls.push({ id, lineIndex, assistantUuid, parentKey });
+    calls.push({ lineIndex, assistantUuid, parentToolUseId, unparsed });
     callsById.set(id, calls);
   }
 }
 
+function pruneUnrelatedCalls(
+  callsById: Map<string, ToolUseCall[]>,
+  unparsedIds: ReadonlySet<string>,
+): void {
+  for (const id of callsById.keys()) {
+    if (!unparsedIds.has(id)) callsById.delete(id);
+  }
+}
+
+interface EntryNodeInfo {
+  role: unknown;
+  parentUuid: string | undefined;
+  parentToolUseId: string | undefined;
+  isToolResultUser: boolean;
+}
+
+function recordEntryNode(entry: JsonObject, entryByUuid: Map<string, EntryNodeInfo>): void {
+  const uuid = nonEmptyString(entry.uuid);
+  if (!uuid || entry.type === 'api-request-blob') return;
+  const role = messageRole(entry) ?? entry.type;
+  const blocks = messageContentBlocks(entry);
+  entryByUuid.set(uuid, {
+    role,
+    parentUuid: nonEmptyString(entry.parentUuid),
+    parentToolUseId: nonEmptyString(entry.parent_tool_use_id),
+    isToolResultUser: role === 'user' && (blocks?.some((block) => isToolResultBlock(block)) ?? false),
+  });
+}
+
+function resolveOwnerAssistantUuids(
+  parentUuid: string | undefined,
+  parentToolUseId: string | undefined,
+  entryByUuid: ReadonlyMap<string, EntryNodeInfo>,
+): ReadonlySet<string> | undefined {
+  let current = parentUuid;
+  const seen = new Set<string>();
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const node = entryByUuid.get(current);
+    if (!node || node.parentToolUseId !== parentToolUseId) return undefined;
+    if (node.role === 'assistant') {
+      const assistants = new Set<string>([current]);
+      let prev = node.parentUuid;
+      while (prev !== undefined && !seen.has(prev)) {
+        seen.add(prev);
+        const prevNode = entryByUuid.get(prev);
+        if (!prevNode || prevNode.role !== 'assistant' || prevNode.parentToolUseId !== parentToolUseId) break;
+        assistants.add(prev);
+        prev = prevNode.parentUuid;
+      }
+      return assistants;
+    }
+    if (!node.isToolResultUser) return undefined;
+    current = node.parentUuid;
+  }
+  return undefined;
+}
+
 function matchesUnparsedCall(
-  calls: UnparsedCall[] | undefined,
+  calls: readonly ToolUseCall[] | undefined,
   sourceAssistantUuid: string | undefined,
-  parentKey: string | undefined,
+  parentUuid: string | undefined,
+  parentToolUseId: string | undefined,
   lineIndex: number,
+  entryByUuid: ReadonlyMap<string, EntryNodeInfo>,
 ): boolean {
   if (!calls || calls.length === 0) return false;
   if (sourceAssistantUuid !== undefined) {
-    return calls.some((call) => call.assistantUuid === sourceAssistantUuid);
+    const matched = calls.filter((call) => call.assistantUuid === sourceAssistantUuid);
+    return matched.length > 0 && matched.every((call) => call.unparsed);
   }
   const preceding = calls.filter((call) => call.lineIndex < lineIndex);
   if (preceding.length === 0) return false;
-  if (parentKey !== undefined && preceding.some((call) => call.parentKey === parentKey)) {
-    return true;
+  const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
+  if (parentUuid !== undefined) {
+    const ownerAssistantUuids = resolveOwnerAssistantUuids(parentUuid, parentToolUseId, entryByUuid);
+    if (ownerAssistantUuids !== undefined) {
+      const matched = preceding.filter(
+        (call) => call.assistantUuid !== undefined && ownerAssistantUuids.has(call.assistantUuid),
+      );
+      return matched.length > 0 && matched.every((call) => call.unparsed);
+    }
+    if (scoped.some((call) => !call.unparsed)) {
+      return false;
+    }
   }
-  return true;
+  if (scoped.length === 0) return false;
+  const latestLine = scoped[scoped.length - 1]!.lineIndex;
+  return scoped.every((call) => call.lineIndex !== latestLine || call.unparsed);
 }
 
 function recordRemovedUuid(plan: CleanupPlan, entry: JsonObject): void {
@@ -169,7 +240,8 @@ function planEntryCleanup(
   entry: JsonObject,
   lineIndex: number,
   unparsedIds: ReadonlySet<string>,
-  callsById: ReadonlyMap<string, UnparsedCall[]>,
+  callsById: ReadonlyMap<string, ToolUseCall[]>,
+  entryByUuid: ReadonlyMap<string, EntryNodeInfo>,
   plan: CleanupPlan,
 ): void {
   if (entry.type === 'api-request-blob') {
@@ -203,11 +275,12 @@ function planEntryCleanup(
   if (role === 'user') {
     const remove = new Set<number>();
     const sourceAssistantUuid = nonEmptyString(entry.sourceToolAssistantUUID);
-    const parentKey = parentKeyOf(entry);
+    const parentUuid = nonEmptyString(entry.parentUuid);
+    const parentToolUseId = nonEmptyString(entry.parent_tool_use_id);
     blocks.forEach((block, blockIndex) => {
       if (!isUnparsedValidationResultBlock(block, unparsedIds)) return;
       const toolUseId = (block as JsonObject & { tool_use_id: string }).tool_use_id;
-      if (!matchesUnparsedCall(callsById.get(toolUseId), sourceAssistantUuid, parentKey, lineIndex)) return;
+      if (!matchesUnparsedCall(callsById.get(toolUseId), sourceAssistantUuid, parentUuid, parentToolUseId, lineIndex, entryByUuid)) return;
       remove.add(blockIndex);
     });
     if (remove.size === 0) return;
@@ -292,7 +365,8 @@ export function cleanupClaudeJsonlUnparsedToolBlocksText(text: string): CleanupC
   }
 
   const unparsedIds = new Set<string>();
-  const callsById = new Map<string, UnparsedCall[]>();
+  const callsById = new Map<string, ToolUseCall[]>();
+  const entryByUuid = new Map<string, EntryNodeInfo>();
   const parsedEntries: Array<JsonObject | null> = [];
   let keptMalformedTailLine = false;
   for (let index = 0; index < rawLines.length; index += 1) {
@@ -300,7 +374,8 @@ export function cleanupClaudeJsonlUnparsedToolBlocksText(text: string): CleanupC
     try {
       const entry = JSON.parse(line) as JsonObject;
       parsedEntries.push(entry);
-      collectUnparsedCalls(entry, index, unparsedIds, callsById);
+      recordEntryNode(entry, entryByUuid);
+      collectToolUseCalls(entry, index, unparsedIds, callsById);
     } catch (err) {
       if (index === rawLines.length - 1) {
         parsedEntries.push(null);
@@ -313,11 +388,12 @@ export function cleanupClaudeJsonlUnparsedToolBlocksText(text: string): CleanupC
       );
     }
   }
+  pruneUnrelatedCalls(callsById, unparsedIds);
 
   const plan = createCleanupPlan();
   for (let index = 0; index < parsedEntries.length; index += 1) {
     const entry = parsedEntries[index];
-    if (entry) planEntryCleanup(entry, index, unparsedIds, callsById, plan);
+    if (entry) planEntryCleanup(entry, index, unparsedIds, callsById, entryByUuid, plan);
   }
   const changed = planHasChanges(plan);
   if (!changed) {
@@ -382,13 +458,15 @@ export async function cleanupClaudeSessionJsonlUnparsedToolBlocks(
     }
 
     const unparsedIds = new Set<string>();
-    const callsById = new Map<string, UnparsedCall[]>();
+    const callsById = new Map<string, ToolUseCall[]>();
+    const entryByUuid = new Map<string, EntryNodeInfo>();
     let keptMalformedTailLine = false;
     await forEachHandleLine(sourceHandle, (rawLine, index, isLast) => {
       const lineText = rawLine.toString('utf8');
       try {
         const entry = JSON.parse(lineText) as JsonObject;
-        collectUnparsedCalls(entry, index, unparsedIds, callsById);
+        recordEntryNode(entry, entryByUuid);
+        collectToolUseCalls(entry, index, unparsedIds, callsById);
       } catch (err) {
         if (isLast) {
           keptMalformedTailLine = true;
@@ -400,13 +478,14 @@ export async function cleanupClaudeSessionJsonlUnparsedToolBlocks(
         );
       }
     });
+    pruneUnrelatedCalls(callsById, unparsedIds);
 
     const plan = createCleanupPlan();
     await forEachHandleLine(sourceHandle, (rawLine, index, isLast) => {
       const lineText = rawLine.toString('utf8');
       try {
         const entry = JSON.parse(lineText) as JsonObject;
-        planEntryCleanup(entry, index, unparsedIds, callsById, plan);
+        planEntryCleanup(entry, index, unparsedIds, callsById, entryByUuid, plan);
       } catch (err) {
         if (isLast && keptMalformedTailLine) return;
         throw err;

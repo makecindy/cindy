@@ -108,6 +108,77 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(contentOf(kept[1]!)).toEqual([success]);
   });
 
+  it('keeps an error result from a later valid call that reuses the same tool ID', () => {
+    const laterError = parseFailureResult('a');
+    const text = [
+      assistantLine('broken', [unparsedToolUse('a')]),
+      userLine('error_broken', [parseFailureResult('a')]),
+      assistantLine('retry_valid', [validToolUse('a', 'Bash', { command: 'cat validation.log' })]),
+      userLine('error_valid', [laterError]),
+    ].join('\n');
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const kept = parseLines(result.text);
+    expect(kept.map((line) => line.uuid)).toEqual(['retry_valid', 'error_valid']);
+    expect(contentOf(kept[1]!)).toEqual([laterError]);
+  });
+
+  it('does not delete a subagent error result when only a main-agent call with the same ID was unparsed', () => {
+    const childError = parseFailureResult('a');
+    const text = [
+      assistantLine('broken_main', [unparsedToolUse('a')]),
+      userLine('error_main', [parseFailureResult('a')]),
+      assistantLine('valid_child', [validToolUse('a')], { parent_tool_use_id: 'parent_1' }),
+      userLine('error_child', [childError], { parentUuid: 'valid_child', parent_tool_use_id: 'parent_1' }),
+    ].join('\n');
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const kept = parseLines(result.text);
+    expect(kept.map((line) => line.uuid)).toEqual(['valid_child', 'error_child']);
+    expect(contentOf(kept[1]!)).toEqual([childError]);
+  });
+
+  it('conservatively keeps a validation error when the same assistant contains both unparsed and valid calls with the same ID', () => {
+    const errBlock = parseFailureResult('a');
+    const text = [
+      assistantLine('a_mixed_same_id', [unparsedToolUse('a'), validToolUse('a')], { parentUuid: 'u0' }),
+      userLine('u_mixed_same_id', [errBlock], {
+        parentUuid: 'a_mixed_same_id',
+        sourceToolAssistantUUID: 'a_mixed_same_id',
+      }),
+    ].join('\n');
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(0);
+    const kept = parseLines(result.text);
+    expect(contentOf(kept[0]!)).toEqual([validToolUse('a')]);
+    expect(contentOf(kept[1]!)).toEqual([errBlock]);
+  });
+
+  it('ignores api-request-blob assistant copies when matching reused tool IDs', () => {
+    const errBlock = parseFailureResult('a');
+    const text = [
+      entry({
+        type: 'api-request-blob',
+        uuid: 'blob_1',
+        message: { role: 'assistant', content: [unparsedToolUse('a')] },
+      }),
+      assistantLine('a_valid', [validToolUse('a')], { parentUuid: 'u0' }),
+      userLine('u_valid_err', [errBlock]),
+    ].join('\n');
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedBlobCount).toBe(1);
+    expect(result.removedToolUseCount).toBe(0);
+    expect(result.removedToolResultCount).toBe(0);
+    const kept = parseLines(result.text);
+    expect(kept.map((line) => line.uuid)).toEqual(['a_valid', 'u_valid_err']);
+  });
+
   it('removes the unparsed tool_use and its paired parse-failure result, relinks parentUuid, and stays idempotent', () => {
     const text = [
       userLine('u0', [{ type: 'text', text: 'run it' }]),
@@ -246,6 +317,122 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     const entries = parseLines(result.text);
     expect(contentOf(entries[0]).map((block) => block.id)).toEqual(['toolu_child_ok']);
     expect(contentOf(entries[1]).map((block) => block.tool_use_id)).toEqual(['toolu_child_ok']);
+  });
+
+  it('conservatively keeps a chained error result whose parentUuid misses a direct assistant when a valid call reused the same tool_use_id on an interleaved branch', () => {
+    const text = [
+      assistantLine('a_valid', [validToolUse('toolu_a'), validToolUse('toolu_b')], { parentUuid: 'u0' }),
+      userLine('r_b', [{ type: 'tool_result', tool_use_id: 'toolu_b', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_valid',
+      }),
+      assistantLine('a_branch_bad', [unparsedToolUse('toolu_a')], { parentUuid: 'u0' }),
+      userLine('r_a', [parseFailureResult('toolu_a')], {
+        parentUuid: 'r_b',
+      }),
+    ].join('\n');
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(0);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_valid', 'r_b', 'r_a']);
+    expect(result.text).not.toContain('__unparsedToolInput');
+
+    const crossScopeText = [
+      assistantLine('a_main_ok', [validToolUse('toolu_shared')], { parentUuid: 'u0' }),
+      assistantLine('a_sub_bad', [unparsedToolUse('toolu_shared'), validToolUse('toolu_sub_other')], {
+        parentUuid: 'sub_u0',
+        parent_tool_use_id: 'sub_parent',
+      }),
+      userLine('r_sub_other', [{ type: 'tool_result', tool_use_id: 'toolu_sub_other', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_sub_bad',
+        parent_tool_use_id: 'sub_parent',
+      }),
+      userLine('r_sub_bad', [parseFailureResult('toolu_shared')], {
+        parentUuid: 'r_sub_other',
+        parent_tool_use_id: 'sub_parent',
+      }),
+    ].join('\n');
+    const crossScope = cleanupClaudeJsonlUnparsedToolBlocksText(crossScopeText);
+    expect(crossScope.changed).toBe(true);
+    expect(crossScope.removedToolUseCount).toBe(1);
+    expect(crossScope.removedToolResultCount).toBe(1);
+    expect(parseLines(crossScope.text).map((entry) => entry.uuid)).toEqual(['a_main_ok', 'a_sub_bad', 'r_sub_other']);
+
+    const sameScopeReuseText = [
+      assistantLine('a_turn1_ok', [validToolUse('toolu_a')], { parentUuid: 'u0' }),
+      userLine('r_turn1_ok', [{ type: 'tool_result', tool_use_id: 'toolu_a', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_turn1_ok',
+      }),
+      assistantLine('a_turn2_mix', [unparsedToolUse('toolu_a'), validToolUse('toolu_b')], {
+        parentUuid: 'r_turn1_ok',
+      }),
+      userLine('r_turn2_b', [{ type: 'tool_result', tool_use_id: 'toolu_b', is_error: false, content: 'ok-b' }], {
+        parentUuid: 'a_turn2_mix',
+      }),
+      userLine('r_turn2_a_bad', [parseFailureResult('toolu_a')], {
+        parentUuid: 'r_turn2_b',
+      }),
+      assistantLine('a_turn3', [{ type: 'text', text: 'done' }], { parentUuid: 'r_turn2_a_bad' }),
+    ].join('\n');
+    const sameScopeReuse = cleanupClaudeJsonlUnparsedToolBlocksText(sameScopeReuseText);
+    expect(sameScopeReuse.changed).toBe(true);
+    expect(sameScopeReuse.removedToolUseCount).toBe(1);
+    expect(sameScopeReuse.removedToolResultCount).toBe(1);
+    const sameScopeEntries = parseLines(sameScopeReuse.text);
+    expect(sameScopeEntries.map((entry) => entry.uuid)).toEqual([
+      'a_turn1_ok',
+      'r_turn1_ok',
+      'a_turn2_mix',
+      'r_turn2_b',
+      'a_turn3',
+    ]);
+    expect((sameScopeEntries[0]!.message as { content: Array<{ id?: string }> }).content.map((b) => b.id)).toEqual(['toolu_a']);
+    expect((sameScopeEntries[2]!.message as { content: Array<{ id?: string }> }).content.map((b) => b.id)).toEqual(['toolu_b']);
+    expect(sameScopeEntries[4]!.parentUuid).toBe('r_turn2_b');
+
+    const splitAssistantText = [
+      assistantLine('a_prev_ok', [validToolUse('toolu_a')], { parentUuid: 'u0' }),
+      userLine('r_prev_ok', [{ type: 'tool_result', tool_use_id: 'toolu_a', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_prev_ok',
+      }),
+      assistantLine('a_split_1', [unparsedToolUse('toolu_a')], { parentUuid: 'r_prev_ok' }),
+      assistantLine('a_split_2', [validToolUse('toolu_b')], { parentUuid: 'a_split_1' }),
+      userLine('r_split_b', [{ type: 'tool_result', tool_use_id: 'toolu_b', is_error: false, content: 'ok-b' }], {
+        parentUuid: 'a_split_2',
+      }),
+      userLine('r_split_a_bad', [parseFailureResult('toolu_a')], {
+        parentUuid: 'r_split_b',
+      }),
+    ].join('\n');
+    const splitAssistant = cleanupClaudeJsonlUnparsedToolBlocksText(splitAssistantText);
+    expect(splitAssistant.changed).toBe(true);
+    expect(splitAssistant.removedToolUseCount).toBe(1);
+    expect(splitAssistant.removedToolResultCount).toBe(1);
+    expect(parseLines(splitAssistant.text).map((entry) => entry.uuid)).toEqual([
+      'a_prev_ok',
+      'r_prev_ok',
+      'a_split_2',
+      'r_split_b',
+    ]);
+
+    const promptWalkText = [
+      assistantLine('a_old_bad', [unparsedToolUse('toolu_prompt_walk')], { parentUuid: 'u0' }),
+      userLine('u_next_prompt', [{ type: 'text', text: 'new turn prompt' }], { parentUuid: 'a_old_bad' }),
+      assistantLine('a_later_valid', [validToolUse('toolu_prompt_walk')], { parentUuid: 'u_next_prompt' }),
+      userLine('r_later_misparented', [parseFailureResult('toolu_prompt_walk')], {
+        parentUuid: 'u_next_prompt',
+      }),
+    ].join('\n');
+    const promptWalk = cleanupClaudeJsonlUnparsedToolBlocksText(promptWalkText);
+    expect(promptWalk.removedToolUseCount).toBe(1);
+    expect(promptWalk.removedToolResultCount).toBe(0);
+    expect(parseLines(promptWalk.text).map((entry) => entry.uuid)).toEqual([
+      'u_next_prompt',
+      'a_later_valid',
+      'r_later_misparented',
+    ]);
   });
 
   it('keeps a malformed tail line while cleaning earlier lines', () => {
