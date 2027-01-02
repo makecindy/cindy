@@ -1650,6 +1650,7 @@ test('reports cloud-group on denied assistant handoffs to a companion in an owne
     const result = await f.sendToSession(source.id, { ...target, message: 'Review the proposal' });
     assert.equal(result.errorCode, 'TASK_ACTION_AUTHORIZATION_REQUIRED', JSON.stringify(result));
     assert.match(result.data.hint, /External surface "cloud-group"/);
+    assert.match(result.data.hint, /no toggle to allow cross-session dispatch/);
   }
   done(source);
 });

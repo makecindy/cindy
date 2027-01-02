@@ -182,7 +182,7 @@ export interface ChatExecutionRun {
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
   noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit' | 'model-no-reply';
-  textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
+  textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean; ownedRequesterTurn: boolean };
   startedTasks?: ChatExecutionStartedTask[];
   attachedTasks?: {
     views: BotGroupLiveTaskView[];
@@ -1537,11 +1537,39 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         peerExecutionFailures = sameAsEarly ? await earlyFailureRead! : await readPeerFailures(sourceMessageIds);
       }
       const currentBackground = s.room.description ?? '';
+      const requesterMember = execution.requester_id
+        ? s.members.find(m => m.id === execution.requester_id && m.state === 'joined')
+        : undefined;
+      const sourceAuthorMember = source?.authorId
+        ? s.members.find(m => m.id === source.authorId && m.state === 'joined')
+        : undefined;
+      const ownerHumanTurn = !execution.mask_owner_id && !digest
+        && execution.access_mode === 'owner' && execution.requester_id === ports.selfId
+        && source?.authorId === ports.selfId && source.author.kind === 'human'
+        && source.origin === 'user' && !source.deleted && !source.maskAttribution;
+      const requesterOwned = Boolean(
+        requesterMember?.ownerActorId === ports.selfId
+        || (execution.requester_id !== undefined && ports.actors.some(actor => actor.id === execution.requester_id)),
+      );
+      const sourceOwned = Boolean(
+        source && !source.deleted && !source.maskAttribution
+        && source.origin !== 'import' && source.origin !== 'system'
+        && (source.authorId === ports.selfId
+          || sourceAuthorMember?.ownerActorId === ports.selfId
+          || ports.actors.some(actor => actor.id === source.authorId)),
+      );
+      const ownedCompanionTurn = !ownerHumanTurn
+        && !execution.mask_owner_id && !digest
+        && execution.access_mode === 'owner'
+        && requesterOwned
+        && sourceOwned;
+      const ownedRequesterTurn = ownerHumanTurn || ownedCompanionTurn;
       if (!digest && (!run.plan || run.plan.kind === 'talk')) run.textProgress = {
         scope: contextScope, after: execution.context_seq,
         seen: new Map([...history, ...textHistory, ...focusMessages].map(m => [m.id, messageVersion(m)])),
         background: currentBackground,
         hadPeerFailures: Boolean(peerExecutionFailures && (peerExecutionFailures.failures.length > 0 || peerExecutionFailures.coverage !== 'sources')),
+        ownedRequesterTurn,
       };
       const promptMessage = (m: Message) => {
         const shared = readBotGroupThreadShareCard(m);
@@ -1680,7 +1708,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         guestPolicy === 'ro' ? 'Read-only project access: you may read and search files inside the bound project folders to answer accurately. Do not attempt to modify files or reveal private user data; explain this boundary when asked.'
           : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and private user files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for other group members, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
-          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work; when unsure what an existing task is running or what is queued, check `get_task_digest` / `list_session_queue` first, then use `delivery: "steer"` for corrections or urgent constraints and keep default `"queue"` for independent follow-ups). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+          : !incremental || previous?.ownedRequesterTurn !== ownedRequesterTurn
+            ? (incremental ? 'Updated for this turn (supersedes earlier group turn capability guidance): ' : '')
+              + (ownedRequesterTurn
+                ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work; when unsure what an existing task is running or what is queued, check `get_task_digest` / `list_session_queue` first, then use `delivery: "steer"` for corrections or urgent constraints and keep default `"queue"` for independent follow-ups). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).'
+                : 'Authorized to use allowed capabilities in this group turn; outputs are visible to the group. Only your final reply reaches the group. Because this turn was not sent directly by the account user, cross-session dispatch (`send_to_session`) and account-level task actions are unavailable even when group tool access is enabled. Do not call `send_to_session`; explain this limitation clearly and ask the account user to send the request directly or dispatch the session themselves if cross-session work is needed.')
+            : '',
         ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
@@ -1699,33 +1732,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const fullPrompt = buildPrompt(prepareHistory(recoveryConversation), textHistory, false);
       const prompt = previous ? buildPrompt(prepareHistory(conversation), additions, true) : fullPrompt;
       let autoReviewUserText = '';
-      const requesterMember = execution.requester_id
-        ? s.members.find(m => m.id === execution.requester_id && m.state === 'joined')
-        : undefined;
-      const sourceAuthorMember = source?.authorId
-        ? s.members.find(m => m.id === source.authorId && m.state === 'joined')
-        : undefined;
-      const ownerHumanTurn = !execution.mask_owner_id && !digest
-        && execution.access_mode === 'owner' && execution.requester_id === ports.selfId
-        && source?.authorId === ports.selfId && source.author.kind === 'human'
-        && source.origin === 'user' && !source.deleted && !source.maskAttribution;
-      const requesterOwned = Boolean(
-        requesterMember?.ownerActorId === ports.selfId
-        || (execution.requester_id !== undefined && ports.actors.some(actor => actor.id === execution.requester_id)),
-      );
-      const sourceOwned = Boolean(
-        source && !source.deleted && !source.maskAttribution
-        && source.origin !== 'import' && source.origin !== 'system'
-        && (source.authorId === ports.selfId
-          || sourceAuthorMember?.ownerActorId === ports.selfId
-          || ports.actors.some(actor => actor.id === source.authorId)),
-      );
-      const ownedCompanionTurn = !ownerHumanTurn
-        && !execution.mask_owner_id && !digest
-        && execution.access_mode === 'owner'
-        && requesterOwned
-        && sourceOwned;
-      const ownedRequesterTurn = ownerHumanTurn || ownedCompanionTurn;
       if (ownedRequesterTurn) {
         await validateExecutionAuthority(run);
         if (ownerHumanTurn) {
