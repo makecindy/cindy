@@ -750,6 +750,7 @@
     "lineNumbers": "行號",
     "copyCurrentPage": "複製當前頁",
     "copyCurrentPageDone": "已複製當前頁（第 {{page}} / {{count}} 頁）",
+    "findFailed": "尋找失敗",
     "rendered": "查看文件"
   },
   "modelMismatch": {

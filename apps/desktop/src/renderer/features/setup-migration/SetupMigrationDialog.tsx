@@ -18,6 +18,7 @@ import {
   isDeviceLinkPermissionDeniedError,
 } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -545,7 +546,10 @@ function SetupMigrationDialogBody({
     void api
       .dismiss({ kind: 'checklist-item', id: item.id })
       .then(() => notifySetupMigrationStateChanged())
-      .catch(() => {});
+      .catch(() => {
+        setChecklist((prev) => prev.map((entry) => (entry.id === item.id ? { ...entry, done: false } : entry)));
+        toast.error(t('settings.agentResource.saveFailed'));
+      });
   };
 
   const retryFailed = async () => {

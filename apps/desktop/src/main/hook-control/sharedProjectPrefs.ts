@@ -930,10 +930,12 @@ export function absorbChannelChange(
 
 export function clearLegacyGlobalDefaultsOnce(deps: {
   isCustomized: () => boolean;
+  isUnreadable: () => boolean;
   reset: () => void;
 }): boolean {
   if (isLegacyGlobalDefaultsCleared()) return false;
   const customized = deps.isCustomized();
+  if (deps.isUnreadable()) return false;
   if (customized) deps.reset();
   markLegacyGlobalDefaultsCleared();
   return customized;

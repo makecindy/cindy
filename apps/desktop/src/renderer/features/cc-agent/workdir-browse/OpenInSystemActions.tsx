@@ -9,9 +9,10 @@ import { useState, type MouseEvent } from 'react';
 
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import type { RemoteFileCopy } from './hooks/useFileContent';
 
 export interface OpenInSystemActionsProps {
-  absPath: string | (() => Promise<string | null>);
+  absPath: string | (() => Promise<RemoteFileCopy | null>);
   fileName?: string;
   className?: string;
   systemPreview?: boolean;
@@ -65,12 +66,16 @@ export function OpenInSystemActions({
     if (typeof absPath === 'string') return action(absPath, button);
     setFetching(true);
     onFetchingChange?.(true);
-    const path = await absPath().catch(() => null);
+    const copy = await absPath().catch(() => null);
     setFetching(false);
     onFetchingChange?.(false);
     if (!button.isConnected) return;
-    if (path) await action(path, button);
-    else toast.error(t('ccAgent.common.openFailed'));
+    if (!copy?.cachePath) {
+      toast.error(t('ccAgent.common.openFailed'));
+      return;
+    }
+    if (copy.stale) toast.warning(t('chat.remoteFile.staleCopy'));
+    await action(copy.cachePath, button);
   };
 
   const openFile = async (path: string, button: HTMLButtonElement) => {
