@@ -696,3 +696,63 @@ it('does not downgrade active version when restoreLatestActivePointer sees an al
   expect(skippedStage.stagedVersion).toBeNull();
   expect((await store.readUpgradeRecord()).stagedVersion).toBeNull();
 });
+
+it('adopts a concurrently appearing active pointer before staging an unstageable bundled release', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const vNewer = '0.2.0';
+  await fs.mkdir(path.join(options.daemonRoot, 'versions', vNewer), { recursive: true });
+  await fs.writeFile(path.join(options.daemonRoot, 'versions', vNewer, 'daemon.mjs'), '// newer\n');
+  await fs.rm(store.paths.currentLink, { force: true });
+  await fs.rm(store.paths.currentPointerFile, { force: true });
+  const baseRecord = await store.readUpgradeRecord();
+  await store.writeUpgradeRecord({
+    ...baseRecord,
+    activeVersion: null,
+    stagedVersion: '0.1.0',
+    stagedSha256: 'e'.repeat(64),
+    stagedAt: Date.now(),
+    pendingCommitVersion: null,
+    rolledBackRelease: { version: '0.1.0', sha256: 'f'.repeat(64) },
+  });
+
+  const origRestore = VersionedDaemonStore.prototype.restoreLatestActivePointer;
+  let injected = false;
+  vi.spyOn(VersionedDaemonStore.prototype, 'restoreLatestActivePointer').mockImplementation(async function (
+    this: VersionedDaemonStore,
+    fallbackVersion: string,
+    authorized?: () => boolean,
+  ) {
+    if (!injected) {
+      injected = true;
+      await fs.writeFile(this.paths.currentPointerFile, JSON.stringify({ version: vNewer }));
+      return { status: 'missing' as const, version: null };
+    }
+    return origRestore.call(this, fallbackVersion, authorized);
+  });
+
+  runCommand.mockResolvedValueOnce({
+    ...ok,
+    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
+  });
+
+  const result = await installPlatformService({
+    ...options,
+    release: {
+      version: '0.1.0',
+      sourceDir: path.join(homeDir, 'missing-bundled-source'),
+      sha256: 'f'.repeat(64),
+    },
+  });
+  expect(result).toMatchObject({ installedVersion: vNewer, registered: true });
+  expect(await store.readActiveVersion()).toBe(vNewer);
+  expect((await store.readUpgradeRecord()).stagedVersion).toBeNull();
+
+  const directAdopted = await store.stageVersion({
+    version: '0.1.0',
+    sourceDir: path.join(homeDir, 'missing-bundled-source'),
+    expectedSha256: 'f'.repeat(64),
+    runningVersion: '0.0.0',
+    requireNoActivePointer: true,
+  });
+  expect(directAdopted.stagedVersion).toBeNull();
+});

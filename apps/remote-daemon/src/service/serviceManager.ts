@@ -339,27 +339,44 @@ export async function installPlatformService(
           if (restored.status === 'restored' || restored.status === 'already-active') {
             installedVersion = restored.version;
           } else if (restored.status === 'missing' && authorized()) {
-            const sha256 =
-              options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
-            if (authorized()) {
-              await store.stageVersion({
-                version: options.release.version,
-                sourceDir: options.release.sourceDir,
-                expectedSha256: sha256,
-                runningVersion: '0.0.0',
-                requireNoActivePointer: true,
-              });
+            const adoptConcurrentActive = async (): Promise<string | null> => {
+              if ((await store.readActiveVersion()) === null) return null;
+              const rechecked = await store.restoreLatestActivePointer(options.release!.version, authorized);
+              return rechecked.status === 'restored' || rechecked.status === 'already-active'
+                ? rechecked.version
+                : await store.readActiveVersion();
+            };
+            const concurrentActive = await adoptConcurrentActive();
+            if (concurrentActive !== null) {
+              installedVersion = concurrentActive;
+            } else {
+              const sha256 =
+                options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
               if (authorized()) {
-                try {
-                  await store.activateStagedVersion('0.0.0', authorized, {
+                const activeAfterHash = await adoptConcurrentActive();
+                if (activeAfterHash !== null) {
+                  installedVersion = activeAfterHash;
+                } else {
+                  await store.stageVersion({
+                    version: options.release.version,
+                    sourceDir: options.release.sourceDir,
+                    expectedSha256: sha256,
+                    runningVersion: '0.0.0',
                     requireNoActivePointer: true,
                   });
-                  installedVersion = options.release.version;
-                } catch (error) {
-                  if (error instanceof Error && error.message === 'ACTIVE_POINTER_ALREADY_SET') {
-                    installedVersion = await store.readActiveVersion();
-                  } else if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
-                    throw error;
+                  if (authorized()) {
+                    try {
+                      await store.activateStagedVersion('0.0.0', authorized, {
+                        requireNoActivePointer: true,
+                      });
+                      installedVersion = options.release.version;
+                    } catch (error) {
+                      if (error instanceof Error && error.message === 'ACTIVE_POINTER_ALREADY_SET') {
+                        installedVersion = await store.readActiveVersion();
+                      } else if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
+                        throw error;
+                      }
+                    }
                   }
                 }
               }

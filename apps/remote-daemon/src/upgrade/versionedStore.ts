@@ -452,6 +452,15 @@ export class VersionedDaemonStore {
       throw new Error(`NON_UPGRADE_VERSION: running=${runningVersion} candidate=${version}`);
     }
 
+    if (params.requireNoActivePointer && (await this.readActiveVersion()) !== null) {
+      const adopted = await this.withUpgradeRecordLock(async () => {
+        const activePointer = await this.readActiveVersion();
+        if (activePointer === null) return null;
+        return await this.clearStaleDowngradeStageLocked(await this.readUpgradeRecord(), activePointer);
+      });
+      if (adopted) return adopted;
+    }
+
     const record = await this.readUpgradeRecord();
     const failed = record.rolledBackRelease;
     if (failed?.version === version && failed.sha256 === expectedSha) {
