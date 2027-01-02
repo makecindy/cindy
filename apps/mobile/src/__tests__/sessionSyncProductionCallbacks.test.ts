@@ -1505,6 +1505,39 @@ describe('production session recovery callbacks', () => {
     remoteSessionStore.clear();
   });
 
+  it('does not reinsert a queue item withdrawn while its deletion was in flight', async () => {
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-rm-wd', pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-rm-wd', before);
+    const answer = deferred<InputProjection>();
+    let locallyRemoved = new Set<string>();
+    const setLocallyRemovedQueueClientIds = (updater: (current: Set<string>) => Set<string>) => {
+      locallyRemoved = updater(locallyRemoved);
+    };
+    const runOptimisticQueueAction = pageCallback('runOptimisticQueueAction', {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-rm-wd', setError: vi.fn(), setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    });
+    const removeQueueItem = pageCallback('removeQueueItem', {
+      remoteSessionStore, sessionId: 's-rm-wd', setLocallyRemovedQueueClientIds,
+      runQueueAction: vi.fn(), runOptimisticQueueAction,
+      maker: { input: { remove: () => answer.promise } },
+    });
+    removeQueueItem('a');
+    await tick();
+    remoteSessionStore.withdrawInputProjectionClientId('s-rm-wd', 'a');
+    answer.reject(new Error('already removed'));
+    await tick();
+    expect(locallyRemoved.has('a')).toBe(false);
+    expect(remoteSessionStore.getInputProjection('s-rm-wd').pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+    remoteSessionStore.clear();
+  });
+
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
     const {
       recoverOptimisticControlPatch,

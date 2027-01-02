@@ -10276,7 +10276,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
       },
       rollback: (current) => {
-        if (current.pendingQueue.some((item) => item.clientId === clientId)) return current;
+        if (
+          current.pendingQueue.some((item) => item.clientId === clientId)
+          || current.withdrawnQueueClientIds?.includes(clientId)
+        ) return current;
         const next = [...current.pendingQueue];
         next.splice(Math.min(index, next.length), 0, removed);
         return { ...current, pendingQueue: next };
