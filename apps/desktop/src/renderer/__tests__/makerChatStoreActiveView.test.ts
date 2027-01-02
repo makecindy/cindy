@@ -2445,4 +2445,238 @@ describe('makerChatStore active view tracking', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(putMessages).not.toHaveBeenCalled();
   });
+
+  it('compacts off-viewport persisted tool payloads during scrolled-away deep reading without altering visible window', async () => {
+    const sessionId = sid('deep-reading-compact');
+    const hugeBody = 'X'.repeat(50_000);
+    const rows: Message[] = [];
+    for (let i = 0; i < 1500; i += 1) {
+      const createdAt = new Date(BASE_TIME.getTime() + i * 1000).toISOString();
+      if (i === 4 || i === 50 || i === 1100) {
+        rows.push(
+          dbToolUseMessage(
+            sessionId,
+            `write-${i}`,
+            'Write',
+            { file_path: `/repo/src/f-${i}.ts`, content: hugeBody },
+            createdAt,
+          ),
+        );
+      } else if (i === 5 || i === 51 || i === 1101) {
+        rows.push(
+          dbToolResultMessage(
+            sessionId,
+            `write-res-${i}`,
+            `tool-write-${i - 1}`,
+            'ok',
+            createdAt,
+          ),
+        );
+      } else {
+        rows.push(dbMessage(sessionId, `m-${i}`, `text-${i}`, createdAt));
+      }
+    }
+
+    vi.mocked(messageService.list).mockResolvedValueOnce(rows);
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(10);
+
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-m-10',
+      messageClientId: 'client-m-10',
+      offset: 0,
+      isNearBottom: false,
+      windowFloorClientId: 'client-m-10',
+    });
+    updateRenderWindowFloor(sessionId, 'client-m-10', 'view-deep');
+    try {
+      vi.advanceTimersByTime(31_000);
+      const messages = makerChatStore.getSnapshot(sessionId).messages;
+      expect(messages).toHaveLength(1500);
+      expect(messages.find((m) => m.clientId === 'client-write-4')?.payloadCompacted).toBe(true);
+      expect(messages.find((m) => m.clientId === 'client-write-50')?.payloadCompacted).not.toBe(true);
+      expect(messages.find((m) => m.clientId === 'client-write-1100')?.payloadCompacted).not.toBe(true);
+    } finally {
+      clearRenderWindowFloor(sessionId, 'view-deep');
+      clearSessionScroll(sessionId);
+      leave();
+    }
+  });
+
+  it('trims ancient prefix beyond the 1000-message lookback cushion when deep reading far into history', async () => {
+    const view = await readingWindow('ultra-deep-reading', 2600);
+    saveSessionScroll(view.id, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-1400',
+      messageClientId: 'client-1400',
+      offset: 0,
+      isNearBottom: false,
+      windowFloorClientId: 'client-1400',
+    });
+    updateRenderWindowFloor(view.id, 'client-1400', 'view-ultra');
+    try {
+      vi.advanceTimersByTime(31_000);
+      const messages = makerChatStore.getSnapshot(view.id).messages;
+      expect(messages).toHaveLength(2200);
+      expect(messages[0]?.clientId).toBe('client-400');
+      expect(messages.some((m) => m.clientId === 'client-1400')).toBe(true);
+      expect(messages.at(-1)?.clientId).toBe('client-2599');
+    } finally {
+      clearRenderWindowFloor(view.id, 'view-ultra');
+      clearSessionScroll(view.id);
+      view.leave();
+    }
+  });
+
+  it('keeps local HistoryViewController and mirrored messages bounded across sustained sliding pages', async () => {
+    const sessionId = sid('local-hv-bounded');
+    const totalMessages = 420;
+    const allDbRows = Array.from({ length: totalMessages }, (_, i) =>
+      dbMessage(
+        sessionId,
+        `turn-${i}`,
+        `message-${i}`,
+        new Date(BASE_TIME.getTime() + i * 1000).toISOString(),
+      ),
+    );
+    let visibleCount = 20;
+    const historyView = vi.fn(async (_sid: string, opts?: { before?: string }) => {
+      const end = opts?.before ? Number(opts.before.replace('before-', '')) : visibleCount;
+      const start = Math.max(0, end - 20);
+      return {
+        version: 1 as const,
+        items: allDbRows.slice(start, end).map((row) => ({
+          type: 'messages' as const,
+          key: `msg-${row.clientId}`,
+          messages: [row],
+        })),
+        hasMore: start > 0,
+        nextCursor: start > 0 ? `before-${start}` : null,
+      };
+    });
+    vi.stubGlobal('window', {
+      electronAPI: {
+        localDb: {
+          messages: {
+            historyView,
+            workDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+          },
+        },
+      },
+    });
+
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(16);
+    const view = getRemoteHistoryView(sessionId);
+    expect(view).toBeDefined();
+
+    try {
+      for (visibleCount = 30; visibleCount <= totalMessages; visibleCount += 10) {
+        const floorIndex = Math.max(0, visibleCount - 80);
+        const floorClientId = `client-turn-${floorIndex}`;
+        updateRenderWindowFloor(sessionId, floorClientId, 'view-main');
+        saveSessionScroll(sessionId, {
+          windowAnchorKey: null,
+          viewportTopKey: `msg-${floorClientId}`,
+          messageClientId: floorClientId,
+          offset: 0,
+          isNearBottom: true,
+          windowFloorClientId: floorClientId,
+        });
+        await view!.refresh();
+        await flushPromises(8);
+      }
+
+      vi.advanceTimersByTime(31_000);
+      await flushPromises(8);
+
+      const hvItems = view!.getSnapshot().items;
+      expect(hvItems.length).toBeGreaterThanOrEqual(80);
+      expect(hvItems.length).toBeLessThanOrEqual(120);
+      expect(hvItems.some((item) => item.key === 'msg-client-turn-340')).toBe(true);
+      expect(view!.getSnapshot().hasMore).toBe(true);
+      expect(view!.getSnapshot().nextCursor).toMatch(/^before-\d+$/);
+      expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThanOrEqual(220);
+
+      await view!.refresh();
+      await flushPromises(8);
+      expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThanOrEqual(220);
+    } finally {
+      clearRenderWindowFloor(sessionId, 'view-main');
+      clearSessionScroll(sessionId);
+      leave();
+    }
+  });
+
+  it('keeps local HistoryViewController items above 400 intact while actively reading item 10 or when floor is unreported', async () => {
+    const sessionId = sid('local-hv-deep-protect');
+    const allDbRows = Array.from({ length: 440 }, (_, i) =>
+      dbMessage(
+        sessionId,
+        `deep-${i}`,
+        `message-${i}`,
+        new Date(BASE_TIME.getTime() + i * 1000).toISOString(),
+      ),
+    );
+    let visibleCount = 20;
+    const historyView = vi.fn(async (_sid: string, opts?: { before?: string }) => {
+      const end = opts?.before ? Number(opts.before.replace('before-', '')) : visibleCount;
+      const start = Math.max(0, end - 20);
+      return {
+        version: 1 as const,
+        items: allDbRows.slice(start, end).map((row) => ({
+          type: 'messages' as const,
+          key: `msg-${row.clientId}`,
+          messages: [row],
+        })),
+        hasMore: start > 0,
+        nextCursor: start > 0 ? `before-${start}` : null,
+      };
+    });
+    vi.stubGlobal('window', {
+      electronAPI: {
+        localDb: {
+          messages: {
+            historyView,
+            workDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+          },
+        },
+      },
+    });
+
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(16);
+    const view = getRemoteHistoryView(sessionId);
+    expect(view).toBeDefined();
+
+    try {
+      for (visibleCount = 30; visibleCount <= 420; visibleCount += 10) {
+        await view!.refresh();
+      }
+      expect(view!.getSnapshot().items).toHaveLength(420);
+
+      updateRenderWindowFloor(sessionId, 'client-deep-10', 'view-deep-hv');
+      saveSessionScroll(sessionId, {
+        windowAnchorKey: null,
+        viewportTopKey: 'msg-client-deep-10',
+        messageClientId: 'client-deep-10',
+        offset: 0,
+        isNearBottom: false,
+        windowFloorClientId: 'client-deep-10',
+      });
+
+      visibleCount = 440;
+      await view!.refresh();
+      expect(view!.getSnapshot().items).toHaveLength(440);
+      expect(view!.getSnapshot().items[10]?.key).toBe('msg-client-deep-10');
+    } finally {
+      clearRenderWindowFloor(sessionId, 'view-deep-hv');
+      clearSessionScroll(sessionId);
+      leave();
+    }
+  });
 });

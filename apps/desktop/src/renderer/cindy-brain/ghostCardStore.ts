@@ -49,6 +49,12 @@ export interface GhostCardSnapshot {
 
 const log = createLogger('ghost-card-store');
 const LIVE_CARD_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHE_BYTES = 16 * 1024 * 1024;
+const MAX_CACHE_CARDS = 512;
+export const MAX_REMOTE_CACHE_BYTES = 8 * 1024 * 1024;
+export const MAX_REMOTE_CACHE_CARDS = 128;
+export const WORKING_CARD_PROTECT_TTL_MS = 30 * 60 * 1000;
+const MAX_EVICTED_REMOTE_SPAWN_REFS = 1024;
 
 const byCallId = new Map<string, GhostCardEntry>();
 let liveCards: GhostLiveCard[] = [];
@@ -69,11 +75,27 @@ const localViews = new Map<string, number>();
 const viewedIds = new Map<string, Set<string>>();
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 const cacheSizes = new Map<string, number>();
+const remoteCacheSizes = new Map<string, number>();
 const historyEntries = new WeakSet<GhostCardEntry>();
 const verifyAfter = new WeakMap<GhostCardEntry, number>();
 const encoder = new TextEncoder();
 let cacheBytes = 0;
+let remoteCacheBytes = 0;
 let trimScheduled = false;
+let trimPending = false;
+
+function deleteCachedCardSize(callId: string): void {
+  const localOrTotal = cacheSizes.get(callId);
+  if (localOrTotal !== undefined) {
+    cacheBytes -= localOrTotal;
+    cacheSizes.delete(callId);
+  }
+  const remoteSize = remoteCacheSizes.get(callId);
+  if (remoteSize !== undefined) {
+    remoteCacheBytes -= remoteSize;
+    remoteCacheSizes.delete(callId);
+  }
+}
 
 function setReady(callId: string, entry: Extract<GhostCardEntry, { status: 'ready' }>, historical = false): void {
   const previous = byCallId.get(callId);
@@ -83,42 +105,111 @@ function setReady(callId: string, entry: Extract<GhostCardEntry, { status: 'read
   cacheBytes += bytes - oldSize;
   cacheSizes.delete(callId);
   cacheSizes.set(callId, bytes);
+  const oldRemoteSize = remoteCacheSizes.get(callId) ?? 0;
+  if (entry.remote) {
+    remoteCacheBytes += bytes - oldRemoteSize;
+    remoteCacheSizes.delete(callId);
+    remoteCacheSizes.set(callId, bytes);
+  } else if (oldRemoteSize > 0 || remoteCacheSizes.has(callId)) {
+    remoteCacheBytes -= oldRemoteSize;
+    remoteCacheSizes.delete(callId);
+  }
   if (historical || (previous?.status === 'ready' && historyEntries.has(previous) && previous.html === entry.html))
     historyEntries.add(entry);
   byCallId.set(callId, entry);
   scheduleTrim();
 }
 
-function overBudget(): boolean {
-  return cacheBytes > 16 * 1024 * 1024 || cacheSizes.size > 512;
+function localOverBudget(): boolean {
+  return (cacheBytes - remoteCacheBytes) > MAX_CACHE_BYTES
+    || (cacheSizes.size - remoteCacheSizes.size) > MAX_CACHE_CARDS;
 }
 
-function protectedCard(id: string, entry: Extract<GhostCardEntry, { status: 'ready' }>): boolean {
-  if (entry.remote || entry.state === 'working') return true;
-  if (entry.sessionId && localViews.has(entry.sessionId)) return true;
+function remoteOverBudget(): boolean {
+  return remoteCacheBytes > MAX_REMOTE_CACHE_BYTES || remoteCacheSizes.size > MAX_REMOTE_CACHE_CARDS;
+}
+
+function isViewedByCallId(id: string): boolean {
   const root = ghostCardRootCallId(id);
   for (const ids of viewedIds.values()) if (ids.has(id) || ids.has(root)) return true;
   return false;
 }
 
+function workingProtectionUntil(
+  entry: Extract<GhostCardEntry, { status: 'ready' }>,
+): number {
+  if (entry.state !== 'working') return 0;
+  return (entry.updatedAt ?? 0) + WORKING_CARD_PROTECT_TTL_MS;
+}
+
+function localCardProtectionUntil(
+  id: string,
+  entry: Extract<GhostCardEntry, { status: 'ready' }>,
+  now: number,
+): number {
+  if (entry.remote) return Infinity;
+  if (entry.sessionId && localViews.has(entry.sessionId)) return Infinity;
+  if (isViewedByCallId(id)) return Infinity;
+  if (isGhostCardPendingLocking(localPending.get(id))) return Infinity;
+  const workingUntil = workingProtectionUntil(entry);
+  return workingUntil > now ? workingUntil : 0;
+}
+
+function remoteCardProtectionUntil(
+  id: string,
+  entry: Extract<GhostCardEntry, { status: 'ready' }>,
+  now: number,
+): number {
+  if (!entry.remote) return Infinity;
+  if (remoteViews.has(remoteSessionKey(entry.remote.deviceId, entry.remote.sessionId))) return Infinity;
+  if (isViewedByCallId(id)) return Infinity;
+  if (remoteReads.has(`${entry.remote.deviceId}\n${id}`)) return Infinity;
+  let until = workingProtectionUntil(entry);
+  if (isGhostCardPendingLocking(entry.remote.pending)) {
+    until = Math.max(until, (entry.updatedAt ?? 0) + WORKING_CARD_PROTECT_TTL_MS);
+  }
+  return until > now ? until : 0;
+}
+
 function scheduleTrim(): void {
-  if (trimScheduled || !overBudget()) return;
+  if (!localOverBudget() && !remoteOverBudget()) return;
+  if (trimScheduled) {
+    trimPending = true;
+    return;
+  }
   trimScheduled = true;
   queueMicrotask(() => { void trimHistory(); });
+}
+
+function rememberEvictedRemoteSpawn(callId: string, deviceId: string, sessionId: string): void {
+  remoteEvictedSpawns.delete(callId);
+  remoteEvictedSpawns.set(callId, { deviceId, sessionId });
+  while (remoteEvictedSpawns.size > MAX_EVICTED_REMOTE_SPAWN_REFS) {
+    const oldest = remoteEvictedSpawns.keys().next().value;
+    if (oldest === undefined) break;
+    remoteEvictedSpawns.delete(oldest);
+  }
 }
 
 async function trimHistory(): Promise<void> {
   let changed = false;
   let earliestRetry = Infinity;
+  trimPending = false;
   clearTimeout(retryTimer);
   try {
-    for (const [id, size] of cacheSizes) {
-      if (!overBudget()) break;
+    for (const id of [...cacheSizes.keys()]) {
+      if (!localOverBudget()) break;
       const entry = byCallId.get(id);
-      if (entry?.status !== 'ready' || protectedCard(id, entry)) continue;
+      if (entry?.status !== 'ready' || entry.remote) continue;
+      const now = Date.now();
+      const protectedUntil = localCardProtectionUntil(id, entry, now);
+      if (protectedUntil > now) {
+        if (Number.isFinite(protectedUntil)) earliestRetry = Math.min(earliestRetry, protectedUntil);
+        continue;
+      }
       if (!historyEntries.has(entry)) {
         const retryAt = verifyAfter.get(entry) ?? 0;
-        if (retryAt > Date.now()) {
+        if (retryAt > now) {
           earliestRetry = Math.min(earliestRetry, retryAt);
           continue;
         }
@@ -129,18 +220,45 @@ async function trimHistory(): Promise<void> {
           earliestRetry = Math.min(earliestRetry, next);
           continue;
         }
-        if (byCallId.get(id) !== entry || protectedCard(id, entry)) continue;
+        if (byCallId.get(id) !== entry || localCardProtectionUntil(id, entry, Date.now()) > Date.now()) continue;
       }
       if (entry.sessionId) loadedSessions.delete(entry.sessionId);
-      cacheSizes.delete(id);
+      deleteCachedCardSize(id);
       byCallId.delete(id);
-      cacheBytes -= size;
       changed = true;
+    }
+
+    if (remoteOverBudget()) {
+      const now = Date.now();
+      for (const id of [...remoteCacheSizes.keys()]) {
+        if (!remoteOverBudget()) break;
+        const entry = byCallId.get(id);
+        if (entry?.status !== 'ready' || !entry.remote) continue;
+        const protectedUntil = remoteCardProtectionUntil(id, entry, now);
+        if (protectedUntil > now) {
+          if (Number.isFinite(protectedUntil)) earliestRetry = Math.min(earliestRetry, protectedUntil);
+          continue;
+        }
+        if (id.includes(GHOST_CARD_SPAWN_SEP)) {
+          rememberEvictedRemoteSpawn(id, entry.remote.deviceId, entry.remote.sessionId);
+        }
+        deleteCachedCardSize(id);
+        byCallId.delete(id);
+        remoteAttempted.delete(id);
+        remoteRetryAt.delete(id);
+        remoteUnread.delete(id);
+        changed = true;
+      }
     }
   } finally {
     trimScheduled = false;
-    if (overBudget() && Number.isFinite(earliestRetry))
+    const rerun = trimPending;
+    trimPending = false;
+    if (rerun && (localOverBudget() || remoteOverBudget())) {
+      scheduleTrim();
+    } else if ((localOverBudget() || remoteOverBudget()) && Number.isFinite(earliestRetry)) {
       retryTimer = setTimeout(scheduleTrim, Math.max(0, earliestRetry - Date.now()));
+    }
     if (changed) bump();
   }
 }
@@ -278,6 +396,8 @@ function ensureSubscribed(): void {
     pendingRecoveryFailure = undefined;
     localPending.clear();
     localReportSeq.clear();
+    remoteEvictedSpawns.clear();
+    scheduleTrim();
     void refreshGhostCardPending();
     bump();
   });
@@ -413,10 +533,16 @@ function storeCardPending(callId: string, pending: GhostCardPendingView | null, 
     if (read === sourceRead) break;
     read.add(callId);
   }
-  if (!pending) return localPending.delete(callId);
+  const wasLocking = isGhostCardPendingLocking(localPending.get(callId));
+  if (!pending) {
+    const deleted = localPending.delete(callId);
+    if (wasLocking) scheduleTrim();
+    return deleted;
+  }
   if (localPending.get(callId)?.clickId !== pending.clickId)
     localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
   localPending.set(callId, pending);
+  if (wasLocking && !isGhostCardPendingLocking(pending)) scheduleTrim();
   return true;
 }
 
@@ -511,6 +637,7 @@ const unsupportedRemoteHosts = new Set<string>();
 const remoteRetryAt = new Map<string, number>();
 const remoteAttempted = new Set<string>();
 const remoteUnread = new Map<string, { deviceId: string; sessionId: string }>();
+const remoteEvictedSpawns = new Map<string, { deviceId: string; sessionId: string }>();
 const REMOTE_RETRY_MS = 30_000;
 const remoteReads = new Map<string, Promise<void>>();
 let remoteSubscribed = false;
@@ -534,6 +661,10 @@ export function retainRemoteCardSession(deviceId: string, sessionId: string): ()
     }
     for (const [callId, source] of remoteUnread) {
       if (source.deviceId === deviceId && source.sessionId === sessionId)
+        void readRemoteCard(deviceId, sessionId, callId);
+    }
+    for (const [callId, source] of [...remoteEvictedSpawns]) {
+      if (source.deviceId === deviceId && source.sessionId === sessionId && !remoteUnread.has(callId))
         void readRemoteCard(deviceId, sessionId, callId);
     }
   }
@@ -563,6 +694,7 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
     if (card) {
       remoteRetryAt.delete(callId);
       remoteUnread.delete(callId);
+      remoteEvictedSpawns.delete(callId);
       const html = withRemoteCardMedia(card.html, deviceId);
       setReady(callId, {
         status: 'ready',
@@ -570,21 +702,25 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
         sessionId,
         html,
         height: current?.status === 'ready' && current.html === html ? current.height : card.height,
+        updatedAt: Date.now(),
         remote: { deviceId, sessionId, revision: card.revision, externalLinks: card.externalLinks, ...(card.mailUpload ? { mailUpload: true } : {}),
           ...(card.pending !== undefined ? { pending: card.pending } : {}) },
       });
       bump();
       return;
     }
-    if (result?.unsupported) unsupportedRemoteHosts.add(deviceId);
-    else if (!result || result.failed) {
+    if (result?.unsupported) {
+      unsupportedRemoteHosts.add(deviceId);
+      remoteEvictedSpawns.delete(callId);
+    } else if (!result || result.failed) {
       remoteRetryAt.set(callId, Date.now() + REMOTE_RETRY_MS);
       remoteUnread.set(callId, { deviceId, sessionId });
+    } else {
+      remoteEvictedSpawns.delete(callId);
     }
     if (current?.status === 'ready' && (!result || result.failed)) return;
     if (current?.status !== 'missing') {
-      cacheBytes -= cacheSizes.get(callId) ?? 0;
-      cacheSizes.delete(callId);
+      deleteCachedCardSize(callId);
       byCallId.set(callId, { status: 'missing' });
       bump();
     }
@@ -621,7 +757,9 @@ function ensureRemoteSubscribed(): void {
       const spawned = !entry && root?.status === 'ready' && root.remote?.deviceId === push.deviceId && root.remote.sessionId === sessionId;
       const unread = remoteUnread.get(callId);
       const retried = unread?.deviceId === push.deviceId && unread.sessionId === sessionId;
-      if (known || spawned || retried || reading) void readRemoteCard(push.deviceId, sessionId, callId);
+      const evictedSpawn = remoteEvictedSpawns.get(callId);
+      const restoredSpawn = evictedSpawn?.deviceId === push.deviceId && evictedSpawn.sessionId === sessionId;
+      if (known || spawned || retried || restoredSpawn || reading) void readRemoteCard(push.deviceId, sessionId, callId);
     }
   });
 }
@@ -658,7 +796,11 @@ export function refreshRemoteCard(callId: string): void {
 export function __resetGhostCardStoreForTest(): void {
   byCallId.clear();
   cacheSizes.clear();
+  remoteCacheSizes.clear();
   cacheBytes = 0;
+  remoteCacheBytes = 0;
+  trimScheduled = false;
+  trimPending = false;
   localViews.clear();
   viewedIds.clear();
   clearTimeout(retryTimer);
@@ -680,6 +822,7 @@ export function __resetGhostCardStoreForTest(): void {
   remoteRetryAt.clear();
   remoteAttempted.clear();
   remoteUnread.clear();
+  remoteEvictedSpawns.clear();
   remoteReads.clear();
   remoteSubscribed = false;
   remoteViews.clear();

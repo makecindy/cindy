@@ -15,7 +15,17 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openPlugin
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getToastSnapshot, toast } from '@/lib/toast';
-import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
+import {
+  __resetGhostCardStoreForTest,
+  ensureRemoteCard,
+  getGhostCardEntry,
+  ensureSessionCards,
+  listSpawnCards,
+  MAX_REMOTE_CACHE_BYTES,
+  MAX_REMOTE_CACHE_CARDS,
+  retainRemoteCardSession,
+  WORKING_CARD_PROTECT_TTL_MS,
+} from '../ghostCardStore';
 import { __resetGhostCardActionsForTest, answerRemoteCardConfirm, dispatchGhostCardAction, getRemoteCardPrompt } from '../ghostCardActions';
 import { readRemoteCardIdentity } from '../useRemoteCardIdentity';
 import { parseRemoteMediaUrl, rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../../shared/remoteMediaUrl';
@@ -824,5 +834,122 @@ describe('remote plugin cards', () => {
         source: { name: 'cindy-github' },
       }),
     ]);
+  });
+
+  it('bounds unviewed remote cards by MAX_REMOTE_CACHE_CARDS while protecting active and locked cards and allowing reload', async () => {
+    const { api } = stubApi();
+    const keepActive = retainRemoteCardSession('host', 'active-task');
+    ensureRemoteCard('host', 'active-task', 'active-card');
+    api.ghosts.getRemoteCard.mockResolvedValueOnce({
+      card: {
+        ghostId: 'cindy-github',
+        html: '<p>locked</p>',
+        height: 120,
+        revision: 'rev-locked',
+        externalLinks: false,
+        pending: { actionId: 'publish', clickId: 'c1', label: 'Publishing', phase: 'pending' },
+      },
+    } as never);
+    ensureRemoteCard('host', 'locked-task', 'locked-card');
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `bg-task-${i}`, `bg-card-${i}`);
+    }
+    await flush();
+
+    expect(getGhostCardEntry('active-card')?.status).toBe('ready');
+    expect(getGhostCardEntry('locked-card')?.status).toBe('ready');
+    expect(getGhostCardEntry('bg-card-0')).toBeUndefined();
+    expect(getGhostCardEntry(`bg-card-${MAX_REMOTE_CACHE_CARDS + 9}`)?.status).toBe('ready');
+
+    const callsBeforeReload = api.ghosts.getRemoteCard.mock.calls.length;
+    ensureRemoteCard('host', 'bg-task-0', 'bg-card-0');
+    await flush();
+    expect(api.ghosts.getRemoteCard.mock.calls.length).toBe(callsBeforeReload + 1);
+    expect(getGhostCardEntry('bg-card-0')?.status).toBe('ready');
+    keepActive();
+  });
+
+  it('bounds unviewed remote cards by MAX_REMOTE_CACHE_BYTES in LRU order', async () => {
+    const { api } = stubApi();
+    const bigHtml = `<p>${'Z'.repeat(2 * 1024 * 1024)}</p>`;
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => ({
+      card: { ghostId: 'cindy-github', html: `${bigHtml}${callId}`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+    }));
+    const count = Math.ceil(MAX_REMOTE_CACHE_BYTES / (2 * 1024 * 1024)) + 2;
+    for (let i = 0; i < count; i += 1) {
+      ensureRemoteCard('host', `bytes-task-${i}`, `bytes-card-${i}`);
+    }
+    await flush();
+
+    expect(getGhostCardEntry('bytes-card-0')).toBeUndefined();
+    expect(getGhostCardEntry('bytes-card-1')).toBeUndefined();
+    expect(getGhostCardEntry(`bytes-card-${count - 1}`)?.status).toBe('ready');
+  });
+
+  it('restores both root and evicted spawn remote cards when reopening the task', async () => {
+    const { api, push } = stubApi();
+    const release = retainRemoteCardSession('host', 'spawn-task');
+    ensureRemoteCard('host', 'spawn-task', 'root-card');
+    await flush();
+    push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['spawn-task', 'root-card::spchild1']) }],
+      },
+    });
+    await flush();
+    expect(getGhostCardEntry('root-card')?.status).toBe('ready');
+    expect(listSpawnCards('root-card').map((item) => item.callId)).toEqual(['root-card::spchild1']);
+
+    release();
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `other-task-${i}`, `other-card-${i}`);
+    }
+    await flush();
+    expect(getGhostCardEntry('root-card')).toBeUndefined();
+    expect(getGhostCardEntry('root-card::spchild1')).toBeUndefined();
+    expect(listSpawnCards('root-card')).toEqual([]);
+
+    const reopen = retainRemoteCardSession('host', 'spawn-task');
+    ensureRemoteCard('host', 'spawn-task', 'root-card');
+    await flush();
+    expect(getGhostCardEntry('root-card')?.status).toBe('ready');
+    expect(listSpawnCards('root-card').map((item) => item.callId)).toEqual(['root-card::spchild1']);
+    reopen();
+  });
+
+  it('reclaims unviewed remote cards with stale pending locks after WORKING_CARD_PROTECT_TTL_MS', async () => {
+    vi.useFakeTimers();
+    try {
+      const { api } = stubApi();
+      api.ghosts.getRemoteCard.mockResolvedValueOnce({
+        card: {
+          ghostId: 'cindy-github',
+          html: '<p>locked</p>',
+          height: 120,
+          revision: 'rev-locked',
+          externalLinks: false,
+          pending: { actionId: 'publish', clickId: 'c1', label: 'Publishing', phase: 'pending' },
+        },
+      } as never);
+      ensureRemoteCard('host', 'stale-lock-task', 'stale-lock-card');
+      const keepActive = retainRemoteCardSession('host', 'active-task');
+      for (let i = 0; i < MAX_REMOTE_CACHE_CARDS; i += 1) {
+        ensureRemoteCard('host', 'active-task', `active-card-${i}`);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getGhostCardEntry('stale-lock-card')?.status).toBe('ready');
+
+      await vi.advanceTimersByTimeAsync(WORKING_CARD_PROTECT_TTL_MS - 1_000);
+      expect(getGhostCardEntry('stale-lock-card')?.status).toBe('ready');
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(getGhostCardEntry('stale-lock-card')).toBeUndefined();
+      keepActive();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

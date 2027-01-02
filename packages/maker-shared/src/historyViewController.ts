@@ -64,9 +64,14 @@ export interface HistoryViewTransport<T extends HistoryMessageSource> {
   refreshOnResume?: boolean;
   maxGapPages?: number;
   maxCollapsedDetailChars?: number;
+  maxRetainedItems?: number;
   publishLatestBeforeGap?: boolean;
   fallbackOnGapError?: boolean;
   retainOnFallback?: boolean;
+  retainPrefixFloor?(
+    items: readonly HistoryViewItem<T>[],
+    details: ReadonlyMap<string, HistoryWorkDetailState<T>>,
+  ): number | null | undefined;
   page(before?: string): Promise<HistoryViewPage<T>>;
   details(ref: HistoryWorkReference, after?: string): Promise<HistoryDetailPage<T>>;
   expanded(refs: readonly HistoryWorkReference[]): Promise<void>;
@@ -197,6 +202,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     promise: Promise<HistoryViewPage<T> | null | undefined>;
   } | null = null;
   private pendingGap: PendingGap<T> | null = null;
+  private pageCursors = new Map<string, string>();
   private settledWindows = new WeakMap<HistoryEarlierWindow<T>, HistoryEarlierWindow<T>>();
   private detailRuns = new Map<string, { promise: Promise<void> }>();
   private expandedHolds = new Map<string, number>();
@@ -232,6 +238,22 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   }
   private clearFreshCommit(): void {
     this.lastCommittedFreshKey = null;
+  }
+  private recordPageCursor(
+    page: { items: readonly HistoryViewItem<T>[]; hasMore: boolean; nextCursor: string | null } | null | undefined,
+  ): void {
+    if (!page?.hasMore || !page.nextCursor || page.items.length === 0) return;
+    this.pageCursors.set(page.items[0].key, page.nextCursor);
+  }
+  private prunePageCursors(items: readonly HistoryViewItem<T>[]): void {
+    if (this.pageCursors.size === 0) return;
+    const live = new Set(items.map((item) => item.key));
+    for (const window of this.pendingGap?.windows ?? []) {
+      for (const item of window.items) live.add(item.key);
+    }
+    for (const key of this.pageCursors.keys()) {
+      if (!live.has(key)) this.pageCursors.delete(key);
+    }
   }
   private hasPendingInvalidation(): boolean {
     return this.invalidationEpoch > this.lastCommittedInvalidationEpoch;
@@ -405,7 +427,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     if (!cached || this.state.ready || isHistoryViewUnavailable(this.state.error) || generation !== this.cacheGeneration) return;
     this.clearFreshCommit();
     this.restoreEarlier(cached);
+    this.recordPageCursor(cached);
+    for (const window of cached.earlier?.windows ?? []) this.recordPageCursor(window);
     this.publish({ ...cached, loading: this.state.loading, error: this.state.error, stale: true }, 'cache');
+    this.prunePageCursors(this.state.items);
   }
 
   applyPrefetchedSnapshot(snapshot: HistoryViewSnapshot<T>): void {
@@ -414,6 +439,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.clearFreshCommit();
     this.cancelGapBridge();
     this.restoreEarlier(snapshot);
+    this.recordPageCursor(snapshot);
+    for (const window of snapshot.earlier?.windows ?? []) this.recordPageCursor(window);
     const previous = new Map(this.state.items.map((item) => [item.key, item]));
     const items = snapshot.items.map((item) => {
       const cached = previous.get(item.key);
@@ -437,6 +464,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       stale: true,
       readReceipt: snapshot.readReceipt,
     }, 'cache');
+    this.prunePageCursors(stableItems);
   }
 
   refresh(older = false, fresh: HistoryFreshness = false): Promise<void> {
@@ -586,6 +614,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.resetRefreshRetry();
     this.cancelGapBridge();
     this.pendingGap = null;
+    this.pageCursors.clear();
     this.detailRuns.clear();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
@@ -650,6 +679,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       }
       if (page == null) throw new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
       if (!this.active || generation !== this.generation) return;
+      this.recordPageCursor(page);
       let gapDiagnostic: HistoryViewDiagnostic['gap'];
       const twoPhaseGap = !older && this.transport.publishLatestBeforeGap === true
         && (this.transport.maxGapPages === undefined || this.transport.maxGapPages > 0);
@@ -669,7 +699,11 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         this.cancelGapBridge();
         this.pendingGap = null;
         continuous = await readContinuousHistoryPage(page, this.state,
-          (cursor) => this.transport.page(cursor), () => this.active && generation === this.generation,
+          async (cursor) => {
+            const olderPage = await this.transport.page(cursor);
+            this.recordPageCursor(olderPage);
+            return olderPage;
+          }, () => this.active && generation === this.generation,
           {
             ...(this.transport.maxGapPages !== undefined ? { maxPages: this.transport.maxGapPages } : {}),
             ...(this.transport.fallbackOnGapError ? { fallbackOnError: true } : {}),
@@ -684,8 +718,19 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           });
       }
       if (!continuous || generation !== this.generation || !this.active) return;
+      this.recordPageCursor(continuous);
+      this.recordPageCursor(this.state);
       const previousFirstKey = this.state.items[0]?.key;
-      let retained = older ? continuous : retainHistoryViewPrefix(continuous, this.state);
+      const hasPrefixRetention = this.transport.maxRetainedItems !== undefined
+        || this.transport.retainPrefixFloor !== undefined;
+      const prefixRetention = !older && !this.pendingGap && hasPrefixRetention
+        ? {
+          maxRetainedItems: this.transport.maxRetainedItems,
+          dropPrefixBeforeIndex: this.transport.retainPrefixFloor?.(this.state.items, this.state.details),
+          pageCursors: this.pageCursors,
+        }
+        : undefined;
+      let retained = older ? continuous : retainHistoryViewPrefix(continuous, this.state, prefixRetention);
       let restoredPriorDetails: ReadonlyMap<string, HistoryWorkDetailState<T>> | undefined;
       let startGapBridge = false;
       if (older && savedGapForOlder) {
@@ -789,13 +834,36 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         if (expanded === this.state.expanded) expanded = new Set(expanded);
         (expanded as Set<string>).delete(key);
       }
-      const baseDetails = restoredPriorDetails
+      let baseDetails: ReadonlyMap<string, HistoryWorkDetailState<T>> = restoredPriorDetails
         ? this.mergePriorDetails(stableItems, restoredPriorDetails)
         : this.state.details;
+      const prefixTrimmed = !older && !this.pendingGap
+        && hasPrefixRetention
+        && this.state.items.length > 0
+        && retained.items.length > 0
+        && retained.items[0]?.key !== this.state.items[0]?.key;
+      if (prefixTrimmed) {
+        for (const summary of historyWorkSummaries(this.state.items)) {
+          if (presentKeys.has(summary.key)) continue;
+          this.loopPinned.delete(summary.key);
+          if (!this.expandedHolds.has(summary.key) && expanded.has(summary.key)) {
+            if (expanded === this.state.expanded) expanded = new Set(expanded);
+            (expanded as Set<string>).delete(summary.key);
+          }
+          if (baseDetails.has(summary.key)) {
+            if (baseDetails === this.state.details || baseDetails === restoredPriorDetails) {
+              baseDetails = new Map(baseDetails);
+            }
+            (baseDetails as Map<string, HistoryWorkDetailState<T>>).delete(summary.key);
+          }
+        }
+      }
       this.publish({ items: stableItems, ready: true, loading: false, expanded,
         details: this.trimCollapsedDetails(expanded, stableItems, baseDetails),
         ...(older ? {} : { stale: false, readReceipt }),
         hasMore: retained.hasMore, nextCursor: retained.nextCursor }, older ? 'older' : 'latest', undefined, gapDiagnostic);
+      this.recordPageCursor(retained);
+      this.prunePageCursors(stableItems);
       if (!older) this.latestReadOkStartedAtMs = readStartedAt;
       for (const summary of this.loadedSummaries(stableItems)) {
         if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);
@@ -892,6 +960,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       nextCursor: stitched.nextCursor,
       error,
     }, 'older', undefined, gapDiagnostic);
+    this.recordPageCursor(stitched);
+    this.prunePageCursors(stableItems);
     for (const summary of historyWorkSummaries(stableItems)) {
       if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);
     }
@@ -987,6 +1057,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         pending.seenCursors.add(cursor);
         pending.fetchedPages += 1;
         pending.failedAttempts = 0;
+        this.recordPageCursor(older);
         const covered = stitchHistoryWindows(older, pending.windows);
         older = covered.windows.length ? covered.page : older;
         const existingKeys = new Set([
@@ -1263,6 +1334,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.pendingGap = this.pendingGap && windows.length
       ? { ...this.pendingGap, windows, bridgedPrefix: [], hasMore: page.hasMore, nextCursor: page.nextCursor } : null;
     this.publish({ items: page.items, details, hasMore: page.hasMore, nextCursor: page.nextCursor }, 'older');
+    this.recordPageCursor(page);
+    this.prunePageCursors(page.items);
     return found;
   }
 
@@ -1346,6 +1419,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.clearLoopReleaseTimer();
     this.cancelGapBridge();
     this.pendingGap = null;
+    this.pageCursors.clear();
     this.detailRuns.clear();
     this.loopPinned.clear();
     this.publish({ items: [], details: new Map(), expanded: new Set(), ready: false,

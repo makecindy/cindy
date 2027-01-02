@@ -9,10 +9,12 @@ import {
   getGhostCardEntry,
   getGhostCardPending,
   getGhostCardSnapshot,
+  ingestCardPending,
   ingestCardPush,
   refreshGhostCardPending,
   retainLocalCardSession,
   subscribeGhostCards,
+  WORKING_CARD_PROTECT_TTL_MS,
 } from '@/cindy-brain/ghostCardStore';
 
 import { markGhostCardSuperseded } from '@cindy/maker-shared/ghost-card-form';
@@ -585,6 +587,71 @@ describe('ghostCardStore', () => {
     await vi.waitFor(() => expect(getGhostCardEntry('history-0')?.status).toBe('ready'));
     expect(list).toHaveBeenCalledTimes(2);
     closeAgain();
+  });
+
+  it('reclaims stale unviewed working cards after WORKING_CARD_PROTECT_TTL_MS once persisted', async () => {
+    vi.useFakeTimers();
+    try {
+      mockApi(async () => ({ card: { ghostId: 'g1', html: '<p>x</p>', height: 240 } }));
+      ingestCardPush(push('stale-working', { sessionId: 'closed-session', state: 'working' }));
+      for (let i = 0; i < 512; i += 1) ingestCardPush(push(`fill-${i}`, { sessionId: 'open-session' }));
+      retainLocalCardSession('open-session');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getGhostCardEntry('stale-working')?.status).toBe('ready');
+
+      await vi.advanceTimersByTimeAsync(WORKING_CARD_PROTECT_TTL_MS - 1_000);
+      expect(getGhostCardEntry('stale-working')?.status).toBe('ready');
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(getGhostCardEntry('stale-working')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('protects pending-locked working cards past WORKING_CARD_PROTECT_TTL_MS and reclaims after lock clears', async () => {
+    vi.useFakeTimers();
+    try {
+      mockApi(async () => ({ card: { ghostId: 'g1', html: '<p>x</p>', height: 240 } }));
+      ingestCardPush(push('locked-working', { sessionId: 'closed-session', state: 'working' }));
+      ingestCardPending('locked-working', {
+        actionId: 'save',
+        clickId: 'click-1',
+        label: 'Saving',
+        phase: 'pending',
+      });
+      retainLocalCardSession('open-session');
+      for (let i = 0; i < 512; i += 1) ingestCardPush(push(`fill-${i}`, { sessionId: 'open-session' }));
+
+      await vi.advanceTimersByTimeAsync(WORKING_CARD_PROTECT_TTL_MS + 60_000);
+      expect(getGhostCardEntry('locked-working')?.status).toBe('ready');
+
+      ingestCardPending('locked-working', null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getGhostCardEntry('locked-working')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reruns trim when a view releases while an earlier DB verification read is in flight', async () => {
+    const verify = Promise.withResolvers<GetCardResult>();
+    mockApi(async (id) => {
+      if (id === 'in-flight') return verify.promise;
+      return { card: { ghostId: 'g1', html: '<p>x</p>', height: 240 } };
+    });
+    const releaseViewed = retainLocalCardSession('viewed-session');
+    ingestCardPush(push('viewed-card', { sessionId: 'viewed-session' }));
+    ingestCardPush(push('in-flight', { sessionId: 'closed-session' }));
+    const keepOpen = retainLocalCardSession('open-session');
+    for (let i = 0; i < 512; i += 1) ingestCardPush(push(`fill-${i}`, { sessionId: 'open-session' }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    releaseViewed();
+    verify.resolve({ card: null });
+    await vi.waitFor(() => expect(getGhostCardEntry('viewed-card')).toBeUndefined());
+    keepOpen();
   });
 
   it('preserves the logical identity of an in-place plugin on its live card', () => {
