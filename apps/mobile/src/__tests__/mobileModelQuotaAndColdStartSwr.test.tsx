@@ -151,6 +151,7 @@ import {
   putCachedRouteQuotaSamples,
   resetMobileModelQuotaCacheForTests,
   ROUTE_QUOTA_SWR_TTL_MS,
+  type CachedQuotaValue,
 } from '@/session/mobileModelQuotaCache';
 import {
   cacheNewSessionHostDefaults,
@@ -376,6 +377,52 @@ describe('mobileModelQuotaCache persistence, TTL, scrubbing & account/relay isol
 
     await clearModelQuotaAccount(accountKey);
     expect(entries.size).toBe(0);
+  });
+
+  it('refreshes quota freshness in memory without rewriting storage for a byte-identical answer', async () => {
+    const { entries, port } = createMemoryPort();
+    installModelQuotaStorage(port);
+    setMobileAuthOwner('acct-1', 'global');
+    const accountKey = getMobileAuthOwner().accountKey;
+    await activateModelQuotaScope(accountKey, 'official');
+    const owner = getMobileAuthOwner();
+    const relayGen = getSelfHostedRelayRouteGeneration();
+    const start = Date.now();
+    const resetsAt = Math.floor((start + 4 * 86_400_000) / 1000);
+    const value = (usedPercent: number): CachedQuotaValue => ({
+      source: 'codex',
+      raw: {
+        rateLimitsByLimitId: {
+          codex: { secondary: { windowMinutes: 10080, usedPercent, resetsAt } },
+        },
+      },
+      pool: { accounts: [{ id: 'sub-1', identity: 'alice@example.test', paused: false, status: 'ready' }] },
+      accountIdentity: 'alice@example.test',
+    });
+    const persistedUsedPercent = () =>
+      (JSON.parse([...entries.values()][0]!) as { quotas: Array<{ spec: string; value: { raw: { rateLimitsByLimitId: { codex: { secondary: { usedPercent: number } } } } } }> }).quotas[0]!;
+
+    putCachedModelQuota(owner, relayGen, 'mac-1', 'openai', undefined, 'spec-1', value(25));
+    await flushModelQuotaCache();
+    expect(port.setItem).toHaveBeenCalledTimes(1);
+    expect(persistedUsedPercent()).toMatchObject({ spec: 'spec-1', value: { raw: { rateLimitsByLimitId: { codex: { secondary: { usedPercent: 25 } } } } } });
+
+    vi.advanceTimersByTime(30_000);
+    putCachedModelQuota(owner, relayGen, 'mac-1', 'openai', undefined, 'spec-1', value(25));
+    expect(getCachedModelQuota('mac-1', 'openai', undefined, 'spec-1')?.fetchedAt).toBe(start + 30_000);
+    expect(getCachedSubscriptionPool('mac-1', 'openai')?.fetchedAt).toBe(start + 30_000);
+    await flushModelQuotaCache();
+    expect(port.setItem).toHaveBeenCalledTimes(1);
+
+    putCachedModelQuota(owner, relayGen, 'mac-1', 'openai', undefined, 'spec-1', value(30));
+    await flushModelQuotaCache();
+    expect(port.setItem).toHaveBeenCalledTimes(2);
+    expect(persistedUsedPercent().value.raw.rateLimitsByLimitId.codex.secondary.usedPercent).toBe(30);
+
+    putCachedModelQuota(owner, relayGen, 'mac-1', 'openai', undefined, 'spec-2', value(30));
+    await flushModelQuotaCache();
+    expect(port.setItem).toHaveBeenCalledTimes(3);
+    expect(persistedUsedPercent().spec).toBe('spec-2');
   });
 });
 

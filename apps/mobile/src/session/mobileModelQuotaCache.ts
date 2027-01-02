@@ -900,6 +900,10 @@ export function routeQuotaEntryKey(deviceId: string, routeId: string): string {
   return JSON.stringify([deviceId, routeId]);
 }
 
+export function sameQuotaValue(a: CachedQuotaValue | undefined, b: CachedQuotaValue | undefined): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export function getCachedModelQuota(
   deviceId: string,
   providerId: string,
@@ -936,6 +940,9 @@ export function putCachedModelQuota(
   const safe = sanitizeCachedQuotaValue(value);
   if (!safe) return;
   const k = quotaEntryKey(deviceId, providerId, taskId);
+  const previous = scope.quotas.get(k);
+  const pk = subscriptionPoolEntryKey(deviceId, providerId);
+  const previousPool = scope.pools.get(pk);
   if (!scope.hydrated) scope.touched.add(`q:${k}`);
   scope.quotas.delete(k);
   scope.quotas.set(k, {
@@ -947,7 +954,6 @@ export function putCachedModelQuota(
   });
   enforceLimit(scope.quotas, MAX_QUOTA_ENTRIES);
   if (safe.pool) {
-    const pk = subscriptionPoolEntryKey(deviceId, providerId);
     if (!scope.hydrated) scope.touched.add(`p:${pk}`);
     scope.pools.delete(pk);
     scope.pools.set(pk, {
@@ -958,6 +964,12 @@ export function putCachedModelQuota(
     });
     enforceLimit(scope.pools, MAX_POOL_ENTRIES);
   }
+  const unchanged = previous !== undefined
+    && previous.spec === spec
+    && sameQuotaValue(previous.value, safe)
+    && (safe.pool === undefined
+      || (previousPool !== undefined && JSON.stringify(previousPool.pool) === JSON.stringify(safe.pool)));
+  if (unchanged && !scope.dirty) return;
   scheduleWrite(scope);
 }
 

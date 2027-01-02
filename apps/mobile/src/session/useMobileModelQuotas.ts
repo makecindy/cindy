@@ -53,6 +53,7 @@ import {
   invalidateModelQuotaCacheForDevice,
   putCachedModelQuota,
   putCachedPluginEngineUsage,
+  sameQuotaValue,
   subscribeModelQuotaCache,
   type CachedQuotaValue,
 } from "./mobileModelQuotaCache";
@@ -66,6 +67,12 @@ import {
 
 type QuotaValue = CachedQuotaValue;
 type QuotaValues = Record<string, QuotaValue>;
+type QuotaState = {
+  fence: string;
+  values: QuotaValues;
+  specs: Readonly<Record<string, string>>;
+  settled: ReadonlySet<string>;
+};
 
 const getAuthOwnerGeneration = () => getMobileAuthOwner().generation;
 const REOPEN_REVALIDATE_DEBOUNCE_MS = 10_000;
@@ -423,12 +430,8 @@ export function useMobileModelQuotas(
     () => JSON.stringify([scope, taskId, visible, openEpoch, status, connectionEpoch, ownerGeneration, relayGeneration]),
     [scope, taskId, visible, openEpoch, status, connectionEpoch, ownerGeneration, relayGeneration],
   );
-  const [state, setState] = useState<{
-    fence: string;
-    values: QuotaValues;
-    specs: Readonly<Record<string, string>>;
-    settled: ReadonlySet<string>;
-  }>();
+  const [state, setState] = useState<QuotaState>();
+  const publishedStateRef = useRef<QuotaState | undefined>(undefined);
   const [now, setNow] = useState(Date.now);
 
   const { activeValues, activeSettled } = useMemo<{
@@ -698,6 +701,11 @@ export function useMobileModelQuotas(
       && isMobileAuthOwnerCurrent(owner)
       && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration;
 
+    const publishState = (next: QuotaState) => {
+      publishedStateRef.current = next;
+      setState(next);
+    };
+
     const invalidateKeys = (keys: ReadonlySet<string>) => {
       if (keys.size === 0) return;
       for (const key of keys) {
@@ -711,33 +719,32 @@ export function useMobileModelQuotas(
         engine.queuedByKey.delete(key);
       }
       engine.queue = engine.queue.filter((item) => !keys.has(item.key));
-      setState((previous) => {
-        if (previous?.fence !== displayFence) return previous;
-        let changed = false;
-        const nextValues: QuotaValues = {};
-        for (const [k, v] of Object.entries(previous.values)) {
-          if (keys.has(k)) {
-            changed = true;
-          } else {
-            nextValues[k] = v;
-          }
+      const previous = publishedStateRef.current;
+      if (previous?.fence !== displayFence) return;
+      let changed = false;
+      const nextValues: QuotaValues = {};
+      for (const [k, v] of Object.entries(previous.values)) {
+        if (keys.has(k)) {
+          changed = true;
+        } else {
+          nextValues[k] = v;
         }
-        const nextSpecs: Record<string, string> = {};
-        for (const [k, spec] of Object.entries(previous.specs)) {
-          if (keys.has(k)) {
-            changed = true;
-          } else {
-            nextSpecs[k] = spec;
-          }
+      }
+      const nextSpecs: Record<string, string> = {};
+      for (const [k, spec] of Object.entries(previous.specs)) {
+        if (keys.has(k)) {
+          changed = true;
+        } else {
+          nextSpecs[k] = spec;
         }
-        const nextSettled = new Set(previous.settled);
-        for (const key of keys) {
-          if (nextSettled.delete(key)) changed = true;
-        }
-        return changed
-          ? { fence: displayFence, values: nextValues, specs: nextSpecs, settled: nextSettled }
-          : previous;
-      });
+      }
+      const nextSettled = new Set(previous.settled);
+      for (const key of keys) {
+        if (nextSettled.delete(key)) changed = true;
+      }
+      if (changed) {
+        publishState({ fence: displayFence, values: nextValues, specs: nextSpecs, settled: nextSettled });
+      }
     };
 
     const pump = () => {
@@ -784,36 +791,53 @@ export function useMobileModelQuotas(
                   completedAt,
                 );
               }
-              setState((previous) => {
-                const prevValues = previous?.fence === displayFence ? previous.values : {};
-                const prevSpecs = previous?.fence === displayFence ? previous.specs : {};
-                const prevSettled = previous?.fence === displayFence ? previous.settled : undefined;
+              const previous = publishedStateRef.current;
+              const prevValues = previous?.fence === displayFence ? previous.values : {};
+              const prevSpecs = previous?.fence === displayFence ? previous.specs : {};
+              const prevSettled = previous?.fence === displayFence ? previous.settled : undefined;
+              const sameSpec = prevSpecs[item.key] === item.spec;
+              let nextValues: QuotaValues;
+              if (result !== undefined) {
+                nextValues = sameSpec && sameQuotaValue(prevValues[item.key], result)
+                  ? prevValues
+                  : { ...prevValues, [item.key]: result };
+              } else if (sameSpec) {
+                nextValues = prevValues;
+              } else {
+                const cachedFallback = getCachedModelQuota(
+                  item.deviceId,
+                  item.id,
+                  sourceTaskId,
+                  item.spec,
+                  completedAt,
+                );
+                if (cachedFallback) {
+                  nextValues = { ...prevValues, [item.key]: cachedFallback.value };
+                } else {
+                  const { [item.key]: _stale, ...rest } = prevValues;
+                  nextValues = rest;
+                }
+              }
+              if (!sameSpec || nextValues !== prevValues || !prevSettled?.has(item.key)) {
                 const nextSettled = new Set(prevSettled);
                 nextSettled.add(item.key);
-                const nextSpecs = { ...prevSpecs, [item.key]: item.spec };
-                let nextValues: QuotaValues;
-                if (result !== undefined) {
-                  nextValues = { ...prevValues, [item.key]: result };
-                } else if (prevSpecs[item.key] === item.spec) {
-                  nextValues = prevValues;
-                } else {
-                  const cachedFallback = getCachedModelQuota(
-                    item.deviceId,
-                    item.id,
-                    sourceTaskId,
-                    item.spec,
-                    completedAt,
-                  );
-                  if (cachedFallback) {
-                    nextValues = { ...prevValues, [item.key]: cachedFallback.value };
-                  } else {
-                    const { [item.key]: _stale, ...rest } = prevValues;
-                    nextValues = rest;
-                  }
-                }
-                return { fence: displayFence, values: nextValues, specs: nextSpecs, settled: nextSettled };
-              });
-              setNow(completedAt);
+                publishState({
+                  fence: displayFence,
+                  values: nextValues,
+                  specs: sameSpec ? prevSpecs : { ...prevSpecs, [item.key]: item.spec },
+                  settled: nextSettled,
+                });
+              }
+              const clock = clockSnapshot.current;
+              const shownValues = result === undefined ? clock.values : { ...clock.values, [item.key]: result };
+              if (
+                quotaTimeKey(shownValues, clock.now) !== quotaTimeKey(shownValues, completedAt) ||
+                pluginQuotaTimeKey(clock.pluginValues, clock.now) !==
+                  pluginQuotaTimeKey(clock.pluginValues, completedAt)
+              ) {
+                clock.now = completedAt;
+                setNow(completedAt);
+              }
             }
             if (isCurrentEngine()) {
               pump();
