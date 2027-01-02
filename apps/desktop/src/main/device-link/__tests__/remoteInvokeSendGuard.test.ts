@@ -344,6 +344,31 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
 const sharePeer = providerShareHostPeer('share', 'host');
 const receivedShare = { shareId: 'share', hostDeviceId: 'host', status: 'active', hostOnline: true, standbyOnline: true };
 
+it.each(['withdrawn', 'failed'] as const)('refreshes received shares only after a real failure, not when the caller withdraws: %s', async outcome => {
+  const noteProviderShareAccessFailure = vi.fn();
+  const writing = Promise.withResolvers<void>();
+  const wire = vi.fn();
+  const remoteBackgroundInvoke = loadBackgroundInvoke({ noteProviderShareAccessFailure, client: {
+    invoke: vi.fn(async (_id: string, _payload: unknown, _timeout: unknown, options: { preSend: () => void }) => {
+      await writing.promise;
+      try { options.preSend(); }
+      catch (error) { throw new DeviceLinkError('NOT_CONNECTED', (error as Error).message); }
+      wire();
+      throw new DeviceLinkError('NOT_CONNECTED', 'offline');
+    }),
+  } });
+  let needed = true;
+  const pending = remoteBackgroundInvoke(providerShareHostPeer('share', 'host'), 'maker:remote-agent:v1', [{ op: 'allocate' }], {
+    preSend: () => { if (!needed) throw new DOMException('no longer needed', 'AbortError'); },
+  }).catch((error: unknown) => error);
+  await new Promise(resolve => setImmediate(resolve));
+  needed = outcome === 'failed';
+  writing.resolve();
+  expect(await pending).toBeInstanceOf(DeviceLinkError);
+  expect(wire).toHaveBeenCalledTimes(outcome === 'failed' ? 1 : 0);
+  expect(noteProviderShareAccessFailure).toHaveBeenCalledTimes(outcome === 'failed' ? 1 : 0);
+});
+
 it('blocks migration for the exact share without registering a transport request', () => {
   const cancelOnPeer = vi.fn(() => true);
   const deviceLink = new DeviceLinkClient({
