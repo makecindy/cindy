@@ -4946,16 +4946,16 @@ describe('setClientConfig 替换客户端凭据时保住旧密钥', () => {
     return { mgr, vault, read };
   }
 
-  it('读取旧密钥瞬时失败且客户端 ID 写入也失败 → 返回失败且旧密钥仍在', () => {
+  it('读取旧密钥瞬时失败且客户端 ID 写入也失败 → 抛出读取失败且旧密钥仍在', () => {
     const { mgr, read } = replaceSetup({ transientReadFailures: 1, storeClientIdFails: true });
-    expect(mgr.setClientConfig(GHOST, KEY, 'cid-new')).toBe(false);
+    expect(() => mgr.setClientConfig(GHOST, KEY, 'cid-new')).toThrow('READ_FAILED');
     expect(read(GHOST, `${KEY}-client-secret`)).toBe('csec');
     expect(read(GHOST, `${KEY}-client-id`)).toBe('cid');
   });
 
   it('读取旧密钥瞬时失败 → 不删除旧密钥也不写入新客户端 ID', () => {
     const { mgr, read } = replaceSetup({ transientReadFailures: 1, storeClientIdFails: false });
-    expect(mgr.setClientConfig(GHOST, KEY, 'cid-new')).toBe(false);
+    expect(() => mgr.setClientConfig(GHOST, KEY, 'cid-new')).toThrow('READ_FAILED');
     expect(read(GHOST, `${KEY}-client-secret`)).toBe('csec');
     expect(read(GHOST, `${KEY}-client-id`)).toBe('cid');
   });
