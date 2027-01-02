@@ -3094,6 +3094,78 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         delete (globalThis as Record<string, unknown>).__cindyTestResp;
       }
 
+      let canvasSettled = false;
+      let fireCanvasBlob!: () => void;
+      const FakeCanvas = class {
+        toBlob(cb: (blob: unknown) => void) {
+          fireCanvasBlob = () => cb(new Blob(['png']));
+        }
+      };
+      const prevCanvas = (globalThis as Record<string, unknown>).HTMLCanvasElement;
+      const prevLocation = (globalThis as Record<string, unknown>).location;
+      (globalThis as Record<string, unknown>).HTMLCanvasElement = FakeCanvas;
+      (globalThis as Record<string, unknown>).location = { hash: '#start' };
+      try {
+        const canvasDone = waitEvalDone();
+        const canvasCall = backend.call({
+          action: 'act',
+          targetId: 't1',
+          request: {
+            kind: 'evaluate',
+            fn: '() => { new HTMLCanvasElement().toBlob(() => {}); return "canvas"; }',
+          },
+        } as never).then((res) => {
+          canvasSettled = true;
+          return res;
+        });
+        await canvasDone;
+        await vi.advanceTimersByTimeAsync(400);
+        expect(canvasSettled).toBe(false);
+        emitDownload('https://example.test/canvas.png');
+        fireCanvasBlob();
+        await vi.advanceTimersByTimeAsync(1_600);
+        await expect(canvasCall).resolves.toMatchObject({
+          ok: true,
+          data: {
+            kind: 'evaluate',
+            result: 'canvas',
+            downloads: [{ fileName: 'report.csv', state: 'completed' }],
+          },
+        });
+
+        let hashSettled = false;
+        const hashDone = waitEvalDone();
+        const hashCall = backend.call({
+          action: 'act',
+          targetId: 't1',
+          request: {
+            kind: 'evaluate',
+            fn: '() => { location.hash = "#export"; return "hashed"; }',
+          },
+        } as never).then((res) => {
+          hashSettled = true;
+          return res;
+        });
+        await hashDone;
+        await vi.advanceTimersByTimeAsync(400);
+        expect(hashSettled).toBe(false);
+        emitDownload('https://example.test/hash-export.csv');
+        await vi.advanceTimersByTimeAsync(1_600);
+        await expect(hashCall).resolves.toMatchObject({
+          ok: true,
+          data: {
+            kind: 'evaluate',
+            result: 'hashed',
+            downloads: [{ fileName: 'report.csv', state: 'completed' }],
+          },
+        });
+      } finally {
+        if (prevCanvas === undefined) delete (globalThis as Record<string, unknown>).HTMLCanvasElement;
+        else (globalThis as Record<string, unknown>).HTMLCanvasElement = prevCanvas;
+        if (prevLocation === undefined) delete (globalThis as Record<string, unknown>).location;
+        else (globalThis as Record<string, unknown>).location = prevLocation;
+      }
+
       await backend.dispose();
     } finally {
       vi.useRealTimers();

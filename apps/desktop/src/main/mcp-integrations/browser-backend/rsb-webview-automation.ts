@@ -228,14 +228,48 @@ function buildEvaluateDownloadProbeRunner(): string {
       patch(FileReader.prototype, "readAsText", trackLoadEndTarget);
       patch(FileReader.prototype, "readAsBinaryString", trackLoadEndTarget);
     }
+    if (typeof HTMLCanvasElement !== "undefined" && HTMLCanvasElement.prototype) {
+      patch(HTMLCanvasElement.prototype, "toBlob", function(orig) {
+        return function() {
+          var args = Array.prototype.slice.call(arguments);
+          var cb = args[0];
+          if (typeof cb !== "function") {
+            mark();
+            return orig.apply(this, args);
+          }
+          pendingRequests += 1;
+          var settled = false;
+          var finish = function() {
+            if (settled) return;
+            settled = true;
+            pendingRequests -= 1;
+          };
+          args[0] = function() {
+            finish();
+            return cb.apply(this, arguments);
+          };
+          try {
+            return orig.apply(this, args);
+          } catch (err) {
+            finish();
+            throw err;
+          }
+        };
+      });
+    }
+    if (typeof OffscreenCanvas !== "undefined" && OffscreenCanvas.prototype) {
+      patch(OffscreenCanvas.prototype, "convertToBlob", trackAsyncPromise);
+    }
     if (typeof URL !== "undefined") patch(URL, "createObjectURL", markAndForward);
     if (typeof XMLHttpRequest !== "undefined") {
       patch(XMLHttpRequest.prototype, "send", trackLoadEndTarget);
     }
+    var initialHash = typeof location !== "undefined" && typeof location.hash === "string"
+      ? location.hash
+      : null;
     if (typeof window !== "undefined") {
       if (window.navigation && typeof window.navigation.addEventListener === "function") {
-        var onNavigate = function(ev) {
-          if (ev && ev.hashChange === true && !ev.downloadRequest) return;
+        var onNavigate = function() {
           mark();
         };
         try {
@@ -305,6 +339,7 @@ function buildEvaluateDownloadProbeRunner(): string {
             || pendingIntervals.size > 0
             || pendingRafs.size > 0
             || pendingRequests > 0
+            || (initialHash !== null && typeof location !== "undefined" && location.hash !== initialHash)
           ) {
             mark();
           }
