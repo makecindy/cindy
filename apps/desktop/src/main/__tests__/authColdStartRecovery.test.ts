@@ -26,6 +26,7 @@ import {
 import { loggedOutAccountKeySet } from '../authAccountLogoutPolicy';
 import { reconcileSavedAccountMetadata } from '../authAccountMetadata';
 import { isDefinitiveRefreshError } from '../authRefreshError';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import {
   awaitWithStartupTimeout,
   resolveColdStartTimeoutRecovery,
@@ -95,6 +96,7 @@ const names = new Set([
   'handleResume',
   'runLoginAction',
   'getLoginState',
+  'acceptsLoginDocument',
   'dispatchLoginAction',
   'enterLocalMode',
   'refreshSavedResourceSession',
@@ -108,6 +110,7 @@ const names = new Set([
 ]);
 const compiled = ts.transpileModule(
   `
+let loginLeave, loginPreviewRevision = 0, loginActionPromise = null, loginActionPromiseEpoch = null;
 let authStateEpoch = 0, loginFlowEpoch = 0, accessToken = null, currentUser = null;
 let activeAuthRealm = 'global', pendingAuthRealm = null, loginFlowState = null, providerConfig = null;
 let pendingAccountToken = null, pendingAccountRefreshToken = null, pendingAccountMemberships = [];
@@ -355,6 +358,7 @@ function setup(random = 0, useRealSnapshots = false) {
       saved.session = { version: 1, realm, refreshToken };
     },
     accessTokenRefreshDelayMs,
+    scheduleUnrefTimeout,
     AuthRefreshBackoff: class extends AuthRefreshBackoff {
       constructor() {
         super(
@@ -705,6 +709,30 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.deps.onStartupFallback).toHaveBeenCalledTimes(3);
     expect(h.state().localSessionBlock).toBeUndefined();
     expect(h.state().recoveringSession).toBe(false);
+  });
+
+  it('preserves reset recovery result through dispatchLoginAction when localSessionBlock clears and rejects aborted document', async () => {
+    const h = setup();
+    h.saved.session = null;
+    const busy = Object.assign(new Error('boundary busy'), { localSessionBlock: 'other-instance' as const });
+    h.deps.onStartupFallback.mockRejectedValueOnce(busy);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(startup).resolves.toMatchObject({ localSessionBlock: 'other-instance', recoveringSession: true });
+    const live = new AbortController();
+    await expect(h.dispatchLoginAction({ type: 'reset' }, live.signal)).resolves.toMatchObject({
+      success: true,
+      state: { step: 'identifier' },
+    });
+    expect(h.state().localSessionBlock).toBeUndefined();
+    expect(h.state().recoveringSession).toBe(false);
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(h.dispatchLoginAction({ type: 'reset' }, aborted.signal)).resolves.toEqual({
+      success: false,
+      code: 'AUTH_FLOW_SUPERSEDED',
+      state: null,
+    });
   });
 
   it.each(['other-instance', 'unavailable'] as const)(

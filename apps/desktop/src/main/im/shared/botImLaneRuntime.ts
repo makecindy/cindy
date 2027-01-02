@@ -111,7 +111,11 @@ const dbLaneStore: BotImLaneStore = {
   async readActivity(sessionId) {
     const db = getDbClient().drizzle;
     const messageRowid = sql<number>`rowid`;
-    const visible = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt));
+    const visible = and(
+      eq(messages.sessionId, sessionId),
+      sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`,
+      isNull(messages.rewindAt),
+    );
     const [session] = await db
       .select({ clearedAt: sessions.clearedAt })
       .from(sessions)
@@ -120,7 +124,11 @@ const dbLaneStore: BotImLaneStore = {
     const [rebuild] = await db
       .select({ createdAt: messages.createdAt })
       .from(messages)
-      .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
+      .where(and(
+        eq(messages.sessionId, sessionId),
+        sql`${messages.role} IN ('context_rebuild', 'agent_switch')`,
+        eq(messages.role, 'context_rebuild'),
+      ))
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(1);
     const latest = await readLatestActivity(db, sessionId);

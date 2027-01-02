@@ -44,7 +44,7 @@ export interface DeviceLinkInvokeContext {
   assertGithubPluginWriteAccess?: () => void;
 }
 
-const storage = new AsyncLocalStorage<DeviceLinkInvokeContext>();
+const storage = new AsyncLocalStorage<DeviceLinkInvokeContext | undefined>();
 
 export function runDeviceLinkInvokeContext<T>(
   context: DeviceLinkInvokeContext,
@@ -60,11 +60,11 @@ export function publishMemberChange(publish: (lead: string, scope?: DataOwnerBro
 }
 
 export function runOutsideDeviceLinkInvokeContext<T>(fn: () => T): T {
-  return storage.exit(fn);
+  return storage.run(undefined, fn);
 }
 
 export function runOutsideSharedTaskInvokeContext<T>(fn: () => T): T {
-  return storage.getStore()?.sharedTask ? storage.exit(fn) : fn();
+  return storage.getStore()?.sharedTask ? storage.run(undefined, fn) : fn();
 }
 
 export function getDeviceLinkInvokeContext(): DeviceLinkInvokeContext | null {

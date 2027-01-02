@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +24,7 @@ import { finishHostShutdown } from '../finish-host-shutdown.ts';
 import { admitHostProfile } from './handover-admission.js';
 import { createOwnerBoundaryStop } from './owner-boundary.ts';
 import { captureCutoverStartup, monitorOriginalRegistration, openProductionCutover, startHostProfileCutover } from './production-cutover.js';
+import { openRebootWitness } from './reboot-witness.js';
 import { localWriterBoot } from './retirement-coordinator.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 import { createWindowsShutdownLifecycle } from './windowsShutdownLifecycleCore.js';
@@ -715,4 +716,325 @@ test('H7: Linux refuses the same-directory Windows ports fixture at the dedicate
   try {
     assert.equal(witness.prepare("SELECT name FROM sqlite_schema WHERE name='windows_reboot'").get(), undefined);
   } finally { witness.close(); }
+});
+
+async function startSqliteLockHolder(
+  dbPath: string,
+  mode: 'exclusive' | 'shared',
+  holdMs: number | 'until-stdin',
+) {
+  const script = mode === 'exclusive'
+    ? `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(${JSON.stringify(dbPath)});
+      db.exec('PRAGMA synchronous=FULL; BEGIN EXCLUSIVE');
+      process.stdout.write('LOCKED\\n');
+      const finish = () => {
+        try { if (db.isTransaction) db.exec('COMMIT'); } finally { db.close(); process.exit(0); }
+      };
+      ${holdMs === 'until-stdin'
+        ? 'process.stdin.resume(); process.stdin.once("end", finish);'
+        : `setTimeout(finish, ${holdMs});`}
+    `
+    : `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(${JSON.stringify(dbPath)}, { readOnly: true });
+      db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
+      db.prepare('SELECT id FROM transport_close LIMIT 2').all();
+      process.stdout.write('LOCKED\\n');
+      const finish = () => {
+        try { if (db.isTransaction) db.exec('COMMIT'); } finally { db.close(); process.exit(0); }
+      };
+      ${holdMs === 'until-stdin'
+        ? 'process.stdin.resume(); process.stdin.once("end", finish);'
+        : `setTimeout(finish, ${holdMs});`}
+    `;
+  const child = spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  await new Promise<void>((resolve, reject) => {
+    let stdout = '';
+    const onData = (chunk: string) => {
+      stdout += chunk;
+      if (stdout.includes('LOCKED')) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onExit = (code: number | null) => {
+      cleanup();
+      reject(new Error(`lock holder exited early (${code}): ${stderr}`));
+    };
+    const cleanup = () => {
+      child.stdout.off('data', onData);
+      child.off('exit', onExit);
+    };
+    child.stdout.setEncoding('utf8').on('data', onData);
+    child.once('exit', onExit);
+  });
+  return {
+    async release() {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (holdMs === 'until-stdin') {
+          child.stdin.end();
+        }
+        try {
+          await once(child, 'exit', { signal: AbortSignal.timeout(5_000) });
+        } catch {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL');
+            await once(child, 'exit');
+          }
+        }
+      }
+    },
+  };
+}
+
+async function createMacAdoptedReceiptFixture(t: TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'host-cutover-busy-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const paths = linuxCutoverPaths(root, 'global');
+  const profile = paths.source;
+  const staging = join(root, 'staging');
+  mkdirSync(join(staging, '.dev-instances'), { recursive: true, mode: 0o700 });
+  renameSync(staging, profile);
+  const account = join(profile, 'cindy-busy.db');
+  const accountDb = new DatabaseSync(account);
+  accountDb.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0')");
+  accountDb.close();
+  const drizzle = join(root, 'drizzle');
+  mkdirSync(drizzle, { recursive: true });
+  writeFileSync(join(drizzle, '0000_init.sql'), 'SELECT 1');
+  prepareMigrationRuntimeManifest(account, drizzle, 0);
+
+  const initialBoot = await localWriterBoot();
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'owner-busy', generation: 1 }), () => true, async () => {});
+  const receiptFile = join(profile, 'handover-reboot.sqlite');
+  const ledgerFile = join(profile, WRITER_ADMISSION_LEDGER_FILE);
+  const ledger = new DatabaseSync(ledgerFile);
+  try {
+    ledger.exec('PRAGMA journal_mode=DELETE; CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
+    ledger.prepare("INSERT INTO handover VALUES(1, 'host', ?)").run(profile);
+  } finally { ledger.close(); }
+  writeFileSync(join(profile, 'writer-admission.adopted.json'), JSON.stringify({ version: 1, profile }));
+
+  const nextBoot = 'darwin:' + randomUUID();
+  const context = {
+    packaged: true, managed: true, windowsEnabled: false, platform: 'darwin' as const,
+    version: '1.2.3', region: 'global' as const, appData: root, source: profile, boot: nextBoot, machine: initialBoot.machine,
+  };
+  const startServer = async (endpoint: { instanceId: string; pid: number; baseUrl: string }) => {
+    const token = randomUUID();
+    const scope = cutoverScope(profile);
+    writeFileSync(join(profile, 'host-api-token'), token);
+    const server = createServer((req, res) => {
+      const nonce = String(req.headers['x-cindy-challenge']);
+      if (!proofMatches(req.headers['x-cindy-proof'], cutoverProof(token, 'client', scope, endpoint, nonce))) {
+        res.writeHead(403).end();
+        return;
+      }
+      res.writeHead(204, { 'x-cindy-proof': cutoverProof(token, 'host', scope, endpoint, nonce) }).end();
+    });
+    const sock = cutoverSocket(scope, endpoint.instanceId);
+    server.listen(sock);
+    await once(server, 'listening');
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      server.close();
+      server.closeAllConnections();
+      await once(server, 'close');
+      rmSync(sock, { force: true });
+    };
+    t.after(close);
+    writeFileSync(join(profile, 'host-endpoint.json'), JSON.stringify(endpoint));
+    return close;
+  };
+  return { root, profile, drizzle, receiptFile, initialBoot, nextBoot, context, startServer };
+}
+
+test('H8: two-process transient writer lock on handover-reboot.sqlite waits cleanly instead of failing readManagedReceipt or coordinator to VERIFY', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const f = await createMacAdoptedReceiptFixture(t);
+  const directHolder = await startSqliteLockHolder(f.receiptFile, 'exclusive', 80);
+  try {
+    const snap = readManagedReceipt(f.receiptFile, false);
+    assert.equal(snap.transport.owner, 'owner-busy');
+  } finally {
+    await directHolder.release();
+  }
+
+  const retired = await exitedChild(0);
+  const binding = managedBinding(f.context);
+  const endpoint = { instanceId: randomUUID(), pid: process.pid, baseUrl: 'http://127.0.0.1:41901' };
+  let holder: Awaited<ReturnType<typeof startSqliteLockHolder>> | undefined;
+  const route = await runManagedCoordinator(f.context, retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      holder = await startSqliteLockHolder(f.receiptFile, 'exclusive', 150);
+      await f.startServer(endpoint);
+      return { pid: process.pid, exitCode: null, signalCode: null };
+    },
+  });
+  await holder?.release();
+  assert.equal(route, 'CLIENT');
+});
+
+test('H9: two-process transient reader lock on handover-reboot.sqlite lets openRebootWitness.consume commit cleanly', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'host-witness-busy-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const receiptFile = join(root, 'handover-reboot.sqlite');
+  const seed = new DatabaseSync(receiptFile);
+  try {
+    seed.exec('PRAGMA synchronous=FULL; CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
+    seed.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run('a'.repeat(48), 'darwin:' + randomUUID(), 'scope', 'id', 'owner', 0);
+  } finally { seed.close(); }
+  if (process.platform !== 'win32') chmodSync(receiptFile, 0o600);
+
+  const witness = openRebootWitness(root);
+  try {
+    const scope = '1'.repeat(64);
+    const machine = '2'.repeat(64);
+    const priorBoot = 'darwin:' + randomUUID();
+    const nextBoot = 'darwin:' + randomUUID();
+    witness.remember({ scope, machine, boot: priorBoot, fingerprint: '3'.repeat(64) });
+
+    const readerHolder = await startSqliteLockHolder(receiptFile, 'shared', 80);
+    try {
+      witness.consume({ scope, machine, boot: nextBoot });
+    } finally {
+      await readerHolder.release();
+    }
+    assert.equal(witness.read(), null);
+    assert.deepEqual(witness.opened?.(), { scope, machine, boot: nextBoot });
+  } finally {
+    witness.close();
+  }
+});
+
+test('H10: persistent exclusive lock on handover-reboot.sqlite maps to BUSY rather than VERIFY', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const f = await createMacAdoptedReceiptFixture(t);
+  const binding = managedBinding(f.context);
+  const retired = await exitedChild(0);
+
+  const holder = await startSqliteLockHolder(f.receiptFile, 'exclusive', 'until-stdin');
+  try {
+    assert.throws(
+      () => readManagedReceipt(f.receiptFile, false),
+      error => error instanceof AdmissionError && recoveryStage(error) === 'BUSY',
+    );
+    const route = await runManagedCoordinator(f.context, retired.pid!, binding, {
+      async preflight() { throw new Error('unexpected preflight'); },
+      async start() { throw new Error('unexpected start'); },
+    });
+    assert.equal(route, 'BUSY');
+  } finally {
+    await holder.release();
+  }
+});
+
+test('H11: corrupted or wrong-permission handover-reboot.sqlite still fails closed to VERIFY', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const f = await createMacAdoptedReceiptFixture(t);
+  const binding = managedBinding(f.context);
+  const retired = await exitedChild(0);
+
+  chmodSync(f.receiptFile, 0o644);
+  assert.throws(
+    () => readManagedReceipt(f.receiptFile, false),
+    error => recoveryStage(error) !== 'BUSY',
+  );
+  assert.equal(await runManagedCoordinator(f.context, retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() { throw new Error('unexpected start'); },
+  }), 'VERIFY');
+
+  chmodSync(f.receiptFile, 0o600);
+  writeFileSync(f.receiptFile, 'corrupted-not-a-sqlite-file');
+  assert.throws(
+    () => readManagedReceipt(f.receiptFile, false),
+    error => recoveryStage(error) !== 'BUSY',
+  );
+  assert.equal(await runManagedCoordinator(f.context, retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() { throw new Error('unexpected start'); },
+  }), 'VERIFY');
+});
+
+test('H12: macOS production cutover shutdown checkpoint bounds SQLite busy wait within shutdown budget while tolerating brief readers', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const f = await createMacAdoptedReceiptFixture(t);
+  const snap = await captureCutoverStartup(f.profile, true);
+  assert.ok(snap && !('linux' in snap) && !('windows' in snap));
+  const barrier = async () => {
+    const ac = new AbortController();
+    return { signal: ac.signal, assertCurrent: () => ac.signal.throwIfAborted(), async release() { ac.abort(); } };
+  };
+  const preflightSession = (await openProductionCutover(f.profile, snap, barrier, async () => new Map()))!;
+  try {
+    await assert.rejects(admitHostProfile(f.profile, f.drizzle, preflightSession.cutover), { code: 'WRITER_RESTART_REQUIRED' });
+  } finally { await preflightSession.release(); }
+
+  const nextSnap = { ...snap, boot: { ...snap.boot, boot: f.nextBoot }, quietSinceBoot: true };
+  const session = (await openProductionCutover(f.profile, nextSnap, barrier, async () => new Map()))!;
+  t.after(() => session.release());
+  const occ = await admitHostProfile(f.profile, f.drizzle, session.cutover);
+  t.after(() => occ.release());
+
+  const briefReader = await startSqliteLockHolder(f.receiptFile, 'shared', 60);
+  try {
+    await session.checkpoint();
+  } finally {
+    await briefReader.release();
+  }
+
+  const stuckWriter = await startSqliteLockHolder(f.receiptFile, 'exclusive', 'until-stdin');
+  try {
+    const startedAt = performance.now();
+    await assert.rejects(
+      session.checkpoint(),
+      error => error instanceof AdmissionError && error.code === 'WRITER_STILL_RUNNING',
+    );
+    const elapsedMs = performance.now() - startedAt;
+    assert.ok(elapsedMs < 1_500, `expected bounded shutdown busy wait (<1500ms), got ${Math.round(elapsedMs)}ms`);
+  } finally {
+    await stuckWriter.release();
+  }
+});
+
+test('H13: Windows cutover receipt readers and openWindowsCutover tolerate transient locks and fail BUSY on persistent lock', {
+  skip: linuxDedicatedTargetOnly,
+}, async t => {
+  const f = createWindowsHostCutoverFixture(t);
+  const receiptFile = join(f.profile, 'handover-reboot.sqlite');
+  const briefWriter = await startSqliteLockHolder(receiptFile, 'exclusive', 80);
+  try {
+    assert.equal(readManagedReceipt(receiptFile, true).transport.owner, 'owner-host');
+  } finally {
+    await briefWriter.release();
+  }
+
+  const briefReader = await startSqliteLockHolder(receiptFile, 'shared', 80);
+  try {
+    await assert.rejects(f.launchHost(), { code: 'WRITER_RESTART_REQUIRED' });
+  } finally {
+    await briefReader.release();
+  }
+
+  const stuckWriter = await startSqliteLockHolder(receiptFile, 'exclusive', 'until-stdin');
+  try {
+    assert.throws(
+      () => readManagedReceipt(receiptFile, true),
+      error => error instanceof AdmissionError && recoveryStage(error) === 'BUSY',
+    );
+  } finally {
+    await stuckWriter.release();
+  }
 });

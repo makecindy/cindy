@@ -204,6 +204,17 @@ export class RemotePluginHandshake {
     return [...merged];
   }
 
+  trackedPeers(): string[] {
+    const peers = new Set<string>();
+    for (const peer of this.pending.keys()) peers.add(peer);
+    for (const peer of this.supported) peers.add(peer);
+    for (const peer of this.inboundReady) peers.add(peer);
+    for (const peer of this.lastProbeAt.keys()) peers.add(peer);
+    for (const peer of this.firstProbeAt.keys()) peers.add(peer);
+    for (const peer of this.recoveryRetryTimers.keys()) peers.add(peer);
+    return [...peers];
+  }
+
   probe(peer: string): void {
     if (!this.deps.eligible(peer)) return;
     const now = this.now();
@@ -466,6 +477,13 @@ export class RemotePluginCatalogStore {
     this.epochFloor.clear();
   }
 
+  trackedDevices(): string[] {
+    const ids = new Set<string>();
+    for (const id of this.devices.keys()) ids.add(id);
+    for (const id of this.epochFloor.keys()) ids.add(id);
+    return [...ids];
+  }
+
   hasDevice(deviceId: string): boolean {
     return this.devices.has(deviceId);
   }
@@ -631,6 +649,12 @@ export class RemotePluginInfoCache {
 
   clear(): void {
     this.entries.clear();
+  }
+
+  trackedDevices(): string[] {
+    const ids = new Set<string>();
+    for (const entry of this.entries.values()) ids.add(entry.deviceId);
+    return [...ids];
   }
 }
 
@@ -921,6 +945,12 @@ export class RemotePluginCallManager {
   activeCount(): number {
     return this.inFlight.size;
   }
+
+  activeCallers(): string[] {
+    const callers = new Set<string>();
+    for (const active of this.inFlight.values()) callers.add(active.callerDeviceId);
+    return [...callers];
+  }
 }
 
 export interface RemotePluginInvokeOptions {
@@ -1181,6 +1211,12 @@ export class RemotePluginCallClient {
       });
       this.pending.delete(callId);
     }
+  }
+
+  pendingDevices(): string[] {
+    const ids = new Set<string>();
+    for (const waiter of this.pending.values()) ids.add(waiter.deviceId);
+    return [...ids];
   }
 
   private async pollStatusAfterWrittenAckLoss(

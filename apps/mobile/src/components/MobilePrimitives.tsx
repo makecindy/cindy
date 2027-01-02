@@ -552,6 +552,7 @@ export function MainWindowMetric({
 export function MainWindowEmptyState({
   children,
   copy,
+  copyNumberOfLines,
   centered = false,
   dashed = false,
   style,
@@ -559,7 +560,8 @@ export function MainWindowEmptyState({
   title,
 }: {
   children?: ReactNode;
-  copy: string;
+  copy?: string;
+  copyNumberOfLines?: number;
   centered?: boolean;
   dashed?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -578,7 +580,7 @@ export function MainWindowEmptyState({
       testID={testID}
     >
       <Text style={[styles.mainEmptyTitle, centered && styles.mainEmptyTextCentered]}>{title}</Text>
-      <Text style={[styles.mainEmptyCopy, centered && styles.mainEmptyTextCentered]}>{copy}</Text>
+      {copy ? <Text numberOfLines={copyNumberOfLines} style={[styles.mainEmptyCopy, centered && styles.mainEmptyTextCentered]}>{copy}</Text> : null}
       {children}
     </View>
   );

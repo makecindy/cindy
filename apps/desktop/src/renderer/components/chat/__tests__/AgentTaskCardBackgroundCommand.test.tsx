@@ -91,6 +91,7 @@ import { AgentTaskCard } from '../AgentTaskCard';
 import { formatTaskElapsed, tailOutputLines } from '../AgentTaskLiveDetails';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { resetPendingStopsForTest, STOP_SETTLE_MS } from '@/lib/pendingStops';
 
 const START = Date.parse('2026-09-26T10:00:00.000Z');
 
@@ -160,6 +161,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetPendingStopsForTest();
   makerChatStore.purgeSession('s-1');
   vi.useRealTimers();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
@@ -407,6 +409,35 @@ describe('AgentTaskCard background command panel navigation', () => {
     expect(stopBackgroundTaskMock).toHaveBeenCalledWith('s-1', 'b-1');
     expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
     expect(setExpandedMock).not.toHaveBeenCalled();
+  });
+
+  it('stays stopping after the request is accepted until the command ends, and can be pressed again if it never does', async () => {
+    const card = (status: 'running' | 'stopped') => (
+      <AgentTaskCard sessionId="s-1" toolCall={bashToolCall()} update={seedLiveBashUpdate(status)} />
+    );
+    const view = render(card('running'));
+    await flush();
+    const stop = () => view.container.querySelector<HTMLButtonElement>('[data-agent-task-stop="true"]');
+    fireEvent.click(stop()!);
+    await flush();
+    expect(stop()!.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(STOP_SETTLE_MS); });
+    expect(stop()!.disabled).toBe(false);
+
+    fireEvent.click(stop()!);
+    await flush();
+    expect(stopBackgroundTaskMock).toHaveBeenCalledTimes(2);
+    view.rerender(card('stopped'));
+    await flush();
+    expect(stop()).toBeNull();
+    view.rerender(card('running'));
+    await flush();
+    expect(stop()!.disabled).toBe(false);
+
+    stopBackgroundTaskMock.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(stop()!);
+    await flush();
+    expect(stop()!.disabled).toBe(false);
   });
 
   it('falls back to whole-row inline expand when panel is unreachable, sessionId is missing, or taskId is blank', async () => {
