@@ -510,6 +510,19 @@ export function isSessionBoundToScheduleInIndexCache(
   return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
+export function isSessionScheduleRunningInIndexCache(
+  deviceId: string | null | undefined,
+  sessionId: string,
+): boolean {
+  if (!deviceId) return false;
+  for (const cache of scheduleIndexCaches) {
+    if (cache.entries.get(deviceId)?.acceptedIndex?.get(sessionId)?.running === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function archivedPageNeedsScheduleHistory(
   deviceId: string,
   sessionIds: readonly string[],

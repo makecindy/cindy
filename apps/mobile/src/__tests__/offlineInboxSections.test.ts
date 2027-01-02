@@ -562,4 +562,32 @@ describe('a message just sent from this phone', () => {
     expect(sectionOf('idle')).toBe('working');
     expect(remoteSessionStore.isSessionRunningOrStarting('idle')).toBe(false);
   });
+
+  it('keeps an Orca Lead in Working on disconnect when its Worker only has a running schedule', () => {
+    const scheduleOnlyLead = task('sched-lead', { orcaRole: 'lead' });
+    const scheduleOnlyWorker = worker('sched-worker', 'sched-lead');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, scheduleOnlyLead, scheduleOnlyWorker]);
+    const schedules: ScheduleIndex = new Map([
+      ['sched-worker', {
+        running: true,
+        unreadCount: 0,
+        unreadRunIds: [],
+        hasUnreadFailedRun: false,
+        hasActiveFollowUp: false,
+        hasActiveSchedule: true,
+        schedules: [],
+      }],
+    ]);
+    getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, schedules);
+
+    const snapshot = collectHomeListSnapshot();
+    expect(snapshot.inboxSignals?.get('sched-lead')?.running).toBe(true);
+
+    disconnect();
+    const projected = projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    );
+    expect(projected.get('sched-lead')?.running).toBe(true);
+  });
 });

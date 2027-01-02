@@ -47,6 +47,7 @@ export function readWorkerInboxSignals(
   worker: RemoteSession,
   lead: RemoteSession | undefined,
   live: OrcaQuestionSignals & OrcaWorkerRunStateReader,
+  isScheduleRunning: (sessionId: string) => boolean = () => false,
 ): OfflineInboxSignals | undefined {
   const workerOnly: OrcaQuestionSignals = {
     getPendingInteractions: (id, deviceId) => id === worker.id ? live.getPendingInteractions(id, deviceId) : [],
@@ -54,7 +55,7 @@ export function readWorkerInboxSignals(
     hasKnownPendingInteractions: (id, deviceId) => live.hasKnownPendingInteractions?.(id, deviceId) === true,
   };
   return presentSignals({
-    running: createOrcaWorkerRunningReader(live, () => false)({
+    running: createOrcaWorkerRunningReader(live, isScheduleRunning)({
       sessionId: worker.id, deviceId: worker.deviceLinkDeviceId ?? null,
     }),
     asking: !!lead && projectOrcaQuestionRows([lead, worker], workerOnly, undefined, true).pendingCounts.has(lead.id),
