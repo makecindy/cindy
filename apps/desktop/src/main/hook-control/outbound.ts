@@ -339,11 +339,10 @@ export async function collectOutboundAttachments(
   const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
   const resolveUpload = (): AttachmentUpload | undefined =>
     deps.uploadAttachment && deps.uploadAttachment.isAvailable?.() !== false ? deps.uploadAttachment : undefined;
-  const initialUpload = resolveUpload();
   const provider = deps.provider;
   const telegram = provider === 'telegram';
   const channel = telegram || provider === 'discord' || provider === 'feishu' || provider === 'slack' ||
-    (initialUpload && (provider === 'wecom' || provider === 'dingtalk')) ? provider : null;
+    (deps.uploadAttachment && (provider === 'wecom' || provider === 'dingtalk')) ? provider : null;
   const isMedia = (p: string) => /^(?:image|audio|video|model)\//.test(guessMime(p));
   const shouldAttachLink = (url: string) => deps.provider === 'x' || (channel && isMedia(url));
   const mediaLimit = (p: string): number => deps.provider === 'x'
@@ -458,7 +457,6 @@ export async function collectOutboundAttachments(
             sentMediaPaths.add(key);
             return true;
           }
-          inlineCount++;
         }
       } catch {
         skip(name);
@@ -466,13 +464,14 @@ export async function collectOutboundAttachments(
         return false;
       }
     }
-    if (fallbackToInline && items.length >= MAX_OUT_ATTACHMENTS) {
+    if (fallbackToInline && inlineCount >= MAX_OUT_ATTACHMENTS) {
       skip(name);
       return false;
     }
     const mimeType = guessMime(absPath);
     if (deps.provider === 'x' && deps.relayVideo && mimeType.startsWith('video/')) {
       sentMediaPaths.add(mediaKey(absPath));
+      inlineCount++;
       items.push({ absPath, name, mimeType });
       return true;
     }
@@ -515,6 +514,7 @@ export async function collectOutboundAttachments(
     }
     if (!fits(bytes.length)) return false;
     totalBytes += bytes.length;
+    inlineCount++;
     sentMediaPaths.add(mediaKey(absPath));
     items.push({
       absPath,

@@ -877,7 +877,7 @@ async function collectOutboundForFinalText(
       },
       allowedFileRoots,
       provider: provider ?? 'slack',
-      ...(canReadLocal && transfer?.uploadAttachment && transfer.uploadAttachment.isAvailable?.() !== false ? {
+      ...(canReadLocal && transfer?.uploadAttachment ? {
         uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
       } : canReadLocal && transfer?.cancelSignal ? { signal: transfer.cancelSignal } : {}),
       ...(canReadLocal && relayXVideo ? { relayVideo: relayXVideo } : {}),

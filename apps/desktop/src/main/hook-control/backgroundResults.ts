@@ -60,12 +60,15 @@ export function createBackgroundResults(deps: {
       state.cancel = deps.runner.watchContinuation({
         ...(single ? { source: { im: providerForExternalKey(single.externalKey) === 'slack' ? 'slack' : 'telegram' } } : {}),
         ...(upload && single ? {
-          uploadAttachment: Object.defineProperty<AttachmentUpload>((file, progress, check, signal) => upload(file, progress, () => {
+          uploadAttachment: Object.defineProperties<AttachmentUpload>((file, progress, check, signal) => upload(file, progress, () => {
             check?.();
             if (relay !== 'all' || !state.active || generation !== deps.generation() ||
                 deps.sender(single.connectionId) !== single.send || !deps.allowed(single.connectionId, workingDir) ||
                 deps.bindings.get(single.connectionId, single.externalKey) !== sessionId) throw new Error('STALE_UPLOAD');
-          }, signal), 'maxBytes', { get: () => upload.maxBytes }),
+          }, signal), {
+            maxBytes: { get: () => upload.maxBytes },
+            isAvailable: { value: () => upload.isAvailable?.() !== false },
+          }),
         } : {}),
         sessionId, workingDir,
         isDirAuthorized: (dir) => senders.some((t) => deps.allowed(t.connectionId, dir))

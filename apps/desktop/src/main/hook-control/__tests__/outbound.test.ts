@@ -852,4 +852,76 @@ describe('Telegram video attachments', () => {
       { name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('video').toString('base64') },
     ]);
   });
+
+  it('keeps WeCom managed media fallback inline when upload becomes unavailable before collection', async () => {
+    const upload = Object.assign(
+      vi.fn(async () => {
+        throw new Error('UPLOAD_FAILED');
+      }),
+      { isAvailable: () => false },
+    );
+    const result = await collectOutboundAttachments(
+      '[clip](cindy-media://blobs/clip.mp4)',
+      [],
+      {
+        ...deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') }),
+        provider: 'wecom',
+        uploadAttachment: upload,
+      },
+    );
+    expect(upload).not.toHaveBeenCalled();
+    expect(result.skipped).toBe(0);
+    expect(result.text).toBe('clip');
+    expect(result.attachments).toEqual([
+      { name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('video').toString('base64') },
+    ]);
+  });
+
+  it('does not count already uploaded items against the inline fallback budget after upload degrades', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-inline-budget-'));
+    try {
+      let available = true;
+      let uploaded = 0;
+      const files: Record<string, Buffer> = {};
+      const lines: string[] = [];
+      for (let i = 1; i <= 9; i++) {
+        const filePath = path.join(root, `clip-${i}.mp4`);
+        await fs.writeFile(filePath, Buffer.from(`v${i}`));
+        files[filePath] = Buffer.from(`v${i}`);
+        lines.push(`[clip-${i}](cindy-media://blobs/clip-${i}.mp4)`);
+      }
+      const upload = Object.assign(
+        vi.fn(async () => {
+          uploaded += 1;
+          if (uploaded >= 8) available = false;
+          return `00000000-0000-4000-8000-00000000000${uploaded}`;
+        }),
+        { isAvailable: () => available },
+      );
+      const result = await collectOutboundAttachments(
+        lines.join('\n'),
+        [],
+        {
+          resolveImageUrl: (url) => ({
+            absPath: path.join(root, path.basename(url)),
+            mimeType: 'video/mp4',
+          }),
+          readFile: async (p) => files[p] ?? Buffer.from(''),
+          provider: 'slack',
+          uploadAttachment: upload,
+          log,
+        },
+      );
+      expect(upload).toHaveBeenCalledTimes(8);
+      expect(result.skipped).toBe(0);
+      expect(result.attachments).toHaveLength(9);
+      expect(result.attachments[8]).toEqual({
+        name: 'clip-9.mp4',
+        mimeType: 'video/mp4',
+        dataBase64: Buffer.from('v9').toString('base64'),
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

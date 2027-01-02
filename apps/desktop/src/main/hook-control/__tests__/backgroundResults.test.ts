@@ -251,4 +251,35 @@ describe('IM session background results', () => {
     watch.onEnd(result);
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('background feishu result could not be sent'));
   });
+
+  it('forwards live upload availability changes to watchContinuation', () => {
+    let available = true;
+    let watch!: HookContinuationWatchRequest;
+    const rawUpload = Object.assign(
+      vi.fn(async () => '00000000-0000-4000-8000-000000000001'),
+      { maxBytes: 1024, isAvailable: () => available },
+    );
+    const send = vi.fn(() => true);
+    const output = createBackgroundResults({
+      bindings: { get: () => 'session', set() {}, remove() {}, findBySession: () => [{ connectionId: 'conn', externalKey: 'telegram:dm:bot:user:g0' }] },
+      runner: {
+        watchContinuation: (req: HookContinuationWatchRequest) => {
+          watch = req;
+          req.onClaim();
+          return () => {};
+        },
+      } as unknown as HookSessionRunner,
+      sender: () => send,
+      allowed: () => true,
+      owned: () => false,
+      generation: () => 0,
+      upload: () => rawUpload,
+      log: { warn: vi.fn() },
+    });
+
+    output.start('session', '/work', 'other-task');
+    expect(watch.uploadAttachment?.isAvailable?.()).toBe(true);
+    available = false;
+    expect(watch.uploadAttachment?.isAvailable?.()).toBe(false);
+  });
 });

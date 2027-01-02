@@ -5609,6 +5609,18 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(watch.cancelSignal?.aborted).toBe(true);
   });
 
+  it('续跑进入 onSettling 后断连仍会中止 cancelSignal', async () => {
+    const { cr, sig, d, sessionId } = await failOneTask();
+    sig.retry(sessionId);
+    await tick();
+    const watch = cr.latest();
+    watch.onSettling?.();
+    expect(watch.cancelSignal?.aborted).toBe(false);
+
+    d.onDisconnected('conn-1');
+    expect(watch.cancelSignal?.aborted).toBe(true);
+  });
+
   it('降级重连后关闭 liveUpload 且续跑 turn.end 经 compatibleEnd 改写上传引用', async () => {
     const cr = continuationRunner();
     const sig = signalSource();
