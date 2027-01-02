@@ -50,9 +50,15 @@ it('leaves no folder or index behind when the cache is cleared during a download
   expect(disk.downloads).toEqual(['https://media/first', 'https://media/renewed']);
 });
 
-it('skips downloading when disk space remains insufficient after pruning', async () => {
+it('skips downloading and preserves existing cached files when disk space cannot fit the new file', async () => {
+  const existing = await read('first');
+  expect(existing?.url).toMatch(/^file:/);
+  expect(cachedFiles()).toHaveLength(1);
+  disk.downloads.length = 0;
+
   (Paths as { availableDiskSpace: number }).availableDiskSpace = 0;
-  expect(await read('first')).toBeNull();
+  expect(await readChatServerFile('room:other', signed('renewed'), () => true, new AbortController().signal)).toBeNull();
   expect(disk.downloads).toEqual([]);
-  expect(cachedFiles()).toEqual([]);
+  expect(cachedFiles()).toHaveLength(1);
+  expect((await read('first'))?.url).toBe(existing?.url);
 });
