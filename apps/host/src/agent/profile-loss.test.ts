@@ -228,6 +228,29 @@ for (const [change, script] of Object.entries(otherProcess)) test(`clearing a ki
   assert.equal(startup.revision, String(script ? after : before));
 });
 
+test("another process that keeps touching a killed desktop's lock neither holds up the start nor counts as its trace", onMac, async t => {
+  const profile = profileDirectory(t);
+  const journal = join(profile, registrationName + '-journal');
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+  writeFileSync(join(profile, registrationName), '');
+  writeFileSync(journal, Buffer.alloc(512));
+  // real-wait: FSEvents may still be reporting the files this test just made
+  await delay(1_500);
+  const before = lstatSync(profile, { bigint: true }).ctimeNs;
+  const exec = Database.prototype.exec;
+  let other: ChildProcess | undefined;
+  t.after(() => other?.kill('SIGKILL'));
+  t.mock.method(Database.prototype, 'exec', function (this: Database.Database, sql: string) {
+    if (sql === 'BEGIN IMMEDIATE' && this.name.endsWith(registrationName)) other ??= spawn(process.execPath, ['-e',
+      `setInterval(() => { fs.writeFileSync(${JSON.stringify(journal)}, ''); fs.rmSync(${JSON.stringify(journal)}, { force: true }); }, 200)`]);
+    return exec.call(this, sql);
+  });
+  const startup = await captureCutoverStartup(profile, true);
+  assert.ok(other && startup && 'revision' in startup);
+  assert.equal(other.exitCode, null);
+  assert.notEqual(startup.revision, String(before));
+});
+
 for (const problem of ['is damaged', 'cannot be created'] as const) test(`the Host does not take over while the local data lock ${problem}`, {
   skip: problem === 'cannot be created' && (process.platform === 'win32' || process.getuid?.() === 0), timeout: 15_000,
 }, t => {

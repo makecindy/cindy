@@ -73,9 +73,9 @@ async function clearLeftoverJournal(profile: string) {
   const present = () => leftovers.filter(name => inode(name) !== undefined);
   const found = present().length;
   if (!found) return;
-  let heard = false, touched = false, report = () => {};
+  let touched = false, report = () => {};
   const watcher = watch(profile, { persistent: false }, (_, name) => {
-    if (name != null && leftovers.includes(name)) { heard = true; report(); }
+    if (name != null && leftovers.includes(name)) report();
     else if (name == null || name !== registrationLock && (!kept.has(name) || kept.get(name) !== inode(name))) touched = true;
   });
   watcher.on('error', () => { touched = true; });
@@ -86,10 +86,11 @@ async function clearLeftoverJournal(profile: string) {
     const after = lstatSync(profile, { bigint: true });
     if (present().length === found) return;
     await new Promise<void>(resolve => {
-      let timer = setTimeout(resolve, 5_000);
-      report = () => { clearTimeout(timer); timer = setTimeout(resolve, 1_000); };
+      let quiet: NodeJS.Timeout | undefined;
+      const limit = setTimeout(() => { touched = true; clearTimeout(quiet); resolve(); }, 5_000);
+      report = () => { clearTimeout(quiet); quiet = setTimeout(() => { clearTimeout(limit); resolve(); }, 1_000); };
     });
-    return heard && !touched ? { before, after } : undefined;
+    return touched ? undefined : { before, after };
   } finally { watcher.close(); }
 }
 
