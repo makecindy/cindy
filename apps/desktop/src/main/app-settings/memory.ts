@@ -58,28 +58,22 @@ export async function updateNativeMemorySettings(
   agentKind: 'claude-code' | 'codex',
   enabled: boolean,
   deps: {
-    maker: Pick<Maker, 'getAgentMemoryStatus' | 'setAgentMemory'>;
+    maker: Pick<Maker, 'setAgentMemory'>;
     writeMemorySetting: typeof writeMemorySetting;
     log: { warn(message: string, meta: Record<string, unknown>): void };
   },
   guard?: AppSettingsWriteGuard,
 ) {
-  const { maker, log } = deps;
-  const { enabled: wasEnabled } = await maker.getAgentMemoryStatus(agentKind);
   guard?.assertUnchanged();
-  const result = await maker.setAgentMemory(agentKind, enabled);
-  try {
-    guard?.assertUnchanged();
-    const { isCustomized, customizedKeys, defaults } =
-      deps.writeMemorySetting(agentKind === 'claude-code' ? 'claudeCode' : agentKind, enabled);
-    return { ...result, isCustomized, customizedKeys, defaults };
-  } catch (error) {
-    log.warn('memory:set was not saved; restoring the previous state', {
-      agentKind, enabled, wasEnabled, error: error instanceof Error ? error.message : String(error),
+  const { isCustomized, customizedKeys, defaults } =
+    deps.writeMemorySetting(agentKind === 'claude-code' ? 'claudeCode' : agentKind, enabled);
+  const result = await deps.maker.setAgentMemory(agentKind, enabled).catch((error: unknown) => {
+    deps.log.warn('memory:set was saved but not applied yet; it will apply on the next session', {
+      agentKind, enabled, error: error instanceof Error ? error.message : String(error),
     });
-    await maker.setAgentMemory(agentKind, wasEnabled).catch(() => {});
-    throw error;
-  }
+    return { effective: 'next-session' as const };
+  });
+  return { ...result, isCustomized, customizedKeys, defaults };
 }
 
 interface MemorySectionDeps {
