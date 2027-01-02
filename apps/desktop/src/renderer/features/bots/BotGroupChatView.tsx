@@ -2754,7 +2754,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
     ) : null}
     <RenameTopicDialog
       open={renameTarget !== null}
-      initialTitle={renameTarget?.title}
+      currentTitle={renameTarget ? (realMessages.find(message => message.id === renameTarget.id) ?? renameTarget).title : undefined}
       onOpenChange={(open) => { if (!open) setRenameTarget(null); }}
       onConfirm={async (nextTitle) => {
         if (!renameTarget) return false;

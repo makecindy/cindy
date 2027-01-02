@@ -1503,7 +1503,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         />
         <RenameTopicDialog
           open={renameDialogOpen && canRenameTopic}
-          initialTitle={root?.title}
+          currentTitle={root?.title}
           onOpenChange={setRenameDialogOpen}
           onConfirm={handleConfirmRenameTopic}
         />

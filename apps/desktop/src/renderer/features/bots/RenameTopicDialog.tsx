@@ -11,14 +11,14 @@ import { useTopicTitleInput } from './useTopicTitleInput';
 
 export interface RenameTopicDialogProps {
   open: boolean;
-  initialTitle?: string | null;
+  currentTitle?: string | null;
   onOpenChange: (open: boolean) => void;
   onConfirm: (title: string) => Promise<boolean> | boolean;
 }
 
 export function RenameTopicDialog({
   open: requestedOpen,
-  initialTitle,
+  currentTitle,
   onOpenChange,
   onConfirm,
 }: RenameTopicDialogProps) {
@@ -26,13 +26,12 @@ export function RenameTopicDialog({
   const open = useHeldWhileBlockingPrompt(requestedOpen);
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState(initialTitle ?? '');
-  const [openedTitle, setOpenedTitle] = useState(initialTitle ?? '');
+  const [draft, setDraft] = useState(currentTitle ?? '');
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const mountedRef = useRef(true);
-  const initialTitleRef = useRef(initialTitle);
-  initialTitleRef.current = initialTitle;
+  const currentTitleRef = useRef(currentTitle);
+  currentTitleRef.current = currentTitle;
   const titleInput = useTopicTitleInput(inputRef, open, draft, next => {
     setDraft(next);
     setTouched(true);
@@ -47,9 +46,7 @@ export function RenameTopicDialog({
 
   useEffect(() => {
     if (!open) return;
-    const seed = initialTitleRef.current ?? '';
-    setDraft(seed);
-    setOpenedTitle(seed);
+    setDraft(currentTitleRef.current ?? '');
     setTouched(false);
     setSaving(false);
     const frame = window.requestAnimationFrame(() => {
@@ -62,11 +59,12 @@ export function RenameTopicDialog({
   }, [open]);
 
   const normalized = normalizeBotGroupTopicTitle(draft);
-  const initialNormalized = normalizeBotGroupTopicTitle(openedTitle);
+  const currentNormalized = normalizeBotGroupTopicTitle(currentTitle);
   const displayed = titleInput.value;
   const charCount = Array.from(displayed).length;
   const emptyError = touched && !normalizeBotGroupTopicTitle(displayed);
-  const canSave = Boolean(normalized) && normalized !== initialNormalized && !saving;
+  const hasTitleChange = touched && normalized !== currentNormalized;
+  const canSave = Boolean(normalized) && hasTitleChange && !saving;
 
   const handleClose = () => {
     if (saving) return;
@@ -80,7 +78,7 @@ export function RenameTopicDialog({
       setTouched(true);
       return;
     }
-    if (normalized === initialNormalized) {
+    if (!hasTitleChange) {
       onOpenChange(false);
       return;
     }
