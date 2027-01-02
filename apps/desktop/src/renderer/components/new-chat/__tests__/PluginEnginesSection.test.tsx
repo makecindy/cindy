@@ -1273,6 +1273,33 @@ describe('host-routed plugin engine trigger', () => {
     expect(resolvePluginEngineFavorite(saved, [grok], { providers: [withModel({ interfaceUnavailable: true })] })).toBeNull();
   });
 
+  it('resolves host-routed plugin favorites saved under an interface wire model id to the catalog model before availability checks', () => {
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(grok.key, provider.id);
+    const wireId = 'grok-4.7-wire';
+    const otherWireId = 'grok-4.7-alt-wire';
+    const snapshot = (wireModelId: string) => ({ wireModelId }) as unknown as NonNullable<CatalogModel['selectedInterface']>;
+    const withInterfaces = (patch: Partial<CatalogModel>): ProviderView => ({
+      ...provider,
+      models: {
+        codex: [{
+          ...row(grokId, 'Grok 4.7'),
+          selectedInterface: snapshot(wireId),
+          availableInterfaces: [snapshot(wireId), snapshot(otherWireId)],
+          ...patch,
+        }],
+      },
+    });
+    const favoriteFor = (modelId: string) => ({ uid: `fav-${modelId}`, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId });
+    const usable = withInterfaces({});
+    expect(resolvePluginEngineFavorite(favoriteFor(wireId), [grok], { providers: [usable] })?.row.id).toBe(wireId);
+    expect(resolvePluginEngineFavorite(favoriteFor(otherWireId), [grok], { providers: [usable] })?.row.id).toBe(otherWireId);
+    expect(resolvePluginEngineFavorite(favoriteFor(wireId), [grok], { providers: [withInterfaces({ disabled: true })] })).toBeNull();
+    expect(resolvePluginEngineFavorite(favoriteFor(wireId), [grok], { providers: [withInterfaces({ interfaceUnavailable: true })] })).toBeNull();
+    expect(resolvePluginEngineFavorite(favoriteFor(wireId), [grok], { providers: [{ ...usable, connected: false }] })).toBeNull();
+    expect(resolvePluginEngineFavorite(favoriteFor(wireId), [grok], { providers: [{ ...usable, suspended: true }] })).toBeNull();
+  });
+
   it('saves the active host-routed plugin from the ordinary model flyout and reselects it after rebuild', async () => {
     const view = { ...grok, iconDataUrl: DSH_ICON };
     const provider = hostRoutedFlyoutProvider();

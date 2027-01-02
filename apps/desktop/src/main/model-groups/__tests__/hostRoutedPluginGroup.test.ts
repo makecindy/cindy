@@ -188,6 +188,29 @@ describe('resolveHostRoutedPluginProviderModel', () => {
     expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), xaiProvider, 'grok-4')).toBeNull();
   });
 
+  it('matches a model requested by its interface wire id and applies the selectable checks to the catalog model', () => {
+    const snapshot = (wireModelId: string) => ({ wireModelId }) as never;
+    const model = (patch: Record<string, unknown> = {}) => ({
+      id: 'deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash',
+      efforts: ['low'],
+      selectedInterface: snapshot('flash-wire'),
+      availableInterfaces: [snapshot('flash-wire'), snapshot('flash-alt-wire')],
+      ...patch,
+    });
+    const provider = (patch: Record<string, unknown> = {}) => makeOpenCodeProvider({
+      models: { 'claude-code': [model(patch)], codex: [], pi: [model(patch)] },
+    } as unknown as Partial<ProviderView>);
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider(), 'flash-wire')).toMatchObject({
+      agents: ['pi', 'claude-code'],
+      wireModelId: 'flash-wire',
+    });
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider(), 'flash-alt-wire')?.wireModelId).toBe('flash-alt-wire');
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider({ disabled: true }), 'flash-wire')).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider({ interfaceUnavailable: true }), 'flash-wire')).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider(), 'unknown-wire')).toBeNull();
+  });
+
   it('matches xAI subscription providers and strips xai prefixes', () => {
     const xaiProvider = {
       id: 'xai',

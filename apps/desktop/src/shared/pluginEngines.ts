@@ -620,6 +620,22 @@ function isPluginHostModelSelectable(
   return isModelSelectableForNewRoute(model, options) && model.interfaceUnavailable !== true;
 }
 
+function findHostRoutedCatalogEntry(
+  listed: readonly CatalogModel[],
+  view: ProviderView,
+  trimmedModel: string,
+  stripped: string,
+  isXai: boolean,
+): CatalogModel | undefined {
+  const byCatalogId = listed.find(
+    (item) => item.id === trimmedModel || stripHostRoutedModelPrefix(item.id, view.id, isXai) === stripped,
+  );
+  if (byCatalogId) return byCatalogId;
+  return listed.find((item) => [item.selectedInterface, ...(item.availableInterfaces ?? [])].some(
+    (iface) => iface?.wireModelId === trimmedModel || iface?.wireModelId === stripped,
+  ));
+}
+
 export function resolveHostRoutedPluginProviderModel(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
   view: ProviderView,
@@ -678,9 +694,7 @@ export function resolveHostRoutedPluginProviderModel(
       const listed = view.models[agent] ?? [];
       if (listed.length > 0) anyListedOnView = true;
       if (view.routing?.[agent]?.disabled) continue;
-      const entry = listed.find(
-        (item) => item.id === trimmedModel || stripHostRoutedModelPrefix(item.id, view.id, true) === stripped,
-      );
+      const entry = findHostRoutedCatalogEntry(listed, view, trimmedModel, stripped, true);
       if (!entry || !isPluginHostModelSelectable(entry, { userProvider: view.source === 'user' })) continue;
       matches.push({ agent, model: entry });
     }
@@ -715,9 +729,7 @@ export function resolveHostRoutedPluginProviderModel(
   for (const agent of HOST_ROUTED_PLUGIN_AGENT_ORDER) {
     const listed = view.models[agent] ?? [];
     if (listed.length > 0) anyListedOnView = true;
-    const entry = listed.find(
-      (item) => item.id === trimmedModel || stripHostRoutedModelPrefix(item.id, view.id, false) === stripped,
-    );
+    const entry = findHostRoutedCatalogEntry(listed, view, trimmedModel, stripped, false);
     if (!entry) continue;
     listedAnywhere = true;
     if (view.routing?.[agent]?.disabled) continue;
