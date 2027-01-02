@@ -77,6 +77,7 @@ export interface GitRunOptions {
   killProcessGroup?: boolean;
   readOnly?: boolean;
   settleAfterExit?: boolean;
+  keepStdoutLimitAfterExit?: boolean;
 }
 
 export interface GitRunBufferOptions extends GitRunOptions {
@@ -175,6 +176,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
     let stdoutBytes = 0;
     let settled = false;
     let stdoutTooLarge = false;
+    let exited = false;
     let timer: NodeJS.Timeout | null = null;
 
     let idleTimer: NodeJS.Timeout | undefined;
@@ -264,6 +266,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
       if (settled || readProgress) return;
       stdoutBytes += chunk.length;
       if (opts.maxStdoutBytes !== undefined && stdoutBytes > opts.maxStdoutBytes) {
+        if (exited && !opts.keepStdoutLimitAfterExit) return;
         stdoutTooLarge = true;
         child.kill();
         return;
@@ -334,6 +337,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
     if (opts.settleAfterExit) {
       child.on('exit', (code, signal) => {
         if (settled) return;
+        exited = true;
         let chunks = 0;
         const waitForQuiet = () => {
           clearTimeout(quietTimer);

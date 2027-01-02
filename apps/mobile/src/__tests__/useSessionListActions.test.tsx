@@ -1,4 +1,4 @@
-import { buildSessionActionMenu } from '../session/swipeRowRegistry';
+import { buildSessionActionMenu, writeGuardFields } from '../session/swipeRowRegistry';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
@@ -12,7 +12,7 @@ import { useSessionListActions } from '@/session/useSessionListActions';
 import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } from '@/session/scheduleIndex';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
-import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { remoteSessionStore, sessionMetaWriteGuard } from '@/session/remoteSessionStore';
 import {
   getOptimisticallyReadMobileRunIds,
   hasMobilePendingRemoteReadsForDevice,
@@ -26,7 +26,11 @@ import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGenerati
 import { getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
-import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import {
+  clearAllMobileOfflineInboxIntents,
+  getMobileOfflineInboxIntent,
+  queueMobileOfflineInboxSnooze,
+} from '@/session/offlineInboxIntents';
 import { HomePopupsDismissedContext } from '@/session/homePopupState';
 import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
@@ -2724,4 +2728,134 @@ it('does not keep earlier renders of the list alive through the actions it retur
   }
   await collectGarbage();
   expect(countAlive(renders)).toBeLessThanOrEqual(3);
+});
+
+describe('late inbox archive failure', () => {
+  const until = new Date(Date.now() + 3_600_000).toISOString();
+  const userId = 'late-archive-user';
+  const advance = { commit: vi.fn(), cancel: vi.fn() };
+  let sequence = 0;
+  let offline = false;
+  let failArchive: (() => void) | undefined;
+  let row: RemoteSession;
+
+  function Probe() {
+    actions = useSessionListActions({
+      inboxMode: true, userId, isDeviceOffline: () => offline, prepareSessionRemovalAdvance: () => advance,
+    });
+    return null;
+  }
+  beforeEach(async () => {
+    await clearAllMobileOfflineInboxIntents();
+    offline = false;
+    failArchive = undefined;
+    sequence += 1;
+    row = { ...task, id: `late-archive-${sequence}`, status: 'active', title: 'Original', snoozedUntil: null, snoozedAt: null } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:schedule:list') return [];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (channel !== 'local-db:sessions:patch-meta') return undefined;
+      const body = args[1] as Partial<RemoteSession>;
+      if (body.status !== 'archived') return { ...row, ...body };
+      return new Promise((_resolve, reject) => { failArchive = () => reject(new Error('TIMEOUT')); });
+    });
+    act(() => root.render(createElement(Probe)));
+  });
+
+  const intent = () => getMobileOfflineInboxIntent('host', row.id);
+  async function startArchive(entry: 'onComplete' | 'onArchive' = 'onComplete') {
+    await act(async () => { actions.sessionSwipeControls[entry]?.(row); });
+    await vi.waitFor(() => expect(failArchive).toBeDefined());
+  }
+  async function failAndSettle() {
+    await act(async () => failArchive!());
+    await vi.waitFor(() => expect(advance.commit.mock.calls.length + advance.cancel.mock.calls.length).toBe(1));
+  }
+  async function restore() {
+    await act(async () => { actions.sessionSwipeControls.onArchive({ ...row, status: 'archived' }); });
+  }
+  async function remind() {
+    act(() => actions.sessionSwipeControls.onSnooze?.(row));
+    act(() => actions.confirmSnooze(until));
+    await act(async () => actions.handleSnoozeClosed());
+  }
+  function expectGivenUpQuietly() {
+    expect(advance.cancel).toHaveBeenCalledOnce();
+    expect(advance.commit).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  }
+  function expectDoneRecorded() {
+    expect(intent()).toMatchObject({ kind: 'complete' });
+    expect(advance.commit).toHaveBeenCalledOnce();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  }
+
+  it.each(['onComplete', 'onArchive'] as const)('still records Done when %s times out and nothing else changed', async entry => {
+    await startArchive(entry);
+    await failAndSettle();
+    expectDoneRecorded();
+  });
+
+  it('keeps a reminder set offline after restoring the task', async () => {
+    await startArchive();
+    await restore();
+    offline = true;
+    await remind();
+    expect(intent()).toMatchObject({ kind: 'snooze', snoozedUntil: until });
+    await failAndSettle();
+    expect(intent()).toMatchObject({ kind: 'snooze', snoozedUntil: until });
+    expectGivenUpQuietly();
+  });
+
+  it('keeps a reminder set offline without restoring first', async () => {
+    await startArchive();
+    offline = true;
+    await remind();
+    await failAndSettle();
+    expect(intent()).toMatchObject({ kind: 'snooze', snoozedUntil: until });
+    expectGivenUpQuietly();
+  });
+
+  it('does not record Done after a reminder was chosen online', async () => {
+    await startArchive();
+    await remind();
+    await failAndSettle();
+    expect(intent()).toBeUndefined();
+    expectGivenUpQuietly();
+  });
+
+  it('does not record Done after the task was only restored', async () => {
+    await startArchive();
+    await restore();
+    await failAndSettle();
+    expect(intent()).toBeUndefined();
+    expectGivenUpQuietly();
+  });
+
+  it('does not record Done after a status-only write such as restoring from the task screen', async () => {
+    await startArchive();
+    sessionMetaWriteGuard.begin(row.id, writeGuardFields({ status: 'active' }));
+    await failAndSettle();
+    expect(intent()).toBeUndefined();
+    expectGivenUpQuietly();
+  });
+
+  it('still records Done over a reminder queued before the archive', async () => {
+    await queueMobileOfflineInboxSnooze(userId, 'host', row.id, row, until);
+    expect(intent()).toMatchObject({ kind: 'snooze' });
+    await startArchive();
+    await failAndSettle();
+    expectDoneRecorded();
+  });
+
+  it('still records Done when only the title changed meanwhile', async () => {
+    await startArchive();
+    let rename!: Promise<void>;
+    act(() => { rename = actions.patchSession(row, { title: 'Renamed' }); });
+    await failAndSettle();
+    await act(async () => rename);
+    expectDoneRecorded();
+  });
 });

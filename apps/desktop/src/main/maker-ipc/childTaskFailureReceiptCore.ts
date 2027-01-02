@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
 import {
   ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   parseAgentErrorCode,
@@ -88,7 +89,7 @@ function collectErrorText(error: unknown, data: RawErrorShape | null): string {
 export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTerminalFailureKind | null {
   if (error == null) return null;
   const data = asRecord(error);
-  if (data?.reason === ACP_ACTION_REQUIRED_REASON) return null;
+  if (data?.reason === ACP_ACTION_REQUIRED_REASON || data?.reason === ACP_POLICY_REFUSAL_REASON) return null;
   const text = collectErrorText(error, data);
   const reason = typeof data?.reason === 'string' ? data.reason : '';
   const sdkError = typeof data?.sdkError === 'string' ? data.sdkError : '';
@@ -158,7 +159,8 @@ export function classifyChildTaskTerminalEventFailure(
   event: AgentEvent,
 ): ChildTaskTerminalFailureKind | null {
   const outcome = resolveProductTerminalOutcome(event);
-  if (outcome.status !== 'error' || asRecord(event.data)?.reason === ACP_ACTION_REQUIRED_REASON) return null;
+  const eventReason = asRecord(event.data)?.reason;
+  if (outcome.status !== 'error' || eventReason === ACP_ACTION_REQUIRED_REASON || eventReason === ACP_POLICY_REFUSAL_REASON) return null;
   return (
     classifyChildTaskTerminalFailure(event.data) ??
     (outcome.diagnostic ? classifyChildTaskTerminalFailure(outcome.diagnostic) : null)

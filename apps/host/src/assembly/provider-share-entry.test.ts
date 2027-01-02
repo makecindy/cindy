@@ -36,11 +36,11 @@ function pendingReshare(f: ShareEntryFixture) {
     requestedAt: Date.now(), shareId: SHARE, memberId: MEMBER, deviceId: 'guest-pc' }] });
 }
 
-test('all 36 share actions of the desktop list are answered over HTTP by the local domain, and changes outside the owner list are pushed once', async t => {
+test('all 39 share actions of the desktop list are answered over HTTP by the local domain, and changes outside the owner list are pushed once', async t => {
   assert.equal(sameActions, true);
   assert.deepEqual([...ACTIONS], [...PROVIDER_SHARE_COMMAND_ACTIONS]);
   assert.deepEqual([...PROVIDER_SHARE_PURE_NODE_ACTIONS, ...Object.keys(PROVIDER_SHARE_LOCAL_ROUTES)].sort(), [...ACTIONS].sort());
-  assert.deepEqual([ACTIONS.length, new Set(ACTIONS).size, [...READS]], [36, 36, ['get-visibility', 'get-run-limits']]);
+  assert.deepEqual([ACTIONS.length, new Set(ACTIONS).size, [...READS]], [39, 39, ['get-visibility', 'get-run-limits']]);
 
   const f = await shareEntryFixture(t);
   pendingReshare(f);
@@ -70,6 +70,7 @@ test('all 36 share actions of the desktop list are answered over HTTP by the loc
   for (const [action, args, pushes] of [
     ['set-visibility', { providerId: PROVIDER, visibility: { usage: true } }, 1], ['set-member-note', { memberId: MEMBER, note: 'colleague' }, 1],
     ['reshare-decide', { id: RESHARE, decision: 'reject' }, 1], ['set-model-access', { providerId: PROVIDER, models: ['opus'] }, 1],
+    ['set-custody', { providerId: PROVIDER, enabled: false }, 1],
     ['create-link', { providerId: PROVIDER }, 0], ['get-visibility', { providerId: PROVIDER }, 0],
   ] as const) {
     const before = f.pushed(PUSH.OWNED_CHANGED);
@@ -78,7 +79,7 @@ test('all 36 share actions of the desktop list are answered over HTTP by the loc
   }
 
   await f.service.current()!.refresh();
-  assert.equal(f.pushed(PUSH.OWNED_CHANGED) - pushed, 4);
+  assert.equal(f.pushed(PUSH.OWNED_CHANGED) - pushed, 5);
 
   const second = await f.openWindow();
   assert.equal((await command(window, 'received')).ok, true);

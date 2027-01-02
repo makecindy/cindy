@@ -14,7 +14,7 @@ import {
   normalizeNewSessionAgentKind,
   normalizeNewTaskDefaultPermission,
   resolvePermissionModeForNewSessionAgent,
-  sanitizeCustomModelGroupId,
+  sanitizeDraftModelGroupId,
   type NewSessionAgentKind,
   type NewSessionDeviceOption,
   type NewSessionModelGroupSelection,
@@ -112,7 +112,12 @@ export async function readNewSessionPreferences(): Promise<NewSessionStoredPrefe
   if (ownerCurrent && mutationSeq !== seqBeforeLoad) return readNewSessionPreferences();
   return {
     ...preferences,
-    ...(ownerCurrent ? {} : { defaultPermissionMode: 'unreadable' as const }),
+    ...(ownerCurrent ? {} : {
+      defaultPermissionMode: 'unreadable' as const,
+      device: null,
+      lastPermissionMode: 'auto',
+      permissionModeByAgent: {},
+    }),
     workingDirByDevice: {},
     worktreeModeByProject: {},
     workspaceKindByDevice: {},
@@ -159,13 +164,17 @@ function modelGroupStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.model-groups.${encodeURIComponent(accountId)}`;
 }
 
+function lastChoiceStorageKey(accountKey: string): string {
+  return `${STORAGE_KEY}.last-choice.${encodeURIComponent(accountKey)}`;
+}
+
 function defaultPermissionStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.default-permission.${encodeURIComponent(accountId)}`;
 }
 
 async function loadNewSessionPreferences(accountId: string): Promise<NewSessionStoredPreferences> {
   const scope = getColdStartScope();
-  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, runtimes, modelGroups, worktreeModes, defaultPermission] = await Promise.all([
+  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, runtimes, modelGroups, worktreeModes, defaultPermission, lastChoice] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
     accountId ? AsyncStorage.getItem(workingDirStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(workspaceKindStorageKey(accountId)).catch(() => null) : null,
@@ -175,12 +184,14 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
     accountId ? AsyncStorage.getItem(modelGroupStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(worktreeStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(defaultPermissionStorageKey(accountId)).catch(() => 'unreadable') : null,
+    accountId ? AsyncStorage.getItem(lastChoiceStorageKey(accountId)).catch(() => null) : null,
   ]);
-  let preferences = emptyPreferences();
-  try {
-    if (raw) preferences = normalizeStoredPreferences(JSON.parse(raw));
-  } catch {
-  }
+  const shared = parsePreferenceRecord(raw);
+  const preferences = normalizeStoredPreferences({
+    ...parsePreferenceRecord(lastChoice),
+    agentKind: shared?.agentKind,
+    workspaceKind: shared?.workspaceKind,
+  });
   try {
     if (directories) {
       preferences.workingDirByDevice = normalizeWorkingDirByDevice(JSON.parse(directories));
@@ -408,7 +419,11 @@ async function writeNewSessionPreferences(
       : (current.modelGroupByDevice ?? {}),
     worktreeModeByProject: current.worktreeModeByProject ?? {},
   };
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(serializePreferences(next))).catch(() => undefined);
+  const { agentKind, workspaceKind, ...lastChoice } = serializePreferences(next);
+  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ agentKind, workspaceKind })).catch(() => undefined);
+  if ((patch.device || unifiedPermissionMode !== undefined) && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
+    await AsyncStorage.setItem(lastChoiceStorageKey(owner.accountKey), JSON.stringify(lastChoice)).catch(() => undefined);
+  }
   if (workingDirDeviceId && workingDirValue && owner.accountKey && isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
     await AsyncStorage.setItem(workingDirStorageKey(owner.accountKey), JSON.stringify(next.workingDirByDevice)).catch(() => undefined);
   }
@@ -442,7 +457,7 @@ function withModelGroupSelection(
   selection: NewSessionModelGroupSelection | null,
 ): Record<string, NewSessionModelGroupSelection> {
   const { [deviceId]: _previous, ...rest } = current;
-  const id = selection ? sanitizeCustomModelGroupId(selection.id) : null;
+  const id = selection ? sanitizeDraftModelGroupId(selection.id) : null;
   if (!id) return rest;
   const name = readString(selection?.name)?.slice(0, 40) ?? undefined;
   return {
@@ -495,6 +510,7 @@ export function clearNewSessionPreferences(): Promise<void> {
     cachedPreferences = null;
     await AsyncStorage.removeItem(STORAGE_KEY);
     if (owner.accountKey) {
+      await AsyncStorage.removeItem(lastChoiceStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(workingDirStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(worktreeStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(workspaceKindStorageKey(owner.accountKey));
@@ -556,7 +572,7 @@ function normalizeModelGroupByDevice(value: unknown): Record<string, NewSessionM
     const deviceId = controlledDeviceId.trim();
     const item = readRecord(rawSelection);
     if (!deviceId || !item) continue;
-    const id = sanitizeCustomModelGroupId(item.id);
+    const id = sanitizeDraftModelGroupId(item.id);
     if (!id) continue;
     const name = readString(item.name)?.slice(0, 40) ?? undefined;
     out[deviceId] = {
@@ -656,6 +672,14 @@ function normalizePermissionModeByAgent(value: unknown): Partial<Record<NewSessi
   return out;
 }
 
+function parsePreferenceRecord(raw: string | null): Record<string, unknown> | null {
+  try {
+    return raw ? readRecord(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeStoredPreferences(value: unknown): NewSessionStoredPreferences {
   const record = readRecord(value);
   if (!record) return emptyPreferences();
@@ -732,6 +756,7 @@ function readString(value: unknown): string | null {
 
 export const __testing = {
   storageKey: STORAGE_KEY,
+  lastChoiceStorageKey,
   workingDirStorageKey,
   workspaceKindStorageKey,
   remoteAgentStorageKey,

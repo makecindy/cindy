@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -62,7 +62,7 @@ export function isChannelOverloadError(
       ? (errorData as { reason: string }).reason
       : null;
   const reason = errorReason ?? dataReason;
-  if (reason === ACP_ACTION_REQUIRED_REASON || reason === 'UPSTREAM_OVERLOADED') return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON || reason === 'UPSTREAM_OVERLOADED') return false;
   return (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
@@ -249,6 +249,19 @@ function channelErrorMessage(record: Record<string, unknown>): string | undefine
     ?? (typeof record.message === 'string' ? record.message : undefined);
 }
 
+function isAcpActionRequiredErrorChain(error: unknown): boolean {
+  let current: unknown = error;
+  const visited = new Set<unknown>();
+  for (let depth = 0; depth < 4 && current instanceof Error && !visited.has(current); depth += 1) {
+    visited.add(current);
+    if (current.name === 'AcpActionRequiredError' || (current as { reason?: unknown }).reason === ACP_ACTION_REQUIRED_REASON) {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export function extractChannelTurnErrorSignals(
   errorData: unknown,
   errorReason?: string | null,
@@ -258,7 +271,9 @@ export function extractChannelTurnErrorSignals(
     const message = typeof errorData === 'string' ? errorData : channelErrorMessage(record);
     const usageText = message?.replace(/\brequest inline media budget exceeded\b/gi, '');
     const extracted = extractNonSecretErrorSignals(usageText ?? '');
-    const reason = errorReason?.trim() || readStringField(record, 'reason');
+    const reason = isAcpActionRequiredErrorChain(errorData)
+      ? ACP_ACTION_REQUIRED_REASON
+      : (errorReason?.trim() || readStringField(record, 'reason'));
     const sdkError = readStringField(record, 'sdkError')
       ?? readStringField(record, 'errorTag');
     const errorStatus = readNumberField(record, 'errorStatus')
@@ -322,7 +337,9 @@ function isNonFallbackControlError(err: unknown): boolean {
 }
 
 function excludesChannelFallback(signals: ChannelTurnErrorSignals): boolean {
-  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON
+  return signals.mediaRequestFailure === true
+    || signals.reason === ACP_ACTION_REQUIRED_REASON
+    || signals.reason === ACP_POLICY_REFUSAL_REASON
     || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)
     || isGatewayBudgetRejection(signals) || isAcpUnreadableMediaError(signals);
 }

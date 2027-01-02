@@ -34,6 +34,8 @@ export function useRemoteDesktopSafety(
   ) => Promise<T>,
   lockOnExit = false,
   singleWindow = false,
+  viewOnly = false,
+  viewOnlyRef?: { readonly current: boolean },
 ) {
   const [privacy, setPrivacy, privacyLoaded, readPrivacy] = useRemoteDesktopPreference(
     deviceId,
@@ -64,8 +66,9 @@ export function useRemoteDesktopSafety(
     );
     return () => listener.remove();
   }, []);
-  const latest = useRef({ lease, focused, connected });
-  latest.current = { lease, focused, connected };
+  const isViewOnly = () => viewOnlyRef?.current ?? viewOnly;
+  const latest = useRef({ lease, focused, connected, viewOnly });
+  latest.current = { lease, focused, connected, viewOnly: isViewOnly() };
   const syncSupported =
     caps?.clipboardSync === true &&
     !!remotePresentation?.clipboardVersion &&
@@ -93,6 +96,18 @@ export function useRemoteDesktopSafety(
     localPermissionDenied.current = false;
     setClipboardNotice(null);
   }, [deviceId]);
+  useEffect(() => {
+    if (!viewOnly) return;
+    syncBaseline.current.value = { local: "", remote: "" };
+    const enabledLease = hostEnabledLease.current;
+    if (!enabledLease) return;
+    hostEnabledLease.current = null;
+    void request({
+      op: "clipboardSync",
+      lease: enabledLease,
+      enabled: false,
+    }).catch(() => {});
+  }, [viewOnly, request]);
   useEffect(() => {
     if (!lease?.controlling || !connected || !syncSupported)
       hostEnabledLease.current = null;
@@ -184,6 +199,7 @@ export function useRemoteDesktopSafety(
       !lease ||
       !connected ||
       !lease.controlling ||
+      isViewOnly() ||
       !focused ||
       !foreground ||
       !syncSupported
@@ -196,6 +212,7 @@ export function useRemoteDesktopSafety(
       manualDepth.current === 0 &&
       latest.current.lease?.lease === lease.lease &&
       latest.current.lease.controlling &&
+      !isViewOnly() &&
       latest.current.connected &&
       latest.current.focused &&
       AppState.currentState === "active";
@@ -242,8 +259,10 @@ export function useRemoteDesktopSafety(
         request: guardedRequest,
         localVersion: () => remotePresentation!.clipboardVersion!(),
         readLocal: () => remotePresentation!.readClipboard!(),
-        writeLocal: (json, version) =>
-          remotePresentation!.syncClipboard!(json, version),
+        writeLocal: (json, version) => {
+          check();
+          return remotePresentation!.syncClipboard!(json, version);
+        },
         localEmptyIsCleared: Platform.OS === "ios",
         remoteClear: caps?.clipboardClear === true,
       },
@@ -335,6 +354,7 @@ export function useRemoteDesktopSafety(
     deviceId,
     lease?.lease,
     lease?.controlling,
+    viewOnly,
     connected,
     focused,
     foreground,

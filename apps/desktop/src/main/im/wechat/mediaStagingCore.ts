@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -52,6 +52,7 @@ export function createWechatMediaStaging(ports: {
     transport: WechatTransport;
     signal: AbortSignal;
     now: number;
+    onStagedBlobHash?: (hash: string) => void;
   }): Promise<StagedWechatTaskMedia> {
     const result: StagedWechatTaskMedia = {
       attachments: [],
@@ -112,6 +113,10 @@ export function createWechatMediaStaging(ports: {
       }
       try {
         if (detected.storage === 'cindy-media') {
+          const stagedHash = args.onStagedBlobHash
+            ? createHash('sha256').update(bytes).digest('hex')
+            : undefined;
+          if (stagedHash) args.onStagedBlobHash?.(stagedHash);
           const written = await ingestMedia({
             ...(args.assertCurrent ? { assertStillValid: args.assertCurrent } : {}),
             buffer: bytes,
@@ -119,6 +124,9 @@ export function createWechatMediaStaging(ports: {
             isCache: false,
             refs: [],
           });
+          if (args.onStagedBlobHash && written.hash !== stagedHash) {
+            args.onStagedBlobHash(written.hash);
+          }
           const resolved = blobStore.resolveSafe(written.url);
           result.attachments.push({
             kind: detected.attachmentKind,

@@ -1,4 +1,4 @@
-import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_DISPLAY_REUSE_MS, peekRemoteCollectionReplies } from '@/device-link/remoteResourceAvailability';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -80,6 +80,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const owner = `${user?.id ?? ''}:${accountGeneration}`;
   const binding = JSON.stringify([owner, collectionId]);
+  const replyEpochs = useMemo(() => new WeakMap<HostedRemoteCollectionItem, number>(), [binding]);
   const bindingRef = useRef(binding); bindingRef.current = binding;
   const freshHosts = useRef<{ binding: string; ids: Set<string> }>({ binding, ids: new Set() });
   if (freshHosts.current.binding !== binding) freshHosts.current = { binding, ids: new Set() };
@@ -262,6 +263,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
           if (!response || !Array.isArray(response.items)) throw new Error(t('devices.resources.loadFailed'));
           const next = normalizeRemoteCollectionItems(response, collectionId).map(item => ({ host, item,
             key: JSON.stringify([host.deviceId, item.ref.collectionId, item.ref.kind, item.ref.id]) }));
+          for (const row of next) replyEpochs.set(row, connectionEpoch);
           freshHosts.current.ids.add(host.deviceId);
           validateHost();
           setState(old => ({ ...old,
@@ -299,7 +301,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       if (!failedHosts.current.size) recovery.current?.succeeded();
     }
     else failures.forEach(({ error }) => recovery.current?.failed(error));
-  }, [binding, collectionId, connectionEpoch, enabled, getPresenceAvailability, hostReadKey, hydrated, i18n.language, invoke, isHostValidated, openLink, presenceKey, readKey, status, t, targets]);
+  }, [binding, collectionId, connectionEpoch, enabled, getPresenceAvailability, hostReadKey, hydrated, i18n.language, invoke, isHostValidated, openLink, presenceKey, readKey, replyEpochs, status, t, targets]);
 
   const requestRefresh = useRemoteSyncCoordinator(
     read, JSON.stringify([binding, connectionEpoch, status, presenceKey, targets, enabled, hydrated]),
@@ -322,10 +324,12 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   }, [collectionId, onRemoteResourceChanged, requestRefresh, targets]);
 
   useEffect(() => {
-    if (state.binding !== binding || (!state.settled && Object.keys(state.replies).length === 0) || hydrated !== binding) return;
-    writeRemoteCollectionCache(owner, collectionId, state.items);
+    if (!enabled || state.binding !== binding || hydrated !== binding) return;
+    const hasReplies = Object.keys(state.replies).length > 0;
+    if (!hasReplies && state.settledEpoch === null) return;
+    writeRemoteCollectionCache(owner, collectionId, state.items, hasReplies ? replyEpochs : peekRemoteCollectionReplies(owner, collectionId));
     void cacheRemoteResourceItems(user?.id ?? '', collectionId, state.items);
-  }, [binding, collectionId, hydrated, owner, state.items, state.replies, state.settled, state.binding, user?.id]);
+  }, [binding, collectionId, enabled, hydrated, owner, replyEpochs, state.items, state.replies, state.settledEpoch, state.binding, user?.id]);
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     const start = () => {
@@ -466,6 +470,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   }, [binding, connectionEpoch, getPresenceAvailability, hydrated, ownState, presenceKey, state.deviceErrors, state.error, state.loading, state.replies, state.settled, state.settledEpoch, status]);
   return {
     items: ownState ? visibleItems : [],
+    replyEpochs,
     loading: !ownState || (!state.settled && (state.loading || hydrated !== binding)),
     syncing: !ownState || state.loading || hydrated !== binding,
     refreshing: ownState && state.refreshing,

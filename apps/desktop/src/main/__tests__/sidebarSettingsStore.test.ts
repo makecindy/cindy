@@ -327,6 +327,61 @@ describe('sidebarSettingsStore', () => {
     });
   });
 
+  describe('in a window connected to the background service', () => {
+    const [collapsed, automations, pins] = ['collapsedProjects', 'collapsedAutomationGroups', 'pinnedSessionOrder'].map(key => `cc-agent.sidebar.${key}`);
+    const before = { [collapsed]: '["before"]', [pins]: '["old-pin"]' };
+    const takenOver = { version: 1, ownerId: 'owner-a', legacy: { schemaVersion: 1, values: {
+      'cc-agent.sidebar.filter.projects': null, 'cc-agent.sidebar.filter.manualProjectOrder': null,
+      'cc-agent.sidebar.selectedMachines': null, [automations]: null, ...before,
+    } } };
+
+    async function connectedWindow(stored: Record<string, string>) {
+      const values = new Map(Object.entries(stored));
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+      });
+      vi.stubGlobal('window', { electronAPI: { sidebarSettings: { claimLegacyRendererOwner } } });
+      harness.sharedLegacyExclusive = false;
+      (await import('../host-client-mode.js')).setHostClientMode(true);
+      return import('@/lib/sidebarOwnerStorage');
+    }
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([
+      ['not yet tied to an account', before],
+      ['already taken over by this account', { 'cc-agent.sidebar.identityOwnerClaim.v1': JSON.stringify(takenOver) }],
+    ])('brings along the sidebar preferences of the old window (%s) and saves new ones', async (_state, stored) => {
+      const preferences = await connectedWindow(stored);
+      expect(preferences.readSidebarOwnerStorage(collapsed, 'owner-a')).toBe('["before"]');
+      expect(preferences.writeSidebarOwnerStorage(automations, 'owner-a', '["new"]')).toBe(true);
+      expect(preferences.readSidebarOwnerStorage(automations, 'owner-a')).toBe('["new"]');
+
+      const order = JSON.parse(preferences.readClaimedLegacySidebarStorage(pins, 'owner-a')!);
+      await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order } }));
+      expect(loadSnapshot()).toMatchObject({ pinnedOrderIsAuthoritative: true, pinnedOrder: ['old-pin'] });
+      expect(preferences.readClaimedLegacySidebarStorage(pins, 'owner-a')).toBeNull();
+    });
+
+    it('keeps the sidebar settings the account already has instead of the older ones in the window', async () => {
+      fs.mkdirSync(path.dirname(ownerFile()), { recursive: true });
+      const settings = JSON.stringify({ pinnedOrder: ['current-pin'], hiddenMainViewGhostIds: ['xd-sites'] });
+      fs.writeFileSync(ownerFile(), settings);
+      const preferences = await connectedWindow(before);
+      expect(preferences.readClaimedLegacySidebarStorage(pins, 'owner-a')).toBeNull();
+      expect(loadSnapshot()).toMatchObject({ pinnedOrder: ['current-pin'], hiddenMainViewGhostIds: ['xd-sites'] });
+      expect(fs.readFileSync(ownerFile(), 'utf8')).toBe(settings);
+    });
+
+    it.each(['current', 'missing'] as const)('pins a task for an account without sidebar settings (%s profile claim)', async claim => {
+      await connectedWindow({});
+      harness.legacyClaimOwner = claim;
+      await expect(pinnedHandler(request({ mutation: { kind: 'promote', entryId: 'session-a' } }))).resolves.toEqual(['session-a']);
+      expect(loadSnapshot().pinnedOrder).toEqual(['session-a']);
+    });
+  });
+
   it('durably records that Main consumed legacy Renderer pins', async () => {
     expect(claimLegacyRendererOwner()).toMatchObject({
       claimed: true,

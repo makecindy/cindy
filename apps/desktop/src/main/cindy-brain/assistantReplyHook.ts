@@ -78,18 +78,20 @@ export async function runAssistantReplyHook(
     try {
       const result = await deps.screen(sessionId, text);
       if (deps.isCurrent && !deps.isCurrent()) return;
-      if (result.action === 'rewrite') {
-        if (deps.isCurrent && !deps.isCurrent()) return;
+      if (result.action === 'allow') return;
+      const rewriteBy = result.action === 'rewrite' ? result : result.rewriteBy;
+      if (rewriteBy) {
         await deps.persistRewrite(sessionId, clientId, result.text);
         if (deps.isCurrent && !deps.isCurrent()) return;
         deps.broadcastRewritten({
           sessionId,
           clientId,
-          ghostId: result.ghostId,
-          ghostName: result.ghostName,
+          ghostId: rewriteBy.ghostId,
+          ghostName: rewriteBy.ghostName,
           text: result.text,
         });
-      } else if (result.action === 'render') {
+      }
+      if (result.action === 'render') {
         if (deps.isCurrent && !deps.isCurrent()) return;
         await deps.applyRenderCard(sessionId, clientId, {
           ghostId: result.ghostId,

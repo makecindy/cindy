@@ -1,5 +1,10 @@
-import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
-import { checkoutAdvice } from './checkoutAdviceCore.js';
+import { legacySessionWorktreeSize, readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { readSessionUnmergedStatus, UNMERGED_REQUEST_BUDGET_MS } from './sessionUnmergedCore.js';
+import { controlWorktreeDependencies, readWorktreeDependencyStatus } from './dependencyPrepCore.js';
+import { parseWorktreeDependencyControl, WORKTREE_DEPENDENCY_CHANNELS } from '../../shared/worktreeDependencies.js';
+import { checkoutAdvice, detectCwdReply } from './checkoutAdviceCore.js';
+import { GitExecError } from './gitExec.js';
+import { resolveRepositoryTrust } from './repositoryTrustCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
 import { createCheckoutHandler } from './checkoutHandler';
@@ -37,6 +42,7 @@ import { BrowserWindow, ipcMain as ipcMainType, type IpcMain, shell } from 'elec
 import './WorktreeManagerPorts.desktop.js';
 configureWorktreeCleanupFs(originalFs.promises);
 configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
+import { readAgentSparseProfiles } from './agentSparseProfiles.js';
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
 import {
@@ -48,6 +54,7 @@ import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
+import { isWorktreeUnmergedStatusRequest } from '../../shared/worktreeUnmerged';
 
 const log = createLogger('worktree');
 
@@ -243,7 +250,7 @@ export function registerWorktreeIpc(
     return readCandidateWorktreeSize(storageOwner(event), { viewId, path: directory, refresh: query.refresh === true });
   });
 
-  ipcMain.handle('worktree:current-size:v1', async (event, input: unknown) => {
+  const currentSize = async (event: Electron.IpcMainInvokeEvent, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree size is local only');
     assertTrustedAppRendererEvent(event);
     const query = requireObject(input);
@@ -264,6 +271,23 @@ export function registerWorktreeIpc(
       () => worktreeStore.readWorktreesForRead(getUserDataDir()),
       () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
         && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration));
+  };
+  ipcMain.handle('worktree:current-size:v1', async (event, input) => legacySessionWorktreeSize(await currentSize(event, input)));
+  ipcMain.handle('worktree:current-size:v2', currentSize);
+
+  ipcMain.handle('worktree:unmerged-status:v1', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree merge status is local only');
+    assertTrustedAppRendererEvent(event);
+    if (!isWorktreeUnmergedStatusRequest(input)) throwIpcError('INVALID_PARAMS', 'Invalid worktree merge status request');
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    return withWorktreeProbeEntry('unmerged-status', () => readSessionUnmergedStatus(
+      owner, input, AbortSignal.timeout(UNMERGED_REQUEST_BUDGET_MS), {
+        readRegistry: () => worktreeStore.readWorktreesForRead(getUserDataDir()),
+        isCurrent: () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
+          && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration,
+      },
+    ));
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
@@ -327,11 +351,47 @@ export function registerWorktreeIpc(
     }).then(withTemporaryLocation);
   });
 
+  ipcMain.handle(WORKTREE_DEPENDENCY_CHANNELS.STATUS, (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Dependency preparation is local only');
+    assertTrustedAppRendererEvent(event);
+    return readWorktreeDependencyStatus(requireString(sessionId, 'sessionId'));
+  });
+
+  ipcMain.handle(WORKTREE_DEPENDENCY_CHANNELS.CONTROL, (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Dependency preparation is local only');
+    assertTrustedAppRendererEvent(event);
+    const request = parseWorktreeDependencyControl(input);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid dependency preparation request');
+    return controlWorktreeDependencies(request);
+  });
+
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {
     try {
-      return checkoutAdvice(await WorktreeManager.detectCwd(req.cwd));
+      const detected = isDeviceLinkInvoke()
+        ? await WorktreeManager.detectCwd(req.cwd, { repairSafeDirectory: false })
+        : await WorktreeManager.detectCwd(req.cwd);
+      return detectCwdReply(checkoutAdvice(detected));
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
+    }
+  });
+
+  ipcMain.handle('worktree:repository-trust', async (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:repository-trust is local only');
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const cwd = requireString(body.cwd, 'cwd');
+    const confirmed = body.confirmedRepository === undefined
+      ? undefined
+      : requireString(body.confirmedRepository, 'confirmedRepository');
+    if (!path.isAbsolute(cwd) || cwd.length > 32768 || cwd.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid directory');
+    }
+    try {
+      return await resolveRepositoryTrust(cwd, confirmed);
+    } catch (error) {
+      log.warn('repository trust could not be saved', { exitCode: error instanceof GitExecError ? error.exitCode : null });
+      throwIpcError('INTERNAL', 'Repository trust could not be saved');
     }
   });
 
@@ -402,6 +462,11 @@ export function registerWorktreeIpc(
     const baseRepo = requireString(body.baseRepo, 'baseRepo');
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    if (isDeviceLinkInvoke() && body.includeDetails === true) {
+      const result = await readAgentSparseProfiles(baseRepo);
+      if (!result.ok) throwIpcError('INVALID_PARAMS', result.message);
+      return result;
     }
     return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
   });

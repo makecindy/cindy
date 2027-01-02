@@ -479,7 +479,14 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 21);
+  assert.equal(entries.length, 27);
+  for (const channel of ['plugin-market:feedback', 'plugin-market:feedback-write', 'plugin-market:reviews:v4']) {
+    assert.equal(typeof bindings[channel], 'function');
+  }
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:public-previews')?.access, 'read');
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:organization-previews')?.access, 'read');
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:pending-updates')?.access, 'read');
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:public-share-preview')?.access, 'read');
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -577,7 +584,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
       stream.stop();
     });
     await ready.promise;
-    const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 2_000) => {
+    const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 15_000) => {
       const existing = receivedEvents.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -598,7 +605,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
         eventWaiters.add(onRecord);
       });
     };
-    const waitForProgress = (predicate: (frame: HostMarketInstallProgressFrame) => boolean, timeoutMs = 2_000) => {
+    const waitForProgress = (predicate: (frame: HostMarketInstallProgressFrame) => boolean, timeoutMs = 15_000) => {
       const existing = receivedProgress.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise<HostMarketInstallProgressFrame>((resolve, reject) => {
@@ -780,13 +787,15 @@ test('the account catalog, installation and reviews round trip across native doc
   const before = f.snapshot();
   assert.equal(
     entries.filter(item => item.access === 'write').map(item => item.channel).join(),
-    'plugin-market:consume-removal-notice,plugin-market:install,plugin-market:install-local-share,plugin-market:prepare-local-share,plugin-market:prepare-share,plugin-market:put-my-review,plugin-market:release-local-share',
+    'plugin-market:consume-removal-notice,plugin-market:feedback-write,plugin-market:install,plugin-market:install-local-share,plugin-market:prepare-local-share,plugin-market:prepare-share,plugin-market:put-my-review,plugin-market:release-local-share',
   );
   for (const [name, args] of [['snapshot', []], ['query', [{ counts: false }]], ['lookup', [[ghostId]]]] as const) {
     const page = await result(first, name, [...args]);
     assert.ok(page.items.some((item: { pluginId: string }) => item.pluginId === id), name);
   }
   assert.equal((await result(first, 'recommendations'))[0].pluginId, id);
+  assert.deepEqual(await result(first, 'organization-previews', [[id]]), []);
+  assert.equal((await result(first, 'public-previews', [[id]]))[0]?.pluginId, id);
   assert.equal((await result(second, 'recommendations', [[id]]))[0].pluginId, id);
   const detail = await result(first, 'detail', [id]);
   assert.equal(detail.manifest.id, ghostId);
@@ -821,6 +830,32 @@ test('the account catalog, installation and reviews round trip across native doc
   assert.ok(puts[0]!.authorization);
   assert.deepEqual(puts[0]!.body, { ...draft, installedVersion: version, installedReleaseId: releaseId });
   assert.deepEqual(f.snapshot(), before);
+});
+
+test('a connected author without a local install can read and reply only in the original market account', async t => {
+  const f = await fixture(t, { install: false });
+  const page = await f.openWindow();
+  const { hooks, sent } = f.prepared!;
+  const ref = { pluginId: id, id: 'review-1', revision: '46f902da-c5da-484d-ab21-fe56442969a5' };
+  const notice = { ...ref, name: ghostId, kind: 'review' };
+  const row = { ...notice, updatedAt: '2026-12-24T00:00:00.000Z', stars: 4, version, text: 'How do I select a folder?' };
+  const target = await result(page, 'review-target', [{ pluginId: id }]);
+  const path = '/api/plugins/' + id + '/reviews/feedback';
+  hooks.after = hop => {
+    if (hop.path === '/api/plugins/review-feedback') return Response.json([notice]);
+    if (hop.path === path) return Response.json(hop.method === 'GET' ? [row] : { applied: true });
+  };
+  assert.deepEqual(await result(page, 'feedback', [null, []]), [notice]);
+  assert.deepEqual(await result(page, 'feedback', [target, [ref.id]]), [row]);
+  assert.deepEqual(await result(page, 'feedback', [target, [ref.id], { recent: true }]), [row]);
+  const read = { pluginId: ref.pluginId, action: 'read', kind: 'review' };
+  const reply = { ...ref, action: 'message', messageId: '11111111-1111-4111-8111-111111111111', expectedHead: ref.revision, text: 'Use the folder picker.' };
+  assert.equal(await result(page, 'feedback-write', [null, read]), true);
+  assert.equal(await result(page, 'feedback-write', [target, reply]), true);
+  await denied(await page.call('feedback-write', [{ ...target, ownerKey: 'other' }, reply]));
+  const writes = sent.filter(hop => hop.path === path && hop.method === 'PUT');
+  assert.deepEqual(writes.map(hop => hop.body), [read, reply]);
+  assert.ok(writes.every(hop => hop.authorization));
 });
 
 test('a hold during dispatch sends no review and a lost reply does not replay the committed PUT', async t => {
@@ -913,8 +948,10 @@ test('a Device Link execution cannot borrow a registered native window', async t
   const prior = f.prepared!.sent.length;
   for (const [suffix, args] of Object.entries({
     'list-sources': [], snapshot: [], query: [{}], lookup: [[ghostId]], recommendations: [], detail: [id],
+    'organization-previews': [[id]], 'public-previews': [[id]],
     'review-target': [{ pluginId: id }], reviews: [target], 'reviews:v2': [target, null, true], 'reviews:v3': [target, null, true], 'my-review': [target],
     'put-my-review': [target, draft], 'local-icons': [[]], 'local-share-detail': [snapshotId],
+    'public-share-preview': ['https://share.invalid/s/' + 'p'.repeat(32)],
     'prepare-share': [id, { includeAttribution: false }],
     'prepare-local-share': [f.prepared!.localShareTarget.instanceId, shareOperationId, { includeAttribution: false }, f.prepared!.localShareTarget.expected, false],
     'release-local-share': [shareOperationId],

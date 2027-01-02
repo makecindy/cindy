@@ -238,15 +238,17 @@ export async function resolveInteractionResilient(
   sessionId: string,
   requestId: string,
   decision: Record<string, unknown>,
-  opts: { sleep?: (ms: number) => Promise<void> } = {},
+  opts: { sleep?: (ms: number) => Promise<void>; isCurrent?: () => boolean; onAccepted?: () => void } = {},
 ): Promise<void> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   let lastErr: unknown;
   for (let attempt = 0; attempt <= RESOLVE_TRANSIENT_SEND_RETRIES; attempt++) {
+    if (opts.isCurrent?.() === false) return;
     let receipt: { accepted: boolean } | void;
     try {
       receipt = await transport.resolveInteraction(requestId, decision);
     } catch (err) {
+      if (opts.isCurrent?.() === false) return;
       lastErr = err;
       if (attempt < RESOLVE_TRANSIENT_SEND_RETRIES && isRetryableResolveTransportError(err)) {
         await sleep(RESOLVE_TRANSIENT_SEND_BACKOFF_MS * 2 ** attempt);
@@ -255,6 +257,7 @@ export async function resolveInteractionResilient(
       break;
     }
     if (receipt?.accepted === false) throw new Error(i18n.t('interaction.panel.decisionNotAccepted'));
+    if (receipt?.accepted === true && opts.isCurrent?.() !== false) opts.onAccepted?.();
     return;
   }
   try {

@@ -19,6 +19,7 @@ export function createRecoveryModelGroupBindingReader<Active extends { selection
   return async (sessionId: string, target: RecoveryModelGroupTarget): Promise<Active | RecordedModelGroupBinding | null> => {
     const active = await ports.readActive(sessionId, target);
     if (active || ports.hasPendingSelection(sessionId)) return active;
+    if (target.source === 'bot') return null;
     const selection = await readRecordedModelGroupSelection(sessionId, target);
     return selection && await ports.isAutoSwitchEnabled(selection)
       ? { selection, fromRecordedSelection: true } : null;

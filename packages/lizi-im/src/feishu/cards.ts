@@ -3,7 +3,7 @@ import type {
   StreamingPlanSnapshot,
   StreamingProcessRecord,
 } from '../types.js';
-import { FENCE, splitVerbatim } from '../verbatim.js';
+import { splitVerbatim } from '../verbatim.js';
 import { collectXdtImageRefs } from '../xdtRefs.js';
 import { messages as transportMessages } from './messages.js';
 import { spaceReplyEmphasis } from './replyEmphasis.js';
@@ -148,12 +148,12 @@ function interactiveBodyElements(spec: InteractiveCardSpec): unknown[] {
     text: { tag: 'lark_md', content: stripInlineCode(content) },
   });
   const split = splitVerbatim(spec.body, spec.verbatim?.text);
-  if (!split || !`${split.before}\n${split.text}`.includes(FENCE)) return [markdown(spec.body)];
+  if (!split?.text) return [markdown(spec.body)];
   const before = split.before.trim();
   const after = split.after.trim();
   return [
     ...(before ? [markdown(before)] : []),
-    ...(split.text ? [{ tag: 'div', text: { tag: 'plain_text', content: split.text } }] : []),
+    { tag: 'div', text: { tag: 'plain_text', content: split.text } },
     ...(after ? [markdown(after)] : []),
   ];
 }

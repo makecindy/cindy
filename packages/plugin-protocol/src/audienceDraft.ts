@@ -1,4 +1,4 @@
-import { VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH, VISIBILITY_AUDIENCE_MAX_ITEMS } from './visibilityAudience.js';
+import { sameVisibilityAudience, VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH, VISIBILITY_AUDIENCE_MAX_EMAILS, VISIBILITY_AUDIENCE_MAX_ITEMS } from './visibilityAudience.js';
 
 export interface AudienceDepartment {
   id: string;
@@ -70,7 +70,31 @@ export function draftItemCount(draft: AudienceDraft): number {
 
 export type AudienceLimitKind = 'departments' | 'members' | 'emails' | 'roles';
 
-export function audienceOverLimit(draft: AudienceDraft): { kind: AudienceLimitKind; count: number; max: number } | null {
+export type AudienceLimit = { kind: AudienceLimitKind; count: number; max: number } | { kind: 'payload' };
+
+type AudienceWrite = {
+  sizeBytes?: number;
+  current?: DraftVisibilityAudience;
+  expectedVisibilityRevision?: string;
+  explicit?: boolean;
+};
+
+export function audiencePayloadTooLarge(visibilityAudience: DraftVisibilityAudience, write?: AudienceWrite): boolean {
+  const request = {
+    visibilityAudience,
+    expectedVisibilityRevision: write?.expectedVisibilityRevision,
+    ...(write?.sizeBytes !== undefined ? { sizeBytes: write.sizeBytes, sha256: '0'.repeat(64) } : {}),
+  };
+  if (new TextEncoder().encode(JSON.stringify(request)).length <= 512 * 1024) return false;
+  if (write?.explicit || !write?.current) return true;
+  const roles = write.current.type === 'matchAny' ? write.current.roles : undefined;
+  return !sameVisibilityAudience(visibilityAudience, write.current, roles);
+}
+
+export function audienceOverLimit(
+  draft: AudienceDraft,
+  write?: AudienceWrite,
+): AudienceLimit | null {
   if (draft.mode === 'all') return null;
   const counts: Array<[AudienceLimitKind, number]> = [
     ['departments', draft.departmentIds.length],
@@ -78,8 +102,14 @@ export function audienceOverLimit(draft: AudienceDraft): { kind: AudienceLimitKi
     ['emails', draft.emails.length],
     ['roles', draft.roles.length],
   ];
-  const over = counts.find(([, count]) => count > VISIBILITY_AUDIENCE_MAX_ITEMS);
-  return over ? { kind: over[0], count: over[1], max: VISIBILITY_AUDIENCE_MAX_ITEMS } : null;
+  for (const [kind, count] of counts) {
+    const max = kind === 'emails' ? VISIBILITY_AUDIENCE_MAX_EMAILS : VISIBILITY_AUDIENCE_MAX_ITEMS;
+    if (count > max) return { kind, count, max };
+  }
+  const visibilityAudience = audienceOf(draft);
+  if (!visibilityAudience) return null;
+  if (audiencePayloadTooLarge(visibilityAudience, write)) return { kind: 'payload' };
+  return null;
 }
 
 export function audienceOf(draft: AudienceDraft): DraftVisibilityAudience | null {

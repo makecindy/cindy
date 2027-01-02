@@ -1,6 +1,6 @@
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import {
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 
@@ -90,7 +90,7 @@ export function projectSessionQueueForInspection(
 
   if (activeItem) append(activeItem, true);
   for (const item of directSteeringItems) append(item, true);
-  for (const item of pendingQueue) append(item, consumingIds.has(item.clientId) || isUncertainPeerSteerItem(item));
+  for (const item of pendingQueue) append(item, consumingIds.has(item.clientId) || isUncertainIsolatedQueueItem(item));
   return result;
 }
 

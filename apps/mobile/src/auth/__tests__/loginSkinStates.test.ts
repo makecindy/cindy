@@ -55,12 +55,13 @@ function readRenderCallbacks(node: ts.Node) {
 }
 readRenderCallbacks(loginTree);
 function productionRender(name: string, state: any, overrides: Record<string, unknown> = {}) {
-  const components = Object.fromEntries(['LoginPanel', 'LoginTitleBlock', 'LoginPrimaryButton', 'LoginSkinPhoneInput', 'LoginSkinInput', 'LoginSocialRow', 'LoginSocialButton', 'LoginSocialGlyph', 'AppleLogoGlyph', 'LoginErrorText', 'LoginTextLinkSlot', 'LoginSsoOrgHistoryList', 'LoginMethodRow', 'LoginTextAction', 'LoginInlinePrompt', 'LoginResendCountdown', 'LoginLoadingRing', 'CodeInput'].map((key) => [key, key]));
-  const bindings = { React, ...loginLayout, ...components, isValidEmail, CN_PHONE_PREFIX, isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164,
+  const components = Object.fromEntries(['LoginPanel', 'LoginTitleBlock', 'LoginPrimaryButton', 'LoginSkinPhoneInput', 'LoginSkinInput', 'LoginSocialRow', 'LoginSocialButton', 'LoginSocialGlyph', 'AppleLogoGlyph', 'LoginErrorText', 'LoginTextLinkSlot', 'LoginSsoOrgHistoryList', 'LoginMethodRow', 'LoginTextAction', 'LoginInlinePrompt', 'LoginResendCountdown', 'LoginLoadingRing', 'CodeInput', 'ScrollView'].map((key) => [key, key]));
+  const bindings = { React, ...loginLayout, ...components, loginSizes, isValidEmail, CN_PHONE_PREFIX, isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164,
     auth: { loginState: state, isBusy: false, dispatchLoginAction: vi.fn(async () => undefined), clearAuthError: vi.fn() },
     loginText: (key: string) => key, authErrorText: (code: string) => code,
     identifierKind: 'phone', identifier: '13800000000', identifierFormatError: null, disabled: false, error: null,
     backNode: null, errorNode: null, accountRecoveryNode: null, resendDeadline: null, ssoOrgMode: false, ssoOrg: '', ssoOrgHistory: [], ssoOrgHistoryOpen: false,
+    accountSelectionScrollRef: { current: null }, stageTheme: 'dark',
     socialProviderModes: new Map([['apple', 'native'], ['google', 'browser']]),
     requireConsent: vi.fn((action: () => void) => action()), Platform: { OS: 'android' },
     isQrScanSupported: () => true, router: { push: vi.fn() },
@@ -253,6 +254,77 @@ describe('production login state renderers', () => {
     const code = productionRender('renderBinding', { step: 'binding', bindType: 'email', codeRequested: true, contact: 'a@example.invalid' });
     expect(control(code.tree, 'login.bindingVerifyButton')).toBeDefined();
     expect(control(code.tree, 'login.bindingSendButton')).toBeUndefined();
+  });
+
+  it('enables nested vertical scrolling and keeps all accounts selectable when more than two identities exist', () => {
+    const twoAccounts = [
+      { id: 'personal-1', kind: 'personal', displayName: 'Alice', email: 'alice@example.invalid' },
+      { id: 'org-1', kind: 'org', displayName: 'Alice', orgName: 'Org One' },
+    ];
+    const compact = productionRender('renderAccountSelection', { step: 'account-selection', accounts: twoAccounts });
+    const compactList = control(compact.tree, 'login.accountList');
+    expect(compactList).toBeDefined();
+    expect(compactList.nestedScrollEnabled).toBe(true);
+    expect(compactList.keyboardShouldPersistTaps).toBe('handled');
+    expect(compactList.scrollEnabled).toBe(false);
+    expect(compactList.showsVerticalScrollIndicator).toBe(false);
+    expect(compactList.persistentScrollbar).toBe(false);
+    expect(compactList.fadingEdgeLength).toBe(0);
+    expect(compactList.contentContainerStyle).toEqual({
+      height: loginLayout.LOGIN_ACCOUNT_LIST.viewportHeight,
+      width: loginSizes.panelWidth,
+    });
+
+    const fourAccounts = [
+      ...twoAccounts,
+      { id: 'org-2', kind: 'org', displayName: 'Alice', orgName: 'Org Two' },
+      { id: 'org-3', kind: 'org', displayName: 'Alice', orgName: 'Org Three' },
+    ];
+    const overflow = productionRender(
+      'renderAccountSelection',
+      { step: 'account-selection', accounts: fourAccounts },
+      { stageTheme: 'light' },
+    );
+    const overflowList = control(overflow.tree, 'login.accountList');
+    const expectedLayout = loginLayout.resolveLoginAccountListLayout(4);
+    expect(overflowList.nestedScrollEnabled).toBe(true);
+    expect(overflowList.scrollEnabled).toBe(true);
+    expect(overflowList.showsVerticalScrollIndicator).toBe(true);
+    expect(overflowList.persistentScrollbar).toBe(true);
+    expect(overflowList.fadingEdgeLength).toBe(
+      loginLayout.LOGIN_ACCOUNT_LIST.fadingEdgeLength,
+    );
+    expect(overflowList.indicatorStyle).toBe('black');
+    expect(overflowList.style).toMatchObject({
+      height: expectedLayout.viewportHeight,
+      overflow: 'hidden',
+      position: 'absolute',
+      top: loginLayout.LOGIN_ACCOUNT_LIST.viewportTop,
+      width: loginSizes.panelWidth,
+    });
+    expect(overflowList.contentContainerStyle).toEqual({
+      height: expectedLayout.contentHeight,
+      width: loginSizes.panelWidth,
+    });
+    expect(control(overflow.tree, 'login.account.personal-1').top).toBe(0);
+    expect(control(overflow.tree, 'login.account.org-1').top).toBe(loginLayout.LOGIN_METHOD_ROW.rowStep);
+    expect(control(overflow.tree, 'login.account.org-2').top).toBe(2 * loginLayout.LOGIN_METHOD_ROW.rowStep);
+    const fourthRow = control(overflow.tree, 'login.account.org-3');
+    expect(fourthRow.top).toBe(3 * loginLayout.LOGIN_METHOD_ROW.rowStep);
+    fourthRow.onPress();
+    expect(overflow.bindings.auth.dispatchLoginAction).toHaveBeenCalledWith({
+      type: 'select-account',
+      accountId: 'org-3',
+    });
+
+    const withError = productionRender(
+      'renderAccountSelection',
+      { step: 'account-selection', accounts: fourAccounts },
+      { errorNode: React.createElement('LoginErrorText', { testID: 'login.error' }, 'Failed') },
+    );
+    expect(control(withError.tree, 'login.accountList').style.height).toBe(
+      loginLayout.LOGIN_ACCOUNT_LIST.viewportHeightWithError,
+    );
   });
 });
 

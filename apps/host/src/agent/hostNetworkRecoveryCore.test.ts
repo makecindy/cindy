@@ -1066,3 +1066,40 @@ for (const lag of [0, 1, 2, 3, 4, 5]) test(`a late cancel from the replaced coor
   assert.equal(sentCount(f, 'before the hold'), 1);
   assert.equal(f.saved().length, 0);
 });
+
+test('a resumed recovery releases its lease immediately even under slow-disk take so replaced coordinators are not retained', async t => {
+  const f = await fixture(t);
+  const old = f.coordinator;
+  await f.dropSend('recover before hold');
+  assert.equal(f.saved().length, 1);
+
+  let releaseTake!: () => void;
+  const slowTake = new Promise<void>(resolve => { releaseTake = resolve; });
+  const originalTake = f.liveStore.take.bind(f.liveStore);
+  f.liveStore.take = async (...args) => {
+    await slowTake;
+    return originalTake(...args);
+  };
+
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  const advancing = f.advance(5_000);
+  await new Promise(resolve => setImmediate(resolve));
+  releaseTake();
+  await advancing;
+  assert.equal(sentCount(f, 'recover before hold'), 2);
+  assert.equal(f.saved().length, 0);
+  f.liveStore.take = originalTake;
+
+  let oldLeaseProbes = 0;
+  const origCandidate = old.hasNetworkRecoveryCandidate.bind(old);
+  old.hasNetworkRecoveryCandidate = (...args) => {
+    oldLeaseProbes++;
+    return origCandidate(...args);
+  };
+
+  f.state.running = false;
+  f.state.online = false;
+  await waitOnRebuiltCoordinator(f, 'after the hold');
+  assert.equal(oldLeaseProbes, 0);
+});

@@ -3,6 +3,7 @@ import fsp, { type FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { markMediaReload } from '../../shared/mediaReload';
 
 const h = vi.hoisted(() => ({ dir: '', handle: vi.fn() }));
 vi.mock('electron', () => ({
@@ -64,6 +65,13 @@ describe('local video playback', () => {
     expect(read.mock.calls.some(([file]) => file === filePath)).toBe(false);
     expect(streams[0].bytesRead).toBe(4);
     await vi.waitFor(() => expect(files[0].fd).toBe(-1));
+  });
+
+  it('reads a video again when the address carries a reload mark', async () => {
+    const response = await handler(new Request(markMediaReload(url)));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('0123456789');
+    expect((await handler(new Request(`${url}#other`))).status).toBe(403);
   });
 
   it.each([

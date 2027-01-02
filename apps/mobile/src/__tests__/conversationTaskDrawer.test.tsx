@@ -258,6 +258,7 @@ it('the group route wires the shared gesture and keeps one drawer while docking'
   state.persistent = true;
   act(() => root.render(<BotGroupPaneLayout>{covered => <span>{covered ? 'covered' : 'visible'}</span>}</BotGroupPaneLayout>));
   expect(state.pane.persistent).toBe(true); expect(state.pane.width).toBe(386);
+  expect(state.pane.yieldsToBody).toBeUndefined();
   expect(state.gesture.enabled).toBe(false); expect(state.instances).toBe(1);
   act(() => state.pane.onColumnReady());
   state.persistent = false;

@@ -34,6 +34,7 @@ export interface HostProviderGroupExecutionPrerequisites {
   deviceAuthorization(): ProviderExecutionSources['assertDeviceAuthorized'] | null;
   sessionSwitch?(): ProviderGroupSessionSwitch | null;
   shareHandoff?(): ProviderExecutionSources['shareHandoff'] | null;
+  readonly recoveryLease?: ProviderExecutionSources['recoveryLease'];
 }
 
 export const HOST_PROVIDER_GROUP_DORMANT_PREREQUISITES: HostProviderGroupExecutionPrerequisites = {
@@ -230,6 +231,7 @@ export function createHostProviderGroupExecution(storage: ExecutionStorage, time
       return { acquireAccount, assertDeviceAuthorized, reserveTarget, isMakerTurnRunning,
         ...(sessionSwitch ? { relocate: relocation.bind(sessionSwitch) } : {}),
         ...(shareHandoff ? { shareHandoff } : {}),
+        ...(prerequisites.recoveryLease ? { recoveryLease: prerequisites.recoveryLease } : {}),
         ...(readBoundSubscriptionBelowReserve ? { readBoundSubscriptionBelowReserve } : {}) };
     },
     attach(next: HostProviderGroupExecutionSources): () => void {

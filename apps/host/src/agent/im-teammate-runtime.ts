@@ -1,7 +1,9 @@
 import type { requestFeishuAppRegistration, requestWecomAppRegistration } from '@cindy/im';
 import type { BotImConnectionAddInput, BotImConnectionListPayload, BotImFeishuRegistrationStatus, BotImWecomRegistrationStatus } from '../../../desktop/src/shared/botImConnection.js';
 import { connectionViewOf } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
-import { listBotImConnections, personalFeishuReply } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { buildBotImConnectionChatSource } from '../../../desktop/src/main/im/shared/botImChatSourceCore.js';
+import { listBotImConnections, personalFeishuReply, readBotImConnection } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { registerHostBotImChatSourceResolver } from './imChatSettingsCore.js';
 import {
   SECRET_KEYS_BY_CHANNEL, createTeammateImRuntime, watchConnectionConflict, type BotImRuntimePorts, type TeammateTransportPorts,
 } from '../../../desktop/src/main/im/shared/botImConnectionRuntimeCore.js';
@@ -66,6 +68,22 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
   };
   let delivered: RegionalTeamDelivery | undefined;
   const runtime = createTeammateImRuntime({ ...ports, captureWriter: () => checkOwner }, bots);
+  const unregisterBotImChatSource = registerHostBotImChatSourceResolver(
+    (channel, connectionId) => {
+      check();
+      return buildBotImConnectionChatSource(
+        {
+          readRecord: readBotImConnection,
+          live: (id) => { check(); return runtime.live(id); },
+          listKnownGroups: (record) => { check(); return runtime.listKnownGroups(record); },
+          setGroupActivation: (id, chatId, mode) => { check(); return runtime.setBotImConnectionGroupMode(id, chatId, mode); },
+        },
+        channel,
+        connectionId,
+      );
+    },
+    check,
+  );
   let changes: Promise<void> = Promise.resolve();
   function runChange<T>(operation: (assertCurrent: () => void) => Promise<T>) {
     check();
@@ -119,9 +137,13 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
     startBotImConnections(skipIds?: ReadonlySet<string>) { check(); return runtime.startBotImConnections(skipIds); },
     async beginBotImRetirement() {
       retiring = true;
+      unregisterBotImChatSource();
       await Promise.all([changes, runtime.beginBotImRetirement()]);
     },
-    stopBotImConnections: () => runtime.stopBotImConnections(true),
+    stopBotImConnections: () => {
+      unregisterBotImChatSource();
+      return runtime.stopBotImConnections(true);
+    },
   };
   const valid = (check: () => void) => { try { check(); return true; } catch { return false; } };
   const connectionAdder = (connections: BotImConnectionAddPorts, guard: () => void, receipt: () => void) =>

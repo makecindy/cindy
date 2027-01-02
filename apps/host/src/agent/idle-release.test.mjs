@@ -40,9 +40,10 @@ async function fixture(t, automaticMemoryPressure = () => false) {
   const clock = { monotonic: 0, wall: Date.parse('2026-11-15T00:00:00Z') };
   const live = new Map();
   const closes = [];
+  const lookups = [];
   const maker = {
     listActiveSessions: () => [...live.values()],
-    getSession: id => live.get(id),
+    getSession(id) { lookups.push(id); return live.get(id); },
     async closeSessionIfCurrent(session, reason, options) {
       closes.push({ id: session.id, reason, options });
       if (live.get(session.id) !== session) return 'not-current';
@@ -129,11 +130,27 @@ async function fixture(t, automaticMemoryPressure = () => false) {
   }
   function pass(ms) { clock.monotonic += ms; clock.wall += ms; }
   const released = () => closes.filter(close => !live.has(close.id)).map(close => close.id).sort();
-  return { db: opened.db, task, pass, release, closes, released, queued, running, interactions, live,
+  return { db: opened.db, task, pass, release, closes, released, queued, running, interactions, live, lookups,
     orcaWorker, workerRow, saveCollaborationSettings, pendingReports, orcaBroadcasts, orcaHold,
     now: () => clock.wall,
     setClaudeMinutes(minutes) { claudeMinutes = minutes; } };
 }
+
+test('idle release only checks resident runtimes and includes them again after reload', async t => {
+  const f = await fixture(t);
+  const pi = await f.task('pi', 'pi');
+  const worker = await f.orcaWorker('worker', 'codex');
+  f.live.clear();
+  await f.task('other', 'pi');
+  f.pass(31 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['other']);
+  assert.ok(!f.lookups.includes('pi') && !f.lookups.includes('worker'));
+  f.live.set(pi.id, pi);
+  f.live.set(worker.id, worker);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['other', 'pi', 'worker']);
+});
 
 test('idle release: ordinary Claude, Codex and Pi tasks release their runtimes after 30 idle minutes, idle-only and resumable', async t => {
   const f = await fixture(t);
@@ -173,6 +190,20 @@ test('idle release: system memory pressure reclaims idle Codex and ACP runtimes 
   pressured = true;
   await f.release.scanNow();
   assert.deepEqual(f.released(), ['acp', 'codex']);
+});
+
+test('idle release: an ACP engine that asks for a refresh is released once its interaction settles', async t => {
+  const f = await fixture(t, () => false);
+  const engine = await f.task('acp-refresh', 'acp');
+  await f.task('acp-other', 'acp');
+  engine.isRuntimeRefreshRequested = () => true;
+  f.interactions.add('acp-refresh');
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), []);
+  f.interactions.delete('acp-refresh');
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['acp-refresh']);
+  assert.deepEqual(f.closes, [{ id: 'acp-refresh', reason: 'runtime-refresh', options: { onlyIfIdle: true } }]);
 });
 
 test('idle release: the Claude override in the profile root shortens Claude only', async t => {

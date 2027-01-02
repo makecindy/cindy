@@ -12,6 +12,7 @@ export default {
     'pricing-narrow':{about:'Inline API prices at phone width', viewport:{width:320,height:800}},
     'pricing-switch':{about:'The model dialog holds its geometry while the next harness quote is pending', viewport:{width:1200,height:1200}},
     'custom-reasoning':{about:'Custom model without declared reasoning levels offers automatic, two manual presets and omission'},
+    'ollama-context':{about:'A context override on a local Ollama endpoint says the server window is not enlarged'},
     'image-unknown':{about:'Undeclared image input: two explicit choices, no default'},
     'image-unsupported':{about:'Unsupported catalog default restores inheritance'},
     'image-mixed':{about:'Different engine defaults require an explicit common choice'},
@@ -27,6 +28,13 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'ollama-context') {
+      const input = page.getByRole('textbox', { name: await ui.t('settings.providers.models.advanced.contextLimitAria') });
+      await input.fill('32768');
+      await input.blur();
+      if (ui.role !== 'before') await page.getByText(await ui.t('settings.providers.models.advanced.contextLimitOllamaNote')).waitFor();
+      return;
+    }
     if (ui.case === 'custom-reasoning') {
       if (ui.role === 'before') return;
       await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
@@ -259,9 +267,21 @@ export default {
     await ui.capture('model-compaction');
     await ui.capture('model-compaction-closeup', { locator: compaction });
     await compaction.getByRole('button', { name: await ui.t('settings.providers.models.advanced.compaction.restoreAria'), exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    const nativeValue = await ui.t('settings.providers.models.advanced.compaction.nativeValue');
+    await page.waitForFunction((text) => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === text, nativeValue);
     await compaction.scrollIntoViewIfNeeded();
     await ui.capture('default-compaction');
     await ui.capture('default-compaction-closeup', { locator: compaction });
+    const grip = await thumb.boundingBox();
+    const track = await compaction.locator('.cindy-slider').boundingBox();
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(track.x + track.width / 2, y, { steps: 4 });
+    await page.mouse.move(track.x + (track.width * 40) / 45, y, { steps: 4 });
+    await page.mouse.up();
+    await compaction.getByText(await ui.t('settings.defaults.customizedBadge'), { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    await ui.capture('returned-compaction-closeup', { locator: compaction });
   },
 };

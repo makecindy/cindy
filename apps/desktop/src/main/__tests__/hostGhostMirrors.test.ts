@@ -226,7 +226,7 @@ describe('host ghost sync mirrors', () => {
     });
 
     mirrors.applyPush('ghosts:recent-usage-changed', { ids: ['newer-plugin'] }, ownerA);
-    mirrors.applyPush('ghosts:badge', { ghostId: 'newer-plugin', unread: true, summary: 'Live', at: 2000 }, ownerA);
+    mirrors.applyPush('ghosts:badge', { ghostId: 'newer-plugin', unread: true, summary: 'Live', needsAction: true, at: 2000 }, ownerA);
     mirrors.applyPush('ghosts:workdir-prefs-changed', { workdirKey: '/proj/', disabled: ['disabled-new'] }, ownerA);
     mirrors.applyPush('ghosts:errand-prefs-changed', {
       ghostId: 'newer-plugin',
@@ -246,7 +246,7 @@ describe('host ghost sync mirrors', () => {
 
     expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: ['newer-plugin'] });
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({
-      entries: [{ ghostId: 'newer-plugin', summary: 'Live', at: 2000 }, { ghostId: 'stale-plugin', summary: 'Stale', at: 100 }],
+      entries: [{ ghostId: 'newer-plugin', summary: 'Live', needsAction: true, at: 2000 }, { ghostId: 'stale-plugin', summary: 'Stale', at: 100 }],
     });
     expect(ipc.sendSync('ghosts:workdir-prefs', true, '/proj')).toEqual({
       disabled: ['disabled-new'],
@@ -281,7 +281,7 @@ describe('host ghost sync mirrors', () => {
       isTrusted: () => true, mirrors: ALL_MIRRORS, ipcMain: ipc.ipcMain,
     });
     const newer = mirrors.refresh();
-    mirrors.applyPush('ghosts:unread-snapshot', { entries: [{ ghostId: 'live', at: 5 }] }, ownerA);
+    mirrors.applyPush('ghosts:unread-snapshot', { entries: [{ ghostId: 'live', needsAction: true, at: 5 }] }, ownerA);
     mirrors.applyPush('ghosts:workdir-prefs-changed', { workdirKey: '/deleted', disabled: [] }, ownerA);
     mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'deleted', config: {} }, ownerA);
     second.resolve({ ownerStamp: ownerA, recentUsage: { ids: ['new'] }, unread: { entries: [] },
@@ -292,7 +292,7 @@ describe('host ghost sync mirrors', () => {
       workdirPrefs: { disabledByWorkdir: { '/other': ['old'] } } });
     await mirrors.ready;
     expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: ['new'] });
-    expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [{ ghostId: 'live', at: 5 }] });
+    expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [{ ghostId: 'live', needsAction: true, at: 5 }] });
     expect(ipc.sendSync('ghosts:workdir-prefs', true, '/deleted')).toMatchObject({ disabled: [] });
     expect(ipc.sendSync('ghosts:workdir-prefs', true, '/other')).toMatchObject({ disabled: ['fresh'] });
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'deleted')).toMatchObject({ config: {} });

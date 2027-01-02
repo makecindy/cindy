@@ -183,6 +183,7 @@ let executableMediaRefreshInflight: Promise<ExecutableMediaSnapshot> | null = nu
 let executableMediaRefreshInflightKey: string | null = null;
 const gatewayMediaModelsInflightByKey = new Map<string, Promise<GatewayMediaCatalogEntry[]>>();
 let executableMediaCacheGeneration = 0;
+let announcedMediaAvailability: string | null = null;
 
 function getScopedExecutableMediaSnapshot(
   scope: MediaCatalogScope = currentMediaCatalogScope(),
@@ -208,11 +209,30 @@ function getScopedRefreshBackoff(scope: MediaCatalogScope) {
 
 export function resetExecutableMediaModelCache(): void {
   executableMediaCacheGeneration += 1;
+  announcedMediaAvailability = null;
   executableMediaSnapshotEntry = null;
   executableMediaBackoff = null;
   executableMediaRefreshInflight = null;
   executableMediaRefreshInflightKey = null;
   gatewayMediaModelsInflightByKey.clear();
+}
+
+function executableMediaAvailability(): string {
+  const snapshot = executableMediaSnapshotEntry && getScopedExecutableMediaSnapshot();
+  return JSON.stringify([...snapshot?.capabilitiesByModel ?? []].map(([modelId, values]) => [modelId, [...values].sort()] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+export function isExecutableMediaAnnouncementPending(): boolean {
+  return announcedMediaAvailability !== executableMediaAvailability();
+}
+
+export function noteExecutableMediaAnnounced(): void {
+  announcedMediaAvailability = executableMediaAvailability();
+}
+
+export function executableMediaRefreshFailures(): number {
+  return getScopedRefreshBackoff(currentMediaCatalogScope())?.failures ?? 0;
 }
 
 export function isMediaModelExecutable(

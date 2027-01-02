@@ -1,13 +1,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { TurnPermissionPolicyUnsupportedError, type Session } from '@cindy/maker-core';
-import { ATTACHED_TURN_POLICY_MODE_CAP, type LoweredPermissionModeCap } from '@cindy/maker-shared/execution-policy';
+import { TurnPermissionPolicyUnsupportedError, type PermissionMode, type Session } from '@cindy/maker-core';
+import { ATTACHED_TURN_POLICY_MODE_CAP } from '@cindy/maker-shared/execution-policy';
+
+export interface TemporaryImPermissionLimit {
+  mode?: PermissionMode;
+  allowWiden?: boolean;
+  enforceTurnPolicy: boolean;
+  isCurrent(): boolean;
+}
 
 interface ImPermissionAttempt {
   session: Session;
   active: boolean;
   temporary?: {
-    previous: string;
-    mode: string;
+    previous: PermissionMode;
+    mode: PermissionMode;
     generation: number;
     isCurrent?: () => boolean;
   };
@@ -37,13 +44,19 @@ export async function beginTemporaryImPermission(
   session: Session,
   setCleanup: (cleanup: () => void) => void,
   warn: (error: unknown) => void,
-  limit?: { mode?: LoweredPermissionModeCap; enforceTurnPolicy: boolean; isCurrent(): boolean },
+  limit?: TemporaryImPermissionLimit,
 ): Promise<void> {
   const previous = session.stablePermissionModeState;
   const mode = limit ? limit.mode : ATTACHED_TURN_POLICY_MODE_CAP;
   if (limit && !limit.isCurrent()) throw new Error('IM group permissions changed before dispatch');
-  if (previous?.mode && (!mode || previous.mode === mode || previous.mode === 'ask' ||
-      (mode === 'auto' && previous.mode !== 'bypassPermissions'))) {
+  if (
+    previous?.mode
+    && (
+      !mode
+      || previous.mode === mode
+      || (!limit?.allowWiden && (previous.mode === 'ask' || (mode === 'auto' && previous.mode !== 'bypassPermissions')))
+    )
+  ) {
     const attempt = limit && currentImPermissionAttempt(session);
     if (attempt) attempt.temporary = {
       previous: previous.mode, mode: previous.mode, generation: previous.generation, isCurrent: limit.isCurrent,

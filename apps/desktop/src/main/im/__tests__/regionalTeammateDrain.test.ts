@@ -689,3 +689,63 @@ it('keeps the original inbound queue and immutable transfer identity across retr
   expect(finish).toHaveBeenCalledOnce();
   expect(team.teammatesDrained()).toEqual(round);
 });
+
+it('keeps active local ownership when teammate startup fails after activation during reclaim', async () => {
+  const { gate, enable, runtime, closing } = fixture();
+  closing.resolve();
+  const startSpy = vi.spyOn(runtime, 'startBotImConnections').mockRejectedValueOnce(new Error('teammate boot boom'));
+  enable();
+  await expect(gate.reclaim('boot', 0)).rejects.toThrow('teammate boot boom');
+  await setImmediate();
+  await setImmediate();
+  expect(startSpy).toHaveBeenCalledOnce();
+  expect(gate.phase()).toBe('local');
+  const receipt = await gate.handover('finish', 1);
+  expect(receipt.phase).toBe('drained');
+});
+
+it('aborts a failed reclaim cleanly when teammates were already drained in an earlier handover round', async () => {
+  const { gate, host, peer, runtime, team, closing } = fixture();
+  closing.resolve();
+  let failWechatStart = false;
+  const closed: string[] = [];
+  const identity = { dataOwnerId: 'account', realm: 'cn', ownerGeneration: 3, profile, instance: 'desktop' };
+  const lifetime = { assertCurrent() {} };
+  const control = { ...lifetime, assertConnectionCurrent() {}, peerInstance: 'host', connectionId: 'test' };
+  gate.enable({
+    identity, lifetime, control, imStarted: () => true, serialize: job => job(),
+    proxy: { authorize: vi.fn(), cancelAuthorization: vi.fn(), chooseDirectory: vi.fn() },
+    personal: (['dingtalk', 'wecom', 'wechat'] as RegionalPlatform[]).map(platform => ({
+      platform,
+      identity: () => platform,
+      async start() {
+        if (platform === 'wechat' && failWechatStart) throw new Error('wechat start failed');
+      },
+      async close() { closed.push(platform); },
+    })),
+    teammates: { ...runtime.regionalTeammates, start: runtime.startBotImConnections },
+    quiesce: async () => {},
+  });
+
+  await gate.reclaim('boot', 0);
+  await gate.handover('move', 1);
+  await host.take(peer, 'move', 2);
+  host.abort(peer, 'move', 2);
+  expect(team.teammatesDrained()).toEqual({ operationId: 'move', epoch: 2, generation: 3 });
+
+  closed.length = 0;
+  failWechatStart = true;
+  await expect(gate.reclaim('back', 2)).rejects.toThrow('wechat start failed');
+  await setImmediate();
+  await setImmediate();
+  expect(gate.phase()).toBe('remote');
+  expect(closed).toContain('dingtalk');
+  expect(closed).toContain('wecom');
+  expect(team.teammatesDrained()).toEqual({ operationId: 'back', epoch: 3, generation: 3 });
+
+  failWechatStart = false;
+  const recovered = await gate.reclaim('back-retry', 3);
+  expect(recovered.phase).toBe('active');
+  expect(gate.phase()).toBe('local');
+  await gate.handover('finish', recovered.epoch);
+});

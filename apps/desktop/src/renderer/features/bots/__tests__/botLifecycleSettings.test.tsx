@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -155,6 +156,79 @@ describe('BotLifecycleSettings v1 actions', () => {
       expect(screen.getByRole('button', { name: 'bots.historySearch.search' })).toBeTruthy();
     },
   );
+
+  const priorSearchResult = {
+    results: [{
+      session: { id: 'invoice-task', title: 'Invoice history', updatedAt: '2026-12-01T01:20:00Z' },
+      contentHit: null,
+    }],
+  } as Awaited<ReturnType<typeof window.electronAPI.localDb.bots.searchHistory>>;
+
+  it('clears completed search results with the keyboard and keeps archived history', async () => {
+    const user = userEvent.setup();
+    const search = vi.mocked(window.electronAPI.localDb.bots.searchHistory);
+    search.mockResolvedValueOnce(priorSearchResult);
+    const profile: BotProfile = {
+      ...bot('active'),
+      sessions: [{ id: 'archive', title: 'Archived conversation', kind: 'history', updatedAt: 2 }],
+    };
+    render(<MemoryRouter><BotLifecycleSettings bot={profile} mode="history" onOpenSession={vi.fn()} /></MemoryRouter>);
+    const box = screen.getByRole<HTMLInputElement>('textbox', { name: 'bots.historySearch.title' });
+
+    await user.type(box, 'invoice{Enter}');
+    await screen.findByRole('button', { name: /Invoice history/ });
+    await user.keyboard('{Control>}a{/Control}{Backspace}');
+
+    expect(box.value).toBe('');
+    expect(screen.queryByRole('button', { name: /Invoice history/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Archived conversation/ })).toBeTruthy();
+    expect(document.activeElement).toBe(box);
+    expect(search).toHaveBeenCalledOnce();
+  });
+
+  it.each(['resolve', 'reject'] as const)('ignores a pending history search after keyboard clear (%s)', async (outcome) => {
+    const user = userEvent.setup();
+    const search = vi.mocked(window.electronAPI.localDb.bots.searchHistory);
+    const pending = Promise.withResolvers<typeof priorSearchResult>();
+    search.mockReturnValueOnce(pending.promise);
+    render(<MemoryRouter><BotLifecycleSettings bot={bot('active')} mode="history" onOpenSession={vi.fn()} /></MemoryRouter>);
+    const box = screen.getByRole<HTMLInputElement>('textbox', { name: 'bots.historySearch.title' });
+
+    await user.type(box, 'invoice{Enter}');
+    expect(screen.getByRole('button', { name: 'bots.historySearch.searching' })).toBeTruthy();
+    await user.keyboard('{Control>}a{/Control}{Backspace}');
+    expect(box.value).toBe('');
+    await act(async () => {
+      if (outcome === 'resolve') pending.resolve(priorSearchResult);
+      else pending.reject(new Error('offline'));
+    });
+
+    expect(screen.queryByRole('button', { name: /Invoice history/ })).toBeNull();
+    expect(screen.queryByText('bots.historySearch.failed')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'bots.historySearch.searching' })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'bots.historySearch.search' }).disabled).toBe(true);
+    expect(search).toHaveBeenCalledOnce();
+  });
+
+  it('treats whitespace as clear and only searches when the user submits a keyword', async () => {
+    const user = userEvent.setup();
+    const search = vi.mocked(window.electronAPI.localDb.bots.searchHistory);
+    search.mockResolvedValueOnce(priorSearchResult);
+    render(<MemoryRouter><BotLifecycleSettings bot={bot('active')} mode="history" onOpenSession={vi.fn()} /></MemoryRouter>);
+    const box = screen.getByRole<HTMLInputElement>('textbox', { name: 'bots.historySearch.title' });
+
+    await user.type(box, 'invoice');
+    expect(search).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'bots.historySearch.search' }));
+    await screen.findByRole('button', { name: /Invoice history/ });
+    await user.click(box);
+    await user.keyboard('{Control>}a{/Control}   ');
+
+    expect(box.value).toBe('   ');
+    expect(screen.queryByRole('button', { name: /Invoice history/ })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'bots.historySearch.search' }).disabled).toBe(true);
+    expect(search).toHaveBeenCalledExactlyOnceWith({ botId: 'bot-1', query: 'invoice', limit: 20 });
+  });
 
   it('offers deletion and restart without a pause action', async () => {
     render(

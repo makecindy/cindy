@@ -3,7 +3,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { createShareTaskLease, type ShareTaskRoute, type ShareTaskTurnScope } from '../agent/shareTaskLeaseCore.js';
-import { createHostShareGuestExecution, type HostShareGuestExecutionDeps } from './provider-share-guest-execution.js';
+import { createHostShareGuestExecution, type HostShareGuestExecution, type HostShareGuestExecutionDeps } from './provider-share-guest-execution.js';
 import type { HostSharedModelSource } from './shared-model-source.js';
 
 export interface HostSharedModelScope {
@@ -21,7 +21,12 @@ export type HostSharedModelTaskDeps = Pick<HostShareGuestExecutionDeps,
   | 'makerMemory' | 'canInheritProjectMemory' | 'skipCredentialConsent'
   | 'managedSkills' | 'disabledSkillPaths' | 'ghostRoster' | 'webFetch'>;
 
+export type HostSharedModelGroupPort = Pick<HostShareGuestExecution, 'handoff' | 'shareAccess'>;
+
 export const SHARED_MODEL_TASK_NOTES = {
+  ledger: '一台 Host 只有这一份分享名额账本：普通任务启动和续用、分组落到分享成员，都从这里申请和归还，同一个任务不会占两份。',
+  group: 'createHostSharedModelGroupPort 交给分组属主当 shareExecution。它随进程常在，每次调用才找当前账本：分组属主比 Agent 运行时先建，账本在换账号、归还名额之后也会换新。没有账本时分享成员按不可达处理。',
+  closing: '这个口不带 dispose：账本随 Agent 运行时收掉，分组停下时只归还自己的任务，不能连普通任务的名额一起收走。',
   returning: '分享名额只有在账号仍有效、设备链路仍在线时才还得回去，所以先后顺序收在 withPlacesReturned：账号交接（handoff）和取走设备链路（close）都作为 next 传进来，等归还结束才执行。没有占用名额时不等待，next 立即执行。',
   bounded: '归还最多等 returnLimitMs，失败或超时只记日志，不向外抛，不能拖住退出；没还成的名额由分享方到期回收。',
   taking: '对方已经给了名额、本机还没记下时退出，直接 dispose 会丢掉这份回执。先让在途的领取自己收尾：它一拿到回执就发现已经关闭，随即归还并失败；等它结束再 dispose。',
@@ -50,24 +55,21 @@ export function createHostSharedModelTasks(scope: HostSharedModelScope, deps: Ho
       changes: [source.onChanged],
     });
     const taking = new Set<Promise<unknown>>();
+    const handoff: typeof guest.handoff = {
+      ...guest.handoff,
+      handoff(sessionId, admission, check, signal) {
+        const run = guest.handoff.handoff(sessionId, admission, () => {
+          if (opened !== place) refuseClosing();
+          check();
+        }, signal);
+        taking.add(run);
+        void run.catch(() => undefined).finally(() => taking.delete(run));
+        return run;
+      },
+    };
     const place = {
-      guest, taking,
-      lease: createShareTaskLease({
-        prepareAccess: source.location.prepareAccess,
-        handoff: {
-          admit: guest.handoff.admit,
-          leave: guest.handoff.leave,
-          handoff(sessionId, admission, check, signal) {
-            const run = guest.handoff.handoff(sessionId, admission, () => {
-              if (opened !== place) refuseClosing();
-              check();
-            }, signal);
-            taking.add(run);
-            void run.catch(() => undefined).finally(() => taking.delete(run));
-            return run;
-          },
-        },
-      }),
+      guest, taking, handoff, shareAccess: guest.shareAccess,
+      lease: createShareTaskLease({ prepareAccess: source.location.prepareAccess, handoff }),
     };
     return place;
   }
@@ -77,6 +79,9 @@ export function createHostSharedModelTasks(scope: HostSharedModelScope, deps: Ho
   function current() {
     if (closed || returning) refuseClosing();
     return opened ??= openGuest();
+  }
+  function group(): HostSharedModelGroupPort | null {
+    return closed || returning ? null : current();
   }
   function returnPlaces(): Promise<void> | null {
     if (returning || !opened) return returning;
@@ -115,6 +120,7 @@ export function createHostSharedModelTasks(scope: HostSharedModelScope, deps: Ho
     renew: (route: ShareTaskRoute, turn: ShareTaskTurnScope) =>
       explained(route.agentDeviceId, turn.signal, async () => current().lease.acquire(route, turn)),
     release: (sessionId: string) => { opened?.lease.release(sessionId); },
+    group,
     returnPlaces,
     async dispose() {
       closed = true;
@@ -131,4 +137,22 @@ export async function withPlacesReturned<T>(
   const returning = step === 'close' ? tasks?.dispose() : tasks?.returnPlaces();
   if (returning) await returning;
   return next();
+}
+
+export function createHostSharedModelGroupPort(tasks: () => Pick<HostSharedModelTasks, 'group'> | null | undefined): HostSharedModelGroupPort {
+  const ledger = () => tasks()?.group() ?? null;
+  const required = () => ledger() ?? throwIpcError('REMOTE_AGENT_SHARE_UNAVAILABLE', 'Shared providers are unavailable on this Host');
+  return {
+    handoff: {
+      unreachable: (config, read) => ledger()?.handoff.unreachable(config, read)
+        ?? new Set(config.members.filter(member => member.kind === 'share').map(member => member.key)),
+      admit: (picked, context) => ledger()?.handoff.admit(picked, context)
+        ?? (picked.member.kind === 'share' ? { kind: 'refused', reason: 'unreachable' } : { kind: 'own' }),
+      handoff: async (sessionId, admission, check, signal) => required().handoff.handoff(sessionId, admission, check, signal),
+      authorized: (sessionId, admission) => required().handoff.authorized(sessionId, admission),
+      release: async (sessionId, admission) => { await ledger()?.handoff.release(sessionId, admission); },
+      leave: sessionId => { ledger()?.handoff.leave(sessionId); },
+    },
+    shareAccess: shareId => ledger()?.shareAccess(shareId) ?? null,
+  };
 }

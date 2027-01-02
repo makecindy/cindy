@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import '@/lib/recentWorkdirsStore';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +25,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
+  useOptionalAuthUser: () => ({ membershipKind: 'personal' }),
 }));
 vi.mock('../ModelGroupsSection', () => ({
   ModelGroupsSection: ({ providerOpener }: { providerOpener: (source: { providerId: string; agentDeviceId: string }) => (() => void) | null }) => {
@@ -32,7 +34,7 @@ vi.mock('../ModelGroupsSection', () => ({
   },
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: confirmMock }) }));
-vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
 vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
 vi.mock('@/hooks/useCodexAuth', spyModule(['useCodexAuth']));
@@ -49,7 +51,7 @@ vi.mock('@/hooks/useCodexRateLimitReset', spyModule(['useCodexRateLimitReset']))
 vi.mock('@/components/settings/useProviderSubscriptionCard', spyModule(['useProviderSubscriptionCard']));
 vi.mock('@/components/settings/OpenAiAccountGroupSection', spyModule(['useOpenAiAccountGroup']));
 vi.mock('@/features/provider-share/providerShareStore', spyModule([
-  'useProviderSharePendingRequests', 'useProviderSharePendingReshares', 'useProviderShareReceived',
+  'useProviderSharePendingRequests', 'useProviderSharePendingReshares', 'useProviderShareReceived', 'useProviderShareInvitations',
 ]));
 vi.mock('@/lib/remoteProviderDisable', spyModule(['useRemoteProviderDisable']));
 vi.mock('@/hooks/useProviderOAuthDeviceCode', spyModule(['useProviderOAuthDeviceCode']));
@@ -778,6 +780,131 @@ describe('providers page capabilities', () => {
     );
     await screen.findByTestId('provider-detail-scroll');
     expect(screen.queryByRole('button', { name: 'settings.providers.openai.connect' })).toBeNull();
+  });
+
+  it('retains invitation detail during push-before-resolve accept/decline, fires toast, and only auto-selects when user stayed put', async () => {
+    const invitation = {
+      shareId: 'share-race-1',
+      memberId: 'mem-race-1',
+      providerId: 'anthropic',
+      providerLabel: 'Claude Shared',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' as const },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    };
+    const acceptedShare = {
+      shareId: invitation.shareId,
+      memberId: invitation.memberId,
+      providerId: invitation.providerId,
+      providerLabel: invitation.providerLabel,
+      hostDeviceId: invitation.hostDeviceId,
+      deviceName: invitation.deviceName,
+      owner: invitation.owner,
+      status: 'active' as const,
+      hostOnline: true,
+      hostCapable: true,
+    };
+
+    const runScenario = async (mode: 'accept' | 'accept-switch-away' | 'decline') => {
+      cleanup();
+      vi.mocked(toast.success).mockClear();
+      vi.mocked(toast.info).mockClear();
+      let acceptDeferred = Promise.withResolvers<{ shareId: string; memberId: string; status: 'active'; ownerPaused: boolean }>();
+      let leaveDeferred = Promise.withResolvers<{ ok: true }>();
+      let setLiveState!: (next: { received: typeof acceptedShare[]; invitations: typeof invitation[] }) => void;
+
+      const commandMock = vi.fn((cmd: { action: string }) => {
+        if (cmd.action === 'accept-invitation') return acceptDeferred.promise;
+        if (cmd.action === 'leave') return leaveDeferred.promise;
+        if (cmd.action === 'get-credential-consent') return Promise.resolve({ skip: false });
+        if (cmd.action === 'insights') return Promise.resolve({ quota: null, usage: null });
+        return Promise.resolve([]);
+      });
+      const providerShareApi = {
+        command: commandMock,
+        onReceivedChanged: () => () => undefined,
+        onOwnedChanged: () => () => undefined,
+        readNotes: async () => ({}),
+        setNote: async () => undefined,
+        onNotesChanged: () => () => undefined,
+      };
+      const fallbackApi = recordingApi(electronCalls);
+      (window as unknown as { electronAPI: unknown }).electronAPI = new Proxy(fallbackApi as object, {
+        get(target, prop, receiver) {
+          if (prop === 'providerShare') return providerShareApi;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      const base = testSource([xd, openai], true, []);
+      function Harness() {
+        const [live, setLive] = React.useState<{ received: typeof acceptedShare[]; invitations: typeof invitation[] }>({
+          received: [],
+          invitations: [invitation],
+        });
+        setLiveState = setLive;
+        const source = React.useMemo<ProvidersPageSource>(() => ({
+          ...base,
+          hooks: {
+            ...base.hooks,
+            useProviderShareReceived: () => ({ received: live.received, loaded: true }),
+            useProviderShareInvitations: () => live.invitations,
+          },
+        }), [live]);
+        return (
+          <MemoryRouter initialEntries={['/settings?tab=providers']}>
+            <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+              <ProvidersPageSourceProvider source={source}>
+                <ProvidersSection onRoutingChange={vi.fn()} />
+              </ProvidersPageSourceProvider>
+            </ModelSettingsSourceContext.Provider>
+          </MemoryRouter>
+        );
+      }
+
+      render(<Harness />);
+      fireEvent.click(await screen.findByTestId('provider-share-invitation-row'));
+      expect(await screen.findByTestId('provider-share-invitation-detail')).toBeTruthy();
+
+      if (mode === 'decline') {
+        fireEvent.click(screen.getByTestId('provider-share-invitation-detail-decline'));
+        act(() => { setLiveState({ received: [], invitations: [] }); });
+        expect(screen.getByTestId('provider-share-invitation-detail')).toBeTruthy();
+        await act(async () => { leaveDeferred.resolve({ ok: true }); });
+        await waitFor(() => expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('providerShare.invitation.declinedToast')));
+        await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-detail')).toBeNull());
+        return;
+      }
+
+      fireEvent.click(screen.getByTestId('provider-share-invitation-detail-enable'));
+      act(() => { setLiveState({ received: [acceptedShare], invitations: [] }); });
+      expect(screen.getByTestId('provider-share-invitation-detail')).toBeTruthy();
+
+      if (mode === 'accept-switch-away') {
+        const openaiBtn = document.querySelector('[data-listed-source="local:openai"] button:not(.provider-order-handle)') as HTMLButtonElement;
+        fireEvent.click(openaiBtn);
+        await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-detail')).toBeNull());
+        await act(async () => {
+          acceptDeferred.resolve({ shareId: invitation.shareId, memberId: invitation.memberId, status: 'active', ownerPaused: false });
+        });
+        await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('providerShare.invitation.enabledToast')));
+        expect(screen.queryByTestId('provider-share-received-detail')).toBeNull();
+        expect(screen.getByTestId('provider-detail-scroll')).toBeTruthy();
+        return;
+      }
+
+      await act(async () => {
+        acceptDeferred.resolve({ shareId: invitation.shareId, memberId: invitation.memberId, status: 'active', ownerPaused: false });
+      });
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('providerShare.invitation.enabledToast')));
+      expect(await screen.findByTestId('provider-share-received-detail')).toBeTruthy();
+    };
+
+    await runScenario('accept');
+    await runScenario('accept-switch-away');
+    await runScenario('decline');
   });
 
   it('hides plugin-engine rename and model controls on standalone host web', async () => {

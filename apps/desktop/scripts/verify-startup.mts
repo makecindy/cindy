@@ -6,7 +6,20 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DESKTOP_ROOT, RELEASE_DIR, fileEntry, packagedAppName } from './ci/lib.mjs';
 import {
-  assertPublishable, extractWindowsHotfixZip, MANAGED_HOST_UNVERIFIED, packagedDesktopLayout, startupPayload, startupSubject, startupVerifiedBuildInfo,
+  assertManagedHostBuildInfoConsistency,
+  buildStartupCommand,
+  hasBundledManagedHost,
+  verifyBundledManagedHostPackage,
+} from './ci/managed-host-startup.mts';
+import {
+  assertPublishable,
+  extractWindowsHotfixZip,
+  MANAGED_HOST_UNVERIFIED,
+  managedHostStartupSupported,
+  packagedDesktopLayout,
+  startupPayload,
+  startupSubject,
+  startupVerifiedBuildInfo,
 } from './ci/package-lib.mjs';
 import { linuxStartupCommand, startupSupport } from './ci/startup-host.mjs';
 
@@ -42,7 +55,7 @@ function writeAtomically(file: string, value: unknown) {
   }
 }
 
-function main() {
+async function main() {
   const { values } = parseArgs({ options: { 'build-info': { type: 'string' }, check: { type: 'boolean', default: false } } });
   if (!values['build-info']) throw new Error('用法: release:verify-startup --build-info <build-info.json> [--check]');
   const buildInfoPath = path.resolve(values['build-info']);
@@ -66,23 +79,52 @@ function main() {
 
   const startedAt = Date.now();
   const evidence = path.join(RELEASE_DIR, 'startup-evidence', region, version, `${platform}-${arch}`);
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-verify-startup-'));
+  const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-verify-startup-')));
   const report = path.join(workDir, 'report.json');
   const launchSeconds = support.translated ? TRANSLATED_LAUNCH_SECONDS : LAUNCH_SECONDS;
-  const totalSeconds = launchSeconds * 2 + 60;
   const appName = packagedAppName(region);
   fs.rmSync(evidence, { recursive: true, force: true });
   const payload = openPayload(platform, path.join(artifactDir, startupPayload({ platform, files }).name), workDir);
   try {
     const layout = packagedDesktopLayout(platform, appName);
     if (!fs.existsSync(path.join(payload.directory, layout.app))) throw new Error(`安装包里没有 ${appName}`);
-    if (fs.existsSync(path.join(payload.directory, layout.resources, 'cindy-host'))) throw new Error(MANAGED_HOST_UNVERIFIED);
-    console.log(`==> 启动最终包两次: ${target}${support.translated ? ',通过 Rosetta' : ''}`);
-    const command = [
-      process.execPath, '--import', 'tsx', path.join(DESKTOP_ROOT, 'scripts', 'startup-packaged.mts'),
-      `--arch=${arch}`, `--app-name=${appName}`, `--out-dir=${payload.directory}`, `--evidence=${evidence}`,
-      `--report=${report}`, `--timeout-seconds=${launchSeconds}`, `--total-seconds=${totalSeconds}`,
-    ];
+    const hasManagedHost = hasBundledManagedHost(payload.directory, layout);
+    assertManagedHostBuildInfoConsistency(info, hasManagedHost);
+    if (hasManagedHost) {
+      if (!managedHostStartupSupported(platform)) throw new Error(MANAGED_HOST_UNVERIFIED);
+      console.log(`==> 校验带 Host 最终包冷启动完整性: ${target}`);
+      await verifyBundledManagedHostPackage({
+        payloadDir: payload.directory,
+        layout,
+        platform,
+        arch,
+        region,
+        version,
+        commitSha: info.commitSha,
+      });
+    }
+    // 带 Host 的包有三个各自限时 launchSeconds 的阶段(首次启动、内置 Host 启动、附着重启),再加停止与收尾余量;
+    // 总看门狗必须覆盖三段,否则慢速但有效的运行(如 Rosetta 下的 x64)会在 relaunch 完成前被误杀。
+    const totalSeconds = hasManagedHost ? launchSeconds * 3 + 120 : launchSeconds * 2 + 60;
+    console.log(
+      hasManagedHost
+        ? `==> 启动带 Host 最终包两次(含实启内置 Host 与客户端附着): ${target}${support.translated ? ',通过 Rosetta' : ''}`
+        : `==> 启动最终包两次: ${target}${support.translated ? ',通过 Rosetta' : ''}`,
+    );
+    const command = buildStartupCommand({
+      desktopRoot: DESKTOP_ROOT,
+      arch,
+      appName,
+      payloadDir: payload.directory,
+      evidence,
+      report,
+      launchSeconds,
+      totalSeconds,
+      managedHost: hasManagedHost,
+      region,
+      version,
+      commitSha: info.commitSha,
+    });
     const [executable, ...args] = platform === 'linux' ? linuxStartupCommand(command, totalSeconds + 30) : command;
     const result = spawnSync(executable, args, { cwd: DESKTOP_ROOT, stdio: 'inherit', timeout: (totalSeconds + 60) * 1000, killSignal: 'SIGKILL' });
     if (result.error) throw result.error;
@@ -100,9 +142,7 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error) => {
   console.error(`ERROR: ${(error as Error).message}`);
   process.exitCode = 1;
-}
+});

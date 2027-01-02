@@ -1,3 +1,5 @@
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
+import { sparseProfileInput } from './list_worktree_sparse_profiles.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -9,6 +11,7 @@ export type CreateTaskWorktreeCallback = (params: {
   callerSessionId: string;
   repoDir?: string;
   baseRef?: string;
+  sparseProfile?: string;
 }) => Promise<
   ControlResult<
     {
@@ -17,6 +20,7 @@ export type CreateTaskWorktreeCallback = (params: {
       baseRepo: string;
       sourceBranch: string;
       created: boolean;
+      sparseProfile?: string;
       staleBaseReason?: string;
       temporaryLocation?: true;
       multiboxWarnings?: string[];
@@ -33,6 +37,8 @@ const DESCRIPTION =
   `in ${BRAND_NAME}, and is removed when the task is archived ` +
   "or deleted. The task's working directory does not change: run commands and edit files inside the " +
   'returned worktree_path. If the task already has a worktree, that one is returned with created=false. ' +
+  'For large repositories call list_worktree_sparse_profiles first and choose sparse_profile by directory coverage. ' +
+  'Omission creates a full checkout even if defaultProfile is set. An existing tree must match an explicit profile. ' +
   'Pass repo_dir when the task working directory is not itself the repository. Pass base_ref to branch ' +
   'from a specific branch or remote ref (e.g. "release/2.x" or "origin/release/2.x") instead of the ' +
   'remote default branch. A remote branch ("origin/...") is fetched first, so commits just pushed from ' +
@@ -66,6 +72,7 @@ export function registerCreateTaskWorktreeTool(
         .max(4096)
         .optional()
         .describe('Absolute path of the Git repository to branch from. Defaults to the task working directory.'),
+      sparse_profile: sparseProfileInput,
       base_ref: z
         .string()
         .trim()
@@ -79,7 +86,7 @@ export function registerCreateTaskWorktreeTool(
             'instead of falling back to the default branch.',
         ),
     },
-    handler: async ({ repo_dir, base_ref }) => {
+    handler: async ({ repo_dir, base_ref, sparse_profile }) => {
       const context = deps.getSessionContext();
       if (!context.sessionId && context.hostCaller?.kind === 'plugin')
         return errorPayload('UNSUPPORTED_CAPABILITY', 'A task worktree belongs to the calling task; plugins have none.');
@@ -89,9 +96,12 @@ export function registerCreateTaskWorktreeTool(
         return errorPayload('UNSUPPORTED_CAPABILITY', 'Task worktrees can only be created for local tasks.');
       if (context.mcpCallerKind === 'descendant')
         return errorPayload('ROOT_REQUIRED', 'Ask the parent agent to create the task worktree.');
+      const failure = checkWorktreeSparseProfileArg(sparse_profile, true);
+      if (failure) return errorPayload(failure.errorCode, failure.message);
       const result = await deps.createTaskWorktree({
         callerSessionId: context.sessionId,
         ...(repo_dir ? { repoDir: repo_dir } : {}),
+        ...(sparse_profile !== undefined ? { sparseProfile: sparse_profile } : {}),
         ...(base_ref ? { baseRef: base_ref } : {}),
       });
       if (!result.ok) return errorPayload(result.errorCode, result.message);
@@ -112,6 +122,7 @@ export function registerCreateTaskWorktreeTool(
         base_repo: result.baseRepo,
         source_branch: result.sourceBranch,
         created: result.created,
+        ...(result.sparseProfile ? { sparse_profile: result.sparseProfile } : {}),
         ...(result.staleBaseReason ? { base_fetched: false } : {}),
         ...(result.temporaryLocation ? { temporary_location: true } : {}),
         ...(multiboxWarnings.length > 0 ? { multibox_warnings: multiboxWarnings } : {}),

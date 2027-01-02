@@ -4,6 +4,7 @@ import nodePath from 'node:path';
 
 import {
   expandBraceAlternatives,
+  expansionBudget,
   MAX_AUTO_REVIEW_STATIC_TEXT_CHARS,
   shellCommandReadsCredentials,
   type LinkedRead,
@@ -75,6 +76,10 @@ function createLocator(): Locator {
   };
 }
 
+export function locateOnHost(target: string): string {
+  return createLocator().locate(target) ?? target;
+}
+
 function pathInside(root: string, target: string, paths: PathApi): string | null {
   const relative = paths.relative(root, target);
   return relative === '..' || relative.startsWith(`..${paths.sep}`) || paths.isAbsolute(relative) ? null : relative;
@@ -139,9 +144,11 @@ function commandLinkedReads(command: string, ctx: LinkedReadContext, roots: read
   const found = new Map<string, LinkedRead>();
   const inspected = new Set<string>();
   let unresolved: LinkedRead | undefined;
+  const budget = expansionBudget(command);
   shellCommandReadsCredentials(command, [...ctx.workspaceRoots], {
     cwd: ctx.cwd,
     platform: ctx.platform,
+    budget,
     fileReadRequiresConsent: ({ operand, cwd }) => {
       const key = JSON.stringify([operand, cwd]);
       if (inspected.has(key) || (unresolved && locator.exhausted())) return false;
@@ -161,6 +168,7 @@ function commandLinkedReads(command: string, ctx: LinkedReadContext, roots: read
       return false;
     },
   });
+  if (budget.remaining < 0) unresolved ??= { resolvedPath: ctx.cwd };
   return [...found.values(), ...(unresolved ? [unresolved] : [])];
 }
 

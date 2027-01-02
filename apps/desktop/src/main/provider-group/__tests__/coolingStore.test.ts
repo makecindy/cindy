@@ -97,6 +97,24 @@ describe('mergeCooling', () => {
 describe('writeProviderGroupCooling (real file)', () => {
   beforeEach(() => { caseDir = fs.mkdtempSync(path.join(tmpDir, 'case-')); });
 
+  it('removes only the recovered share deadline and preserves a newer cooldown on disk', async () => {
+    const memberKey = 'share:s1:anthropic';
+    const until = Date.now() + 1_800_000;
+    const recovered = { providerId: 'anthropic', memberKey, scope: 'claude:opus', until };
+    const record = (deadline: number) => ({ anthropic: {
+      [memberKey]: { 'claude:opus': deadline, 'claude:sonnet': until }, local: { 'claude:opus': until },
+    } });
+    await coolingStore.writeProviderGroupCooling(record(until));
+    await coolingStore.writeProviderGroupCooling({}, undefined, recovered);
+    const read = () => JSON.parse(fs.readFileSync(path.join(caseDir, 'provider-group-cooling.json'), 'utf8')).cooling;
+    expect(read()).toEqual({ anthropic: {
+      [memberKey]: { 'claude:sonnet': until }, local: { 'claude:opus': until },
+    } });
+    await coolingStore.writeProviderGroupCooling(record(until + 1000));
+    await coolingStore.writeProviderGroupCooling({}, undefined, recovered);
+    expect(read()).toEqual(record(until + 1000));
+  });
+
   it('persists plugin-group device keys without widening ordinary or remote group validation', async () => {
     const providerId = 'acp-plugin:_ns__org__example:engine';
     const member = 'device:' + 'd'.repeat(128) + ':' + providerId;

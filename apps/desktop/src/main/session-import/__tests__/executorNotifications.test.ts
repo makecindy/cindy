@@ -9,6 +9,8 @@ installImportRuntime(desktopRuntime);
 import type { ImportJobView, NormalizedMessage, SourceSession } from '../types';
 import { cancelImport, onImportProgress, pickPluginEngineRoute, recoverInterruptedImports, startImport } from '../executor';
 import { createSessionImportRemoteProvider, SESSION_IMPORT_COLLECTION, SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE, SESSION_IMPORT_PRIMITIVE } from '../remoteResource';
+import { antigravityAdapter } from '../sources/antigravity';
+import { deepseekAdapter } from '../sources/deepseek';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 
 const h = vi.hoisted(() => ({
@@ -21,6 +23,7 @@ const h = vi.hoisted(() => ({
   visible: new Set<string>(),
   visibleAtNotification: [] as Array<{ sessionId: string; visible: string[] }>,
   checkDirectory: vi.fn<() => Promise<boolean | null>>(),
+  resolveSources: vi.fn<() => Promise<Map<string, unknown>>>(),
   send: vi.fn(),
   warn: vi.fn(),
   tap: vi.fn(),
@@ -43,7 +46,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
-vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
+vi.mock('../checkImportDirectory.js', () => ({
+  withImportDirectoryCheck: (_signal: AbortSignal, run: (check: typeof h.checkDirectory) => Promise<void>) => run(h.checkDirectory),
+}));
 vi.mock('../../localDb/dialogueWorkspace.js', async original => ({
   ...await original<typeof import('../../localDb/dialogueWorkspace.js')>(),
   ensureDialogueWorkspaceDirAsync: async (sessionId: string, nowMs: number, onLeafCreated?: (dir: string, identity: { dev: bigint; ino: bigint }) => void) => {
@@ -61,7 +66,10 @@ vi.mock('node:fs', async original => {
     ...fs,
     default: {
       ...fs,
-      mkdirSync: vi.fn(),
+      mkdirSync: vi.fn((dir: Parameters<typeof fs.mkdirSync>[0], options?: Parameters<typeof fs.mkdirSync>[1]) => {
+        if (String(dir) === 'unused-memory-receipts') return;
+        fs.mkdirSync(dir, options);
+      }),
     },
     promises: {
       ...fs.promises,
@@ -119,12 +127,12 @@ vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
   readPluginEngineModelCatalog: async () => undefined,
 }));
 vi.mock('../scan.js', () => ({
-  resolveSourceSessions: async () => new Map(h.sources),
+  resolveSourceSessions: () => h.resolveSources(),
   invalidateImportScan: vi.fn(),
   scanImportSources: async () => ({
     candidates: [
       { key: 'claude:c1', source: 'claude', id: 'c1', title: 'Legacy Claude', cwd: null, groupKey: 'dialogue', groupName: '', groupPath: null, dialogue: true, updatedAt: 200, archived: false, sizeBytes: 10, missingDir: false, hidden: null, unsupportedVersion: null },
-      { key: 'antigravity:a1', source: 'antigravity', id: 'a1', title: 'New Antigravity', cwd: null, groupKey: 'dialogue', groupName: '', groupPath: null, dialogue: true, updatedAt: 300, archived: false, sizeBytes: 10, missingDir: false, hidden: null, unsupportedVersion: null },
+      { key: 'antigravity:a1', source: 'antigravity', id: 'a1', title: 'New Antigravity', cwd: '/mnt/repo', groupKey: '/mnt/repo', groupName: 'repo', groupPath: '/mnt/repo', dialogue: false, updatedAt: 300, archived: false, sizeBytes: 10, missingDir: null, hidden: null, unsupportedVersion: null },
     ],
     hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
     sources: [],
@@ -164,10 +172,10 @@ function deferred() {
   return { promise, resolve };
 }
 
-function source(id: string, project = false, archived = false): string {
+function source(id: string, project = false, archived = false, cwd = path.resolve('missing-project')): string {
   const key = `cursor:${id}`;
   h.sources.set(key, {
-    source: 'cursor', sourceSessionId: id, title: id, cwd: project ? path.resolve('missing-project') : null,
+    source: 'cursor', sourceSessionId: id, title: id, cwd: project ? cwd : null,
     dialogue: !project, createdAt: 1, updatedAt: 2, archived, sizeBytes: 10, locator: id,
   });
   return key;
@@ -182,6 +190,7 @@ beforeEach(() => {
   h.lstatHook = null; h.rmdirError = null;
   h.visibleAtNotification.length = 0;
   h.checkDirectory.mockReset().mockResolvedValue(false);
+  h.resolveSources.mockReset().mockImplementation(async () => new Map(h.sources));
   h.send.mockReset(); h.warn.mockReset(); h.tap.mockReset();
   h.read.mockReset().mockImplementation(async function* () {
     yield { key: 'one', role: 'user', content: 'hello', createdAt: 1 };
@@ -216,6 +225,19 @@ describe('import completion notifications without an import page', () => {
     await done.promise;
     expect(job.items[0]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed', messagesWritten: 1 });
     expect(h.visible.size).toBe(1);
+  });
+
+  it('finishes a cancelled import without waiting for its background scan', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    const scan = Promise.withResolvers<Map<string, unknown>>();
+    const key = source('waiting');
+    h.resolveSources.mockImplementationOnce(async () => new Map(h.sources)).mockImplementationOnce(() => scan.promise);
+    const job = await startImport([key]);
+    expect(cancelImport(job.requestId)).toBe(true);
+    await done.promise;
+    expect(job.status).toBe('cancelled');
+    expect(h.begins).toHaveLength(0);
+    scan.resolve(new Map(h.sources));
   });
 
   it('still notifies for successful tasks when the rest of the batch is cancelled', async () => {
@@ -543,12 +565,12 @@ describe('import completion notifications without an import page', () => {
     } as unknown as PluginEngineView;
     const disabledView = { ...agyView, providerId: 'plugin-engine:disabled', suspended: true } as unknown as PluginEngineView;
 
-    expect(pickPluginEngineRoute('antigravity', undefined, [disabledView, agyView, dshView])).toMatchObject({
+    expect(pickPluginEngineRoute(antigravityAdapter.preferredPluginEngine, undefined, [disabledView, agyView, dshView])).toMatchObject({
       agentKind: 'acp',
       providerId: 'plugin-engine:antigravity',
       harnessLabel: 'Antigravity',
     });
-    expect(pickPluginEngineRoute('deepseek', undefined, [agyView, dshView])).toMatchObject({
+    expect(pickPluginEngineRoute(deepseekAdapter.preferredPluginEngine, undefined, [agyView, dshView])).toMatchObject({
       agentKind: 'acp',
       providerId: 'plugin-engine:dsh',
       harnessLabel: 'DeepSeek Harness',
@@ -560,6 +582,16 @@ describe('import completion notifications without an import page', () => {
       effort: 'high',
     });
     expect(pickPluginEngineRoute(undefined, { providerId: 'plugin-engine:antigravity', modelId: 'gemini-3-pro', deviceId: 'remote-mac' }, [agyView])).toBeNull();
+  });
+
+  it.each(['scan', 'scan:force'])('preserves unconfirmed folders in mobile %s without changing missingDir', async (id) => {
+    const result = await createSessionImportRemoteProvider().get!({} as never, {
+      ref: { collectionId: SESSION_IMPORT_COLLECTION, kind: 'import', id },
+      client: { protocolVersion: 1, primitives: [SESSION_IMPORT_PRIMITIVE, SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE], locale: 'en' },
+    });
+    const { candidates } = result.blocks![0]!.data as { candidates: unknown[] };
+    expect(candidates[0]).toMatchObject({ key: 'antigravity:a1', missingDir: false, directoryUnconfirmed: true });
+    expect(candidates[1]).not.toHaveProperty('directoryUnconfirmed');
   });
 
   it('gates extended session-import sources behind session-import-sources-v2 for legacy mobile compatibility', async () => {

@@ -69,7 +69,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
-import { captureEventDiagnostic } from './captureDiagnostics';
+import { captureEventDebugDetails, captureEventDiagnostic } from './captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
@@ -110,8 +110,10 @@ type StartReadyState = {
   promise: Promise<StartVoiceInputResult>;
   resolve: (result: StartVoiceInputResult) => void;
 };
-type GlobalOverlayCommand = { type: 'start' | 'submit' | 'cancel' };
-type CloseOverlayOptions = { preservePasteTarget?: boolean };
+type GlobalOverlayCommand =
+  | { type: 'start' | 'submit' }
+  | { type: 'cancel'; restorePasteTarget?: boolean };
+type CloseOverlayOptions = { preservePasteTarget?: boolean; restorePasteTarget?: boolean };
 type CodexRecoveryPromptAttempt = { attemptId: number; reason: string };
 type PasteErrorCode =
   | 'empty'
@@ -603,6 +605,7 @@ export function VoiceInputOverlay() {
     const pendingMute = audioMutePromisesRef.current.get(recordingId);
     if (!pendingMute) return;
     await pendingMute;
+    if (!audioMutePromisesRef.current.delete(recordingId)) return;
     try {
       const result = await window.electronAPI.voiceInput.restoreSystemAudio({ recordingId });
       if (!result.ok) {
@@ -610,8 +613,6 @@ export function VoiceInputOverlay() {
       }
     } catch (restoreError) {
       log.warn('system audio restore failed:', restoreError instanceof Error ? restoreError.message : String(restoreError));
-    } finally {
-      audioMutePromisesRef.current.delete(recordingId);
     }
   }, []);
 
@@ -731,7 +732,7 @@ export function VoiceInputOverlay() {
     }
   }, [settingsRecoveryTab, t]);
 
-  const cancelAndClose = useCallback(async (options?: { notice?: string }) => {
+  const cancelAndClose = useCallback(async (options?: { notice?: string; restorePasteTarget?: boolean }) => {
     if (cancelRequestedRef.current) return;
     invalidateCodexRecoveryPrompt();
     cancelRequestedRef.current = true;
@@ -773,7 +774,9 @@ export function VoiceInputOverlay() {
       return;
     }
     setVoiceState('done');
-    await closeOverlayAndReset();
+    await closeOverlayAndReset(
+      options?.restorePasteTarget === false ? { restorePasteTarget: false } : undefined,
+    );
   }, [
     closeOverlayAndReset,
     commitUsageStats,
@@ -977,7 +980,7 @@ export function VoiceInputOverlay() {
         if (diagnostic) {
           log.warn('global microphone capture failed', diagnostic);
         } else {
-          log.debug('global microphone engine', event, details);
+          log.debug('global microphone engine', event, captureEventDebugDetails(details));
         }
       },
       getFallbackMessage: formatMicrophoneFallbackMessage,
@@ -1471,7 +1474,8 @@ export function VoiceInputOverlay() {
     }
 
     if (!isCurrentStop()) return;
-    if (codexSessionPromptActiveRef.current) {
+    const text = (useOriginalTextRef.current ?? (finalTextRef.current || draftTextRef.current)).trim();
+    if (codexSessionPromptActiveRef.current && !text) {
       stateRef.current = 'done';
       setVoiceState('done');
       closingRef.current = false;
@@ -1479,7 +1483,6 @@ export function VoiceInputOverlay() {
       return;
     }
 
-    const text = (useOriginalTextRef.current ?? (finalTextRef.current || draftTextRef.current)).trim();
     if (!text) {
       stateRef.current = 'done';
       commitUsageStats();
@@ -1639,6 +1642,13 @@ export function VoiceInputOverlay() {
           runIdRef.current = null;
           ownedRunIdRef.current = null;
           resolveDoneWaiters();
+          if (!closingRef.current) {
+            const recordingId = recordingIdRef.current;
+            void stopEngine()
+              .catch(() => log.warn('global voice input device shutdown failed'))
+              .then(() => restoreSystemAudioForRecording(recordingId));
+            if (recognizedText) audioAccumulatorRef.current.clear();
+          }
           break;
         }
         case 'usage':
@@ -1665,7 +1675,15 @@ export function VoiceInputOverlay() {
       subscribed = false;
       unsubscribe();
     };
-  }, [formatVoiceInputError, requestCodexSessionExpiredPrompt, resolveDoneWaiters, setVoiceState, showSpeakerFiltered]);
+  }, [
+    formatVoiceInputError,
+    requestCodexSessionExpiredPrompt,
+    resolveDoneWaiters,
+    restoreSystemAudioForRecording,
+    setVoiceState,
+    showSpeakerFiltered,
+    stopEngine,
+  ]);
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.voiceInput.onGlobalOverlayCommand((command: GlobalOverlayCommand) => {
@@ -1689,7 +1707,9 @@ export function VoiceInputOverlay() {
         return;
       }
       if (command.type === 'cancel') {
-        void cancelAndClose();
+        void cancelAndClose(
+          command.restorePasteTarget === false ? { restorePasteTarget: false } : undefined,
+        );
       }
     });
     window.electronAPI.voiceInput.notifyGlobalOverlayReady();

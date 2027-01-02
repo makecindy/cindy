@@ -1195,3 +1195,172 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     },
   );
 });
+
+describe('peer listed online but not reachable', () => {
+  const DIAL_MS = 10_000;
+  const NOT_REACHED = 'peer is listed online but could not be reached yet';
+  const LOCAL_LINK_DOWN = 'not connected to relay';
+  const ipcFailure = (message: string) =>
+    new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] ${message}`);
+  const total = (peer: string) =>
+    subscribe.mock.calls.filter(([id]) => id === peer).length
+    + invoke.mock.calls.filter(([id]) => id === peer).length;
+  const announce = () => act(() => listeners.onPresenceChanged({
+    deviceId: 'old', deviceName: 'old', online: true, remoteControlEnabled: true,
+  }));
+  const advanceUntil = async (reached: () => boolean, limitMs = 180_000) => {
+    for (let waited = 0; !reached(); waited += 1_000) {
+      if (waited >= limitMs) throw new Error(`not reached within ${limitMs} ms of simulated time`);
+      await advance(1_000);
+    }
+  };
+  const advanceToNextProbe = async () => {
+    const probes = traffic('old')[SUBSCRIBE];
+    await advanceUntil(() => traffic('old')[SUBSCRIBE] > probes);
+    return probes;
+  };
+  let failure: string | null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    failure = NOT_REACHED;
+    const answer = subscribe.getMockImplementation()!;
+    const read = invoke.getMockImplementation()!;
+    const dial = async () => {
+      if (failure === null) return;
+      const error = ipcFailure(failure);
+      await new Promise((_resolve, reject) => { setTimeout(() => reject(error), DIAL_MS); });
+    };
+    subscribe.mockImplementation(async (peer: string, ...rest: unknown[]) => {
+      if (peer === 'old') await dial();
+      return answer(peer, ...rest);
+    });
+    invoke.mockImplementation(async (peer: string, ...rest: unknown[]) => {
+      if (peer === 'old') await dial();
+      return read(peer, ...rest);
+    });
+  });
+
+  it.each([NOT_REACHED, `${NOT_REACHED} (request not sent)`])(
+    'sends one probe per recovery round while every dial fails with "%s"',
+    async (message) => {
+      failure = message;
+      renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+      await settle();
+      await advance(10 * 60_000);
+
+      expect(total('old')).toBe(traffic('old')[SUBSCRIBE]);
+      expect(total('old')).toBeGreaterThanOrEqual(4);
+      expect(total('old')).toBeLessThanOrEqual(11);
+      await advanceUntil(() => remoteProjectsStore.getBootstrapFailedDeviceIds().has('old'));
+      expect(connected()).toEqual(['healthy']);
+      expect(traffic('healthy')[SESSIONS_LIST]).toBeGreaterThan(1);
+    },
+  );
+
+  it('loads in full as soon as the peer announces itself instead of waiting for the next round', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(5 * 60_000);
+    expect(connected()).toEqual(['healthy']);
+
+    failure = null;
+    announce();
+    await advance(1_000);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+  });
+
+  it('tries again in the same round when the announcement lands while a failing probe is in flight', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(5 * 60_000);
+    const probes = await advanceToNextProbe();
+    expect(connected()).toEqual(['healthy']);
+
+    failure = null;
+    announce();
+    await advance(DIAL_MS + 1_000);
+    expect(traffic('old')[SUBSCRIBE]).toBe(probes + 2);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+  });
+
+  it('refreshes an already loaded peer as soon as it announces itself again', async () => {
+    failure = null;
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    failure = NOT_REACHED;
+    await advance(10 * 60_000);
+    const lists = traffic('old')[SESSIONS_LIST];
+    await advanceToNextProbe();
+    await advance(DIAL_MS + 1_000);
+    expect(traffic('old')[SESSIONS_LIST]).toBe(lists);
+
+    failure = null;
+    announce();
+    await advance(1_000);
+    expect(traffic('old')[SESSIONS_LIST]).toBe(lists + 1);
+  });
+
+  it('spends one extra probe on announcements that land while a loaded peer is being probed', async () => {
+    failure = null;
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    failure = NOT_REACHED;
+    await advance(10 * 60_000);
+    const probes = await advanceToNextProbe();
+
+    announce();
+    announce();
+    await advance(2 * DIAL_MS + 5_000);
+    expect(traffic('old')[SUBSCRIBE]).toBe(probes + 2);
+  });
+
+  it.each([
+    { state: 'not loaded yet', loaded: false },
+    { state: 'already loaded', loaded: true },
+  ])('waits until it is shown again when hidden before the announcement lands mid-probe ($state)', async ({ loaded }) => {
+    if (loaded) failure = null;
+    const { rerender } = renderHook(
+      (active: boolean) => useDeviceLinkRemoteProjects(active, 'sidebar'),
+      { initialProps: true },
+    );
+    await settle();
+    expect(connected().includes('old')).toBe(loaded);
+    failure = NOT_REACHED;
+    await advance(10 * 60_000);
+    const probes = await advanceToNextProbe();
+    const lists = traffic('old')[SESSIONS_LIST];
+
+    rerender(false);
+    announce();
+    failure = null;
+    await advance(FIVE_MINUTES);
+    expect(traffic('old')[SUBSCRIBE]).toBe(probes + 1);
+    expect(traffic('old')[SESSIONS_LIST]).toBe(lists);
+
+    rerender(true);
+    await advanceUntil(() => traffic('old')[SESSIONS_LIST] > lists, 15_000);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+  });
+
+  it('recovers by itself when no announcement arrives', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(5 * 60_000);
+
+    failure = null;
+    await advance(150_000);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+  });
+
+  it('keeps the full retry when the local link is what failed', async () => {
+    failure = LOCAL_LINK_DOWN;
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(2 * 60_000);
+    expect(traffic('old')[SESSIONS_LIST]).toBeGreaterThan(1);
+  });
+});

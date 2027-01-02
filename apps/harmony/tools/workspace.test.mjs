@@ -24,7 +24,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { codexEffortDescription, filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -1758,6 +1758,338 @@ test('group home tasks by computer and apply row actions only to their owning pe
   delete globalThis.harmonyPorts;
 });
 
+async function homeGuideFixture(t) {
+  const roster = [];
+  const calls = [];
+  const cache = new Map();
+  const ports = { request: async () => ({ devices: roster }) };
+  globalThis.harmonyPorts = { request: (...args) => ports.request(...args), saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, homeDirectoryState, managementText } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#remote-guide-' + encodeURIComponent(t.name));
+  const app = new Workspace(() => {}, true);
+  app.id = 'phone';
+  app.session = { id: 'owner' };
+  app.locale = 'zh-CN';
+  app.token = async () => 'fixture';
+  app.cache = {
+    read: async key => cache.get(JSON.stringify(key)),
+    write: async (key, value) => cache.set(JSON.stringify(key), value),
+    forget: async (owner, host) => cache.delete(JSON.stringify([owner, host, '', 'tasks-v2'])),
+  };
+  app.homePresence = new Map();
+  app.suppressedPeers = new Set();
+  app.peerRecovery = { cancel() {}, clear() {}, getSnapshot: () => ({ phase: 'idle' }) };
+  app.client = {
+    openLink: async id => { calls.push(['open', id]); return {}; },
+    isLinkReady: () => true,
+    closeLink: id => calls.push(['close', id]),
+    invoke: async (id, { channel, args }, _, options) => {
+      options.beforeDispatch();
+      calls.push([channel, id, ...args]);
+      return { ok: true, result: [] };
+    },
+    stop() {},
+  };
+  app.show({ account: 'owner', relay: 'online', directoryStatus: 'loading' });
+  const home = (overrides = {}) => homeDirectoryState({ ...app.state, ...overrides });
+  return { app, home, roster, calls, ports, cache, managementText };
+}
+
+test('home guide uses the filtered computer roster and the Android steps, including a live language change', async t => {
+  const { app, home, roster, calls, managementText } = await homeGuideFixture(t);
+  assert.equal(home().directoryStatus, 'loading');
+  assert.equal(home().homeGuide, undefined);
+  roster.push({ deviceId: 'phone', platform: 'harmonyos' }, { deviceId: 'tablet', platform: 'ios' },
+    { deviceId: 'browser', platform: 'web', app: 'other' }, { deviceId: 'self', isSelf: true });
+  await app.devices();
+  assert.equal(home().homeGuide.reason, 'firstRun');
+  assert.equal(home().homeGuide.title, '连接你电脑上的 Cindy');
+  assert.equal(home().homeGuide.section, '开始使用');
+  assert.deepEqual(home().homeGuide.devices, []);
+  assert.equal(managementText('zh-CN', 'remoteGuide.connectStep1', { appName: 'Cindy' }), '在电脑上安装并打开 Cindy');
+  assert.equal(managementText('zh-CN', 'remoteGuide.connectStep2'), '用与手机相同的账号登录');
+  assert.match(managementText('zh-CN', 'remoteGuide.connectStep3'), /设置 → 远程连接/);
+  assert.equal(managementText('zh-CN', 'remoteGuide.cloudTeaserTitle', { appName: 'Cindy' }), '云端 Cindy 筹备中');
+  app.setLocale('en-US');
+  assert.match(home().homeGuide.title, /Connect/);
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'lzh', 'de', 'es', 'fr', 'ja', 'ko', 'pt-BR', 'pt-PT']) {
+    for (const key of ['brandEyebrow', 'recheck', 'retryAccess', 'cloudTeaserCopy', 'connectStep1', 'connectStep2', 'connectStep3']) {
+      const value = managementText(locale, 'remoteGuide.' + key, { appName: 'Cindy' });
+      assert.ok(value && !value.includes('{{'), locale + ' ' + key);
+    }
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('home guide preserves offline tasks, buddies and shares, rechecks disabled hosts and restores the list', async t => {
+  const { app, home, roster, calls, cache } = await homeGuideFixture(t);
+  const host = { deviceId: 'a', name: 'Desk', online: false, remoteControlEnabled: true };
+  roster.push(host, { ...host, deviceId: 'b' });
+  await app.devices();
+  assert.equal(home().homeGuide.reason, 'offline');
+  assert.deepEqual(home().homeGuide.devices.map(row => row.name), ['Desk (1)', 'Desk (2)']);
+  assert.equal(home().homeGuide.devices[0].statusDetail, '从未上线');
+  assert.equal(home({ companions: [{ key: 'buddy' }] }).homeGuide, undefined);
+  assert.equal(home({ shareLabel: 'Share' }).homeGuide, undefined);
+  assert.equal(home({ networkUnavailable: true }).homeGuide, undefined);
+  cache.set(JSON.stringify(['owner', '', '', 'devices']), [{ id: 'a', title: 'Desk' }]);
+  cache.set(JSON.stringify(['owner', 'a', '', 'tasks-v2']), [{ id: 'pinned', host: 'a', title: 'Draft', pinnedAt: '2026-01-01' }]);
+  await app.devices();
+  assert.equal(home().homeIndex[0].id, 'pinned');
+  assert.equal(home().homeGuide, undefined);
+  host.online = true;
+  host.remoteControlEnabled = false;
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.match(home().homeGuide.copy, /Desk \(1\)/);
+  assert.deepEqual(app.state.devices, []);
+  assert.deepEqual(calls, []);
+  host.remoteControlEnabled = true;
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['a']);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'a']]);
+  app.peerClosed('a', 'toggle-off');
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.equal(app.available('a'), false);
+});
+
+test('home guide keeps an early remote control denial until a fresh recheck allows the cached computer', async t => {
+  const { app, home, roster, ports, calls, cache } = await homeGuideFixture(t);
+  const key = JSON.stringify(['owner', '', '', 'devices']);
+  const cached = [{ id: 'pc', title: 'Cached' }];
+  cache.set(key, cached);
+  app.show({ devices: cached });
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: true };
+  const response = Promise.withResolvers();
+  const read = ports.request;
+  ports.request = () => response.promise;
+  const pending = app.devices(false);
+  await app.forgetHost('pc', 'REMOTE_DISABLED');
+  response.resolve({ devices: [host] });
+  await pending;
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(home().homeGuide.devices.map(row => row.name), ['Desk']);
+  assert.equal(app.available('pc'), false);
+  assert.deepEqual(cache.get(key), []);
+  ports.request = read;
+  roster.push({ ...host, remoteControlEnabled: false });
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(calls, []);
+  roster[0].remoteControlEnabled = true;
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['pc']);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'pc']]);
+});
+
+test('home guide retains only a confirmed disabled computer and ignores a deleted one', async t => {
+  const { app, home, roster, calls } = await homeGuideFixture(t);
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: false };
+  await app.forgetHost('pc', 'REMOTE_DISABLED');
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'firstRun');
+  await app.forgetHost('removed', 'REMOTE_DISABLED');
+  await app.forgetHost('removed');
+  roster.push(host, { ...host, deviceId: 'removed', name: 'Removed' });
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(home().homeGuide.devices.map(row => row.deviceId), ['pc']);
+  assert.deepEqual(app.state.devices, []);
+  roster.length = 0;
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'firstRun');
+  assert.deepEqual(calls, []);
+});
+
+test('home guide discovers a disabled computer while another computer is still usable', async t => {
+  const { app, home, roster, ports, calls } = await homeGuideFixture(t);
+  const active = { deviceId: 'a', name: 'Desk', online: true, remoteControlEnabled: true };
+  const disabled = { deviceId: 'b', name: 'Laptop', online: true, remoteControlEnabled: false };
+  roster.push(active);
+  await app.devices();
+  assert.equal(home().homeGuide, undefined);
+  const reads = t.mock.method(ports, 'request');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  roster.push(disabled);
+  app.homePresenceChanged(disabled);
+  app.homePresenceChanged(disabled);
+  t.mock.timers.tick(200);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['a']);
+  app.homePresenceChanged({ ...active, online: false });
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(home().homeGuide.devices.map(row => row.deviceId), ['b']);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'a']]);
+});
+
+test('home guide reuses an in-flight directory that confirms a newly disabled computer', async t => {
+  const { app, home, roster, ports, calls } = await homeGuideFixture(t);
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: true };
+  roster.push(host);
+  const reads = t.mock.method(ports, 'request');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = app.devices(false);
+  app.homePresenceChanged({ ...host, remoteControlEnabled: false });
+  t.mock.timers.tick(200);
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(app.state.devices, []);
+  assert.deepEqual(calls, []);
+});
+
+test('home guide refreshes a denied computer on reconnect without restoring remote access', async t => {
+  const { app, home, roster, calls } = await homeGuideFixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: true };
+  roster.push(host);
+  await app.devices(false);
+  await app.forgetHost('pc', 'REMOTE_DISABLED');
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  host.online = false;
+  host.lastSeenAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  await app.recover();
+  assert.equal(home().homeGuide.reason, 'offline');
+  assert.equal(home().homeGuide.devices[0].statusDetail, '5 分钟前在线');
+  host.online = true;
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.equal(app.available('pc'), false);
+  assert.deepEqual(calls, []);
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['pc']);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'pc']]);
+});
+
+test('home guide waits for a confirmed directory before turning an online signal into a usable computer', async t => {
+  const { app, home, roster, ports, calls } = await homeGuideFixture(t);
+  const discovered = [];
+  app.discoverHomePeer = id => discovered.push(id);
+  await app.devices();
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: false };
+  app.homePresenceChanged(host);
+  app.homePresenceChanged(host);
+  assert.deepEqual(discovered, ['pc']);
+  assert.equal(home().homeGuide.reason, 'firstRun');
+  roster.push(host);
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  const response = Promise.withResolvers();
+  const read = ports.request;
+  ports.request = () => response.promise;
+  const pending = app.devices(false);
+  app.homePresenceChanged({ ...host, remoteControlEnabled: true });
+  response.resolve({ devices: roster });
+  await pending;
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.equal(app.available('pc'), false);
+  assert.deepEqual(calls, []);
+  app.homePresenceChanged({ ...host, online: false });
+  assert.equal(home().homeGuide.reason, 'offline');
+  ports.request = read;
+  host.remoteControlEnabled = true;
+  app.homePresenceChanged(host);
+  assert.equal(app.available('pc'), false);
+  await app.devices();
+  assert.deepEqual(app.state.liveHosts, ['pc']);
+  assert.equal(home().homeGuide, undefined);
+});
+
+test('home retries only revoked computers once, keeps a denied probe out of the list, and ignores stale approval', async t => {
+  const { app, home, roster, calls } = await homeGuideFixture(t);
+  roster.push({ deviceId: 'a', name: 'A', online: true, remoteControlEnabled: true },
+    { deviceId: 'b', name: 'B', online: true, remoteControlEnabled: false });
+  await app.devices(false);
+  app.peerClosed('a', 'revoked');
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'accessRevoked');
+  assert.deepEqual(home().homeGuide.devices.map(d => d.deviceId), ['a']);
+  const probe = Promise.withResolvers(), started = Promise.withResolvers();
+  const invoke = app.client.invoke;
+  app.client.invoke = async (id, { channel, args }, timeout, options) => {
+    if (channel === 'local-db:sessions:list' && args[0] === 1) {
+      started.resolve();
+      return probe.promise;
+    }
+    return invoke(id, { channel, args }, timeout, options);
+  };
+  const checks = Promise.all([app.checkHomeAccess(), app.checkHomeAccess()]);
+  await started.promise;
+  assert.deepEqual(calls, [['open', 'a']]);
+  assert.equal(app.available('a'), false);
+  app.peerClosed('a', 'revoked');
+  probe.resolve({ ok: true, result: [] });
+  await checks;
+  assert.equal(home().homeGuide.reason, 'accessRevoked');
+  app.client.invoke = async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } });
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide.reason, 'accessRevoked');
+  assert.equal(app.available('a'), false);
+  app.client.invoke = invoke;
+  const before = calls.length;
+  await app.checkHomeAccess();
+  assert.deepEqual(calls.slice(before).filter(([kind]) => kind === 'open'), [['open', 'a']]);
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['a']);
+  assert.ok(!calls.some(([, host]) => host === 'b'));
+  assert.ok(calls.some(([kind, host, count]) => kind === 'local-db:sessions:list' && host === 'a' && count === 1));
+});
+
+test('home guide recovers revoked access on reconnect and retries a transient read on the same link', async t => {
+  const { app, home, roster, calls } = await homeGuideFixture(t);
+  roster.push({ deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: true });
+  await app.devices(false);
+  app.peerClosed('pc', 'revoked');
+  const invoke = app.client.invoke;
+  let attempts = 0;
+  app.client.invoke = async (id, payload, timeout, options) => {
+    if (payload.channel === 'local-db:sessions:list' && payload.args[0] === 1 && !attempts++) {
+      return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'fixture' } };
+    }
+    return invoke(id, payload, timeout, options);
+  };
+  await app.recover();
+  await app.accessCheck?.promise;
+  assert.equal(attempts, 2);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'pc']]);
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['pc']);
+});
+
+test('a failed first directory read stays distinct from onboarding, and switching account cancels a pending access check', async t => {
+  const { app, home, roster, ports } = await homeGuideFixture(t);
+  const read = ports.request;
+  ports.request = async () => { throw new Error('fixture unavailable'); };
+  await assert.rejects(app.devices(), /fixture unavailable/);
+  assert.equal(home().directoryStatus, 'failed');
+  assert.equal(home().homeGuide, undefined);
+  ports.request = read;
+  roster.push({ deviceId: 'pc', name: 'Previous', online: true, remoteControlEnabled: true });
+  await app.checkHomeAccess();
+  assert.equal(home().directoryStatus, 'ready');
+  app.peerClosed('pc', 'revoked');
+  const opened = Promise.withResolvers();
+  app.client.openLink = () => opened.promise;
+  const check = app.checkHomeAccess();
+  await app.clearAccount(false, true);
+  assert.equal(home().homeGuide, undefined);
+  app.session = { id: 'new' };
+  app.client = {};
+  app.show({ account: 'new', relay: 'online' });
+  roster.length = 0;
+  await app.devices();
+  opened.resolve({});
+  await check;
+  assert.equal(home().homeGuide.reason, 'firstRun');
+  assert.deepEqual(app.state.devices, []);
+});
+
 test('home resumes just the affected computer and never opens a peer from presence alone', async t => {
   const titles = { a: 'First', b: 'Second', c: 'Third' };
   const directory = [{ deviceId: 'a', name: 'A', online: true, platform: 'darwin', remoteControlEnabled: true }];
@@ -1984,7 +2316,48 @@ test('keeps pending Harmony remote Workers reachable while their Lead is unavail
   assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
 });
 
-test('opens historical Harmony Worker search results and hidden Worker notifications without injecting them into the task list', async t => {
+test('search scopes content to paired hosts, drops late results and focuses older messages without crossing tasks', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#search-in-history');
+  const app = new Workspace(() => {});
+  app.session = { id:'owner' };
+  Object.assign(app.state, { device:'a', task:'sample', relay:'online', devices:[{id:'a'},{id:'b'},{id:'c',offline:true}] });
+  const calls = [];
+  const result = {results:[{session:{id:'sample',title:'Trip',status:'active'},contentHits:[{messageClientId:'m1',preview:'raincoat'}]}]};
+  app.settings.invokePeerWithOptions = async (host,channel,[request],options) => {
+    options.preSend();
+    calls.push([host,channel,request.filters.sessionIds]);
+    if (host === 'b') throw new Error('unsupported');
+    return result;
+  };
+  const hits = await app.searchHistory('rain','','active');
+  assert.equal(hits.length,1);
+  assert.deepEqual(calls.map(row=>row[0]), ['a','b']);
+  assert.equal(hits[0].clientId,'m1');
+  await app.searchHistory('rain','a','all','sample');
+  assert.deepEqual(calls[2],['a','local-db:conversations:search',['sample']]);
+  assert.deepEqual(await app.searchHistory('rain','b','all','sample'),[]);
+  let release;
+  app.settings.invokePeerWithOptions = () => new Promise(resolve => { release=resolve; });
+  const late = app.searchHistory('rain','a','active');
+  app.session = {id:'another'};
+  release(result);
+  assert.deepEqual(await late,[]);
+  app.state.hasOlder = true;
+  app.state.messages = [{id:'m2'}];
+  app.older = async()=>{ app.state.messages.unshift({id:'m1'}); app.state.hasOlder=false; };
+  app.revealQuestionMessage = id => app.state.messages.find(x=>x.id===id)?.id;
+  app.show = patch => Object.assign(app.state,patch);
+  await app.focusHistory('m1');
+  assert.equal(app.state.focusClientId,'m1');
+  app.state.hasOlder=true;
+  app.older=async()=>{app.state.task='elsewhere';};
+  await app.focusHistory('m0');
+  assert.equal(app.state.focusRevision,1);
+});
+
+async function workerNavigationFixture(t) {
   const directory = [
     { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
     { deviceId: 'b', name: 'B', platform: 'darwin', online: true, remoteControlEnabled: true },
@@ -2000,7 +2373,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   const sessionsB = [
     { id: 'lead-b', title: 'Lead B', status: 'active', updatedAt: '2026-12-21T10:05:00.000Z', orcaRole: 'lead' },
   ];
-  let activeSnapshotA = [];
+  const activeSnapshotA = [];
   const pendingBySession = new Map();
   let socket;
   function receive(kind, payload, src, id) {
@@ -2009,7 +2382,11 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   globalThis.harmonyPorts = {
     directoryUrl: '/devices',
     relayUrl: 'ws://fixture.invalid',
-    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    request: async url => {
+      if (url === '/devices') return { devices: directory.map(row => ({ ...row })) };
+      if (url.endsWith('/api/device-link/shared-tasks')) return { sharedTasks: [] };
+      return [];
+    },
     homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
     createSocket() {
       socket = new EventEmitter();
@@ -2018,7 +2395,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
         const frame = JSON.parse(raw);
         queueMicrotask(() => {
           const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
-          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner', capabilities: ['shared-task-v2'] });
           if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
           if (frame.kind !== 'invoke') return;
           const { channel, args } = frame.payload;
@@ -2048,7 +2425,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
       return socket;
     },
   };
-  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open');
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open-' + encodeURIComponent(t.name));
   const app = new Workspace(() => {}, true);
   const saved = new Map();
   app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
@@ -2066,7 +2443,11 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   await app.openDevice('b');
   await app.openDevice('a');
   assert.equal(app.state.tasks.some(row => row.id === 'archived-worker' || row.id === 'released-worker'), false);
+  return { app, saved, sessionsA, activeSnapshotA, pendingBySession, receive };
+}
 
+test('opens historical Harmony Worker search results without injecting them into the task list', async t => {
+  const { app } = await workerNavigationFixture(t);
   await app.openTask('archived-worker');
   assert.equal(app.state.task, 'archived-worker');
   assert.equal(app.state.taskItem?.title, 'Archived Worker');
@@ -2085,7 +2466,88 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
 
   await assert.rejects(app.openTask('unknown-id'), /请选择当前电脑上的任务/);
   await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
+});
 
+test('mobile message links check shared identities before same-id home tasks and respect explicit devices', async t => {
+  const { app } = await workerNavigationFixture(t);
+  const shared = { sharedTaskId:'shared-task', sessionId:'task-a', ownerAccountId:'other', hostDeviceId:'foreign' };
+  const guest = app.guestTasks;
+  const { taskLink } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#hostless-guest');
+  const uri = 'cindy://session/task-a?message=example-message';
+  const message = () => ({...taskLink(uri),fromLink:true});
+  const local = app.state.homeIndex.find(row => row.id === shared.sessionId && row.host === 'a');
+  assert.ok(local);
+  guest.api.list = async () => [shared];
+  await app.routeNotification(message());
+  assert.deepEqual(app.guestTarget, {id:'shared-task',task:'task-a',host:'foreign',message:'example-message'});
+  assert.notEqual(app.state.task, 'task-a');
+  app.guestTarget = undefined;
+  const index = app.state.homeIndex;
+  app.show({homeIndex:[...index, {...local, host:'b'}]});
+  await app.routeNotification(message());
+  assert.equal(app.guestTarget.id, 'shared-task');
+  app.guestTarget = undefined;
+  app.show({homeIndex:index});
+  guest.api.list = async () => [shared, {...shared,sharedTaskId:'other-share'}];
+  await assert.rejects(app.routeNotification(message()), {feedbackKey:'guest_closed'});
+  guest.api.list = async () => { throw new Error('share list unavailable'); };
+  await assert.rejects(app.routeNotification(message()), /share list unavailable/);
+  assert.notEqual(app.state.task, 'task-a');
+  assert.equal(app.guestTarget, undefined);
+  const requested = Promise.withResolvers(), delayed = Promise.withResolvers();
+  guest.api.list = () => { requested.resolve(); return delayed.promise; };
+  const previous = app.routeNotification(message());
+  await requested.promise;
+  app.navigationEpoch++;
+  delayed.resolve([shared]);
+  await previous;
+  assert.equal(app.guestTarget, undefined);
+  guest.api.list = async () => [shared];
+  await app.routeNotification({...message(),host:'a'});
+  assert.equal(app.state.task,'task-a');
+  assert.equal(app.guestTarget, undefined);
+  await app.back();
+  guest.api.list = async () => [{...shared,ownerAccountId:'owner'}];
+  await app.routeNotification(message());
+  assert.equal(app.state.task,'task-a');
+  assert.equal(app.guestTarget, undefined);
+  await app.back();
+});
+
+test('a validated link to a different shared task reaches the open guest page before closing the old task', async t => {
+  const { app } = await workerNavigationFixture(t);
+  const group = {sharedTaskId:'share-b', sessionId:'task-b', ownerAccountId:'other', hostDeviceId:'foreign'};
+  const active = {id:'share-a', task:'task-a', host:'first'};
+  const peer = JSON.stringify([group.sharedTaskId,'host',null,group.hostDeviceId]).padEnd(129,'~');
+  app.guestTasks.api.list = async () => [group];
+  app.guestTasks.active = active;
+  t.after(() => { app.guestTasks.active = undefined; });
+  const revision = app.state.invitationRevision || 0;
+  const link = {fromLink:true, host:peer, task:'task-b', message:'target'};
+  await assert.rejects(app.routeNotification({...link,task:'wrong-task'}), {feedbackKey:'guest_closed'});
+  assert.equal(app.guestTarget, undefined);
+  assert.equal(app.guestTasks.active, active);
+  await app.routeNotification(link);
+  assert.deepEqual(app.guestTarget, {id:'share-b',task:'task-b',host:'foreign',message:'target'});
+  assert.equal(app.state.invitationRevision, revision+1);
+  assert.equal(app.guestTasks.active, active);
+});
+
+test('Harmony Worker links resolve archived tasks across devices and focus the requested message', async t => {
+  const { app } = await workerNavigationFixture(t);
+  await assert.rejects(app.routeNotification({ fromLink: true, task: 'unknown-id' }), { feedbackKey: 'guest_closed' });
+  await app.routeNotification({ fromLink: true, task: 'archived-worker' });
+  assert.equal(app.state.task, 'archived-worker');
+  assert.equal(app.state.device, 'a');
+  await app.back();
+  app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await app.openNotification();
+  assert.equal(app.state.focusClientId, 'example-message');
+  await app.back();
+});
+
+test('Harmony Worker notifications keep hidden tasks out of the task list and surface pending permissions', async t => {
+  const { app, saved, sessionsA, activeSnapshotA, pendingBySession, receive } = await workerNavigationFixture(t);
   await app.routeNotification({ owner: 'owner', host: 'a', task: 'local-worker' });
   assert.equal(app.state.task, 'local-worker');
   assert.equal(app.state.taskItem?.title, 'Local Active Worker');
@@ -2104,7 +2566,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: workerId, phase: 'needs-interaction', attention: true, interactionKind: 'permission' } }, 'a');
   await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === workerId));
 
-  activeSnapshotA = [{ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }];
+  activeSnapshotA.push({ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true });
   app.home.readActivity(peerA, (ch, args) => peerA.call(ch, args), () => {});
   await until(() => peerA.activityFlight === null);
   assert.equal(peerA.signals.get(workerId)?.interactionKind, 'permission');
@@ -3019,6 +3481,108 @@ async function roomFixture(tag, request, ports) {
   app.companions = new Companions(app);
   return app;
 }
+test('new drafts survive returning, follow the selected host and ignore stale hydration', async () => {
+  const path = 'cindy-oss-attach://m/' + Buffer.from(JSON.stringify({ossKey:'files/one.txt'})).toString('base64url');
+  const app = await roomFixture('draft-host',async (url,body)=>{
+    assert.ok(url.endsWith('/api/device-link/media/presign-get'));
+    assert.equal(body.key,'files/one.txt');
+    return {getUrl:'https://example.invalid/one.txt'};
+  });
+  app.show({ device: 'one', linked: true });
+  app.beginNew();
+  app.editDraft('first');
+  await app.setAttachments([{ id: 'file-one', name: 'one.txt', path }]);
+  const first = app.snapshotNew();
+  assert.equal(await app.leaveNew(() => assert.fail()), true);
+  app.show({ device: 'two' });
+  app.beginNew(first);
+  await app.restoreNewDraft();
+  assert.equal(app.state.draft, '');
+  assert.deepEqual(app.state.attachments, []);
+  app.editDraft('second');
+  await app.leaveNew(() => assert.fail());
+  app.show({ device: 'one' });
+  app.beginNew();
+  await app.restoreNewDraft();
+  assert.equal(app.state.draft, 'first');
+  assert.equal(app.state.attachments[0].id, 'file-one');
+  assert.equal((await app.previewMedia(path)).uri,'https://example.invalid/one.txt');
+  await assert.rejects(app.previewMedia(path+'other'));
+  const pendingPreview=app.previewMedia(path);
+  app.cancelNew();
+  await assert.rejects(pendingPreview);
+  app.beginNew();
+  const restoring = app.restoreNewDraft();
+  app.editDraft('newer');
+  await restoring;
+  assert.equal(app.state.draft, 'newer');
+  app.session = { id: 'other' };
+  app.beginNew(first);
+  await app.restoreNewDraft();
+  assert.equal(app.state.draft, '');
+  app.editDraft('unsaved');
+  app.cache.write = async () => { throw Error('write failed'); };
+  await assert.rejects(app.leaveNew(() => assert.fail()), /write failed/);
+  assert.equal(app.state.draft, 'unsaved');
+});
+
+test('a rejected retry restores an editable group draft with its mention ranges', async () => {
+  const app = await roomFixture('rejected-retry');
+  const roster = app.companions;
+  const room = roster.open = { group: true, host: '', id: 'g', key: 'g', messages: new Map() };
+  const tracked = [{ id: 'a', start: 0, end: 2 }];
+  room.draft = { text: '@A hello', tracked, files: [], quoteId: '' };
+  roster.groupProfile = () => ({ writable: true, members: [{ id: 'a' }] });
+  const ids = [];
+  roster.api = async (_, data) => {
+    ids.push(data.operationId);
+    if (ids.length === 1) throw Error('timeout');
+    throw Object.assign(Error('rejected'), { httpStatus: 422 });
+  };
+  const send = () => roster.actions.send(room, '@A hello', ['a'], [], '');
+  await assert.rejects(send(), /timeout/);
+  assert.ok(app.state.cloudPending.signature);
+  await assert.rejects(send(), /rejected/);
+  assert.equal(ids[0], ids[1]);
+  assert.equal(app.state.cloudPending.signature, undefined);
+  assert.equal(app.state.cloudPending.text, '@A hello');
+  assert.deepEqual(app.state.cloudPending.tracked, tracked);
+  assert.equal(room.draft, app.state.cloudPending);
+});
+
+test('outbox write and cleanup failures distinguish unsent drafts, accepted inputs and follow-ups', async () => {
+  for (const failure of ['save', 'clear']) {
+    const app = await roomFixture('outbox-' + failure);
+    app.show({ device: 'one', linked: true, task: 'task', draft: 'first', agent: 'codex' });
+    app.ready = true;
+    app.deliverySupported = failure === 'clear';
+    const sent = [];
+    let fault = true;
+    app.cache.write = async (key, value) => {
+      if (fault && key[3] === 'outbox' && Boolean(value) === (failure === 'save')) throw Error('local write failed');
+    };
+    app.invoke = async (channel, args) => {
+      if (channel === 'local-db:sessions:get') return { id: 'task', workingDir: '/sample', agentKind: 'codex' };
+      if (channel === 'maker:input:get-projection') return { pendingQueue: [], deliveryReceipts: sent.map(item => ({ clientId: item.clientId, state: 'accepted' })) };
+      if (channel === 'maker:input:enqueue') { sent.push(args[1]); return {}; }
+      assert.fail(channel);
+    };
+    await assert.rejects(app.send('first'), /local write failed/);
+    fault = false;
+    if (failure === 'save') {
+      assert.equal(sent.length, 0);
+      assert.ok(!app.pending);
+      await app.send('first');
+    } else {
+      app.editDraft('next');
+      await app.send('next');
+    }
+    assert.deepEqual(sent.map(s => s.text), failure === 'save' ? ['first'] : ['first', 'next']);
+    assert.equal(app.state.draft, '');
+    assert.ok(!app.pending);
+  }
+});
+
 const roomUuid = n => 'aa000000-0000-4000-8000-' + String(n).padStart(12, '0');
 function roomMessage(n, authorId, minutes, content) {
   return { id: roomUuid(n), seq: String(n), createdAt: new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString(),
@@ -4068,6 +4632,12 @@ test('render bounded answer controls and send only the exact tapped text indepen
   card2.mark('picture','point',[[.2,.4]],'',false);
   assert.equal(render().get('picture').marks.length,1);
   assert.equal(calls.length,0);await card2.send('plugin');await card2.send('plugin');assert.equal(calls.length,1);
+  const costs=cards.card('costs').update([
+    {id:'costs',kind:'table',props:{columns:[{key:'金额(元)'},{key:'No.'}],rows:[{'金额(元)':12,'No.':1}]}},
+    {id:'continue',kind:'button',props:{send:'Continue'}}
+  ].map((v,i)=>JSON.stringify({...v,op:'create',...(i===0?{version:1}:{}),seq:i+1})).join('\n'),true,{});
+  assert.deepEqual(costs.items.get('costs').table[0].map(cell=>[cell.label,cell.value]),[['金额(元)','12']]);
+  assert.equal(costs.issue,true);assert.equal(costs.items.get('continue').enabled,true);
 });
 
 test('gate task sharing and rewind mutations behind the selected session and confirmed preview',async t=>{
@@ -4557,12 +5127,452 @@ test('replace an annotated image in a full draft and retain its original across 
   await assert.rejects(ws.addPicture(prepared,'missing'));
 });
 
+async function queueMoveWorkspace(t,ids,move) {
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-move');
+  const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
+  ws.show({account:'account',device:'h',task:'t',taskTools:true,linked:true,agent:'codex'});
+  const projection=()=>({pendingQueue:ids.map(clientId=>({clientId,text:clientId}))});
+  ws.push('maker:input:projection',projection());
+  ws.client={invoke:async (_host,{channel,args})=>{
+    if (channel==='maker:input:move') return move(args);
+    assert.equal(channel,'maker:input:get-projection');
+    return {ok:true,result:projection()};
+  }};
+  return ws;
+}
+
+test('queue move down uses the insertion slot after the neighbour even on index-only hosts',async t=>{
+  const ids=['a','b','c'];
+  const ws=await queueMoveWorkspace(t,ids,([,id,index,anchor])=>{
+    const from=ids.indexOf(id);
+    ids.splice(from,1);
+    ids.splice(index>from?index-1:index,0,id);
+    assert.deepEqual(ids,['b','a','c']);
+    assert.deepEqual(anchor,{afterClientId:'b'});
+    return {ok:true};
+  });
+  await ws.taskActions().moveQueue('a','down');
+  assert.deepEqual(ws.state.queue.map(r=>r.id),['b','a','c']);
+});
+
+test('queue move up names the neighbour even when an earlier message leaves',async t=>{
+  const ids=['a','b','c'];
+  const ws=await queueMoveWorkspace(t,ids,args=>{
+    assert.deepEqual(args,['t','c',1,{beforeClientId:'b'}]);
+    ids.splice(ids.indexOf(args[1]),1);
+    ids.splice(ids.indexOf(args[3].beforeClientId),0,args[1]);
+    return {ok:true};
+  });
+  ids.shift();
+  await ws.taskActions().moveQueue('c','up');
+  assert.deepEqual(ws.state.queue.map(r=>r.id),['c','b']);
+});
+
+test('queue move refreshes a stale neighbour and still surfaces unrelated preconditions',async t=>{
+  const ids=['a','b','c'];
+  let reason='QUEUE_MOVE_ANCHOR_STALE';
+  const ws=await queueMoveWorkspace(t,ids,()=>({ok:false,error:{code:'IPC_ERROR',message:'[PRECONDITION_FAILED] '+reason}}));
+  ids.splice(1,1);
+  await ws.taskActions().moveQueue('a','down');
+  assert.deepEqual(ws.state.queue.map(r=>r.id),['a','c']);
+  reason='REMOTE_OPTIMISTIC_INPUT_CLEARED';
+  await assert.rejects(ws.taskActions().moveQueue('a','down'),{code:'PRECONDITION_FAILED'});
+});
+
+async function respondingWorkspace(t) {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#queue-move');
+  const ws = new Workspace(() => {});
+  const host = { queue: [], paused: false, cards: [], accepted: new Set(), running: false, calls: [], held: new Map() };
+  const count = channel => host.calls.filter(call => call.channel === channel).length;
+  const hold = channel => {
+    const gate = {};
+    gate.entered = new Promise(resolve => { gate.enter = resolve; });
+    gate.reply = new Promise((resolve, reject) => { gate.release = resolve; gate.fail = code => reject(Object.assign(new Error(code), { code })); });
+    host.held.set(channel, gate);
+    return gate;
+  };
+  const replies = {
+    'local-db:sessions:get': ([id]) => ({ id, status: 'active', agentKind: 'codex', workingDir: '/project' }),
+    'local-db:messages:list': () => [],
+    'maker:list-active': ([, ...rest]) => ({ sessions: host.running && !rest.length ? [{ sessionId: 't', isTurnRunning: true }] : [] }),
+    'maker:get-pending-interactions': () => host.cards,
+    'maker:resolve-interaction': ([id]) => {
+      const accepted = host.cards.some(card => card.request.requestId === id);
+      host.cards = host.cards.filter(card => card.request.requestId !== id);
+      return { accepted };
+    },
+    'maker:input:get-projection': ([, options]) => ({ inputDeliveryVersion: 1, pendingQueue: host.queue, queuePaused: host.paused,
+      deliveryReceipts: (options?.deliveryClientIds || []).map(clientId => ({ clientId, state: host.accepted.has(clientId) ? 'accepted' : 'unknown' })) }),
+    'maker:input:enqueue': ([, item]) => { host.accepted.add(item.clientId); host.last = item; return {}; },
+    'maker:input:stop': () => { host.paused = !!host.last; host.queue = host.last ? [host.last] : []; return {}; },
+    'maker:input:resume': () => { host.paused = false; host.queue = []; return {}; },
+    'maker:input:remove': ([, id]) => { host.queue = host.queue.filter(item => item.clientId !== id); return {}; },
+  };
+  ws.session = { id: 'account' };
+  const saved = new Map();
+  ws.cache = { read: async key => saved.get(JSON.stringify(key)) ?? null, write: async (key, value) => { saved.set(JSON.stringify(key), value); } };
+  ws.client = { invoke: async (_peer, { channel, args }) => {
+    host.calls.push({ channel, args });
+    const gate = host.held.get(channel);
+    if (gate) { host.held.delete(channel); gate.enter(); await gate.reply; }
+    return { ok: true, result: replies[channel]?.(args) ?? {} };
+  } };
+  ws.resetTask();
+  ws.taskRow = { id: 't', workingDir: '/project' };
+  ws.ready = true;
+  ws.show({ account: 'account', device: 'h', devices: [{ id: 'h' }], task: 't', taskTools: true, linked: true, agent: 'codex' });
+  t.after(() => { ws.version++; ws.resetTask(); clearTimeout(ws.timer); });
+  return { ws, host, hold, count };
+}
+const runningEvent = (ws, isRunning) => ws.push('maker:event', { sessionId: 't', event: { type: 'status', data: { isRunning } } });
+
+for (const stage of ['local-db:sessions:get', 'maker:input:enqueue']) {
+  test('Stop is offered while a message is still at ' + stage + ' and only halts that message once it arrives', async t => {
+    const { ws, host, hold, count } = await respondingWorkspace(t);
+    const gate = hold(stage);
+    const sending = ws.send('first');
+    assert.equal(ws.state.stoppable, true);
+    await gate.entered;
+    const stopped = ws.control(false);
+    assert.deepEqual([ws.state.stopping, ws.state.stoppable, count('maker:input:stop')], [true, false, 0]);
+    gate.release();
+    await Promise.all([sending, stopped]);
+    assert.deepEqual(host.calls.filter(call => call.channel === 'maker:input:stop').map(call => call.args),
+      [['t', { keepQueue: true, pauseQueue: true }]]);
+    assert.ok(host.calls.findIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:enqueue'));
+    assert.deepEqual([ws.state.stopping, ws.state.stoppable, ws.state.paused], [false, false, true]);
+    assert.equal(ws.state.queue[0].title, 'first');
+    await ws.control(true);
+    await ws.send('second');
+    assert.equal(count('maker:input:stop'), 1);
+    assert.equal(ws.state.stoppable, true);
+    runningEvent(ws, true);
+    runningEvent(ws, false);
+    assert.equal(ws.state.stoppable, false);
+  });
+}
+
+test('a message sent after Stop was pressed is not halted by it', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const stop = hold('maker:input:stop');
+  const stopped = ws.control(false);
+  await stop.entered;
+  const enqueue = hold('maker:input:enqueue');
+  const sending = ws.send('newer');
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, true]);
+  await enqueue.entered;
+  stop.release();
+  await stopped;
+  enqueue.release();
+  await sending;
+  assert.equal(count('maker:input:stop'), 1);
+});
+
+test('a Stop pressed while Resume is still travelling is sent again once the computer accepts the resume', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  host.paused = true;
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  assert.equal(count('maker:input:stop'), 1);
+  resume.release();
+  await Promise.all([resuming, stopped]);
+  assert.equal(count('maker:input:stop'), 2);
+  assert.ok(host.calls.findLastIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:resume'));
+});
+
+test('a late answer to an older Resume does not clear a newer pending Resume', async t => {
+  const { ws } = await respondingWorkspace(t);
+  const older = ws.taskStop.resume();
+  const newer = ws.taskStop.resume();
+  ws.taskStop.resumed(older, false);
+  assert.equal(ws.taskStop.resuming, newer.message);
+  ws.taskStop.resumed(newer, true);
+  assert.equal(ws.taskStop.resuming, undefined);
+});
+
+test('an older paused queue projection does not undo a Resume that is still travelling', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  ws.push('maker:input:projection', { sessionId: 't', pendingQueue: [{ clientId: 'q1', text: 'waiting' }], queuePaused: true });
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [false, true]);
+  resume.release();
+  await resuming;
+});
+
+test('a Resume the computer accepted is not reported as failed when the follow-up read fails', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const read = hold('maker:input:get-projection');
+  const resuming = ws.control(true);
+  await read.entered;
+  read.fail('INVOKE_TIMEOUT');
+  await resuming;
+});
+
+test('a follow-up that is not sent leaves the waiting Stop visible', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const gate = hold('maker:input:enqueue');
+  const sending = ws.send('first');
+  await gate.entered;
+  const stopped = ws.control(false);
+  assert.equal(ws.state.stopping, true);
+  const second = ws.taskStop.begin();
+  assert.equal(ws.state.stopping, false);
+  ws.taskStop.finish(second);
+  assert.equal(ws.state.stopping, true);
+  gate.release();
+  await Promise.all([sending, stopped]);
+});
+
+test('Stop stays offered while a Resume is still travelling after the earlier turn ends', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  runningEvent(ws, false);
+  assert.equal(ws.state.stoppable, true);
+  resume.release();
+  await resuming;
+});
+
+test('a Resume that is not accepted does not send Stop again', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  resume.fail('INVOKE_TIMEOUT');
+  await assert.rejects(resuming);
+  await stopped;
+  assert.equal(count('maker:input:stop'), 1);
+});
+
+test('Retry hides the error and offers Stop at once, and an undelivered Retry brings the error back', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  const failure = { pendingQueue: [], queuePaused: false, error: 'Upstream timeout', errorReason: 'stream_interrupted', errorRetryText: 'again' };
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  const shown = () => [ws.state.taskError?.rawError, ws.state.stoppable];
+  assert.deepEqual(shown(), ['Upstream timeout', false]);
+  const lost = hold('maker:input:retry-last-error');
+  const failed = ws.retryTaskError();
+  assert.deepEqual(shown(), [undefined, true]);
+  await lost.entered;
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  assert.deepEqual(shown(), [undefined, true]);
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed);
+  assert.deepEqual(shown(), ['Upstream timeout', false]);
+  await ws.retryTaskError();
+  assert.deepEqual(shown(), [undefined, true]);
+  assert.equal(count('maker:input:retry-last-error'), 2);
+});
+
+test('plan mode, permission and goal change before the computer answers and return when it refuses', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const shown = () => [ws.state.planEnabled, ws.state.choosingPermission, ws.state.goalStatus];
+  ws.show({ goalTitle: 'Ship it', goalStatus: 'active', permission: 'ask' });
+  ws.preferenceList = { v: ws.version, kind: 'permission', options: [{ id: 'auto', title: 'auto' }], draft: ws.newDraft, task: 't', agent: 'codex' };
+  const attempts = [
+    ['maker:get-capabilities', () => ws.taskActions().plan(true), [true, undefined, 'active']],
+    ['maker:set-permission-mode', () => ws.applyPreference('permission', 'auto'), [false, 'auto', 'active']],
+    ['maker:goal:pause', () => ws.taskActions().goal('pause', ''), [false, undefined, 'paused']],
+  ];
+  for (const [channel, change, expected] of attempts) {
+    const gate = hold(channel);
+    const changing = change();
+    await gate.entered;
+    assert.deepEqual(shown(), expected);
+    gate.fail('INVOKE_TIMEOUT');
+    await assert.rejects(changing);
+    assert.deepEqual(shown(), [false, undefined, 'active']);
+  }
+});
+
+test('an undelivered Stop brings the button back with a reason and a delivered one ends with the turn', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const lost = hold('maker:input:stop');
+  const failed = ws.control(false);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [true, false]);
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed, /停止没有送到/);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, true]);
+  await ws.control(false);
+  assert.equal(ws.state.stopping, true);
+  runningEvent(ws, false);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, false]);
+});
+
+test('Stop pressed before a dropped connection still reaches the message it was meant for', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  const gate = hold('maker:input:enqueue');
+  const sending = ws.send('first');
+  await gate.entered;
+  const stopped = ws.control(false);
+  ws.peerClosed('h', 'transport-timeout');
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, false]);
+  gate.release();
+  await assert.rejects(sending);
+  assert.equal(count('maker:input:stop'), 0);
+  ws.show({ linked: true });
+  await ws.attachTask(ws.version);
+  await stopped;
+  assert.equal(count('maker:input:stop'), 1);
+  assert.equal(host.paused, true);
+});
+
+test('resume, queue removal and approvals answer at once, then follow the computer', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  const project = () => ws.push('maker:input:projection', { pendingQueue: host.queue, queuePaused: host.paused });
+  host.queue = ['a', 'b'].map(clientId => ({ clientId, text: clientId })); host.paused = true;
+  project();
+  const resume = hold('maker:input:resume');
+  const resumed = ws.control(true);
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [false, true]);
+  resume.fail('INVOKE_TIMEOUT');
+  await assert.rejects(resumed, /INVOKE_TIMEOUT/);
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [true, false]);
+
+  const ids = () => ws.state.queue.map(row => row.id);
+  let removal = hold('maker:input:remove');
+  let removed = ws.taskActions().moveQueue('a', 'remove');
+  assert.deepEqual(ids(), ['b']);
+  removal.fail('INVOKE_TIMEOUT');
+  await assert.rejects(removed, /INVOKE_TIMEOUT/);
+  assert.deepEqual(ids(), ['a', 'b']);
+  removal = hold('maker:input:remove');
+  removed = ws.taskActions().moveQueue('a', 'remove');
+  host.queue = [host.queue[0]];
+  project();
+  assert.deepEqual(ids(), ['a']);
+  removal.release();
+  await removed;
+  assert.deepEqual(ids(), []);
+
+  const risky = { request: { requestId: 'risk', kind: 'permission', toolName: 'Bash', input: { command: 'git push --dry-run' } } };
+  host.cards = [risky];
+  await ws.refreshCards(ws.version);
+  const key = ws.state.cards[0].approvalKey;
+  await assert.rejects(ws.decide('risk', 'allow'), /重新确认/);
+  assert.deepEqual([count('maker:resolve-interaction'), ws.state.cards.length], [0, 1]);
+  let answer = hold('maker:resolve-interaction');
+  let decided = ws.decide('risk', 'allow', key);
+  assert.deepEqual(ws.state.cards, []);
+  await answer.entered;
+  answer.fail('INVOKE_TIMEOUT');
+  await assert.rejects(decided, /INVOKE_TIMEOUT/);
+  assert.equal(ws.state.cards[0].approvalKey, key);
+  answer = hold('maker:resolve-interaction');
+  decided = ws.decide('risk', 'allow', key);
+  await answer.entered;
+  host.cards = [];
+  answer.release();
+  await assert.rejects(decided, /已过期/);
+  assert.deepEqual(ws.state.cards, []);
+});
+
+test('late replies for the previous task change nothing in the next one', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  host.queue = [{ clientId: 'a', text: 'a' }];
+  host.cards = [{ request: { requestId: 'p', kind: 'permission', toolName: 'Read', input: {} } }];
+  ws.push('maker:input:projection', { pendingQueue: host.queue });
+  await ws.refreshCards(ws.version);
+  const gates = ['maker:input:enqueue', 'maker:input:remove', 'maker:resolve-interaction'].map(hold);
+  const late = [ws.send('first'), ws.taskActions().moveQueue('a', 'remove'), ws.decide('p', 'allow')];
+  const outcomes = Promise.allSettled(late);
+  await Promise.all(gates.map(gate => gate.entered));
+  const stopped = ws.control(false);
+  ws.state.tasks = [{ id: 'next' }];
+  host.queue = [{ clientId: 'z', text: 'z' }]; host.cards = [];
+  await ws.openTask('next');
+  const shown = () => [ws.state.task, ws.state.stopping, ws.state.stoppable, ws.state.paused, ws.state.cards.length, ws.state.queue.map(row => row.id)];
+  assert.deepEqual(shown(), ['next', false, false, false, 0, ['z']]);
+  gates[0].release(); gates[1].fail('INVOKE_TIMEOUT'); gates[2].fail('INVOKE_TIMEOUT');
+  assert.deepEqual((await outcomes).map(result => result.status), ['rejected', 'rejected', 'rejected']);
+  await stopped;
+  assert.deepEqual(shown(), ['next', false, false, false, 0, ['z']]);
+  assert.equal(count('maker:input:stop'), 0);
+});
+
+test('a shared task guest can stop while sending and never sees a refused approval as accepted', async t => {
+  const { ws: app, host, hold, count } = await respondingWorkspace(t);
+  const guest = app.guestTasks;
+  guest.active = { id: 'st', peer: 'shared-task:st:h', guest: true, client: app.client, task: 't', owner: 'account', epoch: app.authEpoch,
+    agentKind: 'codex', questions: new Map() };
+  const enqueue = hold('maker:input:enqueue');
+  const sending = guest.send('first');
+  await enqueue.entered;
+  const stopped = guest.stop();
+  assert.equal(app.state.guestStopping, true);
+  enqueue.release();
+  await Promise.all([sending, stopped]);
+  assert.deepEqual(host.calls.map(call => call.channel).filter(channel => channel.startsWith('maker:input:')),
+    ['maker:input:enqueue', 'maker:input:stop', 'maker:input:stop']);
+  guest.changed(guest.active.peer, 'maker:done', { sessionId: 't' });
+  assert.equal(app.state.guestStopping, false);
+  clearTimeout(guest.refreshTimer);
+  const lost = hold('maker:input:stop');
+  const failed = guest.stop();
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed, /停止没有送到/);
+  assert.equal(app.state.guestStopping, false);
+
+  host.cards = [{ request: { requestId: 'p', kind: 'permission', toolName: 'Read', input: {} } }];
+  await guest.pendingApprovals();
+  let answer = hold('maker:resolve-interaction');
+  let decided = guest.resolveApproval('p', true);
+  assert.deepEqual([guest.approvals(), await guest.pendingApprovals()], [[], []]);
+  answer.fail('INVOKE_TIMEOUT');
+  await assert.rejects(decided, /INVOKE_TIMEOUT/);
+  assert.deepEqual(guest.approvals().map(card => card.id), ['p']);
+  answer = hold('maker:resolve-interaction');
+  decided = guest.resolveApproval('p', true);
+  host.cards = [];
+  answer.release();
+  await assert.rejects(decided, /已过期/);
+  assert.equal(count('maker:resolve-interaction'), 2);
+});
+
+test('quota wait keeps host resume time, only cancels on request and cannot overwrite a later error',async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#quota-wait');
+  const ws=new Workspace(()=>{});ws.session={id:'account'};ws.ready=true;
+  ws.show({account:'account',device:'desk',task:'t',linked:true});
+  const resumeAt=Date.now()+300000;
+  const wait=()=>ws.push('maker:input:projection',{error:'limit',usageLimitWait:{resumeAt}});
+  wait();
+  assert.equal(ws.state.taskError.resumeAt,resumeAt);
+  ws.invoke=async(ch,args)=>{assert.equal(ch,'maker:input:cancel-usage-limit-wait');assert.deepEqual(args,['t']);return {error:'limit'};};
+  await ws.cancelUsageLimitWait();
+  assert.equal(ws.state.taskError.resumeAt,undefined);
+  assert.equal(ws.state.taskError.rawError,'limit');
+  await assert.rejects(ws.cancelUsageLimitWait());
+  wait();
+  let reply;
+  ws.invoke=()=>new Promise(resolve=>{reply=resolve;});
+  const pending=ws.cancelUsageLimitWait();
+  ws.push('maker:input:projection',{error:'new error',usageLimitWait:{resumeAt:Infinity}});
+  reply({error:'old error'});
+  await pending;
+  assert.equal(ws.state.taskError.rawError,'new error');
+  assert.equal(ws.state.taskError.resumeAt,undefined);
+});
+
 test('preserve queued attachments and the composer draft while respecting host locks and late projections',async t => {
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
   const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
   ws.show({account:'account',device:'h',task:'t',taskTools:true,linked:true,draft:'keep',agent:'codex'});
-  const file={id:'image',name:'x.png'},item={clientId:'q',text:'before',files:[file],
+  const file={id:'image',name:'x.png',category:'image',path:'/host/local/x.png',url:'cindy-media://blobs/x.png'},item={clientId:'q',text:'before',files:[file],
     persistedContent:JSON.stringify({text:'before',images:[file]}),chatMessage:{content:'before',images:[file]}};
   let queue=[item], locked=[], update, resolveRead;
   const projection=()=>({pendingQueue:queue,queueEditLocks:locked});
@@ -4580,6 +5590,48 @@ test('preserve queued attachments and the composer draft while respecting host l
   await actions.saveQueue('q','after');
   assert.equal(ws.state.queue[0].title,'after');assert.equal(ws.state.draft,'keep');
   assert.deepEqual(update.files,[file]);assert.deepEqual(JSON.parse(update.persistedContent).images,[file]);assert.deepEqual(locked,[]);
+  const added={id:'uploaded',category:'file',name:'report.pdf',path:'sample.pdf',size:42};
+  ws.native={pickFile:async()=>['file'],uploadFile:async()=>added};
+  await actions.editQueue('q');
+  assert.equal(actions.queueFiles()[0].title,'x.png');
+  actions.changeQueueFile(0);
+  await assert.rejects(actions.saveQueue('q',''));
+  await actions.addQueueFiles('file');
+  await actions.endQueueEdit();
+  assert.deepEqual(queue[0].files,[file]);
+  assert.deepEqual(locked,[]);
+  await actions.editQueue('q');
+  await actions.addQueueFiles('file');
+  await actions.saveQueue('q','after');
+  assert.equal(update.chatMessage.images[0].url,file.url);
+  assert.equal(JSON.parse(update.persistedContent).images[0].url,file.url);
+  assert.equal(update.files[0].path,file.path);
+  await actions.editQueue('q');
+  actions.changeQueueFile(0);
+  await actions.saveQueue('q','');
+  assert.deepEqual(update.files,[added]);
+  assert.deepEqual(update.chatMessage.images,[]);
+  assert.equal(JSON.parse(update.persistedContent).files[0].path,'sample.pdf');
+  assert.equal(update.chatMessage.files[0].name,'report.pdf');
+  assert.equal(ws.state.draft,'keep');
+  await actions.editQueue('q');
+  actions.changeQueueFile(0);
+  const invoke=ws.invoke;
+  ws.invoke=async (channel,args)=>{
+    if (channel==='maker:input:update-content') throw Object.assign(new Error('unsupported'),{code:'CHANNEL_NOT_ALLOWED'});
+    return invoke(channel,args);
+  };
+  await assert.rejects(actions.saveQueue('q','text only'), /unsupported/);
+  assert.deepEqual(queue[0].files,[added]);
+  await actions.endQueueEdit();
+  await actions.editQueue('q');
+  let finish;
+  ws.native.pickFile=()=>new Promise(resolve=>{finish=resolve;});
+  const picking=actions.addQueueFiles('file');
+  await actions.endQueueEdit();
+  finish(['file']);
+  await assert.rejects(picking);
+  assert.deepEqual(locked,[]);
   ws.invoke=()=>new Promise(resolve=>{resolveRead=resolve;});
   const refreshing=actions.refreshQueue();
   ws.push('maker:input:projection',{pendingQueue:[{...item,text:'[UI_ACTION_TRIGGER] hidden'}]});
@@ -6138,6 +7190,7 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
       return {ok:true,result:{}};
     }};
   const guest=app.guestTasks;
+  t.after(() => guest.close());
   await assert.rejects(guest.join('https://foreign.invalid/shared-task/join#'+token));
   const nativeOnly = {v:2,kind:'shared-task',invitation:'A'.repeat(43),networkId:'test',rootPublicKey:'A'.repeat(43),
     resourceId:'project',hostDeviceId:'fixture-host',region:'cn'};
@@ -6155,13 +7208,111 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   joinError = undefined;
   assert.equal(await guest.join(token),entry.sharedTaskId);
   assert.deepEqual(await guest.list(),[{id:entry.sharedTaskId,title:entry.title}]);
-  assert.equal((await guest.open(entry.sharedTaskId)).rows.length,0);
+  const {taskLink}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#guest-routing');
+  const peer=JSON.stringify([entry.sharedTaskId,'host',null,entry.hostDeviceId]).padEnd(129,'~');
+  const uri='cindy://session/guest-task?device='+encodeURIComponent(peer);
+  assert.equal(taskLink(uri).host,peer);
+  assert.equal(taskLink(uri+'x'),undefined);
+  await assert.rejects(guest.linkTarget({task:'unrelated-task',host:peer}));
+  const hostless=await guest.linkTarget({task:entry.sessionId,message:'earlier'});
+  assert.equal(hostless.id,entry.sharedTaskId);
+  app.external({taskLink:taskLink(uri)});
+  await app.openNotification();
+  assert.deepEqual(app.guestTarget,{id:entry.sharedTaskId,task:entry.sessionId,host:entry.hostDeviceId,message:''});
+  await assert.rejects(guest.open(entry.sharedTaskId,{...app.guestTarget,host:'wrong-host'}));
+  assert.equal((await guest.open(entry.sharedTaskId,app.guestTarget)).rows.length,0);
   await guest.send('hello fixture');
   assert.equal((await guest.history()).rows[0].title,'hello fixture');
   for(let i=0;i<34;i++)messages.unshift({id:'page-'+i,sessionId:entry.sessionId,role:'assistant',content:'Message '+i,createdAt:new Date(100000+i).toISOString()});
   const latest=await guest.history(), earlier=await guest.history(latest.before);
   assert.equal(latest.rows.length,30);assert.equal(earlier.rows.length,5);assert.equal(earlier.before,'');
   assert.equal(new Set([...earlier.rows,...latest.rows].map(r=>r.id)).size,35);
+  const currentGuest = guest.active;
+  const target = { ...app.guestTarget, message: 'page-0' };
+  const expanded = await guest.historyForLink(target, latest);
+  assert.equal(guest.active, currentGuest);
+  assert.equal(latest.rows.length, 30);
+  assert.equal(expanded.rows.length, 35);
+  assert.equal(expanded.rows.some(row => row.id === target.message), true);
+  assert.equal(expanded.before, '');
+  await assert.rejects(guest.historyForLink({ ...target, host: 'another-host' }, latest), { feedbackKey: 'guest_closed' });
+  const originalHistory = guest.history;
+  let reads = 0;
+  guest.history = async cursor => {
+    reads++;
+    assert.ok(reads <= 6);
+    return { rows: [{ id: 'older-' + reads, clientId: 'client-' + reads }], before: reads === 6 ? '' : cursor + '-earlier' };
+  };
+  try {
+    assert.equal(await guest.historyForLink({ ...target, message: latest.rows[0].id }, latest), latest);
+    assert.equal(reads, 0);
+    const byClient = await guest.historyForLink({ ...target, message: 'client-1' }, latest);
+    assert.equal(byClient.rows[0].clientId, 'client-1');
+    assert.equal(reads, 1);
+    const deep = await guest.historyForLink({ ...target, message: 'client-5' }, latest);
+    assert.equal(deep.rows[0].clientId, 'client-5');
+    assert.equal(reads, 5);
+    assert.ok(deep.before);
+    const missing = await guest.historyForLink({ ...target, message: 'unknown' }, deep);
+    assert.equal(missing.before, '');
+    assert.equal(reads, 6);
+    const cursors = [];
+    guest.history = async cursor => {
+      cursors.push(cursor);
+      assert.ok(cursors.length <= 2);
+      return { rows: [{ id: 'overlap' }], before: cursors.length === 1 ? 'previous' : latest.before };
+    };
+    const cyclic = await guest.historyForLink(target, latest);
+    assert.deepEqual(cursors, [latest.before, 'previous']);
+    assert.equal(cyclic.rows.filter(row => row.id === 'overlap').length, 1);
+    assert.equal(cyclic.before, '');
+    let current = true;
+    guest.history = async () => {
+      assert.equal(current, true);
+      current = false;
+      return { rows: [], before: 'next' };
+    };
+    assert.equal(await guest.historyForLink(target, latest, () => current), latest);
+    assert.equal(current, false);
+    let hiddenReads = 0;
+    guest.history = async () => {
+      assert.equal(++hiddenReads, 1);
+      guest.setForeground(false);
+      return { rows: [], before: 'paused' };
+    };
+    assert.equal((await guest.historyForLink(target, latest)).before, 'paused');
+    assert.equal(hiddenReads, 1);
+    guest.setForeground(true);
+    const epoch = app.authEpoch;
+    guest.history = async () => {
+      app.authEpoch++;
+      return { rows: [{ id: target.message }], before: '' };
+    };
+    await assert.rejects(guest.historyForLink(target, latest), { feedbackKey: 'guest_closed' });
+    app.authEpoch = epoch;
+    const blocked = Promise.withResolvers();
+    guest.history = () => blocked.promise;
+    const stale = guest.historyForLink(target, latest);
+    guest.close();
+    blocked.resolve(earlier);
+    await assert.rejects(stale, { feedbackKey: 'guest_closed' });
+  } finally {
+    guest.history = originalHistory;
+  }
+  const extra = Array.from({ length: 99 }, (_, i) => ({
+    id:'extra-'+i, sessionId:entry.sessionId, role:'assistant', content:'Extra '+i,
+    createdAt:new Date(200000-i).toISOString()
+  }));
+  messages.unshift(...extra);
+  const distant = await guest.open(entry.sharedTaskId, target);
+  assert.equal(distant.rows.length, messages.length);
+  assert.equal(new Set(distant.rows.map(row=>row.id)).size, messages.length);
+  assert.ok(distant.rows.some(row=>row.id===target.message));
+  assert.equal(distant.before, '');
+  messages.splice(0,extra.length);
+  const anchored=await guest.open(entry.sharedTaskId,{...app.guestTarget,message:'page-0'});
+  assert.equal(anchored.rows.length,35);
+  assert.ok(anchored.rows.some(row=>row.id==='page-0'));
   messages.unshift({id:'shared-question',sessionId:entry.sessionId,role:'ask_user',content:{
     requestId:'shared-request',status:'expired',questions:[{id:'mode',question:'Which mode?'}]}});
   const guestPage=await guest.history();
@@ -9070,6 +10221,158 @@ test('a local group outside the home filter opens, and a reply survives leaving 
   assert.deepEqual(app.state.liveHosts, ['mac-b']);
 });
 
+test('a local group unlocks the composer after a definitive computer rejection and stays locked on uncertain failures', async t => {
+  const longText = '字'.repeat(8001);
+  const sent = [];
+  const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+  const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref);
+    sent.push(request.input);
+    if (Array.from(request.input.text).length > 8000) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INVALID_PARAMS' } };
+    }
+    return { ok: true, result: {} };
+  });
+
+  await assert.rejects(app.sendRoom(longText, [], [], ''), { code: 'INVALID_PARAMS' });
+  assert.equal(await app.cache.read(pendingKey), null);
+  assert.equal(app.state.cloudPending?.signature, undefined);
+  assert.equal(app.state.cloudPending?.text, longText);
+
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  assert.equal(app.state.cloudPending, undefined);
+
+  await app.sendRoom('改短后的消息', [], [], '');
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0].clientId, sent[1].clientId);
+  assert.equal(app.state.cloudPending, undefined);
+});
+
+test('a local group retry rejected by the computer clears pending state while keeping editable text, attachments, and mentions', async t => {
+  const attachment = { id: 'att-1', name: 'bad.bin' };
+  const tracked = [{ botId: 'writer', label: 'Writer', start: 0 }];
+  const sent = [];
+  const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+  let mode = 'timeout';
+  const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) => {
+    if (action === 'get') {
+      const page = localGroupPage(request.ref, [{ botId: 'writer', name: 'Writer' }]);
+      page.result.blocks[0].data.supportsAttachments = true;
+      return page;
+    }
+    sent.push(request.input);
+    if (mode === 'timeout') return hostFailure('INVOKE_TIMEOUT');
+    if (mode === 'reject') return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INVALID_ATTACHMENT' } };
+    return { ok: true, result: {} };
+  });
+
+  app.saveRoomDraft(key, '', { text: '@Writer check file', tracked, mentionIds: [], files: [attachment], quoteId: '' });
+  await assert.rejects(app.sendRoom('@Writer check file', ['writer'], [attachment], ''), { code: 'INVOKE_TIMEOUT' });
+  assert.ok(app.state.cloudPending?.signature);
+  await assert.rejects(app.sendRoom('other text', [], [], ''), /重试/);
+
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  assert.ok(app.state.cloudPending?.signature);
+  assert.deepEqual(app.state.cloudPending?.tracked, tracked);
+
+  mode = 'reject';
+  await assert.rejects(app.sendRoom('@Writer check file', ['writer'], [attachment], ''), { code: 'INVALID_PARAMS' });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].clientId, sent[1].clientId);
+  assert.equal(await app.cache.read(pendingKey), null);
+  assert.equal(app.state.cloudPending?.signature, undefined);
+  assert.equal(app.state.cloudPending?.text, '@Writer check file');
+  assert.deepEqual(app.state.cloudPending?.files, [attachment]);
+  assert.deepEqual(app.state.cloudPending?.tracked, tracked);
+
+  mode = 'ok';
+  await app.sendRoom('@Writer check without file', ['writer'], [], '');
+  assert.equal(sent.length, 3);
+  assert.notEqual(sent[1].clientId, sent[2].clientId);
+  assert.equal(app.state.cloudPending, undefined);
+});
+
+test('a local group distinguishes definitive host refusals from uncertain IPC and transport errors', async t => {
+  const cases = [
+    ['wrapped-not-found', { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] NOT_FOUND' } }, 'NOT_FOUND', true],
+    ['wrapped-permission', { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] denied' } }, 'PERMISSION_DENIED', true],
+    ['wrapped-unsupported', { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] unavailable' } }, 'UNSUPPORTED_CAPABILITY', true],
+    ['wrapped-precondition', { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] stale' } }, 'PRECONDITION_FAILED', true],
+    ['wrapped-plan-open', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] PLAN_OPEN' } }, 'INVALID_PARAMS', true],
+    ['direct-invalid', { ok: false, error: { code: 'INVALID_PARAMS', message: 'INVALID_PARAMS' } }, 'INVALID_PARAMS', true],
+    ['payload-too-large', { ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'too large' } }, 'PAYLOAD_TOO_LARGE', true],
+    ['wrapped-invalid-internal', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INTERNAL' } }, 'INVALID_PARAMS', false],
+    ['wrapped-invalid-timeout', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] REQUEST_TIMEOUT' } }, 'INVALID_PARAMS', false],
+    ['wrapped-invalid-unknown', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] unexpected write error' } }, 'INVALID_PARAMS', false],
+    ['wrapped-internal', { ok: false, error: { code: 'IPC_ERROR', message: '[INTERNAL] remote resource provider failed' } }, 'IPC_ERROR', false],
+    ['peer-reset', hostFailure('PEER_RESET'), 'PEER_RESET', false],
+  ];
+  for (const [name, reply, expectedCode, definitive] of cases) {
+    const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+    const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) =>
+      action === 'get' ? localGroupPage(request.ref) : reply);
+    await assert.rejects(app.sendRoom('hello', [], [], ''), { code: expectedCode }, name);
+    assert.equal(Boolean(app.state.cloudPending?.signature), !definitive, name);
+    assert.equal(Boolean(await app.cache.read(pendingKey)), !definitive, name);
+    app.closeCloudCompanion();
+    await app.openCompanion(key);
+    assert.equal(Boolean(app.state.cloudPending?.signature), !definitive, name);
+  }
+});
+
+test('a local group keeps the pending clientId locked when [INVALID_PARAMS] wraps INTERNAL', async t => {
+  const sent = [];
+  const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+  let attempt = 0;
+  const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref);
+    sent.push(request.input);
+    attempt++;
+    if (attempt === 1) return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INTERNAL' } };
+    return { ok: true, result: {} };
+  });
+
+  await assert.rejects(app.sendRoom('keep id', [], [], ''), { code: 'INVALID_PARAMS' });
+  assert.ok(app.state.cloudPending?.signature);
+  assert.equal((await app.cache.read(pendingKey))?.body?.clientId, sent[0].clientId);
+  await assert.rejects(app.sendRoom('different text', [], [], ''), /重试/);
+
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  assert.ok(app.state.cloudPending?.signature);
+
+  await app.sendRoom('keep id', [], [], '');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].clientId, sent[1].clientId);
+  assert.equal(await app.cache.read(pendingKey), null);
+  assert.equal(app.state.cloudPending, undefined);
+});
+
+test('requestHost decodes bracketed NOT_SUPPORTED and MODEL_SELECTION_UNAVAILABLE codes with trailing detail', async t => {
+  const cases = [
+    ['NOT_SUPPORTED', 'feature disabled on host'],
+    ['MODEL_SELECTION_UNAVAILABLE', 'model unavailable for engine'],
+  ];
+  for (const [expectedCode, expectedDetail] of cases) {
+    const { app } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) =>
+      action === 'get' ? localGroupPage(request.ref) : { ok: true, result: {} });
+    const client = {
+      invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: `[${expectedCode}] ${expectedDetail}` } }),
+    };
+    await assert.rejects(
+      app.requestHost(client, 'mac-a', 'maker:create-session', [], () => {}),
+      error => {
+        assert.equal(error.code, expectedCode);
+        assert.equal(error.remoteDetail, expectedDetail);
+        return true;
+      },
+      expectedCode,
+    );
+  }
+});
+
 test('group settings: managing a group outside the home filter targets its own computer without changing the filter', async t => {
   const writes = [];
   let name = 'Mac A Group';
@@ -9160,6 +10463,27 @@ test('a hosted member portrait outside the home filter loads from that computer'
   assert.equal(await app.companionAvatar(member, () => true), 'data:image/png;base64,' + png.toString('base64'));
   assert.deepEqual(media, [{ url: managed, thumbnail: true, prepareOnly: false }]);
   assert.equal(app.home.peers.has('mac-a'), false);
+});
+
+test('task list keeps interrupted blocking questions awaiting across automation folding', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, groupHomeRows } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#interrupted-questions');
+  const row = { id: 'asking', title: '[Schedule] Daily', status: 'active', source: 'scheduler', workingDir: '/work',
+    activeTurnStartedAt: 2000, interruptedTurnStartedAt: 2000, interruptedAwaitingAnswerAt: 2000 };
+  const task = (patch, signal) => ({ ...homeTask({ ...row, ...patch }, signal, { scheduleId: 'daily' }), host: 'desktop' });
+  const asking = task({});
+  assert.equal(asking.rightStatus, 'awaiting');
+  assert.equal(asking.running, false);
+  assert.equal(asking.pendingInteractionCount, undefined);
+  const ended = task({ id: 'ended', lastTurnEndedAt: 2000, updatedAt: '2026-01-01T00:00:00Z' });
+  assert.equal(ended.rightStatus, 'time');
+  const folded = groupHomeRows([asking, ended], false, false, false)[0].head;
+  assert.equal(folded.automationGroup.total, 2);
+  assert.equal(folded.rightStatus, 'awaiting');
+  assert.equal(folded.id, 'asking');
+  assert.equal(task({ interruptedAwaitingAnswerAt: 1000 }).rightStatus, 'error');
+  assert.equal(task({}, { activityPhase: 'error', activityAttention: true }).rightStatus, 'error');
 });
 
 test('task list folds repeated automation runs before project collapse while inbox keeps runs unfolded', async t => {
@@ -9331,6 +10655,40 @@ test('task detail explains Codex compaction stops in live and historical errors 
   }
   assert.equal(taskErrorTitle('zh-CN', ''), '回复未完成');
   assert.equal(taskErrorTitle('zh-CN', 'codex_reconnect_stalled'), '回复未完成');
+});
+
+test('task detail explains an ended remote run without promising recovery that is not scheduled', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage, taskErrorTitle } =
+    await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#remote-run');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  ws.state.task = 'task';
+  const message = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
+  const live = (errorReason, networkRecoveryWait, locale = 'zh-CN', error = errorReason === 'remote_agent_manual_recovery' ? manual : message) => {
+    ws.push('maker:input:projection', { error, errorReason, networkRecoveryWait, queuePaused: false, pendingQueue: [] });
+    const { reason, rawError, waitingForComputer } = view.taskError;
+    return taskErrorTitle(locale, reason, rawError, waitingForComputer);
+  };
+  const wait = { expiresAt: Date.now() + 60_000, reason: 'remote-device' };
+  assert.match(live('remote_agent_run_ended', wait), /正在等待运行所在的电脑恢复.*接着原对话继续/);
+  assert.match(live('remote_agent_run_ended', null), /如果没有自动继续，可以手动/);
+  assert.match(live('remote_agent_manual_recovery', null), /不会自动继续.*手动/);
+  assert.equal(live('remote_agent_closed', wait), '回复未完成');
+  assert.equal(live('remote_agent_run_ended', wait, 'zh-CN', 'Waiting for the remote device to reconnect'), '回复未完成');
+  assert.equal(live('remote_agent_run_ended', null, 'zh-CN', 'The original remote run was cancelled.'), '回复未完成');
+  for (const locale of ['en', 'zh-CN', 'zh-TW', 'zh-Hans-x-lzh', 'zh-Hant-x-lzh', 'de', 'es', 'fr', 'ja', 'ko', 'pt-BR', 'pt-PT']) {
+    const titles = [live('remote_agent_run_ended', wait, locale), live('remote_agent_run_ended', null, locale), live('remote_agent_manual_recovery', null, locale)];
+    assert.equal(new Set(titles).size, 3);
+    assert.ok(titles.every(Boolean));
+  }
+  const [history] = taskPage([{ id: 'err', sessionId: 'task', role: 'error',
+    content: JSON.stringify({ message, reason: 'remote_agent_run_ended' }) }], 'task');
+  assert.match(taskErrorTitle('zh-CN', history.errorReason, history.rawError), /如果没有自动继续，可以手动/);
+  assert.equal(taskErrorTitle('zh-CN', 'remote_agent_manual_recovery',
+    '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed.'), '回复未完成');
 });
 
 test('task detail parses error rows, projects retryable errors, reads automation origin, collapses long prompts and defaults project badge', async t => {
@@ -10753,6 +12111,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.before, null);
 });
 
+test('Harmony direct cloud companion refresh purges retained pre-clear cached rows using createdAt and keeps cursor when >100 post-clear messages do not overlap', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const id = roomUuid(960), actor = roomUuid(961), self = roomUuid(962);
+  let clearAt = null;
+  let stage = 0;
+  const initialFirstPage = Array.from({ length: 100 }, (_, i) => roomMessage(200 - i, i % 2 === 0 ? actor : self, 200 - i));
+  const initialOlderPage = [
+    roomMessage(100, actor, 100),
+    roomMessage(99, self, 99),
+  ];
+  const overlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(220 - i, i % 2 === 0 ? actor : self, 220 - i));
+  const nonOverlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(500 - i, i % 2 === 0 ? actor : self, 500 - i));
+  const app = await roomFixture('direct-clear-cached-refresh', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/preferences?key=companion.session-clear.v1') {
+      return clearAt === null ? [] : [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 2 }];
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100') {
+      if (stage === 0) return initialFirstPage;
+      if (stage === 1) return overlappingRefreshPage;
+      return nonOverlappingRefreshPage;
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100&before=101') return initialOlderPage;
+    throw new Error('unexpected ' + url);
+  });
+  const room = {
+    key: 'direct:' + actor,
+    id,
+    actor,
+    name: 'Writer',
+    group: false,
+    thread: '',
+    messages: new Map(),
+    before: null,
+    loadedOlder: false,
+    loading: false,
+  };
+  app.companions.open = room;
+  await app.companions.readRoom(false);
+  await app.companions.readRoom(true);
+  assert.equal(room.messages.has(roomUuid(99)), true);
+  assert.equal(room.messages.has(roomUuid(100)), true);
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 100);
+  stage = 1;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(99)), false);
+  assert.equal(room.messages.has(roomUuid(100)), false);
+  assert.equal(room.messages.has(roomUuid(101)), true);
+  assert.equal(room.messages.has(roomUuid(220)), true);
+  assert.equal(room.before, null);
+  assert.equal(room.gap, undefined);
+
+  const interiorBackfill = roomMessage(115, actor, 50);
+  room.messages.set(interiorBackfill.id, {
+    ...room.messages.get(roomUuid(115)),
+    createdAt: interiorBackfill.createdAt,
+  });
+  room.before = '101';
+  room.loadedOlder = true;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(115)), false);
+  assert.equal(room.before, '101');
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 250);
+  stage = 2;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(101)), false);
+  assert.equal(room.messages.has(roomUuid(220)), false);
+  assert.equal(room.messages.has(roomUuid(500)), true);
+  assert.equal(room.messages.size, 100);
+  assert.equal(room.before, '401');
+  assert.equal(room.gap, undefined);
+});
+
 test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -11132,4 +12565,1107 @@ test('settings task detail mute updates home and rejects saving after leaving th
   app.version++;
   await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
   assert.equal(writes.length, 1);
+});
+
+test('new task retry uses updated input while keeping session id when host has no session yet', async t => {
+  globalThis.harmonyPorts = { request: async () => assert.fail() };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#new-task-retry-updated-input',
+  );
+  const providers = [{
+    id: 'src',
+    name: 'Source',
+    connected: true,
+    agents: ['codex'],
+    routing: { codex: {} },
+    models: {
+      codex: [
+        { id: 'gpt-x', name: 'gpt-x', efforts: [], supportsFastMode: false },
+        { id: 'gpt-y', name: 'gpt-y', efforts: [], supportsFastMode: false },
+      ],
+    },
+  }];
+  async function createFixture(_tag, defaults, overrides = {}) {
+    const app = new Workspace(() => {}, true);
+    const values = new Map();
+    app.cache = { read: async key => values.get(JSON.stringify(key)), write: async (key, value) => values.set(JSON.stringify(key), value) };
+    app.session = { id: 'room-user' };
+    app.id = 'phone';
+    app.locale = 'zh-CN';
+    app.token = async () => 'test-only';
+    app.companions = new Companions(app);
+    const created = [], attempts = [], sent = [], rows = new Map();
+    app.show({ device: 'pc', linked: true, task: '' });
+    app.invoke = async (channel, args, version) => {
+      if (version !== undefined) app.guard(version);
+      const custom = await overrides[channel]?.(args, { created, attempts, rows });
+      if (custom !== undefined) return custom;
+      switch (channel) {
+        case 'maker:get-new-maker-defaults': return defaults;
+        case 'maker:list-available-agents': return ['codex'];
+        case 'maker:provider:list': return { providers };
+        case 'maker:get-capabilities': return { availableModels: [], hasFastMode: false };
+        case 'model-groups:get': return { routes: [] };
+        case 'local-db:sessions:get-many': return args[0].map(id => rows.get(id)).filter(Boolean);
+        case 'maker:create-session':
+          attempts.push(args[0]);
+          created.push(args[0]);
+          rows.set(args[0].id, { ...args[0] });
+          return { sessionId: args[0].id };
+        case 'local-db:sessions:patch-meta': return {};
+        default: assert.fail('Unexpected channel ' + channel);
+      }
+    };
+    app.openTask = async id => { app.resetTask(); app.ready = true; app.show({ task: id }); };
+    app.send = async text => { sent.push(text); };
+    app.beginNew();
+    await app.configureNew();
+    const chooseModel = async modelId => {
+      const option = (await app.loadModelPicker()).options.find(item => item.model === modelId);
+      assert.ok(option);
+      await app.applyPreference('model', option.id);
+    };
+    return { app, created, attempts, sent, rows, chooseModel };
+  }
+
+  {
+    const fx = await createFixture('retry-missing-default-model', { selectedAgentKind: 'codex', model: '', providerId: '' });
+    const creationKey = fx.app.key('creation');
+    await assert.rejects(fx.app.create('', '', '第一条', ''), /默认模型/);
+    assert.equal(fx.created.length, 0);
+    const cachedId = (await fx.app.cache.read(creationKey))?.id;
+    assert.ok(cachedId);
+    await fx.chooseModel('gpt-x');
+    await fx.app.create('', '', '第一条', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].id, cachedId);
+    assert.equal(fx.created[0].model, 'gpt-x');
+    assert.deepEqual(fx.sent, ['第一条']);
+    assert.equal(fx.app.state.error || '', '');
+    assert.equal(await fx.app.cache.read(creationKey), null);
+  }
+
+  {
+    const fx = await createFixture(
+      'retry-rejected-default-model',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': ([payload], { attempts }) => {
+          if (payload.model === 'gpt-x') {
+            attempts.push(payload);
+            throw Object.assign(new Error('rejected model'), { code: 'INVALID_PARAMS' });
+          }
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /rejected model/);
+    assert.equal(fx.attempts.length, 1);
+    assert.equal(fx.created.length, 0);
+    const originalId = fx.attempts[0].id;
+    await fx.chooseModel('gpt-y');
+    await fx.app.create('', '/project-b', '新内容', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].id, originalId);
+    assert.equal(fx.created[0].model, 'gpt-y');
+    assert.equal(fx.created[0].workingDir, '/project-b');
+    assert.deepEqual(fx.sent, ['新内容']);
+    assert.equal(fx.app.state.error || '', '');
+  }
+
+  {
+    let loseReply = true;
+    const fx = await createFixture(
+      'retry-lost-reply-same-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (loseReply) {
+            loseReply = false;
+            created.push(payload);
+            rows.set(payload.id, { ...payload });
+            throw new Error('reply lost');
+          }
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '同一条', ''), /reply lost/);
+    await fx.app.create('', '/project-a', '同一条', '');
+    assert.equal(fx.created.length, 1);
+    assert.deepEqual(fx.sent, ['同一条']);
+    assert.equal(fx.app.state.error || '', '');
+  }
+
+  {
+    let loseReply = true;
+    const fx = await createFixture(
+      'retry-lost-reply-changed-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (loseReply) {
+            loseReply = false;
+            created.push(payload);
+            rows.set(payload.id, { ...payload });
+            throw new Error('reply lost');
+          }
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /reply lost/);
+    await fx.app.create('', '/project-b', '新内容', '');
+    assert.equal(fx.created.length, 1);
+    assert.deepEqual(fx.sent, []);
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+
+  {
+    let loseTreeAck = true;
+    const fx = await createFixture(
+      'retry-pending-worktree-changed-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'worktree:detect-cwd': () => ({
+          gitInstalled: true,
+          isGitRepo: true,
+          isInsideWorktree: false,
+          supportsRecoveryKeyDiscard: true,
+          repoRoot: '/project-a',
+          currentBranch: 'main',
+        }),
+        'worktree:list-branches': () => ({ branches: ['main', 'review'] }),
+        'worktree:create': () => {
+          if (loseTreeAck) {
+            loseTreeAck = false;
+            throw new Error('lost-worktree-ack');
+          }
+          assert.fail('worktree:create should not rerun without cleanup confirmation');
+        },
+      },
+    );
+    const worktree = { baseRepo: '/project-a', sourceBranch: 'review' };
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', '', true, worktree), /lost-worktree-ack/);
+    await assert.rejects(
+      fx.app.create('', '/project-b', '新内容', '', true),
+      error => error.feedbackKey === 'worktree_pending',
+    );
+    assert.equal(fx.created.length, 0);
+  }
+
+  {
+    let timedOutRequest = null;
+    let getManyCalls = 0;
+    const fx = await createFixture(
+      'retry-timeout-in-flight-changed-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'bypassPermissions' },
+      {
+        'local-db:sessions:get-many': ([ids], { rows }) => {
+          getManyCalls += 1;
+          return ids.map(id => rows.get(id)).filter(Boolean);
+        },
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (!timedOutRequest) {
+            timedOutRequest = { ...payload };
+            throw Object.assign(new Error('invoke timeout'), { code: 'INVOKE_TIMEOUT' });
+          }
+          if (!rows.has(timedOutRequest.id)) {
+            created.push(timedOutRequest);
+            rows.set(timedOutRequest.id, { ...timedOutRequest });
+          }
+          const stored = rows.get(payload.id);
+          assert.ok(stored);
+          assert.equal(stored.permissionMode, 'bypassPermissions');
+          return { sessionId: stored.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /invoke timeout/);
+    assert.equal(fx.created.length, 0);
+    fx.app.newDraft.permission = 'ask';
+    await fx.app.create('', '/project-a', '新内容', '');
+    assert.equal(getManyCalls, 2);
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].permissionMode, 'bypassPermissions');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '旧内容');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+
+  {
+    let timedOutRequest = null;
+    const fx = await createFixture(
+      'retry-ipc-invalid-params-via-request-host',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': async ([payload], { created, rows }) => {
+          if (payload.model === 'gpt-x') {
+            fx.app.client = {
+              invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] model rejected' } }),
+            };
+            await fx.app.requestHost(fx.app.client, 'pc', 'maker:create-session', [payload], () => {});
+          }
+          if (!timedOutRequest) {
+            timedOutRequest = { ...payload };
+            fx.app.client = {
+              invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[RESULT_UNKNOWN] answer never arrived' } }),
+            };
+            await fx.app.requestHost(fx.app.client, 'pc', 'maker:create-session', [payload], () => {});
+          }
+          if (!rows.has(timedOutRequest.id)) {
+            created.push(timedOutRequest);
+            rows.set(timedOutRequest.id, { ...timedOutRequest });
+          }
+          return { sessionId: timedOutRequest.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '第一次', ''), error => error.code === 'INVALID_PARAMS');
+    await fx.chooseModel('gpt-y');
+    await assert.rejects(fx.app.create('', '/project-a', '第二次', ''), error => error.code === 'IPC_ERROR');
+    fx.app.newDraft.permission = 'plan';
+    await fx.app.create('', '/project-a', '第三次', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].model, 'gpt-y');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '第二次');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+
+  {
+    let disconnectedRequest = null;
+    const defaults = { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'bypassPermissions' };
+    const fx = await createFixture(
+      'retry-disconnect-version-bump-then-preflight-failure',
+      defaults,
+      {
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (!disconnectedRequest) {
+            disconnectedRequest = { ...payload };
+            fx.app.version += 1;
+            throw Object.assign(new Error('link closed'), { code: 'LINK_NOT_OPEN' });
+          }
+          if (!rows.has(disconnectedRequest.id)) {
+            created.push(disconnectedRequest);
+            rows.set(disconnectedRequest.id, { ...disconnectedRequest });
+          }
+          const stored = rows.get(payload.id);
+          assert.ok(stored);
+          assert.equal(stored.permissionMode, 'bypassPermissions');
+          return { sessionId: stored.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /link closed/);
+    assert.equal(fx.created.length, 0);
+    defaults.model = '';
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /默认模型/);
+    defaults.model = 'gpt-x';
+    fx.app.newDraft.permission = 'ask';
+    await fx.app.create('', '/project-a', '新内容', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].permissionMode, 'bypassPermissions');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '旧内容');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+});
+
+test('new task refreshes displayed default permission on engine switches unless user picked permission', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#new-task-engine-permission',
+  );
+  const providers = [
+    {
+      id: 'src',
+      name: 'Source',
+      connected: true,
+      agents: ['claude-code', 'codex'],
+      access: { kind: 'api-key' },
+      routing: { 'claude-code': {}, codex: {} },
+      models: {
+        'claude-code': [
+          { id: 'claude-x', name: 'Claude X', icon: 'anthropic', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+        ],
+        codex: [
+          { id: 'gpt-x', name: 'GPT X', icon: 'openai', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+          { id: 'claude-x', name: 'Claude X', icon: 'anthropic', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+        ],
+      },
+    },
+  ];
+  async function createHarness(selectedAgentKind, tag, overrides = {}) {
+    const app = new Workspace(() => {});
+    const store = new Map();
+    const created = [];
+    const rows = new Map();
+    app.cache = {
+      read: async key => store.get(JSON.stringify(key)),
+      write: async (key, value) => {
+        if (value === null) store.delete(JSON.stringify(key));
+        else store.set(JSON.stringify(key), value);
+      },
+    };
+    app.session = { id: 'perm-user-' + tag };
+    app.show({ device: 'desk', linked: true });
+    app.invoke = async (channel, args, version) => {
+      if (version !== undefined) app.guard(version);
+      if (overrides[channel]) {
+        const custom = await overrides[channel](args, version);
+        if (custom !== undefined) return custom;
+      }
+      switch (channel) {
+        case 'maker:get-new-maker-defaults': {
+          const agent = args[0] === 'claude-code' ? 'claude-code' : 'codex';
+          return {
+            selectedAgentKind,
+            model: agent === 'claude-code' ? 'claude-x' : 'gpt-x',
+            providerId: 'src',
+            permissionMode: agent === 'claude-code' ? 'acceptEdits' : 'ask',
+          };
+        }
+        case 'maker:list-available-agents':
+          return ['codex', 'claude-code'];
+        case 'maker:provider:list':
+          return { providers, providerOrder: ['src'], modelVisibilityOverrides: {} };
+        case 'maker:get-capabilities':
+          return {
+            availableModels: [],
+            hasFastMode: false,
+            permissionModes: args[0] === 'claude-code'
+              ? [{ id: 'ask' }, { id: 'acceptEdits' }, { id: 'auto' }]
+              : [{ id: 'ask' }, { id: 'auto' }],
+          };
+        case 'model-groups:get':
+          return {
+            routes: [{
+              id: 'grp-auto',
+              name: 'Auto Route',
+              strategy: 'expiring',
+              candidates: [
+                { agentKind: 'cc', providerId: 'src', model: 'claude-x' },
+                { agentKind: 'codex', providerId: 'src', model: 'gpt-x' },
+              ],
+            }],
+          };
+        case 'model-groups:resolve':
+          return { outcome: 'routed', route: { agentKind: 'cc', providerId: 'src', model: 'claude-x' } };
+        case 'model-groups:bind-session':
+          return { ok: true };
+        case 'local-db:sessions:get-many':
+          return args[0].map(id => rows.get(id)).filter(Boolean);
+        case 'maker:create-session':
+          created.push(args[0]);
+          rows.set(args[0].id, { ...args[0] });
+          return { sessionId: args[0].id };
+        default:
+          return null;
+      }
+    };
+    app.openTask = async id => {
+      app.resetTask();
+      app.ready = true;
+      app.show({ task: id });
+    };
+    app.send = async () => {};
+    app.beginNew();
+    await app.configureNew();
+    const pick = async pred => {
+      const snap = await app.loadModelPicker();
+      const option = snap.options.find(pred);
+      assert.ok(option);
+      await app.applyPreference('model', option.id);
+      return option;
+    };
+    return { app, created, pick };
+  }
+
+  {
+    const { app, created, pick } = await createHarness('codex', 'codex-to-claude');
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+    await pick(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'claude-code');
+    assert.equal(created[0].permissionMode, 'acceptEdits');
+  }
+
+  {
+    const { app, created, pick } = await createHarness('claude-code', 'claude-to-codex');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await pick(o => o.kind === 'model' && o.model === 'gpt-x');
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'codex');
+    assert.equal(created[0].permissionMode, 'ask');
+  }
+
+  {
+    const { app, created } = await createHarness('claude-code', 'param-and-restore');
+    const snap = await app.loadModelPicker();
+    const claudeOpt = snap.options.find(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.ok(claudeOpt);
+    await app.setModelParameter(claudeOpt.id, { agent: 'codex' });
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+    const restored = await app.restoreModelRecommended(claudeOpt.id);
+    assert.equal(restored.settings.agent, 'claude-code');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'claude-code');
+    assert.equal(created[0].permissionMode, 'acceptEdits');
+  }
+
+  {
+    const { app, created, pick } = await createHarness('claude-code', 'group-switch');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await pick(o => o.kind === 'group' && o.modelGroupId === 'grp-auto');
+    assert.equal(app.state.permission, 'ask');
+    await pick(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await pick(o => o.kind === 'group' && o.modelGroupId === 'grp-auto');
+    assert.equal(app.state.permission, 'ask');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].permissionMode, 'ask');
+  }
+
+  {
+    const { app, created, pick } = await createHarness('codex', 'manual-permission');
+    await app.preferences('permission');
+    await app.applyPreference('permission', 'ask');
+    const claudeOpt = await pick(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'ask');
+    await app.setModelParameter(claudeOpt.id, { agent: 'codex' });
+    assert.equal(app.state.permission, 'ask');
+    await app.restoreModelRecommended(claudeOpt.id);
+    assert.equal(app.state.permission, 'ask');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'claude-code');
+    assert.equal(created[0].permissionMode, 'ask');
+  }
+
+  {
+    let holdClaude = false;
+    const claudeGate = Promise.withResolvers();
+    const claudeStarted = Promise.withResolvers();
+    const { app } = await createHarness('codex', 'stale-race', {
+      'maker:get-new-maker-defaults': async args => {
+        if (holdClaude && args[0] === 'claude-code') {
+          claudeStarted.resolve();
+          return claudeGate.promise;
+        }
+        return undefined;
+      },
+    });
+    const snap = await app.loadModelPicker();
+    const claudeOpt = snap.options.find(o => o.kind === 'model' && o.model === 'claude-x');
+    const codexOpt = snap.options.find(o => o.kind === 'model' && o.model === 'gpt-x');
+    holdClaude = true;
+    const pendingClaude = app.applyPreference('model', claudeOpt.id);
+    await claudeStarted.promise;
+    await app.applyPreference('model', codexOpt.id);
+    claudeGate.resolve({
+      selectedAgentKind: 'codex',
+      model: 'claude-x',
+      providerId: 'src',
+      permissionMode: 'acceptEdits',
+    });
+    await pendingClaude;
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+  }
+});
+
+test('codexEffortDescription distinguishes ultra parallel Subagents from max and persistent on Harmony', async () => {
+  globalThis.harmonyPorts ??= {};
+  const { codexEffortDescription } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#codex-effort-desc'
+  );
+  const gpt63 = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  assert.match(codexEffortDescription('codex', gpt63, 'ultra', 'zh-CN'), /自动拆分 Subagent/);
+  assert.match(codexEffortDescription('codex', gpt63, 'max', 'zh-CN'), /不主动拆分 Subagent/);
+  assert.match(codexEffortDescription('codex', gpt63, 'persistent', 'zh-CN'), /不主动拆分 Subagent/);
+  assert.match(codexEffortDescription('codex', gpt63, 'ultra', 'en'), /parallel Subagents/);
+  assert.equal(codexEffortDescription('claude-code', ['low', 'medium', 'high', 'max'], 'max', 'zh-CN'), '');
+  assert.equal(codexEffortDescription('codex', ['low', 'medium', 'high', 'xhigh', 'max'], 'max', 'zh-CN'), '');
+});
+
+test('Harmony callTranscript preserves multiple handoffs per turn and merges updates for the same handoff id', async () => {
+  globalThis.harmonyPorts ??= {};
+  const { taskPage } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#call-transcript-multi'
+  );
+  const rows = [
+    {
+      id: 'call-multi-row',
+      sessionId: 'sess-voice',
+      role: 'assistant',
+      content: '',
+      agentMeta: {
+        voiceCall: {
+          version: 1,
+          callId: 'call-multi',
+          startedAt: 1000,
+          endedAt: 15000,
+          turns: [
+            { id: 'u1', role: 'user', text: '帮我看一下构建状态', complete: true, createdAt: 1100 },
+            {
+              id: 'u2',
+              role: 'user',
+              text: '查一下明天的天气，再给小王发消息说会议改到三点',
+              complete: true,
+              createdAt: 2100,
+            },
+          ],
+          handoffs: [
+            { id: 'voice-task:call-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'sending' },
+            { id: 'voice-task:call-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'accepted' },
+            { id: 'voice-task:call-multi:u2', inputId: 'u2', text: '查一下明天的天气', state: 'failed' },
+            { id: 'voice-task:call-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'sending' },
+            { id: 'voice-task:call-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'accepted' },
+            { id: 'voice-task:call-multi:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+            { id: 'voice-task:call-multi:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+          ],
+        },
+      },
+    },
+  ];
+  const page = taskPage(rows, 'sess-voice');
+  assert.equal(page.length, 1);
+  assert.deepEqual(
+    page[0].voiceCall.lines.map(line => [line.role, line.text, line.status]),
+    [
+      ['user', '帮我看一下构建状态', 'accepted'],
+      ['user', '查一下明天的天气，再给小王发消息说会议改到三点', undefined],
+      ['user', '查一下明天的天气', 'failed'],
+      ['user', '给小王发消息说会议改到三点', 'accepted'],
+      ['user', '补发任务一', 'completed'],
+      ['user', '补发任务二', 'failed'],
+    ],
+  );
+});
+
+let relayRecoveryModule;
+let relayRecoveryPorts;
+
+async function relayRecoveryFixture(
+  t,
+  { customRelay = false, startOnline = true, startCrossAccountOnline = startOnline, sharedTasks = [], linkTargetError } = {},
+) {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+  ];
+  const sessionsA = [
+    { id: 'task-a', title: 'Task A', status: 'active', updatedAt: '2026-12-21T10:04:00.000Z' },
+    { id: 'local-worker', title: 'Local Active Worker', status: 'active', updatedAt: '2026-12-21T10:02:00.000Z', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+  ];
+  const messagesA = [
+    { id: 'msg-1', clientId: 'example-message', sessionId: 'local-worker', role: 'assistant', content: 'Worker output', createdAt: '2026-12-21T10:02:30.000Z' },
+  ];
+  let directoryCalls = 0;
+  let sharedTaskListCalls = 0;
+  const openDeviceCalls = [];
+  const enterTaskCalls = [];
+  const subscribedTopics = [];
+  const reported = [];
+  const pendingPrimarySockets = [];
+  const pendingCrossAccountSockets = [];
+  let primaryReleased = startOnline;
+  let crossAccountReleased = startCrossAccountOnline;
+  let crossAccountOnline = Promise.withResolvers();
+  const flushList = list => {
+    while (list.length) {
+      const sock = list.shift();
+      sock.emit('open');
+    }
+  };
+  relayRecoveryPorts = {
+    request: async url => {
+      if (url === '/devices') {
+        directoryCalls++;
+        return { devices: directory.map(row => ({ ...row })) };
+      }
+      if (url.endsWith('/api/device-link/shared-tasks')) {
+        sharedTaskListCalls++;
+        if (linkTargetError) throw linkTargetError;
+        return { sharedTasks: sharedTasks.map(row => ({ title: 'Shared Task', revision: 1, ...row })) };
+      }
+      return [];
+    },
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket(url) {
+      const isCrossAccount = customRelay && url === 'ws://fixture.invalid';
+      const socket = new EventEmitter();
+      const receive = (kind, payload, src, id) => {
+        socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+      };
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner', capabilities: ['shared-task-v2'] });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel, args } = frame.payload;
+          let result = [];
+          if (channel === 'local-db:sessions:list') result = sessionsA;
+          else if (channel === 'local-db:sessions:get') result = sessionsA.find(row => row.id === args[0]) || null;
+          else if (channel === 'local-db:messages:list-paginated') result = { messages: args[0] === 'local-worker' ? messagesA : [], hasMore: false };
+          else if (channel === 'local-db:messages:list') result = args[0] === 'local-worker' ? messagesA : [];
+          else if (channel === 'maker:get-pending-interactions') result = [];
+          else if (channel === 'maker:list-active') result = [];
+          else if (channel === 'maker:subscribe') result = { ok: true };
+          else if (channel === 'device-link:subscribe') {
+            if (Array.isArray(args[0]?.topics)) subscribedTopics.push(...args[0].topics);
+            result = { ok: true };
+          }
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      if (isCrossAccount) {
+        if (crossAccountReleased) setImmediate(() => socket.emit('open'));
+        else pendingCrossAccountSockets.push(socket);
+      } else {
+        if (primaryReleased) setImmediate(() => socket.emit('open'));
+        else pendingPrimarySockets.push(socket);
+      }
+      return socket;
+    },
+  };
+  if (!relayRecoveryModule) {
+    globalThis.harmonyPorts = {
+      directoryUrl: '/devices',
+      relayUrl: 'ws://fixture.invalid',
+      request: (...args) => relayRecoveryPorts.request(...args),
+      homeDisplayPreferences: (...args) => relayRecoveryPorts.homeDisplayPreferences(...args),
+      createSocket: (...args) => relayRecoveryPorts.createSocket(...args),
+      saveSession: async () => {},
+    };
+    relayRecoveryModule = await import(
+      'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#relay-recovery'
+    );
+  }
+  const { Workspace } = relayRecoveryModule;
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = {
+    read: async key => saved.get(JSON.stringify(key)),
+    write: async (key, value) => saved.set(JSON.stringify(key), value),
+    draftTasks: async () => new Set(),
+    forget: async () => {},
+  };
+  app.session = { id: 'owner' };
+  app.token = async () => 'test-access-token';
+  app.id = 'phone';
+  if (customRelay) {
+    app.settings.relays.route = {
+      name: 'Studio',
+      owner: 'owner',
+      deviceId: 'phone',
+      relayId: 'relay-1',
+      ownerPublicKey: 'owner-pub',
+      baseUrl: 'http://relay.invalid',
+      credential: 'test-relay-credential',
+    };
+    app.settings.relays.directory = async () => {
+      directoryCalls++;
+      return { devices: directory.map(row => ({ ...row })) };
+    };
+    app.settings.relays.connection = () => ({
+      getWsUrl: () => 'ws://relay.invalid/api/device-link/ws',
+      getToken: async () => 'test-relay-credential',
+    });
+  }
+  const originalReport = app.report.bind(app);
+  app.report = error => {
+    reported.push(error);
+    return originalReport(error);
+  };
+  const originalOpenDevice = app.openDevice.bind(app);
+  app.openDevice = (...args) => {
+    openDeviceCalls.push(args);
+    return originalOpenDevice(...args);
+  };
+  const originalEnterTask = app.enterTask.bind(app);
+  app.enterTask = (...args) => {
+    enterTaskCalls.push(args);
+    return originalEnterTask(...args);
+  };
+  let recoverSettled = Promise.withResolvers();
+  const originalRecover = app.recover.bind(app);
+  app.recover = () => originalRecover().finally(() => recoverSettled.resolve());
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const sharedPeer = JSON.stringify([shared.sharedTaskId, 'host', null, shared.hostDeviceId]).padEnd(129, '~');
+  app.start();
+  if (customRelay) {
+    app.client.onSeparateCrossAccountStatus?.(status => {
+      if (status === 'online') crossAccountOnline.resolve();
+    });
+  }
+  t.after(() => {
+    app.client?.stop();
+    delete globalThis.harmonyPorts;
+  });
+  const goCrossAccountOnline = async () => {
+    crossAccountReleased = true;
+    flushList(pendingCrossAccountSockets);
+    if (customRelay) await crossAccountOnline.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const goPrimaryOnline = async () => {
+    primaryReleased = true;
+    flushList(pendingPrimarySockets);
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const goOnline = async () => {
+    if (customRelay) await goCrossAccountOnline();
+    await goPrimaryOnline();
+  };
+  const disconnect = () => {
+    primaryReleased = false;
+    crossAccountReleased = false;
+    recoverSettled = Promise.withResolvers();
+    crossAccountOnline = Promise.withResolvers();
+    app.client.stop();
+  };
+  const reconnect = async () => {
+    primaryReleased = true;
+    crossAccountReleased = true;
+    app.client.start();
+    if (customRelay) {
+      flushList(pendingCrossAccountSockets);
+      await crossAccountOnline.promise;
+    }
+    flushList(pendingPrimarySockets);
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  if (startCrossAccountOnline && customRelay) {
+    await crossAccountOnline.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  if (startOnline) {
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return {
+    app,
+    shared,
+    sharedPeer,
+    goOnline,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    disconnect,
+    reconnect,
+    getDirectoryCalls: () => directoryCalls,
+    getSharedTaskListCalls: () => sharedTaskListCalls,
+    openDeviceCalls,
+    enterTaskCalls,
+    subscribedTopics,
+    reported,
+  };
+}
+
+test('Harmony custom relay online opens own task link with message focus and shared task link', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const { app, sharedPeer } = await relayRecoveryFixture(t, { customRelay: true, startOnline: true, sharedTasks: [shared] });
+  const beforeRevision = app.state.invitationRevision || 0;
+
+  app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await app.openNotification();
+  assert.equal(app.state.device, 'a');
+  assert.equal(app.state.task, 'local-worker');
+  assert.equal(app.state.focusClientId, 'example-message');
+
+  await app.back();
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await app.openNotification();
+  assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(app.state.invitationRevision, beforeRevision + 1);
+});
+
+test('Harmony custom relay pending task link and shared link before online open target without stalling directoryStatus', async t => {
+  const own = await relayRecoveryFixture(t, { customRelay: true, startOnline: false });
+  own.app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await own.goOnline();
+  assert.equal(own.app.state.device, 'a');
+  assert.equal(own.app.state.task, 'local-worker');
+  assert.equal(own.app.state.focusClientId, 'example-message');
+  assert.equal(own.app.state.directoryStatus, 'ready');
+  assert.equal(own.getDirectoryCalls(), 1);
+  assert.equal(own.openDeviceCalls.length, 1);
+  assert.equal(own.enterTaskCalls.length, 1);
+
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const guest = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, sharedTasks: [shared] });
+  guest.app.external({ taskLink: { host: guest.sharedPeer, task: 'task-b', message: 'target' } });
+  await guest.goOnline();
+  assert.deepEqual(guest.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(guest.app.state.invitationRevision, 1);
+  assert.equal(guest.app.state.directoryStatus, 'ready');
+  assert.equal(guest.getDirectoryCalls(), 1);
+  assert.equal(guest.app.state.device, '');
+  assert.equal(guest.openDeviceCalls.length, 0);
+  assert.equal((guest.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+});
+
+test('Harmony custom relay ignores pending legacy task push before online and still syncs directory and home', async t => {
+  const { app, goOnline, getDirectoryCalls } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false });
+  app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await goOnline();
+  assert.equal(app.state.task, '');
+  assert.equal(app.state.directoryStatus, 'ready');
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(app.state.device, 'a');
+  assert.equal((app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+
+  app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await app.openNotification();
+  assert.equal(app.state.task, '');
+  assert.equal(getDirectoryCalls(), 1);
+});
+
+test('Harmony official relay pending shared task link before online finishes directory recovery on success and linkTarget error', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const ok = await relayRecoveryFixture(t, { customRelay: false, startOnline: false, sharedTasks: [shared] });
+  ok.app.external({ taskLink: { host: ok.sharedPeer, task: 'task-b', message: 'target' } });
+  await ok.goOnline();
+  assert.deepEqual(ok.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(ok.app.state.invitationRevision, 1);
+  assert.equal(ok.app.state.directoryStatus, 'ready');
+  assert.equal(ok.getDirectoryCalls(), 1);
+  assert.equal(ok.app.state.device, '');
+  assert.equal(ok.openDeviceCalls.length, 0);
+  assert.equal(ok.reported.length, 0);
+  assert.equal((ok.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+
+  const failed = await relayRecoveryFixture(t, { customRelay: false, startOnline: false, sharedTasks: [] });
+  failed.app.external({ taskLink: { host: failed.sharedPeer, task: 'missing-task', message: 'target' } });
+  await failed.goOnline();
+  assert.equal(failed.app.guestTarget, undefined);
+  assert.equal(failed.app.state.directoryStatus, 'ready');
+  assert.equal(failed.getDirectoryCalls(), 1);
+  assert.equal(failed.app.state.device, 'a');
+  assert.equal((failed.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+  assert.equal(failed.reported.length, 1);
+  assert.equal(failed.reported[0]?.feedbackKey, 'guest_closed');
+  assert.ok(failed.app.state.error);
+});
+
+test('Harmony official relay task push and chat notification keep single directory read and existing routing', async t => {
+  const push = await relayRecoveryFixture(t, { customRelay: false, startOnline: false });
+  push.app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await push.goOnline();
+  assert.equal(push.app.state.device, 'a');
+  assert.equal(push.app.state.task, 'local-worker');
+  assert.equal(push.app.state.directoryStatus, 'ready');
+  assert.equal(push.getDirectoryCalls(), 1);
+  assert.equal(push.openDeviceCalls.length, 1);
+  assert.equal(push.enterTaskCalls.length, 1);
+
+  const chat = await relayRecoveryFixture(t, { customRelay: false, startOnline: false });
+  const chatTargets = [];
+  chat.app.routeChatNotification = async target => {
+    chatTargets.push(target);
+  };
+  chat.app.notification = { owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' };
+  await chat.goOnline();
+  assert.deepEqual(chat.app.notification, { owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' });
+  assert.equal(chat.app.state.directoryStatus, 'ready');
+  assert.equal(chat.getDirectoryCalls(), 1);
+  assert.equal(chat.app.state.device, 'a');
+  await chat.app.openNotification();
+  assert.deepEqual(chatTargets, [{ owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' }]);
+  assert.equal(chat.getDirectoryCalls(), 1);
+});
+
+for (const customRelay of [true, false]) {
+  test('Harmony ' + (customRelay ? 'custom' : 'official') + ' relay reconnect with shared link keeps guest target and reattaches open task', async t => {
+    const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+    const {
+      app,
+      sharedPeer,
+      disconnect,
+      reconnect,
+      getDirectoryCalls,
+      openDeviceCalls,
+      subscribedTopics,
+    } = await relayRecoveryFixture(t, { customRelay, startOnline: true, sharedTasks: [shared] });
+
+    await app.openTask('task-a');
+    assert.equal(app.state.device, 'a');
+    assert.equal(app.state.task, 'task-a');
+    assert.equal(app.state.linked, true);
+    assert.equal(subscribedTopics.includes('session:task-a'), true);
+
+    subscribedTopics.length = 0;
+    const beforeDirectoryCalls = getDirectoryCalls();
+    const beforeOpenDeviceCalls = openDeviceCalls.length;
+    disconnect();
+    assert.equal(app.state.linked, false);
+
+    app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+    await reconnect();
+
+    assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+    assert.equal(app.state.invitationRevision, 1);
+    assert.equal(app.state.device, 'a');
+    assert.equal(app.state.task, 'task-a');
+    assert.equal(app.state.linked, true);
+    assert.equal(app.taskWatch?.subscribed, true);
+    assert.equal(subscribedTopics.includes('session:task-a'), true);
+    assert.equal(app.state.directoryStatus, 'ready');
+    assert.equal(getDirectoryCalls() - beforeDirectoryCalls, 1);
+    assert.equal(openDeviceCalls.length, beforeOpenDeviceCalls);
+  });
+}
+
+test('Harmony custom relay defers shared task link until separate official connection is online without repeating directory read', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const {
+    app,
+    sharedPeer,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    getDirectoryCalls,
+    getSharedTaskListCalls,
+    reported,
+  } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await goPrimaryOnline();
+  assert.equal(app.state.directoryStatus, 'ready');
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(app.guestTarget, undefined);
+  assert.equal(app.state.invitationRevision || 0, 0);
+  assert.equal(getSharedTaskListCalls(), 0);
+  assert.equal(reported.length, 0);
+
+  await goCrossAccountOnline();
+  assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(app.state.invitationRevision, 1);
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(getSharedTaskListCalls(), 1);
+  assert.equal(reported.length, 0);
+});
+
+test('Harmony custom relay opens shared task link immediately when official connection comes online first', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const {
+    app,
+    sharedPeer,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    getDirectoryCalls,
+    reported,
+  } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await goCrossAccountOnline();
+  await goPrimaryOnline();
+  assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(app.state.invitationRevision, 1);
+  assert.equal(app.state.directoryStatus, 'ready');
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(reported.length, 0);
+});
+
+test('Harmony custom relay discards deferred shared link on newer link, user navigation, or account switch', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+
+  const replaced = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  replaced.app.external({ taskLink: { host: replaced.sharedPeer, task: 'task-b', message: 'old' } });
+  await replaced.goPrimaryOnline();
+  replaced.app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await replaced.app.openNotification();
+  await replaced.goCrossAccountOnline();
+  assert.equal(replaced.app.state.task, 'local-worker');
+  assert.equal(replaced.app.guestTarget, undefined);
+  assert.equal(replaced.app.state.invitationRevision || 0, 0);
+
+  const navigated = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  navigated.app.external({ taskLink: { host: navigated.sharedPeer, task: 'task-b', message: 'old' } });
+  await navigated.goPrimaryOnline();
+  await navigated.app.openTask('task-a');
+  await navigated.goCrossAccountOnline();
+  assert.equal(navigated.app.state.task, 'task-a');
+  assert.equal(navigated.app.guestTarget, undefined);
+  assert.equal(navigated.app.state.invitationRevision || 0, 0);
+
+  const switched = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  switched.app.external({ taskLink: { host: switched.sharedPeer, task: 'task-b', message: 'old' } });
+  await switched.goPrimaryOnline();
+  await switched.app.clearAccount(false, true);
+  assert.equal(switched.app.deferredSharedLink, undefined);
+  assert.equal(switched.app.guestTarget, undefined);
+  assert.equal(switched.reported.length, 0);
+});
+
+test('Harmony custom relay times out deferred shared link once after 15s and ignores later official online', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const {
+    app,
+    sharedPeer,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    reported,
+  } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await goPrimaryOnline();
+  assert.equal(reported.length, 0);
+  assert.equal(app.guestTarget, undefined);
+
+  t.mock.timers.tick(15_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reported.length, 1);
+  assert.ok(app.state.error);
+  assert.equal(app.guestTarget, undefined);
+
+  t.mock.timers.reset();
+  app.client.crossAccountConnection().connectNow('test');
+  await goCrossAccountOnline();
+  assert.equal(app.guestTarget, undefined);
+  assert.equal(app.state.invitationRevision || 0, 0);
+  assert.equal(reported.length, 1);
+});
+
+test('Harmony custom relay hostless links open own tasks immediately and defer missing tasks until official online', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+
+  const local = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  local.app.external({ taskLink: { task: 'local-worker', message: 'example-message' } });
+  await local.goPrimaryOnline();
+  assert.equal(local.app.state.device, 'a');
+  assert.equal(local.app.state.task, 'local-worker');
+  assert.equal(local.app.state.focusClientId, 'example-message');
+  assert.equal(local.app.guestTarget, undefined);
+  assert.equal(local.getDirectoryCalls(), 1);
+  assert.equal(local.reported.length, 0);
+
+  for (const message of ['target', '']) {
+    const remote = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+    remote.app.external({ taskLink: { task: 'task-b', message } });
+    await remote.goPrimaryOnline();
+    assert.equal(remote.app.state.directoryStatus, 'ready');
+    assert.equal(remote.getDirectoryCalls(), 1);
+    assert.equal(remote.app.guestTarget, undefined);
+    assert.equal(remote.reported.length, 0);
+
+    await remote.goCrossAccountOnline();
+    assert.deepEqual(remote.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message });
+    assert.equal(remote.app.state.invitationRevision, 1);
+    assert.equal(remote.getDirectoryCalls(), 1);
+    assert.equal(remote.reported.length, 0);
+  }
 });

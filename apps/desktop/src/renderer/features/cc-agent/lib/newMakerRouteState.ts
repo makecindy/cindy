@@ -176,6 +176,7 @@ export function makeProjectNewMakerRouteState(target: {
   deviceName?: string | null;
   remoteHostId?: string | null;
   workingDir: string;
+  preserveWorkspaceIfSameDevice?: boolean;
   rememberDeviceWorkspace?: boolean;
 }): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
   workspaceTargetRequestSequence += 1;
@@ -203,6 +204,7 @@ export function makeProjectNewMakerRouteState(target: {
       ...(remoteHostId ? { remoteHostId } : {}),
       workingDir,
       explicitNoProject: false,
+      ...(target.preserveWorkspaceIfSameDevice === true ? { preserveWorkspaceIfSameDevice: true } : {}),
       ...(target.rememberDeviceWorkspace !== false ? { rememberDeviceWorkspace: true } : {}),
     },
   };

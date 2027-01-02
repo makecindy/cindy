@@ -3,7 +3,7 @@ import { act, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WindowGeometry } from '@/platform/windowGeometry';
-import { ResidentHomeListProvider, useSessionPaneLayout, useSessionSidebarToggleControl, useSessionSidebarWidthPreference, useSlidingSidebarColumn } from '@/session/ResidentHomeList';
+import { ResidentHomeList, ResidentHomeListProvider, useSessionPaneLayout, useSessionSidebarToggleControl, useSessionSidebarWidthPreference, useSlidingSidebarColumn } from '@/session/ResidentHomeList';
 import { MessageHistoryOverlay, RecentMessageHistories, RecentMessageHistoriesProvider } from '@/session/RecentMessageHistories';
 import { PaneBody, PaneRightAnchor, SessionPaneMotionProvider, useSessionPaneMotion, useSettledPaneWidth, type SessionPaneMotion } from '@/session/sessionPaneMotion';
 import { SessionSidebarToggle } from '@/session/SessionSidebarToggle';
@@ -38,6 +38,7 @@ const env = vi.hoisted(() => ({
   native: false,
   paneWidth: 560,
   styles: new Map<string, () => any>(),
+  listUpdates: null as boolean | null,
 }));
 
 vi.mock('react-native-reanimated', async () => {
@@ -146,7 +147,7 @@ vi.mock('@/session/sidebarTap', async () => {
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => env.reduceMotion }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ AnimationVisibilityProvider: ({ children }: any) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  RemoteSessionStoreSubscriptionGate: ({ children }: any) => children,
+  RemoteSessionStoreSubscriptionGate: ({ enabled, children }: any) => { env.listUpdates = enabled; return children; },
   remoteSessionStore: { releaseIdleMessageCaches: () => undefined },
 }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
@@ -386,6 +387,26 @@ describe('sliding the task sidebar', () => {
     expect(find('toggle')!.dataset.collapsed).toBe('true');
     await press();
     expect(find('toggle')!.dataset.collapsed).toBe('false');
+  });
+
+  it.each(['mid-slide', 'after the slide'])('keeps sliding while the list waits for the opening body, and lets it update again %s', async moment => {
+    const show = (yielding: boolean) => act(async () => root.render(<SessionPaneMotionProvider><RecentMessageHistoriesProvider>
+      <ResidentHomeListProvider><Page />
+        <ResidentHomeList focused column yielding={yielding} top={0} left={0} right={0}><button data-testid="row" /></ResidentHomeList>
+      </ResidentHomeListProvider>
+    </RecentMessageHistoriesProvider></SessionPaneMotionProvider>));
+    await show(true);
+    expect([!!find('row'), env.listUpdates]).toEqual([true, false]);
+    await press();
+    await moveTo(140);
+    if (moment === 'mid-slide') {
+      await show(false);
+      expect([motion.isSliding(), motion.edge.value, env.listUpdates]).toEqual([true, 140, true]);
+    }
+    await pressEcho();
+    await moveTo(OPEN);
+    if (moment === 'after the slide') await show(false);
+    expect([env.slides, committed, env.listUpdates]).toEqual([[0, OPEN], [OPEN], true]);
   });
 
   it('starts moving before the page re-renders for the tap, even when the button re-renders itself', async () => {

@@ -11,6 +11,7 @@ export interface RewindAuthority<S> {
   clearBoundary(): number | null;
   assertWriter(): void;
   assertRecipient(): void;
+  underway?(): void;
 }
 
 export interface RewindAnchor {
@@ -152,6 +153,7 @@ export async function commitGuardedRewind<S>(input: {
       revision = version;
       try { records.publish(record, pending(), assertTarget); }
       catch (error) { restoring = false; throw error; }
+      authority.underway?.();
     });
     if (workspace === undefined) {
       restored = true;
@@ -165,9 +167,9 @@ export async function commitGuardedRewind<S>(input: {
       assertTarget();
       if (dispatched) return;
       dispatched = true;
-      if (discard) return;
-      try { records.publish(record, pending(), assertTarget); }
+      try { if (!discard) records.publish(record, pending(), assertTarget); }
       catch (error) { dispatched = false; throw error; }
+      authority.underway?.();
     };
     if (workspace) {
       ids = await workspace.commit(beforeDispatch, check, () => {

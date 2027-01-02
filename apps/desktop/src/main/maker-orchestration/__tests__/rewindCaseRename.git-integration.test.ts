@@ -146,12 +146,13 @@ const targetRow = {
 };
 
 function queuePreviewQueries() {
-  dbState.selectQueue.push([targetRow], [], [targetRow]);
+  dbState.selectQueue.push([targetRow], [], [], [targetRow]);
 }
 
 function queueCommitQueries() {
   dbState.selectQueue.push(
     [targetRow],
+    [],
     [],
     [targetRow],
     [{ clearedAt: null }],

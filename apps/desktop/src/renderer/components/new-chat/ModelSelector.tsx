@@ -2,6 +2,7 @@ import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicat
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
+import { isAntigravityEngine, pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { compactModelDisplayName, listedSourceFolds, type CatalogModel } from '@cindy/model-providers';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
@@ -68,6 +69,7 @@ import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { ComposerEffortTrigger, type ComposerEffortShortcut } from './ComposerEffortTrigger';
+import { codexEffortDescription, hasCodexSubagentEffortDistinction } from './EffortQuickMenu';
 import { Select } from '@/components/ui/select';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
@@ -184,7 +186,9 @@ import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
-import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
+import { buildUnifiedRail, remoteAgentProviders, type UnifiedRowConfig } from './unifiedModelSelection';
+import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { remoteModelVersionMismatch } from '@cindy/maker-shared/agent-input-projection';
 import {
   collectRemoteProviderGroups,
   providerGroupMemberOfRoute,
@@ -242,6 +246,7 @@ import {
   visibleModelUnion,
   withEffectiveModelContextWindows,
   type ProviderView,
+  type UnifiedModelEntry,
 } from '@cindy/model-providers';
 import { compactEnglishEffortLabel } from '@cindy/maker-shared/agent-capabilities';
 import type { ModelAccessAccountTier } from '../../../shared/modelAccess';
@@ -510,13 +515,12 @@ function modelDisplayProvider(
 }
 
 function hostRoutedPluginEngineModelName(
-  providers: readonly ProviderView[],
+  provider: ProviderView,
   engine: PluginEngineChoice | null,
-  hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  const provider = providers.find((item) => item.id === hostProviderId);
-  if (!provider || !engine || !supportsPluginEngineHostProvider(
+  const hostProviderId = provider.id;
+  if (!engine || !supportsPluginEngineHostProvider(
     engine, hostProviderId, id => isHostModelXaiSubscription(id, provider),
   )) return undefined;
   if (hostProviderId.startsWith('byok-')) {
@@ -726,6 +730,7 @@ export interface RemoteAgentSelectorOptions {
 
 export interface FollowOption {
   active: boolean;
+  allowEffortChange?: boolean;
   label: string;
   detail?: string;
   badge?: string;
@@ -785,12 +790,19 @@ export interface ModelSelectorBaseProps {
   modelId: string;
   effort: Effort;
   onModelChange: (modelId: string) => void | boolean | Promise<void | boolean>;
+  onModelConfigure?: (modelId: string) => void | boolean | Promise<void | boolean>;
   onEffortChange: (
     effort: Effort,
     options?: EffortChangeOptions,
   ) => void | boolean | Promise<void | boolean>;
   currentProviderId?: string | null;
   onProviderChange?: (
+    providerId: string | null,
+    reconciledModelId?: string,
+    reconciledEffort?: Effort,
+    reconciledFast?: boolean | 'ultrafast',
+  ) => void | boolean | Promise<void | boolean>;
+  onProviderConfigure?: (
     providerId: string | null,
     reconciledModelId?: string,
     reconciledEffort?: Effort,
@@ -899,12 +911,20 @@ export interface ModelSelectorContentBaseProps {
   excludeSubscriptionDirect?: boolean;
   excludeChatBridgedCodex?: boolean;
   onDismiss?: () => void;
+  dismissGenerationRef?: React.RefObject<number>;
   actualRoute?: boolean;
   subscriptionTaskId?: string;
   taskStarted?: boolean;
   overlayContentClassName?: string;
   currentProviderId?: string | null;
   onProviderChange?: (
+    providerId: string | null,
+    reconciledModelId?: string,
+    reconciledEffort?: Effort,
+    reconciledFast?: boolean | 'ultrafast',
+  ) => void | boolean | Promise<void | boolean>;
+  onModelConfigure?: (modelId: string) => void | boolean | Promise<void | boolean>;
+  onProviderConfigure?: (
     providerId: string | null,
     reconciledModelId?: string,
     reconciledEffort?: Effort,
@@ -1067,6 +1087,7 @@ function ModelSelectorContentView({
   modelId,
   effort,
   onModelChange,
+  onModelConfigure,
   onEffortChange,
   fastMode = false,
   onFastModeChange,
@@ -1080,12 +1101,14 @@ function ModelSelectorContentView({
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
   onDismiss,
+  dismissGenerationRef,
   actualRoute = false,
   subscriptionTaskId,
   taskStarted = false,
   overlayContentClassName,
   currentProviderId: currentProviderIdProp,
   onProviderChange,
+  onProviderConfigure,
   onNavigateToProviders,
   followSession,
   configurationEnabled = true,
@@ -2046,6 +2069,35 @@ function ModelSelectorContentView({
     });
   }, [agentKind, cc.capabilities, codex.capabilities, pi.capabilities, currentModel, providers]);
 
+  const remoteClaudeSession = !!remoteAgent && actualRoute
+    && (sessionEngineFilter?.currentAgent ?? currentAgentKind) === 'claude-code';
+  const devices = remoteClaudeSession && pickerOpen ? readDeviceLinkDeviceList() : null;
+  const remoteWindowNoticeOf = remoteClaudeSession
+    ? (entry: UnifiedModelEntry, config: UnifiedRowConfig, rowDeviceId: string | null): ReactNode => {
+        if (config.agent !== 'claude-code') return undefined;
+        const capability = entry.capabilities['claude-code'];
+        if (!capability) return undefined;
+        const merged = sourceRoutes.hit(entry.providerId, capability.wireModelId);
+        const supplier = merged ? merged.candidate.agentDeviceId : rowDeviceId;
+        if (!supplier || supplier === homeDeviceId
+          || isProviderShareAgentDeviceId(supplier) || isScopedPeer(supplier)) return undefined;
+        const catalog = merged
+          ? smartRouting.sourceRouteRemoteCatalogs.get(modelCatalogKey(supplier, routingMode.sourceRouteCatalogHostId)!)
+          : supplier === deviceId ? remoteProviders : remoteDeviceCatalogs.get(supplier);
+        const verified = !catalog?.providerContinuity?.stale && capability.contextWindowVerified
+          && Number.isFinite(capability.contextWindow) && capability.contextWindow > 0;
+        if (verified) return undefined;
+        const versions = remoteModelVersionMismatch(devices, homeDeviceId, supplier);
+        return (
+          <>
+            <span>{t('newChat.modelSelector.unified.windowUnverified')}</span>
+            {versions && ' · '}
+            {versions && <span>{t('chat.errorBanner.remoteModelVersions', versions)}</span>}
+          </>
+        );
+      }
+    : undefined;
+
   const effortMeta = useMemo(() => {
     const levels =
       currentAgentKind === 'claude-code'
@@ -2388,15 +2440,17 @@ function ModelSelectorContentView({
     const reconciledEffort =
       effortOverride ??
       (selectedModel ? (rowEffortOf(providerId, selectedModel) ?? '') : undefined);
+    const writeProvider = dismiss ? onProviderChange : (onProviderConfigure ?? onProviderChange);
+    const writeModel = dismiss ? onModelChange : (onModelConfigure ?? onModelChange);
     if (isSelectedRow(providerId, id)) {
       let reselectApplied: void | boolean | Promise<void | boolean> = undefined;
       if (reselectEmitsChange) {
         if (sections && providerId) {
           reselectApplied = fastOverride !== undefined
-            ? onProviderChange?.(providerId, id, reconciledEffort, fastOverride)
-            : onProviderChange?.(providerId, id, reconciledEffort);
+            ? writeProvider?.(providerId, id, reconciledEffort, fastOverride)
+            : writeProvider?.(providerId, id, reconciledEffort);
         } else {
-          reselectApplied = onModelChange(id);
+          reselectApplied = writeModel(id);
         }
       }
       dismissAfterSelection();
@@ -2405,12 +2459,12 @@ function ModelSelectorContentView({
     if (sections && providerId) {
       const applied =
         fastOverride !== undefined
-          ? onProviderChange?.(providerId, id, reconciledEffort, fastOverride)
-          : onProviderChange?.(providerId, id, reconciledEffort);
+          ? writeProvider?.(providerId, id, reconciledEffort, fastOverride)
+          : writeProvider?.(providerId, id, reconciledEffort);
       dismissAfterSelection();
       return applied;
     }
-    const applied = onModelChange(id);
+    const applied = writeModel(id);
     dismissAfterSelection();
     return applied;
   };
@@ -2479,16 +2533,20 @@ function ModelSelectorContentView({
       }
       return true;
     }
+    const dismissGeneration = dismissGenerationRef?.current;
     const applied = await runLiveWrite(async () => {
-      if (onProviderChange) {
-        return onProviderChange(args.providerId, args.wireModelId, args.effort ?? '', args.config.fast);
+      const providerWriter =
+        args.dismiss === false ? (onProviderConfigure ?? onProviderChange) : onProviderChange;
+      if (providerWriter) {
+        return providerWriter(args.providerId, args.wireModelId, args.effort ?? '', args.config.fast);
       }
-      if ((await onModelChange(args.wireModelId)) === false) return false;
+      const modelWriter = args.dismiss === false ? (onModelConfigure ?? onModelChange) : onModelChange;
+      if ((await modelWriter(args.wireModelId)) === false) return false;
       return applyLiveRowConfig(args.effort, args.config.fast);
     });
     if (!applied) return false;
     onSessionFavoriteAnchorChange?.(anchor);
-    if (args.dismiss !== false) {
+    if (args.dismiss !== false && (!dismissGenerationRef || dismissGenerationRef.current === dismissGeneration)) {
       closeOptionsPanel();
       onDismiss?.();
     }
@@ -3587,6 +3645,7 @@ function ModelSelectorContentView({
                 }
               : {})}
             deviceId={deviceId}
+            {...(remoteWindowNoticeOf ? { rowNoticeOf: remoteWindowNoticeOf } : {})}
             providerUsage={providerUsageScope}
             providerGroupUsage={providerGroupUsage}
             routeUsageMember={remoteAgent ? homeSourceRoutes.usageMember : sourceRoutes.usageMember}
@@ -3619,7 +3678,7 @@ function ModelSelectorContentView({
               : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
-            selected={followSession?.active || pluginModels?.active
+            selected={(followSession?.active && !followSession.allowEffortChange) || pluginModels?.active
               || (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
               || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
               || effectivePluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
@@ -4306,6 +4365,7 @@ export function ModelSelector({
   onReconnectSource,
   effort,
   onModelChange,
+  onModelConfigure,
   onEffortChange,
   fastMode,
   onFastModeChange,
@@ -4372,6 +4432,7 @@ export function ModelSelector({
   subscriptionTaskId,
   taskStarted = false,
   onProviderChange,
+  onProviderConfigure,
   onNavigateToProviders,
   agentSwitch,
 }: ModelSelectorProps) {
@@ -4493,6 +4554,7 @@ export function ModelSelector({
   useEffect(() => {
     if (!openRequest || consumedOpenRequest.current === openRequest || disabled) return;
     consumedOpenRequest.current = openRequest;
+    dismissGenerationRef.current += 1;
     handleOpenChange(true);
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, disabled, handleOpenChange, onOpenRequestConsumed]);
@@ -4530,7 +4592,7 @@ export function ModelSelector({
 
   const contentSessionEngineFilter = useMemo(() => {
     if (!sessionEngineFilter) return undefined;
-    const { onCrossEngineSelect } = sessionEngineFilter;
+    const { onCrossEngineSelect, onCrossEngineConfigure } = sessionEngineFilter;
     const switchEngine = async (
       args: Parameters<typeof onCrossEngineSelect>[0],
       configuring: boolean,
@@ -4538,7 +4600,9 @@ export function ModelSelector({
       const dismissGeneration = dismissGenerationRef.current;
       setKeepOpenForAgentSwitch(true);
       try {
-        const applied = await onCrossEngineSelect(args);
+        const applied = await (configuring && onCrossEngineConfigure
+          ? onCrossEngineConfigure(args)
+          : onCrossEngineSelect(args));
         if (dismissGenerationRef.current === dismissGeneration) {
           setOpenWithoutAutoRefresh(configuring || applied === false);
         }
@@ -5148,7 +5212,7 @@ export function ModelSelector({
   const resolveTriggerSpeed = (
     engine: PluginEngineChoice | null | undefined, providerId: string, modelId: string, requested: unknown,
   ) => !pluginEngineHostProviderIdFromProviderId(providerId) && resolvePluginEngineFastMode(engine, modelId, requested);
-  const triggerEngine: {
+  const selectedTriggerEngine: {
     name: string;
     engine: PluginEngineChoice | null;
     iconDataUrl?: string;
@@ -5201,6 +5265,22 @@ export function ModelSelector({
             && resolveTriggerSpeed(engine, active.providerId, active.modelId, active.fastMode),
         };
       })();
+  const triggerHostProviderId = pluginEngineHostProviderIdFromProviderId(selectedTriggerEngine?.providerId);
+  const hostProvider = triggerHostProviderId ? providers.find(item => item.id === triggerHostProviderId) : undefined;
+  const routedHarness = triggerHostProviderId && !triggerHostProviderId.startsWith('byok-')
+    && !deviceId && !pluginEngineSession?.agentDeviceId && !activeRouteBadgeName
+    && selectedTriggerEngine?.engine && !selectedTriggerEngine.engine.deviceId
+    && isAntigravityEngine(selectedTriggerEngine.engine)
+    && (!hostProvider || (hostProvider.source === 'user' && !hostProvider.auth.native && hostProvider.access?.kind !== 'subscription'))
+      ? selectedTriggerEngine.engine : null;
+  const routedSourceName = routedHarness && hostProvider?.name.trim() ? providerDisplayName(hostProvider, t) : null;
+  const triggerEngine = routedHarness && selectedTriggerEngine
+    ? {
+        ...selectedTriggerEngine,
+        name: [pluginEngineHarnessName(routedHarness), routedSourceName].filter(Boolean).join(' · '),
+        iconDataUrl: pluginEngineHarnessIconDataUrl(routedHarness),
+      }
+    : selectedTriggerEngine;
   const triggerEngineEffortLabel = triggerEngine?.effort
     ? modelCompactEffortLabel(resolvedTranslationLanguage(i18n), t, null, triggerEngine.effort)
     : null;
@@ -5209,9 +5289,8 @@ export function ModelSelector({
     : null;
   const triggerEngineSpeedLabel = triggerEngine?.fastMode ? pluginEngineSpeedLabel(triggerEngine.fastMode) : null;
   const shownTriggerFast = triggerEngine ? triggerEngine.fastMode : triggerFastOn;
-  const triggerHostProviderId = pluginEngineHostProviderIdFromProviderId(triggerEngine?.providerId);
-  const hostModelName = triggerEngine && triggerHostProviderId
-    ? hostRoutedPluginEngineModelName(providers, triggerEngine.engine, triggerHostProviderId, triggerEngine.modelId)
+  const hostModelName = triggerEngine && hostProvider
+    ? hostRoutedPluginEngineModelName(hostProvider, triggerEngine.engine, triggerEngine.modelId)
     : undefined;
   const fallbackSessionModelName = !triggerEngine?.engine && !triggerEngine?.pending
     ? (pluginEngineSession?.modelName ?? null)
@@ -5643,7 +5722,7 @@ export function ModelSelector({
       const speedShown = (speedRow?.speeds?.length ?? 0) > 1;
       const shortcutLabel = triggerEngineEffortLabel ?? (speedShown ? pluginEngineSpeedLabel(triggerEngine.fastMode) : null);
       if (!shortcutLabel) return null;
-      const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelect;
+      const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelectConfigure ?? pluginEngines?.onSelect;
       if (!row || (row.efforts.length < (effortField ? 1 : 2) && !speedShown) || !(session || adjust)) return null;
       const modelId = triggerEngine.modelId;
       const providerId = byokEffort ? triggerEngine.providerId : engine.providerId;
@@ -5665,7 +5744,9 @@ export function ModelSelector({
         onEffortChange: (value: Effort) => {
           if (!isPluginEngineEffort(value)) return false;
           if (session) {
-            return session.onSelectEffort ? session.onSelectEffort(value) : session.onSelectModel(modelId, value);
+            return session.onSelectEffort
+              ? session.onSelectEffort(value)
+              : (session.onSelectModelConfigure ?? session.onSelectModel)(modelId, value);
           }
           const verifiedRoute = attachedDraftRoute();
           if (pluginEngines?.onSelectEffort) {
@@ -5691,8 +5772,9 @@ export function ModelSelector({
         },
         speed: pluginEngineQuickSpeed(speedRow, triggerEngine.fastMode, (fastMode) => {
           if (session) {
-            return session.onSelectSpeed ? session.onSelectSpeed(fastMode)
-              : session.onSelectModel(modelId, triggerEngine.effort ?? undefined, fastMode);
+            return session.onSelectSpeed
+              ? session.onSelectSpeed(fastMode)
+              : (session.onSelectModelConfigure ?? session.onSelectModel)(modelId, triggerEngine.effort ?? undefined, fastMode);
           }
           if (pluginEngines?.onSelectSpeed) return pluginEngines.onSelectSpeed(fastMode);
           const effort = pluginEngines?.active?.effort;
@@ -5746,6 +5828,11 @@ export function ModelSelector({
       recommended: triggerProviderModel?.defaultEffort ?? null,
       labelOf,
       compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, currentModel, value, effortMeta.get(value)),
+      ...(hasCodexSubagentEffortDistinction(currentAgentKind, shortcutEfforts)
+        ? {
+            descriptionOf: (value: Effort) => codexEffortDescription(t, currentAgentKind, shortcutEfforts, value),
+          }
+        : {}),
       onEffortChange: (level: Effort) => onEffortChange(level),
       speed: shortcutSpeedCapable && onFastModeChange
         ? {
@@ -5993,7 +6080,7 @@ export function ModelSelector({
               />
             )}
           </span>
-          {!engineIconOnly && !isCompactToolbar && !triggerEngineKnownModelName && (
+          {!engineIconOnly && (routedSourceName || (!isCompactToolbar && !triggerEngineKnownModelName)) && (
             <>
               <span
                 className={cn(
@@ -6001,7 +6088,7 @@ export function ModelSelector({
                   isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
                 )}
               >
-                {triggerEngine.name}
+                {routedSourceName ?? triggerEngine.name}
               </span>
               <span
                 className={cn(
@@ -6454,6 +6541,7 @@ export function ModelSelector({
       modelId={modelId}
       effort={effort}
       onModelChange={onModelChange}
+      onModelConfigure={onModelConfigure}
       onEffortChange={onEffortChange}
       fastMode={fastMode}
       onFastModeChange={onFastModeChange}
@@ -6468,11 +6556,13 @@ export function ModelSelector({
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}
       onDismiss={() => setOpenWithoutAutoRefresh(false)}
+      dismissGenerationRef={dismissGenerationRef}
       actualRoute={actualRoute}
       subscriptionTaskId={subscriptionTaskId}
       taskStarted={taskStarted}
       currentProviderId={currentProviderId}
       onProviderChange={onProviderChange}
+      onProviderConfigure={onProviderConfigure}
       onNavigateToProviders={onNavigateToProviders}
       configurationEnabled={configurationEnabled}
       revealSelectedConfig={revealConfigRequest}
@@ -6510,6 +6600,7 @@ export function ModelSelector({
         fallbackOption
           ? {
               active: fallbackOption.active,
+              allowEffortChange: fallbackOption.allowEffortChange,
               label: fallbackOption.label,
               ...(followDetail ? { detail: followDetail } : {}),
               onFollow: fallbackOption.onSelect,

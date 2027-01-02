@@ -18,6 +18,7 @@ import { resolveDefaultScheduleRouteFromProviders } from '../../../../desktop/sr
 import { listPluginEngineViewsForAdmission } from '../../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { readAtResourceRootGrants } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { importJob } from '../../../../desktop/src/main/session-import/executor.js';
+import type { OriginalSessionsPorts } from '../../../../desktop/src/main/session-import/originalSessionsCore.js';
 import { importExecution, type ImportRuntime } from '../../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { createSessionImportRuntimeCore } from '../../../../desktop/src/main/session-import/sessionImportRuntimeCore.js';
 import { SESSION_IMPORT_KEY_RE, type ImportJobView, type SourceAdapter } from '../../../../desktop/src/main/session-import/types.js';
@@ -45,6 +46,7 @@ interface Ports extends Pick<ImportRuntime, 'sessionCreated' | 'sendProgress'> {
   profileHoldReason(): unknown;
   profileHoldGeneration(): number;
   pinImport(profile: string): ProjectOperationResource;
+  maker: OriginalSessionsPorts['maker'];
   listProviders(): Promise<ProviderView[]>;
   codexAuthInjection(): Parameters<typeof codexImportedThreadModelProviderId>[0]['codexAuthInjection'];
 }
@@ -284,6 +286,10 @@ export function createHostSessionImportRuntime(ports: Ports) {
     },
   }, probeEntry, profile, ports.sources);
 
+  const originals: OriginalSessionsPorts = {
+    maker: () => ports.maker(), engines: (...args) => listPluginEngineViewsForAdmission(...args),
+  };
+
   async function run<T>(action: Action, task: () => Promise<T>) {
     const value = await actions.run(action, task);
     action.origin.reply();
@@ -310,6 +316,12 @@ export function createHostSessionImportRuntime(ports: Ports) {
       if (!job || job.status !== 'running') return false;
       ownerOf(job, origin);
       return run({ origin, cancelling: job }, () => imports.cancel(id));
+    },
+    async listOriginal(ctx: HostIpcHandlerContext, input: { providerId: string; cwd?: string }) {
+      return run({ origin: capture(ports, ctx) }, () => imports.listOriginal(originals, input));
+    },
+    async openOriginal(ctx: HostIpcHandlerContext, input: { providerId: string; id: string }) {
+      return run({ origin: capture(ports, ctx) }, () => imports.openOriginal(originals, input));
     },
     async relocate(ctx: HostIpcHandlerContext, id: string, directory: string) {
       const origin = capture(ports, ctx, directory, id);

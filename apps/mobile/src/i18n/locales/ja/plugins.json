@@ -195,6 +195,8 @@
   "mailAttaching": "添付ファイルを追加中…",
   "mailAttachFailed": "添付ファイルを追加できませんでした。接続を確認して再試行してください。",
   "mailAttachTooLarge": "添付ファイルは1件につき16 MB以下にしてください。",
+  "mailBodyTooLong": "本文が文字数の上限を超えています。短くしてから送信してください。",
+  "mailBodyInvalidCharacter": "本文に未対応の制御文字が含まれています。削除してから送信してください。",
   "mailRemoveAttachment": "{{name}} を削除",
   "management": {
     "checkResult": "結果を確認",

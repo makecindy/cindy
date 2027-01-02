@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { Transform } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createResponsesCustomToolFunctionAdapter } from '@cindy/model-compat';
 import {
   createAnthropicCompatProxy,
   isFetchBlockedPort,
@@ -4374,6 +4375,96 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     }]);
     expect(disconnects[0]?.lastChunkAt).toBeGreaterThanOrEqual(beforeSecond);
     expect(disconnects[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it.each([
+    { mode: 'arguments' as const, label: '持续发参数 delta' },
+    { mode: 'keepalive' as const, label: '只发保活' },
+    { mode: 'silent' as const, label: '完全停发' },
+  ])('断开日志报出 exec 参数是否仍在产出 ($label)', async ({ mode }) => {
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    let sawAbort!: () => void;
+    const upstreamAborted = new Promise<void>((resolve) => { sawAbort = resolve; });
+    const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
+    const created = 'event: response.created\ndata: {"type":"response.created","response":{"id":"resp-1"}}\n\n';
+    const delta = '{"input":"text(1)"}';
+    let added = '';
+    let extra = '';
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const request = JSON.parse(body) as { tools?: Array<{ name?: string }> };
+      const name = request.tools?.[0]?.name ?? '';
+      added = `event: response.output_item.added\ndata: ${JSON.stringify({
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { id: 'fc_exec_1', type: 'function_call', call_id: 'call-1', name, arguments: '' },
+      })}\n\n`;
+      if (mode === 'arguments') {
+        extra = `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({
+          type: 'response.function_call_arguments.delta',
+          output_index: 0,
+          item_id: 'fc_exec_1',
+          delta,
+        })}\n\n`;
+      } else if (mode === 'keepalive') {
+        extra = 'event: ping\ndata: {"type":"ping"}\n\n';
+      }
+      res.write(created);
+      res.write(added);
+      if (extra) res.write(extra);
+      res.on('close', () => sawAbort());
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [(body, ctx) => adapter.adaptRequest(body, ctx.reqId)],
+      transformResponse: (ctx) => adapter.createResponseTransform(ctx.reqId, {
+        contentType: ctx.responseHeaders['content-type'] ?? '',
+        contentEncoding: ctx.responseHeaders['content-encoding'] ?? '',
+      }),
+      logger: {
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
+    });
+
+    const controller = new AbortController();
+    const res = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'test-model',
+        tools: [{ type: 'custom', name: 'exec' }],
+        input: [],
+      }),
+      signal: controller.signal,
+    });
+    expect(res.status).toBe(200);
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    let received = '';
+    const marker = mode === 'arguments' ? 'text(1)' : mode === 'keepalive' ? '"ping"' : '';
+    const deadline = AbortSignal.timeout(2_000);
+    const deadlineReached = new Promise<null>((resolve) => {
+      deadline.addEventListener('abort', () => resolve(null));
+    });
+    while (!received.includes('response.output_item.added') || (marker && !received.includes(marker))) {
+      const next = await Promise.race([reader.read(), deadlineReached]);
+      if (!next || next.done) break;
+      received += Buffer.from(next.value).toString('utf8');
+    }
+    controller.abort();
+    await upstreamAborted;
+
+    const disconnect = disconnects[0];
+    expect(disconnect).toBeDefined();
+    if (mode === 'arguments') {
+      expect(disconnect?.execArgumentBytes).toBe(Buffer.byteLength(delta, 'utf8'));
+      expect(disconnect?.lastExecArgumentDeltaAt).toEqual(expect.any(Number));
+    } else {
+      expect(disconnect?.execArgumentBytes).toBe(0);
+      expect(disconnect?.lastExecArgumentDeltaAt).toBeNull();
+    }
   });
 
   it.each([

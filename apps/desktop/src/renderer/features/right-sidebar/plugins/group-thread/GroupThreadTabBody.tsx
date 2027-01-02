@@ -35,6 +35,7 @@ import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { GroupMaskProvider } from '@/features/bots/GroupMaskProvider';
 import { ChatThreadPanel, type BotGroupSharedReplies } from '@/features/bots/ChatThreadPanel';
 import { BotGroupViewSessionContext } from '@/features/bots/botGroupViewSessionContext';
+import { GroupPluginTopicTab, useGroupPluginSummary } from '@/features/bots/GroupPluginShare';
 import { ChatThreadListPanel } from '@/features/bots/ChatThreadListPanel';
 import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from '../../../../../shared/botGroupChat';
 import { closeTab } from '../../store';
@@ -336,6 +337,9 @@ export function GroupThreadTabBody({
   );
 
   const [resolvedRoot, setResolvedRoot] = useState<BotGroupMessageView | null>(null);
+  const rootSummary = useGroupPluginSummary(
+    resolvedRoot?.authorKind === 'user' && !resolvedRoot.deleted && !resolvedRoot.title?.trim() ? resolvedRoot.content : '',
+  );
   const handleRootResolved = useCallback((root: BotGroupMessageView) => {
     setResolvedRoot(root);
   }, []);
@@ -344,7 +348,7 @@ export function GroupThreadTabBody({
     if (!resolvedRoot || resolvedRoot.id !== state.rootId) return;
     const summary = group?.threads?.find((item) => item.rootId === state.rootId);
     const nextTitle = formatGroupThreadTabTitle({
-      root: resolvedRoot,
+      root: rootSummary ? { ...resolvedRoot, content: rootSummary } : resolvedRoot,
       summary,
       members: group?.members,
       t,
@@ -352,15 +356,23 @@ export function GroupThreadTabBody({
     if (nextTitle && nextTitle !== state.title) {
       ctx.patchState({ title: nextTitle });
     }
-  }, [ctx, group?.members, group?.threads, resolvedRoot, state.rootId, state.title, t]);
+  }, [ctx, group?.members, group?.threads, resolvedRoot, rootSummary, state.rootId, state.title, t]);
 
-  const focus = useMemo(
-    () =>
-      state.focusMessageId && state.focusNonce
-        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce }
-        : null,
-    [state.focusMessageId, state.focusNonce, state.focusMentionNonce],
-  );
+  const [locatedInPanel, setLocatedInPanel] = useState<number>();
+  const { focusMessageId, focusNonce, focusMentionNonce, consumedFocusNonce } = state;
+  const focus = useMemo(() => {
+    if (!focusMessageId || !focusNonce) return null;
+    if (consumedFocusNonce === focusNonce && locatedInPanel !== focusNonce) return null;
+    return {
+      messageId: focusMessageId,
+      nonce: focusNonce,
+      personalMention: focusMentionNonce === focusNonce,
+      onLocated: () => {
+        setLocatedInPanel(focusNonce);
+        ctx.patchState({ consumedFocusNonce: focusNonce });
+      },
+    };
+  }, [ctx, locatedInPanel, focusMessageId, focusNonce, focusMentionNonce, consumedFocusNonce]);
 
   if (!groupId || !state.rootId) {
     return (
@@ -421,7 +433,7 @@ export function GroupThreadTabBody({
   if (isSidebarWindow()) {
     return (
       <MemoryRouter initialEntries={[`/bots/groups/${encodeURIComponent(group.id)}`]}>
-        {content}
+        <GroupPluginTopicTab.Provider value={ctx.tabId}>{content}</GroupPluginTopicTab.Provider>
       </MemoryRouter>
     );
   }

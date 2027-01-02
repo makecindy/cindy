@@ -19,6 +19,7 @@ import type {
 } from '../../../desktop/src/shared/modelPriceOverride.js';
 import type { ModelPriceQuote } from '../../../desktop/src/shared/regionalMoney.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import { supportsRemoteProviderInvocation } from '../../../desktop/src/shared/piGoogleAiUltra.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import {
@@ -43,7 +44,7 @@ import {
 } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import {
   getCustomProvider,
-  updateCustomProvider,
+  renameCustomProvider,
 } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import {
   readModelCatalogOverrides,
@@ -960,9 +961,16 @@ export function makerModelSettingsIpcBindings(
         await requirePriceTargetModel(target);
         assertCanWrite(ownerScope, 'active account changed before persisting price override');
         try {
+          const existing = readPriceView(target);
+          const existingCurrency =
+            existing.override?.currency ?? existing.effective?.currency ?? existing.reference?.currency;
+          const preservedTimeOfUse =
+            existing.timeOfUseSchedule && existing.override?.timeOfUse && existingCurrency === desired.currency
+              ? existing.override.timeOfUse
+              : undefined;
           setModelPriceOverride(
             target,
-            desired,
+            preservedTimeOfUse ? { ...desired, timeOfUse: preservedTimeOfUse } : desired,
             getActiveCatalog().modelRegistry,
             displayPricingProvider(target.providerId),
           );
@@ -1066,7 +1074,7 @@ export function makerModelSettingsIpcBindings(
           requestedOwner.ownerGeneration,
           'active account changed before persisting provider order',
         );
-        const catalogIds = new Set(deps.listProviderIds());
+        const catalogIds = new Set([...deps.listProviderIds(), ...deps.getSelectableCatalog().providers.map(provider => provider.id)]);
         const requestedIds = ids as string[];
         if (requestedIds.some((id) => !catalogIds.has(id))) {
           throwIpcError('INVALID_PARAMS', 'providerIds must belong to the current provider catalog');
@@ -1125,6 +1133,11 @@ export function makerModelSettingsIpcBindings(
             assertCanWrite(ownerScope, 'active account changed before persisting provider presentation');
             assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
           };
+          const isSameRequestedOwner = () =>
+            !isAppSessionBoundaryPending()
+            && activeOwnerScopeKey() === ownerScope
+            && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
+            && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
           if (provider.source === 'builtin') {
             await setProviderPresentation(providerId, { name }, { assertWritable: assertPresentationWritable });
           } else {
@@ -1146,15 +1159,11 @@ export function makerModelSettingsIpcBindings(
             if (name && current.name !== name) {
               try {
                 assertPresentationWritable();
-                if (!(await updateCustomProvider(id, { ...current, name }, Date.now(), { assertWritable: assertPresentationWritable }))) {
+                if (!(await renameCustomProvider(id, name, Date.now(), { assertWritable: assertPresentationWritable }))) {
                   throwIpcError('NOT_FOUND', 'Provider not found');
                 }
               } catch (error) {
-                if (
-                  !deps.isProfileHeld()
-                  && !isAppSessionBoundaryPending()
-                  && activeOwnerScopeKey() === ownerScope
-                ) {
+                if (!deps.isProfileHeld() && isSameRequestedOwner()) {
                   if (icon !== undefined) {
                     await setProviderConnectionIcon(
                       providerId,
@@ -1165,11 +1174,7 @@ export function makerModelSettingsIpcBindings(
                 }
                 throw error;
               }
-              const sameOwnerAfterCommit =
-                !isAppSessionBoundaryPending()
-                && activeOwnerScopeKey() === ownerScope
-                && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
-                && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
+              const sameOwnerAfterCommit = isSameRequestedOwner();
               if (sameOwnerAfterCommit && !deps.isProfileHeld() && provider.auth?.method === 'oauth') {
                 await setProviderPresentation(
                   providerId,
@@ -1239,6 +1244,9 @@ export function makerModelSettingsIpcBindings(
       if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
       if (provider.subscriptionPoolAlias) {
         throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
+      }
+      if (value.enabled && !supportsRemoteProviderInvocation(provider.id)) {
+        throwIpcError('PRECONDITION_FAILED', 'provider does not support remote access');
       }
       try {
         await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);

@@ -180,6 +180,7 @@ async function createAttachmentFixture(t: TestContext, sources: readonly SourceA
     homeDir: home,
     sources,
     admission: () => state.active ? lease : null,
+    maker: () => null,
     hostWriteRefusal: () => state.refusal || (state.held ? 'held' : null),
     profileHoldReason: () => state.held ? 'held' : null,
     profileHoldGeneration: () => state.generation,

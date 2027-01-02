@@ -232,7 +232,7 @@ test('member budget and token limits come from this share and member only', asyn
   assert.equal((await port.insights(peer, request)).memberBudget?.recommendedModel, null);
 });
 
-test('owner group quota projects local and remote accounts but never reads a shared route', async t => {
+test('owner group quota skips shared routes when the reshare reader is absent', async t => {
   const { lifecycle, port, visibility, calls, group } = setup(t);
   await lifecycle.start();
   group.push(route('local', 'local'), route('device', 'other'), route('share', 'foreign'),
@@ -250,6 +250,45 @@ test('owner group quota projects local and remote accounts but never reads a sha
   assert.equal(result.usage?.parties.filter(entry => entry.isYou).length, 1);
   await port.insights(peer, request);
   assert.equal(calls.length, 4);
+});
+
+test('an approved reshare reads only the local provider and rechecks permission at delivery', async t => {
+  const { lifecycle, port, visibility, group, calls, data } = setup(t);
+  await lifecycle.start();
+  await visibility.set(provider, { quota: true, usage: true }, () => {});
+  group.push(route('device', 'other'), route('share', 'foreign'));
+  const reshare = { version: 1, includeUsage: false, reshareKey: 'ab'.repeat(16) };
+  await assert.rejects(port.insights(peer, reshare), /PERMISSION_DENIED/);
+  data.reshareAllows = (controller, key) => controller === peer && key === reshare.reshareKey;
+  await assert.rejects(port.insights(peer, { ...reshare, reshareKey: 'cd'.repeat(16) }), /PERMISSION_DENIED/);
+  assert.deepEqual(calls, []);
+  const result = await port.insights(peer, reshare);
+  assert.deepEqual(calls, ['account/' + provider]);
+  assert.equal(result.quota?.accounts.length, 1);
+  assert.equal(result.usage, null);
+  assert.equal('memberBudget' in result || 'memberTokenLimit' in result, false);
+  assert.equal(port.insightsCurrent(peer, result), true);
+  data.reshareAllows = () => false;
+  assert.equal(port.insightsCurrent(peer, result), false);
+});
+
+test('group quota passes only the authorized viewer to the shared route', async t => {
+  const { lifecycle, port, visibility, group, data } = setup(t);
+  const reads: unknown[] = [];
+  data.quota.readReshare = async (device, viewer) => {
+    reads.push([device, viewer]);
+    return {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: 7, windows: [], balance: null }] },
+    };
+  };
+  await lifecycle.start();
+  await visibility.set(provider, { quota: true }, () => {});
+  group.push({ ...route('share', 'foreign'), agentDeviceId: 'share:foreign' });
+  const result = await port.insights(peer, request);
+  assert.deepEqual(reads, [['share:foreign', { shareId: 'id-one', memberId: member }]]);
+  assert.equal(result.quota?.accounts[0]?.updatedAt, 7);
+  assert.doesNotMatch(JSON.stringify(result.quota), /foreign|id-one|member-one/);
 });
 
 test('the original group cannot become a ready quota after its configuration changes', async t => {

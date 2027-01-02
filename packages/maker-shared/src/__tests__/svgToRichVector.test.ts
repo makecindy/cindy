@@ -221,6 +221,23 @@ describe('svgToRichVector — samples models draw', () => {
     expect(svgToRichVector(source('stop-color="#FFD54F" stop-opacity="0"'))).toEqual({ ok: false, reason: 'no-shapes' });
   });
 
+  it('weights gradient colors by percentage stop opacity', () => {
+    const result = converted(
+      '<svg viewBox="0 0 10 10"><linearGradient id="g"><stop stop-color="red" stop-opacity="0%"/>' +
+      '<stop offset="1" stop-color="blue"/></linearGradient><rect width="10" height="10" fill="url(#g)"/></svg>',
+    );
+    expect(result.shapes[0]).toMatchObject({ fill: '#0000ff', fillOpacity: 0.5 });
+    expectSurvivesRichVector(result);
+  });
+
+  it('combines inline percentage stop opacity with color alpha and fill opacity', () => {
+    const result = converted(
+      '<svg viewBox="0 0 10 10"><radialGradient id="g"><stop style="stop-color:rgba(255,0,0,0.5);stop-opacity:50%"/>' +
+      '</radialGradient><circle cx="5" cy="5" r="4" fill="url(#g)" fill-opacity="50%"/></svg>',
+    );
+    expect(result.shapes[0]).toMatchObject({ fill: '#ff0000', fillOpacity: 0.125 });
+  });
+
   it('folds dash offsets of any sign into an even dash list', () => {
     const dashes = (attrs: string) =>
       converted(`<svg viewBox="0 0 10 10"><line x1="0" y1="5" x2="10" y2="5" stroke="#000" ${attrs}/></svg>`).shapes[0].strokeDasharray;

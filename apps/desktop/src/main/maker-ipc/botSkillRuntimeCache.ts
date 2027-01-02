@@ -1,7 +1,8 @@
-import { promises as fs, watch, type FSWatcher } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import { platform } from 'node:os';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
+import { isPathWatchLive, watchPath, type PathWatcher } from '../pathWatch.js';
 
 const log = createLogger('maker-ipc:bot-skill-runtime-cache');
 const WATCHER_CLOSE_TIMEOUT_MS = 2_000;
@@ -14,14 +15,14 @@ type Projection = {
 type SkillDirectories = {
   pending: Set<string>;
   indirect: Set<string>;
-  files: Map<string, { inode?: string; watcher: FSWatcher }>;
+  files: Map<string, { inode?: string; watcher: PathWatcher }>;
   watchFile: (folder: string, file: string, inode: string) => void;
 };
 type Entry = {
   revision: number;
   loadedRevision: number;
   stamp: string;
-  watchers: FSWatcher[];
+  watchers: PathWatcher[];
   directories?: SkillDirectories;
   value?: Projection;
   loading?: Promise<Projection>;
@@ -37,7 +38,7 @@ export function invalidateBotSkillRuntime(root: string): void {
   }
 }
 
-function openWatchers(entry: Entry): FSWatcher[] {
+function openWatchers(entry: Entry): PathWatcher[] {
   return [...entry.watchers, ...[...(entry.directories?.files.values() ?? [])].map(file => file.watcher)];
 }
 
@@ -54,7 +55,7 @@ function discard(root: string, entry: Entry) {
   entry.revision++;
 }
 
-function waitForWatcherClose(watcher: FSWatcher): Promise<boolean> {
+function waitForWatcherClose(watcher: PathWatcher): Promise<boolean> {
   return new Promise(resolve => {
     const timeout = setTimeout(() => {
       watcher.off('close', onClose);
@@ -100,7 +101,7 @@ async function watchSkillSource(entry: Entry, root: string, shelves: string[]) {
     closeWatchers(entry);
   };
   const listen = (folder: string, recursive: boolean, changed: (name: string | null) => void) => {
-    const watcher = watch(folder, { persistent: false, recursive }, (_event, name) => {
+    const watcher = watchPath(folder, { persistent: false, recursive }, (_event, name) => {
       if (live()) changed(name);
     });
     watchers.push(watcher.on('error', reset));
@@ -111,7 +112,7 @@ async function watchSkillSource(entry: Entry, root: string, shelves: string[]) {
   const watchFile = (folder: string, file: string, inode: string) => {
     const previous = files.get(file);
     if (previous?.inode === inode) return;
-    const watcher = watch(file, { persistent: false }, event => {
+    const watcher = watchPath(file, { persistent: false }, event => {
       const current = files.get(file);
       if (current?.watcher !== watcher) return;
       if (event === 'rename') current.inode = undefined;
@@ -225,7 +226,7 @@ export async function cachedBotSkillRuntime(root: string, build: () => Promise<P
   }
   const current = entry;
   if (current.loading) return structuredClone(await current.loading);
-  if (current.watchers.length && !current.directories?.indirect.size && current.value && current.loadedRevision === current.revision) {
+  if (current.watchers.length && current.watchers.every(isPathWatchLive) && !current.directories?.indirect.size && current.value && current.loadedRevision === current.revision) {
     const artifacts = current.value.artifacts ?? (current.value.pluginRoot === root ? [] : [
       path.join(current.value.pluginRoot, 'catalog.jsonl'), current.value.skills[0].filePath,
       path.join(current.value.pluginRoot, '.claude-plugin', 'plugin.json'),

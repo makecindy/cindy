@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "agent-power-notice:request",
+  "row": "| `agent-power-notice:request` | invoke | B（本机供电不足时在桌面窗口提示 Agent 已放慢，并由窗口里的用户恢复原速） | 两次快照都未注册（按需注册或未走到） | 0 | `resource-governor/ipc.desktop.ts` |",
+  "retiredDebt": false
+}

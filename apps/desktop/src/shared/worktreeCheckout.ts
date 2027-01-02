@@ -10,6 +10,7 @@ export type CheckoutBlock =
   | 'changed'
   | 'conflict'
   | 'dirty'
+  | 'dirtySubmodule'
   | 'diverged'
   | 'missing'
   | 'git';

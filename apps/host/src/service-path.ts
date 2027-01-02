@@ -5,6 +5,7 @@ import type { AuthAdapter, AuthAdapterOptions } from '@cindy/maker-core';
 import { ensureMacPackageManagerPath } from '../../desktop/src/main/agentToolPath.js';
 
 const SYSTEM_DIRS = new Set(['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']);
+const CSH_SHELLS = new Set(['tcsh', 'csh']);
 const MARK = '__CINDY_PATH__';
 const OUTPUT_LIMIT = 1024 * 1024;
 
@@ -13,9 +14,17 @@ function userShell(env: NodeJS.ProcessEnv): string | null {
   try { return os.userInfo().shell; } catch { return null; }
 }
 
+function loginShellArgs(shell: string): [string, string] {
+  const printPath = `printf '${MARK}%s${MARK}' "$PATH"`;
+  if (CSH_SHELLS.has(path.posix.basename(shell))) {
+    return ['-ic', `if (-r ~/.login) source ~/.login\n${printPath}`];
+  }
+  return ['-ilc', printPath];
+}
+
 function loginShellPath(shell: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<string[]> {
   return new Promise(resolve => {
-    const child = spawn(shell, ['-ilc', `printf '${MARK}%s${MARK}' "$PATH"`], {
+    const child = spawn(shell, loginShellArgs(shell), {
       detached: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...env, DISABLE_AUTO_UPDATE: 'true' },
     });
     let output = '';

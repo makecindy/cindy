@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SubagentRun, SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 
-import { useSubagentRunStatusIndex } from '../useSubagentRunStatusIndex';
+import { useSubagentRunStatusIndex, useSubagentRunStatusSnapshot } from '../useSubagentRunStatusIndex';
 
 type ChangeListener = (
   payload: { sessionId: string; runId: string | null },
@@ -48,6 +48,38 @@ afterEach(() => {
 });
 
 describe('useSubagentRunStatusIndex', () => {
+  it('distinguishes verified empty results from loading, failed or unsupported reads across sessions', async () => {
+    const { list, listeners } = installApi({ 's2:': { supported: false, runs: [] } });
+    const { result, rerender } = renderHook(
+      (sessionId: string) => useSubagentRunStatusSnapshot({ sessionId }),
+      { initialProps: 's1' },
+    );
+    expect(result.current.complete).toBe(false);
+    await waitFor(() => expect(result.current.complete).toBe(true));
+    expect(result.current.index.size).toBe(0);
+    list.mockRejectedValueOnce(new Error('db busy'));
+    act(() => {
+      for (const listener of listeners) listener({ sessionId: 's1', runId: null });
+    });
+    expect(result.current.complete).toBe(false);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(result.current.complete).toBe(false);
+    rerender('s2');
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    expect(result.current.complete).toBe(false);
+    rerender('s1');
+    expect(result.current.complete).toBe(false);
+    await waitFor(() => expect(result.current.complete).toBe(true));
+  });
+
+  it('keeps known statuses but does not infer missing runs at the page limit', async () => {
+    const page = { supported: true, runs: [run({ id: 'r1', status: 'running' })], nextCursor: 'more' };
+    installApi({ 's1:': page, 's1:more': page });
+    const { result } = renderHook(() => useSubagentRunStatusSnapshot({ sessionId: 's1' }));
+    await waitFor(() => expect(result.current.index.get('r1')).toBe('running'));
+    expect(result.current.complete).toBe(false);
+  });
+
   it('reads every page and indexes runs by their parent tool-use id', async () => {
     installApi({
       's1:': {

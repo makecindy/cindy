@@ -4,7 +4,7 @@ import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.t
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
-import { TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
+import { TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnOutcomeUnknownError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.ts';
 import { modelGroupCandidateAccountId } from '../../../desktop/src/shared/modelGroups.ts';
@@ -25,7 +25,7 @@ import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agen
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
-import { isMobileControllerInvoke } from '../../../desktop/src/main/device-link/invoke-context.ts';
+import { isMobileControllerInvoke, runOutsideSharedTaskInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { setSendToSessionLockStage, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
@@ -54,11 +54,11 @@ import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/make
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
-import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { isStartupRecoveryRetry } from './wave4/providerGroup/groupSendCore.ts';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
-import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
+import { isInterruptedTurnDone, isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
 import { isFencedStaleTerminalEvent } from '../../../desktop/src/main/maker-ipc/fencedStaleTerminal.ts';
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
@@ -441,6 +441,10 @@ export function createTurnExecutor(deps) {
     }
   }
 
+  function groupClientIdFor(turn) {
+    return turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+  }
+
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
@@ -472,7 +476,7 @@ export function createTurnExecutor(deps) {
           deps.productTurn?.markWorkerTerminalSettled?.(productOwner);
         }
       } else {
-        history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
+        turn.errorPersistId = history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
@@ -489,7 +493,13 @@ export function createTurnExecutor(deps) {
         && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
         try {
           if (turn.assertMarkerCurrent) await markExclusiveTurnEnded(sessionId, turn);
-          else await markOrdinaryTurnEnded(sessionId, turn);
+          else {
+            await markOrdinaryTurnEnded(sessionId, turn);
+            if (turn.userAbortSettled && deps.markEnded && !turn.endDurable && !turn.undispatchedMarkerCleanup) {
+              turn.undispatchedMarkerCleanup = true;
+              await markOrdinaryTurnEnded(sessionId, turn);
+            }
+          }
         }
         catch (failure) {
           if (!turn.assertMarkerCurrent || (!deps.isProfileHeld?.() && deps.isCurrent() && !deps.isStoppingRuntime())) {
@@ -510,12 +520,14 @@ export function createTurnExecutor(deps) {
             clientId: turn.clientId, status: 'interrupted' });
         }
         const failure = event?.data ?? error;
-        const groupClientId = turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+        const groupClientId = groupClientIdFor(turn);
         const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
         const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
           sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
-          resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
-          resultMessageClientId: consumed,
+          ...(!error && (event ? isInterruptedTurnDone(event) : turn.abortRequested) ? { resultText: '', interrupted: true } : {
+            resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
+            resultMessageClientId: consumed,
+          }),
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId),
             readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure) } : {}),
@@ -759,6 +771,7 @@ export function createTurnExecutor(deps) {
     history.noteSessionAgentKind(sessionId, dbKind(session.agentKind ?? turns.get(sessionId)?.dbKind));
     deps.interactions?.attach(session, sessionId, { history, isCurrent: deps.isCurrent,
       isPaused: () => deps.isExecutionPaused?.(sessionId) === true });
+    deps.bindAsyncQuestionDispatcher?.(session);
     const ownerDb = deps.getOwner?.() ?? null;
     let receivedTerminalError = null;
     const handleEvent = event => {
@@ -792,6 +805,47 @@ export function createTurnExecutor(deps) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
+      if (
+        prepared
+        && event.type === 'status'
+        && event.data
+        && turns.get(sessionId)?.running !== true
+        && (isForegroundRunningStatus(event.data, event)
+          || (event.data.isRunning === false && event.turnScope !== 'background'))
+      ) {
+        deps.onForegroundRunning?.(sessionId);
+      }
+      let preTerminalDeliveredTurn;
+      if (
+        prepared
+        && deps.productTurn
+        && deps.captureDeliveredTurn
+        && (event.type === 'done' || isTerminalTurnErrorEvent(event))
+        && event.turnScope !== 'background'
+        && !isTurnContinuationBoundaryEvent(event)
+      ) {
+        try {
+          preTerminalDeliveredTurn = deps.captureDeliveredTurn(sessionId, {
+            vendorTurnGeneration: event.sessionTurnGeneration ?? session.getTurnGeneration?.(),
+            sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+          });
+        } catch {
+          preTerminalDeliveredTurn = undefined;
+        }
+      }
+      const turnInputClientIds = event.type === 'done' ? deps.activeInputClientIds?.(sessionId) ?? [] : [];
+      const captureHandoff = prepared && event.type === 'done' && event.turnScope !== 'background'
+        && !isTurnContinuationBoundaryEvent(event) && event.data?.silentStop !== true;
+      const deliveredInputs = captureHandoff
+        ? deps.getActiveTurnDeliveredInputs?.(sessionId, {
+          vendorTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        })?.inputs : undefined;
+      const pendingSilentHandoff = captureHandoff && !deliveredInputs
+        ? deps.capturePendingSilentHandoff?.(sessionId, {
+          sessionTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        }) : undefined;
       const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
@@ -825,8 +879,12 @@ export function createTurnExecutor(deps) {
         noteBackgroundActivity(session, event);
         noteUsageTurnState(session, event);
         if (deps.productTurn && event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) {
-          if (!listActivityInTurn.has(sessionId) || event.sessionTurnGeneration !== undefined) {
+          const isNewForegroundTurn = !listActivityInTurn.has(sessionId);
+          if (isNewForegroundTurn || event.sessionTurnGeneration !== undefined) {
             deps.productTurn.listActivity.start(sessionId, activityIdentity(session, event));
+          }
+          if (isNewForegroundTurn) {
+            deps.productTurn.noteWorkerTurnStarted?.(sessionId);
           }
           listActivityInTurn.add(sessionId);
         }
@@ -892,7 +950,7 @@ export function createTurnExecutor(deps) {
       }
       const productOwner = deps.productTurn && (event.type === 'done' || isTerminalTurnErrorEvent(event))
         && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)
-        ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event)) : null;
+        ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event, preTerminalDeliveredTurn)) : null;
       const recoveryTerminal = recovery && !turn.assertMarkerCurrent && event.type === 'error' && isTerminalTurnErrorEvent(event)
         && event.turnScope !== 'background'
         ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
@@ -976,14 +1034,30 @@ export function createTurnExecutor(deps) {
           : undefined;
         if (handedOver) turn.terminalHandedOver = true;
         if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
+        if (isSuccessfulForegroundDoneForSilence && event.agentMeta?.silentCompletion === true &&
+          !event.agentMeta.quietArchivePending && claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) &&
+          !turn.abortRequested && !deps.isStoppingRuntime()) {
+          const completedAt = Date.now();
+          pendingSilentHandoff?.(clientId => history.markSilentHandoffCompleted(sessionId, clientId, completedAt));
+          for (const input of deliveredInputs ?? []) {
+            if (input.sourceKind === 'session') {
+              history.markSilentHandoffCompleted(sessionId, input.clientId, completedAt);
+            }
+          }
+        }
         void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
         if (claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) && deps.turnNotificationRegistry) {
+          const silencedOnPurpose =
+            deps.turnNotificationRegistry.getActiveRecord(sessionId)?.explicitOverride === 'silent';
           const settled = deps.turnNotificationRegistry.settleTurn(
             sessionId,
             isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
           const { quietArchive, turnToken, quietArchiveAttempt } = settled;
+          if (settled.silenced && silencedOnPurpose && turnInputClientIds.length) {
+            void history.markTurnTriggersSilenced(sessionId, turnInputClientIds);
+          }
           if (settled.silenced && quietArchive && turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
@@ -1014,6 +1088,7 @@ export function createTurnExecutor(deps) {
       isStaleTerminal: event => isFencedStaleTerminalEvent(deps.staleTerminals, sessionId, event),
       hasPendingQueuedWork: deps.silentStopCoordinator?.hasPendingQueuedWork });
     const unsubscribe = session.onEvent(event => {
+      deps.noteTurnEvidence?.(session, event);
       const projected = projectScheduledGroupOutput(event, handleEvent);
       if (projected) handleEvent(projected);
     });
@@ -1021,6 +1096,7 @@ export function createTurnExecutor(deps) {
       if (status === 'closed' && bindings.get(sessionId)?.session === session) {
         releaseBinding(sessionId);
         confirmLearnDrain(turns.get(sessionId), session, history, 'closed');
+        deps.onSessionClosed?.(sessionId);
       }
     });
     const unsubscribeRecovery = session.onRuntimeRecovery?.(event => {
@@ -1266,6 +1342,9 @@ export function createTurnExecutor(deps) {
         const stored = await readExecutionSession(opts.id);
         if (opts.agentDeviceId === undefined && isDeviceAgentTask(stored)) opts.agentDeviceId = stored.agentDeviceId;
         assertHostTaskExecutionSupported(opts, stored);
+        if (!stored.remoteHostId && opts.workingDir) {
+          opts.workingDir = workingDirectory.resolveRecoveredWorkingDir(opts.id, opts.workingDir);
+        }
         if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
           preservePersistedGrants: true,
           statDirectory,
@@ -1284,7 +1363,7 @@ export function createTurnExecutor(deps) {
         const signal = routeStartupSignal && turnSignal ? AbortSignal.any([routeStartupSignal, turnSignal])
           : routeStartupSignal ?? turnSignal;
         const taskPlugins = deps.getTaskRuntimePlugins?.();
-        const session = await (taskPlugins
+        const session = await runOutsideSharedTaskInvokeContext(() => taskPlugins
           ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
           : deps.getMaker().createSession({ ...opts }, signal));
         if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
@@ -1674,8 +1753,10 @@ export function createTurnExecutor(deps) {
       || error instanceof TurnPermissionPolicyUnsupportedError
       || isUndispatchedRemoteInput(error);
     if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown)
-      || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker) || !confirmedUndispatched
+      || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
+      || !(confirmedUndispatched || error instanceof TurnOutcomeUnknownError)
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
+    if (error instanceof TurnOutcomeUnknownError) turn.userMessagePersisted = true;
     const isShutdown = () => deps.isStoppingRuntime() || turn.interruptedByShutdown;
     const needsErrorRowOnShutdownOrHold = turn.userMessagePersisted && !turn.userAbortSettled && !turn.shutdownFailurePersisted;
     if (needsErrorRowOnShutdownOrHold && !isShutdown() && deps.isProfileHeld?.()) return;
@@ -1688,20 +1769,27 @@ export function createTurnExecutor(deps) {
           || (rejectedBeforeDispatch ? 'Provider rejected message before dispatch' : 'Message was cancelled before dispatch'));
       const message = redactSensitiveText(rawMessage).trim() || 'Message was cancelled before dispatch';
       const providerId = getSessionProvider(sessionId);
+      const outcomeUnknown = error instanceof TurnOutcomeUnknownError;
       const row = {
-        clientId: `shutdown-send-error:${turn.clientId || randomUUID()}`,
+        clientId: (outcomeUnknown && turn.errorPersistId) || `shutdown-send-error:${turn.clientId || randomUUID()}`,
         role: 'error',
-        content: { message, occurredAtMs: Date.now(), ...(providerId ? { providerId } : {}) },
+        content: { message, ...(outcomeUnknown ? { reason: TURN_OUTCOME_UNKNOWN_REASON } : {}), occurredAtMs: Date.now(), ...(providerId ? { providerId } : {}) },
         agentKind: turn.dbKind,
       };
       try {
-        await behindDurableWrites(sessionId, `shutdown-undispatched-error:${sessionId}`, () => {
+        const write = () => behindDurableWrites(sessionId, `shutdown-undispatched-error:${sessionId}`, () => {
           if (!canWriteFailure()) throw new Error('Shutdown send failure row is no longer writable');
           return deps.persistMessage(sessionId, row, {
             assertCommit: () => {
               if (!canWriteFailure()) throw new Error('Shutdown send failure row is no longer writable');
             },
           });
+        });
+        await write().catch(async failure => {
+          if (!outcomeUnknown || !canWriteFailure()) throw failure;
+          const history = historyFor(sessionId);
+          if (history.hasFailedWrites()) await history.retryFailedWrites();
+          await write();
         });
         turn.shutdownFailurePersisted = true;
         return true;
@@ -2089,7 +2177,7 @@ export function createTurnExecutor(deps) {
         deps.assertCurrent();
         const settling = assertCurrent();
         await settling;
-        session = await maker.createSession({ ...start }, undefined, observer);
+        session = await runOutsideSharedTaskInvokeContext(() => maker.createSession({ ...start }, undefined, observer));
         recordRestoredSession(session);
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
@@ -2113,7 +2201,7 @@ export function createTurnExecutor(deps) {
       return errorReceipts.read(deps.getMaker()?.getSession(id), instance, deps.readOwnerStamp?.()) ??
         (deps.isCoordinatorErrorCurrent(id, instance) ? errorReceipts.read(histories.get(id), instance) : undefined);
     },
-    persistTerminalSendError(id, message, inputClientId, actionRequired) {
+    persistTerminalSendError(id, message, inputClientId, actionRequired, reason) {
       const turn = turns.get(id);
       if (deps.isProfileHeld?.() || turn?.shutdownFailurePersisted) return;
       const alreadyClosedUndispatched = Boolean(
@@ -2123,10 +2211,15 @@ export function createTurnExecutor(deps) {
       const history = historyFor(id);
       const data = actionRequired
         ? { message, reason: ACP_ACTION_REQUIRED_REASON, actionRequired }
-        : { message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}) };
+        : { message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
+            ...(reason ? { reason } : {}) };
       const persistId = history.reserveTurnErrorPersistId(id, data);
       const errorInstanceId = persistId ? errorReceipts.observe(history) : undefined;
       if (persistId && errorInstanceId) history.onTurnErrorEvent(id, { ...data, errorInstanceId }, null, persistId);
+      if (reason) {
+        history.flushOrphanToolResults(id, null);
+        history.resetTurnPersistState(id);
+      }
       if (typeof inputClientId === 'string') {
         void history.drain().then(() => {
           if (history.hasFailedWrites() || !deps.isCurrent()) return;
@@ -2158,6 +2251,7 @@ export function createTurnExecutor(deps) {
     reconcileIdle(id) {
       const turn = turns.get(id);
       if (!turn || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
+      if (turn.abortRequested && !turn.userAbortSettled && groupClientIdFor(turn) && !deps.isStoppingRuntime()) return false;
       if (!turn.abortRequested) {
         const session = turn.session;
         if (!turn.running || !deps.isCurrent() || deps.isStoppingRuntime() || deps.isProfileHeld?.()
@@ -2202,10 +2296,12 @@ export function createTurnExecutor(deps) {
         await turn?.preparing?.catch(() => {});
         if (exclusiveReservation && !ownsExclusiveTurn()) return;
         try { checkRevision?.(); }
-        catch (error) { if (turn) turn.abortRequested = false; throw error; }
+        catch (error) { if (turn && !turn.userAbortSettled) turn.abortRequested = false; throw error; }
         const session = deps.getMaker()?.getSession(id);
         try {
           if (session && !(exclusiveReservation && learn && session.hasStartedClosing?.())) await session.abort();
+          if (turn && !turn.terminal && !turn.exclusiveReservation && turns.get(id) === turn
+              && groupClientIdFor(turn) && session?.wasStopRejected?.() === true) throw new Error('Stop request was rejected');
           if (exclusiveReservation && learn && ownsExclusiveTurn() && !deps.isStoppingRuntime()
               && (session.hasStartedClosing?.() || session.isTurnRunning?.() !== false)) {
             const closed = await deps.getMaker().closeSessionIfCurrent(session);
@@ -2215,21 +2311,29 @@ export function createTurnExecutor(deps) {
             }
           }
         } catch (error) {
-          if (turn) turn.abortRequested = false;
+          if (turn && !turn.userAbortSettled) turn.abortRequested = false;
           deps.hub.publish({ type: 'turn_stop_failed', sessionId: id });
           throw error;
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
-        if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = true;
+        if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = turn.abortRequested = true;
+        const canCloseStoppedMarker = () => turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
+          && !turn.endDurable && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent();
+        const closeStoppedMarker = beforeClose => closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
+          log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
+        }, beforeClose);
+        if (turn?.running && !turn.terminal && turn.markerWritten && groupClientIdFor(turn)) {
+          const arrivedEvents = new Promise(resolve => setImmediate(resolve));
+          if (canCloseStoppedMarker()) {
+            void closeStoppedMarker(session?.isTurnRunning?.() === true
+              ? undefined
+              : () => arrivedEvents.then(() => deps.isStoppingRuntime()));
+          }
+          await arrivedEvents;
+        }
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
-        else if (turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
-          && !turn.terminal && !turn.endDurable
-          && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent()) {
-          await closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
-            log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
-          });
-        }
+        else if (canCloseStoppedMarker() && !turn.terminal) await closeStoppedMarker();
         if (session) confirmLearnDrain(turn, session, histories.get(id));
       };
       if (!learn) return stop();
@@ -2291,6 +2395,9 @@ export function createTurnExecutor(deps) {
     },
     whenTurnErrorPersisted(id, persistId) {
       return histories.get(id)?.whenTurnErrorPersisted(id, persistId) ?? Promise.resolve();
+    },
+    reconcileAsyncQuestionNotPending(id, requestId) {
+      historyFor(id).reconcileAsyncQuestionNotPending(id, requestId);
     },
     getHistoryToolName(id, toolUseId) {
       return histories.get(id)?.getHistoryToolName(id, toolUseId) ?? '';

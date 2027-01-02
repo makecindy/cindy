@@ -32,6 +32,7 @@ const scheduledModelSelectionFailureReasons = {
   'switch-unsupported': 'the runtime does not support switching to this model',
   superseded: 'the selection was superseded',
   'context-window-confirmation': 'the context window change requires confirmation',
+  'context-window-high-usage': 'this session is already using most of its context window; compact the session, then retry',
 } as const;
 
 type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelectionFailureReasons;
@@ -48,6 +49,8 @@ export function formatScheduledModelSelectionFailure(
 ): string {
   return `Scheduled model selection could not be applied (model: ${displayDiagnosticModel(model, catalogConfirmed)}, source: ${displayScheduledSource(providerId, runtimeConfirmed)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
 }
+
+export class PiModelWindowConfirmationError extends Error {}
 
 export class ScheduledModelSelectionApplyError extends Error {
   constructor(
@@ -496,9 +499,18 @@ function selectionWhereTaskLanded(
   });
 }
 
+function inheritsLocationOfAnotherEngine(
+  selection: ScheduledModelSelection,
+  target: ScheduledModelTarget,
+): boolean {
+  return selection.agentDeviceId === undefined && !!selection.providerId && selection.agentKind !== 'acp'
+    && !!target.agentDeviceId && !target.remoteHostId && target.agentKind !== selection.agentKind;
+}
+
 export async function applyScheduledModelSelection(
   selection: ScheduledModelSelection,
   deps: {
+    restoring?: boolean;
     getTarget: () => Promise<ScheduledModelTarget | null>;
     isBusy: () => boolean;
     resolveSelection: (selection: ScheduledModelSelection, target?: ScheduledModelTarget | null) => Promise<ScheduledModelSelection>;
@@ -517,7 +529,11 @@ export async function applyScheduledModelSelection(
   const rawResolved = await deps.resolveSelection({ ...selection,
     ...(selection.agentDeviceId === undefined && target.agentDeviceId !== undefined
       ? { agentDeviceId: target.agentDeviceId } : {}),
-  }, target);
+  }, target).catch((error: unknown) => {
+    if (deps.restoring || !inheritsLocationOfAnotherEngine(selection, target)
+      || !isIpcError(error) || error.code !== 'MODEL_SELECTION_UNAVAILABLE') throw error;
+    return deps.resolveSelection({ ...selection, agentDeviceId: null }, target).catch(() => { throw error; });
+  });
   let resolved: ScheduledModelSelection = rawResolved.agentDeviceId
     ? copySelectionDiagnostics(rawResolved, { ...rawResolved, accountId: undefined })
     : rawResolved;

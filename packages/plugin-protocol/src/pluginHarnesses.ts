@@ -219,6 +219,7 @@ export interface GhostHarnessUsage {
   windows?: { label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number; models?: string[] }[];
   windowsTruncated?: true;
   balances?: { currency: string; amount: string }[];
+  readFailed?: true;
 }
 
 export const GHOST_HARNESS_USAGE_WINDOWS_MAX = 24;

@@ -17,57 +17,30 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 
 import { Switch } from '@/components/ui/switch';
+import {
+  MAX_CONCURRENT_COMMANDS_CAP,
+  agentResourcePresets,
+  balancedAgentResources,
+  matchAgentResourcePreset,
+  type AgentResourcePresetId,
+} from '../../../shared/agentResourcePresets';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
 
 type Wire = AgentResourceSettingsWire;
-type SettingKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth';
-type PresetKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads';
+type SettingKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth' | 'saveWhenPowerIsShort';
 
-type PresetId = 'full' | 'balanced' | 'background';
+type PresetId = AgentResourcePresetId;
 
-const MAX_CONCURRENT_CAP = 64;
+const MAX_CONCURRENT_CAP = MAX_CONCURRENT_COMMANDS_CAP;
 const MAX_DELEGATION_DEPTH_CAP = 16;
 
 const PRESET_HINT_KEYS = ['full', 'balanced', 'background', 'custom'] as const;
 
-function balancedConcurrency(): number {
-  const cores =
-    typeof navigator !== 'undefined' && navigator.hardwareConcurrency
-      ? navigator.hardwareConcurrency
-      : 8;
-  return Math.min(MAX_CONCURRENT_CAP, Math.max(2, Math.ceil(cores / 2)));
-}
-
-function presetValues(id: PresetId): Pick<Wire, PresetKey> {
-  switch (id) {
-    case 'full':
-      return { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false };
-    case 'balanced':
-      return {
-        maxConcurrentCommands: balancedConcurrency(),
-        processPriority: 'low',
-        capToolchainThreads: true,
-      };
-    case 'background':
-      return { maxConcurrentCommands: 2, processPriority: 'lowest', capToolchainThreads: true };
-  }
-}
-
-function matchPreset(s: Pick<Wire, PresetKey>): PresetId | null {
-  for (const id of ['full', 'balanced', 'background'] as const) {
-    const p = presetValues(id);
-    if (
-      s.maxConcurrentCommands === p.maxConcurrentCommands &&
-      s.processPriority === p.processPriority &&
-      s.capToolchainThreads === p.capToolchainThreads
-    ) {
-      return id;
-    }
-  }
-  return null;
+function localCores(): number {
+  return typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 8;
 }
 
 function withDepthDefault(s: Wire): Wire {
@@ -84,19 +57,12 @@ function withDepthDefault(s: Wire): Wire {
   };
 }
 
+const FALLBACK_DEFAULTS = { ...balancedAgentResources(localCores()), maxDelegationDepth: 4 };
 const FALLBACK_WIRE: Wire = {
-  maxConcurrentCommands: 0,
-  processPriority: 'normal',
-  capToolchainThreads: false,
-  maxDelegationDepth: 4,
+  ...FALLBACK_DEFAULTS,
   isCustomized: false,
   customizedKeys: [],
-  defaults: {
-    maxConcurrentCommands: 0,
-    processPriority: 'normal',
-    capToolchainThreads: false,
-    maxDelegationDepth: 4,
-  },
+  defaults: FALLBACK_DEFAULTS,
 };
 
 type WriteQueue = { tail: Promise<void>; confirmed: Wire | null; completed: number; reread?: () => void };
@@ -105,14 +71,17 @@ const writes = new Map<string, WriteQueue>();
 export function AgentResourceSection() {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const device = useCurrentAuthDeviceId();
-  const target = JSON.stringify([owner, device, useSettingsTarget().deviceId]);
-  return <ResourceEditor key={target} target={target} owner={owner} device={device} />;
+  const { deviceId } = useSettingsTarget();
+  const target = JSON.stringify([owner, device, deviceId]);
+  const powerSavingAvailable = deviceId !== null || window.electronAPI.platform === 'darwin';
+  return <ResourceEditor key={target} {...{ target, owner, device, powerSavingAvailable }} />;
 }
 
-function ResourceEditor({ target, owner, device }: {
+function ResourceEditor({ target, owner, device, powerSavingAvailable }: {
   target: string;
   owner: DataOwnerGeneration;
   device: string | null;
+  powerSavingAvailable: boolean;
 }) {
   const isCurrent = useCallback(
     () => isDataOwnerGenerationCurrent(owner) && getCurrentAuthDeviceId() === device,
@@ -206,7 +175,8 @@ function ResourceEditor({ target, owner, device }: {
     if (queued) queued.reread = () => void refresh(writeGenerationRef.current);
   }, [refresh, settingsRevision, target]);
 
-  const activePreset = useMemo(() => (settings ? matchPreset(settings) : null), [settings]);
+  const presets = useMemo(() => agentResourcePresets(settings?.defaults, localCores()), [settings?.defaults]);
+  const activePreset = useMemo(() => (settings ? matchAgentResourcePreset(settings, presets) : null), [settings, presets]);
 
   const persist = (key: SettingKey, value: number | string | boolean) => {
     if (applyingPresetRef.current) return;
@@ -231,7 +201,7 @@ function ResourceEditor({ target, owner, device }: {
     setApplyingPreset(true);
     setMaxDraft(null);
     setDepthDraft(null);
-    const values = presetValues(id);
+    const values = presets[id];
     setSettings((prev) => (prev ? { ...prev, ...values } : prev));
     return enqueueWrite(async (gen) => {
       try {
@@ -271,7 +241,7 @@ function ResourceEditor({ target, owner, device }: {
 
   return (
     <AgentResourceSectionView
-      settings={settings}
+      settings={powerSavingAvailable ? settings : { ...settings, saveWhenPowerIsShort: undefined }}
       activePreset={activePreset}
       applyingPreset={applyingPreset}
       applyPreset={applyPreset}
@@ -472,6 +442,21 @@ export function AgentResourceSectionView({
             />
           }
         />
+
+        {settings.saveWhenPowerIsShort !== undefined && (
+          <SettingsRow
+            title={<span id={agentResourceSettings.powerSaving.targetId}>{t(agentResourceSettings.powerSaving.titleKey)}</span>}
+            hint={t(agentResourceSettings.powerSaving.descriptionKey)}
+            trailing={
+              <Switch data-setting-id={agentResourceSettings.powerSaving.id}
+                checked={settings.saveWhenPowerIsShort}
+                disabled={applyingPreset}
+                onCheckedChange={(next) => persist('saveWhenPowerIsShort', next)}
+                aria-label={t(agentResourceSettings.powerSaving.titleKey)}
+              />
+            }
+          />
+        )}
       </SettingsCard>
     </SettingsSection>
   );

@@ -19,6 +19,8 @@ const captured = vi.hoisted(() => ({
   runtimeDeferred: false,
   runtimeRelease: undefined as (() => void) | undefined,
   rewindStateFailure: false,
+  treeResponse: undefined as { success: boolean; data?: unknown; error?: string } | undefined,
+  compactUserEntryIds: undefined as string[] | undefined,
 }));
 
 vi.mock('../transport.js', () => ({
@@ -51,8 +53,10 @@ vi.mock('../transport.js', () => ({
 }));
 
 vi.mock('../rpc-client.js', () => ({
+  PI_RPC_OVERSIZED_FRAME_ERROR: 'RPC response exceeded 16 MiB and was discarded.',
   PiRpcProcess: class {
     private readonly state: (typeof captured.instances)[number];
+    private readonly onEvent: (event: unknown) => void;
     isClosed = false;
     constructor(opts: {
       onEvent: (event: unknown) => void;
@@ -60,7 +64,7 @@ vi.mock('../rpc-client.js', () => ({
     }) {
       this.state = captured.instances[captured.instances.length - 1];
       this.state.onExit = opts.onExit;
-      void opts.onEvent;
+      this.onEvent = opts.onEvent;
     }
     async request(command: Record<string, unknown>): Promise<{ type?: string; command?: string; success: boolean; data?: unknown; error?: string }> {
       this.state.requests.push(command);
@@ -80,8 +84,37 @@ vi.mock('../rpc-client.js', () => ({
         const data = captured.catalogs[this.state.sessionId] ?? { commands: [] };
         return { type: 'response', command: 'get_commands', success: true, data };
       }
-      if (command.type === 'get_fork_messages') {
-        return { success: true, data: { messages: [{ entryId: 'rewind-entry' }] } };
+      if (command.type === 'get_tree') {
+        if (captured.treeResponse) return captured.treeResponse;
+        return {
+          success: true,
+          data: {
+            leafId: 'rewind-entry',
+            tree: [
+              {
+                entry: { type: 'message', id: 'rewind-entry', parentId: null, message: { role: 'user', content: 'prompt' } },
+                children: [],
+              },
+            ],
+          },
+        };
+      }
+      if (command.type === 'prompt' && typeof command.message === 'string' && command.message.startsWith('/cindy-retry-history ')) {
+        const payload = JSON.parse(decodeURIComponent(command.message.slice('/cindy-retry-history '.length))) as {
+          nonce?: string;
+          includeUserEntryIds?: boolean;
+        };
+        if (payload.nonce && payload.includeUserEntryIds) {
+          this.onEvent({
+            type: 'extension_ui_request',
+            method: 'notify',
+            message: `cindy:retry-history:${payload.nonce}:${JSON.stringify({
+              leafId: 'rewind-entry',
+              activeUserEntryIds: captured.compactUserEntryIds ?? ['rewind-entry'],
+            })}`,
+          });
+        }
+        return { success: true, data: {} };
       }
       if (command.type === 'fork') {
         this.state.sdkSessionId = `/mock/${this.state.sessionId || 'fork'}-rewind.jsonl`;
@@ -122,6 +155,8 @@ describe('Pi runtime capability lifecycle', () => {
     captured.runtimeDeferred = false;
     captured.runtimeRelease = undefined;
     captured.rewindStateFailure = false;
+    captured.treeResponse = undefined;
+    captured.compactUserEntryIds = undefined;
     home = mkdtempSync(path.join(tmpdir(), 'pi-runtime-home-'));
     cwd = mkdtempSync(path.join(tmpdir(), 'pi-runtime-cwd-'));
   });
@@ -407,22 +442,153 @@ describe('Pi runtime capability lifecycle', () => {
     await Promise.all([first.close(), second.close()]);
   });
 
-  it('checks the final rewind dispatch after the message lookup and before fork', async () => {
+  it('checks the final rewind dispatch after the tree lookup and before fork', async () => {
     const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
     const commands = () => captured.instances.flatMap(instance => instance.requests.map(request => request.type))
-      .filter(type => type === 'get_fork_messages' || type === 'fork');
+      .filter(type => type === 'get_tree' || type === 'fork');
     try {
       const rewind = (guard: () => void) => handle.commitRewindFiles!('', '', { tailTurnsToDrop: 1 }, guard);
       await expect(rewind(() => {
-        expect(commands()).toEqual(['get_fork_messages']);
+        expect(commands()).toEqual(['get_tree']);
         throw Error('writer changed');
       })).rejects.toThrow('writer changed');
-      expect(commands()).toEqual(['get_fork_messages']);
+      expect(commands()).toEqual(['get_tree']);
       const guard = vi.fn();
       await rewind(guard);
       expect(guard).toHaveBeenCalledTimes(1);
-      expect(commands()).toEqual(['get_fork_messages', 'get_fork_messages', 'fork']);
+      expect(commands()).toEqual(['get_tree', 'get_tree', 'fork']);
     } finally { await handle.close(); }
+  });
+
+  it('reads active-branch user entry ids via cindy-retry-history without requesting get_tree and falls back to get_tree', async () => {
+    captured.catalogs.s1 = {
+      commands: [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }],
+    };
+    captured.compactUserEntryIds = ['u1', 'u2-img'];
+    const compactHandle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    try {
+      const entryIds = await compactHandle.getActiveBranchUserEntryIds?.();
+      expect(entryIds).toEqual(['u1', 'u2-img']);
+      const types = captured.instances[0]!.requests.map((request) => request.type);
+      expect(types).not.toContain('get_tree');
+      expect(types).not.toContain('get_fork_messages');
+    } finally { await compactHandle.close(); }
+
+    captured.catalogs.s2 = { commands: [] };
+    captured.treeResponse = {
+      success: true,
+      data: {
+        leafId: 'u3-active',
+        tree: [
+          {
+            entry: { type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: 'first' } },
+            children: [
+              {
+                entry: { type: 'message', id: 'u2-abandoned', parentId: 'u1', message: { role: 'user', content: 'failed' } },
+                children: [],
+              },
+              {
+                entry: {
+                  type: 'message',
+                  id: 'u3-active',
+                  parentId: 'u1',
+                  message: { role: 'user', content: [{ type: 'image', data: 'abc', mimeType: 'image/png' }] },
+                },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const fallbackHandle = await new PiAgent(deps()).startSession({ sessionId: 's2', workingDir: cwd, model: 'm' });
+    try {
+      expect(await fallbackHandle.getActiveBranchUserEntryIds?.()).toEqual(['u1', 'u3-active']);
+    } finally { await fallbackHandle.close(); }
+  });
+
+  it('prefers compact bridge and local JSONL active-branch readers without requesting get_tree, and falls back to get_tree when unavailable', async () => {
+    captured.catalogs.s1 = {
+      commands: [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }],
+    };
+    captured.compactUserEntryIds = ['u1', 'u2', 'u3'];
+    captured.treeResponse = { success: false, error: 'Maximum call stack size exceeded' };
+    const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    try {
+      const result = await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 2 });
+      expect(result?.sdkSessionId).toBe('/mock/s1-rewind.jsonl');
+      expect(captured.instances[0]!.requests.map((request) => request.type)).not.toContain('get_tree');
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'fork')).toEqual([
+        { type: 'fork', entryId: 'u2' },
+      ]);
+    } finally { await handle.close(); }
+
+    const sourceFile = path.join(cwd, 'local-scan-fork.jsonl');
+    writeFileSync(
+      sourceFile,
+      [
+        '{"type":"session","version":3,"id":"s-local"}',
+        '{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"one"}}',
+        '{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[]}}',
+        '{"type":"message","id":"u2-failed","parentId":"a1","message":{"role":"user","content":"two"}}',
+        '{"type":"message","id":"u2-ok","parentId":"a1","message":{"role":"user","content":[{"type":"image","data":"x"}]}}',
+        '{"type":"label","id":"lbl1","parentId":"u2-ok","targetId":"u1","label":"pin"}',
+      ].join('\n') + '\n',
+    );
+    const forked = await new PiAgent(deps()).forkSdkSession({
+      sourceSdkSessionId: sourceFile,
+      upToMessageId: undefined,
+      workingDir: cwd,
+      tailTurnsToDrop: 1,
+      hostedGuestHome: home,
+    });
+    expect(forked.newSdkSessionId).toBe('/mock/fork-rewind.jsonl');
+    expect(captured.instances.at(-1)?.requests.map((request) => request.type)).not.toContain('get_tree');
+    expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'fork')).toEqual([
+      { type: 'fork', entryId: 'u2-ok' },
+    ]);
+
+    await expect(
+      new PiAgent(deps()).forkSdkSession({
+        sourceSdkSessionId: sourceFile,
+        upToMessageId: undefined,
+        workingDir: cwd,
+        tailTurnsToDrop: 3,
+        hostedGuestHome: home,
+      }),
+    ).rejects.toThrow('pi fork target unavailable (drop=3, userMessages=2)');
+    expect(captured.instances.at(-1)?.requests.map((request) => request.type)).not.toContain('get_tree');
+    expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'clone')).toEqual([]);
+
+    captured.treeResponse = {
+      success: true,
+      data: {
+        leafId: 'u2-tree',
+        tree: [
+          {
+            entry: { type: 'message', id: 'u1-tree', parentId: null, message: { role: 'user', content: 'one' } },
+            children: [
+              {
+                entry: { type: 'message', id: 'u2-tree', parentId: 'u1-tree', message: { role: 'user', content: 'two' } },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const treeFallbackFork = await new PiAgent(deps()).forkSdkSession({
+      sourceSdkSessionId: '/mock/unreadable-source.jsonl',
+      upToMessageId: undefined,
+      workingDir: cwd,
+      tailTurnsToDrop: 1,
+      hostedGuestHome: home,
+    });
+    expect(treeFallbackFork.newSdkSessionId).toBe('/mock/fork-rewind.jsonl');
+    expect(captured.instances.at(-1)?.requests.map((request) => request.type)).toContain('get_tree');
+    expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'fork')).toEqual([
+      { type: 'fork', entryId: 'u2-tree' },
+    ]);
   });
 
   it('clears the old catalog immediately when rewind changes runtime identity', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import { applyMailInlineEdits, hasMailExternalImages, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument } from '../mailTextEdit';
+import { applyMailInlineEdits, evaluateMailInlineEdits, hasMailExternalImages, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument, validateMailBodyContent } from '../mailTextEdit';
 import {
   ghostCardSessionLinkId,
   parseGhostCardSessionLink,
@@ -424,4 +424,28 @@ it('accepts only bounded navigation-only task IDs and optional device IDs for ca
     expect(ghostCardSessionLinkId(value)).toBeNull();
     expect(parseGhostCardSessionLink(value)).toBeNull();
   }
+});
+
+describe('mail body length and NUL validation', () => {
+  it('validates exact text and HTML boundaries against +1 overflow and NUL', () => {
+    expect(validateMailBodyContent('<p>ok</p>', 'a'.repeat(16000))).toBeNull();
+    expect(validateMailBodyContent('<p>ok</p>', 'a'.repeat(16001))).toBe('tooLong');
+    expect(validateMailBodyContent('a'.repeat(64000), 'ok')).toBeNull();
+    expect(validateMailBodyContent('a'.repeat(64001), 'ok')).toBe('tooLong');
+    expect(validateMailBodyContent('<p>ok</p>', 'bad\0text')).toBe('invalidCharacter');
+    expect(validateMailBodyContent('<p>bad\0html</p>', 'ok')).toBe('invalidCharacter');
+  });
+
+  it('distinguishes invalidRun from tooLong and invalidCharacter in evaluateMailInlineEdits', () => {
+    const source = '<p>First</p><p>Second</p>';
+    expect(evaluateMailInlineEdits(source, { '99': 'forged' })).toEqual({ ok: false, error: 'invalidRun' });
+    expect(evaluateMailInlineEdits(source, {}, { '99': 'tooLong' })).toEqual({ ok: false, error: 'invalidRun' });
+    expect(evaluateMailInlineEdits(source, { '0': 'a'.repeat(16001) })).toEqual({ ok: false, error: 'tooLong' });
+    expect(evaluateMailInlineEdits(source, { '0': 'a\0b' })).toEqual({ ok: false, error: 'invalidCharacter' });
+    expect(evaluateMailInlineEdits(source, { '1': 'ok' }, { '0': 'tooLong' })).toEqual({ ok: false, error: 'tooLong' });
+    expect(evaluateMailInlineEdits(source, { '0': 'a'.repeat(10000), '1': 'b'.repeat(6000) })).toEqual({ ok: false, error: 'tooLong' });
+    const exactCombined = evaluateMailInlineEdits(source, { '0': 'a'.repeat(10000), '1': 'b'.repeat(5998) });
+    expect(exactCombined.ok).toBe(true);
+    if (exactCombined.ok) expect(exactCombined.text.length).toBe(16000);
+  });
 });

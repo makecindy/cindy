@@ -146,13 +146,17 @@ function watchReconnects(): void {
       evictAllCurrentOwnerDeviceModelGroups();
     }),
     link.onRemotePush?.((push, stamp) => {
+      if (!isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      if (push.channel === 'maker:provider:changed') {
+        devicesByOwner.get(getDataOwnerGeneration())?.get(push.deviceId)?.invalidateByRemoteChange();
+        return;
+      }
       const payload = push.payload as { providerId?: unknown; change?: unknown } | null | undefined;
       if (
         push.channel !== SUBSCRIPTION_ACCOUNTS_CHANGED ||
         Boolean(payload?.change) ||
         typeof payload?.providerId !== 'string' ||
-        !pluginEngineKeyFromProviderId(payload.providerId) ||
-        !isDeviceLinkRemotePushCurrent(push, stamp)
+        !pluginEngineKeyFromProviderId(payload.providerId)
       ) {
         return;
       }

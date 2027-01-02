@@ -29,6 +29,10 @@ const h = vi.hoisted(() => ({
   broadcast: vi.fn(),
 }));
 
+vi.mock('../../utility-model/remoteText.js', () => ({
+  probeRemoteText: vi.fn(),
+  requestRemoteText: vi.fn(),
+}));
 vi.mock('electron', () => ({
   app: {
     getPath: () => '/tmp',

@@ -1,5 +1,6 @@
 import { useAdaptiveWindow, PaneViewportProvider, FloatingSheetContext } from '@/platform/AdaptiveWindowContext';
 import { modalLayout } from '@/platform/modalLayout';
+import { bottomSheetRegion } from '@/platform/windowGeometry';
 import { NativeBottomSheet } from './NativeBottomSheet';
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -81,7 +82,8 @@ function CompatibleSheetModal({
     awaitDismiss: Platform.OS === 'ios',
   });
   const keyboard = useMobileKeyboardState(keyboardAvoiding && (visible || mounted) && Platform.OS !== 'android');
-  const { region, floating } = modalLayout(geometry, keyboard.height);
+  const { region: controls, floating } = modalLayout(geometry, keyboard.height);
+  const region = floating ? controls : bottomSheetRegion(geometry, controls);
   const displaced = floating || geometry.regions.length > 0 || geometry.barEdge !== 'none'
     || geometry.insets.left > 0 || geometry.insets.right > 0;
 

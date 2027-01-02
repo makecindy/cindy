@@ -170,11 +170,14 @@ function ScopedModelPickerAccount({
             const flight = (async () => {
               try {
                 const builtin = isBuiltinSubscription(providerId);
+                const configuredOnly = deviceId === null && providerId === 'openai' && !window.electronAPI.hostClientMode;
+                const needsPreview = builtin && !configuredOnly;
                 const command = (action: 'preview' | 'read'): Promise<SubscriptionPoolView> =>
                   deviceId === null
                     ? window.electronAPI.subscriptionAccounts.command(action === 'preview'
                         ? { action, providerId: providerId as SubscriptionProvider }
-                        : { action, providerId, ...(lookupTaskId ? { taskId: lookupTaskId } : {}) })
+                        : { action, providerId, ...(lookupTaskId ? { taskId: lookupTaskId } : {}),
+                            ...(configuredOnly ? { configuredOnly: true } : {}) })
                     : window.electronAPI.deviceLink
                         .invoke(deviceId, 'maker:subscription-accounts', [
                           {
@@ -184,14 +187,14 @@ function ScopedModelPickerAccount({
                           },
                         ])
                         .then((value) => value as SubscriptionPoolView);
-                if (builtin) {
+                if (needsPreview) {
                   const preview = await command('preview');
                   if (preview.providerId !== providerId) return [providerId, UNASSIGNED] as const;
                   if (!preview.configured) return [providerId, null] as const;
                 }
                 const pool = await command('read');
                 if (pool.providerId !== providerId) return [providerId, UNASSIGNED] as const;
-                if (!builtin && !pool.configured) return [providerId, null] as const;
+                if (!needsPreview && !pool.configured) return [providerId, null] as const;
                 const account = selectableSubscriptionAccount(pool, !!lookupTaskId);
                 const members = subscriptionQuotaAccounts(pool);
                 const kind = pool.kind ?? (builtin ? providerId : undefined);

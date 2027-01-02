@@ -57,6 +57,7 @@ export async function authorizeProjectDirectoryChanges(input: {
   projectKey: string;
   requested: readonly ProjectDirectory[];
   previous: readonly ProjectDirectory[];
+  projectPaths?: readonly string[];
   authorization?: ProjectInfoAuthorization;
   confirmedSsh?: readonly ProjectDirectory[];
   checkOnly?: boolean;
@@ -86,10 +87,12 @@ export async function authorizeProjectDirectoryChanges(input: {
     kind: 'picker',
     selection: {
       requestedDirs: additions.map((item) => item.path),
-      projectPaths: [
-        ...(input.projectKey === 'local:' ? [] : [input.projectKey.slice(6)]),
-        ...input.requested.map((item) => item.path),
-      ],
+      projectPaths: input.projectPaths
+        ? [...input.projectPaths]
+        : [
+            ...(input.projectKey === 'local:' ? [] : [input.projectKey.slice(6)]),
+            ...input.requested.map((item) => item.path),
+          ],
       checkOnly: input.checkOnly,
     },
   });

@@ -7,6 +7,7 @@ export type HistoryReadErrorCode =
   | 'INVALID_ARGS'
   | 'NOT_FOUND'
   | 'REMOTE_UNSUPPORTED_QUERY'
+  | 'REMOTE_SEPARATE_READ_REQUIRED'
   | 'REMOTE_DEVICE_OFFLINE'
   | 'REMOTE_LINK_REQUIRED'
   | 'DEVICE_LINK_NOT_READY'
@@ -239,6 +240,12 @@ export interface XdtHelperHistoryDeps {
     page: HistoryPage<HistoryMessage>;
     cloudIncomplete?: boolean;
     cloudFailed?: CompanionCloudHistoryFailure[];
+    unreadRemoteSessions?: Array<{
+      sessionId: string;
+      deviceId: string;
+      errorCode: HistoryReadErrorCode;
+      message: string;
+    }>;
   }, HistoryReadErrorCode>>;
   searchChatHistory: (
     args: SearchChatHistoryArgs,

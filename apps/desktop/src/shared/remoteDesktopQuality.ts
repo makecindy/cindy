@@ -18,10 +18,10 @@ const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfil
   auto: {
     maxBitrate: 20_000_000,
     minBitrateKbps: 1_000,
-    startBitrateKbps: 4_000,
+    startBitrateKbps: 6_000,
     degradation: 'balanced',
     sharpWhenStill: true,
-    contentHint: 'motion',
+    contentHint: 'detail',
     jpegQuality: 0.8,
     physicalMaxEdge: 2560,
     captureMaxEdge: 2560,

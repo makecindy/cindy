@@ -27,6 +27,7 @@ import { captureCutoverStartup, openProductionCutover } from '../agent/productio
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../control.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { readSanitizedHostLogs } from '../test-support/host-logs.ts';
 import {
   installBusinessFsWriteObserver,
   type BusinessFsWriteSample,
@@ -34,20 +35,6 @@ import {
 
 const OWNER_ID = 'regional-restart-owner';
 const hostDir = fileURLToPath(new URL('../../', import.meta.url));
-
-function readSanitizedHostLogs(profile: string): string {
-  const logDir = path.join(profile, 'logs');
-  if (!fs.existsSync(logDir)) return '';
-  let logs = '';
-  for (const file of fs.readdirSync(logDir).sort()) {
-    const raw = fs.readFileSync(path.join(logDir, file), 'utf8');
-    const sanitized = raw
-      .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer [redacted]')
-      .replace(/(?:token|secret|password)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi, '[redacted]');
-    logs += `\n--- logs/${file} ---\n${sanitized.slice(-8000)}`;
-  }
-  return logs;
-}
 
 function readBoundaryEvents(boundaryDir: string): Array<Record<string, unknown>> {
   const file = path.join(boundaryDir, 'boundary-events.jsonl');

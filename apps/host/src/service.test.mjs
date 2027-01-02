@@ -51,6 +51,21 @@ for (const role of ['assistant', 'user']) {
   }
 }
 
+test('review projections are restricted to native clients while the existing single-task card read stays compatible', async () => {
+  const calls = [];
+  const invoke = createHostService({ listPluginCards: async request => {
+    calls.push(request);
+    return typeof request === 'string' ? { cards: [] } : { taskPrs: [] };
+  } });
+  const route = '/api/ghosts/cards';
+  const query = { taskPrSessionIds: ['one', 'two'] };
+  const body = { sessionId: query };
+  await assert.rejects(invoke(route, body, { caller: 'device:test' }), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual((await invoke(route, body, { caller: 'local-api:test', trustedNativeClient: true })).body, { taskPrs: [] });
+  assert.deepEqual((await invoke(route, { sessionId: 'one' }, { caller: 'device:test' })).body, { cards: [] });
+  assert.deepEqual(calls, [query, 'one']);
+});
+
 test('while held, reads, stops and answers to the running turn still reach their handlers', async () => {
   const { invoke, calls } = stubbedService(() => HELD);
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {
@@ -362,4 +377,25 @@ test('install-consent deferAfterEngineTurns is admitted only for trusted documen
     isHeldRefusal,
   );
   assert.equal(resolved.length, 1);
+});
+
+test('/api/auth/accounts/switch tolerates null or non-object body without TypeError', async () => {
+  const seen = [];
+  const invoke = createHostService({
+    authAccounts: {
+      switchAccount: async (input) => {
+        seen.push(input);
+        throw Object.assign(new Error('invalid'), { code: 'INVALID_AUTH_ACTION', statusCode: 400 });
+      },
+    },
+  });
+  for (const body of [null, 'bad', 0]) {
+    const res = await invoke('/api/auth/accounts/switch', body, { trustedNativeClient: true });
+    assert.deepEqual(res, { status: 400, body: { error: 'INVALID_AUTH_ACTION' } });
+  }
+  assert.deepEqual(seen, [
+    { accountKey: undefined, interruptConfirmed: false },
+    { accountKey: undefined, interruptConfirmed: false },
+    { accountKey: undefined, interruptConfirmed: false },
+  ]);
 });

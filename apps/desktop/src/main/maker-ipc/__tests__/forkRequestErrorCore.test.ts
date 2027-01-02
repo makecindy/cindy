@@ -3,6 +3,7 @@ import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-i
 import { forkRequestIpcError, sideChatIpcError } from '../forkRequestErrorCore.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { forkError } from '../../maker-orchestration/sessionBranchCreationCore.js';
+import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
 
 describe('forkRequestIpcError', () => {
@@ -99,4 +100,27 @@ describe('sideChatIpcError', () => {
     const denied = createIpcError('PERMISSION_DENIED', 'Owner changed');
     expect(sideChatIpcError(denied)).toBe(denied);
   });
+});
+
+describe.each([
+  ['fork', (error: unknown) => forkRequestIpcError(error, vi.fn())],
+  ['side chat', (error: unknown) => sideChatIpcError(error)],
+])('%s on a computer whose app is not running', (_name, map) => {
+  it.each([
+    '[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=private-device',
+    '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_unknown] [SHARED_TASK_STAGE_capability] [SHARED_TASK_CODE_APP_NOT_RUNNING] private-device',
+  ])('keeps only the controlled reason: %s', (raw) => {
+    const mapped = map(new Error(raw));
+    expect(sharedTaskRecoveryI18nKey(mapped)).toBe('ccAgent.remoteSession.agentAppNotRunning');
+    expect(mapped.message).toContain('[REMOTE_AGENT_UNAVAILABLE]');
+    expect(mapped.message).not.toMatch(/private-device|CINDY_UPSTREAM_DISCONNECTED/);
+  });
+});
+
+it('reports a closed app on the Agent computer without its raw error', () => {
+  const report = vi.fn();
+  sideChatIpcError(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=private-device'), report);
+  expect(report).toHaveBeenCalledExactlyOnceWith(undefined, '[SHARED_TASK_CODE_APP_NOT_RUNNING]');
+  sideChatIpcError(new Error('disk failed'), report);
+  expect(report).toHaveBeenLastCalledWith(undefined, 'disk failed');
 });

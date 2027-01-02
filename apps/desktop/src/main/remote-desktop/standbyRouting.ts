@@ -372,8 +372,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     const readLockState = deps.readLockState ?? deps.readDesktopLockState;
     if (readLockState) {
       const state = await readLockState().catch(() => 'unavailable' as const);
-      if (state === 'locked') return true;
-      if (state === 'unlocked') return false;
+      if (state !== 'unavailable') return state === 'locked';
+      return access?.lockState !== 'unlocked';
     }
     return access?.lockState === 'locked';
   }

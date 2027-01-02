@@ -170,6 +170,32 @@ function RemoteDevice({ deviceId }: { deviceId: string }) {
   );
 }
 
+it.each([
+  ['MODEL_CONTEXT_LIMIT_SMALLER_WINDOW', 'ipcError.MODEL_CONTEXT_LIMIT_SMALLER_WINDOW'],
+  ['MODEL_CONTEXT_LIMIT_HIGH_USAGE', 'ipcError.MODEL_CONTEXT_LIMIT_HIGH_USAGE'],
+  ['INTERNAL', 'settings.providers.models.advanced.contextWriteFailed'],
+])('explains a rejected context edit (%s), restores the saved value and clears the warning on retry', async (code, key) => {
+  const write = vi.fn()
+    .mockRejectedValueOnce(new Error(`Error invoking remote method 'maker:model-context-limit:set': Error: [${code}] private detail`))
+    .mockResolvedValueOnce({ limit: 128_000, isCustomized: true });
+  Object.assign(window.electronAPI.maker, { setModelContextLimit: write });
+  render(drawer('gpt-a', true));
+  await flush();
+  const input = screen.getByLabelText<HTMLInputElement>('settings.providers.models.advanced.contextLimitAria');
+  const save = async () => {
+    fireEvent.change(input, { target: { value: '128000' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await flush();
+  };
+  await save();
+  expect(screen.getByText(key).getAttribute('role')).toBe('status');
+  expect(screen.queryByText(/private detail/)).toBeNull();
+  expect(input.value).toBe('272000');
+  await save();
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(key)).toBeNull();
+});
+
 describe('model compaction threshold changed within the save debounce', () => {
   it('saves the last value when the drawer stays open', async () => {
     const view = render(drawer('gpt-a', true));

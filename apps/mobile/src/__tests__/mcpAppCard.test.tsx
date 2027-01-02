@@ -127,6 +127,9 @@ const state = vi.hoisted(() => ({
   pageActivityListeners: new Set<() => void>(),
   mode: 'light',
   platform: 'android',
+  deviceOnline: true,
+  safeAreaEdges: undefined as readonly string[] | undefined,
+  entryStatusEdges: undefined as readonly string[] | undefined,
   prepare: vi.fn(),
   packageNative: false,
   random: 0,
@@ -219,11 +222,17 @@ vi.mock('@/components/AppText', () => ({
   Text: ({ children, accessibilityRole }: { children: React.ReactNode; accessibilityRole?: string }) =>
     createElement('span', { role: accessibilityRole }, children),
 }));
+vi.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: ({ children, edges }: { children?: React.ReactNode; edges?: readonly string[] }) => {
+    state.safeAreaEdges = edges;
+    return createElement('div', { 'data-safe-area-edges': edges === undefined ? 'all' : edges.join(',') }, children);
+  },
+}));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
     invoke: state.invoke, getUserCloseEpoch: state.getUserCloseEpoch, onUserClose: state.onUserClose,
     readDeviceList: state.readDeviceList,
-    status: 'online', connectionEpoch: 1, getPresenceAvailability: state.presence,
+    status: state.deviceOnline ? 'online' : 'offline', connectionEpoch: 1, getPresenceAvailability: state.presence,
     subscribe: state.subscribeSession, unsubscribe: state.unsubscribeSession,
   }),
 }));
@@ -246,6 +255,7 @@ vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => state.push }));
 vi.mock('@/utils/useGuardedBack', () => ({ useGuardedBack: () => state.back }));
 vi.mock('@/platform/chrome/SimpleStackHeader', () => ({
   usesNativeStackHeader: () => state.platform === 'ios',
+  simpleScreenSafeAreaEdges: () => (state.platform === 'ios' ? ['left', 'right', 'bottom'] : undefined),
   SimpleStackHeader: ({ onBack, title, right, rightToolbar }: {
     onBack(): void; title: string; right?: React.ReactNode; rightToolbar?: React.ReactNode;
   }) => <header><button type="button" onClick={onBack}>Back</button>{title}{right}{rightToolbar}</header>,
@@ -281,7 +291,12 @@ vi.mock('../session/SessionOptionsExpoSheet', () => ({
   </>,
 }));
 vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
-vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
+vi.mock('../session/SessionEntryRecovery', () => ({
+  SessionEntryStatus: ({ edges }: { edges?: readonly string[] }) => {
+    state.entryStatusEdges = edges;
+    return createElement('div', { 'data-testid': 'session-entry-status', 'data-edges': edges === undefined ? 'all' : edges.join(',') });
+  },
+}));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
     subscribe: (listener: () => void) => {
@@ -378,6 +393,9 @@ beforeEach(() => {
   state.props = {};
   state.mode = 'light';
   state.platform = 'android';
+  state.deviceOnline = true;
+  state.safeAreaEdges = undefined;
+  state.entryStatusEdges = undefined;
   state.prepare.mockReset().mockResolvedValue(nativeDocument);
   state.invoke.mockImplementation(async (_device, _channel, [, input]) =>
     input.op === 'open' ? { ...doc } : input.op === 'poll' ? new Promise(() => {}) : {},
@@ -1259,6 +1277,26 @@ it.each([
   expect(state.push).toHaveBeenCalledExactlyOnceWith({
     pathname: '/shared-session', params: { sessionId: 'page-task', deviceId },
   });
+});
+
+it.each([
+  ['android', undefined],
+  ['ios', ['left', 'right', 'bottom']],
+] as const)('wraps PluginSessionPage in SafeAreaView with simpleScreenSafeAreaEdges on %s and avoids nested offline insets', async (platform, expectedEdges) => {
+  state.platform = platform;
+  await act(async () => render(<PluginSessionPage deviceId="provider"
+    session={{ id: 'page-task', title: 'Demo Planner', source: 'plugin-page', pinnedAt: '2026-12-31T00:00:00.000Z' } as RemoteSession} />));
+  const safeArea = container.querySelector('[data-safe-area-edges]');
+  expect(safeArea).not.toBeNull();
+  expect(state.safeAreaEdges).toEqual(expectedEdges);
+  expect(safeArea?.querySelector('header')?.textContent).toContain('Demo Planner');
+
+  state.deviceOnline = false;
+  await act(async () => render(<PluginSessionPage deviceId="provider"
+    session={{ id: 'page-task', title: 'Demo Planner', source: 'plugin-page', pinnedAt: '2026-12-31T00:00:00.000Z' } as RemoteSession} />));
+  const offline = container.querySelector('[data-testid="session-entry-status"]');
+  expect(offline).not.toBeNull();
+  expect(state.entryStatusEdges).toEqual([]);
 });
 
 it.each(['Disabled', 'Uninstalled'])('shows the specific provider status (%s) without marking the page ready', async stateName => {

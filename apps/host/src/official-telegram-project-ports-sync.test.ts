@@ -16,6 +16,7 @@ import { writeImChatSettings } from '../../desktop/src/main/im/shared/chatSettin
 import { listProjectsForControl } from '../../desktop/src/main/im/shared/controlProjects.js';
 import { getImProjectPorts, liveImProjectDir, syncImProjectWorkspaces } from '../../desktop/src/main/im/shared/imProjectPorts.js';
 import { bindImRuntimePorts } from '../../desktop/src/main/im/shared/runtimePorts.js';
+import { readOfficialGroupImage } from '../../desktop/src/main/hook-control/groupImageBridge.js';
 import { getSharedProjectPref, setSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { IM_DEFAULT_SETTINGS } from '../../desktop/src/shared/imDefaultSettings.js';
 import { configureHostOwner } from './agent/claude-auth.mjs';
@@ -106,6 +107,16 @@ test('the official runtime syncs owner projects into the ports with no official 
   const defaults = imChatProjectDefaults('feishu', bot, 'g/oc_bound', projectDir);
   assert.ok(defaults);
   assert.equal(defaults.permissionMode, 'bypassPermissions');
+});
+
+test('past official Telegram images are read through the running connection until it closes', async t => {
+  const { runtime, profile } = await createProjectSyncFixture(t, 'official-image-owner', {});
+  const read = () => readOfficialGroupImage({ provider: 'telegram:1', chatId: '-1001', threadId: '' }, 'fixture-image');
+  assert.equal(await read(), null);
+  configureHostOwner({ userDataDir: profile, ownerId: 'someone-else' });
+  await assert.rejects(read());
+  await runtime.close();
+  assert.equal(await read(), null);
 });
 
 test('renaming a project with no official channel enabled moves its shared preferences to the new alias', async t => {

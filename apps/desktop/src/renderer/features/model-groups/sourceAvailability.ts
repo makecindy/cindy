@@ -1,3 +1,4 @@
+import { modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText';
 import i18next, { type TFunction } from 'i18next';
 import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { modelGroupCandidateBaseKey, modelGroupCandidateKey, modelGroupSourceKey,
@@ -465,11 +466,14 @@ export function candidateStatus(
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
     : modelGroupCandidateBaseKey(modelGroupCandidateKey(entry)) === key);
   if (!entries?.length || entries.some(entry => entry.why === 'off')) return undefined;
-  if (candidate.agentDeviceId && candidate.allowCredits
-    && sourceQuotaStatus(options, candidate, candidate.model)?.credits) return undefined;
   const now = Date.now();
   const reasons = entries.map(entry => {
+    if (entry.why === 'cooldown' && typeof entry.coolingUntilMs === 'number' && entry.coolingUntilMs > now) {
+      return modelGroupWhyText(entry, t, 'en');
+    }
     if (runsOnLocalCredits(options, entry)) return undefined;
+    if (candidate.agentDeviceId && candidate.allowCredits
+      && sourceQuotaStatus(options, candidate, candidate.model)?.credits) return undefined;
     const window = entry.quota;
     const limited = entry.why === 'limited' || (entry.state === 'picked' && 'limitedUntilMs' in entry);
     if (limited && window && window.usedPercent >= 100 && window.resetAtMs != null && window.resetAtMs > now) {

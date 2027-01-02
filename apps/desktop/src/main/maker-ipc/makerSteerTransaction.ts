@@ -22,8 +22,10 @@ import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
 import { blockSharedGuestMemoryForTurn, isSharedGuestMemoryConfirmedForTurn } from '../maker-host/sharedGuestMemoryGuard.js';
 import { markSharedGuestSteer } from '../maker-host/sharedGuestTurnRegistry.js';
+import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyBridgeCore.js';
 import { buildClientEnvironmentNote, isDeviceInputSource, DEVICE_INPUT_ORIGIN, type DeviceInputOrigin, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
+import { QUEUED_EXECUTION_SOURCE, type QueuedExecutionSource } from './queuedInputOrigin.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import { buildVoiceDictationInputNote } from '@cindy/maker-shared/message-source';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
@@ -97,7 +99,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       sourcePlugin?: unknown;
       sharedTaskAuthor?: unknown;
       feishuGuestScope?: unknown;
+      peerInbox?: unknown;
       channelGuestInput?: true;
+      readonly [QUEUED_EXECUTION_SOURCE]?: QueuedExecutionSource;
       expectedClearBoundaryMs?: number | null;
       expectedInputGeneration?: number;
       expectedTurnSession?: object;
@@ -328,8 +332,25 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
       const guarded = so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text;
+      const steerOriginKind = typeof (so.sourceOrigin as { kind?: unknown } | undefined)?.kind === 'string'
+        ? (so.sourceOrigin as { kind: string }).kind
+        : undefined;
+      const executionSource = so[QUEUED_EXECUTION_SOURCE];
+      const executionActor = resolveExecutionActorFromTurnContext({
+        sessionId,
+        sharedTaskGuest: Boolean(so.sharedTaskAuthor),
+        peerInboxGuest: Boolean(so.peerInbox),
+        feishuGuest: Boolean(so.feishuGuestScope),
+        channelGuest: so.channelGuestInput === true,
+        originKind: executionSource?.originKind ?? steerOriginKind,
+        autoResume: executionSource?.autoResume === true,
+        sourcePlugin: Boolean(so.sourcePlugin) || executionSource?.sourcePlugin === true,
+        forwardedRequest: Boolean(so[FORWARDED_REQUEST_RECEIPT]) || executionSource?.forwardedRequest === true,
+        fromMobileClient: so.fromMobileClient === true,
+      });
       if (handoffPhase) handoffPhase.engineHandoffEntered = true;
       await sess.steer(steerPayload as never, {
+        executionActor,
         onProviderDispatch: () => { awaitingSteerAck = true; },
         ...(guarded ? {
           beforeProviderStart: async () => {

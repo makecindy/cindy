@@ -114,19 +114,28 @@ export function LoginCaptchaOverlay({
       'display:flex;width:100%;height:100%;opacity:0;transition:opacity 0.12s ease;',
     );
     let disposed = false;
+    const finishAttempt = () => {
+      if (disposed || settledRef.current) return false;
+      disposed = true;
+      clearTimeout(timeoutTimer);
+      return true;
+    };
     const timeoutTimer = setTimeout(() => {
-      if (!disposed) setFailed(true);
+      if (!finishAttempt()) return;
+      log.warn('captcha challenge failed', { reason: 'timeout' });
+      setFailed(true);
     }, CHALLENGE_TIMEOUT_MS);
     const onDomReady = () => {
-      if (disposed) return;
+      if (disposed || settledRef.current) return;
       webview.style.opacity = '1';
       webview.focus();
       setReady(true);
     };
     const onInPageNavigate = (event: Electron.DidNavigateInPageEvent) => {
-      if (disposed) return;
+      if (disposed || settledRef.current) return;
       const result = parseLoginCaptchaResult(event.url, challengeBaseUrl);
       if (!result) return;
+      if (!finishAttempt()) return;
       if (result.status === 'ok') {
         settle(result.token);
         return;
@@ -139,10 +148,12 @@ export function LoginCaptchaOverlay({
       setFailed(true);
     };
     const onGone = () => {
-      if (!disposed) setFailed(true);
+      if (!finishAttempt()) return;
+      setFailed(true);
     };
     const onFailLoad = (event: Electron.DidFailLoadEvent) => {
-      if (disposed || event.errorCode === -3 || !event.isMainFrame) return;
+      if (event.errorCode === -3 || !event.isMainFrame || !finishAttempt()) return;
+      log.warn('captcha challenge failed', { reason: 'load-failed' });
       setFailed(true);
     };
     webview.addEventListener('dom-ready', onDomReady);
@@ -163,6 +174,7 @@ export function LoginCaptchaOverlay({
   }, [failed, generation, challengeUrl]);
 
   const retry = () => {
+    if (settledRef.current) return;
     setReady(false);
     setFailed(false);
     setGeneration((value) => value + 1);

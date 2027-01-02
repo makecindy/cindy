@@ -8,11 +8,21 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 伙伴通知头像
+
+`NotifySender.avatarKey` 是可选的缓存标识。对受管头像，桌面端取 `SHA-256(JSON.stringify([accountKey, deviceId, mediaUrl]))` 的前 32 个小写十六进制字符。输入按 UTF-8 编码，`accountKey` 为 `JSON.stringify([realm, membershipId])`，设备为伙伴所属电脑，图片地址包含内容哈希。发送者 ID 不随头像更新而变化。通知不携带本地路径或受管图片地址。
+
+桌面端仅在直接通过 Agent-Net 加密发送时附带缓存标识。Device Link 主连接、混合连接的中转补发和可能改走中转的后台程序转发均沿用原有 `sender.avatar`，不发送缓存标识。
+
+Agent-Net 的签名与明文合计上限为 1889 字节。普通通知按实际路由、头像、JSON 转义和 UTF-8 字节数截取能随图发送的正文。缓存标识挤占前 80 个字符时优先去掉标识。权限和提问通知沿用手机可核验的预览长度。图片仍超限时可单独保留缓存标识，再超限时保留发送者 ID。不得为图片截断路由或改写操作选项。
+
+iOS 主应用保留应用内头像缓存，不向通知扩展共享头像。通知扩展通过钥匙串访问组读取 Agent-Net 通知密钥，无需 App Groups 权限。扩展忽略 `avatarKey`，按 `sender.avatar` 展示随包头像。只有缓存标识或头像不可用时，使用姓名首字。伙伴会话通知优先使用系统的 `threadIdentifier`，缺失时可用通知自带的 `collapseId` 作为通讯会话标识。缺少发送者时保留普通通知。关闭通知预览时不得用发送者 ID 推断头像。
+
 ## 伙伴会话活动通知
 
-`maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。
+`maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅在单个伙伴话题新增消息时发送 `{ kind: 'topic-message' }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。
 
-手机仅对单个匹配的 `teammates/bot` 主会话保留已经核验的停止能力，消息还须匹配当前会话 ID。活动通知不能证明绑定有效，发送与已读仍等刷新完成。其他变更立即使原核验失效，即使同一批次已排定刷新也要处理。
+手机仅对单个匹配的 `teammates/bot` 主会话或话题保留已经核验的停止能力，话题页同时保留输入框；`message` 还须匹配当前会话 ID。活动通知不能证明绑定有效，发送与已读仍等刷新完成。其他变更立即使原核验失效，即使同一批次已排定刷新也要处理。
 
 ## 远程桌面文件传输
 
@@ -118,6 +128,21 @@ try {
 - 执行电脑确认创建失败且没有遗留检出、分支或会话时，保存终态，并在原有 `abandoned` 结果追加可选的 `creationFailure`。同一编号重放返回相同失败。新 Lead 核对四个编号后释放待创建占位。旧 Lead 忽略附加字段，仍可用原编号归档来确认已清理。缺失回执或清理未确认时继续保留原编号。
 - 未创建会话的请求也可按原编号归档或放弃。执行端先封住迟到的创建，只有预备记录和创建时保存的物理身份都能核对时才回收。确认无会话和运行时后，如果必须保留目录，可返回终态 `abandoned` 并追加可选的 `retainedWorktreePath`，无法确认路径时为 `null`。Lead 核对四个编号后释放占位，旧 Lead 忽略附加字段。目录路径仅供显示。
 
+## ACP 会话级审批标记（`acpSessionApproval`）与模式切换失效通知
+
+- 当 ACP 引擎在 `session/request_permission` 的 `allow_always` 选项上显式声明 `_meta.cindy.scope: "session"` 且满足宿主安全边界（非只读审查、`hostToolsOnly`、受限 `permissionGate`、`auto` 模式转人工或 `prompt-each-time` MCP 策略）时，执行端在 `InteractionRequest.suggestions` 中下发不透明会话标记 `{ type: "acpSessionApproval", destination: "session" }`，并在 `metadata.permissionScope` 标记 `"session"`（否则标记 `"once"`）。
+- `sharedTaskDispatch` 白名单接受仅含 `type` 与 `destination: "session"` 的 `acpSessionApproval` 放行项，并仍要求与当前挂起请求的 `suggestions` 逐项匹配。
+- 权限模式切换失效通知：当宿主调用 `setPermissionMode`（含引擎未声明 `auto` 模式、`applyAgentMode` 回落到 `default`/`ask` 未发送 `session/set_config_option` 的场景）或 `setPlanMode` 改变模式时，执行端立即向引擎发送 JSON-RPC 2.0 通知 `_cindy/invalidateSessionPermissions`（`{ sessionId, reason: "permission_mode_changed" | "plan_mode_changed", permissionMode, planMode?, generation }`，无需回复），同时递增本地 `sessionPermissionGeneration`，将切换瞬间仍挂起的旧交互审批降级为 `allow_once`。声明 `_meta.cindy.scope: "session"` 的引擎收到该通知后须立即清除对应会话的内存级 `allow_always` 缓存。
+- 运行中途切换生效时机：通知在切换时即写入 stdin，不等当前 `session/prompt` 结束。支持轮中并发消费 stdin 通知的引擎自当前轮下一次工具调用起即生效（已派发执行中的调用不回溯中止）；仅在轮次间隙消费 stdin 通知的引擎由管道顺序保证最晚在下一轮 `session/prompt` 开始前生效。
+- 滚动兼容：新控制端或旧控制端收到 `acpSessionApproval` 不透明标记时按既有 `destination: "session"` 通用文案展示「本任务总是允许」，不虚报工具匹配粒度；旧执行端不发该标记与失效通知、仅发 `permissionScope: "once"` 或省略 `suggestions`；未实现 `_cindy/invalidateSessionPermissions` 的旧引擎按 JSON-RPC 2.0 / ACP `_` 前缀扩展通知规则直接忽略，无 RPC 错误；旧中转与移动端无需协议升级。
+
+## ACP 引擎请求空闲重启
+
+- 可选 ACP v1 扩展。宿主在 `initialize` 请求的 `_meta.cindy.runtimeRefresh` 追加 `{version:1}`，仅限由本机空闲回收管理的任务。只读审查、`hostToolsOnly` 与 `deviceHosted` 会话不声明，也不处理该请求。引擎无需在回包中声明。
+- 引擎以 JSON-RPC 通知 `_cindy/requestRuntimeRefresh`（`{sessionId}`，无回执）请求关闭当前进程。宿主只记在当前运行时上，每个进程一次；会话 ID 不符时忽略，会话打开期间到达的请求保留到打开完成。
+- 关闭复用插件引擎空闲回收的会话锁与守卫，并额外要求没有任何挂起的交互卡片，再以 `runtime-refresh` 且 `onlyIfIdle` 关闭。条件不满足时不报错、不强杀，等后续空闲扫描；关闭失败后退回普通空闲期限。未完成的 `/goal` 与 Orca 任务不走此路径。
+- 滚动兼容：旧引擎忽略能力字段；旧宿主不声明，引擎不得发送，误发时旧宿主也会忽略。不改 `ghost.json`、Device Link 载荷或数据库。
+
 ## 消息来源定位
 
 - 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。
@@ -128,6 +153,12 @@ try {
 - 可选 ACP v1 扩展，不增加 ACP 方法、不改主协议、`ghost.json`、作者清单或 `PUT /harnesses`。普通任务的宿主在 `initialize` 请求的 `_meta.cindy.contextSnapshot` 追加 `{version:1}`；理解的引擎可在回包同字段回复 `{version:1,maxUtf8Bytes}`，上限需为正安全整数。
 - 双方同意且文本不大于两方预算（宿主最多 32 KiB UTF-8）时，`session/new|load|resume` 的同字段带 `{version:1,snapshotId,text}`。插件在系统级仅装入一次，成功结果同字段回 `{snapshotId}`；未确认不派发用户轮次。本次不同时发送旧 `systemPrompt` 或在消息重复附加快照。缺声明、未知版本或超预算按旧流程；在旧宿主上运行的新插件也须保留旧流程。快照 ID 仅用于关联回执，不授予权限。
 - 不持久化正文，不锁定旧会话的方式，不新增 Device Link 载荷。同次 Cindy 运行且授权范围相同的缓存命中可复用，降级补一次；缓存淘汰后再次打开或冷恢复时按启动时数据重建，不记忆前一次协商方式。短路回退不改原有工具、撤权或派发规则。压缩沿用 `session/update` 中 `usage_update._meta.cindy.compacted: true`，使用快照时只恢复需要的动态提示。
+
+## ACP 发起者身份透传与策略拒绝
+
+- `maker:remote-agent:v1` 的 `send` / `steer` 选项在 `cindy` 命名空间下追加可选 `executionActor?: { version: 1, kind: "owner" | "automation" | "guest" | "unknown", surface?: string }`。解码端校验 `version === 1` 与合法枚举值，非法或缺失时静默忽略；跨账号分享（`trust === "guest"`）由执行端强制覆写为 `guest`（`surface: "provider-share-guest"`）。
+- ACP 侧 `session/prompt` 与 `_session/steering` 默认 append-only 附带 `_meta.cindy.actor`，不新增 `initialize` 协商字段，不改变正文投递；旧插件和旧执行端忽略该字段。
+- ACP `session/prompt` 响应在 `stopReason: "refusal"` 下可追加可选 `_meta.cindy.refusal = { kind: "policy", message?: string }`；旧宿主忽略该扩展并维持既有 `refusal` 行为，新宿主将其映射为 `acp-policy-refusal` 终止本轮且不换模重试。
 
 ## ACP 插件需要用户处理的错误
 
@@ -151,6 +182,14 @@ try {
 ## 企业与个人媒体模型
 
 Desktop 在 BYOK v3 目录请求头中声明 `byok_media_passthrough`，只接收服务端回显能力的直通模型。目录把完整别名、模态和接口系列单独存进 `mediaModels`，允许只有媒体的供应商。旧版加载失败时重拉目录。
+
+## 远端 Agent 技能与个人配置内容缓存
+
+- `maker:remote-agent:v1` 的 `caps` 响应仅对同账号所有者直连控制端（`trust === 'owner'`）追加可选字段 `personalFileCache?: { digests: Record<string, string>; managedDigests?: Record<string, string> }`，按控制端隔离上报执行端已落盘缓存的个人技能/配置包（三段路径键 → 64 位 SHA-256）及未本地安装的托管技能（`plugin:skill` → 64 位 SHA-256）。`open` 载荷追加可选 `acceptsCacheMiss?: true`，`personal` 追加可选 `cachedBundles?: Array<{ key: string; digest: string }>`；错误码集合追加 `REMOTE_AGENT_CACHE_MISS`。
+- 新控制端与新执行端协商时，命中的个人包改以 `cachedBundles` 引用并省略对应 `personal.files`，命中的缓存托管技能沿用 `managedSkills[].reuse = true` 并携带 `acceptsCacheMiss: true`。执行端在授权通过后按控制端缓存还原并做哈希、路径与预算校验，任一缓存失效或超预算时返回 `REMOTE_AGENT_CACHE_MISS`，控制端自动以全量文件（同时保留主机自有已装技能 `managedSkills.digests`）重发一次 `open`。
+- 访客（`trust === 'guest'`）与供应商组中转（`relay` 存在）绝不声明 `personalFileCache`、绝不读写 `skill-cache` 持久化缓存且拒绝携带 `cachedBundles`，从根源保持共享访客的零持久化隐私边界。
+- 滚动兼容：新控制端连接未声明 `personalFileCache` 的旧执行端时不发送 `cachedBundles` 或 `acceptsCacheMiss`，沿用原全量上传；旧控制端连接新执行端时忽略 `personalFileCache`，仍照常全量上传且仅在 `managedSkills.digests` 命中执行端本地安装技能时复用。无新增中转帧、独立 IPC 通道或数据库迁移。
+
 
 Node Host 读取同一快照，把已就绪企业连接的媒体模型交给 media 工具，其执行路径与 Desktop 相同。Host 的 media 工具只开放企业模型，不导入本机图片，也不解析本机路径。下载地址超出调用说明的范围时直接拒绝。401 后重读快照，不在 Host 内同步目录。Host 自行同步目录时同样声明这项能力。
 
@@ -271,6 +310,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 插件引擎上报的 `windows` 超过 24 条时，本机只保留前 24 条并标记 `windowsTruncated: true`，仅供本机显示，不用于选择、限制或停用账号。旧版本会忽略这个标记并按残缺的列表调度，因此 `maker:get-plugin-engine-usage` 与 `maker:subscription-accounts` 的跨设备响应、供应商分享额度和本机保存的用量快照都不带这些窗口，只保留余额。控制端除余额外看到的结果与旧版整份拒绝时一致。Desktop 与 Node Host 共用同一处响应投影，不新增通道、字段协商或往返。
 
+## 供应商组转分享的匿名额度
+
+`provider-share:insights:v1` 的请求可在 `includeUsage: false` 时携带 `reshareKey`，沿用任务转分享授权的 32 位小写十六进制标识。组所在电脑按当前受邀者查验授权，上游按连接身份再次验证转分享许可和额度查看权限，只读取本机执行账号，禁止递归查询其他组。组所在电脑只转发匿名额度，不跨受邀者复用转分享结果。旧端拒绝扩展请求时保留其他来源的额度，标记结果不完整，不回退到普通受邀者查询。普通查询和响应格式保持不变。
+
 ## 跨账号供应商分享插件配额窗口的模型范围
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
@@ -300,6 +343,8 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 同账号 Device Link 开放 `maker:composer-draft:get`、`maker:composer-draft:list`、`maker:composer-draft:mutate`（超时覆盖 30s），推送事件 `maker:composer-draft:changed` 归属 `sessions` 主题；严格拒绝跨账号 scoped peer 与共享任务访客。
 - 写操作采用细粒度语义（`setText` / `addAttachment` / `removeAttachment` / `clear` / `importLegacy`）与宿主单调 `revision`：图片与 ≤ 20 MiB 非图片文件可在草稿阶段以 `remoteRef`（`oss-attachment://` 或 `peer-attachment://`）预上传并在目标电脑落盘为 `cindy-media://blobs/` 或受控 `chat-attachments/drafts/`；> 20 MiB 非图片文件留在本地直到发送。
 - 真实发送时若附件已落盘于目标电脑（Desktop 侧标记仅本地使用的 `remoteMaterializedOnTarget` 并在出站剥离，Mobile 侧直接携带目标 `cindy-media://` 或 `stagedPath`），出站跳过二次上传。旧宿主返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级为纯本地草稿持久化，不影响发送与既有协议；无新 relay frame 或数据库迁移。
+- 图片草稿附件（`ComposerDraftAttachment` / `ComposerDraftAttachmentInput`）追加可选字段 `annotationStrokes`（含画笔、文字与 `crop` 裁剪标记，总序列化上限 512 KiB）与 `annotationImageSize`，仅对未烧录的图片附件生效并随 `composer-drafts.json` 持久化；已落盘于目标电脑的远端图片在增改或清除标注时，通过仅本地的 `remoteMaterializedOnTarget: true` 标记复用目标 `mediaUrl` 发送轻量 `addAttachment`（出站剥离标记且不重传图片字节）。旧宿主自动忽略新字段并在回包中省略标注，控制端把省略视为未存下，保留本地内存标注，并按“单张图片的当前标注 + peer 代次”记录，同一版标注在 15 分钟内不再重复发送，其他图片与后续修改不受影响，图片写入的先后以宿主 `revision` 为准，较早的回包不改已同步状态；超时的写入可能晚到，控制端只在本地内存记住发出时间与标注内容，宿主把请求的 `updatedAt` 存为附件 `addedAt` 并随推送带回，两者都吻合才认作自己的旧写入，此时保留本机标注并补发，不新增协议字段，旧控制端读取含新字段的草稿时同样忽略未知字段。
+- 网页批注草稿（`ComposerDraftRecord.browserComments`）作为可选字段随本机 `composer-drafts.json` 持久化（单草稿上限 50 条、总序列化上限 512 KiB；页面辅助字段 `pageUrl` / `editableText` / `styleChanges` 单值上限 32 KiB、`provenance` 单值上限 8 KiB、选择器上限 4 KiB，写入端对超长辅助字段做截断或省略超长 `editableText`，不截断用户评论且单条超限不阻断同草稿其余批注落盘），截图仅引用既有 `cindy-media://blobs/` 地址而不写入内联图片字节；写操作新增仅本机允许的 `setBrowserComments`（远端调用返回 `PERMISSION_DENIED`），变更广播一律沿用既有 `addAttachment` 操作码（含删空最后一条批注、`draft: null` 场景，以保持旧端与移动端版本游标兼容并避免触发最后一个普通附件被删的清理分支）。远端出口（Desktop 主进程与 Host 的远端 `get` / `list` / `mutate` 响应及经 `forwardPush` 发往远端的 `maker:composer-draft:changed` 推送）一律剥离 `browserComments`，仅含批注的草稿对远端投影为 `null`（`list` 中省略），本机窗口及 Host 到本机桌面窗口的推送照旧接收完整内容。远端调用发起 `clear`（`sent` / `manual`）时仅清空正文与附件并保留本机网页批注，仍向远端返回 `{ applied, draft: null, revision, clearedAt }` 确认清空并保留 `clearedRevision` / `clearedAt` 墓碑以拒绝晚到的旧正文写入；远程任务/远程新任务草稿收到远端清空事件时同样保留本机控制端内存中的未发送批注，仅在本机发送或丢弃时清空；`deleted` 与本机 `clear` 照旧连同批注一起清空并推进批注清空游标以拒绝晚到的旧批注写入。跨设备同步暂不同步网页批注，控制端不对远端目标发送 `setBrowserComments` 也不上传批注截图；旧端读取含 `browserComments` 的本地草稿记录时直接忽略未知字段，截图文件缺失时按无图降级而不阻塞正文与其他附件。
 - Desktop 输入框在输入法组字期间及组字结束后的短暂落定窗口内不外传未选字的拼音等中间态：这段时间到了草稿同步时机只发组字开始前已落定的文字，正在组字的正文也不被其他设备的回包或清空覆盖；落定后按原有的保存节奏同步最终文字（选定后文字未变且无待发保存时立即补发一次），不增加 `setText` 次数；页面关闭时先于其他待发保存把组字中的正文强制落盘，避免丢稿。
 
 ## 同账号 Harness 只读状态
@@ -314,6 +359,14 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 客户端用 `@cindy/maker-shared` 的 `createHostTurnTracker` 判断，只看这三类事件上的字段：同一 `runtime` 内按 `seq` 排序，较小的是旧轮次，其读数、结束与错误一律忽略，不改变运行状态，不推进活动时间，也不修改未指明轮次的计划卡片；较大的是新轮次，清零 token 用量与生成速度，可直接打开运行状态。客户端仍认为上一轮在运行（漏收结束）时重新计时，否则保留已有起始时间；流式回复与子任务卡片只在确实收到上一轮结束时才按轮次开始收尾，漏收时保持原样，以免误收新轮次先到的内容。`runtime` 变化时只有运行中的 `status` 才切换，之后该任务最近 64 个旧 `runtime` 的事件按旧轮次处理；其余无法排序的事件按原规则处理。同一轮次结束后补发的最终用量照常接收。
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
 - 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
+
+## Agent-Net 中转连接先连后断
+
+- 客户端建立中转 WebSocket 时在升级请求追加可选头 `x-agent-net-instance`：每个 `AgentNetSocket` 实例随机生成的 16 字节 base64url，重连时不变。它声明客户端认识控制帧 `{"type":"reconnect"}`，也让服务端识别同一客户端的前后两条连接；不是凭据，不写日志。
+- 官方中转副本退出前向带此头的连接发送 `reconnect`。客户端保留当前连接，另建一条，收到新 `hello` 后切换；旧连接再接收 1 秒在途数据报后关闭。切换不触发 `onRelayClosed`、`onRelayReplaced`、`onRelayConnected`，也不重置端到端会话。两次切换至少间隔 1 秒，建连失败时在旧连接仍可用期间每秒重试。
+- 切换中旧连接先断开时按普通断线上报，正在建立的连接即作为重连；此时的 `4409` 来自尚不支持并存的服务端，不计为身份冲突。等待期间打开的会话会等这条连接就绪。
+- `4401`、`4403`、`4408`、`4410` 的处理不变；切换后仍在收尾的旧连接收到撤权或访客授权到期时，同样立即结束整个会话并关闭新连接，只上报一次。桌面端由主进程持有网络连接、Worker 运行连接状态机，切换期间并存的连接断开时由状态机决定是否上报：替换连接未就绪就失败或被拒不上报，两条连接同时失去授权只上报一次。服务端在新连接还没用上就断开时会让设备回到旧连接，客户端继续使用旧连接并重试。
+- 旧客户端不带此头，服务端不会向其发送 `reconnect`（旧客户端会把未知控制帧当作协议错误），仍以 `1012` 重连。旧服务端和自建中转忽略此头，新客户端行为不变。两端可按任意顺序发布。
 
 ## Agent-Net 媒体直传加速备选路线
 
@@ -388,10 +441,22 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 决策列表追加 `execution_mode` 和 `capabilities`。旧宿主缺字段时控制端按纯文本模拟处理。新控制端仅在选中远端已声明支持原生决策的模型时给 `start` 追加 `executionMode: 'native'`。宿主重新核对实际路由类型，组中转只选择支持原生决策的成员。缺该字段时仍使用旧请求的题数和体积上限。
 - 原生请求最多 400 题，题目 JSON 上限继续为 65536 字符，`state` 上限为 768 KiB。控制端按现有权限读取并缩放图片，宿主只接受内嵌 PNG 或 JPEG 并重新校验。成功的原生结果可追加 `nativeUsage`，老客户端忽略此字段，既有 `usage` 仍用于主机和共享预算归因。
 
+## 远程辅助模型（`maker:remote-agent:v1` 的 `utility-text`）
+
+- 沿用 `maker:remote-agent:v1` 通道与版本，不新增 channel 或 relay frame，自建中转原样透传。
+- 执行端在 `caps` 追加可选字段 `utilityText: true`，表示支持 `{ op: 'utility-text', action: 'list' | 'start' | 'read' | 'release' }`。旧端缺位时，控制端不列出它的模型，也不发出提示词；已保存的选择按不可用处理，继续尝试下一个辅助模型。
+- `start` 携带 `providerId`、`agentKind`、`model`、`prompt`，可选 `systemPrompt`、`responseInstructions`、`maxTokens`、`timeoutMs`、`reasoningEffort`、`disableReasoning`。`prompt` 上限 200000 字符，两段指令各 32768 字符，`timeoutMs` 上限 60 秒。结果一次返回，不做流式。
+- 执行端每次都按自己当前的可见模型、停用设置与凭证重新核对，不信任控制端给出的模型。授权、成员预算、供应商组转发、作业隔离与用量归因和 `decisions` 共用同一套实现。共享访客看不到执行端内部的供应商名称；Cindy AI 不经此通道提供。
+- 失败只回传原因代码、HTTP 状态和是否额度耗尽，不回传上游原文。
+- 目前由 Desktop 提供和使用，Node Host 不声明 `utilityText`。
+
 ## Worktree 仓库声明式稀疏检出配置
 
 - 同账号 Device Link 与本机 Host IPC 新增只读通道 `worktree:list-sparse-profiles`（入参 `{ baseRepo }`，返回 `{ profiles: Array<{ id, label?, summary?, pathCount }>, defaultProfile? }`），用于读取仓库根目录 `.cindy/worktree-profiles.json`（支持内联 `profiles` 或仓内相对路径 `profiles_file` 委托，严格校验路径不出仓）声明的 cone 模式稀疏检出档位；仓库无配置文件时返回空数组。
 - `worktree:create` 请求追加可选字段 `sparseProfile?: string`（匹配 `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`），`WorktreeMeta` 追加可选字段 `sparseProfile?: string`。选中档位时，被控端跳过 Multibox 整仓克隆，改用 `git worktree add --no-checkout` 加工作树级 `config.worktree`（`lfs.fetchinclude`、`lfs.fetchexclude` 与 `git sparse-checkout set --cone`）完成轻量检出，不影响主仓库与其他工作树。
+- Agent 查询沿用同账号 Device Link 的 `worktree:list-sparse-profiles`。仅传 `includeDetails: true` 时，Desktop 和 Node Host 按创建规则定位基础仓库，返回的档位追加规范化目录 `sparsePaths` 和跳过 LFS smudge 的标志 `skipLfsSmudge`。旧端可只回摘要，缺少详情代表未知。原 UI 请求及本机 Host IPC 合同不变。工具 `list_worktree_sparse_profiles` 将详情映射为 `sparse_paths` 和 `skip_lfs_smudge`，跨电脑必须传目标仓库的 `repo_dir`。
+- `send_to_session` 仅在新建且 `use_worktree=true` 时接受 `sparse_profile`。远程创建先探测 `task-action-capability`，只有 `ordinaryCreateSparseProfile: 1` 才发送 `create.sparseProfile` 并将其纳入创建授权回执，否则在写入前返回 `REMOTE_UNSUPPORTED`。目标端校验 ID 和仓库配置，找不到档位返回 `WORKTREE_UNAVAILABLE`。回包 `worktreeSparseProfile` 对应工具的 `worktree_sparse_profile`，准备中表示已选定，完成时来自工作树元数据。创建后回执不匹配时按结果未知处理，禁止自动重发。
+- `create_task_worktree` 与 `send_to_session` 省略档位时，新建工作树仍完整检出。仓库的 `default_profile` 仅作推荐，不保留特殊 ID。前者已绑定工作树时返回实际 `sparse_profile`，显式选择与已有工作树不符则拒绝复用。
 - 旧被控端未注册 `worktree:list-sparse-profiles` 时，新控制端静默降级为空列表、不展示档位选择器、也不在 `worktree:create` 上附带 `sparseProfile`；旧控制端不发送 `sparseProfile` 时，新宿主照旧执行完整检出。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
 ## 超大群消息已读名单（关键相关人）
@@ -521,6 +586,10 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 手机通过同账号的 `provider-group:remote` 向一台选定的在线电脑发送 `{ action: 'receive-share', operation: 'preview' | 'accept', link }`。预览仅返回分享人和供应商显示名，用户确认后才执行接收。接收返回状态。旧服务端返回待审批时附带配对码、请求 ID 和过期时间。手机通过同一通道的 `{ action: 'receive-share', operation: 'status', requestId }` 只读查询这台电脑现有的轮询结果，不增加服务端请求。状态仅在当前账号会话内对实际发起接收的控制端可见，过期后短暂保留。同一请求 ID 复用桌面已有轮询。老电脑回包没有请求 ID 时，新手机版提示核对结果。旧电脑不识别此动作时可复制链接到电脑打开。此动作不开放给分享访客，也不扩展 `manage-share` 的权限。
 - 滚动兼容：保留旧 `approve`、`reject`、`withdraw`、`GET /requests/:requestId` 及 `status: 'pending'` 展示与轮询路径；连旧服务端或旧被控电脑时，`OwnerShare.links` 缺省且前端隐藏未用链接撤销列表，受邀端遇到旧服务端返回 `status: 'pending'` 时自动回退到既有等待审批与配对码流程；新客户端连接旧被控电脑尝试 `revoke-link` 时按既有 `UNSUPPORTED_CAPABILITY` 降级提示。无新增中转帧、独立通道或数据库迁移。
 
+## 伙伴话题未读
+
+- `bots:list`／`bots:get` 的话题行、`teammates` 集合的 `display` 与话题推送链接只追加可选字段，不新增通道、动作或中转帧；缺字段时保持原来的显示，不当成 0。约定见[伙伴话题未读](protocol-compatibility/companion-topic-unread.md)。
+
 ## Host 间任务复制携带授权图片与本地 Git 历史
 
 - 沿用 `maker:task-copy`，不新增通道、动作或中转帧。约定见[任务复制的图片与 Git 历史](protocol-compatibility/task-copy-media-git.md)。
@@ -528,6 +597,10 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 ## Host 间任务移动交接计划与 Goal
 
 - 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。
+
+## 任务移动不受目标电脑的模型限制
+
+- 沿用 `maker:task-copy`，`caps` 与 `move-info` 追加 `anyModel`，清单成员追加 `agentDeviceId`。旧目标端保持原来的模型检查。约定见[任务移动不受目标电脑的模型限制](protocol-compatibility/task-move-any-model.md)。
 
 ## 远程桌面远端输入法、扩展键位与输入源切换
 
@@ -539,9 +612,15 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 代输入单窗口画面复用既有 `editableClick` 能力位与 `{ op: "editableClick" }` 请求，字段、返回结构与通道不变：`handoffWindowCapabilities` 透传该能力，被控端在代输入会话中放行该 op，坐标只按被交出的窗口换算，点不属于该窗口、窗口已换进程或屏幕已锁定时一律返回非输入框。设备画面（`liveScreen`）仍不声明也不放行。
 - 新控制端连接旧被控端时，旧端在代输入会话中拒绝该 op，控制端忽略这次失败，仍可用工具栏键盘按钮；旧控制端不会在代输入画面里发送该 op，行为不变。
 
-## 记忆整理运行记录（`maker:memory:tidy-status:v2`）
+## 代输入实时画面的正常结束
 
-本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。Desktop 仅在 Host 声明的 v2 指纹一致时改用 v2，否则回到 v1，整理设置照常可用，只是不显示运行记录。旧 Desktop 继续读取 v1，Host 在 v1 返回前去掉 `recentRuns`。
+- 代输入已完成（用户点完成或自动识别到完成）或由用户取消后，被控端对该画面原租约的 `heartbeat` 与 `stop` 返回既有错误码 `DESKTOP_HANDOFF_ENDED`。超时、失败、断线、租约已过期，以及任务停止、用户发新消息或新请求替换造成的关闭，仍返回 `DESKTOP_LEASE_EXPIRED`；其他租约请求的错误码不变。不新增字段、能力位、通道或中转帧。
+- `start` 返回的 `DESKTOP_HANDOFF_ENDED` 也包含找不到窗口等情况，单独出现时不能当作正常结束。控制端只有在同一画面的 `heartbeat` 或 `stop` 先收到该码后，才把它记为正常结束。
+- 旧控制端的心跳收到该码时沿用“代输入已经结束”的提示，不再先重连一次；旧被控端仍返回 `DESKTOP_LEASE_EXPIRED`，新控制端照旧按错误记录。
+
+## 记忆整理运行记录与改动撤销（`maker:memory:tidy-status:v2`、`maker:memory:tidy-status:v3`、`maker:memory:tidy-run-detail`、`maker:memory:tidy-run-undo`）
+
+本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变，`maker:memory:tidy-status:v2` 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。v3 追加可选 `undoing` 并在 `recentRuns` 每条上追加可选的 `id`、`changeStatus`、`changedFileCount`、`undoableFileCount` 与 `undoneAt`，配合只传 `runId` 的 `maker:memory:tidy-run-detail` 与 `maker:memory:tidy-run-undo` 查看改动差异和撤销。Desktop 仅在 Host 声明的 v3 指纹一致时改用 v3；若 Host 只支持 v2 则回退 v2（照常显示运行记录但不显示查看改动和撤销按钮）；若只支持 v1 则回到 v1（不显示运行记录）。旧 Desktop 继续读取 v1 或 v2，Host 在 v2 返回前去掉 v3 字段，在 v1 返回前去掉 `recentRuns` 与 `undoing`。
 
 ## 插件已下载、等待生效的版本
 
@@ -557,3 +636,23 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - **清空**：`RemoteDesktopCapabilities` 追加可选能力位 `clipboardClear` 和 `clipboardEmptyIsCleared`。前者表示被控端接受 `clipboardContent` 的 `action: "clear"`，请求须带 `sync: true` 和 `version`，版本不符时拒绝。后者表示被控端的 `CLIPBOARD_EMPTY` 已确认剪贴板里没有任何格式。
 - 核对版本与清空须在同一次系统操作里完成，不能先查版本再调用无条件清空。Windows 打开剪贴板后核对，GNOME 与 Hyprland 只释放 Cindy 自己仍持有的内容；macOS 没有原子接口，在同一脚本内连续核对与清空，版本不连续时不算清空成功。做不到核对的 Linux X11 不声明 `clipboardClear`；手机端没有对应原生接口，不清空手机本机，iOS 清空后仍可带动电脑清空。
 - 控制端只清空本次租约内由同步写入、版本未变的那一份。未声明能力的旧端不会收到 `clear`，它回复的 `CLIPBOARD_EMPTY` 也不会触发清空。中转无需升级。
+
+## 共享生图的失败原因
+
+- `maker:remote-agent:v1` 的 `shared-image` 读取结果为 `state: 'failed'` 时追加可选字段 `reason` 和 `notSent: true`，不新增通道、能力位或中转帧。`reason` 只取 `apps/desktop/src/main/cindy-media/sharedImageFailure.ts` 的固定清单，不带原始错误、账号、路径或提示词；接收端遇到清单外的值按 `unknown` 处理。
+- 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
+- `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
+- 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。
+
+## TapTap 账号关联确认
+
+- TapTap 没有私信，关联码只能公开发在论坛里，所以由电脑确认账号。服务端推送 `awaiting_confirmation`，带发码用户的 `principalId`、`principalName`，`actions` 含新值 `confirm`；桌面端用新增的 `provider.bind.confirm`（`{requestId, provider, attemptId, principalId}`）确认，服务端回 `confirmed` 或 `expired`。其他渠道的关联流程不变。
+- 双方都声明 `provider:taptap` 才使用；`actions` 不含 `confirm` 时桌面端不发送。旧桌面端没有入口，也不会连接。服务端没有开启时 `/taptap` 返回 404，桌面端只显示连接失败。
+
+## 审查面板多仓库选择（`git-review:repos` 与 `:v2` / `:v3` 通道）
+
+- 本机 Host 保持全部既有 `git-review:*` 通道（含 `git-review:discard-all:v2`、`git-review:discard-file:v2`）的请求结构与合同指纹不变，旧通道遇到 `repoPath` 时显式拒绝，不会悄悄忽略并落回默认仓库。
+- 发现候选仓库走 `git-review:repos`；携带可选 `repoPath` 的读取与写入分别走对应的 `:v2`（9 个读取/打开目标通道、7 个暂存/取消暂存/提交通道、`discard-hunk:v2`、`push:v2`）与 `:v3`（`discard-all:v3`、`discard-file:v3`）通道。
+- Desktop 代理仅在用户实际选中具体仓库（`repoPath` 非空）时切换到对应 `:v2` / `:v3` 通道；未选仓库或沿用自动解析仓库时照旧走既有通道。
+- Desktop 仅在连接的 Host 同时声明指纹一致的 `git-review:repos` 与全部 20 个多仓库 `:v2` / `:v3` 通道时才透传 `git-review:repos` 并显示仓库选择框；旧 Host 缺少任一匹配指纹时直接返回 `eligible: false` 隐藏选择框，且若收到带 `repoPath` 的调用则以 `UNSUPPORTED_CAPABILITY` 拒绝，绝不丢弃 `repoPath`。
+- SSH 远程任务、设备互联与共享任务一律拒绝 `repoPath`。

@@ -49,6 +49,16 @@ export default {
     },
   },
   cases: {
+    'plugin-pr-text': {
+      about: 'One-line tasks with a single review per row',
+      data: { avatar },
+      storage: { ...storage, 'sidebar.mainListMode': 'text', 'cc-agent.sidebar.filter.taskInfo': '{"version":2,"fields":["pr","time"]}' },
+    },
+    'plugin-pr': {
+      about: 'Native reviews take priority over plugin reviews',
+      data: { avatar },
+      storage: { ...storage, 'cc-agent.sidebar.filter.taskInfo': '{"version":2,"fields":["pr","time"]}' },
+    },
     'wecom-project': {
       about: 'Personal WeCom tasks with and without a project when IM grouping is on',
       data: { avatar },
@@ -70,6 +80,17 @@ export default {
   async check(page, ui) {
     const first = page.locator('[data-session-id="example-0"]');
     await first.waitFor();
+    if (ui.case.startsWith('plugin-pr')) {
+      await first.getByRole('button', { name: /Review #4201/ }).waitFor();
+      const second = page.locator('[data-session-id="example-1"]');
+      await second.getByText('#1201', { exact: true }).waitFor();
+      assert.equal(await second.getByText('#4202', { exact: true }).count(), 0);
+      await ui.capture('reviews');
+      await first.getByRole('button', { name: /Review #4201/ }).click();
+      assert.equal(await page.locator('body').getAttribute('data-review-url'), 'https://review.example.com/4201');
+      await page.mouse.move(0, 0);
+      return;
+    }
     if (ui.case === 'wecom-project') {
       const im = page.getByText(await ui.t('ccAgent.sidebar.filterGroupBy.im'), { exact: true }).first();
       const dm = page.locator('[data-session-id="example-6"]');

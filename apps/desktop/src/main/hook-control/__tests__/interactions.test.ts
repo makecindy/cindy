@@ -37,7 +37,7 @@ describe('composeInteractionCard', () => {
       kind: 'ask_user_question',
       answers: { '用哪个方案实现?': '方案 B' },
     });
-    expect(composed.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {} });
+    expect(composed.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
   });
 
   it('ask: 无选项降级为单个"继续"按钮(空答案); 无问题返回 null', () => {
@@ -340,7 +340,7 @@ describe('挂起注册表', () => {
         timeoutMs: 1000,
       });
       await vi.advanceTimersByTimeAsync(1000);
-      await expect(p).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
+      await expect(p).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
       expect(fallback).toHaveBeenCalledWith(composed.fallbackReason);
       expect(resolveHookInteraction('int-b', 'ask:0')).toBe(false);
     } finally {
@@ -358,7 +358,7 @@ describe('挂起注册表', () => {
     });
     expect(cancelHookInteraction('int-c', '任务已结束')).toBe(true);
     expect(cancelHookInteraction('int-c', '任务已结束')).toBe(false);
-    await expect(p).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
+    await expect(p).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
     expect(fallback).toHaveBeenCalledWith('任务已结束');
   });
 });

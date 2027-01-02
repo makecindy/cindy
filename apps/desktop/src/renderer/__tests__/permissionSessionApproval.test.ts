@@ -133,6 +133,52 @@ describe('permission interaction IPC', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission).toMatchObject({ autoReviewUnavailable: true, autoReviewQuotaExhausted: true });
   });
 
+  it('projects host-owned task_action attachmentSummary and ignores spoofed metadata', () => {
+    makerChatStore.initGlobalListeners();
+    const summary = {
+      groupName: '财务群',
+      isExternal: false,
+      threadTitle: '月结核对',
+      files: [{ name: '报销单.pdf', size: 2048 }],
+      totalBytes: 2048,
+    };
+    listeners.interaction?.({
+      sessionId: SESSION_ID,
+      request: {
+        kind: 'permission',
+        requestId: 'spoofed-attach',
+        toolName: 'mcp__cindy_helper__send_group_message',
+        input: { group_id: 'g1', attachment_refs: ['r1'] },
+        metadata: { hostOwnedConfirmation: 'other', attachmentSummary: summary },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.attachmentSummary).toBeUndefined();
+
+    listeners.interaction?.({
+      sessionId: SESSION_ID,
+      request: {
+        kind: 'permission',
+        requestId: 'valid-attach',
+        toolName: 'mcp__cindy_helper__send_group_message',
+        input: { group_id: 'g1', attachment_refs: ['r1'] },
+        metadata: { hostOwnedConfirmation: 'task_action', attachmentSummary: summary },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.attachmentSummary).toEqual(summary);
+
+    listeners.interaction?.({
+      sessionId: SESSION_ID,
+      request: {
+        kind: 'permission',
+        requestId: 'valid-attach',
+        toolName: 'mcp__cindy_helper__send_group_message',
+        input: { group_id: 'g1', attachment_refs: ['r1'] },
+        metadata: { hostOwnedConfirmation: 'task_action', attachmentSummary: summary },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.attachmentSummary).toEqual(summary);
+  });
+
   it('rehydrates a running turn from main after renderer listener init', async () => {
     listActive.mockResolvedValueOnce([
       {
@@ -302,6 +348,92 @@ describe('permission interaction IPC', () => {
     expect(resolveInteraction.mock.calls.map(([id, decision]) => [id, decision.behavior])).toEqual([
       ['b', 'deny'], ['a', 'allow'],
     ]);
+  });
+
+  it('reads waiting content of many sessions without creating or evicting any', () => {
+    makerChatStore.initGlobalListeners();
+    showPermission('a');
+    const listener = vi.fn();
+    const stop = makerChatStore.subscribePendingInteractions(listener);
+    for (let index = 0; index < 60; index += 1) expect(makerChatStore.peekPendingInteractions(`idle-${index}`)).toBeNull();
+    expect(listener).not.toHaveBeenCalled();
+    expect(makerChatStore.peekPendingInteractions(SESSION_ID)?.pendingPermission?.requestId).toBe('a');
+    listeners.interaction?.({ sessionId: 'idle-1', request: { kind: 'permission', requestId: 'late', toolName: 'Bash', input: {} } });
+    expect(listener).toHaveBeenCalled();
+    expect(makerChatStore.peekPendingInteractions('idle-1')?.pendingPermission?.requestId).toBe('late');
+    stop();
+    makerChatStore.purgeSession('idle-1');
+  });
+
+  it('answers a queued permission from outside its session and leaves the visible one alone', async () => {
+    makerChatStore.initGlobalListeners();
+    showPermission('a');
+    showPermission('b');
+    const queued = () => makerChatStore.peekPendingInteractions(SESSION_ID)?.pendingPermissionQueue.map((item) => item.requestId);
+    expect(queued()).toEqual(['a']);
+    const seen: unknown[] = [];
+    const stop = makerChatStore.subscribePendingInteractions(() => seen.push(queued()));
+    const onOutcome = vi.fn();
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' }, { requestId: 'a', queued: true, onOutcome });
+    await vi.waitFor(() => expect(onOutcome).toHaveBeenCalledWith('accepted'));
+    expect(resolveInteraction.mock.calls.map(([id]) => id)).toEqual(['a']);
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('b');
+    expect(queued()).toEqual([]);
+    expect(seen.at(-1)).toEqual([]);
+    stop();
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' }, { requestId: 'a', queued: true, onOutcome });
+    expect(onOutcome).toHaveBeenLastCalledWith('ended');
+    expect(resolveInteraction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['still waiting', async (request: unknown) => [{ request }], 'retry'],
+    ['already gone', async () => [], 'ended'],
+    ['unreachable', async () => { throw new Error('offline'); }, 'unconfirmed'],
+  ] as const)('tells the caller whether an undelivered permission is %s', async (_name, pending, expected) => {
+    resolveInteraction.mockRejectedValue(new Error('offline'));
+    makerChatStore.initGlobalListeners();
+    const request = showPermission('a');
+    getPendingInteractions.mockImplementation(() => pending(request));
+    const onOutcome = vi.fn();
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' }, { requestId: 'a', queued: true, onOutcome });
+    await vi.waitFor(() => expect(onOutcome).toHaveBeenCalledTimes(1));
+    expect(onOutcome).toHaveBeenCalledWith(expected);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('confirms a missing receipt after fifteen seconds before the buttons come back', async () => {
+    vi.useFakeTimers();
+    resolveInteraction.mockReturnValue(new Promise(() => undefined));
+    makerChatStore.initGlobalListeners();
+    const request = showPermission('a');
+    getPendingInteractions.mockResolvedValue([{ request }]);
+    const onOutcome = vi.fn();
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' }, { requestId: 'a', queued: true, onOutcome });
+    await vi.advanceTimersByTimeAsync(14_900);
+    expect(onOutcome).not.toHaveBeenCalled();
+    expect(getPendingInteractions).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(getPendingInteractions).toHaveBeenCalled();
+    expect(onOutcome).toHaveBeenCalledWith('retry');
+  });
+
+  it.each([
+    ['accepted', async () => ({ accepted: true }), async () => [], 'accepted'],
+    ['still waiting', async () => { throw new Error('offline'); }, 'same', 'retry'],
+    ['unreachable', async () => { throw new Error('offline'); }, async () => { throw new Error('offline'); }, 'unconfirmed'],
+  ] as const)('reports a question answer as %s', async (_name, receipt, pending, expected) => {
+    vi.useFakeTimers();
+    const request = { kind: 'ask_user_question', requestId: 'q', questions: [{ question: 'Go?', options: [{ label: 'Yes' }] }] };
+    resolveInteraction.mockImplementation(receipt);
+    getPendingInteractions.mockImplementation(pending === 'same' ? async () => [{ request }] : pending);
+    makerChatStore.initGlobalListeners();
+    listeners.interaction?.({ sessionId: SESSION_ID, request });
+    const onOutcome = vi.fn();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'q', { 'Go?': 'Yes' }, { onOutcome });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onOutcome.mock.calls).toEqual([[expected]]);
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it.each(['accepted', 'expired', 'offline'] as const)('applies a hidden request’s %s receipt only to that request', async (outcome) => {

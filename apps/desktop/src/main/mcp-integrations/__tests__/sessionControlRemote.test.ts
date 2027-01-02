@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
 import {
   registerSessionHandoffHandlers,
@@ -782,6 +783,14 @@ describe('runSubscriptionUsageRequest', () => {
     remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' } });
     await expect(runSubscriptionUsageRequest({ device: 'old-mac', providerId: 'openai' }, { local, remote }, noop, noop))
       .rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+
+    const missing = createIpcError('NOT_FOUND', 'Subscription provider does not exist');
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: missing.message } });
+    await expect(runSubscriptionUsageRequest({ device: 'studio-1', providerId: 'gone' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'SUBSCRIPTION_PROVIDER_NOT_FOUND' });
+    local.mockRejectedValueOnce(missing);
+    await expect(runSubscriptionUsageRequest({ providerId: 'gone' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'SUBSCRIPTION_PROVIDER_NOT_FOUND' });
 
     remote.mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'offline'));
     await expect(runSubscriptionUsageRequest({ device: 'sleeping-mac' }, { local, remote }, noop, noop))

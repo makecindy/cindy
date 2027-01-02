@@ -165,6 +165,7 @@ export function createHostDomesticSources(input: HostDomesticSources) {
         async unbind() { await ops.unbind(strict); unbound = true; },
         setCompanion: (id, allow) => ops.setCompanion(id, allow, strict),
         setSyncDesktopReplies: enabled => ops.setSyncDesktopReplies(enabled, strict),
+        setLongTaskProcessingNotice: enabled => ops.setLongTaskProcessingNotice(enabled, strict),
         resetWorkingDirectory: () => ops.resetWorkingDirectory(strict),
         setWorkingDirectory: selected => ops.setWorkingDirectory(selected, strict),
       },

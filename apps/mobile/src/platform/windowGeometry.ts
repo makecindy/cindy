@@ -12,6 +12,7 @@ export interface WindowGeometry {
   regions: ReservedRegion[];
   reservedRegionsSupported: boolean;
   keyboardOverlap?: number;
+  systemGestureLeft?: number;
   windowControls?: LayoutRect;
 }
 
@@ -33,6 +34,11 @@ export function safeWindowRect(g: WindowGeometry): LayoutRect {
   return { x: g.insets.left, y: g.insets.top,
     width: Math.max(0, g.width - g.insets.left - g.insets.right),
     height: Math.max(0, g.height - g.insets.top - g.insets.bottom) };
+}
+
+export function bottomSheetRegion(g: WindowGeometry, region: LayoutRect): LayoutRect {
+  const reachesSafeBottom = Math.abs(region.y + region.height - (g.height - g.insets.bottom)) < 1;
+  return reachesSafeBottom ? { ...region, height: g.height - region.y } : region;
 }
 
 export function windowDivision(g: WindowGeometry): { axis: 'vertical' | 'horizontal'; first: LayoutRect; second: LayoutRect } | null {
@@ -109,7 +115,7 @@ export function floatingTopRow(g: WindowGeometry, rowHeight: number): {
 }
 
 function trailingStatusRegions(g: WindowGeometry): ReservedRegion[] {
-  return g.regions.filter(r => r.kind === 'occlusion' && r.y === 0 && r.x + r.width >= g.width);
+  return g.regions.filter(r => r.kind === 'occlusion' && r.y === 0 && r.x > 0 && r.x + r.width >= g.width);
 }
 
 export function sharedStatusRowTrailingReserve(g: WindowGeometry, nativeHeaderHeight: number): number {

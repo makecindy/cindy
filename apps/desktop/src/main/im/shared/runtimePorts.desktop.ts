@@ -40,6 +40,7 @@ export function bindDesktopImRuntime(): void {
     personalTransport: channel => channel === 'discord' ? discordIm : channel === 'feishu' ? feishuIm
       : channel === 'telegram' ? telegramIm : undefined,
     maker: () => getMaker(),
+    isExecutionPaused: id => sessionControl.isSessionExecutionPaused(id),
     createSession: options => sessionControl.bootstrapImSession(options),
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
     async prepareModelVisibility() {

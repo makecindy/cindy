@@ -692,18 +692,21 @@ describe('Session current-generation terminal observation', () => {
     expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'done', generation: 1 });
   });
 
-  it('preserves context recovery guidance through Session rejection', async () => {
+  it.each([
+    ['pi-retry-context-unavailable', '[PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.'],
+    ['pi-retry-context-compaction-noop', '[PI_RETRY_CONTEXT_COMPACTION_NOOP] Your message was not sent. Pi found no history it could compact to make room. Continue in a new task.'],
+  ] as const)('preserves context recovery guidance through Session rejection (%s)', async (diagnostic, message) => {
     const stub = createHandle();
     const session = createSession(stub);
     stub.handle.send = vi.fn(async () => {
-      throw new TurnDispatchRejectedError('private recovery details', { diagnostic: 'pi-retry-context-unavailable' });
+      throw new TurnDispatchRejectedError('private recovery details', { diagnostic });
     });
 
     const result = await session.send('Retry');
-    expect(result).toEqual({ accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'pi-retry-context-unavailable' });
+    expect(result).toEqual({ accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic });
     expect(toSessionDispatchOutcome(result, 'desktop/retry')).toMatchObject({
       dispatched: false,
-      message: '[PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.',
+      message,
     });
   });
 

@@ -36,11 +36,13 @@ export async function readBackgroundTaskSessionRow(db: DbClient, sessionId: stri
 
 export async function readOutputTailForSession(
   src: BackgroundTaskReadSources, sessionId: unknown, taskId: unknown,
+  commands?: (sessionId: string, includeLive: boolean) => BackgroundTaskOutputSource | undefined,
 ): Promise<BackgroundTaskOutputTailResult> {
   if (typeof sessionId !== 'string' || !sessionId) return { ok: false, reason: 'forbidden' };
   try {
     const active = src.findActiveSession(sessionId);
-    const live = active && !active.remoteHostId ? src.getLiveSession(sessionId) : undefined;
+    const live = active?.remoteHostId ? undefined
+      : commands ? commands(sessionId, !!active) : active ? src.getLiveSession(sessionId) : undefined;
     return await readSessionBackgroundTaskOutputTail(live, taskId);
   } catch {
     return { ok: false, reason: 'read_failed' };

@@ -81,7 +81,7 @@ export function assembleAccountRecordOperations(
       const serialized = safeStringify(content);
       try {
         return await trackShownCardWrite(db, { sessionId: id, clientId, content: serialized }, () =>
-          withMemberDatabase(handle => editAccountMessage(handle, id, clientId, serialized, guard)));
+          withMemberDatabase(handle => editAccountMessage(handle, id, clientId, content, guard)));
       }
       finally { invalidateSessionGetFlight(id); }
     },

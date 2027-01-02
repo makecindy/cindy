@@ -93,6 +93,11 @@ export function createHostAttachments(deps: {
     return parsed;
   };
 
+  const readableHere = (ref: string): boolean => {
+    try { return parseHostRemoteAttachmentRef(ref, operations.getStore()?.caller ?? null) !== null; }
+    catch { return false; }
+  };
+
   const captureIO = (): AttachmentNormalizerIO => {
     const operation = operations.getStore();
     if (!operation) throw new Error('Attachment operation is not bound to an account');
@@ -287,14 +292,16 @@ export function createHostAttachments(deps: {
       return operations.run({ owner, caller: getDeviceLinkInvokeContext(), check }, () =>
         normalizer.restoreQueuedAttachmentParts(id, receipts, check));
     },
-    async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void, signal?: AbortSignal) {
+    async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void, signal?: AbortSignal, keepRemoteRefs?: ReadonlySet<string>) {
       return run(checkAdmission, async check => {
         await validateMessage(buildMakerUserMessage(item));
         for (const ref of normalizer.collectQueuedAttachmentRefs({ persistedContent: item.persistedContent })) {
           await validateRef(ref);
         }
         check();
-        const result = await normalizer.materializeQueuedOssAttachmentsDeferred(id, item);
+        const result = await normalizer.materializeQueuedOssAttachmentsDeferred(id, item, {
+          keepRemoteRefs: keepRemoteRefs && new Set([...keepRemoteRefs].filter(readableHere)),
+        });
         try { check(); return result; }
         catch (error) { await result.cleanupBeforeAcceptance?.(); throw error; }
       }, signal);

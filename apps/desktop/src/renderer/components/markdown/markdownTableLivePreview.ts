@@ -25,9 +25,14 @@ export const tableMenuLabelsFacet = Facet.define<TableMenuLabels, TableMenuLabel
   combine: (values) => values[0] ?? defaultTableMenuLabels,
 });
 
+export const tableDraftChangeFacet = Facet.define<(pending: boolean) => void, ((pending: boolean) => void) | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 const tableMenuCleanup = new WeakMap<HTMLElement, () => void>();
 const tableFocusOutCleanup = new WeakMap<HTMLElement, () => void>();
 const tableResizeCleanup = new WeakMap<HTMLElement, () => void>();
+const tableDraftFlush = new WeakMap<Element, () => void>();
 const closingTableViews = new WeakSet<EditorView>();
 
 const tableViewLifecycle = ViewPlugin.define((view) => {
@@ -277,14 +282,90 @@ function hasOddBackslashCount(count: number): boolean {
   return count % 2 === 1;
 }
 
+function tablePipeVisibleBackslashCount(backslashes: number): number {
+  return Math.floor((backslashes - 1) / 2);
+}
+
+function forEachTablePipeBackslashRun(
+  source: string,
+  visit: (runStart: number, runEnd: number) => void,
+): void {
+  if (!source.includes('|') || !source.includes('\\')) return;
+  let index = 0;
+  while (index < source.length) {
+    if (source[index] !== '\\') {
+      index++;
+      continue;
+    }
+    const runStart = index;
+    while (index < source.length && source[index] === '\\') index++;
+    if (index < source.length && source[index] === '|') {
+      visit(runStart, index);
+    }
+  }
+}
+
+function tableCellEditingText(source: string): string {
+  if (!source.includes('|') || !source.includes('\\')) return source;
+  let result = '';
+  let cursor = 0;
+  forEachTablePipeBackslashRun(source, (runStart, runEnd) => {
+    const visibleEnd = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    result += source.slice(cursor, visibleEnd);
+    cursor = runEnd;
+  });
+  return cursor === 0 ? source : result + source.slice(cursor);
+}
+
+function tableCellSourceText(text: string): string {
+  if (!text.includes('|')) return text;
+  let result = '';
+  let cursor = 0;
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === '\\') {
+      const runStart = index;
+      while (index < text.length && text[index] === '\\') index++;
+      if (index < text.length && text[index] === '|') {
+        const backslashes = text.slice(runStart, index);
+        result += text.slice(cursor, runStart) + backslashes + backslashes + '\\|';
+        index++;
+        cursor = index;
+      }
+      continue;
+    }
+    if (text[index] === '|') {
+      result += text.slice(cursor, index) + '\\|';
+      index++;
+      cursor = index;
+      continue;
+    }
+    index++;
+  }
+  return cursor === 0 ? text : result + text.slice(cursor);
+}
+
+function tableCellEditingOffset(source: string, offset: number): number {
+  let result = offset;
+  forEachTablePipeBackslashRun(source, (runStart, runEnd) => {
+    const hiddenFrom = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    if (hiddenFrom >= offset) return;
+    result -= Math.min(offset, runEnd) - hiddenFrom;
+  });
+  return result;
+}
+
 function collectCellInlineMarkerRanges(
   cell: { text: string; contentFrom: number; contentTo: number },
 ): Array<{ from: number; to: number }> {
   const text = cell.text.trim();
   const tokens = matchInlineMarkdownTokens(text);
-  if (tokens.length === 0) return [];
   const out: Array<{ from: number; to: number }> = [];
   const base = cell.contentFrom;
+  forEachTablePipeBackslashRun(text, (runStart, runEnd) => {
+    const hiddenFrom = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    out.push({ from: base + hiddenFrom, to: base + runEnd });
+  });
   for (const token of tokens) {
     if (token.kind === 'break') {
       out.push({ from: base + token.start, to: base + token.end });
@@ -601,6 +682,21 @@ class MarkdownTableWidget extends WidgetType {
           if (wrapper.isConnected && view.state.doc === doc) this.commitTable(view, wrapper);
         }, { once: true });
       }
+      if (wrapper.querySelector('[data-draft]')) {
+        queueMicrotask(() => {
+          if (!closingTableViews.has(view)) notifyTableDraftChange(view);
+        });
+      }
+    });
+    tableDraftFlush.set(wrapper, () => {
+      const active = getTableCellFromTarget(wrapper, document.activeElement);
+      const offsets = active && getCellSelectionOffsets(active);
+      const selection = active && offsets ? toCommittedSelection(getCellText(active), offsets) : null;
+      const tableIndex = getTableWidgetIndex(view, wrapper);
+      this.commitTable(view, wrapper, { preserveFocus: true });
+      if (active) {
+        focusRebuiltTableCell(view, tableIndex, Number(active.dataset.row), Number(active.dataset.column), selection);
+      }
     });
 
     const table = document.createElement('table');
@@ -731,10 +827,11 @@ class MarkdownTableWidget extends WidgetType {
     cell.spellcheck = false;
     cell.dataset.row = String(rowIndex);
     cell.dataset.column = String(columnIndex);
-    cell.dataset.sourceText = model.text;
+    const savedText = tableCellEditingText(model.text);
+    cell.dataset.sourceText = savedText;
     const searchRanges = computeCellSearchRanges(model, this.highlights, this.block.from);
     cell.dataset.searchHighlights = serializeSearchRanges(searchRanges);
-    renderInlineMarkdown(cell, model.text, [], searchRanges);
+    renderInlineMarkdown(cell, savedText, [], searchRanges);
 
     if (tag === 'th') {
       const handle = document.createElement('span');
@@ -747,6 +844,12 @@ class MarkdownTableWidget extends WidgetType {
       cell.appendChild(handle);
     }
 
+    const syncDraft = () => {
+      const wasPending = hasPendingMarkdownTableEdit(view);
+      cell.toggleAttribute('data-draft', isComposingTableCell(cell) || getCellText(cell) !== savedText);
+      if (hasPendingMarkdownTableEdit(view) !== wasPending) notifyTableDraftChange(view);
+    };
+
     cell.addEventListener('keydown', (event) => {
       const isMac = window.electronAPI.platform === 'darwin';
       const mod = isMac ? event.metaKey : event.ctrlKey;
@@ -754,13 +857,14 @@ class MarkdownTableWidget extends WidgetType {
         event.preventDefault();
         event.stopPropagation();
         cell.dataset.sourceText = getCellEditingText(cell);
-        this.commitTable(view, cell.closest('.cm-md-table-widget'), { preserveFocus: true });
-        runHistoryCommandPreservingScroll(view, isUndoShortcut(event, isMac) ? undo : redo);
+        const reverted = this.commitTable(view, cell.closest('.cm-md-table-widget'), { preserveFocus: true });
+        if (!reverted) runHistoryCommandPreservingScroll(view, isUndoShortcut(event, isMac) ? undo : redo);
         return;
       }
       if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         toggleStrongInTableCell(cell);
+        syncDraft();
         return;
       }
       if (
@@ -769,6 +873,7 @@ class MarkdownTableWidget extends WidgetType {
       ) {
         event.preventDefault();
         insertTableCellBreak(cell);
+        syncDraft();
         return;
       }
       if (event.key === 'Enter') {
@@ -791,10 +896,12 @@ class MarkdownTableWidget extends WidgetType {
     });
     cell.addEventListener('compositionstart', () => {
       cell.dataset.composing = 'true';
+      syncDraft();
     });
     cell.addEventListener('compositionend', () => {
       delete cell.dataset.composing;
       cell.dataset.sourceText = getCellEditingText(cell);
+      syncDraft();
       window.requestAnimationFrame(() => {
         renderActiveCell(cell);
       });
@@ -802,6 +909,7 @@ class MarkdownTableWidget extends WidgetType {
     cell.addEventListener('input', () => {
       if (isComposingTableCell(cell)) return;
       cell.dataset.sourceText = getCellEditingText(cell);
+      syncDraft();
       renderActiveCell(cell);
     });
     cell.addEventListener('mouseup', () => {
@@ -919,10 +1027,11 @@ class MarkdownTableWidget extends WidgetType {
     view: EditorView,
     root: Element | null,
     opts?: { preserveFocus?: boolean },
-  ): void {
-    if (!root) return;
+  ): boolean {
+    if (!root) return false;
     const changes: Array<{ from: number; to: number; insert: string }> = [];
     let needsFullSerialize = false;
+    let reverted = false;
 
     for (const cell of root.querySelectorAll<HTMLTableCellElement>('th, td')) {
       const row = Number(cell.dataset.row);
@@ -930,36 +1039,64 @@ class MarkdownTableWidget extends WidgetType {
       if (!Number.isInteger(row) || !Number.isInteger(column)) continue;
       const nextText = getCellText(cell);
       const original = row === 0 ? this.block.model.header[column] : this.block.model.rows[row - 1]?.[column];
-      if (!original || original.text === nextText) continue;
+      if (!original || (!cell.hasAttribute('data-draft') && nextText === tableCellEditingText(original.text))) continue;
       if (original.sourceFrom == null || original.sourceTo == null) {
         needsFullSerialize = true;
+        continue;
+      }
+      const insert = tableCellSourceText(nextText);
+      if (insert === original.text) {
+        if (!isComposingTableCell(cell)) {
+          restoreSavedCellText(cell, original.text);
+          reverted = true;
+        }
         continue;
       }
       changes.push({
         from: this.block.from + original.sourceFrom,
         to: this.block.from + original.sourceTo,
-        insert: escapeTableCell(nextText),
+        insert,
       });
     }
 
     if (needsFullSerialize) {
       const nextModel = readTableModelFromDom(root, this.block.model);
       const serialized = serializeMarkdownTable(nextModel, nextModel.sourceWidths);
-      if (serialized === this.block.text) return;
+      if (serialized === this.block.text) return false;
       dispatchTableChange(view, {
         changes: { from: this.block.from, to: this.block.to, insert: serialized },
         selection: opts?.preserveFocus ? undefined : { anchor: this.block.from },
       });
-      return;
+      return false;
     }
 
-    if (changes.length === 0) return;
+    if (changes.length === 0) {
+      if (reverted) notifyTableDraftChange(view);
+      return reverted;
+    }
     changes.sort((a, b) => b.from - a.from);
     dispatchTableChange(view, {
       changes,
       selection: opts?.preserveFocus ? undefined : { anchor: this.block.from },
     });
+    return false;
   }
+}
+
+export function hasPendingMarkdownTableEdit(view: EditorView): boolean {
+  return view.dom.querySelector('[data-draft]') !== null;
+}
+
+export function flushPendingMarkdownTableEdits(view: EditorView): void {
+  for (const table of [...view.dom.querySelectorAll('.cm-md-table-widget')].reverse()) {
+    if (table.querySelector('[data-draft]') && !table.querySelector('[data-composing]')) {
+      tableDraftFlush.get(table)?.();
+    }
+  }
+}
+
+function notifyTableDraftChange(view: EditorView): void {
+  view.state.facet(tableDraftChangeFacet)?.(hasPendingMarkdownTableEdit(view));
 }
 
 function dispatchTableChange(
@@ -989,6 +1126,7 @@ function focusRebuiltTableCell(
   tableIndex: number,
   rowIndex: number,
   columnIndex: number,
+  selection: { from: number; to: number } | null = null,
 ): void {
   window.requestAnimationFrame(() => {
     const widgets = view.dom.querySelectorAll<HTMLElement>('.cm-md-table-widget');
@@ -1013,6 +1151,7 @@ function focusRebuiltTableCell(
     setActiveTableCell(widget, target);
     renderTableCells(widget, target);
     placeCaretAtEnd(target);
+    if (selection) renderActiveCell(target, selection);
   });
 }
 
@@ -1086,7 +1225,7 @@ function readTableModelFromDom(root: Element, base: MarkdownTableModel): Markdow
     const row = Number(cell.dataset.row);
     const column = Number(cell.dataset.column);
     if (!Number.isInteger(row) || !Number.isInteger(column)) continue;
-    const text = getCellText(cell);
+    const text = tableCellSourceText(getCellText(cell));
     if (row === 0) {
       next.header[column] = { text };
     } else if (next.rows[row - 1]) {
@@ -1290,6 +1429,23 @@ function updateTableMenuItemStates(root: HTMLElement, cell: HTMLTableCellElement
   }
 }
 
+function toCommittedSelection(text: string, selection: { from: number; to: number }): { from: number; to: number } {
+  const leading = text.length - text.trimStart().length;
+  const length = text.trim().length;
+  const toCommitted = (offset: number) => clamp(offset - leading, 0, length);
+  return { from: toCommitted(selection.from), to: toCommitted(selection.to) };
+}
+
+function restoreSavedCellText(cell: HTMLTableCellElement, savedText: string): void {
+  const offsets = getCellSelectionOffsets(cell);
+  const selection = offsets ? toCommittedSelection(getCellText(cell), offsets) : null;
+  const editingText = tableCellEditingText(savedText);
+  cell.dataset.sourceText = editingText;
+  cell.removeAttribute('data-draft');
+  renderInlineMarkdown(cell, editingText, [], parseSearchRanges(cell.dataset.searchHighlights));
+  if (selection) renderActiveCell(cell, selection);
+}
+
 function getCellText(cell: HTMLTableCellElement): string {
   return cell.dataset.sourceText ?? getCellEditingText(cell);
 }
@@ -1319,11 +1475,10 @@ function renderTableCells(root: Element, active: HTMLTableCellElement | null): v
   if (active) renderActiveCell(active);
 }
 
-function renderActiveCell(cell: HTMLTableCellElement): void {
+function renderActiveCell(cell: HTMLTableCellElement, selection = getCellSelectionOffsets(cell)): void {
   if (isComposingTableCell(cell)) return;
   if (document.activeElement !== cell) return;
   const source = getCellText(cell);
-  const selection = getCellSelectionOffsets(cell);
   renderInlineMarkdown(cell, source, selection ? [selection] : []);
   if (selection) {
     setCellSelection(
@@ -1454,14 +1609,17 @@ function computeCellSearchRanges(
   if (model.sourceFrom == null || model.sourceTo == null || highlights.length === 0) return [];
   const cellFrom = blockFrom + model.sourceFrom;
   const cellTo = blockFrom + model.sourceTo;
+  const text = tableCellEditingText(model.text);
+  const toRendered = (offset: number) =>
+    sourceOffsetToRenderedOffset(text, tableCellEditingOffset(model.text, offset - cellFrom), []);
   const out: DocSearchRange[] = [];
   for (const range of highlights) {
     const from = Math.max(range.from, cellFrom);
     const to = Math.min(range.to, cellTo);
     if (to <= from) continue;
     out.push({
-      from: sourceOffsetToRenderedOffset(model.text, from - cellFrom, []),
-      to: sourceOffsetToRenderedOffset(model.text, to - cellFrom, []),
+      from: toRendered(from),
+      to: toRendered(to),
       active: range.active,
     });
   }

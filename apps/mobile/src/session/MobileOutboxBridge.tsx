@@ -1,5 +1,9 @@
 import { subscribePeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
 import { createOutboxWatchdog } from './outboxWatchdog';
+import { createArrivingSessionStops } from './arrivingSessionStops';
+import { captureRemoteInputStop } from './remoteInputStop';
+import { sessionStopRequests } from './sessionStopRequest';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -60,12 +64,17 @@ import {
   MobileSessionReferenceError,
   prepareMobileQueuedSessionReferences,
 } from "./sessionReferences";
-import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from "./remoteSessionStore";
+import {
+  remoteSessionStore,
+  sessionMetaWriteGuard,
+  sessionPendingWrites,
+  whenSessionControlsWritten,
+} from "./remoteSessionStore";
 import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
 import { cacheOutboxHistory, observedOutboxHistory, readHistoryAnchor } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
 import { validateOutboxResourceBinding } from './outboxResourceBinding';
-import { findRemoteHistoryView } from "./remoteHistoryViews";
+import { findRemoteHistoryView, subscribeRemoteHistoryViewReadSuccess } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import { createAttachmentBackgroundContinuation } from './attachmentBackgroundContinuation';
 import { finishDurableUploadTransfer } from './durableOutboxUpload';
@@ -456,7 +465,8 @@ export function MobileOutboxBridge() {
         endNewSessionBackgroundDelivery(record);
       },
       enqueue: async (r, preSend, onRequestWritten) => {
-        const projection = await maker(r, preSend ? { preSend, onRequestWritten } : undefined).input.enqueue(
+        await whenSessionControlsWritten(r.item.sessionId);
+        const projection = await maker(r, { requireConnected: true, ...(preSend ? { preSend, onRequestWritten } : {}) }).input.enqueue(
           r.item.sessionId,
           r.prepared!,
           {
@@ -568,6 +578,37 @@ export function MobileOutboxBridge() {
       clearedMessage: i18n.t("session.outbox.taskCleared"),
     });
     runnerRef.current = delivery;
+    const settleArrivingStops = createArrivingSessionStops({
+      requests: sessionStopRequests,
+      records: () => mobileDurableOutbox.getSnapshot(),
+      alreadyPaused: ({ sessionId }, clientId) => {
+        const projection = remoteSessionStore.getInputProjection(sessionId);
+        return isQueueEffectivelyPaused(projection) && projection.pendingQueue.some((item) => item.clientId === clientId);
+      },
+      stop: ({ deviceId, sessionId }) => {
+        const requestStop = captureRemoteInputStop(
+          createMobileMakerTransport({ deviceId, invoke: ownerInvoke }).input,
+          deviceId, sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' },
+        );
+        return async () => {
+          const apply = bindOutboxProjection(
+            remoteSessionStore, sessionId, deviceId, () => connectionEpochFor(deviceId),
+          );
+          apply(await requestStop());
+        };
+      },
+    });
+    let stopCheckScheduled = false;
+    const checkArrivingStops = () => {
+      if (stopCheckScheduled || !isCurrent()) return;
+      stopCheckScheduled = true;
+      queueMicrotask(() => {
+        stopCheckScheduled = false;
+        if (isCurrent()) settleArrivingStops();
+      });
+    };
+    const offStopRequests = sessionStopRequests.subscribe(checkArrivingStops);
+    const offStopRecords = mobileDurableOutbox.subscribe(checkArrivingStops);
     let scheduled = false;
     const run = () => {
       if (scheduled || !isCurrent()) return;
@@ -631,6 +672,15 @@ export function MobileOutboxBridge() {
       delivery.wake(deviceId);
       if (activeWork) run();
     });
+    const offHistoryRead = subscribeRemoteHistoryViewReadSuccess((deviceId, sessionId) => {
+      if (!isCurrent() || !deviceId || !sessionId) return;
+      const records = getCurrentMobileOutboxRecords().filter(record =>
+        record.deviceId === deviceId && record.item.sessionId === sessionId && !record.chat && !record.suspended
+        && (isDurableOutboxHandedOff(record) || !isDurableOutboxUnsent(record) || record.historyConfirmation === 'unconfirmed'));
+      if (records.length === 0) return;
+      delivery.wake(deviceId, sessionId);
+      run();
+    });
     const watchDelivery = createOutboxWatchdog(runIfActive, 2_000);
     watchDelivery(isCurrent() && sessionWork);
     const syncAttachmentContinuation = () => {
@@ -685,8 +735,12 @@ export function MobileOutboxBridge() {
       offSessions();
       offUnresponsive();
       offPeerRecovery();
+      offHistoryRead();
       offNetwork();
       offOutboxContinuation();
+      offStopRequests();
+      offStopRecords();
+      sessionStopRequests.reset();
       offBgUploadComplete();
       clearOutboxSessionHandoffs();
       watchDelivery(false);

@@ -1,9 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+
+import { DeviceLinkError, SETUP_TRANSFER_SKILLS_VERSION } from '@cindy/device-link';
+
+import { SETUP_MIGRATION_SECRETS_KEY } from '../../../shared/setupMigration.js';
 import type { SetupTransferApplyDeps } from '../transferApply.js';
 import { applySetupPlan, type SetupApplyDeps } from '../apply.js';
 import { buildSetupPlan } from '../plan.js';
-import { planInputs, plugin, snapshot } from './fixtures.js';
+import { captureSetupExecution } from '../setupExecutionCore.js';
+import { negotiateSetupTransfer, requestSetupTransfer } from '../transfer.js';
+import { installFacts, planInputs, plugin, snapshot } from './fixtures.js';
 
 const source = snapshot({
   transfer: 1,
@@ -502,6 +511,293 @@ describe('least-privilege plugin secrets, URL-credential providers, unverified S
         { key: 'secrets', outcome: 'done' },
         { key: 'ssh:web', outcome: 'done' },
         { key: 'ssh:db', outcome: 'done' },
+      ]),
+    );
+  });
+
+  it('releases caps probe failures without generating an SSH key or locking transfer receipts so retry succeeds', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-caps-retry-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let capsFail = true;
+    const invoke = vi.fn(async (_deviceId: string, request: { action: string }) => {
+      if (request.action === 'caps') {
+        if (capsFail) throw new DeviceLinkError('NOT_CONNECTED', 'source sleeping');
+        return { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION };
+      }
+      return {
+        publicKey: null,
+        sealed: null,
+        ssh: [{ host: 'web', outcome: 'added' as const }],
+      };
+    });
+    const generateSshKey = vi.fn(async () => ({ privateKeyPath: '/home/new/.ssh/cindy', publicKey: 'ssh-ed25519 AAAA new' }));
+    const runAttempt = async () => {
+      const execute = await captureSetupExecution(() => dir, () => {});
+      const { plan, applyDeps } = setup({
+        negotiateTransfer: (input) => negotiateSetupTransfer({ invoke }, { deviceId: 'dev-old', ...input }),
+        transfer: (input) =>
+          requestSetupTransfer({ invoke, randomId: () => 'req-caps-retry' }, { deviceId: 'dev-old', ...input }),
+        generateSshKey,
+      });
+      return execute(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+        applyDeps.execution = execution;
+        const result = await applySetupPlan(
+          { plan, snapshot: source, keys: new Set(['ssh:web']), approvedPluginKeys: new Set(), emit: () => {} },
+          applyDeps,
+        );
+        await execution.finishSummary((publish) => publish(() => {}));
+        return result;
+      });
+    };
+
+    const first = await runAttempt();
+    expect(first.results).toEqual([{ key: 'ssh:web', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' }]);
+    expect(generateSshKey).not.toHaveBeenCalled();
+
+    capsFail = false;
+    const second = await runAttempt();
+    expect(generateSshKey).toHaveBeenCalledTimes(1);
+    expect(second.results).toEqual([{ key: 'ssh:web', outcome: 'done' }]);
+  });
+
+  it('does not lock undispatched local skills when negotiating against a v1 source alongside secrets', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-v1-local-skill-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const src = snapshot({
+      transfer: 2,
+      providers: [{ id: 'or', name: 'OpenRouter', auth: 'apiKey', config: { id: 'or', runtimes: {} } }],
+      skills: [{ name: 'local-only', version: null, catalogScope: null, origin: null, enabled: true }],
+    });
+    const plan = buildSetupPlan(planInputs({ snapshot: src }));
+    const execute = await captureSetupExecution(() => dir, () => {});
+    const result = await execute(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+      const { applyDeps } = setup(
+        {
+          negotiateTransfer: async () => ({
+            capsVersion: 1,
+            sendSkills: null,
+          }),
+          transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => {
+            throw new Error('SETUP_SOURCE_UNAVAILABLE');
+          }),
+        },
+        src,
+      );
+      applyDeps.execution = execution;
+      const applied = await applySetupPlan(
+        {
+          plan,
+          snapshot: src,
+          keys: new Set(['provider:or', SETUP_MIGRATION_SECRETS_KEY, 'skill:local-only']),
+          approvedPluginKeys: new Set(),
+          emit: () => {},
+        },
+        applyDeps,
+      );
+      await execution.finishSummary((publish) => publish(() => {}));
+      return applied;
+    });
+    const inspect = await captureSetupExecution(() => dir, () => {});
+    await inspect(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+      expect(execution.pending('provider:or')).toBe(true);
+      expect(execution.pending('skill:local-only')).toBe(false);
+      await execution.finishSummary((publish) => publish(() => {}));
+    });
+    expect(result.results).toEqual(
+      expect.arrayContaining([
+        { key: 'provider:or', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+        { key: 'skill:local-only', outcome: 'failed', code: 'SETUP_SOURCE_OUTDATED' },
+      ]),
+    );
+  });
+
+  it('tracks secret transfer receipts per resource so an unknown failure does not block unrelated secrets added later', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-secret-granularity-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const src = snapshot({
+      transfer: 2,
+      providers: [{ id: 'or', name: 'OpenRouter', auth: 'apiKey', config: { id: 'or', runtimes: {} } }],
+      hints: { builtinKeys: ['brave', 'tavily'], imChannels: [], sshHostCount: 0 },
+    });
+
+    const executeFirst = await captureSetupExecution(() => dir, () => {});
+    const firstPlan = buildSetupPlan(planInputs({ snapshot: src, builtinKeys: new Set(['tavily']) }));
+    const first = await executeFirst(firstPlan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+      const { applyDeps } = setup(
+        {
+          hasBuiltinKey: (id) => id === 'tavily',
+          transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => {
+            throw new Error('SETUP_SOURCE_UNAVAILABLE');
+          }),
+        },
+        src,
+      );
+      applyDeps.execution = execution;
+      const applied = await applySetupPlan(
+        { plan: firstPlan, snapshot: src, keys: new Set(['provider:or', SETUP_MIGRATION_SECRETS_KEY]), approvedPluginKeys: new Set(), emit: () => {} },
+        applyDeps,
+      );
+      await execution.finishSummary((publish) => publish(() => {}));
+      return applied;
+    });
+    expect(first.results).toEqual(
+      expect.arrayContaining([
+        { key: 'provider:or', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+        { key: SETUP_MIGRATION_SECRETS_KEY, outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+      ]),
+    );
+
+    const storeBuiltinKey = vi.fn(() => true);
+    const secondTransfer = vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+      secrets: {
+        providers: [],
+        mcpServers: [],
+        builtinKeys: [{ id: 'tavily', value: 'tvly-new' }],
+        plugins: [],
+      },
+      ssh: null,
+    }));
+    const executeSecond = await captureSetupExecution(() => dir, () => {});
+    const secondPlan = buildSetupPlan(planInputs({ snapshot: src, builtinKeys: new Set() }));
+    const second = await executeSecond(secondPlan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+      const { applyDeps } = setup(
+        {
+          hasBuiltinKey: () => false,
+          storeBuiltinKey,
+          transfer: secondTransfer,
+        },
+        src,
+      );
+      applyDeps.execution = execution;
+      const applied = await applySetupPlan(
+        { plan: secondPlan, snapshot: src, keys: new Set(['provider:or', SETUP_MIGRATION_SECRETS_KEY]), approvedPluginKeys: new Set(), emit: () => {} },
+        applyDeps,
+      );
+      await execution.finishSummary((publish) => publish(() => {}));
+      return applied;
+    });
+    expect(secondTransfer).toHaveBeenCalledTimes(1);
+    expect(secondTransfer.mock.calls[0][0].secrets).toEqual({
+      providers: [],
+      mcpServers: [],
+      builtinKeys: ['tavily'],
+      plugins: [],
+    });
+    expect(storeBuiltinKey).toHaveBeenCalledWith('tavily', 'tvly-new');
+    expect(second.results).toEqual(
+      expect.arrayContaining([
+        { key: 'provider:or', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+        { key: SETUP_MIGRATION_SECRETS_KEY, outcome: 'failed', code: 'PRECONDITION_FAILED' },
+      ]),
+    );
+  });
+
+  it('fails closed on secret-bearing providers and MCP servers when a legacy coarse transfer|secrets receipt is pending', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-legacy-secrets-receipt-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const src = snapshot({
+      transfer: 2,
+      providers: [{ id: 'or', name: 'OpenRouter', auth: 'apiKey', config: { id: 'or', runtimes: {} } }],
+      mcpServers: [{ id: 'docs', name: 'Docs', transport: 'http', url: 'https://docs.example.com/mcp', headers: {}, hasToken: true }],
+    });
+    const legacyPlan = buildSetupPlan(planInputs({ snapshot: src }));
+    const seed = await captureSetupExecution(() => dir, () => {});
+    await seed(legacyPlan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+      await expect(
+        execution.step('transfer', [SETUP_MIGRATION_SECRETS_KEY], async () => {
+          throw new Error('SETUP_SOURCE_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+      await execution.finishSummary((publish) => publish(() => {}));
+    });
+
+    const transfer = vi.fn<SetupTransferApplyDeps['transfer']>();
+    const createProvider = vi.fn<SetupTransferApplyDeps['createProvider']>(async () => 'done');
+    const createMcpServer = vi.fn<SetupTransferApplyDeps['createMcpServer']>();
+    const retry = await captureSetupExecution(() => dir, () => {});
+    const result = await retry(legacyPlan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+      const { applyDeps } = setup({ transfer, createProvider, createMcpServer }, src);
+      applyDeps.execution = execution;
+      const applied = await applySetupPlan(
+        {
+          plan: legacyPlan,
+          snapshot: src,
+          keys: new Set(['provider:or', 'mcp:docs', SETUP_MIGRATION_SECRETS_KEY]),
+          approvedPluginKeys: new Set(),
+          emit: () => {},
+        },
+        applyDeps,
+      );
+      await execution.finishSummary((publish) => publish(() => {}));
+      return applied;
+    });
+    expect(transfer).not.toHaveBeenCalled();
+    expect(createProvider).not.toHaveBeenCalled();
+    expect(createMcpServer).not.toHaveBeenCalled();
+    expect(result.results).toEqual(
+      expect.arrayContaining([
+        { key: 'provider:or', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+        { key: 'mcp:docs', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+        { key: SETUP_MIGRATION_SECRETS_KEY, outcome: 'failed', code: 'PRECONDITION_FAILED' },
+      ]),
+    );
+  });
+
+  it('skips storing plugin secrets when the target plugin install fails or does not match the verified installation', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-plugin-secrets-guard-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const src = snapshot({
+      transfer: 2,
+      plugins: [plugin({ ghostId: 'gmail', setupReady: true, hasUserSecrets: true })],
+    });
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: src,
+        catalog: new Map([
+          ['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r', version: '1.0.0', consent: installFacts('gmail') }],
+        ]),
+      }),
+    );
+    const storePluginSecrets = vi.fn(() => 1);
+    const execute = await captureSetupExecution(() => dir, () => {});
+    const result = await execute(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+      const { applyDeps } = setup(
+        {
+          transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+            secrets: {
+              providers: [],
+              mcpServers: [],
+              builtinKeys: [],
+              plugins: [{ ghostId: 'gmail', namespace: null, secrets: { api_key: 'k-test' } }],
+            },
+            ssh: null,
+          })),
+          storePluginSecrets,
+        },
+        src,
+      );
+      applyDeps.execution = execution;
+      applyDeps.pluginDetail = vi.fn(async () => {
+        throw Object.assign(new Error('plugin offline'), { code: 'PLUGIN_INSTALL_FAILED' });
+      });
+      const applied = await applySetupPlan(
+        {
+          plan,
+          snapshot: src,
+          keys: new Set(['plugin:_root:gmail', SETUP_MIGRATION_SECRETS_KEY]),
+          approvedPluginKeys: new Set(['plugin:_root:gmail']),
+          emit: () => {},
+        },
+        applyDeps,
+      );
+      await execution.finishSummary((publish) => publish(() => {}));
+      return applied;
+    });
+    expect(storePluginSecrets).not.toHaveBeenCalled();
+    expect(result.results).toEqual(
+      expect.arrayContaining([
+        { key: 'plugin:_root:gmail', outcome: 'failed', code: 'PLUGIN_INSTALL_FAILED' },
+        { key: SETUP_MIGRATION_SECRETS_KEY, outcome: 'failed', code: 'CREDENTIAL_STORAGE_FAILED' },
       ]),
     );
   });

@@ -6,20 +6,36 @@ const guidance = {
   HANDOVER_UNVERIFIED: '无法确认写者已退出或交接记录完整，请关闭旧版本并核对资料目录。',
 };
 
+export type AdmissionRestartReason =
+  | 'recheck-shm'
+  | 'recheck-fingerprint'
+  | 'inventory-incomplete'
+  | 'fingerprint-changed'
+  | 'witness-missing-or-same-boot'
+  | 'await-quiet-timeout'
+  | 'registration-changed'
+  | 'quiet-since-boot'
+  | 'windows-modified-since-boot'
+  | 'windows-reboot-window'
+  | 'linux-same-boot'
+  | 'linux-registry-modified';
+
 const ADMISSION_ERROR_TAG = Symbol.for('cindy.AdmissionError');
 
 export class AdmissionError extends Error {
   readonly code: keyof typeof guidance;
+  readonly reason?: AdmissionRestartReason;
   readonly [ADMISSION_ERROR_TAG] = true;
 
   static [Symbol.hasInstance](value: unknown): boolean {
     return value instanceof Error && (value as { [ADMISSION_ERROR_TAG]?: boolean })[ADMISSION_ERROR_TAG] === true;
   }
 
-  constructor(code: keyof typeof guidance) {
+  constructor(code: keyof typeof guidance, reason?: AdmissionRestartReason) {
     super(`${code}: ${guidance[code]}`);
     this.name = 'AdmissionError';
     this.code = code;
+    if (reason !== undefined) this.reason = reason;
   }
 }
 

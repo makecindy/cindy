@@ -1,6 +1,7 @@
 import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
 import type { JSONContent } from '@tiptap/core';
 
+import { expandedIndentWidth, listItemPrefix } from '@/lib/composerListPrefix';
 import type { ComposerDraft } from '@/lib/composerDraftStore';
 import { formatQuoteForSend, parseChatQuoteSegments, type ChatQuoteSegment } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
@@ -346,7 +347,36 @@ export function structuredQueueDocument(entry: ComposerDocumentSource, text: str
   });
 
   finishParagraph();
-  return normalizeComposerDocumentJSON({ type: 'doc', content });
+  const stripListChipIndent = (node: JSONContent, indent = ''): JSONContent => {
+    if (node.type === 'pastedTextChip') {
+      const text = node.attrs?.text;
+      if (indent && typeof text === 'string' && text.includes('\n')) {
+        node.attrs = {
+          ...node.attrs,
+          text: text
+            .split('\n')
+            .map((line, index) =>
+              index > 0 && line.startsWith(indent) ? line.slice(indent.length) : line,
+            )
+            .join('\n'),
+        };
+      }
+      return node;
+    }
+    if (node.type !== 'bulletList' && node.type !== 'orderedList') {
+      node.content?.forEach((child) => stripListChipIndent(child, indent));
+      return node;
+    }
+    const ordered = node.type === 'orderedList';
+    node.content?.forEach((item, index) => {
+      if (item.type !== 'listItem') return;
+      const prefix = `${indent}${listItemPrefix(node, ordered, index)}`;
+      const itemIndent = ' '.repeat(expandedIndentWidth(prefix));
+      item.content?.forEach((child) => stripListChipIndent(child, itemIndent));
+    });
+    return node;
+  };
+  return stripListChipIndent(normalizeComposerDocumentJSON({ type: 'doc', content }));
 }
 
 export function queueMessageToComposerEditDraft(

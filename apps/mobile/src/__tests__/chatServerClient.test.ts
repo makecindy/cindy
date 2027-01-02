@@ -927,6 +927,21 @@ describe('direct Chat Server client', () => {
     await expect(client.media(id(1), id(2))).rejects.toThrow('INVALID_CHAT_URL');
     expect(request).toHaveBeenCalledTimes(3);
   });
+  it('round trips a plugin-only post and keeps the topic caption separate from the card', async () => {
+    const request = vi.fn().mockResolvedValue({ id: id(9) });
+    const client = createChatServerClient(request);
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+    const input = { clientId: 'card-group', text: '', pluginCard, mentions: { all: false, botIds: [] } };
+    await client.send(id(1), input);
+    const body = request.mock.calls[0]![2];
+    expect(body.content).toEqual([pluginCard]);
+    const view = chatGroupView({ snapshot: snapshot(), messages: [{ ...message(9), content: body.content }], before: null }, id(10));
+    expect(view.messages[0]).toMatchObject({ pluginCard, content: pluginCard.fallback });
+    await client.send(id(1), { ...input, clientId: 'card-topic', threadRootId: id(9), text: 'Try this' });
+    expect(request.mock.calls.at(-1)![2]).toMatchObject({ threadRootId: id(9), content: [{ type: 'text', text: 'Try this' }, pluginCard] });
+  });
+
   it('sends text with the original operation ID and never registers an executor', async () => {
     const request = vi.fn().mockResolvedValue({ id: id(9) });
     const client = createChatServerClient(request);
@@ -2631,6 +2646,8 @@ describe('topic mode projection, optional title send, and delete capability', ()
 
     const beforeRateLimit = Date.now();
     expect(chatRateLimitDeadline(Object.assign(new Error('429'), { status: 429, code: 'SLOWMODE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBeUndefined();
+    expect(chatRateLimitDeadline(Object.assign(new Error('Request failed: SLOWMODE_LIMITED'), { status: 429, code: 'HTTP_429', retryAt: beforeRateLimit + 30_000 }))).toBeUndefined();
+    expect(chatRateLimitDeadline(Object.assign(new Error('SLOWMODE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBe(beforeRateLimit + 30_000);
     expect(chatRateLimitDeadline(Object.assign(new Error('429'), { status: 429, code: 'RATE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBe(beforeRateLimit + 30_000);
 
     let caps: Record<string, number> = {};
@@ -2760,5 +2777,85 @@ describe('topic mode projection, optional title send, and delete capability', ()
     );
     await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
     await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
+  });
+
+  it('coalesces capabilities with in-flight and cached /me reads, probes companion profiles concurrently in order, and reuses prefetched roster activity', async () => {
+    const selfId = id(91);
+    const botIds = [id(92), id(93), id(94), id(95), id(96)];
+    let releaseMe!: (value: unknown) => void;
+    let activeProfiles = 0;
+    let maxProfiles = 0;
+    let meCalls = 0;
+    let execCalls = 0;
+    let planCalls = 0;
+    const profileGates: Array<() => void> = [];
+    const request = vi.fn(async (path: string) => {
+      if (path === '/me') {
+        meCalls += 1;
+        return await new Promise(resolve => { releaseMe = resolve; });
+      }
+      if (path.startsWith('/preferences?key=companion.profile.v1')) {
+        activeProfiles += 1;
+        maxProfiles = Math.max(maxProfiles, activeProfiles);
+        await new Promise<void>(resolve => {
+          profileGates.push(resolve);
+          if (profileGates.length === 4 || maxProfiles >= 4) {
+            while (profileGates.length) profileGates.shift()!();
+          }
+        });
+        activeProfiles -= 1;
+        return [{ key: 'companion.profile.v1', value: { templateId: 'cindy' }, revision: 1 }];
+      }
+      if (path === `/conversations/${id(1)}/executions`) {
+        execCalls += 1;
+        return [{ id: id(50), epoch: 1, source_message_id: id(51), bot_id: botIds[0], requester_id: selfId, status: 'needs_input' }];
+      }
+      if (path === `/conversations/${id(1)}/plans`) {
+        planCalls += 1;
+        return [];
+      }
+      return [];
+    });
+    const sharedIdentity = { request: request as never };
+    const clientA = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity);
+    const clientB = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity);
+
+    const capsFirst = clientB.capabilities();
+    const meSecond = clientA.me();
+    releaseMe({ actor: { id: selfId, kind: 'human' }, capabilities: { companionHome: true, companionDeleteDisposition: 1 } });
+    const [caps, resolvedSelf] = await Promise.all([capsFirst, meSecond]);
+    expect(resolvedSelf).toBe(selfId);
+    expect(caps).toEqual({ companionHome: true, companionDeleteDisposition: true });
+    await expect(clientB.capabilities()).resolves.toEqual({ companionHome: true, companionDeleteDisposition: true });
+    expect(meCalls).toBe(1);
+
+    const sharedIdentity2 = { request: request as never };
+    const clientC = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity2);
+    const clientD = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity2);
+    const meFirst = clientC.me();
+    const capsSecond = clientD.capabilities();
+    releaseMe({ actor: { id: selfId, kind: 'human' }, capabilities: { companionHome: true, companionDeleteDisposition: 1 } });
+    await Promise.all([meFirst, capsSecond]);
+    expect(meCalls).toBe(2);
+
+    const actors = botIds.map((botId, index) => ({
+      id: botId,
+      kind: 'bot' as const,
+      name: `Bot ${index}`,
+      externalId: `bot-${index}`,
+      ownerActorId: selfId,
+      homeDeviceId: null,
+      avatar: null,
+    }));
+    const cindyIds = await clientA.cindyCompanionIds(actors);
+    expect(cindyIds).toEqual(actors.map(actor => actor.externalId));
+    expect(maxProfiles).toBeGreaterThan(1);
+    expect(maxProfiles).toBeLessThanOrEqual(4);
+
+    const prefetched = clientA.prefetchRosterActivity(id(1));
+    const activity = await clientA.rosterActivity(id(1), snapshot(), prefetched);
+    expect(activity?.phase).toBe('needs-interaction');
+    expect(execCalls).toBe(1);
+    expect(planCalls).toBe(1);
   });
 });

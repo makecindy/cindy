@@ -66,18 +66,55 @@ const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;
 
 export const mailInlineRuns = (source: string) => mailTextParagraphs(source).flatMap(p => p.runs);
 
-export function applyMailInlineEdits(source: string, edits: Record<string, string>): { html: string; text: string } | null {
+export type MailBodyValidationError = 'tooLong' | 'invalidCharacter';
+
+export type MailInlineEditResult =
+  | { ok: true; html: string; text: string }
+  | { ok: false; error: MailBodyValidationError | 'invalidRun' };
+
+export function validateMailBodyContent(html: string, text: string): MailBodyValidationError | null {
+  if (html.length > 64000 || text.length > 16000) return 'tooLong';
+  if (html.includes('\0') || text.includes('\0')) return 'invalidCharacter';
+  return null;
+}
+
+export function evaluateMailInlineEdits(
+  source: string,
+  edits: Record<string, string>,
+  invalidRuns: Readonly<Record<string, MailBodyValidationError>> = {},
+): MailInlineEditResult {
   const runs = mailInlineRuns(source);
+  let invalidRunError: MailBodyValidationError | null = null;
+  for (const [id, error] of Object.entries(invalidRuns)) {
+    if (!/^(0|[1-9]\d*)$/.test(id) || !runs[Number(id)]) return { ok: false, error: 'invalidRun' };
+    if (error === 'tooLong') invalidRunError = 'tooLong';
+    else if (error === 'invalidCharacter' && !invalidRunError) invalidRunError = 'invalidCharacter';
+  }
+  let editError: MailBodyValidationError | null = null;
   const patches: { start: number; end: number; value: string }[] = [];
   for (const [id, text] of Object.entries(edits)) {
-    if (!/^(0|[1-9]\d*)$/.test(id) || !runs[Number(id)] || typeof text !== 'string' || text.length > 16000 || text.includes('\0')) return null;
-    const run = runs[Number(id)];
-    if (text !== run.text) patches.push({ start: run.start, end: run.end, value: escape(text) });
+    if (!/^(0|[1-9]\d*)$/.test(id) || !runs[Number(id)] || typeof text !== 'string') {
+      return { ok: false, error: 'invalidRun' };
+    }
+    if (text.length > 16000) editError = 'tooLong';
+    else if (text.includes('\0') && !editError) editError = 'invalidCharacter';
+    else if (!editError && !invalidRunError) {
+      const run = runs[Number(id)];
+      if (text !== run.text) patches.push({ start: run.start, end: run.end, value: escape(text) });
+    }
   }
+  if (invalidRunError === 'tooLong' || editError === 'tooLong') return { ok: false, error: 'tooLong' };
+  if (invalidRunError || editError) return { ok: false, error: (invalidRunError ?? editError)! };
   let html = source;
   for (const p of patches.sort((a, b) => b.start - a.start)) html = html.slice(0, p.start) + p.value + html.slice(p.end);
   const text = mailTextParagraphs(html).map(p => p.text).join('\n\n');
-  return html.length <= 64000 && text.length <= 16000 ? { html, text } : null;
+  const error = validateMailBodyContent(html, text);
+  return error ? { ok: false, error } : { ok: true, html, text };
+}
+
+export function applyMailInlineEdits(source: string, edits: Record<string, string>): { html: string; text: string } | null {
+  const result = evaluateMailInlineEdits(source, edits);
+  return result.ok ? { html: result.html, text: result.text } : null;
 }
 
 const tags = new Set('html head body style a b strong i em u s strike p div span br hr blockquote pre code ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tfoot tr td th colgroup col img font sub sup section header footer main article center'.split(' '));
@@ -189,7 +226,8 @@ export function mailInlineBindingScript(documentId: number): string {
       if(composing||document.documentElement.dataset.cindyMailEditable!=='1')return;
       var el=event.target.closest('[data-cindy-mail-run]');if(!el)return;
       var text=el.innerText===undefined?el.textContent:el.innerText;
-      if(text.length>16000)return;
+      var error=text.length>16000?'tooLong':text.indexOf('\\u0000')!==-1?'invalidCharacter':null;
+      if(error){window.ReactNativeWebView.postMessage(JSON.stringify({type:'mail-text-error',documentId:${JSON.stringify(documentId)},id:el.getAttribute('data-cindy-mail-run'),error:error}));return;}
       window.ReactNativeWebView.postMessage(JSON.stringify({type:'mail-text',documentId:${JSON.stringify(documentId)},id:el.getAttribute('data-cindy-mail-run'),text:text}));
     }
     document.addEventListener('compositionstart',function(){composing=true});

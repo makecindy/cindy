@@ -24,7 +24,6 @@ vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ patchLocal, se
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() },
 }));
-vi.mock('@/features/device-link/useSharedTaskTasks', () => ({ useSharedTaskTasks: vi.fn() }));
 vi.mock('@/features/device-link/SharedTaskEndedNotice', () => ({
   SharedTaskEndedNotice: () => null,
 }));

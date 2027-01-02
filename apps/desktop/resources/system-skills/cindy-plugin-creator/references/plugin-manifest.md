@@ -525,6 +525,8 @@ UI 保留。检查、字段绑定、保存状态和恢复都在主机
 
 读取工具接收 `{ key }`，返回 `{ value, revision }`。只读设置可省略版本。更新工具接收 `{ key, value, revision }`，与设置页复用保存路径，在同一事务中核对版本、修改指定项，并返回 `{ ok: true, value, revision }`，其中值和新版本必须来自本次提交。版本冲突返回 `{ ok: false, errorCode: "SETTING_REVISION_CHANGED" }`。设置值使用 JSON，密码、令牌与连接凭证沿用受保护的连接流程。
 
+设置页能改的偏好都应在这里声明。更新工具拒绝保存时不改设置，返回 `{ ok: false, errorCode, message }`（`errorCode` 用大写字母、数字和下划线，`message` 写原因和下一步），主机以 `SETTING_UPDATE_REJECTED` 附 `reason` 和 `message` 交给 Agent。自动合并等扩大授权的开关，Agent 只能关闭；开启须用户本人确认，返回 `USER_CONFIRMATION_REQUIRED`。
+
 ### GitHub Release updates for locally installed plugins
 
 With `settingsHtml` present, set `githubRelease` to the GitHub.com repository in owner/repository form. Publish a GitHub Release tagged `v<version>` with an attached `<plugin-id>-<version>.cindy` asset. The package manifest must retain the plugin ID and repository and declare the same version as the tag. A draft does not appear. A published pre-release is labeled in settings.

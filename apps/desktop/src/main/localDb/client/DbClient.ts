@@ -6,6 +6,7 @@ import { createLogger } from '../../logger.js';
 import { ensureReady, getDrizzle, getRawDb } from '../index.js';
 import type * as schema from '../schema.js';
 import { isSqliteCorruption } from './sqliteCorruption.js';
+import { getCurrentDbClientSnapshot } from './current.js';
 import { DbErrorBoundary } from './DbErrorBoundary.js';
 import type { DbTransport } from './DbTransport.js';
 import { UtilityProcessTransport } from './UtilityProcessTransport.js';
@@ -70,6 +71,7 @@ export interface DbClient {
   drizzleWithPreSend?(preSend: () => void): BetterSQLite3Database<typeof schema>;
   readonly vecAvailable: boolean;
   readonly corruptionError?: Error | null;
+  captureWorkerRestart?(): () => boolean;
   isActiveWorkerFor?(userId: string, dbPath: string): boolean;
   dispose(): Promise<void>;
 }
@@ -184,6 +186,12 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
           withTransport(op, () => transport.send<R>(op, args, transferList, preSend)),
       }),
     get corruptionError() { return boundary.failure; },
+    captureWorkerRestart() {
+      const owner = getCurrentDbClientSnapshot();
+      const previous = transport;
+      return () => owner?.client === client && owner === getCurrentDbClientSnapshot() &&
+        transport !== previous && !disposed && !unavailableError && !boundary.failure;
+    },
     isActiveWorkerFor: (userId, dbPath) =>
       kind === 'worker-thread' && !disposed && !unavailableError && !boundary.failure &&
       opts.userId === userId && opts.dbPath === dbPath,

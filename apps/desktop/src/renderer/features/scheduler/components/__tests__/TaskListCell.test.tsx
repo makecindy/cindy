@@ -190,3 +190,17 @@ describe('TaskListCell 并发等待提示', () => {
     expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
   });
 });
+
+describe('TaskListCell 重命名输入法 Escape', () => {
+  it('keeps draft on composing Escape, then closes after composition ends', () => {
+    const onRename = vi.fn();
+    render(createElement(TaskListCell, { schedule, selected: false, onSelect: vi.fn(), onRename }));
+    fireEvent.doubleClick(screen.getByText(schedule.name));
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    fireEvent.change(input, { target: { value: '新任务名' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect.soft(screen.queryByRole('textbox')).toBe(input); expect.soft(input.value).toBe('新任务名'); expect.soft(onRename).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('textbox')).toBeNull(); expect(onRename).not.toHaveBeenCalled();
+  });
+});

@@ -18,7 +18,10 @@ import {
   prepareStableReviewArtifactSnapshots,
   reviewArtifactSnapshotStatMatches,
 } from '../reviewArtifactSnapshot.js';
-import { ReviewArtifactChangedDuringPreparationError } from '../reviewArtifactFingerprint.js';
+import {
+  ReviewArtifactChangedDuringPreparationError,
+  ReviewArtifactFingerprintChangedError,
+} from '../reviewArtifactFingerprint.js';
 
 const tempDirs: string[] = [];
 const canLinkFile = (() => {
@@ -490,5 +493,53 @@ describe('materializeReviewArtifactSnapshots', () => {
 
     await expect(fs.lstat(snapshotPath)).rejects.toMatchObject({ code: 'ENOENT' });
     await materialized.cleanup();
+  });
+
+  it.each([
+    ['claude worktree', ['repo', '.claude', 'worktrees', 'topic']],
+    ['codex worktree', ['.codex', 'worktrees', 'ab12', 'repo']],
+  ])(
+    'prepares stable artifact snapshots when workingDir is a %s',
+    async (_label, workspaceSegments) => {
+      const root = await tempDir();
+      const workingDir = path.join(root, ...workspaceSegments);
+      const sourceFile = path.join(workingDir, 'src', 'index.ts');
+      await fs.mkdir(path.dirname(sourceFile), { recursive: true });
+      await fs.writeFile(sourceFile, 'export const snapshotOk = true;');
+      const artifactPath = await fs.realpath(sourceFile);
+
+      const prepared = await prepareStableReviewArtifactSnapshots({
+        workingDir,
+        grant: await grantFor([artifactPath]),
+        owner: TEST_OWNER,
+        prepare: async (snapshotGrant) => {
+          const snapshotPath = snapshotGrant.snapshotPaths?.get(artifactPath);
+          if (!snapshotPath) throw new Error('expected snapshot path');
+          return fs.readFile(snapshotPath, 'utf8');
+        },
+      });
+      try {
+        expect(prepared.value).toBe('export const snapshotOk = true;');
+        expect(prepared.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+      } finally {
+        await prepared.cleanup();
+      }
+    },
+  );
+
+  it('rejects credential directories and worktree containers as snapshot workingDir', async () => {
+    const root = await tempDir();
+    for (const segments of [['.claude'], ['.codex'], ['.ssh'], ['.claude', 'worktrees']]) {
+      const forbidden = path.join(root, ...segments);
+      await fs.mkdir(forbidden, { recursive: true });
+      await expect(
+        prepareStableReviewArtifactSnapshots({
+          workingDir: forbidden,
+          grant: { paths: [], pathIdentities: new Map(), inlineAttachmentKeys: [] },
+          owner: TEST_OWNER,
+          prepare: async () => 'unreachable',
+        }),
+      ).rejects.toBeInstanceOf(ReviewArtifactFingerprintChangedError);
+    }
   });
 });

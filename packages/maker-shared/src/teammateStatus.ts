@@ -1,7 +1,28 @@
-export const TEAMMATE_AVATAR = { strip: 36, stripTarget: 48, row: 44, dot: 10, border: 2, gap: 8 } as const;
+export const TEAMMATE_AVATAR = {
+  strip: 36,
+  stripTarget: 48,
+  row: 44,
+  dot: 10,
+  mutedDot: 7,
+  mutedDotWithBorder: 10,
+  border: 2,
+  badgeHeight: 13,
+  badgeBorder: 1.5,
+  badgeOuterHeight: 16,
+  badgeOuterOffset: -2,
+  badgePaddingDouble: 3.5,
+  badgePaddingOverflow: 3,
+  gap: 8,
+} as const;
 export type TeammateStatus = 'awaiting' | 'error' | 'running' | 'done' | 'unread' | 'idle';
 export interface TeammateActivity { phase: string }
 export const TEAMMATE_STATUS_ORDER: readonly TeammateStatus[] = ['awaiting', 'error', 'running', 'done', 'unread', 'idle'];
+
+export function formatTeammateUnreadBadgeCount(count: number, max = 99): string | null {
+  if (!Number.isFinite(count) || count <= 0) return null;
+  const whole = Math.floor(count);
+  return whole > max ? `${max}+` : String(whole);
+}
 
 export function isOwnBotGroupWork(
   member: { assistant?: boolean; isOwned?: boolean } | undefined,

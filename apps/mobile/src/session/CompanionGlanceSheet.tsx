@@ -432,20 +432,6 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
         ) : null}
       </CollapsibleSection>
     ) : null}
-    {channelRows.length ? (
-      <CollapsibleSection sectionId="channels" label={t('devices.glance.channelSessions')} count={idleChannelTasks.length}>
-        {joinRows(channelRows, true, styles)}
-        {idleChannelTasks.length > TASK_PREVIEW ? (
-          <FoldRow
-            inset
-            label={t(allChannels ? 'devices.glance.showLess' : 'devices.glance.showMore')}
-            open={allChannels}
-            onPress={() => setAllChannels(value => !value)}
-            testID="companion.glance.channels.more"
-          />
-        ) : null}
-      </CollapsibleSection>
-    ) : null}
     {snoozedRows.length ? (
       <CollapsibleSection sectionId="snoozed" label={t('devices.list.menu.inbox.snoozed')} count={taskSummary.snoozed.length}>
         {joinRows(snoozedRows, true, styles)}
@@ -470,6 +456,20 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             open={allArchived}
             onPress={() => setAllArchived(value => !value)}
             testID="companion.glance.tasks.more"
+          />
+        ) : null}
+      </CollapsibleSection>
+    ) : null}
+    {channelRows.length ? (
+      <CollapsibleSection sectionId="channels" label={t('devices.glance.channelSessions')} count={idleChannelTasks.length}>
+        {joinRows(channelRows, true, styles)}
+        {idleChannelTasks.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allChannels ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allChannels}
+            onPress={() => setAllChannels(value => !value)}
+            testID="companion.glance.channels.more"
           />
         ) : null}
       </CollapsibleSection>

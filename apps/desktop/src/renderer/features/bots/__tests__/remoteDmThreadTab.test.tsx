@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   localGet: vi.fn(),
   localAround: vi.fn(),
   view: vi.fn(),
+  sidebarWindow: false,
+  readThrough: undefined as ((at: number, savedAt: number, finishedAt: number) => void) | undefined,
 }));
 
 vi.mock('react-i18next', () => {
@@ -48,15 +50,19 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, onBotReadThrough }: { onBotReadThrough?: (at: number) => void; sessionIdProp: string; messageStreamHeader?: React.ReactNode }) => {
+  CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, onBotReadThrough }: { onBotReadThrough?: (at: number, savedAt: number, finishedAt: number) => void; sessionIdProp: string; messageStreamHeader?: React.ReactNode }) => {
     h.view(sessionIdProp);
+    h.readThrough = onBotReadThrough;
     return <div data-thread-session={sessionIdProp} data-local-read={!!onBotReadThrough}>{messageStreamHeader}</div>;
   },
 }));
-vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.sidebarWindow }));
 
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 import type { DmThreadTabState } from '@/features/bots/botGroupSidebarSession';
+import { BotDmThreadPanel } from '@/features/bots/BotDmThreadViews';
+import { getTabKind } from '@/features/right-sidebar/registry';
+import '@/features/right-sidebar/plugins/dm-thread';
 
 const root = { id: 'root-row', clientId: 'root', sessionId: 'canonical', role: 'user', content: 'Remote root question', createdAt: '2026-12-01T00:00:00Z' };
 const thread = {
@@ -94,6 +100,8 @@ beforeEach(() => {
   remoteProjectsStore.clear();
   h.patchState.mockReset();
   h.view.mockReset();
+  h.sidebarWindow = false;
+  h.readThrough = undefined;
   h.localList.mockReset();
   h.localEnsure.mockReset();
   h.localGet.mockReset();
@@ -134,6 +142,12 @@ const restoredState: DmThreadTabState = {
   botName: 'Writer',
 };
 
+function TabTitle({ state }: { state: DmThreadTabState }) {
+  const Title = getTabKind('dm-thread')!.TabPillTitle;
+  return <span data-testid="tab"><Title state={state} sessionId="canonical" active={false} t={((key: string) => key) as never} /></span>;
+}
+const settle = () => act(async () => { for (let turn = 0; turn < 40; turn += 1) await Promise.resolve(); });
+
 describe('remote companion topic tab', () => {
   it('creates a remote topic through the owning device and never reads or writes local topic data', async () => {
     const state: DmThreadTabState = {
@@ -164,6 +178,20 @@ describe('remote companion topic tab', () => {
     expect(h.localAround).not.toHaveBeenCalled();
   });
 
+  it('passes a topic read in a popped-out window on to the main window without sending it itself', async () => {
+    h.sidebarWindow = true;
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    render(<DmThreadTabBody state={{ ...restoredState, threadSessionId: 'remote-topic' }} ctx={ctx()} />);
+    await waitFor(() => expect(h.readThrough).toBeTypeOf('function'), { timeout: 5000 });
+    act(() => h.readThrough!(400, 300, 200));
+    const passed = setItem.mock.calls.map(([, value]) => value).filter(value => value.includes('remote-topic'));
+    expect(passed.map(value => JSON.parse(value))).toEqual([
+      expect.objectContaining({ ownerId: 'remote-tab-owner', deviceId: 'home', botId: 'writer', threadSessionId: 'remote-topic', at: 300, finishedAt: 200 }),
+    ]);
+    expect(invokeCalls('maker:remote-resources:invoke')).toHaveLength(0);
+  });
+
   it('reopens an existing remote topic without calling ensure', async () => {
     const state: DmThreadTabState = {
       botId: 'writer',
@@ -182,6 +210,46 @@ describe('remote companion topic tab', () => {
     expect(h.localList).not.toHaveBeenCalled();
     expect(h.localEnsure).not.toHaveBeenCalled();
     expect(h.localAround).not.toHaveBeenCalled();
+  });
+
+  it('reads the name once when the tab title, the tab and the topic appear one after another', async () => {
+    const state = { ...restoredState, threadSessionId: 'named-topic' };
+    const context = ctx();
+    const steps = [
+      <TabTitle key="title" state={state} />,
+      <DmThreadTabBody key="tab" state={state} ctx={context} active={false} />,
+      <BotDmThreadPanel key="topic" deviceId="home" bot={{ id: 'writer', name: 'Writer', avatar: null, avatarColor: null }}
+        rootSessionId="canonical" rootClientId="root" state={{ kind: 'ready', sessionId: 'named-topic' }}
+        mentions={[]} onRetry={() => undefined} onClose={() => undefined} />,
+    ];
+    const view = render(<>{steps.slice(0, 1)}</>);
+    await settle();
+    expect(view.container.textContent).toBe('Remote topic');
+    view.rerender(<>{steps.slice(0, 2)}</>);
+    await settle();
+    expect(h.patchState).toHaveBeenCalledWith({ title: 'Remote topic' });
+    view.rerender(<>{steps}</>);
+    await settle();
+    expect(document.querySelector('aside h2')?.textContent).toBe('Remote topic');
+    expect(invokeCalls('local-db:sessions:get', 'home')).toHaveLength(1);
+  });
+
+  it('takes the name from the check that opens a restored tab, even when no notice of the rename arrived', async () => {
+    const state = { ...restoredState, threadSessionId: 'restored-topic' };
+    const context = ctx();
+    const tab = (active: boolean) => <><TabTitle state={state} /><DmThreadTabBody state={state} ctx={context} active={active} /></>;
+    const view = render(tab(false));
+    await settle();
+    expect(screen.getByTestId('tab').textContent).toBe('Remote topic');
+    const invoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (device, channel, args) =>
+      channel === 'local-db:sessions:get' ? { ...thread, id: args[0], title: 'Renamed meanwhile' } : invoke(device, channel, args));
+    view.rerender(tab(true));
+    await waitFor(() => expect(document.querySelector('[data-thread-session="restored-topic"]')).not.toBeNull(), { timeout: 5000 });
+    await settle();
+    expect(screen.getByTestId('tab').textContent).toBe('Renamed meanwhile');
+    expect(document.querySelector('aside')?.getAttribute('aria-label')).toBe('Renamed meanwhile');
+    expect(invokeCalls('local-db:sessions:get', 'home')).toHaveLength(2);
   });
 
   it('does not recreate a missing topic if the tab hides during lookup', async () => {

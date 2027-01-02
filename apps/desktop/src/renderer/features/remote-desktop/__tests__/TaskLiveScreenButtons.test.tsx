@@ -1074,11 +1074,11 @@ it('skips second-stage readScreens RPC when window hides while probeCapabilities
 });
 
 it.each([
-  ['DESKTOP_SCREEN_UNAVAILABLE', true],
-  ['[NOT_SUPPORTED] requestRemoteDesktop is unavailable', false],
-  ['[IPC_ERROR] DESKTOP_UNAVAILABLE', false],
-  ['DESKTOP_DELEGATED_TO_DAEMON', false],
-] as const)('stops screen reads for ten minutes after %s', async (message, screenOnly) => {
+  ['DESKTOP_SCREEN_UNAVAILABLE', null],
+  ['[NOT_SUPPORTED] requestRemoteDesktop is unavailable', 'remoteDesktop.shortcut.unsupported'],
+  ['[IPC_ERROR] DESKTOP_UNAVAILABLE', 'remoteDesktop.shortcut.checkFailed'],
+  ['DESKTOP_DELEGATED_TO_DAEMON', 'remoteDesktop.shortcut.checkFailed'],
+] as const)('stops screen reads for ten minutes after %s', async (message, reason) => {
   vi.useFakeTimers();
   try {
     const caps = {
@@ -1097,12 +1097,38 @@ it.each([
     const entry = hub.getCachedCapabilities('remote');
     await act(async () => vi.advanceTimersByTimeAsync(600_000));
     expect(screens).toHaveBeenCalledTimes(1);
-    expect(entry?.capabilities).toBe(screenOnly ? caps : null);
-    expect(entry?.reason).toBe(screenOnly ? null : 'remoteDesktop.shortcut.checkFailed');
+    expect(entry?.capabilities).toBe(reason === null ? caps : null);
+    expect(entry?.reason).toBe(reason);
     expect(invoke).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('ignores a refusal of a screen read sent before the computer was upgraded', async () => {
+  const caps = {
+    version: 1, enabled: true, liveScreens: true,
+    displays: [{ id: 'screen', width: 1920, height: 1080 }],
+  };
+  const oldRead = Promise.withResolvers<unknown>();
+  const screens = vi.fn().mockReturnValueOnce(oldRead.promise).mockResolvedValue({ screens: [] });
+  invoke.mockImplementation(async (_device, _channel, [request]) =>
+    request.op === 'capabilities' ? caps : screens(),
+  );
+  const view = renderHook(() => useTaskLiveScreens('remote', 'task-1'));
+  await settle();
+  expect(screens).toHaveBeenCalledTimes(1);
+  fixture.devices = fixture.devices!.map((entry) => ({ ...entry, appVersion: '2' }));
+  view.rerender();
+  await settle();
+  await act(async () => oldRead.reject(
+    new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_SUPPORTED] requestRemoteDesktop is not available on this Host"),
+  ));
+  await settle();
+  const hub = getRemoteDesktopProbeHub(window.electronAPI.deviceLink)!;
+  expect(hub.getCachedCapabilities('remote')).toMatchObject({ capabilities: caps, reason: null });
+  expect(screens).toHaveBeenCalledTimes(2);
+  view.unmount();
 });
 
 it('keeps retrying a similar but non-terminal screen error', async () => {

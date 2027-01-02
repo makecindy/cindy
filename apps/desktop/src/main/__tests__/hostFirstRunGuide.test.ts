@@ -80,6 +80,7 @@ it.each(['ready', 'late', 'detached', 'relogin'])('binds the guide and group rea
   });
   installSetupWindow({
     owner: () => owner.dataOwnerId,
+    accountState: () => ({ generation: owner.ownerGeneration, boundaryPending: false }),
     capture: () => ({ document: frame, senderId: 1, generation: 1, assertCurrent: vi.fn(), assertDelivery: vi.fn() }),
     service: { legacyMigrated: () => false, looksNew: async () => true, buildPreview: vi.fn(), reserveHostPlan: vi.fn(),
       refreshChecklist: vi.fn() },

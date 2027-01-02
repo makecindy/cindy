@@ -169,6 +169,7 @@ describe('main list surfaces use the reading-size styles', () => {
     'src/session/HomeTeammatesSection.tsx',
     'src/session/HomeTeammateTasks.tsx',
     'src/session/CompanionListRow.tsx',
+    'src/session/CompanionThreadIndex.tsx',
     'src/session/HomeChromeDrawer.tsx',
     'src/session/SettingsGroupRows.tsx',
     'src/session/TeammateGenerationLabel.tsx',

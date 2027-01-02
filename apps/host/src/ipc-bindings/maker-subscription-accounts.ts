@@ -10,6 +10,9 @@ import {
   parseSubscriptionSessionAccountQuery,
 } from '../../../desktop/src/main/subscription-accounts/commands.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isHostSubscriptionAccountChange } from '../agent/subscriptionAccountCommandsCore.js';
+import { throwSubscriptionAccountError } from '../agent/subscriptionAccountErrorsCore.js';
+import { activeHostSubscriptionAccounts } from '../agent/subscriptionAccountsCore.js';
 import type { HostIpcBinding, HostIpcResultFields } from './index.js';
 
 export interface MakerSubscriptionAccountsDeps {
@@ -18,6 +21,7 @@ export interface MakerSubscriptionAccountsDeps {
   readUsage(providerId?: string): Promise<unknown>;
   readPool(providerId: string, options: { taskId?: string; previewDefault?: boolean; localView?: boolean }): Promise<unknown>;
   readPluginEnginePool(providerId: string, taskId?: string): unknown;
+  assertWritable(): void;
 }
 
 function readFailure(error: unknown): never {
@@ -69,11 +73,16 @@ export function makerSubscriptionAccountsIpcBindings(
         }
 
         const command = parseSubscriptionAccountCommand(value, true);
+        if (isHostSubscriptionAccountChange(command) && !isPluginEngineProviderIdShape(command.providerId)) {
+          if (command.action !== 'cancel') deps.assertWritable();
+          const accounts = activeHostSubscriptionAccounts();
+          if (!accounts) throwIpcError('PRECONDITION_FAILED', 'Subscription accounts are not ready');
+          const shown = await accounts.change(command).catch((error: unknown) =>
+            throwSubscriptionAccountError(error, command.action, command.providerId, true));
+          return await deps.readPool(shown, { localView: true });
+        }
         if (command.action !== 'read' && command.action !== 'preview') {
-          throwIpcError(
-            'UNSUPPORTED_CAPABILITY',
-            'Subscription account changes are unavailable on Node Host',
-          );
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'This subscription account change is unavailable on Node Host');
         }
         if (isPluginEngineProviderIdShape(command.providerId)) {
           if (command.action !== 'read') {

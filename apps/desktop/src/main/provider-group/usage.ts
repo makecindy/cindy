@@ -9,6 +9,7 @@ import {
 import {
   codexLimitBucketKey,
   GENERIC_BUCKET_KEYS,
+  isCodexBucketStale,
   matchCodexBucketEntryForModel,
   resolveCodexBucketTable,
 } from '@cindy/maker-shared/codex-usage-buckets';
@@ -233,6 +234,31 @@ export function providerGroupCodexUsageFromReads(account: unknown, rateLimits: u
   });
 }
 
+function codexBucketFor(snapshot: ProviderGroupCodexUsageSnapshot, model: string | null | undefined, now: number, agentKind?: string) {
+  const web = !snapshot.nativeAccountPool
+    && ((agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/') === true);
+  const entry = web ? null : matchCodexBucketEntryForModel(snapshot.appServerBuckets,
+    snapshot.nativeAccountPool ? model?.replace(/^chatgpt\//, '') : model, now);
+  return { entry, bucket: web ? snapshot.webSnapshot : entry?.[1] ?? null };
+}
+
+export function providerGroupCodexUsageReadable(
+  usage: ProviderGroupCodexUsageSnapshot | null | undefined, model: string | null | undefined, now: number,
+): boolean {
+  if (!usage) return usage === null;
+  const { bucket } = codexBucketFor(usage, model, now, 'codex');
+  if (bucket) return currentSnapshot(bucket.updatedAt, now);
+  return [...Object.values(usage.appServerBuckets ?? {}), usage.webSnapshot]
+    .some(other => currentSnapshot(other?.updatedAt, now));
+}
+
+export function providerGroupCodexUsageCurrent(usage: ProviderGroupCodexUsageSnapshot | null | undefined, now: number): boolean {
+  if (!usage) return usage === null;
+  const buckets = Object.values(usage.appServerBuckets ?? {}).filter(bucket => !isCodexBucketStale(bucket, now));
+  return buckets.length > 0 ? buckets.every(bucket => currentSnapshot(bucket.updatedAt, now))
+    : currentSnapshot(usage.webSnapshot?.updatedAt, now);
+}
+
 function codexUsageState(
   snapshot: ProviderGroupCodexUsageSnapshot,
   model: string | null | undefined,
@@ -240,11 +266,7 @@ function codexUsageState(
   agentKind?: string,
   resetCreditExpiries: readonly number[] = [],
 ) {
-  const web = !snapshot.nativeAccountPool
-    && ((agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/') === true);
-  const entry = web ? null : matchCodexBucketEntryForModel(snapshot.appServerBuckets,
-    snapshot.nativeAccountPool ? model?.replace(/^chatgpt\//, '') : model, now);
-  const bucket = web ? snapshot.webSnapshot : entry?.[1] ?? null;
+  const { entry, bucket } = codexBucketFor(snapshot, model, now, agentKind);
   if (!bucket || !currentSnapshot(bucket.updatedAt, now)) return providerGroupUsageState(null, model, now);
   const credits = entry && GENERIC_BUCKET_KEYS.has(entry[0]) ? resetCreditExpiries : [];
   const windows = [bucket.primary, bucket.secondary].filter((w): w is CodexUsageWindow => w !== null);
@@ -340,7 +362,11 @@ export function providerGroupShareQuotaSnapshot(raw: unknown, now: number): Prov
   if (!best) return null;
   const providerKind = value.providerKind === 'claude' || value.providerKind === 'openai' || value.providerKind === 'other'
     ? value.providerKind : undefined;
-  return { ...best, ...(rest.length > 0 ? { otherAccounts: rest } : {}), ...(providerKind ? { providerKind } : {}) };
+  return {
+    ...best,
+    ...(rest.length > 0 ? { otherAccounts: rest } : {}),
+    ...(providerKind ? { providerKind } : {}),
+  };
 }
 
 function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShareQuotaAccount | null {
@@ -381,25 +407,25 @@ function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model
   const state = quotaWindowsScheduleState(account.windows, now);
   const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
   const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
-  return { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+  return {
+    state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit },
+    scopedAvailable: !scoped || (scopedLeft ?? 0) > 0,
+  };
 }
 
-export function sharedClaudeQuotaConfirmsReplacement(
-  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, resetAtMs: number, reportedAt: number,
+export function sharedClaudeQuotaAvailableSince(
+  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, reportedAt: number,
 ): boolean {
   const snapshot = providerGroupShareQuotaSnapshot(raw, now);
-  if (snapshot?.providerKind !== 'claude' || !snapshot.otherAccounts?.length) return false;
-  let matched = false;
-  let replacement = false;
-  for (const account of [snapshot, ...snapshot.otherAccounts]) {
-    if (account.updatedAt <= reportedAt || account.updatedAt > now) continue;
-    const state = sharedClaudeAccountState(account, model, now);
-    if (state.limited && state.resetAtMs === resetAtMs) matched = true;
-    if (!state.limited && (state.minWindowLeft ?? 0) > 0
-      && account.windows.some(w => !isShortWindowMs(w.windowMs) && (w.resetAtMs === null || w.resetAtMs > now))) replacement = true;
-    if (matched && replacement) return true;
-  }
-  return false;
+  if (snapshot?.providerKind !== 'claude' || !claudeModelFamily(model)) return false;
+  return [snapshot, ...(snapshot.otherAccounts ?? [])].some(account => {
+    if (account.updatedAt <= reportedAt || account.updatedAt > now) return false;
+    const hasWindow = (duration: number) => account.windows.some(w => w.windowMs === duration
+      && (w.resetAtMs === null || w.resetAtMs > now));
+    if (!hasWindow(FIVE_HOURS_MS) || !hasWindow(WEEK_MS)) return false;
+    const { state, scopedAvailable } = sharedClaudeAccountState(account, model, now);
+    return !state.limited && (state.minWindowLeft ?? 0) > 0 && scopedAvailable;
+  });
 }
 
 export function providerGroupMemberUsageState(
@@ -422,7 +448,7 @@ export function providerGroupMemberUsageState(
     let nextReset: number | null = null;
     let best: typeof state | undefined;
     for (const account of [snapshot, ...(snapshot.otherAccounts ?? [])]) {
-      const candidate = sharedClaudeAccountState(account, model, now);
+      const candidate = sharedClaudeAccountState(account, model, now).state;
       if (!candidate.limited) {
         if (!best || (candidate.minWindowLeft ?? -1) > (best.minWindowLeft ?? -1)) best = candidate;
       } else if (candidate.resetAtMs !== null) {
@@ -543,7 +569,7 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
       return previous?.current() && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS
         ? deps.parseSnapshot(previous.snapshot, deps.now()) : null;
     },
-    async read(member: ProviderGroupMember): Promise<T | null> {
+    async read(member: ProviderGroupMember, accept?: (member: ProviderGroupMember, snapshot: T | null) => boolean): Promise<T | null> {
       if (!deps.isCurrent() || !readable(member)) return null;
       const key = JSON.stringify([member.agentDeviceId, member.providerId]);
       const previous = cached.get(key);
@@ -568,6 +594,11 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
           if (pending.get(key) !== request) return null;
           pending.delete(key);
           if (deps.isCurrent() && current() && (member.kind !== 'local' || deps.cacheLocal)) {
+            if (accept && previous?.current() && cached.get(key) === previous
+              && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS && !accept(member, snapshot)) {
+              previous.refresh = entry.refresh;
+              return previous.snapshot;
+            }
             if (cached.size >= MAX_CACHED_ACCOUNTS) cached.delete(cached.keys().next().value!);
             cached.set(key, { at: deps.now(), snapshot, refresh: entry.refresh, current });
           }

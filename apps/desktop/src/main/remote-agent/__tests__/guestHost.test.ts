@@ -16,6 +16,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { managedSkillDigest } from '../managedSkillDigest';
+import { generateSharedImage as requestSharedImage, type SharedImageStart } from '../../cindy-media/sharedImageClient';
 import { createRemoteAgentHost, hostSessionIdFor, REMOTE_AGENT_HOST_IDLE_MS, type HostedStartInput, type PluginEngineHostedStartInput } from '../host/runHost';
 import { TunnelLinkActivity } from '../host/linkActivity';
 import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments } from '../workspaceNames';
@@ -36,6 +37,7 @@ let runsRoot: string;
 interface Started {
   input: HostedStartInput;
   sends: Array<{ message: UserMessage; opts: SendOptions | undefined }>;
+  steers: Array<{ message: UserMessage; opts: SendOptions | undefined }>;
   calls: Array<{ method: string; args: unknown[] }>;
 }
 
@@ -64,7 +66,7 @@ function makeHost(
     setModel?: AgentSessionHandle['setModel'];
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
-    sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
+    sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare' | 'log'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
     readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
     checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
@@ -88,7 +90,7 @@ function makeHost(
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
     startHosted: async (input) => {
-      const record: Started = { input, sends: [], calls: [] };
+      const record: Started = { input, sends: [], steers: [], calls: [] };
       started.push(record);
       const handle: AgentSessionHandle = {
         get id() {
@@ -100,7 +102,9 @@ function makeHost(
           record.sends.push({ message, opts });
           await options.send?.(message, opts);
         },
-        async steer() {},
+        async steer(message, opts) {
+          record.steers.push({ message, opts });
+        },
         async abort() {},
         async close(teardown) { await options.onNativeClose?.(teardown); await options.onClose?.(); },
         async setVendorOptions(patch) {
@@ -230,6 +234,101 @@ describe('shared image authorization and relay', () => {
       allowed = false;
       await expect(host.handle(GUEST, read)).rejects.toThrow();
       expect(generateSharedImage).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('tells the borrower why a local generation was refused before dispatch and logs only the fixed code', async () => {
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const generateSharedImage = vi.fn(async () => {
+      throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+    });
+    const host = makeHost([], { sharedImage: { generateSharedImage, log } });
+    try {
+      await expect(requestSharedImage(async command => {
+        if (command.action === 'read') await vi.waitFor(() => expect(log.warn).toHaveBeenCalled());
+        return host.handle(GUEST, command);
+      }, start as SharedImageStart, new AbortController().signal)).rejects.toMatchObject({ message: 'SHARED_IMAGE_UNAVAILABLE', reason: 'below-reserve', notSent: true });
+      expect(log.warn.mock.calls).toEqual([['shared image generation failed', { reason: 'below-reserve', notSent: true }]]);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    ['a reported refusal', { state: 'failed', reason: 'below-reserve', notSent: true }, { state: 'failed', reason: 'below-reserve', notSent: true }],
+    ['a reported uncertain failure', { state: 'failed', reason: 'timeout' }, { state: 'failed', reason: 'timeout' }],
+    ['an older computer without a reason', { state: 'failed' }, { state: 'failed', reason: 'unknown' }],
+    ['unlisted text', { state: 'failed', reason: 'user@example.com', notSent: 'yes' }, { state: 'failed', reason: 'unknown' }],
+    ['a malformed reply', { state: 'complete' }, { state: 'failed', reason: 'unknown' }],
+  ])('relays %s from the chosen group computer without adding certainty', async (_name, memberReply, expected) => {
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const invoke = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024,
+        maxPayloadBytes: 8192, sharedImageGeneration: true, sharedBuiltinOpenAiImage: true };
+      return request.action === 'start' ? { accepted: true } : memberReply;
+    });
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan: async () => ({ kind: 'member', sameAccount: true, memberKey: 'member', agentDeviceId: 'remote', providerId: 'openai' }),
+      connect: () => ({ invoke, poller: {} as never }), noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    const host = makeHost([], { sharedImage: {
+      generateSharedImage: vi.fn(async () => image), groupRelay, sharedImageMemberAllowed: () => true, log,
+    } });
+    try {
+      await host.handle(GUEST, start);
+      await vi.waitFor(() => expect(log.warn).toHaveBeenCalledTimes(1));
+      expect(await host.handle(GUEST, read)).toEqual(expected);
+      expect(JSON.stringify(log.warn.mock.calls)).not.toContain('example.com');
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('reports a timeout while waiting for the chosen group computer', async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const invoke = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024,
+        maxPayloadBytes: 8192, sharedImageGeneration: true, sharedBuiltinOpenAiImage: true };
+      return request.action === 'start' ? { accepted: true } : { state: 'pending' };
+    });
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan: async () => ({ kind: 'member', sameAccount: true, memberKey: 'member', agentDeviceId: 'remote', providerId: 'openai' }),
+      connect: () => ({ invoke, poller: {} as never }), noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    const host = makeHost([], { sharedImage: {
+      generateSharedImage: vi.fn(async () => image), groupRelay, sharedImageMemberAllowed: () => true, log,
+    } });
+    try {
+      await host.handle(GUEST, start);
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith([expect.objectContaining({ action: 'read' })]));
+      await new Promise(resolve => setImmediate(resolve));
+      deadline.abort(new DOMException('timed out', 'TimeoutError'));
+      await vi.waitFor(() => expect(log.warn).toHaveBeenCalledTimes(1));
+      expect(await host.handle(GUEST, read)).toEqual({ state: 'failed', reason: 'timeout' });
+    } finally {
+      timeout.mockRestore();
+      await host.dispose();
+    }
+  });
+
+  it('reports a full provider group as not sent', async () => {
+    const generateSharedImage = vi.fn(async () => image);
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan: async () => ({ kind: 'unavailable', full: true }),
+      connect: () => { throw new Error('unexpected connection'); }, noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    const host = makeHost([], { sharedImage: { generateSharedImage, groupRelay, sharedImageMemberAllowed: () => true } });
+    try {
+      await host.handle(GUEST, start);
+      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toEqual({ state: 'failed', reason: 'busy', notSent: true }));
+      expect(generateSharedImage).not.toHaveBeenCalled();
     } finally {
       await host.dispose();
     }
@@ -2203,6 +2302,25 @@ describe('purgeController under a share write guard', () => {
     }
   });
 
+  it('refuses a hosted send with its own reason while the Claude quota is unreadable', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { checkHostedReserve: async () => 'quota-unreadable' });
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('unreadable') } });
+      await waitForStarted(host, OWNER, RUN_1);
+      await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"code":"MODEL_SELECTION_UNAVAILABLE"');
+        expect(stream).toContain('quotaUnreadable');
+      });
+      expect(started[0].sends).toHaveLength(0);
+    } finally {
+      await host.dispose();
+    }
+  });
+
   it('offers a healthy local replacement account when a live hosted send hits reserve', async () => {
     const started: Started[] = [];
     const canSwitchLocalAccount = vi.fn(async () => true);
@@ -3025,5 +3143,91 @@ it('discards a pre-open ACP redeem that finishes after a model switch', async ()
   } finally {
     redeemed.resolve({ receipt: RUN_1, record: fixture.initial });
     await fixture.dispose();
+  }
+});
+
+it('overrides spoofed executionActor to provider-share-guest on both send and steer for guest trust while preserving owner actor', async () => {
+  const started: Started[] = [];
+  const host = makeHost(started);
+  try {
+    await host.handle(GUEST, {
+      op: 'open',
+      runId: RUN_1,
+      agentKind: 'claude-code',
+      payload: { json: openPayload('guest-session') },
+    });
+    await waitForStarted(host, GUEST, RUN_1);
+
+    const spoofedOwnerOpts = {
+      cindy: { executionActor: { version: 1, kind: 'owner', surface: 'desktop' } },
+    };
+    await host.handle(GUEST, {
+      op: 'call',
+      runId: RUN_1,
+      callId: CALL_1,
+      method: 'send',
+      payload: { json: [{ content: 'guest send', attachments: [] }, spoofedOwnerOpts] },
+    });
+    await host.handle(GUEST, {
+      op: 'call',
+      runId: RUN_1,
+      callId: '44444444-4444-4444-8444-444444444444',
+      method: 'steer',
+      payload: { json: [{ content: 'guest steer', attachments: [] }, spoofedOwnerOpts] },
+    });
+
+    await vi.waitFor(() => expect(started[0]?.sends).toHaveLength(1));
+    await vi.waitFor(() => expect(started[0]?.steers).toHaveLength(1));
+    expect(started[0]!.sends[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'provider-share-guest',
+    });
+    expect(started[0]!.steers[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'provider-share-guest',
+    });
+
+    await host.handle(OWNER, {
+      op: 'open',
+      runId: RUN_2,
+      agentKind: 'claude-code',
+      payload: { json: openPayload('owner-session') },
+    });
+    await waitForStarted(host, OWNER, RUN_2);
+
+    const ownerOpts = {
+      cindy: { executionActor: { version: 1, kind: 'owner', surface: 'desktop' } },
+    };
+    await host.handle(OWNER, {
+      op: 'call',
+      runId: RUN_2,
+      callId: '55555555-5555-4555-8555-555555555555',
+      method: 'send',
+      payload: { json: [{ content: 'owner send', attachments: [] }, ownerOpts] },
+    });
+    await host.handle(OWNER, {
+      op: 'call',
+      runId: RUN_2,
+      callId: '66666666-6666-4666-8666-666666666666',
+      method: 'steer',
+      payload: { json: [{ content: 'owner steer', attachments: [] }, ownerOpts] },
+    });
+
+    await vi.waitFor(() => expect(started[1]?.sends).toHaveLength(1));
+    await vi.waitFor(() => expect(started[1]?.steers).toHaveLength(1));
+    expect(started[1]!.sends[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'desktop',
+    });
+    expect(started[1]!.steers[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'desktop',
+    });
+  } finally {
+    await host.dispose();
   }
 });

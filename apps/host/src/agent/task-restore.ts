@@ -51,9 +51,9 @@ export function createHostTaskRestore(deps: { getOwner(): unknown; publish: Publ
 
   return {
     restoreTaskToActive,
-    async restoreArchivedSessionForSend(sessionId: string, options: RestoreAdmission = {}) {
+    async restoreArchivedSessionForSend(sessionId: string, options: RestoreAdmission & { routeLockHeld?: boolean } = {}) {
       if (requireActiveDuringHold(sessionId)) return;
-      await restoreArchivedTaskForSend(sessionId, { signal: options.signal }, {
+      await restoreArchivedTaskForSend(sessionId, { signal: options.signal, routeLockHeld: options.routeLockHeld }, {
         async patchSessionMetaInDb(id) {
           if (!requireActiveDuringHold(id)) await restoreTaskToActive(id, options);
         },

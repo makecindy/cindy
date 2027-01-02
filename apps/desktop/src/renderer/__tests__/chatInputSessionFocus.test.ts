@@ -227,13 +227,24 @@ describe('ChatInput session switch focus contract', () => {
     expect(chatInputSource).toContain('findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)');
     expect(chatInputSource).toContain('onAccepted: markRecentPluginUsage');
     expect(successfulSendBlock).toContain('markRecentPluginUsage();');
-    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(10);
+    const worktreeDesktopCommandBlock = extractBetween(
+      newMakerDraftRouteSource,
+      'if (worktreeDesktopCommand) {',
+      'const dispatchedMessage =',
+    );
+    const acceptedCall = /opts\?\.onAccepted\?\.\(\);/g;
+    expect(newMakerDraftRouteSource.replace(worktreeDesktopCommandBlock, '').match(acceptedCall)).toHaveLength(10);
+    expect(worktreeDesktopCommandBlock.match(acceptedCall)).toHaveLength(1);
+    expect(worktreeDesktopCommandBlock).toMatch(
+      /setPending\(newSession\.id, \{[\s\S]*?\}\);\s*writePluginRouteNote\(newSession\.id\);\s*opts\?\.onAccepted\?\.\(\);\s*worktreeCreationStore\.clear\(newSession\.id\);\s*return;/,
+    );
     expect(newMakerDraftRouteSource).toContain('if (accepted) opts?.onAccepted?.();\n              else restoreEngineFirstMessageDraft();');
     expect(newMakerDraftRouteSource).toContain(
       'if (accepted) {\n                remoteProjectsStore.clearCreationPreview(remoteSessionId);\n                opts?.onAccepted?.();\n                return;\n              }',
     );
     expect(worktreeSendBlock).toContain('if (accepted) {');
-    expect(worktreeSendBlock).toContain('opts?.onAccepted?.();');
+    expect(worktreeSendBlock.match(acceptedCall)).toHaveLength(1);
+    expect(extractBetween(worktreeSendBlock, 'if (accepted) {', '} else {')).toContain('opts?.onAccepted?.();');
     expect(worktreeSendBlock).toContain(
       'dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment)',
     );

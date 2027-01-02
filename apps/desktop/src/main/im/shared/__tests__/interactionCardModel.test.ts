@@ -16,6 +16,7 @@ import { createCardBuilders } from '../cardBuilders';
 import {
   buildAskAnswerDecision,
   buildAskAnswersDecision,
+  resolveQuestionTextAnswer,
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,
   isAlwaysAllowPermissionDecision,
@@ -474,6 +475,35 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
   });
 
+  it('forwards opaque acpSessionApproval suggestion in IM and Hook when ACP declares session scope', () => {
+    const request: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'acp-permission-session',
+      suggestions: [{ type: 'acpSessionApproval', destination: SESSION_PERMISSION_DESTINATION }],
+      metadata: {
+        permissionScope: 'session',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow in session', kind: 'allow_always', scope: 'session' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:allow:always', 'permission:deny']);
+    const decision = buildPermissionAllowAlwaysDecision(request);
+    expect(decision).toEqual({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: SESSION_PERMISSION_DESTINATION }],
+    });
+    expect(isAlwaysAllowPermissionDecision(decision)).toBe(true);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:always', 'perm:deny']);
+    expect(hook?.decisions.get('perm:always')).toEqual(decision);
+  });
+
   it('offers always-allow only for Forge plugin install requests carrying the Forge suggestion', () => {
     const forgeRequest: PermissionRequest = {
       kind: 'permission',
@@ -570,7 +600,7 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
       composeInteractionModel(PLAN_LONG).buildDefaultDecision('hook_interaction_timeout'),
     );
     const hookAsk = composeInteractionCard(ASK_NO_OPTIONS)!;
-    expect(hookAsk.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {} });
+    expect(hookAsk.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
   });
 
   it('授权卡收口(buildResolvedPermissionCard): 保留原始正文, 去按钮, 追加决策结果', () => {
@@ -725,5 +755,34 @@ describe('授权卡片完整、原样显示命令', () => {
     for (const spec of [card, resolved]) {
       expect(stripTelegramHtmlTags(layoutTelegramCard(spec).html)).toContain(`\n${command}`);
     }
+  });
+});
+
+describe('resolveQuestionTextAnswer', () => {
+  const question = {
+    options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+  };
+
+  it('maps only exact in-range option numbers and preserves free text', () => {
+    expect(resolveQuestionTextAnswer(question, '1')).toBe('今天');
+    expect(resolveQuestionTextAnswer(question, ' 2 ')).toBe('明天');
+    expect(resolveQuestionTextAnswer(question, '3')).toBe('取消上线');
+    for (const verbatim of [
+      '3 天后再上线',
+      '1个都不要',
+      '2点前必须完成',
+      '1.5 小时后',
+      '+1',
+      '-1',
+      '1e2',
+      '2\n补充说明',
+      '0',
+      '99',
+      '99999999999999999999999',
+      '下周',
+    ]) {
+      expect(resolveQuestionTextAnswer(question, verbatim)).toBe(verbatim);
+    }
+    expect(resolveQuestionTextAnswer({}, '1')).toBe('1');
   });
 });

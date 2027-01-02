@@ -126,12 +126,12 @@ export function persistSessionStreamEventCore(
       ...(deferredProgressInputId ? [deferredProgressInputId] as const : [] as const),
     );
     if (pluginProgress && event.source === 'codex' && persistId &&
-        deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId) {
-      flushAssistantBlock(session.id, eventAgentMeta);
+        deps.persistence.getSessionTextSnapshot(session.id, eventAgentMeta)?.persistId === persistId) {
+      flushAssistantBlock(session.id, eventAgentMeta, 'stream');
     }
     if (isFullAssistantTextBoundary(session.agentKind, event)
-      && (event.source === 'pi' || (persistId && deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId))) {
-      flushAssistantBlock(session.id, eventAgentMeta);
+      && (event.source === 'pi' || (persistId && deps.persistence.getSessionTextSnapshot(session.id, eventAgentMeta)?.persistId === persistId))) {
+      flushAssistantBlock(session.id, eventAgentMeta, 'stream');
     }
   } else if (event.type === 'tool_use') {
     const data = event.data as { toolUseId?: unknown; toolName?: unknown; input?: unknown; acpInputPatch?: unknown };
@@ -141,7 +141,7 @@ export function persistSessionStreamEventCore(
       if (progressEligible && deferredProgressEngine) {
         deps.persistence.promotePluginProgress?.(session.id, progressInput);
       }
-      flushAssistantBlock(session.id, eventAgentMeta);
+      flushAssistantBlock(session.id, eventAgentMeta, 'stream');
     }
     persistId = onToolUseEvent(
       session.id,

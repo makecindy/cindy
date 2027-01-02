@@ -45,6 +45,7 @@ const h = vi.hoisted(() => {
     marketListSources: vi.fn<() => Promise<Array<{ name: string }>>>(async () => []),
     builtinToolsList: vi.fn<() => Promise<Array<{ id: string; effectiveEnabled: boolean }>>>(async () => []),
     customProviders: vi.fn<() => Promise<Array<Record<string, unknown>>>>(async () => []),
+    customMcpServers: vi.fn<() => Promise<Array<{ id: string; name: string; transport: 'http' | 'sse'; url: string; headers: Record<string, string>; headersUnreadable?: boolean }>>>(async () => []),
     desktopProviders: vi.fn<() => Promise<Array<{ id: string; name: string; source: 'builtin' | 'custom'; auth?: { method: string }; connected: boolean }>>>(async () => []),
     marketSnapshot: vi.fn<() => Promise<{ items: Array<{ ghostId: string; defaultInstall?: boolean }>; unavailableReason: string | null }>>(async () => ({ items: [], unavailableReason: null })),
     activeCatalog: vi.fn(() => ({ providers: [] })),
@@ -54,9 +55,11 @@ const h = vi.hoisted(() => {
     disk: '',
     cache: null as { disk: string; value: PersistedSetupMigrationState } | null,
     instance: null as object | null,
+    firstRunGuide: vi.fn(async () => ({ show: true, migration: true, legacyMigrated: false })),
     mainContents: {},
     appSession: { dataOwnerId: 'owner-a' as string | null, generation: 12 },
     boundaryPending: false,
+    accountState: { generation: 7, boundaryPending: false },
     assertTrustedRenderer: vi.fn(),
   };
 });
@@ -83,7 +86,7 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
 vi.mock('../service.js', () => ({
   createSetupMigrationService: (deps: SetupMigrationServiceDeps) => {
     h.deps = deps;
-    return { applyWindowRequest: h.applyWindowRequest, reserveHostPlan: h.reserveHostPlan };
+    return { firstRunGuide: h.firstRunGuide, applyWindowRequest: h.applyWindowRequest, reserveHostPlan: h.reserveHostPlan };
   },
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
@@ -111,6 +114,7 @@ vi.mock('../transfer.js', async (importOriginal) => {
 });
 
 vi.mock('../../appSessionState.js', () => ({
+  onAppSessionInvalidated: vi.fn(),
   activeOwnerScopeKey: () => 'owner-a',
   getActiveAppSession: () => h.appSession,
   isAppSessionBoundaryPending: () => h.boundaryPending,
@@ -134,7 +138,7 @@ vi.mock('../../hook-control/ipc.js', () => ({ readConfiguredOfficialImChannelsFo
 vi.mock('../../im/ownerScopedStorage.js', () => ({ ownerScopedImSecrets: { readResult: h.imSecretsReadResult } }));
 vi.mock('../../im/shared/botImConnectionStore.js', () => ({ listBotImConnections: h.botImConnections }));
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: h.activeCatalog }));
-vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({ listCustomMcpNamesForSetup: h.blocked, listCustomMcpServers: async () => [] }));
+vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({ listCustomMcpNamesForSetup: h.blocked, listCustomMcpServers: () => h.customMcpServers() }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders: h.desktopProviders }),
 }));
@@ -202,7 +206,7 @@ beforeAll(async () => {
     getManagedSkillRoots: h.blocked,
     getBuiltInSkills: h.blocked,
     getMainWindow: () => ({ webContents: h.mainContents } as BrowserWindow),
-    getLegacyMigrated: h.blocked,
+    getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
   });
   expect(h.normalize).toBeTypeOf('function');
   expect(h.deps).toBeDefined();
@@ -221,6 +225,43 @@ beforeEach(() => {
 });
 
 describe('real setup-migration registration callbacks', () => {
+  it.each([false, true])('declines a guide requested by an earlier window generation (pendingOnly %s)', async (pendingOnly) => {
+    const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE)?.[1];
+    const before = h.disk;
+    const sender = { id: 1, mainFrame: {}, isDestroyed: () => false, on: vi.fn() };
+    h.firstRunGuide.mockClear();
+    for (const dataOwnerGeneration of [6, h.appSession.generation]) {
+      expect(await handle({ sender }, { dataOwnerGeneration, pendingOnly })).toMatchObject({ show: false });
+    }
+    h.accountState.boundaryPending = true;
+    expect(await handle({ sender }, { dataOwnerGeneration: 7, pendingOnly })).toMatchObject({ show: false });
+    h.accountState.boundaryPending = false;
+    expect(h.firstRunGuide).not.toHaveBeenCalled();
+    expect(h.disk).toBe(before);
+    expect(await handle({ sender }, { dataOwnerGeneration: 7, pendingOnly })).toMatchObject({ show: true });
+    expect(h.firstRunGuide).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the Host window entry the same account generation', async () => {
+    const { registerSetupMigration } = await import('../register.js');
+    const { invokeSetupWindow } = await import('../setupWindowCore.js');
+    registerSetupMigration({
+      hostClient: true, getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
+    });
+    const frame = { isDestroyed: () => false, detached: false, parent: null };
+    const sender = { id: 1, mainFrame: frame, isDestroyed: () => false, on: vi.fn() };
+    const send = vi.fn(async () => ({}));
+    const ask = (dataOwnerGeneration: number) => invokeSetupWindow(
+      { sender, senderFrame: frame } as never, { id: 'document', signal: new AbortController().signal },
+      SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, [{ dataOwnerGeneration }], send);
+
+    await expect(ask(6)).resolves.toMatchObject({ show: false });
+    expect(send).not.toHaveBeenCalled();
+    await expect(ask(7)).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('returns reload navigation once, only to the same trusted window and auth generation', () => {
     const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.RELOAD_RESUME)?.[1];
     const event = { sender: h.mainContents };
@@ -557,7 +598,7 @@ async function invokeSkillMigration({
   registerSetupMigration({
     hostClient: true, scanHostSkills, installHostSkill, setHostSkillEnabled, getMaker: h.blocked,
     getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, prepareSharedSkills: h.blocked,
-    getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
   });
   const values = { workerSoftLimit: 7 };
   const source = snapshot({
@@ -756,7 +797,7 @@ describe('setup migration Skill scans', () => {
       registerSetupMigration({
         hostClient: true, scanHostSkills, setHostSkillEnabled,
         getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
-        getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+        getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
       });
       const writer = {
         assertCurrent: vi.fn(() => { if (stale && change === 'writer fence') throw staleError(); }),
@@ -773,6 +814,30 @@ describe('setup migration Skill scans', () => {
       expect(skills[0].cindyEnabled).toBe(false);
     },
   );
+
+  it('reserves the existing skill change before delegating to an older Host and preserves its failure', async () => {
+    const order: string[] = [];
+    const { registerSetupMigration } = await import('../register.js');
+    registerSetupMigration({
+      hostClient: true,
+      scanHostSkills: async () => { order.push('scan'); return { success: true, skills: [] }; },
+      setHostSkillEnabled: async () => {
+        order.push('send');
+        throw Object.assign(new Error('Host busy'), { code: 'SKILL_BUSY' });
+      },
+      getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
+    });
+    await expect(deps().apply.setSkillEnabled('/host/skills/notes', true, async write => {
+      order.push('reserve');
+      await write({
+        assertCurrent: () => { order.push('assert'); },
+        check: async () => { order.push('check'); },
+        publishLocked: h.blocked, recordWritten: h.blocked,
+      });
+    })).rejects.toMatchObject({ code: 'SKILL_BUSY' });
+    expect(order).toEqual(['reserve', 'assert', 'scan', 'check', 'send']);
+  });
 
   it('switches an existing disabled Host skill to the source state through set-enabled', async () => {
     const host = hostSetupSkillHarness();
@@ -869,7 +934,7 @@ describe('setup migration Skill scans', () => {
       },
       setHostSkillEnabled: host.ports.setHostSkillEnabled,
       getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
-      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
     const writer = {
       assertCurrent: vi.fn(() => { order.push('assert'); }),
@@ -888,7 +953,7 @@ describe('setup migration Skill scans', () => {
     registerSetupMigration({
       hostClient: true, getMaker: h.blocked,
       getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
-      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
     await expect(deps().apply.installSkill('notes', 'market')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await expect(deps().apply.setSkillEnabled('/host/skills/notes', true)).rejects.toMatchObject({
@@ -912,7 +977,7 @@ describe('setup migration Skill scans', () => {
         order.push('prepare');
       },
       getMainWindow: h.blocked,
-      getLegacyMigrated: h.blocked,
+      getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
 
     await expect(deps().localSkills()).resolves.toEqual(new Map());
@@ -931,7 +996,7 @@ describe('setup migration Skill scans', () => {
     const { registerSetupMigration } = await import('../register.js');
     registerSetupMigration({
       getMaker: () => ({}) as never, getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
-      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
     const wanted = [{ name: 'notes', catalogScope: 'market' as const, enabled: true, origin: 'installed' as const }];
     h.scanAllSkills.mockResolvedValueOnce({
@@ -1057,13 +1122,72 @@ describe('setup migration Skill scans', () => {
   });
 });
 
+it('filters custom MCP servers with unreadable headers out of migration snapshots', async () => {
+  h.customMcpServers.mockResolvedValueOnce([
+    { id: 'healthy', name: 'Healthy', transport: 'http', url: 'https://mcp.example.com/ok', headers: {} },
+    { id: 'broken', name: 'Broken', transport: 'http', url: 'https://mcp.example.com/broken', headers: {}, headersUnreadable: true },
+  ]);
+  await expect(deps().source.readMcpServers()).resolves.toEqual([
+    { id: 'healthy', name: 'Healthy', transport: 'http', url: 'https://mcp.example.com/ok', headers: {}, hasToken: true },
+  ]);
+});
+
 it('sends a client configuration import to the Host with the selected installation approval', async () => {
   const send = vi.fn(async () => {});
   const { registerSetupMigration } = await import('../register.js');
   registerSetupMigration({ hostClient: true, setHostPluginEnabled: send, getMaker: h.blocked,
-    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked });
+    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    getAccountState: () => h.accountState });
   const ghost = { instanceKey: 'restored', enabled: false, approval: 'approved-revision' };
   await expect(deps().apply.setPluginEnabled(ghost, true)).resolves.toBeUndefined();
   expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);
   expect(h.blocked).not.toHaveBeenCalled();
+});
+
+it('projects pluginId from publishingSource or session installation key for custom-market and org plugins', async () => {
+  const { projectSetupGhostRef } = await import('../register.js');
+  const base = {
+    manifest: { id: 'tool', name: 'Tool', version: '2.1.0' },
+    namespace: 'team',
+    enabled: true,
+    approval: undefined,
+  };
+  expect(
+    projectSetupGhostRef(
+      { ...base, publishingSource: { kind: 'public-market', pluginId: 'plg_tool' } } as never,
+      JSON.stringify(['market', 'src-1', 'custom:team/ignored']),
+    ),
+  ).toMatchObject({
+    instanceKey: '_ns__team__tool',
+    version: '2.1.0',
+    pluginId: 'plg_tool',
+  });
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'third-party' } } as never,
+      JSON.stringify(['market', 'src-1', 'custom:team/tool']),
+    ),
+  ).toMatchObject({
+    pluginId: 'custom:team/tool',
+  });
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'organization' } } as never,
+      JSON.stringify(['market-installation', 'org-1', 'org:team/tool']),
+    ),
+  ).toMatchObject({
+    pluginId: 'org:team/tool',
+  });
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'market' } } as never,
+      'not-json',
+    ).pluginId,
+  ).toBeUndefined();
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'local' } } as never,
+      JSON.stringify(['market', 'src-1', 'custom:team/tool']),
+    ).pluginId,
+  ).toBeUndefined();
 });

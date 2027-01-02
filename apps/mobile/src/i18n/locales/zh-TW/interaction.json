@@ -172,7 +172,23 @@
     "jumpToSourceContext": "定位原位置",
     "followedUpBelow": "已在下方補答",
     "followUpSending": "補答傳送中…",
-    "addFollowUp": "繼續補充"
+    "addFollowUp": "繼續補充",
+    "restoredTitle": "重新啟動前的問題 · {{count}}",
+    "restoredAskedAt": "提問於 {{time}}",
+    "restoredStale": "這個問題已處理或已失效",
+    "restoredVerifyFailed": "暫時沒核對成功，請重試",
+    "restoredSendFailed": "補答沒有發出去，請重試",
+    "restoredSendUnconfirmed": "沒收到確認，可以再試一次",
+    "restoredExpand": "展開重新啟動前的問題",
+    "restoredCollapse": "收合重新啟動前的問題",
+    "restoredDismiss": "不再提醒",
+    "restoredDismissHint": "不會傳訊息給任務，卡片仍保留在對話記錄中",
+    "restoredFollowUpDisclaimer": "重新啟動前的問題，送出後由任務判斷是否仍適用。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "上一張",
+    "restoredNext": "下一張",
+    "restoredLoadFailed": "暫時讀不到這個問題",
+    "restoredRetry": "重試"
   },
   "kinds": {
     "permission": {
@@ -372,7 +388,7 @@
       "expired": "等待時間過長，代輸入已結束。"
     },
     "failure": {
-      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標視窗已關閉。",
       "unreadable": "無法讀取這個介面。可以在主機電腦上直接完成，然後交還給 Agent。",
       "action_failed": "剛才的操作沒有生效，請檢查介面後重試。",
@@ -504,7 +520,8 @@
       "titleFileRead": "允許讀取檔案？",
       "titleFileWrite": "允許修改檔案？",
       "titleBrowser": "允許瀏覽器執行這一步？",
-      "titlePlugin": "允許使用插件「{{plugin}}」？"
+      "titlePlugin": "允許使用插件「{{plugin}}」？",
+      "titlePluginRemote": "允許在「{{device}}」上使用插件「{{plugin}}」？"
     },
     "ask": {
       "progress": "第 {{current}}/{{total}} 個問題",
@@ -608,6 +625,9 @@
       "member": "一般成員"
     },
     "tooMany": "{{kind}}最多 {{max}} 項，目前 {{count}} 項，請先刪減。",
+    "payloadTooLarge": "可見範圍超過 512 KiB，請減少選取的項目後再試。",
+    "previousPage": "上一頁",
+    "nextPage": "下一頁",
     "search": "搜尋部門、成員姓名或電子郵件",
     "remove": "移除 {{name}}",
     "addEmail": "依電子郵件新增 {{email}}",

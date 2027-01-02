@@ -37,6 +37,7 @@ const DIAGNOSTIC_ATTEMPT_REASONS: ReadonlySet<string> = new Set([
   "connect-timeout",
   "transport",
   "disconnected",
+  "first-frame-timeout",
   "setup",
   "unsupported",
 ]);

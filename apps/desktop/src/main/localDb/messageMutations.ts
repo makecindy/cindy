@@ -2,10 +2,11 @@ import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from 'drizzle-orm
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from './client/DbClient.js';
 import { messages, sessions } from './schema.js';
-import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
+import { isValidJsonString, safeStringify, serializeMessageContent, serializePersistedAgentMeta } from './mapper.js';
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { cancelPendingAsyncAskUserByRequestId } from './staleAsyncAskUserReconcile.js';
 import { trackShownCardWrite } from '../git-context/shownCards.js';
 
 export async function writeWindowMessageAgentMeta(
@@ -32,6 +33,28 @@ export async function writeWindowMessageAgentMeta(
   await update.run();
 }
 
+async function serializeMessageContentForUpdate(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  content: unknown,
+  roleHint?: string,
+): Promise<string> {
+  if (typeof content !== 'string' || !isValidJsonString(content)) {
+    return safeStringify(content);
+  }
+  let role = roleHint;
+  if (role === undefined) {
+    const [existing] = await client.drizzle
+      .select({ role: messages.role })
+      .from(messages)
+      .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
+      .limit(1);
+    role = existing?.role;
+  }
+  return serializeMessageContent(role, content);
+}
+
 export async function writeMessageContentRow(
   client: DbClient,
   sessionId: string,
@@ -42,8 +65,27 @@ export async function writeMessageContentRow(
   remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
   toolResultIsError?: boolean | null,
   unlessRewound?: boolean,
+  role?: string,
 ): Promise<typeof messages.$inferSelect | undefined> {
-  const serialized = safeStringify(content);
+  if (client.captureWorkerRestart && autoReviewAnswer && content && typeof content === 'object') {
+    const question = content as Record<string, unknown>;
+    if (question.delivery === 'async' && question.status === 'cancelled' && typeof question.requestId === 'string') {
+      const [row] = await cancelPendingAsyncAskUserByRequestId(client, sessionId, question.requestId, autoReviewAnswer.acceptedAt, {
+        clientId, withdrawalReason: typeof question.withdrawalReason === 'string' ? question.withdrawalReason : undefined,
+      });
+      return row;
+    }
+  }
+  const roleHint =
+    role ??
+    (remoteReadCursor !== undefined
+      ? 'assistant'
+      : toolResultIsError !== undefined
+        ? 'tool_result'
+        : autoReviewAnswer !== undefined
+          ? 'ask_user'
+          : undefined);
+  const serialized = await serializeMessageContentForUpdate(client, sessionId, clientId, content, roleHint);
   return trackShownCardWrite(client, { sessionId, clientId, content: serialized }, () =>
     writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor,
       toolResultIsError, unlessRewound));

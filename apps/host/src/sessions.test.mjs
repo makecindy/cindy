@@ -96,6 +96,67 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
     () => [],
   );
   assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
+
+  const closedActivityMap = () => new Map([
+    ['live-1', { phase: 'completed', attention: false, currentActionSummary: '运行已正常结束' }],
+    ['prov-1', { phase: 'completed', attention: true, completionToken: 'tok-prov' }],
+    ['idle-unread', { phase: 'completed', attention: true, completionToken: 'tok-idle', currentActionSummary: '运行已正常结束', agentKind: 'pi' }],
+    ['closed-error', { phase: 'error', attention: true, lastActivityAtMs: 900, currentActionSummary: '运行出错' }],
+    ['held-running', { phase: 'running', attention: false, currentActionSummary: '正在运行' }],
+    ['awaiting-1', { phase: 'needs-interaction', attention: true, currentActionSummary: '等待用户回答', agentKind: 'codex' }],
+    ['read-done', { phase: 'completed', attention: false, currentActionSummary: '运行已正常结束' }],
+    ['expired-err', { phase: 'error', attention: false, currentActionSummary: '运行出错' }],
+  ]);
+  const publishableActivityMap = () => new Map([
+    ['live-1', { phase: 'running', attention: false, currentActionSummary: '正在运行' }],
+    ['prov-1', { phase: 'completed', attention: true, completionToken: 'tok-prov' }],
+    ['idle-unread', { phase: 'completed', attention: true, completionToken: 'tok-idle', currentActionSummary: '运行已正常结束', agentKind: 'pi' }],
+    ['closed-error', { phase: 'error', attention: true, lastActivityAtMs: 900, currentActionSummary: '运行出错' }],
+    ['held-running', { phase: 'running', attention: false, currentActionSummary: '正在运行' }],
+    ['awaiting-1', { phase: 'needs-interaction', attention: true, currentActionSummary: '等待用户回答', agentKind: 'codex' }],
+  ]);
+  const legacy = listRunningSessions(maker, { summary: true }, closedActivityMap, snapshots, publishableActivityMap);
+  assert.deepEqual(legacy.map((s) => s.sessionId), ['live-1', 'prov-1', 'fail-1']);
+  assert.equal(legacy[0].worktreeProvisioningStatus, 'provisioning');
+  const legacyWithoutProv = listRunningSessions(maker, { summary: true }, closedActivityMap, () => [], publishableActivityMap);
+  assert.equal(legacyWithoutProv[0].activityPhase, 'completed');
+
+  const completeWithoutProv = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, closedActivityMap, () => [], publishableActivityMap);
+  assert.equal(completeWithoutProv.sessions[0].activityPhase, 'running');
+
+  const complete = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, closedActivityMap, snapshots, publishableActivityMap);
+  assert.equal(complete.format, 'active-sessions-v2');
+  assert.deepEqual(
+    complete.sessions.map((s) => s.sessionId),
+    ['live-1', 'prov-1', 'fail-1', 'idle-unread', 'closed-error', 'held-running', 'awaiting-1'],
+  );
+  const byId = new Map(complete.sessions.map((s) => [s.sessionId, s]));
+  assert.equal(byId.get('prov-1')?.worktreeProvisioningStatus, 'provisioning');
+  assert.deepEqual(byId.get('idle-unread'), {
+    sessionId: 'idle-unread',
+    agentKind: 'pi',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'completed',
+    activityAttention: true,
+    activityCompletionToken: 'tok-idle',
+    activityCurrentActionSummary: '运行已正常结束',
+  });
+  assert.deepEqual(byId.get('closed-error'), {
+    sessionId: 'closed-error',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'error',
+    activityAttention: true,
+    activityLastActivityAtMs: 900,
+    activityCurrentActionSummary: '运行出错',
+  });
+  assert.equal('agentKind' in byId.get('closed-error'), false);
+  assert.equal(byId.get('held-running')?.activityPhase, 'running');
+  assert.equal(byId.get('awaiting-1')?.activityPhase, 'needs-interaction');
+  assert.equal(byId.get('awaiting-1')?.agentKind, 'codex');
 });
 
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
@@ -532,6 +593,41 @@ for (const resuming of [false, true]) {
     assert.ok(published.every(at => at === owner));
   });
 }
+
+test('Host stores interleaved Claude streams under the correct parents across a child tool call', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
+    INSERT INTO sessions(id,source,status,created_at,updated_at)
+    VALUES ('task','desktop','active',0,1)`);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  setCurrentDbClient(client, 'isolated');
+  t.after(() => clearCurrentDbClient(client));
+  const owner = getCurrentDbClientSnapshot();
+  const publish = () => {};
+  const history = createHostEventPersistence({ getOwner: getCurrentDbClientSnapshot,
+    isCurrent: () => getCurrentDbClientSnapshot() === owner,
+    persistMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish }),
+    publish, onPersistenceError: error => { throw error; } });
+  history.noteSessionAgentKind('task', 'cc');
+  history.noteTurnStarted('task');
+  const session = { id: 'task', agentKind: 'claude-code', remoteHostId: null };
+  const child = { parentUuid: 'toolu_agent' };
+  const emit = (type, data, agentMeta) => history.event(session, { type, data, agentMeta, source: 'claude-code' }).persistId;
+  const main = emit('text', { text: 'A' });
+  const sub = emit('text', { text: 'B' }, child);
+  assert.notEqual(main, sub);
+  assert.equal(emit('text', { text: 'B', isFinal: true }, child), sub);
+  emit('tool_use', { toolUseId: 'toolu_read', toolName: 'Read', input: {} }, child);
+  const other = emit('text', { text: 'C' }, { parentUuid: 'toolu_other' });
+  assert.equal(emit('text', { text: '1' }), main);
+  history.flushAssistantBlock(session.id);
+  assert.equal(history.consumeLastAssistantPersistId(session.id), main);
+  await history.drain();
+  assert.equal(history.hasFailedWrites(), false);
+  const rows = sqlite.prepare("SELECT client_id,content,agent_meta FROM messages WHERE role='assistant' ORDER BY content").all();
+  assert.deepEqual(rows.map(row => [row.client_id, row.content, JSON.parse(row.agent_meta)?.parentUuid]),
+    [[main, 'A1', undefined], [sub, 'B', child.parentUuid], [other, 'C', 'toolu_other']]);
+});
 
 test('Host event history updates and retracts the original rows without duplicate notifications', async t => {
   const { sqlite, db } = sessionListDb(t);

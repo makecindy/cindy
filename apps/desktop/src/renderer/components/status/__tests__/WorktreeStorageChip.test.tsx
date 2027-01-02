@@ -445,6 +445,23 @@ describe('WorktreeStorageChip', () => {
     expect(screen.getByRole('alertdialog').textContent).toContain('≥ 14.2 GB');
   });
 
+  it.each(['missing', 'older'] as const)('shows the current lower bound with a %s candidate measurement', async state => {
+    const snapshot = makeCandidatesResponse();
+    const current = snapshot.items[0];
+    snapshot.items = state === 'missing' ? [] : [{ ...current, sizeMeasuredAt: 100, sizeApproximate: false }];
+    candidatesMock.mockResolvedValue(snapshot);
+    Object.assign(window.electronAPI, {
+      worktreeCurrentSizeV2: vi.fn().mockResolvedValue({ bytes: 2 * GB, measuredAt: 200, approximate: true }),
+    });
+    await renderCached(<WorktreeStorageChip baseRepo={snapshot.baseRepo} isWorktreeSession
+      currentWorktreePath={current.path} currentSessionId="sess-cur" isRunning={false} onArchiveSession={vi.fn()} />, snapshot);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('≥ 2.0 GB');
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    expect(screen.getByTestId('worktree-storage-total').textContent).toBe('≥ 2.0 GB');
+    expect(screen.getByText(/bold-edison.*≥ 2\.0 GB/)).toBeTruthy();
+  });
+
   it('shows a neutral measuring segment, opens the in-use tab and falls back after a null result', async () => {
     const base = makeCandidatesResponse();
     const current = { ...base.items[0], sizeBytes: undefined };
@@ -1729,6 +1746,27 @@ describe('WorktreeStorageChip', () => {
     expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
   });
 
+  it.each([
+    { measuredAt: 100, approximate: false, expectedBytes: 3000, expectedApproximate: true },
+    { measuredAt: 300, approximate: false, expectedBytes: 3000, expectedApproximate: true },
+    { measuredAt: 400, approximate: false, expectedBytes: 0, expectedApproximate: false },
+    { measuredAt: 400, approximate: true, expectedBytes: 0, expectedApproximate: true },
+  ])('keeps accuracy and bytes from the same measurement at $measuredAt (partial=$approximate)', ({
+    measuredAt, approximate, expectedBytes, expectedApproximate,
+  }) => {
+    const response = makeCandidatesResponse();
+    const current = response.items[0];
+    const model = computeWorktreeStorageViewModel({
+      response: { ...response, items: [{ ...current, sizeBytes: 3000, sizeMeasuredAt: 300, sizeApproximate: true }] },
+      isWorktreeSession: true, currentWorktreePath: current.path, currentSessionId: 'current',
+      activeSessions: [], runningSessionIds: new Set(),
+      currentSize: { bytes: 0, measuredAt, approximate },
+    });
+    expect(model.currentBytes).toBe(expectedBytes);
+    expect(model.currentApproximate).toBe(expectedApproximate);
+    expect(model.hasApproximateSize).toBe(expectedApproximate);
+  });
+
   it('uses the newer measurement of the current checkout instead of overriding it with an older one', () => {
     const response = makeCandidatesResponse();
     const current = response.items[0];
@@ -1736,9 +1774,11 @@ describe('WorktreeStorageChip', () => {
       response: { ...response, items: [{ ...current, sizeBytes: 3000, sizeMeasuredAt: 300 }] },
       isWorktreeSession: true, currentWorktreePath: current.path, currentSessionId: 'current',
       activeSessions: [], runningSessionIds: new Set(),
-      currentSize: { bytes: 1000, measuredAt: 100 },
+      currentSize: { bytes: 1000, measuredAt: 100, approximate: true },
     });
     expect(model.currentBytes).toBe(3000);
+    expect(model.currentApproximate).toBe(false);
+    expect(model.hasApproximateSize).toBe(false);
   });
 
   it('does not archive another session in the current checkout when the current session row is missing', async () => {
