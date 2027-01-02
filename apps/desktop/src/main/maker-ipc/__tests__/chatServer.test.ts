@@ -4420,6 +4420,33 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deliveries()[0][2]).toMatchObject({ mentions: [teammateId] });
     });
 
+    it('deduplicates a quoted long message and counts it against the total group context budget', async () => {
+      const quotedMarker = 'QUOTED_LONG_MARKER_A027';
+      const quotedBody = `${quotedMarker}_${'q'.repeat(6_000)}`;
+      const quotedMsg = message(1, peerId, quotedBody);
+      history.push(quotedMsg);
+      for (let seq = 2; seq <= 7; seq += 1) {
+        history.push(message(seq, peerId, `OTHER_MSG_${seq}_${'x'.repeat(5_500)}`));
+      }
+      const quote = buildBotGroupQuoteCard({
+        messageId: quotedMsg.id,
+        authorName: 'Ann',
+        authorKind: 'user',
+        excerpt: quotedBody.slice(0, 80),
+        sequence: 1,
+        attachmentCount: 0,
+        attachmentName: null,
+      });
+      history.push(message(8, selfId, '', { content: [quote, { type: 'text', text: '@Cindy summarize this' }] }));
+      queue.push(request(8));
+      await vi.advanceTimersByTimeAsync(12_000);
+
+      const [input] = dispatched();
+      expect(input).toBeDefined();
+      expect(input!.message.split(quotedMarker)).toHaveLength(2);
+      expect(input!.message.length).toBeLessThanOrEqual(33_000);
+    });
+
     it('stops the exact public Cindy task input when another device requests a stop', async () => {
       await ask(5, 'Wait until stopped');
       const [input] = dispatched();
