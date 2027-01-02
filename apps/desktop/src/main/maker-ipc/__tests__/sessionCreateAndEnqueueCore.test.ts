@@ -1897,6 +1897,42 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(
       bothBindFailDispatch.mock.calls.filter(([ch]) => ch === 'model-groups:unbind-session'),
     ).toEqual([]);
+
+    const concurrentDelete = vi.fn(async () => true);
+    const concurrentUnbind = vi.fn(async () => undefined);
+    const concurrentPorts = makePorts({
+      prepareDeferredSession: undefined,
+      getExistingSession: vi.fn(async () => null),
+      resolveModelGroup: vi.fn(async () => route),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: concurrentUnbind,
+      applyModelGroupBinding: vi.fn(async () => ({ bound: false })),
+      createSession: vi.fn(async () => ({
+        sessionId: 'session-concurrent-existing',
+        agentKind: 'acp',
+        workDir: '/workspace/repo',
+        session: { id: 'session-concurrent-existing', status: 'active', agentKind: 'acp' },
+        created: false,
+      })),
+      deleteUnsentSession: concurrentDelete,
+      enqueueInput: vi.fn(async () => {
+        throw new Error('enqueue failed on reused session');
+      }),
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          id: 'session-concurrent-existing',
+          agentKind: 'acp',
+          model: 'dsh-v1',
+          providerId: 'acp-plugin:test:engine',
+          modelRoute: { routeId: 'daily', isSourceRoute: false },
+        }),
+        concurrentPorts,
+      ),
+    ).rejects.toThrow('enqueue failed on reused session');
+    expect(concurrentDelete).not.toHaveBeenCalled();
+    expect(concurrentUnbind).not.toHaveBeenCalled();
   });
 
   it('forwards routed modelGroup into create-session and deferred payloads so session creation logs model-group provenance accurately', async () => {

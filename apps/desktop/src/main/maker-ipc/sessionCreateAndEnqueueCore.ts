@@ -162,6 +162,7 @@ export interface SessionCreateAndEnqueuePorts {
     agentKind?: string;
     workDir?: string;
     session?: Record<string, unknown>;
+    created?: boolean;
   }>;
   enableOrca?(sessionId: string, options: Record<string, unknown>): Promise<void>;
   enqueueInput(
@@ -1019,7 +1020,7 @@ export async function runSessionCreateAndEnqueue(
           finalWorkDir = created.workDir ?? finalWorkDir;
           sessionRecord =
             created.session ?? (await ports.getExistingSession(sessionId)) ?? undefined;
-          createdInThisCall = true;
+          createdInThisCall = created.created !== false;
         }
       } catch (error) {
         if (modelGroupPrebound) {
@@ -1190,6 +1191,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
   getWorktreeProvisioning: () => WorktreeProvisioningServiceAdapter | null;
   hasAcceptedInput: NonNullable<SessionCreateAndEnqueuePorts['hasAcceptedInput']>;
   hasLiveSessionInput?: SessionCreateAndEnqueuePorts['hasLiveSessionInput'];
+  createSession?: SessionCreateAndEnqueuePorts['createSession'];
   deleteUnsentSession?(sessionId: string): Promise<boolean | void>;
 }): SessionCreateAndEnqueuePorts {
   const initialProvisioning = deps.getWorktreeProvisioning();
@@ -1451,6 +1453,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       return local?.dubiousOwnership ? { ...detected, reason: 'dubious-ownership' } : detected;
     },
     async createSession(opts) {
+      if (deps.createSession) return deps.createSession(opts);
       const raw = await deps.dispatchLocal('maker:create-session', [opts]);
       const rec = asRecord(raw);
       return {
@@ -1458,6 +1461,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
         agentKind: asNonEmptyString(rec?.agentKind),
         workDir: asNonEmptyString(rec?.workDir),
         session: asRecord(rec?.session),
+        ...(typeof rec?.created === 'boolean' ? { created: rec.created } : {}),
       };
     },
     async enableOrca(sessionId, options) {

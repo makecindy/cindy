@@ -9,7 +9,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
-import { consumeHostReviewerStart, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
+import { consumeHostReviewerStart, createHostRuntimeSession, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
 import { reconcilePrivateReview } from './private-review-run.js';
 import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
 import { createHostMessageStore } from '../message-store.js';
@@ -445,4 +445,25 @@ test('Host create refuses plugin engines and SSH on a remote target before any t
   await assert.rejects(f.create({ agentKind: 'codex', remoteHostId: 'ssh' }), /Remote target unavailable \(ssh\)/);
   assert.equal((await f.db.drizzle.select().from(sessions)).length, 0);
   assert.equal(f.state.starts, 0);
+});
+
+test('createHostRuntimeSession reports whether the session row was newly inserted or reused after a concurrent create', async t => {
+  const f = await fixture(t);
+  const outcomes: boolean[] = [];
+  await createHostRuntimeSession(
+    f.ports,
+    { ...f.input, id: 'same-id-race', deferRuntimeStart: true },
+    { assertCurrent() {} },
+    true,
+    ({ created }) => { outcomes.push(created); },
+  );
+  await createHostRuntimeSession(
+    f.ports,
+    { ...f.input, id: 'same-id-race', deferRuntimeStart: true },
+    { assertCurrent() {} },
+    true,
+    ({ created }) => { outcomes.push(created); },
+  );
+  assert.deepEqual(outcomes, [true, false]);
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
 });

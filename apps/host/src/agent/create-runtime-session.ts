@@ -228,7 +228,7 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
 }
 
 export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown,
-  guard?: CreateSignal, locked = false) {
+  guard?: CreateSignal, locked = false, onOutcome?: (outcome: { created: boolean }) => void) {
   assertHostSshTaskUnsupported(input);
   const raw = input as Record<string, unknown>;
   const id = resolveBusinessSessionId(raw?.id);
@@ -237,8 +237,11 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
     if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throwIpcError('OWNER_CHANGED', 'Host account changed');
   } };
   const create = () => createHostSessionUnderLock(ports, raw, id, admission);
-  try { return (await (locked ? create() : withSendToSessionLock(id, create, undefined, admission.signal))).result; }
-  catch (error) {
+  try {
+    const outcome = await (locked ? create() : withSendToSessionLock(id, create, undefined, admission.signal));
+    onOutcome?.({ created: outcome.row === 'inserted' });
+    return outcome.result;
+  } catch (error) {
     const cause = error instanceof HostSessionCreationFailure ? error.cause : error;
     log.warn('session creation failed', {
       sessionId: id, target: remoteTargetKindOf(raw) ?? 'local',

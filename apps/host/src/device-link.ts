@@ -448,7 +448,11 @@ export interface HostDeviceLinkPorts {
   hasPendingInteraction(sessionId: string): boolean;
   onProjectTaskStatus(sessionId: string, patch: { status: 'active'; lastTurnInboxPolicy: null } | { status: 'archived' }): void;
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
-  createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
+  createRuntimeSession(
+    input: unknown,
+    assertCurrent: () => void,
+    onOutcome?: (outcome: { created: boolean }) => void,
+  ): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
   atContext: (check: () => void) => Pick<ReturnType<typeof import('./assembly/maker-at-context.js').assembleAtContext>, 'scan' | 'usage'>;
@@ -1883,13 +1887,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return readGitSafetyWire();
   });
-  registry.register('maker:create-session', async ([input]) => {
+  const createSessionWithBackfill = async (
+    input: unknown,
+    scope: ReturnType<typeof captureDeviceWorktreeWrite>,
+    onOutcome?: (outcome: { created: boolean }) => void,
+  ) => {
     const body = requireObject(input);
     const requestedId = typeof body.id === 'string' && body.id ? body.id : null;
-    const scope = captureDeviceWorktreeWrite();
     const create = async () => {
       scope.assertWriteAllowed();
-      const result = await deps.createRuntimeSession(input, scope.assertWriteAllowed) as { sessionId?: unknown };
+      const result = await deps.createRuntimeSession(input, scope.assertWriteAllowed, onOutcome) as { sessionId?: unknown };
       if (typeof result?.sessionId === 'string') {
         try { await worktrees.backfillWorktreePath(result.sessionId, scope.assertWriteAllowed); }
         catch (error) { log.warn('Worktree path backfill failed', error); }
@@ -1898,7 +1905,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     };
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
-  });
+  };
+  registry.register('maker:create-session', ([input]) =>
+    createSessionWithBackfill(input, captureDeviceWorktreeWrite()));
   const routeI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
     const scope = captureDeviceWorktreeWrite();
@@ -1948,6 +1957,24 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deps.sessionInTurn(sessionId) ||
           deps.hasPendingQueuedWork?.(sessionId) === true ||
           deps.hasQueuedItems?.(sessionId) === true,
+        createSession: async (opts) => {
+          let created: boolean | undefined;
+          const raw = await createSessionWithBackfill(opts, scope, (outcome) => {
+            created = outcome.created;
+          });
+          const rec = raw && typeof raw === 'object' && !Array.isArray(raw)
+            ? (raw as Record<string, unknown>)
+            : undefined;
+          return {
+            sessionId: typeof rec?.sessionId === 'string' && rec.sessionId ? rec.sessionId : String(opts.id ?? ''),
+            ...(typeof rec?.agentKind === 'string' && rec.agentKind ? { agentKind: rec.agentKind } : {}),
+            ...(typeof rec?.workDir === 'string' && rec.workDir ? { workDir: rec.workDir } : {}),
+            ...(rec?.session && typeof rec.session === 'object' && !Array.isArray(rec.session)
+              ? { session: rec.session as Record<string, unknown> }
+              : {}),
+            ...(created !== undefined ? { created } : {}),
+          };
+        },
         deleteUnsentSession: async (sessionId) => {
           assertCurrent();
           scope.assertWriteAllowed();
