@@ -65,7 +65,8 @@ export function createWorktreeRecycleSources(ports: RecyclePorts) {
         await controlWorktreeRecycle(input, check, { readRegistry: request.readRegistry, assertDeliveryCurrent: request.delivery, prepareRetry });
         request.delivery();
       };
-      if ((input as { action?: unknown } | null)?.action === 'retry') {
+      const action = (input as { action?: unknown } | null)?.action;
+      if (action === 'retry' || action === 'discard') {
         if (ports.withLegacyGuard) {
           await ports.withLegacyGuard(apply);
           request.delivery();

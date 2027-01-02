@@ -13,6 +13,7 @@ import {
   formatDirectoryIdentity,
   gitMetadataUsable,
 } from './resourceSafety';
+import { assertSubmodulesReleasable } from './submoduleRelease';
 import type { WorktreeMeta } from './types';
 
 export interface ResidualRecoveryCheck {
@@ -160,7 +161,8 @@ export async function residualFilesCovered(
     if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored, signal))) return false;
   }
   if (!(await gitMetadataUsable(meta.path))) return true;
-  await assertWorktreeGitIdentity(meta);
+  await assertWorktreeGitIdentity(meta, { allowSubmodules: true });
+  await assertSubmodulesReleasable(meta.path, record.discardSubmodules);
   return worktreeStagedContentMatches(meta.path, snapshot);
 }
 
@@ -177,7 +179,8 @@ export async function residualFilesCoveredForUnmergedDiscard(
   const saved = discardable ? await snapshotTreePaths(meta.baseRepo, baseline.tree) : null;
   if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored, signal))) return false;
   if (!(await gitMetadataUsable(meta.path))) return true;
-  await assertWorktreeGitIdentity(meta);
+  await assertWorktreeGitIdentity(meta, { allowSubmodules: true });
+  await assertSubmodulesReleasable(meta.path, record.discardSubmodules);
   return unmergedDiscardHeadAndIndexMatches(meta.path, baseline);
 }
 

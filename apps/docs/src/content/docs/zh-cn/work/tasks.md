@@ -114,6 +114,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
   - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
+  - "apps/desktop/src/main/worktree/submoduleRelease.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/environmentHealth.ts"
+  - "apps/desktop/src/renderer/components/settings/WorktreeRecycleCard.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
@@ -302,6 +305,17 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+
+## 处理 worktree 回收暂停
+
+回收归档任务的 worktree 前，Cindy 会检查其中的 Git 子模块。子模块没有未提交的改动和未推送的提交时，会随 worktree 一起清理。恢复 worktree 后，需要重新初始化子模块。
+
+子模块里有只存在于本机的内容时，回收会暂停，侧栏提醒会写明原因：
+
+- 选择**保留目录**，文件留在原处，不再自动回收。
+- 选择**仍要删除**，确认后会永久删除子模块里未提交的改动和未推送的提交。确认后内容又有变化时，Cindy 会再次暂停。
+
+其他原因造成的暂停，处理好后点**重试回收**。也可以在**设置 → 存储空间**里逐项处理。
 
 ## 用插件打开文件
 

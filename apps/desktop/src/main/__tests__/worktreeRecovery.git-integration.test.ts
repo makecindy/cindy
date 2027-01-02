@@ -79,7 +79,7 @@ import { restoreRecordedWorktree, restoreRecordedWorktreeOutcome } from '../work
 import { restoreWorktreeFromPlan } from '../worktree/restoreMutation';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
-import { listWorktreeRecycleStatus } from '../worktree/recycleControls';
+import { controlWorktreeRecycle, listWorktreeRecycleStatus } from '../worktree/recycleControls';
 import { captureWorktreeContent, worktreeContentMatches } from '../worktree/contentSnapshot';
 import { getRemovalPreview } from '../worktree/WorktreeManager';
 import { GitExecError, gitExec } from '../worktree/gitExec';
@@ -1078,32 +1078,246 @@ process.stdin.on('end', () => process.exit(0));
     }
   }, 30_000);
 
-  it('preserves submodule-only commits whose Git objects lie outside the archived directory', async () => {
-    const origin = path.join(state.root, 'child-origin');
+  const createSubmoduleFixture = async (name: string) => {
+    const origin = path.join(state.root, `${name}-origin`);
     await fs.mkdir(origin);
     await git(origin, 'init', '-b', 'main');
     await git(origin, 'config', 'user.name', 'Recovery Test');
     await git(origin, 'config', 'user.email', 'recovery-test@localhost');
     await fs.writeFile(path.join(origin, 'child.txt'), 'base\n');
+    await fs.writeFile(path.join(origin, '.gitignore'), 'build/\n');
     await git(origin, 'add', '.'); await git(origin, 'commit', '-m', 'child fixture');
-    const meta = await createFixture('submodule');
-    await git(meta.path, '-c', 'protocol.file.allow=always', 'submodule', 'add', origin, 'child');
+    const meta = await createFixture(name);
+    await git(meta.path, '-c', 'protocol.file.allow=always', 'submodule', 'add', origin, 'vendor/child');
     await git(meta.path, 'commit', '-am', 'add child');
-    const child = path.join(meta.path, 'child');
+    const child = path.join(meta.path, 'vendor', 'child');
     await git(child, 'config', 'user.name', 'Recovery Test');
     await git(child, 'config', 'user.email', 'recovery-test@localhost');
-    await fs.writeFile(path.join(child, 'child.txt'), 'child-only work\n');
-    await git(child, 'commit', '-am', 'child-only commit');
-    const childHead = await git(child, 'rev-parse', 'HEAD');
-    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(false);
+    const modules = path.join(await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-dir'), 'modules');
+    return { meta, child, modules, origin };
+  };
+  const recycle = (meta: WorktreeMeta) => recycleManagedWorktree(meta, { canRemove: async () => true });
+  const exists = (file: string) => fs.lstat(file).then(() => true, () => false);
+
+  it('recycles a worktree whose submodules are clean and fully pushed', async () => {
+    const { meta, child, modules } = await createSubmoduleFixture('submodule-clean');
+    await fs.mkdir(path.join(child, 'build'));
+    await fs.writeFile(path.join(child, 'build', 'cache.bin'), 'generated\n');
+    expect(await recycle(meta)).toBe(true);
+    expect(await exists(meta.path)).toBe(false);
+    expect(await exists(modules)).toBe(false);
+    expect(state.registry.has(meta.sessionId)).toBe(false);
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.phase).toBe('removed');
+    expect(await git(repo, 'ls-tree', record.snapshot!.commit, 'vendor/child')).toMatch(/^160000 commit /);
+    expect(await git(repo, 'show', `${record.snapshot!.commit}:draft.txt`)).toBe('submodule-clean contents');
+  }, 30_000);
+
+  it('recycles a worktree whose submodule was checked out at a pushed commit or already deinitialized', async () => {
+    const { meta, child, modules } = await createSubmoduleFixture('submodule-deinit');
+    await git(child, 'checkout', '--detach', 'origin/main');
+    await git(meta.path, 'submodule', 'deinit', '-f', 'vendor/child');
+    expect(await exists(modules)).toBe(true);
+    expect(await recycle(meta)).toBe(true);
+    expect(await exists(meta.path)).toBe(false);
+  }, 30_000);
+
+  it.each([
+    ['modified', 'submodule-dirty', async (child: string) => {
+      await fs.writeFile(path.join(child, 'child.txt'), 'edited\n');
+    }],
+    ['untracked', 'submodule-dirty', async (child: string) => {
+      await fs.writeFile(path.join(child, 'new.txt'), 'new\n');
+    }],
+    ['hidden-edit', 'submodule-dirty', async (child: string) => {
+      await git(child, 'update-index', '--assume-unchanged', 'child.txt');
+      await fs.writeFile(path.join(child, 'child.txt'), 'hidden\n');
+    }],
+    ['branch-commit', 'submodule-unpushed', async (child: string) => {
+      await fs.writeFile(path.join(child, 'child.txt'), 'child-only work\n');
+      await git(child, 'commit', '-am', 'child-only commit');
+    }],
+    ['stash', 'submodule-unpushed', async (child: string) => {
+      await fs.writeFile(path.join(child, 'child.txt'), 'stashed\n');
+      await git(child, 'stash');
+    }],
+    ['detached-commit', 'submodule-unpushed', async (child: string) => {
+      await git(child, 'checkout', '--detach');
+      await fs.writeFile(path.join(child, 'child.txt'), 'detached\n');
+      await git(child, 'commit', '-am', 'detached commit');
+      await git(child, 'checkout', 'main');
+    }],
+    ['deinit-commit', 'submodule-unpushed', async (child: string, parent: string) => {
+      await fs.writeFile(path.join(child, 'child.txt'), 'deinitialized\n');
+      await git(child, 'commit', '-am', 'left behind');
+      await git(child, 'checkout', '--detach', 'origin/main');
+      await git(parent, 'submodule', 'deinit', '-f', 'vendor/child');
+    }],
+    ['tag-only-commit', 'submodule-unpushed', async (child: string) => {
+      await fs.writeFile(path.join(child, 'child.txt'), 'tagged\n');
+      await git(child, 'commit', '-am', 'kept only by a tag');
+      await git(child, 'tag', 'keep-me');
+      await git(child, 'reset', '--hard', 'origin/main');
+      await git(child, 'reflog', 'expire', '--expire=now', '--all');
+    }],
+    ['merge-autostash', 'submodule-unsupported', async (child: string) => {
+      const origin = await git(child, 'remote', 'get-url', 'origin');
+      await git(origin, 'commit', '--allow-empty', '-m', 'same tree upstream');
+      await git(child, 'fetch', 'origin');
+      await fs.writeFile(path.join(child, 'child.txt'), 'autostashed\n');
+      await git(child, 'merge', '--no-commit', '--no-ff', '--autostash', 'origin/main');
+      await git(child, 'checkout', '--', 'child.txt');
+    }],
+    ['unlinked', 'submodule-unsupported', async (child: string) => {
+      await fs.rm(path.join(child, '.git'));
+    }],
+    ['linked-worktree', 'submodule-unsupported', async (child: string) => {
+      await git(child, 'worktree', 'add', '--detach', path.join(state.root, 'submodule-linked'), 'origin/main');
+    }],
+  ] as const)('keeps a worktree whose submodule holds the only copy of work (%s)', async (name, reason, change) => {
+    const { meta, child, modules } = await createSubmoduleFixture(`submodule-${name}`);
+    await change(child, meta.path);
+    expect(await recycle(meta)).toBe(false);
     expect(state.registry.has(meta.sessionId)).toBe(true);
-    expect(await git(child, 'rev-parse', 'HEAD')).toBe(childHead);
-    expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('child-only work\n');
+    expect(await exists(modules)).toBe(true);
     const paused = (await readRecycleRecord(meta.path))!;
     expect(paused.archive).toBeUndefined();
-    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.reason).toBe(reason);
     expect(paused.retryPolicy?.state).toBe('paused');
     expect(paused.attempts).toBe(1);
+  }, 30_000);
+
+  it('keeps a submodule checkout that is still on disk after its gitlink was staged for removal', async () => {
+    const { meta, child, modules } = await createSubmoduleFixture('submodule-ungitlinked');
+    await fs.writeFile(path.join(child, 'child.txt'), 'unsaved edit\n');
+    await git(meta.path, 'rm', '--cached', '-f', 'vendor/child');
+    expect(await recycle(meta)).toBe(false);
+    expect(await exists(modules)).toBe(true);
+    expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('unsaved edit\n');
+    expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
+  }, 30_000);
+
+  it('does not offer to delete a submodule pause that could not be verified', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-unverifiable');
+    await git(child, 'worktree', 'add', '--detach', path.join(state.root, 'submodule-unverifiable-linked'), 'origin/main');
+    expect(await recycle(meta)).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    await expect(controlWorktreeRecycle({ id: paused.id, generation: paused.generation, action: 'discard' })).rejects.toThrow();
+    expect((await readRecycleRecord(meta.path))!.discardSubmodules).toBeUndefined();
+    await fs.writeFile(path.join(child, 'child.txt'), 'edit after the attempt\n');
+    expect(await recycle(meta)).toBe(false);
+    expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('edit after the attempt\n');
+  }, 30_000);
+
+  it.each([
+    ['a file written', async (child: string) => {
+      const late = path.join(child, 'late.txt');
+      await fs.writeFile(late, 'written after removal began\n');
+      const later = new Date(Date.now() + 60_000);
+      await fs.utimes(late, later, later);
+    }, 'residual-files-changed'],
+    ['a commit made', async (child: string) => {
+      await git(child, 'commit', '--allow-empty', '-m', 'late commit');
+    }, 'submodule-unpushed'],
+  ] as const)('stops a resumed removal when %s in a submodule since it began', async (_name, change, reason) => {
+    const { meta, child } = await createSubmoduleFixture(`submodule-resumed-${reason}`);
+    const record = await newRecycleRecord(meta);
+    record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/resumed-submodule`, { includeUntracked: true });
+    record.phase = 'removing';
+    record.removingSince = Date.now();
+    record.removalDiscardable = [];
+    record.removalIgnored = ['vendor/child/'];
+    await writeRecycleRecord(record);
+    await change(child);
+    expect(await recycle(meta)).toBe(false);
+    expect((await readRecycleRecord(meta.path))!.reason).toBe(reason);
+    expect(await exists(child)).toBe(true);
+  }, 30_000);
+
+  it('reads back a removal record that lists submodule prefixes beside other discardable paths', async () => {
+    const { meta } = await createSubmoduleFixture('submodule-journal-both');
+    const record = await newRecycleRecord(meta);
+    record.removalDiscardable = ['node_modules/'];
+    record.removalIgnored = ['vendor/child/'];
+    await writeRecycleRecord(record);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      removalDiscardable: ['node_modules/'],
+      removalIgnored: ['vendor/child/'],
+    });
+  }, 30_000);
+
+  it('deletes unpushed submodule work only after the user confirms that exact content', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-discard');
+    await fs.writeFile(path.join(child, 'child.txt'), 'first edit\n');
+    expect(await recycle(meta)).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    const input = { id: paused.id, generation: paused.generation, action: 'discard' as const };
+    await controlWorktreeRecycle(input);
+    expect((await readRecycleRecord(meta.path))!.discardSubmodules).toMatch(/^[a-f0-9]{64}$/);
+
+    await fs.writeFile(path.join(child, 'later.txt'), 'written after confirming\n');
+    expect(await recycle(meta)).toBe(false);
+    expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
+    expect(await fs.readFile(path.join(child, 'later.txt'), 'utf8')).toBe('written after confirming\n');
+
+    await controlWorktreeRecycle(input);
+    expect(await recycle(meta)).toBe(true);
+    expect(await exists(meta.path)).toBe(false);
+    expect((await readRecycleRecord(meta.path))!.discardSubmodules).toBeUndefined();
+  }, 30_000);
+
+  it('drops a delete confirmation when a file inside an untracked nested repository changes', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-discard-nested');
+    const nested = path.join(child, 'scratch');
+    await fs.mkdir(nested);
+    await git(nested, 'init', '-q');
+    await fs.writeFile(path.join(nested, 'notes.txt'), 'first\n');
+    expect(await recycle(meta)).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-dirty');
+    await controlWorktreeRecycle({ id: paused.id, generation: paused.generation, action: 'discard' });
+
+    await fs.writeFile(path.join(nested, 'notes.txt'), 'edited after confirming\n');
+    const later = new Date(Date.now() + 60_000);
+    await fs.utimes(path.join(nested, 'notes.txt'), later, later);
+    expect(await recycle(meta)).toBe(false);
+    expect(await fs.readFile(path.join(nested, 'notes.txt'), 'utf8')).toBe('edited after confirming\n');
+    expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
+  }, 30_000);
+
+  it('drops a delete confirmation when only the submodule index changes', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-discard-index');
+    await fs.writeFile(path.join(child, 'child.txt'), 'staged\n');
+    await git(child, 'add', 'child.txt');
+    await fs.writeFile(path.join(child, 'child.txt'), 'working\n');
+    expect(await recycle(meta)).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    await controlWorktreeRecycle({ id: paused.id, generation: paused.generation, action: 'discard' });
+
+    const restaged = path.join(state.root, 'restaged.txt');
+    await fs.writeFile(restaged, 'restaged\n');
+    const blob = await git(child, 'hash-object', '-w', restaged);
+    await git(child, 'update-index', '--cacheinfo', `100644,${blob.trim()},child.txt`);
+    expect(await git(child, 'status', '--porcelain')).toBe('MM child.txt');
+    expect(await recycle(meta)).toBe(false);
+    expect(await exists(child)).toBe(true);
+    expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
+  }, 30_000);
+
+  it('drops an earlier delete confirmation when the user keeps the directory or retries', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-keep');
+    await fs.writeFile(path.join(child, 'child.txt'), 'edit\n');
+    expect(await recycle(meta)).toBe(false);
+    const { id, generation } = (await readRecycleRecord(meta.path))!;
+    for (const action of ['retry', 'keep'] as const) {
+      await controlWorktreeRecycle({ id, generation, action: 'discard' });
+      await controlWorktreeRecycle({ id, generation, action });
+      expect((await readRecycleRecord(meta.path))!.discardSubmodules).toBeUndefined();
+      if (action === 'retry') expect(await recycle(meta)).toBe(false);
+    }
+    await expect(controlWorktreeRecycle({ id, generation, action: 'discard' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('edit\n');
   }, 30_000);
 
   it('recycles and restores a worktree with an uninitialized submodule placeholder', async () => {

@@ -5,12 +5,20 @@ export interface WorktreeRecycleStatus {
   path: string;
   state: 'retrying' | 'waiting' | 'paused' | 'kept';
   failures: number;
-  reason: 'in-use' | 'pi-subagent-reference' | 'changed' | 'kept' | 'integrity' | 'storage' | 'identity' | 'conflict' | 'submodule' | 'missing' | 'locked' | 'failed' | 'pending';
+  reason: 'in-use' | 'pi-subagent-reference' | 'changed' | 'kept' | 'integrity' | 'storage' | 'identity' | 'conflict' | 'submodule' | 'submodule-dirty' | 'submodule-unpushed' | 'missing' | 'locked' | 'failed' | 'pending';
 }
 export interface WorktreeRecycleAction {
   id: string;
   generation: string;
-  action: 'retry' | 'keep';
+  action: 'retry' | 'keep' | 'discard';
+}
+
+export function isSubmoduleDiscardReason(reason: WorktreeRecycleStatus['reason']): boolean {
+  return reason === 'submodule-dirty' || reason === 'submodule-unpushed';
+}
+
+export function isSubmoduleRecycleReason(reason: WorktreeRecycleStatus['reason']): boolean {
+  return reason === 'submodule' || reason === 'submodule-dirty' || reason === 'submodule-unpushed';
 }
 
 export type WorktreeRemovalPreviewState =

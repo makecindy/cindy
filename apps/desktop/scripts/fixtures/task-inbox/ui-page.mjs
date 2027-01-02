@@ -54,7 +54,11 @@ export default {
       about: 'Multiple environment health alerts aggregate into a collapsible summary card',
     },
     'health-worktree': {
-      about: 'Paused worktree cleanup conflict surfaces in Inbox health strip with Storage settings action',
+      about: 'Paused worktree cleanup conflict surfaces in Inbox health strip with retry and keep actions',
+    },
+    'health-worktree-submodule': {
+      about: 'Unpushed submodule commits explain the pause; deleting asks for confirmation and resolves the alert',
+      viewport: { width: 560, height: 640 },
     },
     'health-worktree-missing': {
       about: 'Paused worktree cleanup whose Git data was lost names the cause instead of asking to retry',
@@ -162,11 +166,29 @@ export default {
       const strip = page.getByTestId('inbox-environment-health');
       await strip.waitFor();
       await ui.capture('health-worktree');
-      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup'), exact: true }).click();
-      assert.equal(
-        await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
-        '/settings?tab=storage',
-      );
+      for (const [label, action] of [['retry', 'worktree:retry'], ['keep', 'worktree:keep']]) {
+        await strip.getByRole('button', { name: await ui.t(`settings.worktreeRecycle.${label}`), exact: true }).click();
+        assert.equal(await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'), action);
+      }
+      return;
+    }
+    if (ui.case === 'health-worktree-submodule') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.getByText(await ui.t('ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleUnpushedDesc')).waitFor();
+      await strip.getByRole('button', { name: await ui.t('settings.worktreeRecycle.keep'), exact: true }).waitFor();
+      await ui.capture('paused');
+      const remove = strip.getByRole('button', { name: await ui.t('settings.worktreeRecycle.delete'), exact: true });
+      const dialog = page.getByRole('alertdialog');
+      await remove.click();
+      await dialog.waitFor();
+      await ui.capture('confirm');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.recycleControl), undefined);
+      await remove.click();
+      await dialog.getByRole('button', { name: await ui.t('settings.worktreeRecycle.confirmDelete.confirm'), exact: true }).click();
+      await strip.waitFor({ state: 'detached' });
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.recycleControl), 'clever-turing:discard');
       return;
     }
     if (ui.case === 'health-automation-quota') {

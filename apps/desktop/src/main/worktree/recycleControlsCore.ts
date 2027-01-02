@@ -1,9 +1,10 @@
 import { lstatSync } from 'node:fs';
 import type { WorktreeMeta } from './types';
 import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafety';
+import { inspectWorktreeSubmodules } from './submoduleRelease';
 import { isIpcError } from '../../shared/ipc-errors';
 import { createLogger } from '../logger';
-import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../../shared/worktreeRecycle';
+import { isSubmoduleDiscardReason, type WorktreeRecycleAction, type WorktreeRecycleStatus } from '../../shared/worktreeRecycle';
 import { listRecycleRecords, readRecycleRecord, recycleJournalRoot, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import type { WorktreeRecycleRecord } from './recycleJournal';
 import { loadWorktreeReferenceDiagnostics } from './liveSessionRefs';
@@ -21,6 +22,7 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   if (reason === 'archive-integrity') return 'integrity';
   if (reason === 'unmerged-conflict') return 'conflict';
   if (reason === 'submodule-unsupported') return 'submodule';
+  if (reason === 'submodule-dirty' || reason === 'submodule-unpushed') return reason;
   if (reason === 'git-metadata-missing') return 'missing';
   if (reason === 'git-locked') return 'locked';
   if (['ENOSPC', 'EACCES', 'EPERM'].includes(reason)) return 'storage';
@@ -70,7 +72,7 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
   const input = value as Partial<WorktreeRecycleAction> | null;
   if (!input || typeof input.id !== 'string' || !/^[a-f0-9]{64}$/.test(input.id)
     || typeof input.generation !== 'string' || !input.generation
-    || !['retry', 'keep'].includes(input.action ?? '')) throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
+    || !['retry', 'keep', 'discard'].includes(input.action ?? '')) throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
   const journalRoot = scope && recycleJournalRoot();
   const journal = journalRoot ? lstatSync(journalRoot, { bigint: true, throwIfNoEntry: false }) : undefined;
   const candidate = (await listRecycleRecords()).find((record) => record.id === input!.id);
@@ -111,9 +113,19 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
     if (!record || (assertCurrent && record.directoryIdentity !== candidate.directoryIdentity) || record.id !== input!.id || record.generation !== input!.generation
       || (current && worktreeGeneration(current) !== record.generation)
       || ['removed', 'restoring', 'restored'].includes(record.phase)) throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
-    if (scope && registry && input.action === 'retry') {
+    const discard = input.action === 'discard';
+    if (discard && (recyclePolicy(record).state !== 'paused' || !isSubmoduleDiscardReason(visibleReason(record.reason))))
+      throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
+    if (scope && registry && input.action !== 'keep') {
       await scope.prepareRetry(record, registry);
       check();
+    }
+    delete record.discardSubmodules;
+    if (discard) {
+      const inspected = await inspectWorktreeSubmodules(record.meta.path);
+      check();
+      if (inspected.blocker === 'WORKTREE_SUBMODULE_UNSUPPORTED') throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
+      record.discardSubmodules = inspected.evidence;
     }
     if (expectedDirectoryIdentity && record.directoryIdentity !== expectedDirectoryIdentity) {
       record.directoryIdentity = expectedDirectoryIdentity;
@@ -126,7 +138,7 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
     await writeRecycleRecord(record, undefined, assertCurrent && check, scope?.assertDeliveryCurrent);
   }, undefined, assertCurrent && check);
   scope?.assertDeliveryCurrent();
-  if (input!.action === 'retry') notifyWorktreeRecycleOpportunity(key);
+  if (input!.action !== 'keep') notifyWorktreeRecycleOpportunity(key);
 }
 
 const log = createLogger('worktree-recycle-controls');

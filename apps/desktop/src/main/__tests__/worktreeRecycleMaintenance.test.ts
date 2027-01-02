@@ -460,12 +460,30 @@ describe('durable worktree maintenance', () => {
     await maintenance.start();
     expect(closeAndRecycle).toHaveBeenCalledOnce();
   });
+  it('checks worktrees paused by an older version for submodules once more', async () => {
+    state.records = [{
+      ...record(), reason: 'submodule-unsupported', attempts: 1,
+      retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 },
+    }];
+    closeAndRecycle.mockImplementation(async () => {
+      const [current] = state.records;
+      state.records = [{ ...current, reason: 'submodule-unsupported', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } }];
+    });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', 'archived');
+    expect(state.records[0].submoduleReleaseRetry).toBe(true);
+
+    maintenance.stop();
+    maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
+  });
   it('keeps a pause the user chose or a newer client recorded', async () => {
     state.records = [
       { ...record('kept'), reason: 'user-kept', retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 } },
       { ...record('identity'), reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
       { ...record('conflict'), reason: 'unmerged-conflict', conflictSnapshotRetry: true, retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
-      { ...record('submodule'), reason: 'submodule-unsupported', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('submodule'), reason: 'submodule-unsupported', submoduleReleaseRetry: true, retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
       { ...record('pending-enotempty'), phase: 'pending', reason: 'ENOTEMPTY', snapshot: { head: 'h', tree: 't', indexTree: 'i', commit: 'c', ref: 'refs/cindy/worktree-recovery/id/2', indexHash: 'x', untracked: true }, retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 0 } },
     ];
     state.rows = ['kept', 'identity', 'conflict', 'submodule', 'pending-enotempty'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));

@@ -114,6 +114,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
   - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
+  - "apps/desktop/src/main/worktree/submoduleRelease.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/environmentHealth.ts"
+  - "apps/desktop/src/renderer/components/settings/WorktreeRecycleCard.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
@@ -302,6 +305,17 @@ Before you manually pick a repository, if the task is already working in a workt
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
+
+## Handle a paused worktree cleanup
+
+Before cleaning up an archived task’s worktree, Cindy checks its Git submodules. Submodules with no uncommitted changes or unpushed commits are removed with the worktree. After you restore the worktree, initialize its submodules again.
+
+If a submodule contains work stored only on this computer, cleanup pauses and the sidebar notice explains why:
+
+- Choose **Keep directory** to leave the files in place and stop automatic cleanup.
+- Choose **Delete anyway** and confirm to permanently delete uncommitted changes and unpushed commits in the submodules. If the content changes after you confirm, Cindy pauses again.
+
+For other causes, fix the problem and select **Retry cleanup**. You can also handle each item in **Settings → Storage**.
 
 ## Open a file with a plugin
 

@@ -48,11 +48,13 @@ import { createHostAssemblyContext } from './context.js';
 import { createMaintenanceServices } from './maintenance-services.js';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { batchOneSources, batchThreeSources, createSessionControlAdmission } from './wiring/services.js';
+import { wave4MaintenanceAssembly } from './wave4-maintenance.js';
 import { wireWave4Maintenance } from './wiring/wave4-maintenance.js';
 import { wireWave4SessionTools } from './wiring/wave4-session-tools.js';
 
 const RECYCLE_LIST = 'worktree-recycle:list';
 const RECYCLE_CONTROL = 'worktree-recycle:control';
+const sentChannel = (channel: string) => (channel.startsWith('worktree-recycle:') ? `${channel}:v2` : channel);
 const BRANCH_PREF_APPLY = 'maker:apply-new-maker-worktree-branch-pref';
 const BRANCH_PREF_GET = 'maker:get-new-maker-worktree-branch-pref';
 
@@ -501,6 +503,7 @@ async function createDomain4Fixture(t: TestContext, options: FixtureOptions = {}
   const readJournal = async () => JSON.parse(await fs.readFile(journalFile, 'utf8')) as {
     retryPolicy?: { state: string };
     reason?: string;
+    discardSubmodules?: string;
   };
   const assertTreeUntouched = async () => {
     assert.equal(existsSync(path.join(tree, '.git')), true);
@@ -616,6 +619,36 @@ test('worktree-recycle:control updates journal, verifies archives, broadcasts wo
   await f.assertTreeUntouched();
 });
 
+test('worktree-recycle:list:v2 names the submodule problem while the original channel keeps its published reasons', async () => {
+  const reasons = ['submodule', 'submodule-dirty', 'submodule-unpushed', 'locked'];
+  const rows = reasons.map(reason => ({
+    id: 'a'.repeat(64), generation: 'g1', name: 'fixture', path: '/fixture', state: 'paused', failures: 1, reason,
+  }));
+  const bindings = wave4MaintenanceAssembly.bind({
+    maintenanceOperation: async () => rows,
+  } as unknown as Parameters<typeof wave4MaintenanceAssembly.bind>[0]);
+  const read = async (channel: 'worktree-recycle:list' | 'worktree-recycle:list:v2') =>
+    (await bindings[channel]([], {} as HostIpcHandlerContext) as WorktreeRecycleStatus[]).map(row => row.reason);
+  assert.deepEqual(await read('worktree-recycle:list:v2'), reasons);
+  assert.deepEqual(await read('worktree-recycle:list'), ['submodule', 'submodule', 'submodule', 'locked']);
+});
+
+test('worktree-recycle:control accepts a delete decision only for a submodule pause', async t => {
+  const f = await createDomain4Fixture(t);
+  const main = f.openWindow('main');
+  const discard = () => main.send(RECYCLE_CONTROL, [{ id: f.record.id, generation: f.record.generation, action: 'discard' }]);
+  await assert.rejects(discard());
+  await writeRecycleRecord({
+    ...f.record, reason: 'submodule-dirty', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 },
+  });
+  assert.equal((await main.send<WorktreeRecycleStatus[]>(RECYCLE_LIST))[0]?.reason, 'submodule-dirty');
+  await discard();
+  const resumed = await f.readJournal();
+  assert.match(resumed.discardSubmodules ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(resumed.retryPolicy?.state, 'retrying');
+  await f.assertTreeUntouched();
+});
+
 test('worktree-recycle:control retry fails closed when recovery archive verifier credentials are absent', async t => {
   const f = await createDomain4Fixture(t, { withCredentials: false });
   await f.attachArchive();
@@ -678,7 +711,7 @@ test('all three channels enforce document ownership, role, Device Link, hold, ow
   for (const [channel, args] of cases) {
     await assert.rejects(other.send(channel, args), `non-session role should fail for ${channel}`);
 
-    f.state.dropStream = channel;
+    f.state.dropStream = sentChannel(channel);
     f.state.deniedStatus = null;
     await assert.rejects(main.send(channel, args), `missing stream should fail for ${channel}`);
     assert.equal(f.state.deniedStatus, 403, channel);
@@ -693,7 +726,7 @@ test('all three channels enforce document ownership, role, Device Link, hold, ow
     f.toggleHold();
   }
 
-  f.state.swapChannel = RECYCLE_LIST;
+  f.state.swapChannel = sentChannel(RECYCLE_LIST);
   await main.send(RECYCLE_LIST);
   await assert.rejects(secondary.send(RECYCLE_LIST));
   assert.equal(f.state.swapped, true);

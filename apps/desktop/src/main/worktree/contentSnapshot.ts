@@ -130,11 +130,14 @@ export async function hasTrackedPathsMaskedByIndex(
   return false;
 }
 
-async function unmarkHiddenEdits(worktreePath: string, extraEnv: Record<string, string>): Promise<void> {
+export async function listTrackedPathsMaskedByIndex(worktreePath: string, opts: GitExecOpts): Promise<string[]> {
   const marked: string[] = [];
-  for await (const file of pathsMaskedByIndex(worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER })) {
-    marked.push(file);
-  }
+  for await (const file of pathsMaskedByIndex(worktreePath, opts)) marked.push(file);
+  return marked;
+}
+
+async function unmarkHiddenEdits(worktreePath: string, extraEnv: Record<string, string>): Promise<void> {
+  const marked = await listTrackedPathsMaskedByIndex(worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
   for (let start = 0; start < marked.length; start += 200) {
     await gitExec(
       ['update-index', '--no-assume-unchanged', '--no-skip-worktree', '--', ...marked.slice(start, start + 200)],
