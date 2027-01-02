@@ -175,6 +175,7 @@ describe('GitHub setup', () => {
       )
       .mockResolvedValue({ state: 'open', title: 'fresh', html_url: '', branch: '' });
     const service = new PrStatusService({
+    recoverToken: async () => null,
       readToken: async () => ({ ok: true, token: 'test' }),
       fetchPr,
     });

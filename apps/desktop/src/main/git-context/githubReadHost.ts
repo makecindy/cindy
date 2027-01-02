@@ -11,10 +11,22 @@ import { createSharedGithubRateLimitStore } from './sharedGithubRateLimit';
 import { readGithubDetails, readGithubFirstPages, type Connection } from './githubPrDetails';
 import type { PrStatusService } from './prStatusService';
 
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+export function githubRateLimitScopeForToken(token: string): string {
+  const account = getCurrentDbClientSnapshot();
+  return `${account?.userId ?? 'none'}:${digest(token)}`;
+}
+
+export function githubRateLimitScopeFromReadScope(scope: string): string {
+  const parts = scope.split(':');
+  return parts.length === 3 ? `${parts[0]}:${parts[2]}` : scope;
+}
+
 export const githubTransport = new GithubReadTransport(outboundFetch, Date.now, undefined, undefined, {
   sharedRateLimit: createSharedGithubRateLimitStore(),
+  quotaScope: (_scope, token) => githubRateLimitScopeForToken(token),
 });
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export function githubReadScopeForToken(token: string): string {
   const account = getCurrentDbClientSnapshot();
@@ -34,7 +46,7 @@ export async function githubGraphqlRaw(
 }
 
 export async function shouldPreferGithubRest(token: string): Promise<boolean> {
-  const scope = githubReadScopeForToken(token);
+  const scope = githubRateLimitScopeForToken(token);
   await githubTransport.refreshSharedRateLimit();
   const gql = githubTransport.getRateLimitPressure(scope, 'graphql').level;
   if (gql !== 'critical' && gql !== 'exhausted') return false;
@@ -42,11 +54,26 @@ export async function shouldPreferGithubRest(token: string): Promise<boolean> {
   return rest !== 'exhausted';
 }
 
+let lastConfirmedTokenDigest: string | null = null;
+let lastConfirmedTokenOwner: string | null = null;
+
 export async function githubReadScope(): Promise<string> {
   const account = getCurrentDbClientSnapshot();
   const read = await readGithubTokenDetailed();
   if (account !== getCurrentDbClientSnapshot()) throw new Error('ACCOUNT_CHANGED');
-  return `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${read.ok ? digest(read.token) : 'no-token'}`;
+  const owner = `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}`;
+  if (read.ok) {
+    lastConfirmedTokenDigest = digest(read.token);
+    lastConfirmedTokenOwner = owner;
+    return `${owner}:${lastConfirmedTokenDigest}`;
+  }
+  if ((read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed')
+    && lastConfirmedTokenDigest !== null && lastConfirmedTokenOwner === owner) {
+    return `${owner}:${lastConfirmedTokenDigest}`;
+  }
+  lastConfirmedTokenDigest = null;
+  lastConfirmedTokenOwner = null;
+  return `${owner}:no-token`;
 }
 
 export type GithubItemResolution =
@@ -78,7 +105,7 @@ export async function resolveGithubItem(repository: string, number: number): Pro
   }
 }
 
-export function githubStatusFetch(token: string): typeof fetch {
+export function githubStatusFetch(token: string, signal?: AbortSignal): typeof fetch {
   return async (input, init) => {
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
@@ -87,6 +114,7 @@ export function githubStatusFetch(token: string): typeof fetch {
     const scope = githubReadScopeForToken(token);
     const data = await githubTransport.read(scope, token, url.pathname + url.search, {
       ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
+      ...(signal ? { signal } : {}),
       ttl: 0,
     });
     return new Response(JSON.stringify(data), {

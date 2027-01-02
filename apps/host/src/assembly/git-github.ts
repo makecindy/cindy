@@ -54,8 +54,8 @@ function githubFor(ctx: HostAssemblyContext) {
       ctx.publish({ type: 'plugin_push', channel: refsChangedChannel, ownerStamp, payload: pluginTaskPrOnly ? { sessionId, pluginTaskPrOnly } : { sessionId } });
     }
   });
-  ports.onHold(() => { github.cancelBackground(); github.pulls.invalidateStatuses(); github.watches.pause(); });
-  ports.onOwnerStop(() => { github.cancelBackground(); github.pulls.invalidateStatuses(); github.watches.clear(); });
+  ports.onHold(() => { github.cancelBackground(); github.pulls.invalidateScope(); github.watches.pause(); });
+  ports.onOwnerStop(() => { github.cancelBackground(); github.pulls.invalidateScope(); github.watches.clear(); });
   services.set(ctx, github);
   return github;
 }

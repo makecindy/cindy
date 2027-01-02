@@ -18,6 +18,9 @@ import {
 import { fetchGitlabMrStatus } from '../../../desktop/src/main/git-context/gitlabPrSummary.js';
 import { createGitlabTokenChain } from '../../../desktop/src/main/git-context/gitlabTokenChain.js';
 import { createGlabCliTokenSource, type GlabTokenResult } from '../../../desktop/src/main/git-context/glabCliTokenSource.js';
+import type { GhCliLoginList } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
+import { createRepoAccountResolver } from '../../../desktop/src/main/git-context/repoAccountResolver.js';
+import { createRepoAccessProbe } from '../../../desktop/src/main/git-context/repoAccessProbe.js';
 import type { GithubTokenReadResult } from '../../../desktop/src/main/git-context/githubToken.desktop.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { githubObservations } from '../../../desktop/src/main/localDb/schema.js';
@@ -42,6 +45,19 @@ export interface PullRequestScope {
 }
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const normalizeHostScopeFailure = (error: unknown): unknown =>
+  error instanceof HostIpcOwnerScopeChangedError
+  || (error instanceof Error && error.message === 'GITHUB_AUTH_CHANGED')
+  || (error as { code?: unknown } | null)?.code === 'GITHUB_AUTH_CHANGED'
+    ? Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' })
+    : error;
+const normalizeHostScopeError = async <T>(work: Promise<T>): Promise<T> => {
+  try {
+    return await work;
+  } catch (error) {
+    throw normalizeHostScopeFailure(error);
+  }
+};
 const noGithubToken = { ok: false, reason: 'gh-not-logged-in' } as const;
 const noGitlabToken = { ok: false, reason: 'no-token' } as const;
 type Request = {
@@ -53,6 +69,9 @@ type Request = {
   gitlabPluginDigests: ReadonlyMap<string, string>;
   cacheKey: string;
   refresh: boolean;
+  credentialGeneration: number;
+  scopeGeneration: number;
+  needsGithub: boolean;
 };
 
 export function parsePullRequestQueries(value: unknown): PrStatusQuery[] {
@@ -80,14 +99,23 @@ export function createHostPullRequestReader(deps: {
   readGitlabToken?(host: string): string | null;
   captureGitlabCredentialReader?(): GitlabCredentialReader | null;
   createGlabTokenSource?(): Parameters<typeof createGitlabTokenChain>[0]['glab'];
+  listGhLogins: () => Promise<GhCliLoginList | null>;
+  readGhTokenForLogin: (login: string) => Promise<string | null>;
   statusChanged?(owner: Context['owner'], status: PrStatusResult): void;
   observed?(query: PrStatusQuery, result: PrStatusResult): void;
   invalidated?(): void;
 }) {
   const requests = new AsyncLocalStorage<Request>();
+  let credentialGeneration = 0;
+  let scopeGeneration = 0;
+  let defaultGithubToken: string | null | undefined;
+  const staleRequest = (request: Request) =>
+    request.scopeGeneration !== scopeGeneration ||
+    (request.needsGithub && request.credentialGeneration !== credentialGeneration);
   function active() {
     const request = requests.getStore();
     if (!request) throw new Error('GITHUB_READ_SCOPE_REQUIRED');
+    if (staleRequest(request)) throw new HostIpcOwnerScopeChangedError();
     request.scope.check();
     return request;
   }
@@ -111,9 +139,14 @@ export function createHostPullRequestReader(deps: {
     if (gitlabChains.size > 64) gitlabChains.delete(gitlabChains.keys().next().value!);
     return entry;
   }
-  const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
+  const transport = new GithubReadTransport(
+    (url, init) => active().scope.fetchGithub(url, init), Date.now, undefined, undefined,
+    { quotaScope: scope => scope },
+  );
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>, allowCredentialRefresh = true) {
+    let credentialGenerationAtStart = credentialGeneration;
+    const scopeGenerationAtStart = scopeGeneration;
     const scope = deps.capture(ctx, github);
     const gitlabChecks = new Map<string, () => boolean>();
     const gitlabPluginDigests = new Map<string, string>();
@@ -158,14 +191,34 @@ export function createHostPullRequestReader(deps: {
     ]);
     ctx.signal.throwIfAborted();
     scope.checkGithub();
+    if (scopeGenerationAtStart !== scopeGeneration || (github && credentialGenerationAtStart !== credentialGeneration))
+      throw new HostIpcOwnerScopeChangedError();
+    if (github) {
+      const transientTokenFailure = !token.ok && (token.reason === 'gh-timeout' || token.reason === 'gh-exec-failed');
+      if (!transientTokenFailure) {
+        const currentToken = token.ok ? token.token : null;
+        if (defaultGithubToken !== undefined && defaultGithubToken !== currentToken) {
+          credentialGeneration += 1;
+          credentialGenerationAtStart = credentialGeneration;
+          for (const { service, needsGithub } of statusServices.values()) if (needsGithub) service.invalidate();
+          statusServices.clear();
+          repoAccounts.reset();
+          transport.invalidate();
+        }
+        defaultGithubToken = currentToken;
+      }
+    }
     const cacheKey = digest([scope.key, scope.held, scope.holdGeneration, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
     const result = await requests.run(
-      { owner: ctx.owner, scope, github: token, gitlab: new Map(gitlab), gitlabChecks, gitlabPluginDigests, cacheKey, refresh },
+      { owner: ctx.owner, scope, github: token, gitlab: new Map(gitlab), gitlabChecks, gitlabPluginDigests, cacheKey, refresh,
+        credentialGeneration: credentialGenerationAtStart, scopeGeneration: scopeGenerationAtStart, needsGithub: github },
       work,
     );
     ctx.signal.throwIfAborted();
     scope.checkGithub();
+    if (scopeGenerationAtStart !== scopeGeneration || (github && credentialGenerationAtStart !== credentialGeneration))
+      throw new HostIpcOwnerScopeChangedError();
     if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
     return result;
   }
@@ -188,18 +241,53 @@ export function createHostPullRequestReader(deps: {
     return (graphql === 'critical' || graphql === 'exhausted')
       && transport.getRateLimitPressure(key, 'rest').level !== 'exhausted';
   };
-  const statusServices = new Map<string, PrStatusService>();
+  function transportFetch(token: string, recoverySignal?: AbortSignal): typeof fetch {
+    return async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      if (url.origin !== 'https://api.github.com') throw new Error('INVALID_GITHUB_ORIGIN');
+      const signal = recoverySignal ?? init?.signal ?? undefined;
+      const data = await transport.read(transportScope(token), token, url.pathname + url.search, {
+        ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
+        refresh: active().refresh,
+        ttl: 0,
+        ...(signal ? { signal } : {}),
+      });
+      return Response.json(data);
+    };
+  }
+  const repoAccounts = createRepoAccountResolver({
+    readToken: async () => active().github,
+    listLogins: () => deps.listGhLogins(),
+    readTokenForLogin: login => deps.readGhTokenForLogin(login),
+    repoAccess: createRepoAccessProbe({
+      fetchImpl: (token, signal) => {
+        const inner = transportFetch(token, signal);
+        return async (input, init) => {
+          try {
+            return await inner(input, init);
+          } catch (error) {
+            if (error instanceof HostIpcOwnerScopeChangedError) {
+              throw Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' });
+            }
+            throw error;
+          }
+        };
+      },
+    }),
+  });
+  const statusServices = new Map<string, { service: PrStatusService; needsGithub: boolean }>();
   function statusService() {
-    const { cacheKey } = active();
-    let service = statusServices.get(cacheKey);
-    if (!service) {
+    const { cacheKey, needsGithub } = active();
+    let entry = statusServices.get(cacheKey);
+    if (!entry) {
       const broadcaster = createPrStatusBroadcastGate((status) => {
         const req = requests.getStore();
-        if (!req || req.scope.held || req.scope.isHeld?.() === true) return;
+        if (!req || staleRequest(req) || req.scope.held || req.scope.isHeld?.() === true) return;
         deps.statusChanged?.(req.owner, status);
       });
-      service = new PrStatusService({
-        readToken: async () => active().github,
+      const service = new PrStatusService({
+        readToken: q => repoAccounts.tokenFor(q),
+        recoverToken: (q, failedToken, signal) => repoAccounts.recover(q, failedToken, signal),
         readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
         rejectGitlabToken: host => {
           const request = active();
@@ -213,20 +301,25 @@ export function createHostPullRequestReader(deps: {
         fetchGitlab: (token, q, signal, authHeader) => {
           const { scope, gitlabChecks } = active();
           const request = scope.fetchGitlab(`https://${q.host}`, signal, gitlabChecks.get(q.host!));
-          return fetchGitlabMrStatus(token, q, request, authHeader);
+          return normalizeHostScopeError(fetchGitlabMrStatus(token, q, request, authHeader));
         },
-        fetchPr: (token, q, signal) => fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
-        fetchPrBatch: (token, queries, signal) => fetchPrRemoteBatchWithFallback(queries, {
-          executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
-            body: { query, variables }, refresh: active().refresh, signal,
-          }),
-          fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
-          shouldPreferRest: () => preferRest(token),
-        }),
+        fetchPr: (token, q, signal) => normalizeHostScopeError(
+          fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
+        ),
+        fetchPrBatch: async (token, queries, signal) => {
+          const results = await normalizeHostScopeError(fetchPrRemoteBatchWithFallback(queries, {
+            executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
+              body: { query, variables }, refresh: active().refresh, signal,
+            }),
+            fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
+            shouldPreferRest: () => preferRest(token),
+          }));
+          return results.map(item => item.ok ? item : { ...item, error: normalizeHostScopeFailure(item.error) });
+        },
         onInvalidated: () => broadcaster.reset(),
         onObserved: (query, result) => {
           const req = requests.getStore();
-          if (!req || req.scope.held || req.scope.isHeld?.() === true) return;
+          if (!req || staleRequest(req) || req.scope.held || req.scope.isHeld?.() === true) return;
           try {
             req.scope.checkGithub();
             if ([...req.gitlabChecks.values()].some(isCurrent => !isCurrent())) return;
@@ -237,11 +330,12 @@ export function createHostPullRequestReader(deps: {
           broadcaster.observe(query, result);
         },
       });
+      entry = { service, needsGithub };
     }
     statusServices.delete(cacheKey);
-    statusServices.set(cacheKey, service);
+    statusServices.set(cacheKey, entry);
     if (statusServices.size > 8) statusServices.delete(statusServices.keys().next().value!);
-    return service;
+    return entry.service;
   }
   function withStatuses<T>(ctx: Context, queries: PrStatusQuery[], refresh: boolean,
     read: (service: PrStatusService, queries: PrStatusQuery[]) => Promise<T>, allowCredentialRefresh = true) {
@@ -307,6 +401,20 @@ export function createHostPullRequestReader(deps: {
     };
   });
 
+  function invalidateAll(scope: boolean) {
+    if (scope) {
+      scopeGeneration += 1;
+      for (const { service } of statusServices.values()) service.invalidate();
+    } else {
+      credentialGeneration += 1;
+      for (const { service, needsGithub } of statusServices.values()) if (needsGithub) service.invalidate();
+    }
+    statusServices.clear();
+    repoAccounts.reset();
+    transport.invalidate();
+    deps.invalidated?.();
+  }
+
   function readStatuses(ctx: Context, value: unknown, refresh: boolean, { allowCredentialRefresh = true } = {}) {
     return withStatuses(ctx, parsePullRequestQueries(value), refresh, (service, queries) =>
       service.getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal }), allowCredentialRefresh);
@@ -314,9 +422,10 @@ export function createHostPullRequestReader(deps: {
 
   return {
     invalidateStatuses() {
-      for (const service of statusServices.values()) service.invalidate();
-      statusServices.clear();
-      deps.invalidated?.();
+      invalidateAll(false);
+    },
+    invalidateScope() {
+      invalidateAll(true);
     },
     async statuses(ctx: Context, value: unknown, options: unknown) {
       const refresh = (options as { refresh?: unknown } | null)?.refresh === true;

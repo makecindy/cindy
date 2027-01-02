@@ -46,6 +46,8 @@ import {
   githubGraphqlRaw,
   githubReadScope,
   githubStatusFetch,
+  githubRateLimitScopeForToken,
+  githubRateLimitScopeFromReadScope,
   githubTransport,
   resolveGithubItem,
   shouldPreferGithubRest,
@@ -53,6 +55,8 @@ import {
 import type { GithubReadService } from './githubReadService';
 import type { GithubReadMethod } from '@cindy/maker-shared';
 import { optionalNullableString, requireString, throwIpcError } from '../utils/ipcValidate';
+import { createRepoAccountResolver } from './repoAccountResolver.js';
+import { createRepoAccessProbe } from './repoAccessProbe.js';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
 import { GitContextService } from './GitContextService.js';
 import { createGitWatchHandlers } from './watchIpc.js';
@@ -150,6 +154,13 @@ function broadcastToAllWindows(
 async function readGithubToken() {
   return readGithubTokenDetailed();
 }
+
+const repoAccounts = createRepoAccountResolver({
+  readToken: readGithubToken,
+  listLogins: () => getSharedGhCliTokenSource().listLogins(),
+  readTokenForLogin: (login) => getSharedGhCliTokenSource().readTokenForLogin(login),
+  repoAccess: createRepoAccessProbe({ fetchImpl: (token, signal) => githubStatusFetch(token, signal) }),
+});
 
 const ADAPTIVE_LOW_QUOTA_TTL_MS = 5 * 60_000;
 const ADAPTIVE_CRITICAL_QUOTA_TTL_MS = 15 * 60_000;
@@ -306,7 +317,8 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_STATUS_CHANGED, status, ownerStamp);
   });
   prStatusService = new PrStatusService({
-    readToken: readGithubToken,
+    readToken: (q) => repoAccounts.tokenFor(q),
+    recoverToken: (q, failedToken, signal) => repoAccounts.recover(q, failedToken, signal),
     invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
     fetchGitlab: (token, query, _signal, authHeader) => fetchGitlabMrStatus(token, query, outboundFetch, authHeader),
@@ -319,12 +331,16 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       ? GITHUB_EVENT_CACHE_TTL_MS : undefined,
     adaptiveCacheTtlMs: (query, scope) => {
       if (query.provider === 'gitlab' || !scope) return undefined;
-      const pressure = githubTransport.getCombinedRateLimitPressure(scope);
+      const selectedToken = repoAccounts.peekToken(query);
+      const pressure = githubTransport.getCombinedRateLimitPressure(
+        selectedToken ? githubRateLimitScopeForToken(selectedToken) : githubRateLimitScopeFromReadScope(scope),
+      );
       if (pressure === 'critical' || pressure === 'exhausted') return ADAPTIVE_CRITICAL_QUOTA_TTL_MS;
       if (pressure === 'low') return ADAPTIVE_LOW_QUOTA_TTL_MS;
       return undefined;
     },
     onInvalidated: () => {
+      repoAccounts.reset();
       prFollowWatch.reset();
       prMergedAutoSync.reset();
       prStatusBroadcaster.reset();
@@ -338,6 +354,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   gitlabSetupSubscriptions.push(
     onAppSessionInvalidated(() => {
       prStatusService?.invalidate();
+      repoAccounts.reset();
       githubTransport.invalidate();
     }),
     onSessionDispatchIdle((sessionId) => {
@@ -370,6 +387,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   });
   registerGithubSetupIpc(() => {
     prStatusService?.invalidate();
+    repoAccounts.reset();
     githubTransport.invalidate();
   });
   ipcMain.handle('git-context:github-item:resolve', async (event, repository: unknown, number: unknown) => {

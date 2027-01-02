@@ -3,19 +3,34 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { GithubReadService, type Journal } from '../githubReadService';
-import { GithubReadTransport } from '../githubReadTransport';
+import { GithubReadTransport as SharedGithubReadTransport, type GithubReadTransportOptions } from '../githubReadTransport';
+class GithubReadTransport extends SharedGithubReadTransport {
+  constructor(
+    fetchImpl: typeof fetch,
+    now?: () => number,
+    maxConcurrent?: number,
+    maxCacheEntries?: number,
+    options?: Partial<GithubReadTransportOptions>,
+  ) {
+    super(fetchImpl, now, maxConcurrent, maxCacheEntries, {
+      quotaScope: scope => scope,
+      ...options,
+    });
+  }
+}
 import { createSharedGithubRateLimitStore } from '../sharedGithubRateLimit';
 import { parseGithubPr } from '@cindy/maker-shared';
 
 const host = vi.hoisted(() => ({
   account: null as unknown,
   fetch: vi.fn(),
+  tokenRead: null as unknown,
 }));
 vi.mock('../../authManager', () => ({ getDeviceId: () => 'computer' }));
 vi.mock('../../localDb/client/current', () => ({ getCurrentDbClientSnapshot: () => host.account }));
 vi.mock('../../maker-host/outbound-fetch.desktop', () => ({ outboundFetch: host.fetch }));
 vi.mock('../githubToken.desktop.js', () => ({
-  readGithubTokenDetailed: async () => ({ ok: true, token: 'fake', source: 'gh-cli' }),
+  readGithubTokenDetailed: async () => host.tokenRead ?? { ok: true, token: 'fake', source: 'gh-cli' },
 }));
 
 function setup() {
@@ -943,6 +958,145 @@ it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST withou
   }
 });
 
+it('keeps a live legacy shared GraphQL backoff when introducing scoped buckets', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-legacy-'));
+  try {
+    const now = 1_700_000_000_000;
+    await fs.writeFile(
+      path.join(stateDir, '.rate-limit.json'),
+      JSON.stringify({
+        until: now + 600_000,
+        bucket: 'graphql',
+        reportedAt: now - 1_000,
+        reportedBy: 'external-gate',
+        updatedAt: now - 1_000,
+      }),
+      'utf8',
+    );
+    const fetcher = vi.fn(async () => Response.json({ ok: 'rest-ok' }, {
+      headers: {
+        'x-ratelimit-resource': 'core',
+        'x-ratelimit-limit': '5000',
+        'x-ratelimit-remaining': '4200',
+        'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+      },
+    }));
+    const transport = new GithubReadTransport(fetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+    });
+    await expect(
+      transport.read('scope-a', 'token-a', '/repos/o/r/pulls/1', { ttl: 0 }),
+    ).resolves.toEqual({ ok: 'rest-ok' });
+    await transport.flushSharedRateLimitWrites();
+    await expect(
+      transport.read('scope-a', 'token-a', '/graphql', { body: { query: '{ viewer { login } }' }, ttl: 0 }),
+    ).rejects.toThrow('GITHUB_RATE_LIMITED');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('isolates shared primary quota backoff by credential scope', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-scopes-'));
+  try {
+    const now = 1_700_000_000_000;
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { ok: 'healthy-default-account' },
+          {
+            headers: {
+              'x-ratelimit-resource': 'core',
+              'x-ratelimit-limit': '5000',
+              'x-ratelimit-remaining': '4000',
+              'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+            },
+          },
+        ),
+      );
+    const transport = new GithubReadTransport(fetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+    });
+    await expect(
+      transport.read('scope-b', 'token-b', '/repos/o/r/issues/2', { ttl: 0 }),
+    ).rejects.toThrow('GITHUB_HTTP_403');
+    await transport.flushSharedRateLimitWrites();
+    await expect(
+      transport.read('scope-a', 'token-a', '/repos/o/r/issues/1', { ttl: 0 }),
+    ).resolves.toEqual({ ok: 'healthy-default-account' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const raw = await fs.readFile(path.join(stateDir, '.rate-limit.json'), 'utf8');
+    expect(raw).not.toContain('scope-b');
+    expect(raw).not.toContain('token-b');
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('persists shared quota by stable scope even when the cache scope epoch changes', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-quota-scope-'));
+  try {
+    const now = 1_700_000_000_000;
+    const fetcher = vi.fn(async () =>
+      new Response(null, {
+        status: 403,
+        headers: {
+          'x-ratelimit-resource': 'core',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+        },
+      }));
+    const quotaScope = (_scope: string, token: string) => `account:${token}`;
+    const first = new GithubReadTransport(fetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+      quotaScope,
+    });
+    await expect(first.read('account:1:tok', 'tok', '/repos/o/r/issues/1', { ttl: 0 }))
+      .rejects.toThrow('GITHUB_HTTP_403');
+    await first.flushSharedRateLimitWrites();
+
+    const second = new GithubReadTransport(fetcher as typeof fetch, () => now + 1_000, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+      quotaScope,
+    });
+    await second.refreshSharedRateLimit(true);
+    await expect(second.read('account:2:tok', 'tok', '/repos/o/r/issues/1', { ttl: 0 }))
+      .rejects.toThrow('GITHUB_RATE_LIMITED');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('keeps the persisted quota scope stable across db client epochs', async () => {
+  const { githubRateLimitScopeForToken, githubReadScopeForToken } = await import('../githubReadHost');
+  const previous = host.account;
+  try {
+    host.account = { userId: 'account', clientEpoch: 1, client: {} };
+    const quotaScope = githubRateLimitScopeForToken('token');
+    const cacheScope = githubReadScopeForToken('token');
+    host.account = { userId: 'account', clientEpoch: 2, client: {} };
+    expect(githubRateLimitScopeForToken('token')).toBe(quotaScope);
+    expect(githubReadScopeForToken('token')).not.toBe(cacheScope);
+  } finally {
+    host.account = previous;
+  }
+});
+
 it('preserves simultaneous GraphQL and REST observations from two stores', async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-writers-'));
   try {
@@ -960,5 +1114,29 @@ it('preserves simultaneous GraphQL and REST observations from two stores', async
     });
   } finally {
     await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('keeps the confirmed read scope across transient token failures', async () => {
+  const previousAccount = host.account;
+  const previousToken = host.tokenRead;
+  try {
+    host.account = { userId: 'u1', clientEpoch: 1 };
+    const { githubReadScope } = await import('../githubReadHost');
+    host.tokenRead = { ok: true, token: 'token-a', source: 'gh-cli' };
+    const first = await githubReadScope();
+    host.tokenRead = { ok: false, reason: 'gh-timeout' };
+    expect(await githubReadScope()).toBe(first);
+    host.tokenRead = { ok: false, reason: 'gh-exec-failed' };
+    expect(await githubReadScope()).toBe(first);
+    host.tokenRead = { ok: false, reason: 'gh-not-logged-in' };
+    expect(await githubReadScope()).not.toBe(first);
+    host.tokenRead = { ok: false, reason: 'gh-timeout' };
+    expect(await githubReadScope()).toContain(':no-token');
+    host.tokenRead = { ok: true, token: 'token-b', source: 'gh-cli' };
+    expect(await githubReadScope()).not.toBe(first);
+  } finally {
+    host.account = previousAccount;
+    host.tokenRead = previousToken;
   }
 });

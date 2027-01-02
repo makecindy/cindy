@@ -41,9 +41,9 @@ import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
 import { hostOutbound } from '../outbound.mjs';
+import { createHostGithubService, invalidateHostGithubStatuses, type GithubHostDeps } from './github.js';
+import { createHostPullRequestReader, normalizeHostScopeFailure } from './github-pr-read.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
-import { createHostGithubService, type GithubHostDeps } from './github.js';
-import { createHostPullRequestReader } from './github-pr-read.js';
 
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
@@ -140,6 +140,13 @@ async function fixture(t: TestContext, options: {
 }
 
 const channel = (suffix: string) => 'git-context:github-' + suffix;
+
+test('MCP device-flow completion invalidates Host pull request status cache', deadline, async t => {
+  const { github } = await fixture(t);
+  const invalidate = t.mock.method(github.pulls, 'invalidateStatuses');
+  invalidateHostGithubStatuses();
+  assert.equal(invalidate.mock.callCount(), 1);
+});
 
 test('Host startup restores the installed gh directory after existing PATH entries', deadline, async t => {
   const artifact = ghArtifact(process.platform, process.arch);
@@ -302,6 +309,26 @@ test('setup preserves legacy and SSO options and refuses login after an awaited 
   assert.deepEqual(retry, { status: 200, ok: true, result: { phase: 'checking' } });
   assert.deepEqual(await host.invoke(channel('setup:status')), { status: 200, ok: true, result: { phase: 'connected' } });
   assert.equal(loginCount, 0);
+});
+
+test('setup completion reports connected after finishing authentication', deadline, async t => {
+  const connected = Promise.withResolvers<void>();
+  const setup = new GithubSetup({
+    resolveBinary: async () => 'fixture-gh',
+    available: async () => true,
+    authenticated: async () => true,
+    install: async () => assert.fail('unexpected install'),
+    login: async () => assert.fail('unexpected login'),
+    connected() { connected.resolve(); },
+  });
+  const host = await fixture(t, { github: { setup } });
+  assert.deepEqual(await host.invoke(channel('setup:start')), {
+    status: 200, ok: true, result: { phase: 'checking' },
+  });
+  await connected.promise;
+  assert.deepEqual(await host.invoke(channel('setup:status')), {
+    status: 200, ok: true, result: { phase: 'connected' },
+  });
 });
 
 test('app browser callback keeps its grant in the initiating owner store and rejects unsafe install URLs', deadline, async t => {
@@ -964,6 +991,178 @@ test('PR reads and item identification stay available under hold', deadline, asy
   assert.deepEqual(paths, ['/graphql', '/repos/fixture/demo/issues/1']);
 });
 
+test('Host PR status recovers with another local gh account after the active token returns 404', deadline, async t => {
+  const seen: string[] = [];
+  const host = await fixture(t, { github: {
+    readGhToken: async () => ({ ok: true, token: 'fixture-active' }),
+    listGhLogins: async () => ({ logins: ['active', 'work'], complete: true, activeLogin: 'active' }),
+    readGhTokenForLogin: async login => login === 'work' ? 'fixture-work' : null,
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(input, init, check) {
+        check?.();
+        const url = new URL(String(input));
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        seen.push(`${auth}:${url.pathname}`);
+        if (auth === 'Bearer fixture-work') {
+          if (url.pathname === '/repos/fixture/demo') return Response.json({ id: 1 });
+          if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: 'Private PR', headRefName: 'feature', headRefOid: 'fixture-head',
+          } } } });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    },
+  } });
+  const q = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const first = await host.invoke('git-context:pr-status', [[q]]);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].ok, true);
+  assert.equal(first.result[0].title, 'Private PR');
+  assert.ok(seen.includes('Bearer fixture-work:/repos/fixture/demo'));
+  assert.ok(seen.includes('Bearer fixture-work:/graphql'));
+  const before = seen.length;
+  const second = await host.invoke('git-context:pr-status', [[q], { refresh: true }]);
+  assert.equal(second.status, 200);
+  assert.equal(second.result[0].ok, true);
+  const later = seen.slice(before);
+  assert.ok(later.length > 0);
+  assert.ok(later.every(entry => entry.startsWith('Bearer fixture-work:')));
+});
+
+test('transient default gh token failure keeps the remembered PR account', deadline, async t => {
+  const seen: string[] = [];
+  let activeRead: { ok: true; token: string } | { ok: false; reason: 'gh-timeout' | 'gh-exec-failed' | 'gh-not-logged-in' | 'gh-missing' } =
+    { ok: true, token: 'fixture-active' };
+  const host = await fixture(t, { github: {
+    readGhToken: async () => activeRead,
+    listGhLogins: async () => ({ logins: ['active', 'work'], complete: true, activeLogin: 'active' }),
+    readGhTokenForLogin: async login => login === 'work' ? 'fixture-work' : null,
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(input, init, check) {
+        check?.();
+        const url = new URL(String(input));
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        seen.push(`${auth}:${url.pathname}`);
+        if (auth === 'Bearer fixture-work') {
+          if (url.pathname === '/repos/fixture/demo') return Response.json({ id: 1 });
+          if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: 'Private PR', headRefName: 'feature', headRefOid: 'fixture-head',
+          } } } });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    },
+  } });
+  const q = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const first = await host.invoke('git-context:pr-status', [[q]]);
+  assert.equal(first.result[0].ok, true);
+  assert.ok(seen.includes('Bearer fixture-work:/graphql'));
+  activeRead = { ok: false, reason: 'gh-timeout' };
+  const before = seen.length;
+  const second = await host.invoke('git-context:pr-status', [[q], { refresh: true }]);
+  assert.equal(second.status, 200);
+  assert.equal(second.result[0].ok, true);
+  assert.equal(second.result[0].title, 'Private PR');
+  const later = seen.slice(before);
+  assert.ok(later.length > 0);
+  assert.ok(later.every(entry => entry.startsWith('Bearer fixture-work:')));
+});
+
+test('GitHub App authorization changes reset the remembered PR account', deadline, async t => {
+  const seen: string[] = [];
+  let activeToken = 'fixture-active';
+  let grant: string | null = JSON.stringify(fixtureGrant());
+  const host = await fixture(t, {
+    upstream(req, res) {
+      if (req.method === 'DELETE') res.writeHead(204).end();
+      else res.end(JSON.stringify({ available: false }));
+    },
+    github: {
+      readGhToken: async () => ({ ok: true, token: activeToken }),
+      listGhLogins: async () => ({ logins: ['active', 'work'], complete: true, activeLogin: 'active' }),
+      readGhTokenForLogin: async login => login === 'work' ? 'fixture-work' : null,
+      credentials: async () => ({
+        read: () => grant,
+        write: (_key, value) => { grant = value; return true; },
+        remove: () => { grant = null; return true; },
+      }),
+      outbound: {
+        ...emptyInstallations,
+        async outboundFetch(input, init, check) {
+          check?.();
+          const url = new URL(String(input));
+          const auth = new Headers(init?.headers).get('Authorization') ?? '';
+          seen.push(`${auth}:${url.pathname}`);
+          if (auth === 'Bearer fixture-work' || auth === 'Bearer fixture-active-2') {
+            if (url.pathname === '/repos/fixture/demo') return Response.json({ id: 1 });
+            if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+              state: 'OPEN', title: 'Private PR', headRefName: 'feature', headRefOid: 'fixture-head',
+            } } } });
+          }
+          return new Response('Not Found', { status: 404 });
+        },
+      },
+    },
+  });
+  const q = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const first = await host.invoke('git-context:pr-status', [[q]]);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].title, 'Private PR');
+  assert.ok(seen.some(entry => entry.startsWith('Bearer fixture-work:')));
+  activeToken = 'fixture-active-2';
+  assert.equal((await host.invoke('git-context:github-app:disconnect')).status, 200);
+  const before = seen.length;
+  const second = await host.invoke('git-context:pr-status', [[q], { refresh: true }]);
+  assert.equal(second.status, 200);
+  assert.equal(second.result[0].ok, true);
+  const later = seen.slice(before);
+  assert.ok(later.length > 0);
+  assert.ok(later.every(entry => entry.startsWith('Bearer fixture-active-2:')));
+});
+
+test('active gh account changes reset the remembered PR account', deadline, async t => {
+  const seen: string[] = [];
+  let activeToken = 'fixture-active';
+  const host = await fixture(t, { github: {
+    readGhToken: async () => ({ ok: true, token: activeToken }),
+    listGhLogins: async () => ({ logins: ['active', 'work'], complete: true, activeLogin: 'active' }),
+    readGhTokenForLogin: async login => login === 'work' ? 'fixture-work' : null,
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(input, init, check) {
+        check?.();
+        const url = new URL(String(input));
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        seen.push(`${auth}:${url.pathname}`);
+        if (auth === 'Bearer fixture-work' && activeToken === 'fixture-active-2') return new Response('Forbidden', { status: 403 });
+        if (auth === 'Bearer fixture-work' || auth === 'Bearer fixture-active-2') {
+          if (url.pathname === '/repos/fixture/demo') return Response.json({ id: 1 });
+          if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: auth === 'Bearer fixture-work' ? 'Private PR' : 'Switched PR',
+            headRefName: 'feature', headRefOid: 'fixture-head',
+          } } } });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    },
+  } });
+  const q = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const first = await host.invoke('git-context:pr-status', [[q]]);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].title, 'Private PR');
+  activeToken = 'fixture-active-2';
+  const before = seen.length;
+  const second = await host.invoke('git-context:pr-status', [[q], { refresh: true }]);
+  assert.equal(second.status, 200);
+  assert.equal(second.result[0].ok, true);
+  assert.equal(second.result[0].title, 'Switched PR');
+  const later = seen.slice(before);
+  assert.ok(later.length > 0);
+  assert.ok(later.every(entry => entry.startsWith('Bearer fixture-active-2:')));
+});
+
 test('a followed pull request keeps its dates, reports each status it reads, and stops reporting under hold', deadline, async t => {
   let fetched = 0, invalidated = 0;
   const observed: Array<[number, string | undefined]> = [];
@@ -1558,6 +1757,201 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   assert.equal((await read()).status, 409);
 });
 
+test('transport auth-change markers normalize to the exempt error code', () => {
+  const fromMessage = normalizeHostScopeFailure(new Error('GITHUB_AUTH_CHANGED')) as { code?: string; message?: string };
+  assert.equal(fromMessage.code, 'GITHUB_AUTH_CHANGED');
+  assert.equal(fromMessage.message, 'GITHUB_AUTH_CHANGED');
+  const fromCode = normalizeHostScopeFailure(Object.assign(new Error('other'), { code: 'GITHUB_AUTH_CHANGED' })) as { code?: string };
+  assert.equal(fromCode.code, 'GITHUB_AUTH_CHANGED');
+  const unrelated = new Error('other failure');
+  assert.equal(normalizeHostScopeFailure(unrelated), unrelated);
+});
+
+test('setup invalidation fences an in-flight pull request read before issuing requests', async () => {
+  const token = Promise.withResolvers<{ ok: true; token: string; source: 'gh-cli' }>();
+  let fetches = 0;
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => ({ activeLogin: 'a', logins: ['a', 'b'], complete: true }),
+    readGhTokenForLogin: async () => 'token-b',
+    capture: () => ({
+      key: 'fixture-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: () => token.promise,
+      fetchGithub: async () => { fetches += 1; return Response.json({ data: {} }); },
+      fetchGitlab: () => async () => Response.json({}),
+    }),
+  });
+  const pending = reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [
+    { owner: 'makecindy', repo: 'cindy', prNumber: 1 },
+  ], {});
+  reader.invalidateStatuses();
+  token.resolve({ ok: true, token: 'token-a', source: 'gh-cli' });
+  await assert.rejects(pending, HostIpcOwnerScopeChangedError);
+  assert.equal(fetches, 0);
+});
+
+test('default gh account switch fences an older GitHub read before recovery', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  let activeToken = 'token-a';
+  let aFetches = 0;
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => ({ logins: ['a', 'b'], complete: true, activeLogin: 'a' }),
+    readGhTokenForLogin: async login => login === 'a' ? 'token-a' : login === 'b' ? 'token-b' : null,
+    capture: () => ({
+      key: 'fixture-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: true, token: activeToken, source: 'gh-cli' }),
+      fetchGithub: async (input, init) => {
+        const url = new URL(String(input));
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        seen.push(`${auth}:${url.pathname}`);
+        if (auth === 'Bearer token-a') {
+          if (aFetches++ === 0) started.resolve();
+          await release.promise;
+          return new Response('Not Found', { status: 404 });
+        }
+        if (auth === 'Bearer token-c') {
+          if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: 'Switched PR', headRefName: 'feature', headRefOid: 'head-c',
+          } } } });
+          return Response.json({ id: 1 });
+        }
+        if (auth === 'Bearer token-b') {
+          if (url.pathname === '/graphql') return new Response('Forbidden', { status: 403 });
+          return Response.json({ id: 1 });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+      fetchGitlab: () => async () => Response.json({}),
+    }),
+  });
+  const ctx = () => ({ owner: ownerA, signal: new AbortController().signal });
+  const query = { owner: 'makecindy', repo: 'cindy', prNumber: 1 };
+  const stale = reader.statuses(ctx(), [query], { refresh: true });
+  await started.promise;
+  activeToken = 'token-c';
+  const switched = await reader.statuses(ctx(), [query], { refresh: true });
+  assert.equal(switched[0]?.ok, true);
+  assert.equal(switched[0]?.title, 'Switched PR');
+  release.resolve();
+  await assert.rejects(stale, HostIpcOwnerScopeChangedError);
+  const before = seen.length;
+  const again = await reader.statuses(ctx(), [query], { refresh: true });
+  assert.equal(again[0]?.ok, true);
+  assert.equal(again[0]?.title, 'Switched PR');
+  assert.ok(seen.slice(before).every(entry => entry.startsWith('Bearer token-c:')));
+  assert.ok(!seen.some(entry => entry.startsWith('Bearer token-b:')));
+});
+
+test('status reset isolates queued transport work from stale requests', async () => {
+  const gates = Array.from({ length: 6 }, () => Promise.withResolvers<void>());
+  const allStarted = Promise.withResolvers<void>();
+  const queuedTokenRead = Promise.withResolvers<void>();
+  let fetches = 0;
+  let tokenReads = 0;
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => null,
+    readGhTokenForLogin: async () => null,
+    capture: () => ({
+      key: 'fixture-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => {
+        if (++tokenReads === 7) queuedTokenRead.resolve();
+        return { ok: true, token: 'fixture-token', source: 'gh-cli' };
+      },
+      fetchGithub: async () => {
+        const index = fetches++;
+        if (index === 5) allStarted.resolve();
+        if (index < 6) await gates[index]!.promise;
+        return Response.json({ title: `Item ${index}`, state: 'open', pull_request: {} });
+      },
+      fetchGitlab: () => async () => Response.json({}),
+    }),
+  });
+  const ctx = () => ({ owner: ownerA, signal: new AbortController().signal });
+  const active = Array.from({ length: 6 }, (_, index) => reader.resolve(ctx(), 'fixture/demo', index + 1));
+  await allStarted.promise;
+  const queued = Promise.resolve(reader.resolve(ctx(), 'fixture/demo', 7));
+  await queuedTokenRead.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  reader.invalidateStatuses();
+  const fresh = Promise.resolve(reader.resolve(ctx(), 'fixture/demo', 7));
+  gates[0]!.resolve();
+  const result = await fresh;
+  assert.equal(result.ok, true);
+  await assert.rejects(queued, HostIpcOwnerScopeChangedError);
+  for (const gate of gates) gate.resolve();
+  const staleResults = await Promise.allSettled(active);
+  assert.ok(staleResults.every(entry => entry.status === 'rejected'));
+});
+
+test('GitHub credential invalidation keeps an in-flight GitLab-only read alive', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => null,
+    readGhTokenForLogin: async () => null,
+    readGitlabToken: () => 'fixture-glab-token',
+    capture: () => ({
+      key: 'fixture-gitlab-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
+      fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
+      fetchGitlab: () => async (url) => {
+        started.resolve();
+        await release.promise;
+        const pathname = new URL(String(url)).pathname;
+        return Response.json(pathname === '/api/graphql' ? { data: {} }
+          : { iid: 2, title: 'Unrelated MR', state: 'opened', source_branch: 'topic' });
+      },
+    }),
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+  const pending = reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [query], {});
+  await started.promise;
+  reader.invalidateStatuses();
+  release.resolve();
+  const [row] = await pending;
+  assert.equal(row?.ok, true);
+  assert.equal(row?.title, 'Unrelated MR');
+});
+
+test('scope invalidation fences an in-flight GitLab-only read', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => null,
+    readGhTokenForLogin: async () => null,
+    readGitlabToken: () => 'fixture-glab-token',
+    capture: () => ({
+      key: 'fixture-gitlab-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
+      fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
+      fetchGitlab: () => async (url) => {
+        started.resolve();
+        await release.promise;
+        const pathname = new URL(String(url)).pathname;
+        return Response.json(pathname === '/api/graphql' ? { data: {} }
+          : { iid: 2, title: 'Unrelated MR', state: 'opened', source_branch: 'topic' });
+      },
+    }),
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+  const pending = reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [query], {});
+  await started.promise;
+  reader.invalidateScope();
+  release.resolve();
+  await assert.rejects(pending, HostIpcOwnerScopeChangedError);
+});
+
 test('GitLab reads fall back to glab when the optional plugin credential source throws', async t => {
   const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
   const cliToken = 'fixture-cli-token';
@@ -1573,6 +1967,8 @@ test('GitLab reads fall back to glab when the optional plugin credential source 
       const reader = createHostPullRequestReader({
         ...plugin,
         deviceId: () => 'fixture-host',
+        listGhLogins: async () => null,
+        readGhTokenForLogin: async () => null,
         createGlabTokenSource: () => ({
           async readTokenDetailed(host) {
             hostReads.push(host);
