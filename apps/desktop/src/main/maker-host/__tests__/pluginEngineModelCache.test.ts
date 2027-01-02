@@ -724,16 +724,18 @@ describe('plugin engine model list', () => {
     try {
       expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
       cache.rememberPluginHarnessModels(`${KEY}|acct-new|d3`, offered);
+      cache.rememberPluginHarnessModels(KEY, []);
       expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-new|d3`)).toHaveLength(2);
     } finally {
       readSpy.mockRestore();
     }
 
-    expect(cache.getCachedPluginHarnessModels(KEY)).toHaveLength(1);
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-live|d2`)).toHaveLength(1);
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-new|d3`)).toHaveLength(2);
 
     cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-new|d3`)).toHaveLength(2);
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-live|d2`)).toHaveLength(1);
   });

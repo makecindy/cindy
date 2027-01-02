@@ -32,6 +32,7 @@ const MAX_REPORTED_CONTEXT_WINDOW = 4_000_000;
 
 const harnessModels = new Map<string, CachedPluginEngineModel[]>();
 const harnessResumeSupport = new Map<string, boolean>();
+const pendingDeletedModelKeys = new Set<string>();
 let harnessModelsFile: string | null = null;
 let harnessModelsLoaded = false;
 const listeners = new Set<() => void>();
@@ -169,6 +170,7 @@ function load(options?: { throwOnReadError?: boolean }): void {
     harnessModelsLoaded = false;
     harnessModels.clear();
     harnessResumeSupport.clear();
+    pendingDeletedModelKeys.clear();
   }
   if (harnessModelsLoaded) return;
   if (fileExceedsLimit(file)) {
@@ -208,7 +210,9 @@ function load(options?: { throwOnReadError?: boolean }): void {
       harnessResumeSupport.clear();
     }
   }
-  if (pendingModels.size || pendingResume.size) {
+  if (pendingDeletedModelKeys.size || pendingModels.size || pendingResume.size) {
+    for (const key of pendingDeletedModelKeys) harnessModels.delete(key);
+    pendingDeletedModelKeys.clear();
     for (const [key, value] of pendingModels) {
       harnessModels.delete(key);
       harnessModels.set(key, value);
@@ -392,6 +396,7 @@ export function forgetPluginModelCacheOfPlugin(ghostId: string): void {
 export function resetPluginHarnessModelCacheForTests(): void {
   harnessModels.clear();
   harnessResumeSupport.clear();
+  pendingDeletedModelKeys.clear();
   harnessModelsFile = null;
   harnessModelsLoaded = false;
   liveDetails.clear();
@@ -485,6 +490,10 @@ export function rememberPluginHarnessModels(key: string, offered: unknown): void
   load();
   const previous = harnessModels.get(key);
   const next = withLastSeenSpeeds(withLastSeenEfforts(toCachedModels(offered), offered, previous), offered, previous);
+  if (!harnessModelsLoaded) {
+    if (next.length) pendingDeletedModelKeys.delete(key);
+    else pendingDeletedModelKeys.add(key);
+  }
   if (JSON.stringify(previous ?? []) === JSON.stringify(next)) {
     if (previous) {
       harnessModels.delete(key);
