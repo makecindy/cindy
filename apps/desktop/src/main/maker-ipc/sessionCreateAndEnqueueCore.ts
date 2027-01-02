@@ -1023,7 +1023,18 @@ export async function runSessionCreateAndEnqueue(
         }
       } catch (error) {
         if (modelGroupPrebound) {
-          await rollbackPreboundModelGroupSession(sessionId, ports);
+          let ownerStillCurrent = true;
+          try {
+            ports.assertOwnerCurrent();
+          } catch {
+            ownerStillCurrent = false;
+          }
+          if (ownerStillCurrent) {
+            const surviving = await ports.getExistingSession(sessionId).catch(() => ({ id: sessionId }));
+            if (!surviving) {
+              await rollbackPreboundModelGroupSession(sessionId, ports);
+            }
+          }
         }
         throw error;
       }

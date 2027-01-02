@@ -1757,6 +1757,43 @@ describe('runSessionCreateAndEnqueue', () => {
     });
     await expect(runSessionCreateAndEnqueue(request, ownerChangedPorts)).rejects.toThrow('create failed after owner switch');
     expect(ownerChangedUnbind).not.toHaveBeenCalled();
+
+    let persistedAfterCreateFail = false;
+    const survivingCreateUnbind = vi.fn(async () => undefined);
+    const survivingCreatePorts = makePorts({
+      prepareDeferredSession: undefined,
+      getExistingSession: vi.fn(async () => (persistedAfterCreateFail
+        ? { id: 'session-rollback-prebound', status: 'active', agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/workspace/repo', worktreePath: null }
+        : null)),
+      resolveModelGroup: vi.fn(async () => route),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: survivingCreateUnbind,
+      createSession: vi.fn(async () => {
+        persistedAfterCreateFail = true;
+        throw new Error('runtime failed after DB insert');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, survivingCreatePorts)).rejects.toThrow('runtime failed after DB insert');
+    expect(survivingCreateUnbind).not.toHaveBeenCalled();
+
+    const probeFailUnbind = vi.fn(async () => undefined);
+    let createAttempted = false;
+    const probeFailPorts = makePorts({
+      prepareDeferredSession: undefined,
+      getExistingSession: vi.fn(async () => {
+        if (createAttempted) throw new Error('db lookup failed');
+        return null;
+      }),
+      resolveModelGroup: vi.fn(async () => route),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: probeFailUnbind,
+      createSession: vi.fn(async () => {
+        createAttempted = true;
+        throw new Error('create failed');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, probeFailPorts)).rejects.toThrow('create failed');
+    expect(probeFailUnbind).not.toHaveBeenCalled();
   });
 
   it('forwards routed modelGroup into create-session and deferred payloads so session creation logs model-group provenance accurately', async () => {
