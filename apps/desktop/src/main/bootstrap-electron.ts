@@ -4180,6 +4180,7 @@ configureUiText((key, fallback) => {
   return localized === key ? fallback : localized;
 });
 configureLocalDbHostUi({
+  isSoleDesktop: profile => !hostClientMode && hasExclusiveSharedLegacyUserDataAccess(profile),
   ...configureBetaRecovery(hostClientMode),
   isPackaged: () => app.isPackaged,
   reportFatal: (title, detail, code) => {

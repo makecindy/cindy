@@ -175,6 +175,10 @@ function parseActivity(raw: string): SubagentActivityEntry[] {
   }
 }
 
+function stoppedOnRestart(raw: string): boolean {
+  try { return JSON.parse(raw)?.stoppedOnRestart === true; } catch { return false; }
+}
+
 function parseCapabilities(raw: string): SubagentCapabilities {
   let value: Record<string, unknown> = {};
   try {
@@ -560,6 +564,14 @@ export async function persistSubagentTaskUpdate(
   }
   const now = Number.isSafeInteger(observedAt) && observedAt >= 0 ? observedAt : Date.now();
   const updatedAt = finiteTime(update.updatedAt, now);
+  const stoppedByRestart = update.provider === 'codex'
+    && existing?.status === 'stopped' && stoppedOnRestart(existing.capabilities);
+  if (update.provider === 'codex' && existing && existing.updatedAt <= Date.now()
+    && (updatedAt < existing.updatedAt
+      || (stoppedByRestart && updatedAt <= (existing.endedAt ?? existing.updatedAt)))) return null;
+  const readVersion = existing && update.provider === 'codex'
+    ? [eq(subagentRuns.updatedAt, existing.updatedAt), eq(subagentRuns.status, existing.status)]
+    : [];
   if (codexSummaryEnrichment) {
     const summary = boundedText(update.summary, TEXT_LIMITS.summary);
     if (!existing || !summary) return null;
@@ -570,19 +582,23 @@ export async function persistSubagentTaskUpdate(
       updatedAt,
       false,
     );
-    await db
+    const written = await db
       .update(subagentRuns)
       .set({
         summary,
         activity: JSON.stringify(activity),
         updatedAt: Math.max(existing.updatedAt, updatedAt),
       })
-      .where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
+      .where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt), ...readVersion))
+      .returning({ id: subagentRuns.id });
+    if (written.length === 0) return persistSubagentTaskUpdate(sessionId, data, source, observedAt);
     return { runId: existing.id, created: false, firstForSession: false };
   }
   const existingProviderRunIds = existing ? parseStringArray(existing.providerRunIds) : [];
   const isPiDurable = update.provider === 'pi' && update.taskType === 'pi_subagent';
-  const resumed = Boolean(update.provider === 'acp' && observation.kind === 'spawn' && update.status === 'running' && existing && terminal(existing.status)) || Boolean(
+  const resumedAfterRestart = stoppedByRestart && update.status === 'running';
+  const terminalAfterRestart = stoppedByRestart && observation.kind === 'terminal';
+  const resumed = resumedAfterRestart || Boolean(update.provider === 'acp' && observation.kind === 'spawn' && update.status === 'running' && existing && terminal(existing.status)) || Boolean(
     isPiDurable
     && existing
     && terminal(existing.status)
@@ -595,7 +611,7 @@ export async function persistSubagentTaskUpdate(
     update.status,
     update.provider,
     resumed,
-    isPiDurableAuthority(update),
+    isPiDurableAuthority(update) || terminalAfterRestart,
   );
   const aliases = mergeUnique(
     existing ? parseStringArray(existing.aliases) : [],
@@ -626,6 +642,7 @@ export async function persistSubagentTaskUpdate(
     boundedText(observation.parentToolUseId, TEXT_LIMITS.id) ??
     existing?.parentToolUseId ??
     null;
+  const previousEndedAt = terminalAfterRestart ? null : existing?.endedAt;
   const values = {
     parentToolUseId,
     aliases: JSON.stringify(aliases),
@@ -652,14 +669,19 @@ export async function persistSubagentTaskUpdate(
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,
-    capabilities: JSON.stringify(capabilitiesForUpdate(update, data, providerRunIds, existing)),
+    capabilities: JSON.stringify({
+      ...capabilitiesForUpdate(update, data, providerRunIds, existing),
+      ...(stoppedByRestart && status === 'stopped' && !terminalAfterRestart ? { stoppedOnRestart: true } : {}),
+    }),
     activity: JSON.stringify(activity),
     ...(isPiDurable
       ? returnedResultValues(data, terminal(status), existing, resumed)
       : returnedResultValues(undefined, false, existing)),
     startedAt,
     updatedAt: Math.max(existing?.updatedAt ?? 0, updatedAt),
-    endedAt: terminal(status) ? (resumed ? updatedAt : existing?.endedAt ?? updatedAt) : null,
+    endedAt: terminal(status)
+      ? (resumed ? updatedAt : previousEndedAt ?? Math.max(existing?.updatedAt ?? 0, updatedAt))
+      : null,
   };
 
   if (existing) {
@@ -668,11 +690,15 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
-    await db.update(subagentRuns).set({
+    const written = await db.update(subagentRuns).set({
       ...values,
       startedAt: undefined,
       parentToolUseId: parentToolUseId === existing.parentToolUseId ? undefined : parentToolUseId,
-    }).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
+    }).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt), ...readVersion))
+      .returning({ id: subagentRuns.id });
+    if (readVersion.length > 0 && written.length === 0) {
+      return persistSubagentTaskUpdate(sessionId, data, source, observedAt);
+    }
     if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
     return { runId: existing.id, created: false, firstForSession: false };
   }
