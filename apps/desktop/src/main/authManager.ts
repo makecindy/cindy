@@ -7239,11 +7239,15 @@ function isUnavailableSavedAccountError(error: unknown): boolean {
   );
 }
 
+function isLogoutBlockingError(error: unknown): boolean {
+  return (
+    error instanceof AuthApiError &&
+    (error.code === 'CREDENTIAL_STORE_UNAVAILABLE' || error.code === 'AUTH_FLOW_SUPERSEDED')
+  );
+}
+
 function isRetryableSavedAccountSwitchError(error: unknown): boolean {
-  if (!(error instanceof AuthApiError)) return false;
-  if (error.code === 'CREDENTIAL_STORE_UNAVAILABLE' || error.code === 'AUTH_FLOW_SUPERSEDED') {
-    return false;
-  }
+  if (!(error instanceof AuthApiError) || isLogoutBlockingError(error)) return false;
   return (
     error.statusCode >= 500 ||
     error.statusCode === 429 ||
@@ -7305,11 +7309,13 @@ export async function logout(): Promise<void> {
   }
   stopColdStartRecovery(false);
   const logoutAuthEpoch = authStateEpoch;
-  const isLogoutStillCurrent = (expectedAuthEpoch = logoutAuthEpoch): boolean =>
+  const logoutFlowEpoch = loginFlowEpoch;
+  let ownAuthEpoch = logoutAuthEpoch;
+  const isLogoutStillCurrent = (expectedAuthEpoch = ownAuthEpoch): boolean =>
     authStateEpoch === expectedAuthEpoch &&
     currentUser?.id === activeUser.id &&
     activeAuthRealm === currentAuthRealm;
-  const assertLogoutStillCurrent = (expectedAuthEpoch = logoutAuthEpoch): void => {
+  const assertLogoutStillCurrent = (expectedAuthEpoch = ownAuthEpoch): void => {
     if (isLogoutStillCurrent(expectedAuthEpoch)) return;
     throw new AuthApiError(
       'AUTH_FLOW_SUPERSEDED',
@@ -7388,9 +7394,25 @@ export async function logout(): Promise<void> {
       });
       return;
     } catch (error) {
+      if (isLogoutBlockingError(error)) throw error;
+      assertLoginFlowCurrent(logoutFlowEpoch);
+      if (candidateTransitionEpoch !== null) {
+        if (!isLogoutStillCurrent(candidateTransitionEpoch)) throw error;
+        ownAuthEpoch = candidateTransitionEpoch;
+        log.warn('switching accounts during logout failed; signing out completely', {
+          operation: 'logout',
+          stage: 'switch-after-transition',
+          code: 'ACCOUNT_SWITCH_FAILED',
+        });
+        break;
+      }
       if (isUnavailableSavedAccountError(error)) continue;
       if (isRetryableSavedAccountSwitchError(error)) continue;
-      throw error;
+      log.warn('saved account refused the switch during logout; trying the next one', {
+        operation: 'logout',
+        stage: 'switch-before-transition',
+        code: 'ACCOUNT_SWITCH_REFUSED',
+      });
     }
   }
 
