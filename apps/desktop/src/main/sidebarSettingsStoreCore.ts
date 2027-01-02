@@ -494,6 +494,7 @@ export function broadcastSidebarSettingsFromFile(reason: 'settings-changed' | 'h
   if (reason === 'host-attached') {
     if (snapshot.pinnedOrderIsAuthoritative) broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
     platform.broadcast('sidebar-settings:hidden-project-keys-changed', snapshot.hiddenProjectKeys, owner, 'trusted');
+    broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
     return;
   }
   broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);

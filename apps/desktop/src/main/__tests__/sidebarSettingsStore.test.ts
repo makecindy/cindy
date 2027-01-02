@@ -741,6 +741,7 @@ describe('sidebarSettingsStore', () => {
       expect(send.mock.calls).toEqual([
         ['sidebar-settings:pinned-order-changed', pinnedOrder, windowOwner],
         ['sidebar-settings:hidden-project-keys-changed', [projectKey], windowOwner],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', [], windowOwner],
       ]);
     }
     expect(fs.readFileSync(ownerFile(), 'utf-8')).toBe(persisted);
@@ -762,8 +763,51 @@ describe('sidebarSettingsStore', () => {
     for (const send of [harness.send, harness.sendSecond]) {
       expect(send.mock.calls).toEqual([
         ['sidebar-settings:hidden-project-keys-changed', [projectKey], windowOwner],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', [], windowOwner],
       ]);
     }
+  });
+
+  it('replays only the current attached owner’s readable main-view state', async () => {
+    const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    let windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const attachment = new AbortController().signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const oldFile = ownerFile();
+    const oldBytes = JSON.stringify({ hiddenMainViewGhostIds: ['old-owner-view'] });
+    fs.mkdirSync(path.dirname(oldFile), { recursive: true });
+    fs.writeFileSync(oldFile, oldBytes);
+
+    harness.boundaryPending = true;
+    broadcastSidebarSettingsFromFile('host-attached');
+    harness.boundaryPending = false;
+    setSession('cloud', 'owner-b');
+    const currentFile = ownerFile();
+    const newBytes = JSON.stringify({ hiddenMainViewGhostIds: ['current-owner-view'] });
+    fs.mkdirSync(path.dirname(currentFile), { recursive: true });
+    fs.writeFileSync(currentFile, newBytes);
+    broadcastSidebarSettingsFromFile('host-attached');
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+
+    windowOwner = request({ ownerGeneration: windowOwner.ownerGeneration + 1 });
+    fs.writeFileSync(currentFile, '{');
+    broadcastSidebarSettingsFromFile('host-attached');
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+
+    fs.writeFileSync(currentFile, newBytes);
+    broadcastSidebarSettingsFromFile('host-attached');
+    for (const send of [harness.send, harness.sendSecond]) {
+      expect(send.mock.calls).toEqual([
+        ['sidebar-settings:hidden-project-keys-changed', [], windowOwner],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', ['current-owner-view'], windowOwner],
+      ]);
+    }
+    expect(fs.readFileSync(oldFile, 'utf-8')).toBe(oldBytes);
+    expect(fs.readFileSync(currentFile, 'utf-8')).toBe(newBytes);
+    expect(harness.untrustedSend).not.toHaveBeenCalled();
+    expect(harness.destroyedSend).not.toHaveBeenCalled();
   });
 
   it('keeps the current local preference claim during a Host disconnect and fences shared writes', async () => {
@@ -869,20 +913,30 @@ describe('sidebarSettingsStore', () => {
       write: pinnedHandler,
       payload: { mutation: { kind: 'promote', entryId: 'project:local:/workspace/alpha' } },
       field: 'pinnedOrder',
+      initial: {},
       value: ['project:local:/workspace/alpha'],
     },
     {
-      setting: 'main-view',
+      setting: 'main-view hide',
       write: mainViewHiddenHandler,
       payload: { ghostId: 'fixture-main-view', hidden: true },
       field: 'hiddenMainViewGhostIds',
+      initial: {},
       value: ['fixture-main-view'],
     },
-  ])('acknowledging a committed $setting mutation', ({ write, payload, field, value }) => {
+    {
+      setting: 'main-view show',
+      write: mainViewHiddenHandler,
+      payload: { ghostId: 'fixture-main-view', hidden: false },
+      field: 'hiddenMainViewGhostIds',
+      initial: { hiddenMainViewGhostIds: ['fixture-main-view'] },
+      value: [],
+    },
+  ])('acknowledging a committed $setting mutation', ({ write, payload, field, initial, value }) => {
     it.each(['disconnect', 'generation change', 'account switch'] as const)(
       'fences the result after a %s during lock release',
       async (transition) => {
-        const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+        const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
         const originalWindowOwner = request({ ownerGeneration: harness.session.generation + 1 });
         let windowOwner = originalWindowOwner;
         const connection = new AbortController();
@@ -891,7 +945,7 @@ describe('sidebarSettingsStore', () => {
         const file = ownerFile();
         const lock = `${file}.lock`;
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, '{}');
+        fs.writeFileSync(file, JSON.stringify(initial));
         let valueAtRelease: unknown = null;
         const rename = fs.promises.rename;
         vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
@@ -921,7 +975,17 @@ describe('sidebarSettingsStore', () => {
           expect(result).toEqual({ response: value });
           expect(loadSnapshot()).toBeNull();
           attachment = new AbortController().signal;
+          broadcastSidebarSettingsFromFile('host-attached');
+          const channel = field === 'pinnedOrder'
+            ? 'sidebar-settings:pinned-order-changed'
+            : 'sidebar-settings:hidden-main-view-ghost-ids-changed';
+          for (const send of [harness.send, harness.sendSecond]) {
+            expect(send).toHaveBeenCalledWith(channel, value, originalWindowOwner);
+          }
+          expect(harness.untrustedSend).not.toHaveBeenCalled();
+          expect(harness.destroyedSend).not.toHaveBeenCalled();
           expect(loadSnapshot()).toMatchObject({ ...originalWindowOwner, [field]: value });
+          expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual(valueAtRelease);
         } else {
           expect(result).toMatchObject({ error: { code: 'PRECONDITION_FAILED' } });
         }
