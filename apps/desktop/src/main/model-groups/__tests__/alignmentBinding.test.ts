@@ -1930,6 +1930,33 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(newerAlignment);
   });
 
+  it('reconciles a positively matched marker while preserving an existing newer alignment', async () => {
+    const sessionId = 'marker-existing-alignment';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const newerAlignment = {
+      id: 'e'.repeat(64), routeId: selection.id,
+      targetKey: modelGroupCandidateKey({ ...to, model: 'newer-model' }),
+    };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: newerAlignment }])).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        permissionMode: 'default',
+      }),
+      readTaskAccount: () => undefined,
+      evaluateTurnRouting: vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const })),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(newerAlignment);
+  });
+
   it('reconciles a committed baseline target while keeping a newer alignment plan', () => {
     const sessionId = 'reconcile-preserve-alignment';
     expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);

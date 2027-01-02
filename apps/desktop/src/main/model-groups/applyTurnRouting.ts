@@ -506,7 +506,7 @@ export async function runModelGroupBeforeSend(
         || (modelGroupCandidateAccountId(markedKey) === undefined
           && modelGroupCandidateBaseKey(liveKey) === markedKey
           && liveKey !== binding.pickedKey));
-      if (liveKey && markedMatchesLive && !binding.alignment) {
+      if (liveKey && markedMatchesLive && (!binding.alignment || !row.scheduledModelBaseline)) {
         if (savedScheduledBaseline && row.scheduledModelBaseline) {
           if (!ports.retireScheduledBaseline) return { switched: false };
           ports.assertRouteCurrent?.();
@@ -541,6 +541,7 @@ export async function runModelGroupBeforeSend(
         if (!latest || latest.recoveryTargetKey !== markedKey || latest.pickedKey !== binding.pickedKey) {
           throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
         }
+        ports.assertRouteCurrent?.();
         const saved = bindModelGroupSession(sessionId, latest.selection, markedKey!, Date.now(), {
           ...(latest.taskEffort ? { taskEffort: true, taskEffortLevel: latest.taskEffortLevel } : {}),
           ...reconcileAlignmentOptions(latest, markedKey!),
