@@ -38,6 +38,8 @@ export const BOT_RESOURCES_IPC: readonly HostIpcEntry[] = [
       body: { ...text, nonBlank: true, maxLength: 64 * 1024 }, expectedUpdatedAt: { ...text, optional: true },
     })], result: voidResult },
   { ...local, channel: 'local-db:bots:skills:set-enabled', access: 'write', params: [id, id, flag], result: voidResult },
+  { ...local, channel: 'local-db:bots:tasks:set-owner', access: 'write', params: [id, { ...id, nullable: true }],
+    result: object({ botId: nullableText, updatedSessionIds: list(text), unchangedSessionIds: list(text) }) },
   { ...local, channel: 'maker:bot-delegations:list', access: 'read', params: [id],
     result: { type: 'oneOf', variants: [object({ ok: { ...flag, literal: true }, delegations: list(delegation) }),
       object({ ok: { ...flag, literal: false }, errorCode: text, message: text })] } },

@@ -557,6 +557,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'localDb.sessions.setPinnedCardSummaries': () => undefined,
     'localDb.sessions.recap': () => ({ recap: null }),
     'localDb.bots.workbench.followScopes': () => STATIC.emptyList,
+    'localDb.bots.workbench.followScopesV2': () => STATIC.emptyList,
+    'localDb.bots.tasks.setOwner': () => unsupported('localDb.bots.tasks.setOwner'),
     'sharedTask.account': () => STATIC.emptyList,
     'sharedTask.host': () => null,
     'localDb.sessionImport.scan': () => ({
