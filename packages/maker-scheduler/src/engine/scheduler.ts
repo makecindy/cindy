@@ -1390,6 +1390,9 @@ export class Scheduler extends EventEmitter {
   private async settleMissedOnce(schedule: Schedule, plannedAt: number, now: number): Promise<boolean> {
     const runId = onceMissedRunId(schedule.id, plannedAt);
     try {
+      if (schedule.nextFireAt !== undefined && schedule.nextFireAt > now && await this.editedSinceMissReport(schedule)) {
+        return false;
+      }
       let recorded = await this.findRun(schedule.id, runId);
       if (recorded && schedule.updatedAt > (recorded.finishedAt ?? recorded.firedAt)) return false;
       const created = !recorded;
@@ -1436,6 +1439,11 @@ export class Scheduler extends EventEmitter {
       });
     }
     return true;
+  }
+
+  private async editedSinceMissReport(schedule: Schedule): Promise<boolean> {
+    const runs = await this.storage.listRuns(schedule.id, Number.MAX_SAFE_INTEGER);
+    return runs.some((run) => isOnceMissedRun(run) && (run.finishedAt ?? run.firedAt) < schedule.updatedAt);
   }
 
   private async answerMissedOnce(schedule: Schedule): Promise<void> {
