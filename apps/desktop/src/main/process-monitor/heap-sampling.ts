@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { Session } from 'node:inspector';
 import path from 'node:path';
+import { DEFAULT_HEAP_CHECK_MS } from './heap-sampling-config.js';
 
 export interface SamplingHeapProfileNode {
   callFrame: { functionName: string; url: string; lineNumber: number; columnNumber: number };
@@ -27,11 +28,24 @@ const MB = 1024 * 1024;
 const DEFAULT_SAMPLING_INTERVAL_BYTES = 256 * 1024;
 const DEFAULT_KEEP_PROFILES = 48;
 const SUMMARY_TOP = 40;
+const HIGH_WATER_MB = [1536, 2560, 3200];
 
-function siteOf(frame: SamplingHeapProfileNode['callFrame']): string {
-  const name = frame.functionName || '(anonymous)';
-  if (!frame.url) return name;
-  return `${name} ${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`;
+function bundlePath(url: string): string | undefined {
+  const slashed = url.replaceAll('\\', '/');
+  const normalized = slashed.startsWith('file://') ? slashed.split(/[?#]/, 1)[0]! : slashed;
+  if (!/^(?:file:\/\/|[A-Za-z]:\/|\/)/.test(normalized) || /\/node_modules\//i.test(normalized)) return;
+  return normalized.match(/\/(\.vite\/build\/(?:[\w-]+\/)*[\w.-]+\.[cm]?js)$/)?.[1];
+}
+
+function siteOf(frame: SamplingHeapProfileNode['callFrame'], file: string | undefined): string {
+  if (!file) {
+    if (!frame.url && /^(?:parse|stringify|concat|slice|join|push|map|filter|reduce)$/.test(frame.functionName)) {
+      return frame.functionName;
+    }
+    return frame.url ? '(external)' : '(native)';
+  }
+  const name = /^[a-zA-Z_$][\w$.]{0,95}$/.test(frame.functionName) ? frame.functionName : '(anonymous)';
+  return `${name} ${file}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`;
 }
 
 function top(totals: Map<string, number>, n: number): HeapSiteTotal[] {
@@ -42,12 +56,12 @@ function top(totals: Map<string, number>, n: number): HeapSiteTotal[] {
 }
 
 export function isMainBundleFrame(url: string): boolean {
-  return url.includes('/.vite/build/') && !url.includes('/node_modules/');
+  return bundlePath(url) !== undefined;
 }
 
 export function summarizeSamplingProfile(
   profile: SamplingHeapProfile,
-  isAppFrame: (url: string) => boolean = isMainBundleFrame,
+  isAppFrame?: (url: string) => boolean,
   limit = SUMMARY_TOP,
 ): HeapProfileSummary {
   const byAllocation = new Map<string, number>();
@@ -58,8 +72,9 @@ export function summarizeSamplingProfile(
   ];
   while (stack.length > 0) {
     const { node, appSite: parentAppSite } = stack.pop()!;
-    const site = siteOf(node.callFrame);
-    const appSite = isAppFrame(node.callFrame.url) ? site : parentAppSite;
+    const file = bundlePath(node.callFrame.url);
+    const site = siteOf(node.callFrame, file);
+    const appSite = (isAppFrame?.(node.callFrame.url) ?? !!file) ? site : parentAppSite;
     if (node.selfSize > 0) {
       totalBytes += node.selfSize;
       byAllocation.set(site, (byAllocation.get(site) ?? 0) + node.selfSize);
@@ -73,21 +88,12 @@ export function summarizeSamplingProfile(
 
 export function formatHeapProfileSummary(summary: HeapProfileSummary): string {
   const lines = (rows: HeapSiteTotal[]) =>
-    rows.map((row) => `${(row.bytes / MB).toFixed(1).padStart(9)} MB  ${row.site}`).join('\n');
+    rows.map((row) => `${row.bytes.toString().padStart(12)} bytes  ${row.site}`).join('\n');
   return (
     `sampled live heap: ${(summary.totalBytes / MB).toFixed(1)} MB\n\n` +
     `== by nearest app frame ==\n${lines(summary.byAppFrame)}\n\n` +
     `== by allocation frame ==\n${lines(summary.byAllocationFrame)}\n`
   );
-}
-
-export function readMainHeapSamplingFlag(logDir: string): boolean {
-  try {
-    const raw = fs.readFileSync(path.join(logDir, 'log-config.json'), 'utf-8');
-    return (JSON.parse(raw) as { mainHeapSampling?: unknown }).mainHeapSampling === true;
-  } catch {
-    return false;
-  }
 }
 
 interface HeapSamplingLogger {
@@ -101,6 +107,8 @@ export interface MainHeapSamplingOptions {
   log: HeapSamplingLogger;
   samplingIntervalBytes?: number;
   keepProfiles?: number;
+  checkIntervalMs?: number;
+  countBridgeMcpSessions?: () => number;
 }
 
 function post<T>(session: Session, method: string, params: object = {}): Promise<T> {
@@ -122,50 +130,95 @@ export function startMainHeapSampling(options: MainHeapSamplingOptions): () => v
   const session = new Session();
   let stopped = false;
   let dumping = false;
-  session.connect();
+  let timer: NodeJS.Timeout | undefined;
+  let checkTimer: NodeJS.Timeout | undefined;
+  let completed = 0;
+  let failed = 0;
 
-  const dump = async (): Promise<void> => {
+  const dump = async (high?: { threshold: number; usage: NodeJS.MemoryUsage }): Promise<void> => {
     if (stopped || dumping) return;
     dumping = true;
+    let stage = 'profile';
     try {
       const { profile } = await post<{ profile: SamplingHeapProfile }>(session, 'HeapProfiler.getSamplingProfile');
-      const stem = `main-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      if (stopped) return;
+      const timestamp = new Date().toISOString();
+      const stem = high ? `high-${high.threshold}` : `main-${timestamp.replace(/[:.]/g, '-')}`;
+      stage = 'summary';
       const summary = summarizeSamplingProfile(profile);
+      let header = '';
+      if (high) {
+        const { heapUsed, heapTotal, external, arrayBuffers } = high.usage;
+        const sessions = options.countBridgeMcpSessions?.();
+        header = `${timestamp} heapUsed=${heapUsed} heapTotal=${heapTotal} external=${external} arrayBuffers=${arrayBuffers}` +
+          (sessions === undefined ? '' : ` mcpBridgeSessions=${sessions}`) + '\n';
+      }
+      stage = 'write';
       await fs.promises.mkdir(options.dir, { recursive: true });
-      await fs.promises.writeFile(path.join(options.dir, `${stem}.heapprofile`), JSON.stringify(profile));
-      await fs.promises.writeFile(path.join(options.dir, `${stem}.summary.txt`), formatHeapProfileSummary(summary));
-      await pruneOldProfiles(options.dir, options.keepProfiles ?? DEFAULT_KEEP_PROFILES);
+      if (stopped) return;
+      if (!high) await fs.promises.writeFile(path.join(options.dir, `${stem}.heapprofile`), JSON.stringify(profile));
+      await fs.promises.writeFile(path.join(options.dir, `${stem}.summary.txt`), header + formatHeapProfileSummary(summary));
+      if (high) completed = high.threshold;
+      else {
+        stage = 'prune';
+        await pruneOldProfiles(options.dir, options.keepProfiles ?? DEFAULT_KEEP_PROFILES);
+      }
       options.log.info('heap sampling profile written', {
-        file: `${stem}.heapprofile`,
+        file: high ? `${stem}.summary.txt` : `${stem}.heapprofile`,
         sampledMb: Math.round(summary.totalBytes / MB),
         topAppFrame: summary.byAppFrame[0]?.site ?? null,
       });
-    } catch (err) {
-      options.log.warn('heap sampling dump failed', { error: err instanceof Error ? err.message : String(err) });
+    } catch {
+      if (stopped) return;
+      if (high && failed === high.threshold) {
+        completed = high.threshold;
+        return;
+      }
+      if (high) failed = high.threshold;
+      options.log.warn('heap sampling dump failed', { stage, highWaterMb: high?.threshold });
     } finally {
       dumping = false;
+      if (completed === HIGH_WATER_MB.at(-1)) clearInterval(checkTimer);
     }
+  };
+
+  const checkHeap = () => {
+    if (stopped || dumping) return;
+    const usage = process.memoryUsage();
+    const threshold = HIGH_WATER_MB.findLast(mb => usage.heapUsed >= mb * MB);
+    if (!threshold || threshold <= completed || threshold < failed) return;
+    void dump({ threshold, usage });
   };
 
   void (async () => {
     try {
+      session.connect();
       await post(session, 'HeapProfiler.enable');
+      if (stopped) return;
       await post(session, 'HeapProfiler.startSampling', {
         samplingInterval: options.samplingIntervalBytes ?? DEFAULT_SAMPLING_INTERVAL_BYTES,
       });
-      options.log.info('main heap sampling started', { dir: options.dir, intervalMs: options.intervalMs });
-    } catch (err) {
-      options.log.warn('main heap sampling failed to start', { error: err instanceof Error ? err.message : String(err) });
+      if (stopped) return;
+      const checkIntervalMs = options.checkIntervalMs ?? DEFAULT_HEAP_CHECK_MS;
+      checkTimer = setInterval(checkHeap, checkIntervalMs);
+      checkTimer.unref?.();
+      timer = setInterval(() => void dump(), options.intervalMs);
+      timer.unref?.();
+      options.log.info('main heap sampling started', { intervalMs: options.intervalMs, checkIntervalMs });
+    } catch {
+      if (!stopped) {
+        session.disconnect();
+        stopped = true;
+        options.log.warn('main heap sampling failed to start');
+      }
     }
   })();
-
-  const timer = setInterval(() => void dump(), options.intervalMs);
-  timer.unref?.();
 
   return () => {
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
+    clearInterval(checkTimer);
     session.post('HeapProfiler.stopSampling', () => session.disconnect());
   };
 }

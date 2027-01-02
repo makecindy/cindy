@@ -841,7 +841,8 @@ import {
   type RegisteredLocalAgentProcess,
 } from './process-monitor/codex-process-registry.js';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
-import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
+import { readMainHeapSamplingConfig } from './process-monitor/heap-sampling-config.js';
+import { startMainHeapSampling } from './process-monitor/heap-sampling.js';
 import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createEventLoopDelayCounters, startMemoryLog } from './process-monitor/memory-log.js';
@@ -13126,8 +13127,11 @@ async function initializeReadyDesktop(): Promise<void> {
     stopDelayResume();
     eventLoopDelay.stop();
   }, 'sync');
-  if (readMainHeapSamplingFlag(getLogDir())) {
+  const heapSampling = readMainHeapSamplingConfig(getLogDir());
+  if (heapSampling) {
     const stopHeapSampling = startMainHeapSampling({
+      ...heapSampling,
+      countBridgeMcpSessions: countLiveBridgeMcpSessions,
       dir: path.join(getLogDir(), 'heap-sampling'),
       intervalMs: 30 * 60_000,
       log: createLogger('heap-sampling'),
