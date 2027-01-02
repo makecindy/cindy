@@ -157,8 +157,8 @@ function clearPendingHandoffIfUnchanged(
 
 type NativeRotationPorts = BotCanonicalRotationPorts & {
   pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set' | 'clear'>;
-  ensureQueueRestored?(sessionId: string): Promise<boolean>;
-  hasPendingInput?(sessionId: string): boolean;
+  ensureQueueRestored(sessionId: string): Promise<boolean>;
+  hasPendingInput(sessionId: string): boolean;
 };
 
 export interface BotCanonicalRotationOutcome {
@@ -708,13 +708,11 @@ export async function rotateOversizedBotCanonicalSessions(
     ports.assertCurrent();
 
     try {
-      if (ports.ensureQueueRestored) {
-        if (!(await ports.ensureQueueRestored(row.sessionId))) continue;
-        ports.assertCurrent();
-      }
+      if (!(await ports.ensureQueueRestored(row.sessionId))) continue;
+      ports.assertCurrent();
       const outcome = await coordinateBotCanonicalReplacement(row.sessionId, async () => {
         ports.assertCurrent();
-        if (ports.hasPendingInput?.(row.sessionId)) return null;
+        if (ports.hasPendingInput(row.sessionId)) return null;
         if (isSessionClearInProgress(row.sessionId)) return null;
         const generation = ports.pendingHandoff.readGeneration(row.sessionId);
         const handoffCurrent = () => !isSessionClearInProgress(row.sessionId)
@@ -770,7 +768,7 @@ export async function rotateOversizedBotCanonicalSessions(
         }
         await ports.closeSession(row.sessionId);
         ports.assertCurrent();
-        if (!handoffCurrent() || ports.hasPendingInput?.(row.sessionId)) return null;
+        if (!handoffCurrent() || ports.hasPendingInput(row.sessionId)) return null;
 
         const { updatedAt } = await commitContextRebuildWithPorts(
           {

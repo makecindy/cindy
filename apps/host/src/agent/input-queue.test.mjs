@@ -6018,6 +6018,7 @@ for (const scenario of ['empty', 'consumed', 'post-commit lookup failed']) {
     const rotated = await rotateOversizedBotCanonicalSessions({
       client: owner.client, assertCurrent: () => assert.equal(getCurrentDbClientSnapshot(), owner),
       pendingHandoff: handoffs, closeSession: h.maker.closeSession,
+      ensureQueueRestored: async () => true, hasPendingInput: () => false,
       policy: { ...DEFAULT_BOT_CANONICAL_ROTATION_POLICY, hardMessages: 1 },
     });
     assert.equal(lookupFailed, failLookup);
