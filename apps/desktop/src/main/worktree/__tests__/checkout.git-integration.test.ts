@@ -405,6 +405,53 @@ it('does not spawn fsmonitor daemon or execute core.fsmonitor hook on cold linke
   }
 });
 
+function submoduleFixture() {
+  const f = fixture();
+  const child = path.join(f.repo, 'sub');
+  fs.mkdirSync(child);
+  git(child, 'init', '-b', 'main');
+  fs.writeFileSync(path.join(child, 'tracked'), 'before\n');
+  git(child, 'add', 'tracked');
+  git(child, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'initial');
+  git(f.repo, 'submodule', 'add', './sub', 'sub');
+  git(f.repo, 'commit', '-m', 'add submodule');
+  git(f.repo, 'branch', 'other');
+  return { ...f, child };
+}
+
+it.each(['tracked', 'staged', 'untracked'] as const)(
+  'keeps parent edits intact when a submodule has %s changes',
+  async kind => {
+    const f = submoduleFixture();
+    const nested = path.join(f.child, kind === 'untracked' ? 'extra' : 'tracked');
+    fs.writeFileSync(nested, 'nested edit\n');
+    if (kind === 'staged') git(f.child, 'add', 'tracked');
+    fs.writeFileSync(path.join(f.repo, 'base'), 'parent edit\n');
+    git(f.repo, 'add', 'base');
+    fs.writeFileSync(path.join(f.repo, 'extra'), 'untracked parent\n');
+    const before = await f.service.status(f.repo, 'other');
+    expect(before.files).toContain('sub');
+    const result = await f.service.switch(f.repo, 'other', before.current, before.fingerprint, 'stash');
+    expect.soft(result.blocked).toBe('dirtySubmodule');
+    expect(result.status.current).toBe('main');
+    expect(fs.readFileSync(nested, 'utf8')).toBe('nested edit\n');
+    expect.soft(git(f.repo, 'stash', 'list')).toBe('');
+    expect.soft(git(f.repo, 'show', ':base')).toBe('parent edit');
+    expect.soft(fs.readFileSync(path.join(f.repo, 'base'), 'utf8')).toBe('parent edit\n');
+    expect(fs.readFileSync(path.join(f.repo, 'extra'), 'utf8')).toBe('untracked parent\n');
+  }, 60_000,
+);
+
+it('saves parent changes and switches normally with a clean submodule', async () => {
+  const f = submoduleFixture();
+  fs.writeFileSync(path.join(f.repo, 'base'), 'parent edit\n');
+  const result = await switchTo(f, 'other', 'stash');
+  expect(result.blocked).toBeUndefined();
+  expect(result.status.current).toBe('other');
+  expect(git(f.repo, 'show', 'stash@{0}:base')).toBe('parent edit');
+  expect(git(f.child, 'status', '--porcelain')).toBe('');
+}, 60_000);
+
 it('allows checkout after a completed conflicting rebase leaves orphan REBASE_HEAD while still blocking active rebase', async () => {
   const f = fixture();
   git(f.repo, 'switch', 'feature');

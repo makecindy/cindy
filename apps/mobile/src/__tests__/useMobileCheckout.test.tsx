@@ -79,6 +79,44 @@ describe('useMobileCheckout', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('keeps the dialog and reports dirtySubmodule when Save and switch is refused', async () => {
+    const dirtyStatus = makeStatus({
+      files: ['src/app.ts'],
+      carryAllowed: true,
+    });
+    const invoke = vi.fn(async (_d: string, _c: string, args: unknown[]) => {
+      const req = args[0] as MobileCheckoutRequest;
+      if (req.action === 'status') return { status: dirtyStatus };
+      if (req.action === 'switch') {
+        return { status: dirtyStatus, blocked: 'dirtySubmodule' };
+      }
+      return { status: dirtyStatus };
+    });
+    const { result } = renderHook(
+      () =>
+        useMobileCheckout({
+          deviceId: 'dev-1',
+          baseRepo: '/repo/a',
+          supported: true,
+          autoRefresh: false,
+          invoke: invoke as never,
+        }),
+      undefined,
+    );
+
+    await act(async () => {
+      await result.current.pick('feature');
+    });
+    expect(result.current.dialog?.branch).toBe('feature');
+
+    await act(async () => {
+      await result.current.confirmSwitch('stash');
+    });
+    expect(result.current.error).toBe('dirtySubmodule');
+    expect(result.current.errorMessage).toBe('session.checkout.errors.dirtySubmodule');
+    expect(result.current.dialog?.branch).toBe('feature');
+  });
+
   it('closes dialog and keeps errorMessage on hard block (occupied), but keeps dialog + errorMessage on retryable conflict', async () => {
     const dirtyStatus = makeStatus({
       files: ['src/app.ts'],
