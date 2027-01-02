@@ -86,7 +86,7 @@ export async function acquireLocalWorkBudget({
   signal?.throwIfAborted();
   if (!Number.isSafeInteger(requested) || requested < 1) throw new RangeError('Invalid worker count');
   const ci = isWorkBudgetCI(env);
-  if (ci || env.VITEST_WORKER_ID) return { workers: ci ? requested : 1, async release() {} };
+  if (ci || env.VITEST_WORKER_ID || env.NODE_TEST_CONTEXT) return { workers: ci ? requested : 1, async release() {} };
 
   await fs.mkdir(lockDir, { mode: 0o700, recursive: true });
   const directory = await fs.lstat(lockDir);

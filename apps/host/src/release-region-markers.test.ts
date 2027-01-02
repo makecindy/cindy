@@ -24,7 +24,10 @@ function makeWebFixture(root: string, name: string, files: Array<[string, string
 }
 
 function buildChildEnv(home: string): NodeJS.ProcessEnv {
-  const allow = ['PATH', 'LANG', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'COMSPEC', 'CI', 'TSX_DISABLE_CACHE'];
+  const allow = [
+    'PATH', 'LANG', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'COMSPEC',
+    'CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'VITEST_WORKER_ID', 'TSX_DISABLE_CACHE',
+  ];
   const env: NodeJS.ProcessEnv = {
     HOME: home,
     USERPROFILE: home,
