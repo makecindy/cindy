@@ -813,13 +813,13 @@ test('deleting an import that stopped half-way gives its automation back and not
 type ImportFixture = Awaited<ReturnType<typeof importFixture>>;
 const credentialFiles = (host: ImportFixture) => fs.readdirSync(path.join(host.profileDir, 'safe-storage'))
   .map(name => path.join(host.profileDir, 'safe-storage', name));
-const unrestorable: Array<[string, (host: ImportFixture) => void]> = [
-  ['its original app is uninstalled', host => host.breakSource(true)],
-  ['its original app keeps failing', host => host.breakSource(false)],
-  ['its credentials are damaged', host => credentialFiles(host).forEach(file => { if (fs.statSync(file).isFile()) fs.writeFileSync(file, 'damaged'); })],
-  ['its credentials are missing', host => credentialFiles(host).forEach(file => fs.rmSync(file, { recursive: true }))],
+const unrestorable: Array<[string, number, (host: ImportFixture) => void]> = [
+  ['its original app is uninstalled', 0, host => host.breakSource(true)],
+  ['its original app keeps failing', 2, host => host.breakSource(false)],
+  ['its credentials are damaged', 2, host => credentialFiles(host).forEach(file => { if (fs.statSync(file).isFile()) fs.writeFileSync(file, 'damaged'); })],
+  ['its credentials are missing', 2, host => credentialFiles(host).forEach(file => fs.rmSync(file, { recursive: true }))],
 ];
-for (const [reason, damage] of unrestorable) {
+for (const [reason, expectedRetries, damage] of unrestorable) {
   test(`an imported companion can still be deleted when ${reason}`, { timeout: 60_000 }, async t => {
     const host = await importFixture(t);
     const { run } = await host.start();
@@ -827,7 +827,7 @@ for (const [reason, damage] of unrestorable) {
     assert.equal(status, 'complete');
     damage(host);
     const removeRetired = hostRemoval(host);
-    for (let failed = 1; failed < 3; failed++) {
+    for (let failed = 0; failed < expectedRetries; failed++) {
       await assert.rejects(removeRetired(botId, 'purge', () => {}));
       assert.equal(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'").length, 1);
     }

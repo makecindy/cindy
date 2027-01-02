@@ -12,7 +12,7 @@ import { useHomeMode } from './useHomeMode';
 import type { RowOpen } from './pendingOpen';
 import { staleCompanionChatCount, teammateIdentity, teammateResourceRoute, teammateSessionPreview } from './teammateNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
-import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { readRemoteCollectionCache, writeRemoteCollectionCache, type RemoteCollectionReplies } from '@/device-link/remoteResourceAvailability';
 
 export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPush>) {
   const preferences = useHomeMode();
@@ -32,7 +32,8 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
     if (opening.current?.generation !== accountGeneration) backToTaskList();
   }, [accountGeneration, backToTaskList]);
   const openTeammate = useCallback(async (hosted: HostedRemoteCollectionItem,
-    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities'; watchForOffline?: boolean; onOpened?: () => void; request?: RowOpen }) => {
+    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities'; watchForOffline?: boolean;
+      onOpened?: () => void; request?: RowOpen; replyEpochs?: RemoteCollectionReplies }) => {
     const identity = teammateIdentity(hosted);
     const request = options?.request;
     if (!identity || !request && opening.current?.generation === accountGeneration) {
@@ -48,7 +49,7 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
       if (opening.current === turn && mounted.current && current.current === accountGeneration) {
         const owner = `${user?.id ?? ''}:${accountGeneration}`;
         const cached = readRemoteCollectionCache(owner, identity.collectionId);
-        writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200));
+        writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200), options?.replyEpochs);
         const preview = teammateSessionPreview(hosted, user?.id ?? '', i18n.language);
         if (preview) {
           const existingSession = remoteSessionStore.getSessions().find(session => session.id === preview.id);

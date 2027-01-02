@@ -17,19 +17,22 @@ import { captureWorkspaceResources } from '../../../../desktop/src/main/workspac
 import { createBotRequestCapture } from '../../assembly/bot-resources-collab-stage5.js';
 import type { HostIpcBinding } from '../../ipc-bindings/index.js';
 import { bindBotRuntime, type BotRuntimeAuthority } from './botMemoryAndState.js';
-import type { captureCompanionOfficialAssignments } from './companionOfficialAssignmentsCore.js';
 import type { captureCompanionSchedules } from './companionSchedulesCore.js';
 
 type Check = () => void;
-type Compensate = (check: Check) => Promise<void>;
-type Detach = (botId: string, check: Check) => Promise<Compensate>;
 interface CompanionConnections {
-  assertCurrent(): void;
   preflight(check: Check): Promise<void>;
-  detach(check: Check, undoCheck: Check): Promise<Compensate>;
+  cleanup(check: Check): Promise<void>;
 }
 type CompanionSchedules = Pick<ReturnType<typeof captureCompanionSchedules>, 'assertCurrent' | 'assertMovable' | 'remove' | 'migrate'>;
-type CompanionAssignments = Pick<ReturnType<typeof captureCompanionOfficialAssignments>, 'detach'>;
+
+export const HOST_COMPANION_DELETE_NOTES = {
+  order: '断开机器人、恢复原应用的自动化都撤不回，所以排在能拒绝的检查之后、删库之前；中途失败不会把它们接回去。',
+  retry: '删库之前停下（断电、失败、换窗口）时伙伴停在已归档，再点一次删除会从头走一遍，已经做完的步骤自动跳过；工作目录已经挪走也能走完。',
+  missing: '工作文件夹已经不在（外置盘丢了、手动删掉、保留项目时已经挪走）也要能删，所以删除时不因为读不到它而拒绝；中途被换掉仍由 dev/ino 核对，正在搬家时由共用的删除流程拒绝。',
+  memory: '挪走或删除伙伴文件夹之前先关掉里面的记忆库，否则 Windows 会报文件占用。',
+  tasks: '删库之后再收尾被删任务的共享、提醒、附件和工作树；这些做不完只记日志，伙伴已经删掉。',
+} as const;
 
 interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePorts,
   'broadcastBotLifecycleChanged' | 'broadcastBotRemoteResourceChanged' | 'log'> {
@@ -38,10 +41,10 @@ interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePor
   restartRuntime(id: string, check: Check): Promise<void>;
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
   tasksChanged(states: readonly BotProfileDeletionSessionState[]): void;
-  recycleSessionWorktrees?(states: readonly BotProfileDeletionSessionState[], check: Check): Promise<void>;
-  captureConnections?(botId: string, check: Check): CompanionConnections;
-  captureAssignments(): CompanionAssignments;
-  prepareImportDeletion: Detach;
+  finishRemovedTasks(states: readonly BotProfileDeletionSessionState[], recycleWorktrees: boolean, check: Check): Promise<void>;
+  captureConnections(botId: string): CompanionConnections;
+  prepareImportDeletion(botId: string, check: Check): Promise<void>;
+  closeMemory(directory: string): void;
   retireCompanion(id: string, check: Check, options?: { keepLocalProject?: boolean }): Promise<void>;
   captureSchedules(): CompanionSchedules;
   finishEnvironmentRemoval(root: string, botId: string, check: Check): Promise<void>;
@@ -55,12 +58,6 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
   return {
     'maker:bot-lifecycle:action': async ([raw], ctx) => {
       const request = capture(ctx, true, false);
-      const hold = ports.profileHoldGeneration();
-      const assertHeld = () => {
-        request.assertRetained();
-        if (ports.profileHoldGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
-        ports.assertWritable();
-      };
       const input = requireObject(raw, 'request');
       const botId = requireString(input.botId, 'botId');
       const action = requireString(input.action, 'action');
@@ -69,7 +66,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       const keepLocalProject = action === 'delete' && input.keepLocalProject === true;
       const schedules = action === 'delete' ? ports.captureSchedules() : null;
       schedules?.assertCurrent();
-      const assignments = action === 'delete' ? ports.captureAssignments() : null;
+      const connections = action === 'delete' ? ports.captureConnections(botId) : null;
       const client = request.database?.client;
       if (!client) throwIpcError('PRECONDITION_FAILED', 'Companion database unavailable');
       const root = request.userDataDir;
@@ -87,8 +84,8 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       let deleted = false;
       const sessionCurrent = (session: string | null) =>
         session === original.session || (action === 'delete' && session === null);
-      const companionMatches = (assert: Check) => () => {
-        assert();
+      const companionCurrent = () => {
+        request.assertCurrent();
         const current = identity();
         if (deleted ? current !== undefined : !current || current.createdAt !== original.createdAt
           || current.version !== original.version || !sessionCurrent(current.session))
@@ -102,14 +99,9 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           if (!promotedGone) workspace?.assertCurrent();
         }
       };
-      const companionCurrent = companionMatches(request.assertCurrent);
-      const companionHeld = companionMatches(assertHeld);
-      let connections: CompanionConnections | null = null;
       const check = () => {
         companionCurrent();
-        if (deleted) return;
-        schedules?.assertCurrent();
-        connections?.assertCurrent();
+        if (!deleted) schedules?.assertCurrent();
       };
       const outcome = () => {
         try {
@@ -117,19 +109,14 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           return row instanceof Promise ? 'unknown' : row ? 'present' : 'deleted';
         } catch { return 'unknown'; }
       };
-      if (action === 'delete') {
-        if (!ports.captureConnections) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion connections unavailable');
-        connections = ports.captureConnections(botId, check);
-        check();
-      }
-      workspace = await captureWorkspaceResources(root, botId);
+      const captured = captureWorkspaceResources(root, botId);
+      workspace = await (action === 'delete' ? captured.catch(() => null) : captured);
       if (keepLocalProject) await schedules?.assertMovable(logical);
       if (connections) {
         check();
         await connections.preflight(check);
         check();
       }
-      const rollback: Compensate[] = [];
       const core = createBotLifecycleCore({
         db: () => client, activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath,
         resolveBotCanonicalSession: id => { check(); return resolveBotCanonicalSession(id, client); },
@@ -146,31 +133,21 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
         } : {}),
         restartRuntime: (id, assertCurrent) => ports.restartRuntime(id, assertCurrent),
         async onBeforeDelete(id) {
-          const captured = connections;
-          if (!assignments || !captured || id !== botId) throwIpcError('PRECONDITION_FAILED', 'Companion detach unavailable');
-          for (const detach of [
-            () => captured.detach(check, companionHeld),
-            () => assignments.detach(id, check, companionHeld),
-            () => ports.prepareImportDeletion(id, check),
-          ]) {
-            check();
-            rollback.push(await detach());
-          }
+          if (!connections || id !== botId) throwIpcError('PRECONDITION_FAILED', 'Companion detach unavailable');
+          check();
+          await connections.cleanup(check);
+          check();
+          await ports.prepareImportDeletion(id, check);
+          check();
+          ports.closeMemory(home);
         },
-        async onDeleteAborted() {
-          const steps = rollback.splice(0).reverse();
-          const settled = deleted ? 'deleted' : outcome();
-          if (settled === 'present') for (const undo of steps) {
-            try { companionHeld(); await undo(companionHeld); }
-            catch (cause) { ports.log.warn('Companion detach rollback pending', { botId, error: String(cause) }); }
-          }
-          else if (!deleted && steps.length)
-            ports.log.warn('Companion delete outcome unknown; detached resources await settlement', { botId, outcome: settled });
+        onDeleteAborted(id) {
+          if (outcome() === 'unknown') ports.log.warn('Companion delete outcome unknown', { botId: id });
         },
         async deleteProfileAndDetachSessions(id, sessionIds, keepTaskHistory, projectSessionIds = [], options) {
           const ids = [...new Set([...sessionIds, ...projectSessionIds])];
           check();
-          await ports.withTaskInputSuspended(ids, () => withSessionRouteLocks(ids, async () => {
+          const states = await ports.withTaskInputSuspended(ids, () => withSessionRouteLocks(ids, async () => {
             check();
             const result = await commitBotProfileDeletion({
               botId: id,
@@ -189,18 +166,14 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
             request.assertDelivery();
             for (const state of result.sessionStates) cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
             ports.tasksChanged(result.sessionStates);
-            if (options?.recycleWorktrees === true && ports.recycleSessionWorktrees) {
-              const deletedStates = result.sessionStates.filter(state => state.status === 'deleted');
-              if (deletedStates.length > 0) {
-                try {
-                  check();
-                  await ports.recycleSessionWorktrees(deletedStates, check);
-                } catch (cause) {
-                  ports.log.warn('Companion deleted session worktree recycle pending', { botId: id, error: String(cause) });
-                }
-              }
-            }
+            return result.sessionStates;
           }));
+          try {
+            check();
+            await ports.finishRemovedTasks(states, options?.recycleWorktrees === true, check);
+          } catch (cause) {
+            ports.log.warn('Companion removed task cleanup pending', { botId: id, error: String(cause) });
+          }
         },
         async onDeleted(id, assertOwner, context) {
           assertOwner();
@@ -209,9 +182,11 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           }
           assertOwner();
           const finish = (guard: Check) => ports.finishEnvironmentRemoval(root, id, guard);
-          if (context?.keepLocalProject) await finish(assertOwner);
-          else if (schedules) await schedules.remove(logical, { assertCurrent: assertOwner, finish });
-          else throwIpcError('PRECONDITION_FAILED', 'Companion schedules unavailable');
+          try {
+            if (context?.keepLocalProject) await finish(assertOwner);
+            else if (schedules) await schedules.remove(logical, { assertCurrent: assertOwner, finish });
+            else throwIpcError('PRECONDITION_FAILED', 'Companion schedules unavailable');
+          } finally { ports.closeMemory(home); }
         },
         removeRecentProject: dir => ports.removeRecentProject(dir, check),
         ...(ports.notifyRecentProjectChanged ? {

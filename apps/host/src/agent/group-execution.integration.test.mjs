@@ -49,7 +49,7 @@ import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-
 import { groupMessageEditFamily } from '../assembly/group-message-edit.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
-import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
@@ -125,6 +125,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const messages = [];
   const requests = [];
   const emitted = [];
+  const hooks = {};
   const failures = [];
   const waiting = new Set();
   const sockets = [];
@@ -453,6 +454,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
+      translate: key => key,
       changed: native?.changed,
       endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
@@ -479,7 +481,11 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
             companionCanClaim: id => actors.some(a => a.externalId === id && a.homeDeviceId === hostId),
             readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: 'xd' }),
             openDefaults: async () => ({ agentKind: 'cc', model: 'stored-model', providerId: 'xd' }),
-            sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: id => waiting.has(id), translate: key => key,
+            sessionCreated: () => {}, pendingInteraction: id => waiting.has(id), translate: key => key,
+            sessionPatched: (sessionId, patch, ownerStamp) => {
+              emitted.push({ type: 'session_changed', sessionId, patch, ownerStamp });
+              hooks.onSessionPatched?.();
+            },
             async readLocalActivity(id) {
               const gate = pausedCardActivity;
               if (gate?.id === id) {
@@ -535,7 +541,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
+  return { emitted, hooks, scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
     listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
@@ -796,6 +802,7 @@ test('Host group lists keep the last spoken message behind the snapshot and the 
   for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
   for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     captureAccess: () => () => {},
@@ -836,7 +843,7 @@ async function outboxFixture(t, afterService, options = {}) {
   });
   let runtime = createRuntime();
   const command = findHostIpcEntry('maker:bot-group:outbox-command');
-  const send = findHostIpcEntry('maker:bot-group:send');
+  const send = findHostIpcEntry(options.pluginCard ? 'maker:bot-group:send:v2' : 'maker:bot-group:send');
   const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
   const proxy = await groupIpcProxy(t, f, entries, Object.fromEntries(entries.map(({ channel }) => [channel,
     (args, ctx) => makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])));
@@ -844,7 +851,8 @@ async function outboxFixture(t, afterService, options = {}) {
   const windowAbort = new AbortController();
   let document = { id: 'window-1', signal: windowAbort.signal };
   const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
-  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
+  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: options.pluginCard ? '' : 'Fixture', mentions: { all: false, botIds: [] },
+    ...(options.pluginCard ? { pluginCard: options.pluginCard } : {}),
     ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}),
     ...(options.division ? { division: true } : {}) };
   async function submit(input, enqueueOperationId, createdAt, files = []) {
@@ -891,6 +899,16 @@ async function outboxFixture(t, afterService, options = {}) {
     }),
   };
 }
+
+test('outbox delivers a standalone plugin card through the Host proxy and group service', async t => {
+  const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+    data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+  const h = await outboxFixture(t, undefined, { pluginCard });
+  assert.equal((await h.send()).ok, true);
+  const posts = h.f.requests.filter(req => req.method === 'POST' && req.body?.operationId === 'outbox-live-message');
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.content, [pluginCard]);
+});
 
 test('outbox dispatch uses the real group service and fences the last hop', async t => {
   for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {
@@ -1735,6 +1753,45 @@ test('runs an authorized group handoff and retries task card updates after the l
   assert.equal(f.profileGenerationReads(), retiredProfileReads, 'a stale executor stops checking cards');
 });
 
+test('keeps direct turns private between group dispatch and a card thread follow-up', async t => {
+  const f = await fixture(t);
+  const target = await startDetachedReview(t, f);
+  const root = f.messages.find(message => message.content.some(block => readBotGroupLiveTaskCard(block)?.taskId === target.id));
+  const summary = () => root.content.map(readBotGroupLiveTaskCard).find(Boolean)?.summary;
+  const replies = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
+  done(target, 'MARKER_GROUP_DISPATCH');
+  await until(() => replies().length === 1 && summary() === 'MARKER_GROUP_DISPATCH', 'the group dispatch');
+  assert.equal(replies()[0].body.threadRootId, root.id);
+  await f.queue().enqueue(target.id, { clientId: 'direct-input', text: 'Independent later instruction' });
+  await until(() => target.sent.length === 2, 'the direct task input');
+  done(target, 'MARKER_DIRECT_PRIVATE');
+  await until(() => f.queue().acceptedInputProvenance(target.id) === null, 'the private turn ending');
+  await f.advance(15_000);
+  assert.equal(summary(), 'MARKER_GROUP_DISPATCH');
+  assert.equal(JSON.stringify(f.requests).includes('MARKER_DIRECT_PRIVATE'), false);
+  const question = f.say(f.human, 'Follow up on this review', { threadRootId: root.id });
+  const follow = f.enqueue(question);
+  await f.advance();
+  await until(() => target.sent.length === 3, 'the thread input');
+  done(target, 'MARKER_THREAD_FOLLOWUP');
+  await until(() => follow.status === 'succeeded' && summary() === 'MARKER_THREAD_FOLLOWUP', 'the thread reply');
+  assert.equal(replies().length, 1);
+  assert.equal(follow.source_message_id, question.id);
+  const completions = f.requests.filter(req => req.body?.action === 'complete' && req.route.endsWith('/' + follow.id));
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].body.content.some(block => block.text === 'MARKER_THREAD_FOLLOWUP'), true);
+  assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'MARKER_THREAD_FOLLOWUP')).length, 1);
+  await f.restart();
+  await f.advance(60_000);
+  const store = chatServerTaskCards('https://chat.test', f.human.id, () => true);
+  const card = Object.values(store.read()).find(entry => entry.taskId === target.id);
+  assert.equal(card?.lastLine, 'MARKER_THREAD_FOLLOWUP');
+  assert.equal(card.outbox?.length ?? 0, 0);
+  assert.equal(JSON.stringify(card).includes('MARKER_DIRECT_PRIVATE'), false);
+  assert.equal(JSON.stringify(f.requests).includes('MARKER_DIRECT_PRIVATE'), false);
+  assert.equal(replies().length, 1);
+});
+
 test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
   const f = await fixture(t);
   const target = await startDetachedReview(t, f);
@@ -2277,6 +2334,7 @@ test('host agentTools prioritizes visible groups over personally hidden groups d
   let listStateReads = 0;
   const clock = 1_000;
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     now: () => clock,
@@ -2611,4 +2669,104 @@ test('native group stop losing its lease during validation preserves an edit rer
   patch.resolve({ id: message, revision: 2 });
   assert.equal(live, false);
   assert.equal((await editing).rerun, 'restarted');
+});
+
+const archivedNotices = f => f.emitted.filter(event => event.type === 'session_changed' && event.patch?.status === 'archived');
+const taskStatus = (f, id) => f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(id).status;
+
+async function finishedCompanionLane(f) {
+  await f.send('Please draft this', [f.botActor]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the companion lane');
+  done(session);
+  await until(() => [...f.executions.values()][0].status === 'succeeded', 'the execution receipt');
+  assert.equal(await dbLaneCount(session.id), 1);
+  return session.id;
+}
+
+function cloneLane(f, sourceId, routeKey) {
+  const id = randomUUID();
+  f.sqlite.prepare('CREATE TEMP TABLE task_clone AS SELECT * FROM sessions WHERE id = ?').run(sourceId);
+  f.sqlite.prepare('UPDATE task_clone SET id = ?').run(id);
+  f.sqlite.prepare('CREATE TEMP TABLE link_clone AS SELECT * FROM bot_session_links WHERE session_id = ?').run(sourceId);
+  f.sqlite.prepare('UPDATE link_clone SET id = ?, session_id = ?, route_key = ?').run(randomUUID(), id, routeKey);
+  f.sqlite.exec(`INSERT INTO sessions SELECT * FROM task_clone; INSERT INTO bot_session_links SELECT * FROM link_clone;
+    DROP TABLE task_clone; DROP TABLE link_clone`);
+  return id;
+}
+
+test('tells task lists when a removed owner’s finished companion lane is archived', async t => {
+  const f = await fixture(t, { extraRooms: 1 });
+  const lane = await finishedCompanionLane(f);
+  await f.send('@Cindy Check the proposal', [f.assistantId]);
+  await f.advance();
+  const cindy = await until(() => f.maker().listActiveSessions().find(session => session.id !== lane && routeActor(session)), 'the group Cindy task');
+  done(cindy);
+  await until(() => [...f.executions.values()].every(row => row.status === 'succeeded'), 'the group Cindy receipt');
+  const otherRoomLane = cloneLane(f, lane, `group:${f.rooms[1].id}:access:owner:1`);
+  await f.restart();
+  assert.equal(f.maker().listActiveSessions().some(session => session.id === lane), false);
+  f.scope.state = 'left';
+  assert.equal((await f.groupEntry().listDesktopGroups()).ok, true);
+  await until(() => taskStatus(f, lane) === 'archived', 'the archived lane row');
+  await until(() => archivedNotices(f).length, 'the archived task notice');
+  assert.deepEqual(archivedNotices(f).map(({ sessionId, patch, ownerStamp }) => ({ sessionId, patch, ownerStamp })),
+    [{ sessionId: lane, patch: { status: 'archived' }, ownerStamp: getActiveDataOwnerPushStamp() }]);
+  assert.equal(taskStatus(f, otherRoomLane), 'active');
+  assert.equal(taskStatus(f, cindy.id), 'active');
+  await f.groupEntry().cleanupDetachedRoom(f.scope.id);
+  assert.equal(archivedNotices(f).length, 1);
+});
+
+for (const [change, mutate] of [
+  ['was restored', (f, id) => { f.sqlite.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(id); }],
+  ['was deleted', (f, id) => { f.sqlite.prepare("UPDATE sessions SET status = 'deleted' WHERE id = ?").run(id); }],
+  ['belongs to a retiring account', () => beginAppSessionBoundary()],
+]) test(`does not announce an archived lane that ${change} before the notice`, async t => {
+  const f = await fixture(t);
+  const lane = await finishedCompanionLane(f);
+  const { client } = getCurrentDbClientSnapshot();
+  const transact = client.tx;
+  let archived = false, release;
+  t.mock.method(client, 'tx', async (name, args) => {
+    const result = await transact.call(client, name, args);
+    if (name === 'botGroups.archiveLanes' && result.archivedSessionIds.includes(lane)) {
+      archived = true;
+      release = mutate(f, lane);
+    }
+    return result;
+  });
+  try { await f.groupEntry().cleanupDetachedRoom(f.scope.id); }
+  finally { release?.(); }
+  assert.equal(archived, true);
+  assert.deepEqual(archivedNotices(f), []);
+});
+
+test('stops announcing lanes once the account starts switching', async t => {
+  const f = await fixture(t);
+  const lane = await finishedCompanionLane(f);
+  cloneLane(f, lane, `group:${f.scope.id}:access:chat:1`);
+  let release;
+  f.hooks.onSessionPatched = () => { release ??= beginAppSessionBoundary(); };
+  try { await f.groupEntry().cleanupDetachedRoom(f.scope.id); }
+  finally { release?.(); }
+  assert.equal(archivedNotices(f).length, 1);
+});
+
+test('keeps closing lanes and refreshing the group when an archive notice fails', async t => {
+  const refreshed = [];
+  const f = await fixture(t, { native: { changed: id => refreshed.push(id) } });
+  const lane = await finishedCompanionLane(f);
+  const second = cloneLane(f, lane, `group:${f.scope.id}:access:chat:1`);
+  let failed = false;
+  f.hooks.onSessionPatched = () => {
+    if (failed) return;
+    failed = true;
+    throw new Error('LISTENER_FAILED');
+  };
+  const before = refreshed.length;
+  await f.groupEntry().cleanupDetachedRoom(f.scope.id);
+  assert.deepEqual(archivedNotices(f).map(event => event.sessionId).sort(), [lane, second].sort());
+  await until(() => !f.maker().listActiveSessions().some(session => session.id === lane), 'the lane runtime close');
+  assert.ok(refreshed.slice(before).includes(f.scope.id));
 });

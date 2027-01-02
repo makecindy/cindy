@@ -10,11 +10,67 @@ import {
 } from '../modelMetadataLayers.js';
 import type { ProviderRuntimeModelConfig } from '../types.js';
 import { buildUserProvider } from '../user-provider.js';
-import { isAgentSelectableModel } from '../classification.js';
+import { classifyModel, isAgentSelectableModel } from '../classification.js';
 import { projectProviderMediaModels } from '../providerMediaModels.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('keeps the QuickSilver model list and classifies specialized API models outside chat', () => {
+    const baseUrl = 'https://api.quicksilverpro.io/v1';
+    const response = { data: [
+      { id: 'deepseek-v4.1-flash-1214', supported_apis: ['chat.completions', 'responses'] },
+      { id: 'gemini-nano-banana-3', supported_apis: ['images.generations'] },
+      { id: 'chatterbox-turbo', supported_apis: ['audio.speech'] },
+      { id: 'whisper-large-v3-turbo', supported_apis: ['audio.transcriptions'] },
+      { id: 'video-model', supported_apis: ['videos'] },
+      { id: 'decision-model', supported_apis: ['systemone'] },
+      { id: 'gemini-mixed', supported_apis: ['chat.completions', 'images.generations'] },
+    ] };
+    const discovered = parseModelsListResponse(response, baseUrl + '/models')!;
+    expect(discovered.map(model => model.id)).toEqual(response.data.map(model => model.id));
+    expect(discovered.map(model => model.discoveredMetadata?.mode)).toEqual([
+      'chat', 'image_generation', 'audio_speech', 'audio_transcription', 'video_generation', 'evaluation', 'chat',
+    ]);
+    const rows = mergeDiscoveredRuntimeModels([
+      { id: 'decision-model', name: 'Decision model', nativeApi: 'typesafe-system-one' },
+    ], discovered);
+    const provider = buildUserProvider({ id: 'custom-connection', name: 'Connection', runtimes: {
+      pi: { baseUrl, models: rows, wireProtocol: 'openai-chat' },
+    } });
+    expect(provider.models.pi?.filter(model => isAgentSelectableModel(model, { userProvider: true }))
+      .map(model => model.id)).toEqual(['deepseek-v4.1-flash-1214', 'gemini-mixed']);
+    const decision = provider.models.pi?.find(model => model.id === 'decision-model')!;
+    expect(decision).toMatchObject({ mode: 'evaluation', nativeApi: 'typesafe-system-one' });
+    expect(classifyModel(decision)).toBe('decision');
+    const lookalike = parseModelsListResponse(response, 'https://api.quicksilverpro.io.example.org/v1/models')!;
+    expect(lookalike.every(model => model.discoveredMetadata?.mode === undefined)).toBe(true);
+  });
+
+  it('updates a specialized QuickSilver model when discovery reports chat support', () => {
+    const endpoint = 'https://api.quicksilverpro.io/v1/models';
+    const id = 'gemini-nano-banana-3';
+    const previous = parseModelsListResponse({ data: [{ id, supported_apis: ['images.generations'] }] }, endpoint)!;
+    const rows = mergeDiscoveredRuntimeModels([], previous);
+    const refresh = parseModelsListResponse({ data: [{
+      id, supported_apis: ['chat.completions', 'responses'],
+      architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    }] }, endpoint)!;
+    expect(mergeDiscoveredRuntimeModels(rows, refresh)[0]?.discoveredMetadata?.mode).toBe('chat');
+
+    const imageOnly = parseModelsListResponse({ data: [{
+      id, supported_apis: ['chat.completions'],
+      architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+    }] }, endpoint)!;
+    const provider = buildUserProvider({ id: 'connection', name: 'Connection', runtimes: {
+      pi: { baseUrl: 'https://api.quicksilverpro.io/v1', models: mergeDiscoveredRuntimeModels(
+        mergeDiscoveredRuntimeModels(rows, refresh), imageOnly,
+      ) },
+    } });
+    const model = provider.models.pi?.[0];
+    expect(model?.mode).toBe('image_generation');
+    expect(isAgentSelectableModel(model!, { userProvider: true })).toBe(false);
+  });
+
   it('projects OpenRouter text and image outputs into both pickers and respects explicit model settings', () => {
     const baseUrl = 'https://openrouter.ai/api/v1';
     const discovered = parseModelsListResponse({ data: [
@@ -46,7 +102,7 @@ describe('shared provider discovery', () => {
     const page = { data: [{ id: 'reader', architecture: { input_modalities: ['image'], output_modalities: ['text'] } }] };
     const refreshed = parseModelsListResponse(page, endpoint)!;
     const [reader] = mergeDiscoveredRuntimeModels(previous, refreshed);
-    expect(reader?.discoveredMetadata?.mode).toBeUndefined();
+    expect(reader?.discoveredMetadata?.mode).toBe('chat');
     expect(reader?.defaultEnabled).toBe(false);
     expect(mergeDiscoveredRuntimeModels([{ ...previous[0], mode: 'image_generation' }], refreshed)[0].mode)
       .toBe('image_generation');
@@ -445,6 +501,74 @@ describe('shared provider discovery', () => {
       expect(provider.models.pi?.[0]?.contextWindow).toBe(500_000);
       expect(provider.models.pi?.[0]?.contextWindowVerified).not.toBe(true);
     }
+  });
+
+  it('parses vLLM max_model_len (number or integer string) directly without detectProvider and projects without 500000 fallback', () => {
+    for (const raw of [32_768, '32768', ' 32768 '] as const) {
+      const parsed = parseModelsListResponse({
+        data: [{ id: 'self-hosted-qwen', root: '/models/qwen', owned_by: 'vllm', max_model_len: raw }],
+      })!;
+      expect(parsed[0]).toMatchObject({
+        id: 'self-hosted-qwen',
+        contextWindow: 32_768,
+        discoveredMetadata: { contextWindow: 32_768 },
+      });
+      const models = mergeDiscoveredRuntimeModels([], parsed);
+      const provider = buildUserProvider({
+        id: 'custom-vllm',
+        name: 'Custom vLLM',
+        runtimes: {
+          pi: { baseUrl: 'http://127.0.0.1:8000/v1', models },
+          'claude-code': { baseUrl: 'http://127.0.0.1:8000/v1', models },
+        },
+      });
+      expect(provider.models.pi?.[0]?.contextWindow).toBe(32_768);
+      expect(provider.models['claude-code']?.[0]?.contextWindow).toBe(32_768);
+    }
+  });
+
+  it('ignores invalid max_model_len values including boolean, zero, negative, decimals, and non-numeric strings', () => {
+    for (const bad of [true, false, 0, -1, 32_768.5, '32768.5', '32k', 'abc', '', null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+      const [model] = parseModelsListResponse({
+        data: [{ id: 'vllm-bad-len', owned_by: 'vllm', max_model_len: bad }],
+      })!;
+      expect(model.contextWindow).toBeUndefined();
+      expect(model.discoveredMetadata?.contextWindow).toBeUndefined();
+      const models = mergeDiscoveredRuntimeModels([], [model]);
+      const provider = buildUserProvider({
+        id: 'custom-vllm',
+        name: 'Custom vLLM',
+        runtimes: { pi: { baseUrl: 'http://127.0.0.1:8000/v1', models } },
+      });
+      expect(provider.models.pi?.[0]?.contextWindow).toBe(500_000);
+    }
+  });
+
+  it.each([
+    { fields: { context_length: 131_072 }, expected: 131_072 },
+    { fields: { context_window: 65_536 }, expected: 65_536 },
+    { fields: { model_info: { max_input_tokens: 8_192 } }, expected: 8_192 },
+    { fields: { contextWindow: 8_192 }, expected: 8_192 },
+    { fields: { limit: { context: 8_192 } }, expected: 8_192 },
+  ])('preserves all existing context fields ahead of max_model_len fallback: %j', ({ fields, expected }) => {
+    const parsed = parseModelsListResponse({
+      data: [{ id: 'vllm-priority-model', owned_by: 'vllm', ...fields, max_model_len: 131_072 }],
+    })!;
+    expect(parsed[0]).toMatchObject({
+      contextWindow: expected,
+      discoveredMetadata: { contextWindow: expected },
+    });
+    const models = mergeDiscoveredRuntimeModels([], parsed);
+    const provider = buildUserProvider({
+      id: 'custom-vllm',
+      name: 'Custom vLLM',
+      runtimes: {
+        pi: { baseUrl: 'http://127.0.0.1:8000/v1', models },
+        'claude-code': { baseUrl: 'http://127.0.0.1:8000/v1', models },
+      },
+    });
+    expect(provider.models.pi?.[0]?.contextWindow).toBe(expected);
+    expect(provider.models['claude-code']?.[0]?.contextWindow).toBe(expected);
   });
 
   it.each([

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { isHomeDeviceSyncFailed, type HomeDeviceConnectionState } from './homeDeviceSync';
 import { isTaskSuggestionsSyncPending } from './useRemoteTaskSuggestionsPresentation';
 
 const NO_DEVICES: ReadonlySet<string> = new Set();
@@ -14,7 +15,7 @@ export function useAwaitingFirstListSync({
   scopeChanging: boolean;
   deviceIds: readonly string[];
   ownedDeviceIds: ReadonlySet<string>;
-  connectionStates: Readonly<Record<string, 'idle' | 'syncing' | 'failed'>>;
+  connectionStates: Readonly<Record<string, HomeDeviceConnectionState>>;
 }): boolean {
   const synced = useRef({ scope, deviceIds: new Set<string>() });
   const syncedDeviceIds = synced.current.scope === scope ? synced.current.deviceIds : NO_DEVICES;
@@ -27,7 +28,7 @@ export function useAwaitingFirstListSync({
     if (scopeChanging) return;
     for (const id of deviceIds) {
       const state = connectionStates[id];
-      if (ownedDeviceIds.has(id) && state !== 'syncing' && state !== 'failed') known.add(id);
+      if (ownedDeviceIds.has(id) && state !== 'syncing' && !isHomeDeviceSyncFailed(state)) known.add(id);
     }
   }, [scope, scopeChanging, deviceIds, ownedDeviceIds, connectionStates]);
 

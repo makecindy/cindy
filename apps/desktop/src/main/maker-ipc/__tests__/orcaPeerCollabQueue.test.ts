@@ -855,6 +855,38 @@ describe('PR1 Desktop queue & steer isolation (1.05-C to 1.10-C)', () => {
     }
   });
 
+  it('sends a message once after the turn when the other computer refused to add it for its quota reserve', async () => {
+    const h = createDesktopHarness({
+      peerCollabEnabled: true,
+      onEngineSteer: async () => {
+        throw new RemoteAgentRemoteError({ code: 'TURN_DISPATCH_REJECTED',
+          message: '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}' });
+      },
+    });
+    await h.coordinator.ensureQueueRestored('worker-a');
+    h.coordinator.enqueue('worker-a', makePeerItem('refused-for-reserve', 'one more thing'));
+    const reorder = createQueueReorderAdapter({
+      getLiveSession: () => h.liveSession,
+      hasSendToSessionLock: () => false,
+      getCoordinator: () => h.coordinator,
+    });
+
+    expect(await reorder.steerStoredControlMessageDetailed('worker-a', 'refused-for-reserve'))
+      .toEqual({ kind: 'queued', reason: 'STEER_NOT_INSERTED' });
+    expect(h.coordinator.hasUncertainPeerSteerItem('worker-a', 'refused-for-reserve')).toBe(false);
+    expect(h.sentTurns).toEqual([]);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent('worker-a', 'done');
+    await flushAsync();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent('worker-a', 'done');
+    await flushAsync();
+
+    expect(h.engineSteerCalls).toHaveLength(1);
+    expect(h.sentTurns.map(turn => turn.clientId)).toEqual(['refused-for-reserve']);
+  });
+
   it('1.08-C: enforces full stored correlation (including omitted UUID), requires durable receipt, preserves turn B, and blocks post-restart duplicate resend', async () => {
     const db = createSnapshotDb();
     db.insertSession('worker-a');

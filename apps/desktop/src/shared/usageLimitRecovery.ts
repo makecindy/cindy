@@ -313,6 +313,7 @@ function parseTimeOfDayResetAt(
 
   const current = partsInTimeZone(nowMs, timeZone);
   if (!current) return null;
+  if (match[5] !== undefined && hour === current.hour && minute === current.minute) return nowMs;
 
   for (let dayOffset = 0; dayOffset <= 1; dayOffset += 1) {
     const date = new Date(Date.UTC(current.year, current.month - 1, current.day + dayOffset));
@@ -399,7 +400,7 @@ export function isGatewayBudgetRejection(data: unknown): boolean {
 
 export function isBillingDepletionError(data: unknown): boolean {
   const root = asRecord(data);
-  if (!root) return false;
+  if (!root || root.reason === ACP_ACTION_REQUIRED_REASON) return false;
   const text = collectText(collectRecords(root));
   const status = finiteNumber(root.errorStatus ?? root.status) ?? undefined;
   const message = typeof root.message === 'string' ? root.message : text;
@@ -423,7 +424,7 @@ export function extractUsageLimitRecoveryHint(
   opts?: UsageLimitRecoveryParseOptions,
 ): UsageLimitRecoveryHint | null {
   const root = asRecord(data);
-  if (!root) return null;
+  if (!root || root.reason === ACP_ACTION_REQUIRED_REASON) return null;
   const records = collectRecords(root);
   const text = collectText(records);
 

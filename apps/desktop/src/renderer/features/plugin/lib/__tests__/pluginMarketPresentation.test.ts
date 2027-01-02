@@ -293,6 +293,75 @@ describe('marketItemForInstalledGhost', () => {
     expect(marketItemForInstalledGhost([organization], pending)).toBeNull();
     expect(marketItemForInstalledGhost([organization], stampedInPlace)).toBe(organization);
   });
+
+  it('matches the public server simulator migration listing to a root legacy installation only', () => {
+    const rootLegacy = {
+      manifest: { id: 'baguette-simulator' },
+      dir: '/ghosts/_ns/_root/baguette-simulator',
+      namespace: null,
+    };
+    const flatLegacy = {
+      manifest: { id: 'baguette-simulator' },
+      dir: '/ghosts/baguette-simulator',
+    };
+    const orgLegacy = {
+      manifest: { id: 'baguette-simulator' },
+      dir: '/ghosts/_ns/acme/baguette-simulator',
+      namespace: 'acme',
+    };
+    const localLegacy = {
+      manifest: { id: 'baguette-simulator' },
+      dir: '/ghosts/_ns/local/baguette-simulator',
+      namespace: 'local',
+    };
+    const migrated = {
+      manifest: { id: 'cindy-simulator' },
+      dir: '/ghosts/_ns/_root/cindy-simulator',
+      namespace: null,
+    };
+    const publicTarget = {
+      ...marketItem('sim-plugin', 'cindy-simulator', 'update-available'),
+      scope: 'public' as const,
+      sourceType: 'server' as const,
+      namespace: null,
+    };
+    const customTarget = {
+      ...publicTarget,
+      pluginId: 'custom-sim',
+      sourceType: 'git-market' as const,
+    };
+    const orgTarget = {
+      ...publicTarget,
+      pluginId: 'org-sim',
+      scope: 'organization' as const,
+      namespace: 'acme',
+    };
+
+    expect(marketItemMatchesInstalledGhost(publicTarget, rootLegacy)).toBe(true);
+    expect(marketItemMatchesInstalledGhost(publicTarget, flatLegacy)).toBe(true);
+    expect(marketItemMatchesInstalledGhost(publicTarget, orgLegacy)).toBe(false);
+    expect(marketItemMatchesInstalledGhost(publicTarget, localLegacy)).toBe(false);
+    expect(marketItemMatchesInstalledGhost(customTarget, rootLegacy)).toBe(false);
+    expect(marketItemMatchesInstalledGhost(orgTarget, rootLegacy)).toBe(false);
+
+    expect(findInstalledGhostForMarketItem([orgLegacy, localLegacy, rootLegacy], publicTarget)).toBe(rootLegacy);
+    expect(findInstalledGhostForMarketItem([rootLegacy, migrated], publicTarget)).toBe(migrated);
+    expect(findInstalledGhostForMarketItem([orgLegacy, localLegacy], publicTarget)).toBeUndefined();
+
+    expect(marketItemForInstalledGhost([customTarget, orgTarget, publicTarget], rootLegacy)).toBe(publicTarget);
+    expect(
+      marketItemForInstalledGhost([publicTarget], rootLegacy, [rootLegacy, migrated]),
+    ).toBeNull();
+    expect(
+      marketItemForInstalledGhost([publicTarget], migrated, [rootLegacy, migrated]),
+    ).toBe(publicTarget);
+    expect(
+      marketItemMatchesInstalledGhost(publicTarget, rootLegacy, [rootLegacy, migrated]),
+    ).toBe(false);
+    expect(
+      orderPluginCatalogItems([publicTarget], [{ id: 'baguette-simulator' }], []),
+    ).toEqual([{ kind: 'installed', item: { id: 'baguette-simulator' } }]);
+  });
 });
 
 describe('canOfferMarketInstall', () => {

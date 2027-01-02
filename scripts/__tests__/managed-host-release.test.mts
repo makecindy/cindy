@@ -12,28 +12,32 @@ import { createPackage, extractFile, uncache } from '@electron/asar';
 import { desktopMain, desktopTargetVersion, managedHostBuild, stageManagedHost } from '../../apps/desktop/forge-managed-host.ts';
 import { signPackagedWindowsBinaries } from '../../apps/desktop/forge-windows-signing.ts';
 import { build as viteBuild } from 'vite';
-import { parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-import { coldStartVerifier, checksumPin, treeObserverHeaderMatches } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
+import { signAndPackMacApp } from '../../apps/desktop/scripts/ci/lib.mjs';
+import { packWithManagedHost } from '../../apps/desktop/scripts/ci/managed-host-digest.mjs';
+import { buildBuildInfo, fillArtifactDir, parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
+import { coldStartVerifier, checksumPin, treeObserverHeaderMatches, verifyHostRelease } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
 import { linuxCutoverPaths } from '../../apps/desktop/src/main/linuxCutoverBinding.ts';
 import { enterManagedDesktop, managedRoute, pendingManagedRetirement, requestManagedRetirement } from '../../apps/desktop/src/main/profileHandoverLauncher.ts';
-import { writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
+import { openToOtherUsers, writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
 import { stageHostTreeObserver } from '../../apps/host/scripts/host-package-tree-observer.ts';
 import { inspectTreeObserverExecutable } from '../../apps/host/src/agent/wave4/maintenanceTreeObserverExecutableCore.ts';
 
 const { join } = path;
 const commit = 'a'.repeat(40);
 const config = createRequire(import.meta.url)('../../apps/desktop/vite.main.config.ts').default;
-function compiledPin(selection?: string) {
+function compiled(name: '__CINDY_MANAGED_RELEASE__' | '__CINDY_PACKAGED_HANDOVER__', selection?: string) {
   const prior = process.env.CINDY_FORGE_HANDOVER;
   try {
     if (selection) process.env.CINDY_FORGE_HANDOVER = selection;
     else delete process.env.CINDY_FORGE_HANDOVER;
-    return JSON.parse(config({ mode: 'production' }).define.__CINDY_MANAGED_RELEASE__);
+    return JSON.parse(config({ mode: 'production' }).define[name]);
   } finally {
     if (prior === undefined) delete process.env.CINDY_FORGE_HANDOVER;
     else process.env.CINDY_FORGE_HANDOVER = prior;
   }
 }
+
+const compiledPin = (selection?: string) => compiled('__CINDY_MANAGED_RELEASE__', selection);
 
 async function compileEntry(pin: unknown, minify: boolean) {
   const entry = fileURLToPath(new URL('../../apps/desktop/src/main/index.ts', import.meta.url));
@@ -72,7 +76,7 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   const dir = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), 'release fixture-')));
   t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const root = join(dir, 'signed Host');
-  const resources = join(dir, 'install', platform === 'darwin' ? 'Resources' : 'resources');
+  const resources = join(dir, 'install', platform === 'darwin' ? 'Cindy.app/Contents/Resources' : 'resources');
   const executable = join(path.dirname(resources), platform === 'darwin' ? 'MacOS/Cindy' : platform === 'win32' ? 'Cindy.exe' : 'Cindy');
   const publicKey = join(dir, 'release.pub');
   const pair = generateKeyPairSync('ed25519');
@@ -88,11 +92,13 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   fs.writeFileSync(join(root, 'bin', 'host.mjs'), 'throw Error("fixture must not run")');
   fs.writeFileSync(join(root, 'release.json'), JSON.stringify(release));
   const observer = join(root, 'resources', 'native', 'cindy-tree-observer');
+  if (platform !== 'linux') fs.writeFileSync(join(root, 'bin', 'electron-codec.cjs'), 'credential helper fixture');
   if (platform !== 'win32') {
     fs.mkdirSync(path.dirname(observer), { recursive: true });
     fs.writeFileSync(observer, observerHeader(platform, arch), { mode: 0o755 });
   }
-  const select = () => managedHostBuild(JSON.stringify({ root, publicKey, commit }))!;
+  const selection = (sha256: string | undefined = checksumPin(fs, root)) => JSON.stringify({ root, publicKey, commit, sha256 });
+  const select = () => managedHostBuild(selection())!;
   async function authorize() {
     await writeChecksums(root, platform === 'darwin');
     const message = Buffer.from('cindy-managed-host-v1\n' + checksumPin(fs, root) + '\n');
@@ -100,7 +106,7 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
     return select();
   }
   const build = await authorize();
-  const pin = compiledPin(JSON.stringify({ root, publicKey, commit }));
+  const pin = compiledPin(selection());
   assert.deepEqual(pin, build.pin);
   const archive = join(resources, 'app.asar');
   async function pack(code: string, main = '.vite/build/index.js') {
@@ -114,25 +120,49 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   const launch = { ...target, resources, executable, packaged: true, custom: false, reset: false, api: false, unused: false };
   const stage = () => stageManagedHost(build, resources, target, bundle);
   const verify = () => coldStartVerifier(fs, build.pin, launch)!();
-  return { pack, bundle, launch, root, node, observer, publicKey, select, authorize, build, target, release, resources, stage, verify,
+  return { pack, bundle, launch, root, node, observer, publicKey, selection, select, authorize, build, target, release, resources, stage, verify,
     installed: join(resources, 'cindy-host'), appData: join(dir, 'profiles') };
 }
 
-test('ordinary builds have no managed pin and release selection requires a complete pair', async () => {
+test('ordinary builds have no managed pin and release selection requires the Host, its key and its digest', async () => {
   const base = ['--version', '1.2.3', '--region', 'cn', '--arch', 'x64'];
   const args = (flags: string[]) => parsePackageArgs(flags, { platform: 'win32', arch: 'x64' });
-  const pair = ['--managed-host', 'host', '--managed-host-key', 'key'];
+  const sha256 = 'a'.repeat(64), pair = ['--managed-host', 'host', '--managed-host-key', 'key'], digest = ['--managed-host-sha256', sha256];
+  const all = [...pair, ...digest];
   assert.ok(!('managedHost' in args(base)));
   assert.equal(managedHostBuild(undefined), undefined);
   assert.equal(compiledPin(), null);
   await stageManagedHost(undefined, 'unused', {} as never, () => assert.fail());
-  const parsed = args([...base, ...pair]);
-  assert.ok('managedHost' in parsed && 'managedHostKey' in parsed);
+  const parsed = args([...base, ...all]);
+  assert.ok('managedHost' in parsed && 'managedHostKey' in parsed && 'managedHostSha256' in parsed);
+  assert.equal(parsed.managedHostSha256, sha256);
   assert.equal(parsed.managedHost, path.resolve('host'));
   assert.equal(parsed.managedHostKey, path.resolve('key'));
-  for (const invalid of [pair.slice(0, 2), pair.slice(2), [...pair, '--no-sign'], [...pair, '--allow-unsigned'],
-    [...pair, '--ci-artifact'], [...pair, ...pair]]) assert.throws(() => args([...base, ...invalid]));
-  assert.throws(() => args(pair));
+  for (const invalid of [[...pair.slice(0, 2), ...digest], [...pair.slice(2), ...digest], digest, [...all, '--no-sign'],
+    [...all, '--allow-unsigned'], [...all, '--ci-artifact'], [...all, ...pair], [...all, ...digest]]) assert.throws(() => args([...base, ...invalid]));
+  assert.throws(() => args(all));
+  assert.throws(() => args([...base, ...pair]), /必须同时传 --managed-host-sha256/);
+  for (const malformed of ['a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64), sha256 + '\n'])
+    assert.throws(() => args([...base, ...pair, '--managed-host-sha256', malformed]), /64 位小写十六进制/, malformed);
+  assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__'), null);
+  assert.equal('managedHostSwitch' in parsed, false);
+  for (const value of ['off', 'on', 'stop']) {
+    const chosen = args([...base, ...all, '--managed-host-switch', value]);
+    assert.equal('managedHostSwitch' in chosen && chosen.managedHostSwitch, value);
+  }
+  assert.throws(() => args([...base, ...all, '--managed-host-switch', 'yes']), /--managed-host-switch/);
+  assert.throws(() => args([...base, ...all, '--managed-host-switch']));
+  assert.throws(() => args([...base, ...all, '--managed-host-switch', 'on', '--managed-host-switch', 'on']), /只能传一次/);
+  assert.throws(() => args([...base, '--managed-host-switch', 'on']), /--managed-host /);
+});
+
+test('the packaged switch default is compiled into the app and is off unless the build says otherwise', async t => {
+  const f = await fixture(t);
+  const selection = (handover?: unknown) => JSON.stringify({ ...JSON.parse(f.selection()), handover });
+  assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__', selection()), 'off');
+  for (const value of ['off', 'on', 'stop']) assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__', selection(value)), value);
+  for (const value of ['yes', '', null, true]) assert.throws(() => managedHostBuild(selection(value)), /Unknown managed Host switch/);
+  assert.deepEqual(compiledPin(selection('on')), compiledPin(selection()));
 });
 
 for (const platform of ['darwin', 'win32', 'linux'] as const) {
@@ -160,6 +190,26 @@ for (const platform of ['darwin', 'win32', 'linux'] as const) {
   });
 }
 
+test('the Mac app carries the Host without its credential helper while the release keeps it', async t => {
+  const mac = await fixture(t, 'darwin', 'arm64');
+  await mac.stage();
+  const helper = join('bin', 'electron-codec.cjs');
+  assert.ok(fs.existsSync(join(mac.root, helper)));
+  assert.equal(fs.existsSync(join(mac.installed, helper)), false);
+  assert.deepEqual(fs.readFileSync(join(mac.installed, 'SHA256SUMS.json')), fs.readFileSync(join(mac.root, 'SHA256SUMS.json')));
+  (await mac.verify())();
+  await verifyHostRelease(fs, mac.root, mac.target, mac.build.pin);
+  await assert.rejects(verifyHostRelease(fs, mac.installed, mac.target, mac.build.pin));
+  fs.copyFileSync(join(mac.root, helper), join(mac.installed, helper));
+  await assert.rejects(mac.verify());
+
+  const windows = await fixture(t, 'win32', 'x64');
+  await windows.stage();
+  assert.ok(fs.existsSync(join(windows.installed, helper)));
+  fs.unlinkSync(join(windows.installed, helper));
+  await assert.rejects(windows.verify());
+});
+
 test('unselected, new, remote, development, custom and reset launches cannot start retirement', async t => {
   const f = await fixture(t);
   await f.stage();
@@ -182,6 +232,86 @@ test('even signed foreign release metadata is rejected before placing the Host',
   }
 });
 
+test('a replaced Host with a valid signature and its own key stops before anything is bundled', async t => {
+  const f = await fixture(t, 'darwin', 'arm64');
+  const trusted = f.build.pin.sha256;
+  fs.appendFileSync(join(f.root, 'bin', 'host.mjs'), '// replaced');
+  const replaced = await f.authorize();
+  assert.notEqual(replaced.pin.sha256, trusted);
+  for (const sha256 of [trusted, trusted.toUpperCase(), '', null as never]) {
+    assert.throws(() => managedHostBuild(f.selection(sha256)), /does not match the expected SHA-256/);
+    assert.throws(() => compiledPin(f.selection(sha256)), /does not match the expected SHA-256/);
+  }
+  const args = ['--host', f.root, '--key', f.publicKey];
+  assert.equal(offlineCheck(f, args).status, 0);
+  assert.match(offlineCheck(f, args, trusted).stderr, /does not match the expected SHA-256/);
+  assert.match(offlineCheck(f, args, null).stderr, /Required: --sha256/);
+  assert.match(offlineCheck(f, []).stderr, /Required: --sha256/);
+});
+
+test('outer signing checks the embedded Host against the trusted digest on both sides and leaves no package behind', async t => {
+  const f = await fixture(t, 'darwin', 'arm64');
+  const app = path.dirname(path.dirname(f.resources)), artifacts = join(path.dirname(f.root), 'artifacts');
+  const sha256: string | undefined = f.build.pin.sha256;
+  let packed = 0;
+  const run = (digest: string | undefined, during = () => {}) => fillArtifactDir(artifacts, async () =>
+    packWithManagedHost({ appPath: app, arch: 'arm64', managedHost: { ...f.target, commit, sha256: digest } }, () => {
+      packed++;
+      during();
+      fs.writeFileSync(join(artifacts, 'cindy.dmg'), 'package');
+      return ['cindy.dmg'];
+    }));
+  async function refused(reason: RegExp, attempts: number, digest: string | undefined, during?: () => void) {
+    packed = 0;
+    await assert.rejects(run(digest, during), reason);
+    assert.equal(packed, attempts);
+    assert.equal(fs.existsSync(artifacts), false);
+  }
+  assert.deepEqual(await run(undefined), ['cindy.dmg']);
+  await refused(/应用里没有 Host/, 0, sha256);
+  await f.stage();
+  assert.deepEqual(await run(sha256), ['cindy.dmg']);
+  await refused(/必须传 --managed-host-sha256/, 0, undefined);
+  const signing = { packagedDir: path.dirname(app), appName: 'Cindy', arch: 'arm64', artifactDir: artifacts, baseName: 'cindy' } as const;
+  assert.throws(() => signAndPackMacApp({ ...signing, managedHost: { ...f.target, commit, sha256: undefined } } as never), /必须传 --managed-host-sha256/);
+  await refused(/签名前核对应用里的 Host 没有通过/, 0, 'A'.repeat(64));
+  const kept = app + '.kept';
+  fs.cpSync(app, kept, { recursive: true });
+  await refused(/签名后核对应用里的 Host 没有通过/, 1, sha256, () => fs.appendFileSync(join(f.installed, 'bin', 'host.mjs'), '// changed'));
+  assert.equal(fs.existsSync(app), false);
+  fs.renameSync(kept, app);
+  fs.rmSync(f.installed, { recursive: true });
+  fs.appendFileSync(join(f.root, 'bin', 'host.mjs'), '// replaced');
+  const replaced = await f.authorize();
+  await f.pack(await compileEntry(replaced.pin, true));
+  await stageManagedHost(replaced, f.resources, f.target, f.bundle);
+  await refused(/签名前核对应用里的 Host 没有通过/, 0, sha256);
+  assert.deepEqual(await run(replaced.pin.sha256), ['cindy.dmg']);
+});
+
+test('the signing machine refuses a malformed digest, and one that disagrees with the build record, before reading the package', async t => {
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'signing input-')), file = join(dir, 'build-info.json');
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  fs.writeFileSync(file, 'untouched');
+  const script = fileURLToPath(new URL('../../apps/desktop/scripts/sign-desktop.mjs', import.meta.url));
+  for (const malformed of ['', 'a'.repeat(63), 'A'.repeat(64)]) {
+    const result = spawnSync(process.execPath, [script, '--build-info', file, '--managed-host-sha256', malformed], { encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /64 位小写十六进制/);
+  }
+  assert.deepEqual([fs.readdirSync(dir), fs.readFileSync(file, 'utf8')], [['build-info.json'], 'untouched']);
+  if (process.platform !== 'darwin') return;
+  const files = [{ role: 'unsigned-app', name: 'cindy-1.2.3-arm64-unsigned.zip', sha256: 'a'.repeat(64), size: 1 }];
+  for (const [managedHost, digest, reason] of [[true, [], /必须传 --managed-host-sha256/],
+    [false, ['--managed-host-sha256', 'a'.repeat(64)], /build-info 说包里没有 Host/]] as const) {
+    fs.writeFileSync(file, JSON.stringify(buildBuildInfo({ version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'arm64',
+      files, signing: { mode: 'pending', webAuthnAppleTeamId: null }, managedHost } as never)));
+    const result = spawnSync(process.execPath, [script, '--build-info', file, ...digest], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, reason);
+  }
+});
+
 test('untrusted signature, stale Desktop bundle and source replacement fail closed', async t => {
   const f = await fixture(t);
   await assert.rejects(stageManagedHost(f.build, f.resources, f.target, () => Buffer.from('other')));
@@ -197,13 +327,31 @@ test('untrusted signature, stale Desktop bundle and source replacement fail clos
   assert.ok(!fs.existsSync(f.installed));
 });
 
+test('a Host that other users cannot open is refused by path, and opening it keeps the checksum and signature', async t => {
+  if (process.platform === 'win32') return t.skip('no POSIX permissions');
+  const f = await fixture(t);
+  for (const [name, mode, opened] of [['.', 0o700, 0o755], ['bin', 0o711, 0o755], [join('bin', 'host.mjs'), 0o600, 0o644], [join('bin', 'node'), 0o744, 0o755]] as const) {
+    const file = join(f.root, name);
+    fs.chmodSync(file, mode);
+    await writeChecksums(f.root);
+    assert.deepEqual(f.select().pin, f.build.pin);
+    await assert.rejects(f.stage(), (error: Error) => error.message.endsWith(`: ${name} (${mode.toString(8)})`), name);
+    fs.rmSync(f.installed, { recursive: true });
+    openToOtherUsers(f.root);
+    assert.equal(fs.statSync(file).mode & 0o777, opened, name);
+  }
+  await f.stage();
+  (await f.verify())();
+});
+
 const observerPath = (root: string) => join(root, 'resources', 'native', 'cindy-tree-observer');
 
-function offlineCheck(f: Awaited<ReturnType<typeof fixture>>) {
+function offlineCheck(f: Awaited<ReturnType<typeof fixture>>, source = ['--host', f.root, '--key', f.publicKey, '--resources', f.resources],
+  sha256: string | null = checksumPin(fs, f.root)) {
   const script = fileURLToPath(new URL('../../apps/desktop/scripts/check-managed-host.mts', import.meta.url));
-  return spawnSync(process.execPath, ['--import', 'tsx', script, '--host', f.root, '--key', f.publicKey,
+  return spawnSync(process.execPath, ['--import', 'tsx', script, ...source, ...(sha256 === null ? [] : ['--sha256', sha256]),
     '--commit', commit, '--platform', f.target.platform, '--arch', f.target.arch, '--version', f.target.version,
-    '--region', f.target.region, '--resources', f.resources], { encoding: 'utf8', windowsHide: true });
+    '--region', f.target.region], { encoding: 'utf8', windowsHide: true });
 }
 
 test('bundling refuses a signed Host whose tree observer the packaged runtime would refuse', async t => {
@@ -343,10 +491,7 @@ test('managed retirement cannot launch a replacement selected after login', asyn
 test('offline preflight reports layout only and rejects a changed installed candidate', async t => {
   const f = await fixture(t);
   await f.stage();
-  const script = fileURLToPath(new URL('../../apps/desktop/scripts/check-managed-host.mts', import.meta.url));
-  const check = () => spawnSync(process.execPath, ['--import', 'tsx', script, '--host', f.root, '--key', f.publicKey,
-    '--commit', commit, '--platform', f.target.platform, '--arch', f.target.arch, '--version', f.target.version,
-    '--region', f.target.region, '--resources', f.resources], { encoding: 'utf8', windowsHide: true });
+  const check = () => offlineCheck(f);
   const ok = check();
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(JSON.parse(ok.stdout), { ...f.target, ...f.build.pin, packagedLayout: true, releaseAuthorized: false });
@@ -409,7 +554,7 @@ test('bundling rejects unrelated, split, overwritten and ambiguous Desktop relea
   assert.equal(fs.existsSync(f.installed), false);
   const decoy = 'const unrelated = ' + JSON.stringify(f.build.pin) + ';';
   const extraArg = code.replace(/(\.record)\)/, '$1,0)');
-  const fewerParams = code.replace(/function ([\w$]+)\(([\w$]+,[\w$]+,[\w$]+),[\w$]+\)/, 'function $1($2)');
+  const fewerParams = code.replace(/function ([\w$]+)\(([\w$]+,[\w$]+,[\w$]+),[\w$]+\)(?=\{[^{}]*\.packaged)/, 'function $1($2)');
   assert.notEqual(extraArg, code);
   assert.notEqual(fewerParams, code);
   for (const bad of [

@@ -853,3 +853,76 @@ it.each([
       .toMatchObject(expected);
   }
 });
+
+it('omits unconfirmed zero static costs while preserving confirmed free models', () => {
+  const openrouterPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'openrouter')!;
+  const openrouter = buildUserProvider({
+    id: 'openrouter-account',
+    name: 'OpenRouter',
+    runtimes: { pi: { ...openrouterPreset.runtimes.pi!, catalogPresetId: 'openrouter' } },
+  });
+  const huggingfacePreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'huggingface')!;
+  const huggingface = buildUserProvider({
+    id: 'huggingface-account',
+    name: 'Hugging Face',
+    runtimes: { pi: { ...huggingfacePreset.runtimes.pi!, catalogPresetId: 'huggingface' } },
+  });
+  const nvidiaPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'nvidia')!;
+  const nvidia = buildUserProvider({
+    id: 'nvidia-account',
+    name: 'NVIDIA',
+    runtimes: { pi: { ...nvidiaPreset.runtimes.pi!, catalogPresetId: 'nvidia' } },
+  });
+  const siliconflowPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'siliconflow-cn')!;
+  const siliconflow = buildUserProvider({
+    id: 'siliconflow-account',
+    name: 'SiliconFlow',
+    runtimes: {
+      pi: {
+        ...siliconflowPreset.runtimes.pi!,
+        catalogPresetId: 'siliconflow-cn',
+        models: [
+          ...siliconflowPreset.runtimes.pi!.models,
+          { id: 'PaddlePaddle/PaddleOCR-VL-1.5', name: 'PaddleOCR-VL-1.5' },
+        ],
+      },
+    },
+  });
+
+  const pricing = getReferenceModelPricing({
+    at: '2026-12-20',
+    providers: [openrouter, huggingface, nvidia, siliconflow],
+  });
+
+  expect(getModelPriceQuote(pricing, openrouter.id, 'auto', 'pi')).toBeUndefined();
+  expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/fusion', 'pi')).toBeUndefined();
+  expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/auto-code', 'pi')).toBeUndefined();
+  expect(getModelPriceQuote(pricing, huggingface.id, 'zai-org/GLM-4.7-Flash', 'pi')).toBeUndefined();
+  expect(
+    getModelPriceQuote(pricing, nvidia.id, 'deepseek-ai/deepseek-v4-pro-0813', 'pi'),
+  ).toBeUndefined();
+
+  expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/free', 'pi')).toMatchObject({
+    providerId: openrouter.id,
+    modelId: 'openrouter/free',
+    inputPerMtok: 0,
+    outputPerMtok: 0,
+  });
+  expect(
+    getModelPriceQuote(pricing, openrouter.id, 'google/gemma-4-31b-it:free', 'pi'),
+  ).toMatchObject({
+    providerId: openrouter.id,
+    modelId: 'google/gemma-4-31b-it:free',
+    inputPerMtok: 0,
+    outputPerMtok: 0,
+  });
+  expect(
+    getModelPriceQuote(pricing, siliconflow.id, 'PaddlePaddle/PaddleOCR-VL-1.5', 'pi'),
+  ).toMatchObject({
+    providerId: siliconflow.id,
+    modelId: 'PaddlePaddle/PaddleOCR-VL-1.5',
+    currency: 'CNY',
+    inputPerMtok: 0,
+    outputPerMtok: 0,
+  });
+});

@@ -1,4 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 const SAFE_STORAGE_PROBE_PLAINTEXT = 'cindy-safe-storage-round-trip-probe-v1';
+const UNREADABLE_BACKUP_MARKER = '.enc.unreadable-';
+const UNREADABLE_BACKUP_SUFFIX = '.bak';
 
 export interface SafeStorageCryptoLike {
   isEncryptionAvailable(): boolean;
@@ -176,4 +181,15 @@ export function evaluateColdStartCredentialReadFailure(
     probeOk: true,
     error: decryptFailed.error,
   };
+}
+
+export function clearUnreadableLoginBackupsInDir(safeStorageDir: string): void {
+  try {
+    for (const name of fs.readdirSync(safeStorageDir)) {
+      if (name.includes(UNREADABLE_BACKUP_MARKER) && name.endsWith(UNREADABLE_BACKUP_SUFFIX)) {
+        fs.rmSync(path.join(safeStorageDir, name), { force: true });
+      }
+    }
+  } catch {
+  }
 }

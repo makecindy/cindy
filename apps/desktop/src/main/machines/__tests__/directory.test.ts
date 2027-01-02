@@ -58,6 +58,29 @@ const byId = async (input: MachineDirectoryDeps) =>
   Object.fromEntries((await listMachines(input)).computers.map(item => [item.deviceId, item.availability]));
 
 describe('list_machines directory', () => {
+  it('tells a computer whose Cindy is not running from one that did not answer', async () => {
+    const replies: Record<string, () => Promise<unknown>> = {
+      closed: async () => { throw Object.assign(new Error('CINDY_UPSTREAM_DISCONNECTED'), { code: 'IPC_ERROR' }); },
+      upgrading: async () => { throw Object.assign(new Error('CINDY_APP_UPGRADING'), { code: 'IPC_ERROR' }); },
+      offline: async () => { throw Object.assign(new Error('target offline'), { code: 'DEVICE_OFFLINE' }); },
+      silent: () => new Promise(() => {}),
+      fine: async () => status,
+    };
+    const { computers } = await listMachines(deps(
+      Object.keys(replies).map(deviceId => device({ deviceId })),
+      deviceId => replies[deviceId]!(),
+    ));
+    const view = Object.fromEntries(computers.map(item => [item.deviceId, [item.availability, item.unreachableReason]]));
+    expect(view).toMatchObject({
+      closed: ['unreachable', 'app_not_running'],
+      upgrading: ['unreachable', undefined],
+      offline: ['unreachable', undefined],
+      silent: ['unreachable', undefined],
+      fine: ['available', undefined],
+    });
+    expect(computers.filter(item => 'unreachableReason' in item).map(item => item.deviceId)).toEqual(['closed']);
+  });
+
   it('still reports this computer and SSH when the account device list cannot be read', async () => {
     const ssh = { kind: 'ssh' as const, id: 'nas', hostname: 'nas.local', port: 22, user: 'me', connection: 'disconnected' };
     const unreachable = { ...ssh, availability: 'unreachable', os: null, arch: null, status: null, errorCode: 'SSH_CONNECT_FAILED' };

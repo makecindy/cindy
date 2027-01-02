@@ -148,7 +148,7 @@ function resolveAppStoreId(region) {
       'testflight',
       'production-global',
       'testflight-global',
-    ].includes((process.env.EAS_BUILD_PROFILE || '').replace(/-(watch|carplay)$/, ''));
+    ].includes((process.env.EAS_BUILD_PROFILE || '').replace(/-(watch|carplay|voice-keyboard)$/, ''));
   if (requiresId && !/^\d+$/.test(value)) {
     throw new Error(
       `Missing numeric ${regionKey} for ${region} App Store build`,
@@ -398,6 +398,10 @@ module.exports = (context = {}) => {
 
   if (process.env.CINDY_MOBILE_WATCH === '1') {
     next = { ...next, plugins: [...next.plugins, ['./plugins/with-watch-voice', { enabled: true }]] };
+  }
+
+  if (process.env.CINDY_MOBILE_VOICE_KEYBOARD === '1') {
+    next = { ...next, plugins: [...next.plugins, ['./plugins/with-voice-keyboard', { enabled: true }]] };
   }
 
   return next;

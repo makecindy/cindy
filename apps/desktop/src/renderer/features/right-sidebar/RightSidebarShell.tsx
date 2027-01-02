@@ -13,6 +13,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { createLogger } from '@/lib/logger';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -42,6 +43,7 @@ import type { TabKindHostContext, TabKindId, TabState } from './types';
 import './plugins';
 import { initRsbBrowserBridge } from './lib/rsbBrowserBridge';
 import { initPopupRouter, setPopupFallbackSession } from './lib/popupRouter';
+import { triggerReopenClosedSidebarTab } from './lib/reopenClosedSidebarTab';
 import { TabBodyErrorBoundary } from './TabBodyErrorBoundary';
 import { useRetainedPluginTaskHosts } from './hooks/useRetainedPluginTaskHosts';
 import { useRetainedBrowserTabHosts } from './hooks/useRetainedBrowserTabHosts';
@@ -552,11 +554,11 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         return;
       }
       if (!sessionId) return;
-      void closeTab(sessionId, tabId).catch((err) => {
+      void closeTab(sessionId, tabId, { recordClosed: !soloMode }).catch((err) => {
         log.error('handleClose failed', { sessionId, tabId, err });
       });
     },
-    [sessionId],
+    [sessionId, soloMode],
   );
 
   const handleActivate = useCallback(
@@ -673,12 +675,42 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [activeTabId, handleActivate, sessionId, shellVisible, soloMode, tabs],
   );
 
+  const currentShellStateRef = useRef({ sessionId, shellVisible, mounted: true });
+  currentShellStateRef.current.sessionId = sessionId;
+  currentShellStateRef.current.shellVisible = shellVisible;
+  useEffect(() => {
+    currentShellStateRef.current.mounted = true;
+    return () => {
+      currentShellStateRef.current.mounted = false;
+    };
+  }, []);
+
+  const canReopenClosedTab =
+    !soloMode &&
+    isPrimaryGroup &&
+    Boolean(sessionId) &&
+    !groupIdFromBotGroupSidebarSessionId(sessionId) &&
+    (!isSidebarWindow() || shellVisible);
+  const handleReopenClosedTab = useCallback((): boolean => {
+    if (!canReopenClosedTab || !sessionId) return false;
+    return triggerReopenClosedSidebarTab(sessionId, {
+      isCurrentSession: () =>
+        currentShellStateRef.current.mounted &&
+        currentShellStateRef.current.sessionId === sessionId &&
+        (!isSidebarWindow() || currentShellStateRef.current.shellVisible),
+    });
+  }, [canReopenClosedTab, sessionId]);
+
   useAppShortcut('right-tab-prev', () => handleCycleTab('prev'), {
     enabled: soloMode || (Boolean(sessionId) && isPrimaryGroup),
     stopImmediate: true,
   });
   useAppShortcut('right-tab-next', () => handleCycleTab('next'), {
     enabled: soloMode || (Boolean(sessionId) && isPrimaryGroup),
+    stopImmediate: true,
+  });
+  useAppShortcut('reopen-closed-tab', handleReopenClosedTab, {
+    enabled: canReopenClosedTab,
     stopImmediate: true,
   });
 
@@ -688,14 +720,14 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       const targets = sessionTabs.filter((t) => t.id !== keepTabId).map((t) => t.id);
       for (const tabId of targets) {
         try {
-          await closeTab(sessionId, tabId);
+          await closeTab(sessionId, tabId, { recordClosed: !soloMode });
         } catch (err) {
           log.error('handleCloseOthers: closeTab failed', { sessionId, tabId, err });
           break;
         }
       }
     },
-    [sessionId, sessionTabs],
+    [sessionId, sessionTabs, soloMode],
   );
 
   const handleCloseAll = useCallback(async () => {
@@ -703,13 +735,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     const targets = sessionTabs.map((t) => t.id);
     for (const tabId of targets) {
       try {
-        await closeTab(sessionId, tabId);
+        await closeTab(sessionId, tabId, { recordClosed: !soloMode });
       } catch (err) {
         log.error('handleCloseAll: closeTab failed', { sessionId, tabId, err });
         break;
       }
     }
-  }, [sessionId, sessionTabs]);
+  }, [sessionId, sessionTabs, soloMode]);
 
   useEffect(() => {
     initPopupRouter();
@@ -725,10 +757,12 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         handleCycleTab('prev');
       } else if (command === 'right-tab-next') {
         handleCycleTab('next');
+      } else if (command === 'reopen-closed-tab' && canReopenClosedTab) {
+        handleReopenClosedTab();
       }
     });
     return off;
-  }, [handleCycleTab, isPrimaryGroup, sessionId, soloMode]);
+  }, [canReopenClosedTab, handleCycleTab, handleReopenClosedTab, isPrimaryGroup, sessionId, soloMode]);
 
   const activeTab = useMemo(
     () => (activeTabId ? tabs.find((tab) => tab.id === activeTabId) ?? null : null),
@@ -906,7 +940,10 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      data-displayed-sidebar-tab={shellVisible ? activeTab?.id : undefined}
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+    >
       {header}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
         {!contentReady || soloMode || !sessionId || !isPrimaryGroup ? null : tabs.length === 0 ? (

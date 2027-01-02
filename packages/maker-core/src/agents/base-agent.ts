@@ -33,6 +33,7 @@ import type {
   ModelDescriptor,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
+  ActiveNativeTurn,
   SessionTreeSnapshot,
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
@@ -138,13 +139,18 @@ export interface McpToolResultReceipt {
 export interface McpToolResultQuery {
   serverName: string;
   toolName: string;
+  invocationId?: string;
   input?: unknown;
   requireExactInput?: boolean;
+  discard?: boolean;
 }
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
 
+export type ReadMcpCatalogFootprint = (serverNames: readonly string[]) => { bytes: number; trimmed: boolean } | undefined;
+
 export interface PiExtraSpawnConfig {
+  readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
   mcpBridge?: {
     token: string;
     servers: PiMcpServerRef[];
@@ -266,6 +272,13 @@ export class PiByomRouteAbsentError extends Error {
   }
 }
 
+export class PiByomModelAbsentError extends Error {
+  constructor(readonly providerId: string, readonly modelId: string, message: string) {
+    super(message);
+    this.name = 'PiByomModelAbsentError';
+  }
+}
+
 export class PiLocalSignInRequiredError extends Error {
   constructor() {
     super('[REMOTE_PROVIDER_UNSUPPORTED] This Pi provider requires a local sign-in. Choose another provider or start a local task.');
@@ -284,6 +297,7 @@ export class PiNativeProviderProxyNotReadyError extends Error {
 
 export interface PiExtraSpawnConfigContext {
   agentKind?: AgentKind;
+  providerId?: string;
   sessionId?: string;
   sessionInstanceId?: string;
   workingDir: string;
@@ -709,6 +723,8 @@ export interface AgentDeps {
 
   derivePiProxySessionToken?: (sessionId: string) => string;
 
+  derivePiModelRequestRetentionSecret?: (sessionId: string) => string | undefined;
+
   resolvePiNativeProviders?: (
     ctx: {
       workingDir: string;
@@ -772,6 +788,7 @@ export interface AgentDeps {
   resolveModelContextLimit?: (
     providerId: string | null | undefined,
     modelId: string,
+    options?: { hostedGuest: true },
   ) => number | null;
 
   resolveModelMaxOutputTokens?: (
@@ -876,6 +893,8 @@ export interface AgentDeps {
   registerLocalAgentProcess?: (
     info: LocalAgentProcessRegistration,
   ) => void | (() => void);
+
+  trackClaudeRequestSession?: (sdkSessionId: string) => () => void;
 
   prepareCodexLocalCredentialModeSwitch?: (
     ctx: CodexLocalCredentialModeSwitchContext,
@@ -986,7 +1005,10 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
-  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true; usageResetAt?: number } | undefined;
+  getCodexLocalRequestBodyLimit?: (
+    sessionId: string, threadId: string, turnId: string, receipt: string,
+  ) => import('@cindy/maker-shared/context-overflow-error').LocalRequestBodyLimit | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -1026,6 +1048,8 @@ export interface AgentDeps {
 
   claudeCommandGate?: ClaudeCommandGateAdapter;
 
+  codexCommandGate?: CodexCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1056,9 +1080,11 @@ export interface AgentDeps {
 export interface ClaudeQueryCommandGateBinding {
   readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   releaseTool(toolUseId: string, reason: string): void;
+  releaseLaunchedTool(toolUseId: string, reason: string): void;
+  moveToolToBackground(toolUseId: string, reason: string): void;
   releaseScope(
     reason: string,
-    options?: { mainThreadOnly?: boolean; subagentId?: string },
+    options?: { mainThreadOnly?: boolean; subagentId?: string; foregroundOnly?: boolean },
   ): void;
 }
 
@@ -1067,6 +1093,19 @@ export interface ClaudeCommandGateAdapter {
     readonly scopeId: string;
     readonly signal: AbortSignal;
   }): ClaudeQueryCommandGateBinding;
+}
+
+export interface CodexCommandGateBinding {
+  readonly extraArgs: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  commandStarted(itemId: string): void;
+  commandEnded(itemId: string): void;
+  releaseAll(reason: string): void;
+  dispose(): void;
+}
+
+export interface CodexCommandGateAdapter {
+  bindAppServer(): Promise<CodexCommandGateBinding | undefined>;
 }
 
 export interface RemoteClaudeRoute {
@@ -1082,7 +1121,10 @@ export interface OneShotUsage {
   cacheCreateTokens?: number;
 }
 
+export type OneShotPart = { type: 'text'; text: string } | { type: 'image'; url: string };
+
 export interface OneShotOptions {
+  parts?: OneShotPart[];
   source?: string;
   sessionId?: string;
   providerId?: string;
@@ -1235,6 +1277,7 @@ export class TurnDispatchRejectedError extends Error {
     | 'pi-retry-history-frame-too-large'
     | 'pi-retry-history-unavailable'
     | 'pi-retry-context-unavailable'
+    | 'pi-retry-context-compaction-noop'
     | 'acp-image-prompt-too-large'
     | 'shared-turn-busy'
     | 'shared-turn-stopped';
@@ -1262,6 +1305,7 @@ export class TurnDispatchRejectedError extends Error {
 
 export interface DeviceHostedSession {
   acpSkillsAllowed?: true;
+  piReadRanges?: true;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
@@ -1276,6 +1320,7 @@ export interface DeviceHostedSession {
   mcpServers: string[];
   mirrorRoot?: string;
   personalInstructions?: string;
+  projectContext?: string;
   guest?: boolean;
   guestHome?: string;
   guestProvider?: DeviceHostedGuestProvider;
@@ -1313,6 +1358,7 @@ export interface LocalAgentClient {
   url: string;
   token: string;
   hostToolsOnly: boolean;
+  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell' | 'projectContext'> & { isGitRepo?: boolean };
   mcpName?: string;
   storageDirectory?: string;
 }
@@ -1402,6 +1448,7 @@ export interface StartSessionOptions {
       captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;
       read(operation: string, args: Record<string, unknown>): Promise<string>;
       document?(args: Record<string, unknown>, current: () => boolean): Promise<string>;
+      acquireCheckoutLock?(signal: AbortSignal): Promise<() => void>;
       activate(signal: AbortSignal): Promise<void>;
     };
     invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
@@ -1492,6 +1539,7 @@ export interface SendOptions {
   retryTranscriptUserEntryId?: string;
   userName?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   throwOnStartFailure?: boolean;
   signal?: AbortSignal;
   origin?: SendOrigin;
@@ -1639,6 +1687,10 @@ export interface AgentSessionHandle {
   readonly negotiatedCapabilities?: Capabilities;
   onCapabilitiesChange?(listener: (capabilities: Capabilities) => void): () => void;
   readonly model: string;
+  getProviderId?(): string | null;
+  onModelRouteReconciled?(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void;
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   getPluginEngineCommandNames?(): readonly string[];
   hasAcceptedMcpServer?(name: string): boolean;
@@ -1691,6 +1743,10 @@ export interface AgentSessionHandle {
   hasActiveBackgroundWork?(): boolean;
 
   canResumeAfterClose?(): boolean;
+
+  isRuntimeRefreshRequested?(): boolean;
+
+  onRuntimeRefreshRequest?(listener: () => void): () => void;
 
   beginTurnContinuationWait?(continuationId?: number): TurnContinuationState | null;
 
@@ -1763,6 +1819,9 @@ export interface AgentSessionHandle {
   exportSessionHtml?(outputPath?: string): Promise<string>;
 
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
+
+  getActiveBranchUserEntryIds?(): Promise<string[]>;
+  getActiveNativeTurns?(): Promise<ActiveNativeTurn[]>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   readonly navigationDispatchGuard?: boolean;

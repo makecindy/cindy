@@ -291,7 +291,7 @@ it('stops and moves a running session when registration succeeds after choosing 
   state.confirmThree.mockResolvedValueOnce('tertiary');
   await mountAndTriggerMove();
   await waitFor(() => expect(updateInfo).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(state.stopSession).toHaveBeenCalledWith(SESSION.id, { keepQueue: true, pauseQueue: true }));
+  await waitFor(() => expect(state.stopSession).toHaveBeenCalledWith(SESSION.id, { keepQueue: true, pauseQueue: true, stopTrigger: 'move-task' }));
   expect(state.toast.error).not.toHaveBeenCalled();
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });

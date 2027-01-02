@@ -6,7 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain, type BrowserWindow } from 'electron';
 import { PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, REMOTE_AGENT_CHANNEL, type InvokeResultPayload,
   type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
@@ -27,7 +27,10 @@ const saveDialog = vi.hoisted(() => vi.fn());
 const windowRouting = vi.hoisted(() => ({
   windows: [] as BrowserWindow[], focusMain: vi.fn(), notifications: [] as EventEmitter[],
 }));
-vi.mock('../../deepLink.js', () => ({ focusMainWindow: windowRouting.focusMain }));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: windowRouting.focusMain,
+  openMainWindowVoiceSettings: vi.fn(),
+}));
 const received = vi.hoisted(() => ({ shares: [] as ProviderShareReceived[], ready: true }));
 vi.mock('electron', () => ({
   app: { getPath: () => 'test-provider-share-user-data' },
@@ -55,7 +58,8 @@ const usageStores = vi.hoisted(() => ({ ownHistory: vi.fn(), memberQuery: vi.fn(
   actual: null as ReturnType<typeof import('../providerShareUsageStore').createProviderShareUsageStore> | null }));
 const memberNotes = vi.hoisted(() => ({ read: vi.fn(), readStrict: vi.fn(), set: vi.fn() }));
 const reshareList = vi.hoisted(() => vi.fn());
-vi.mock('../providerShareQuota.js', () => ({ readProviderShareQuota: vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
+const reshareDecision = vi.hoisted(() => vi.fn());
+vi.mock('../providerShareQuota.js', () => ({ createDesktopShareQuotaReader: () => vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
 const visibility = vi.hoisted(() => ({ read: vi.fn(), set: vi.fn() }));
 const modelAccess = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
@@ -77,9 +81,11 @@ vi.mock('../providerShareMemberNotes.js', async importOriginal => ({
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.owner,
+  getActiveAppSession: () => ({ mode: 'cloud' }),
   ownerScopedUserDataPath: (file: string) => path.join(state.noteRoot, state.owner, file),
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
+  getDataOwnerLifetime: () => 1,
 }));
 vi.mock('../../authManager.js', () => ({
   getDeviceId: () => 'host-device',
@@ -157,6 +163,7 @@ vi.mock('../agentNetSharing.js', () => ({
   legacyProviderShareSource: () => 'legacy',
   reachableProviderShareSources: () => legacyAvailability.allowed ? ['legacy'] : [],
   providerShareSourceConfirmed: () => true,
+  onAgentNetProviderShareRecovered: () => () => {},
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
@@ -185,11 +192,13 @@ vi.mock('../dispatch.desktop.js', () => ({
 vi.mock('../providerShareReshare.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../providerShareReshare.js')>(),
   listProviderShareReshares: reshareList,
+  decideProviderShareReshare: reshareDecision,
   pruneProviderShareReshares: vi.fn(async () => undefined),
 }));
 vi.mock('../providerShareHost.js', () => ({
   startProviderShareHost: vi.fn(), stopProviderShareHost: vi.fn(),
   getProviderShareHostLoadedSnapshot: () => null, getProviderShareHostCompleteSnapshot: host.complete,
+  getProviderShareHostUnpreparedShares: () => null,
   onProviderShareHostChanged: host.changed,
   refreshProviderShareHost: host.refresh, getProviderShareHostSnapshot: host.snapshot,
   clearProviderShareRequestQuiet: vi.fn(),
@@ -230,6 +239,7 @@ import { configureProviderShareGuestPrefs } from '../providerShareGuestPrefs';
 import { providerShareReceivedNotes } from '../providerShareMemberNotes';
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { runDeviceLinkInvokeContext } from '../invoke-context';
+import { providerShareOpenedSinceCheck, readProviderShareActivity, recordOpenProviderShareLinks } from '../providerShareActivity';
 import { startProviderShareHost, stopProviderShareHost } from '../providerShareHost';
 import { notifyReceivedShareCatalogChanged, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
 import { setBroadcastTapListener } from '../broadcast-tap';
@@ -287,6 +297,17 @@ it('leaves only received catalogs to the attached Host and retains the desktop m
   expect(local.filter(channel => channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toEqual(attached);
 });
 
+it.each([[true, true], [false, undefined]])('says whether sharing out is missing because the Host runs tasks (attached: %s)', async (hostClientMode, unsupported) => {
+  stopProviderShareRuntime();
+  const handle = vi.mocked(ipcMain.handle);
+  handle.mockClear();
+  registerProviderShareIpc({ hostClientMode });
+  const command = handle.mock.calls.find(([channel]) => channel === 'provider-share:command')![1];
+  const state = await command({} as Electron.IpcMainInvokeEvent, { action: 'owned', range: 'all' }) as { unsupported?: true };
+  expect(state).toMatchObject({ ready: false, shares: [] });
+  expect(state.unsupported).toBe(unsupported);
+});
+
 it('persists private received notes in the requesting account and rejects stale IPC owners', async () => {
   state.noteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-received-note-'));
   try {
@@ -326,8 +347,12 @@ function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
   return executeMemberCommand(entry, { action: 'set-member-note', memberId: 'm1', note: 'Alice' });
 }
 
+const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-management-'));
+afterAll(() => { fs.rmSync(userData, { recursive: true, force: true }); });
+
 beforeEach(() => {
   vi.resetAllMocks();
+  state.noteRoot = userData;
   pendingRevocations.clear();
   fileRename.mockImplementation(fsp.rename);
   windowRouting.windows = [];
@@ -1532,6 +1557,44 @@ describe('same-account share management during account transitions', () => {
     expect(remember).toHaveBeenCalledExactlyOnceWith('https://cindy.app/s#test-link', expect.any(String));
   });
 
+  it.each(['local', 'same-account'] as const)('remembers a link created through the %s entry before handing it out, so reopening offline still counts it', async entry => {
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    state.owner = `owner-link-${entry}`;
+    api.createLink.mockResolvedValueOnce({ ...issuedLink, linkId: LINK_ID, expiresAt });
+    await executeMemberCommand(entry, createLink);
+    stopProviderShareRuntime();
+    // reset-modules: a reopened Cindy only knows what was saved on disk
+    vi.resetModules();
+    host.complete.mockReturnValue(null);
+    usageStores.actual = { hasPresentMembers: async () => false } as unknown as typeof usageStores.actual;
+    const reopened = await import('../providerShareActivity');
+    await expect(reopened.readProviderShareActivity(20)).resolves.toBe('unknown');
+    state.owner = 'owner-without-links';
+    await expect(reopened.readProviderShareActivity(20)).resolves.toBe('none');
+  });
+
+  it.each([
+    ['a link', createLink, api.createLink, { ...issuedLink, linkId: LINK_ID }],
+    ['an approval', { action: 'approve', requestId: 'r1' }, api.approve, { ok: true }],
+    ['a resumed guest', { action: 'set-member', memberId: 'm1', status: 'resume' }, api.setMember, { status: 'active', authorityCommit: fixtureCommit }],
+  ] satisfies Array<[string, ProviderShareManagementCommand, typeof api.approve, object]>)('counts %s that is still on its way as sharing', async (_, command, request, answer) => {
+    host.complete.mockReturnValue([]);
+    recordOpenProviderShareLinks();
+    host.complete.mockImplementation((since = 0) => since > 0 ? null : []);
+    expect(await readProviderShareActivity(20)).toBe('none');
+    const answered = Promise.withResolvers<object>();
+    request.mockReturnValueOnce(answered.promise);
+    const running = executeProviderShareManagementCommand(command);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(providerShareOpenedSinceCheck()).toBe(true);
+    expect(await readProviderShareActivity(20)).toBe('sharing');
+    answered.resolve(answer);
+    await running;
+    host.complete.mockReturnValue([]);
+    recordOpenProviderShareLinks();
+    expect(await readProviderShareActivity(20)).toBe('none');
+  });
+
   it('revokes an unused share link and updates the local host snapshot', async () => {
     api.revokeLink.mockResolvedValueOnce(undefined);
     const parsed = parseProviderShareCommand({ action: 'revoke-link', linkId: LINK_ID }) as ProviderShareManagementCommand;
@@ -1887,6 +1950,17 @@ it('debounces policy edit bursts into publish-only sync and scopes provider back
     stopProviderShareRuntime();
     vi.useRealTimers();
   }
+});
+
+it('immediately republishes the approved share after a reshare decision', async () => {
+  const share = { shareId: 'share-a', hostDeviceId: 'host-device', providerId: 'group-a', members: [] };
+  host.snapshot.mockReturnValue([share]);
+  const key = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-a']);
+  standbyPublishBackoff.fail(key, 'conflict');
+  reshareDecision.mockResolvedValue({ previous: 'pending', record: { shareId: share.shareId, state: 'approved' } });
+  await executeProviderShareManagementCommand({ action: 'reshare-decide', id: 'approval-1', decision: 'approve' });
+  expect(standbyPublishBackoff.remaining(key)).toBe(0);
+  expect(standby.publish).toHaveBeenCalledWith([share]);
 });
 
 it('preserves 404 backoff across reordered snapshots and transient omissions, and skips legacy sync when encrypted-only', async () => {
@@ -2247,6 +2321,31 @@ describe('sharing of a deleted connection', () => {
     start();
     await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
     expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
+  });
+
+  it('leaves withdrawal to the Host once it has taken over sharing, whatever used to start it here', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate a process whose legacy sharing is retired by the Host
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+    vi.useFakeTimers();
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      owned();
+      await runtime.retireLegacyProviderShareRuntime();
+      pendingRevocations.add('anthropic');
+      runtime.startProviderShareRuntime(vi.fn());
+      for (const listener of remoteAccessListeners) listener('anthropic');
+      for (const listener of settingListeners) listener('agentNetOnlyEncrypted');
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(api.setMember).not.toHaveBeenCalled();
+      expect(api.reject).not.toHaveBeenCalled();
+      expect(api.revokeLink).not.toHaveBeenCalled();
+      expect(pendingRevocations.has('anthropic')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      runtime.stopProviderShareRuntime();
+    }
   });
 
   it('creates a new link only after earlier sharing is withdrawn', async () => {

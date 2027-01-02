@@ -30,6 +30,9 @@ sources:
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/ShareSelectionBar.tsx"
+  - "apps/mobile/src/session/conversationShareMarkdown.ts"
+  - "apps/mobile/src/session/conversationShareMarkdownFile.ts"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
@@ -42,6 +45,9 @@ sources:
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
+  - "apps/mobile/src/session/ComposerAttachmentTray.tsx"
+  - "apps/mobile/src/session/mobileLocalAttachmentUpload.ts"
+  - "apps/mobile/src/session/useMobileLocalAttachments.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
@@ -111,6 +117,12 @@ Tap **×** at the top left to return to the Cindy card. After changing the code 
 
 The preview only shows your current game. Likes and follows stay local. If the TapTap Play interface is unavailable, the game opens directly with **×** at the top left and reload at the top right.
 
+## Add a large video to a task
+
+On your Android phone or iPhone, open a task that runs on your computer. Tap **+** next to the message box, choose **File**, then select the video. You can keep typing while the file is being prepared. If the card shows a percentage during preparation, it tells you how much of the file has been checked. Upload progress is shown separately when available.
+
+After 30 seconds without a progress update, the card suggests waiting. You can also tap **×** when available to cancel that attachment and keep your draft. The notice disappears when progress resumes.
+
 ## Browse photos, videos, and documents
 
 Tap an attachment in a message or in the message field. For a video playing in a message, tap **Open preview** below it. When you see a page count at the top, swipe left for the next item or right for the previous one. You can also tap the arrows beside the filename. Tap the image or video to bring the controls back.
@@ -129,15 +141,17 @@ On phones and computers, the list shows the first five files. Expand it to see t
 
 On the same device, video and file cards share cached copies of the original. While the version is unchanged and the copy is still available, you can save a fully cached video or replay a downloaded one without downloading it again. Connections that support range requests can fetch just the missing parts.
 
-Tap the share icon beside a file to save or forward it. You can tap several files; they download one after another, each with its own progress. Tap the progress ring to cancel that file; tap again to continue from the part already downloaded. You can switch to another task while files download.
+Tap the share icon beside a file to save or forward it. On Android, a download icon beside it opens **Save to Phone** and lets you choose a destination in the system Save As picker while keeping the original filename and extension. You can tap several files; they download one after another, each with its own progress. Tap the progress ring to cancel that file; tap again to continue from the part already downloaded. You can switch to another task while files download.
 
 For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
 If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
 
+When you select messages to share in a task, you can tap **Share text** beside **Share image** to export the selected messages as a `.md` file through the system share sheet.
+
 ## Save a group chat attachment on your phone
 
-Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app. A filename in the message text may be plain text.
+Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app; on Android, you can also tap **Save to Phone** to pick a destination directly. Supported PDF, text, web page, and image previews also offer **Save to Phone**. A filename in the message text may be plain text.
 
 If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment.
 

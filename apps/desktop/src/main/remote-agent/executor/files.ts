@@ -1,10 +1,11 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { getDefaultImageResizer } from '@cindy/maker-core';
 
+import { findClosestEditMatch, formatEditDiff } from './editFeedback';
 import { onLines } from './lines';
 
 export const EXECUTOR_RAW_READ_MAX_BYTES = 16 * 1024 * 1024;
@@ -173,9 +174,10 @@ export interface RipgrepRunner {
   (args: string[], cwd: string, opts: { maxLines: number; signal?: AbortSignal }): Promise<string[]>;
 }
 
-export function createRipgrepRunner(rgPath: string): RipgrepRunner {
+export function createRipgrepRunner(rgPath: string, onLocalProcess?: (child: ChildProcess) => void): RipgrepRunner {
   return (args, cwd, { maxLines, signal }) => new Promise((resolve, reject) => {
     const child = spawn(rgPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
+    onLocalProcess?.(child);
     const lines: string[] = [];
     let stderr = '';
     let stopped = false;
@@ -216,11 +218,20 @@ export async function rawGlob(
   return lines.map((line) => path.resolve(cwd, line));
 }
 
+function readStatePathKey(absPath: string): string {
+  const resolved = path.resolve(absPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 export class ReadStateTracker {
   private readonly state = new Map<string, number>();
 
   record(absPath: string, mtimeMs: number): void {
-    this.state.set(path.resolve(absPath), mtimeMs);
+    this.state.set(readStatePathKey(absPath), mtimeMs);
     if (this.state.size > 4096) {
       const oldest = this.state.keys().next().value;
       if (oldest !== undefined) this.state.delete(oldest);
@@ -228,7 +239,7 @@ export class ReadStateTracker {
   }
 
   async check(absPath: string): Promise<string | null> {
-    const recorded = this.state.get(path.resolve(absPath));
+    const recorded = this.state.get(readStatePathKey(absPath));
     if (recorded === undefined) return 'File has not been read yet. Read it first before writing to it.';
     const stat = await fsp.stat(absPath);
     if (Math.floor(stat.mtimeMs) > Math.floor(recorded)) {
@@ -457,7 +468,12 @@ async function readImage(absPath: string, displayPath = absPath): Promise<ToolRe
   if (!(await resizer.validateBuffer(data))) {
     return textResult(`Image file ${displayPath} could not be decoded.`, true);
   }
-  return { content: [{ type: 'image', data: data.toString('base64'), mimeType: mime }] };
+  return {
+    content: [
+      { type: 'text', text: `Image ${displayPath} [${mime}]` },
+      { type: 'image', data: data.toString('base64'), mimeType: mime },
+    ],
+  };
 }
 
 function formatVideoTooLarge(size: number, maxBytes: number): string {
@@ -678,7 +694,13 @@ export async function ccEdit(
   const replacement = crlf ? edit.newString.replace(/\r\n/g, '\n') : edit.newString;
   const matches = countOccurrences(text, needle);
   if (matches === 0) {
-    return textResult(`String to replace not found in file.\nString: ${oldString}`, true);
+    const closest = findClosestEditMatch(text, needle);
+    return textResult(
+      closest
+        ? `String to replace not found in file.\nString: ${oldString}\n\n${closest}`
+        : `String to replace not found in file.\nString: ${oldString}`,
+      true,
+    );
   }
   if (matches > 1 && !input.replace_all) {
     return textResult(
@@ -692,7 +714,12 @@ export async function ccEdit(
   await hooks.beforeWrite(absPath);
   await fsp.writeFile(absPath, content, 'utf8');
   readState.record(absPath, (await fsp.stat(absPath)).mtimeMs);
-  return textResult(`The file ${displayPath} has been updated successfully.`);
+  const diff = formatEditDiff(text, updated);
+  return textResult(
+    diff
+      ? `The file ${displayPath} has been updated successfully.\n\nChanged lines (- old, + new):\n${diff}`
+      : `The file ${displayPath} has been updated successfully.`,
+  );
 }
 
 export interface CcNotebookEditInput {

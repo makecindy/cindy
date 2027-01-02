@@ -57,6 +57,9 @@ vi.mock('../openInSidebarFileBrowser', () => ({
   openExternalFileInSidebarFileBrowser: vi.fn(async () => undefined),
   openFileInSidebarFileBrowser: vi.fn(async () => undefined),
 }));
+vi.mock('../openBackgroundTasksTab', () => ({
+  openBackgroundTasksTab: vi.fn(async () => undefined),
+}));
 vi.mock('../openSubagentsTab', () => ({
   openSubagentsTab: vi.fn(async () => undefined),
 }));
@@ -81,6 +84,7 @@ import {
   openFileInSidebarFileBrowser,
 } from '../openInSidebarFileBrowser';
 import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from '../openInSidebarBrowser';
+import { openBackgroundTasksTab } from '../openBackgroundTasksTab';
 import { openSubagentsTab } from '../openSubagentsTab';
 import { openMediaPreview } from '../openMediaPreview';
 
@@ -321,5 +325,29 @@ describe('executeSidebarCommand', () => {
     });
     await executeSidebarCommand({ type: 'open-terminal', sessionId: 's1' }, undefined, () => current);
     expect(requestRevealSessionTab).not.toHaveBeenCalled();
+  });
+
+  it('forwards optional bash focus hints on open-background-tasks-tab and leaves legacy calls unchanged', async () => {
+    await executeSidebarCommand({
+      type: 'open-background-tasks-tab',
+      sessionId: 's1',
+      focusTaskId: 'wf-1',
+    });
+    expect(openBackgroundTasksTab).toHaveBeenLastCalledWith('s1', { focusTaskId: 'wf-1' });
+
+    await executeSidebarCommand({
+      type: 'open-background-tasks-tab',
+      sessionId: 's1',
+      focusTaskId: 'bash-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Build',
+      focusTaskCommand: 'pnpm build',
+    });
+    expect(openBackgroundTasksTab).toHaveBeenLastCalledWith('s1', {
+      focusTaskId: 'bash-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Build',
+      focusTaskCommand: 'pnpm build',
+    });
   });
 });

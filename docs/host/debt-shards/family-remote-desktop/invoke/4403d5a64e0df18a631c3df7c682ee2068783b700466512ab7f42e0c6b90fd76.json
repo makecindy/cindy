@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "remote-desktop:host-service",
+  "row": "| `remote-desktop:host-service` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}
