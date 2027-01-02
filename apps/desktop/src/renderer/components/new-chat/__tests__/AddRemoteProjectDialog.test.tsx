@@ -1160,4 +1160,138 @@ describe('remote path input autocomplete', () => {
       vi.useRealTimers();
     }
   });
+
+  it('invalidates autocomplete directory cache on blur and mode switch so updated remote entries appear', async () => {
+    vi.useFakeTimers();
+    try {
+      stubReadySshHost();
+      let remoteEntries: BrowseEntry[] = [
+        { name: 'alpha', kind: 'dir', childPath: '/srv/alpha' },
+      ];
+      mocks.listDir.mockImplementation(async (dirPath = '~'): Promise<BrowseListResult> => {
+        if (dirPath === '/srv') {
+          return { resolvedPath: '/srv', parent: '/', entries: remoteEntries };
+        }
+        return { resolvedPath: '/home/alice', parent: '/home', entries: [] };
+      });
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      mocks.listDir.mockClear();
+
+      fireEvent.change(input, { target: { value: '/srv/' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['alpha']);
+
+      remoteEntries = [
+        { name: 'alpha-v2', kind: 'dir', childPath: '/srv/alpha-v2' },
+      ];
+      fireEvent.blur(input);
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: '/srv/a' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['alpha-v2']);
+
+      remoteEntries = [
+        { name: 'alpha-v3', kind: 'dir', childPath: '/srv/alpha-v3' },
+      ];
+      await act(async () => {
+        fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabExisting' }));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' }));
+        await Promise.resolve();
+      });
+      const nextInput = screen.getByRole('textbox') as HTMLInputElement;
+      fireEvent.change(nextInput, { target: { value: '/srv/a' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['alpha-v3']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps POSIX trailing slash when autocompleting directory names containing or ending with backslashes', async () => {
+    vi.useFakeTimers();
+    try {
+      stubReadySshHost();
+      const onProjectAdded = vi.fn();
+      mocks.listDir.mockImplementation(async (dirPath = '~'): Promise<BrowseListResult> => {
+        if (dirPath === '/srv') {
+          return {
+            resolvedPath: '/srv',
+            parent: '/',
+            entries: [
+              { name: 'a\\b', kind: 'dir', childPath: '/srv/a\\b' },
+              { name: 'trail\\', kind: 'dir', childPath: '/srv/trail\\' },
+            ],
+          };
+        }
+        if (dirPath === '/srv/a\\b') {
+          return {
+            resolvedPath: '/srv/a\\b',
+            parent: '/srv',
+            entries: [{ name: 'inner', kind: 'dir', childPath: '/srv/a\\b/inner' }],
+          };
+        }
+        if (dirPath === '/srv/trail\\') {
+          return {
+            resolvedPath: '/srv/trail\\',
+            parent: '/srv',
+            entries: [{ name: 'leaf', kind: 'dir', childPath: '/srv/trail\\/leaf' }],
+          };
+        }
+        return { resolvedPath: '/home/alice', parent: '/home', entries: [] };
+      });
+      mocks.statPath.mockImplementation(async (p: string) => ({ kind: 'dir', resolvedPath: p }));
+
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+
+      fireEvent.change(input, { target: { value: '/srv/a' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Tab' });
+        await Promise.resolve();
+      });
+      expect(input.value).toBe('/srv/a\\b/');
+      expect(mocks.listDir).toHaveBeenLastCalledWith('/srv/a\\b');
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['inner']);
+
+      fireEvent.change(input, { target: { value: '/srv/tr' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Tab' });
+        await Promise.resolve();
+      });
+      expect(input.value).toBe('/srv/trail\\/');
+      expect(mocks.listDir).toHaveBeenLastCalledWith('/srv/trail\\');
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['leaf']);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+        await Promise.resolve();
+      });
+      expect(mocks.statPath).toHaveBeenLastCalledWith('/srv/trail\\/');
+      expect(onProjectAdded).toHaveBeenCalledWith({ kind: 'ssh', hostId: 'audit', path: '/srv/trail\\/' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

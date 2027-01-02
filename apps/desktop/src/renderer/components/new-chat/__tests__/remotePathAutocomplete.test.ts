@@ -87,7 +87,14 @@ describe('filterAutocompleteEntries', () => {
 describe('formatFilledAutocompletePath and restricted trailing slash normalization', () => {
   it('appends the platform-matching separator and normalizes single trailing slash only', () => {
     expect(formatFilledAutocompletePath({ name: 'cindy', kind: 'dir', childPath: '/home/u/cindy' })).toBe('/home/u/cindy/');
+    expect(formatFilledAutocompletePath({ name: 'a\\b', kind: 'dir', childPath: '/srv/a\\b' })).toBe('/srv/a\\b/');
+    expect(formatFilledAutocompletePath({ name: 'a\\', kind: 'dir', childPath: '/srv/a\\' })).toBe('/srv/a\\/');
     expect(formatFilledAutocompletePath({ name: 'cindy', kind: 'dir', childPath: 'C:\\Users\\u\\cindy' })).toBe('C:\\Users\\u\\cindy\\');
+    expect(formatFilledAutocompletePath({ name: 'app', kind: 'dir', childPath: 'D:/work/app' })).toBe('D:/work/app/');
+    expect(formatFilledAutocompletePath({ name: 'share', kind: 'dir', childPath: '\\\\nas\\share' })).toBe('\\\\nas\\share\\');
+    expect(parseRemotePathQuery('/srv/a\\b/')).toEqual({ dirPath: '/srv/a\\b', prefix: '', sep: '/', style: 'posix' });
+    expect(parseRemotePathQuery('/srv/a\\/')).toEqual({ dirPath: '/srv/a\\', prefix: '', sep: '/', style: 'posix' });
+    expect(parseRemotePathQuery('~/a\\b/')).toEqual({ dirPath: '~/a\\b', prefix: '', sep: '/', style: 'tilde' });
     expect(stripSingleTrailingSlashForRestrictedPath('/saved/src/')).toBe('/saved/src');
     expect(stripSingleTrailingSlashForRestrictedPath('/saved/src//')).toBe('/saved/src//');
     expect(stripSingleTrailingSlashForRestrictedPath('/')).toBe('/');

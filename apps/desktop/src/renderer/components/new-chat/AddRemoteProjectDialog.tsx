@@ -826,7 +826,7 @@ export function AddRemoteProjectDialog({
                   disabled={busy}
                   fullWidth
                   onValueChange={(next) => {
-                    clearAutocomplete();
+                    clearAutocomplete({ clearCache: true });
                     setMode(next);
                     if (next === 'existing') {
                       if (adapter?.selectProject) resetRoot();
@@ -874,7 +874,10 @@ export function AddRemoteProjectDialog({
                                   tone="quiet"
                                   type="button"
                                   disabled={busy}
-                                  onClick={() => setMode('browse')}
+                                  onClick={() => {
+                                    clearAutocomplete({ clearCache: true });
+                                    setMode('browse');
+                                  }}
                                 >
                                   {t('newChat.addRemoteProject.tabBrowse')}
                                 </Button>
@@ -890,7 +893,10 @@ export function AddRemoteProjectDialog({
                         </span>
                         {!choosingRoot && <button
                           type="button"
-                          onClick={() => setMode('browse')}
+                          onClick={() => {
+                            clearAutocomplete({ clearCache: true });
+                            setMode('browse');
+                          }}
                           className="text-12 font-medium underline-offset-2 hover:underline"
                           style={{ color: 'var(--text-secondary)' }}
                         >
@@ -1003,7 +1009,7 @@ export function AddRemoteProjectDialog({
                             }}
                             onBlur={() => {
                               if (isComposingRef.current) blurredDuringCompositionRef.current = true;
-                              clearAutocomplete();
+                              clearAutocomplete({ clearCache: true });
                             }}
                             onKeyDown={(e) => {
                               if (isComposingRef.current || e.nativeEvent.isComposing) return;
