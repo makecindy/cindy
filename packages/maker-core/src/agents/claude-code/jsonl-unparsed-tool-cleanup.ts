@@ -150,16 +150,16 @@ function matchesUnparsedCall(
   }
   const preceding = calls.filter((call) => call.lineIndex < lineIndex);
   if (preceding.length === 0) return false;
+  const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
   if (parentUuid !== undefined) {
     const directParent = preceding.filter((call) => call.assistantUuid === parentUuid);
     if (directParent.length > 0) {
       return directParent.every((call) => call.unparsed);
     }
-    if (preceding.some((call) => !call.unparsed)) {
+    if (scoped.some((call) => !call.unparsed)) {
       return false;
     }
   }
-  const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
   if (scoped.length === 0) return false;
   const latestLine = scoped[scoped.length - 1]!.lineIndex;
   return scoped.every((call) => call.lineIndex !== latestLine || call.unparsed);

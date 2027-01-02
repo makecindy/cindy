@@ -338,6 +338,27 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     const entries = parseLines(result.text);
     expect(entries.map((entry) => entry.uuid)).toEqual(['a_valid', 'r_b', 'r_a']);
     expect(result.text).not.toContain('__unparsedToolInput');
+
+    const crossScopeText = [
+      assistantLine('a_main_ok', [validToolUse('toolu_shared')], { parentUuid: 'u0' }),
+      assistantLine('a_sub_bad', [unparsedToolUse('toolu_shared'), validToolUse('toolu_sub_other')], {
+        parentUuid: 'sub_u0',
+        parent_tool_use_id: 'sub_parent',
+      }),
+      userLine('r_sub_other', [{ type: 'tool_result', tool_use_id: 'toolu_sub_other', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_sub_bad',
+        parent_tool_use_id: 'sub_parent',
+      }),
+      userLine('r_sub_bad', [parseFailureResult('toolu_shared')], {
+        parentUuid: 'r_sub_other',
+        parent_tool_use_id: 'sub_parent',
+      }),
+    ].join('\n');
+    const crossScope = cleanupClaudeJsonlUnparsedToolBlocksText(crossScopeText);
+    expect(crossScope.changed).toBe(true);
+    expect(crossScope.removedToolUseCount).toBe(1);
+    expect(crossScope.removedToolResultCount).toBe(1);
+    expect(parseLines(crossScope.text).map((entry) => entry.uuid)).toEqual(['a_main_ok', 'a_sub_bad', 'r_sub_other']);
   });
 
   it('keeps a malformed tail line while cleaning earlier lines', () => {
