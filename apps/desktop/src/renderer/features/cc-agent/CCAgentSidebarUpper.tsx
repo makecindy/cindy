@@ -49,6 +49,7 @@ import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { useSidebarSessionScope, useSidebarSessionStatus } from './SessionNotificationProvider';
 import { toast } from '@/lib/toast';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 import { createScheduleRunRetryConfirmation } from './sidebar/scheduleRunRetryConfirmation';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -1413,6 +1414,7 @@ function ExpandedView({
     return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPluginPageIds]);
   }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const restoredAwaitingQuestions = useRestoredAwaitingQuestions();
 
   const markAutomationSessionRunsRead = useStableCallback(
     (sessionId: string, deviceId?: string | null) => {
@@ -2231,7 +2233,7 @@ function ExpandedView({
       attentionKinds,
       urgentSessionIds: urgentSet,
     }),
-    [taskListMode, inboxDeviceLampSessions, deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision],
+    [taskListMode, inboxDeviceLampSessions, deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision, restoredAwaitingQuestions],
   );
 
   const inboxLocalUrgentSessionIds = useMemo(() => new Set(
@@ -4692,6 +4694,7 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const restoredAwaitingQuestions = useRestoredAwaitingQuestions();
   const railRunningActivityAtByRow = useSidebarRunningActivity(sortBy !== 'created');
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);

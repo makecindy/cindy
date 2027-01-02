@@ -1,15 +1,19 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { sharedTaskHostPeer, type SharedTaskOwnedItem } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
 import { OwnedSharedTasksContext } from '@/features/device-link/ownedSharedTasks';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 import { RailSharedTasksButton } from '../RailSharedTasksButton';
 import { RAIL_PANEL_CLOSE_GRACE_MS, railPanelStore } from '../railPanelStore';
 
-const state = vi.hoisted(() => ({ remote: [] as unknown[], authenticated: true, mode: 'text' }));
+const state = vi.hoisted(() => ({
+  remote: [] as unknown[], authenticated: true, mode: 'text', restored: [] as string[]
+}));
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string, args?: { count?: number }) => key + (args?.count === undefined ? '' : `:${args.count}`) }),
@@ -184,4 +188,21 @@ it('shows running and attention states on the icon', () => {
   view.rerender(rail({ running: ['ordinary'], attention: [['ordinary', 'error']] }));
   expect(icon()!.querySelector('.session-status-breathing')).toBeNull();
   expect(icon()!.childElementCount).toBe(idle);
+});
+
+it('shows the restored awaiting dot on the icon once the restored list finishes loading', async () => {
+  const original = window.electronAPI;
+  Object.assign(window, { electronAPI: { agentIsland: {
+    listRestoredAwaitingQuestions: async () => state.restored,
+  } } });
+  const Subscriber = () => { useRestoredAwaitingQuestions(); return null; };
+  try {
+    render(<>{rail()}<Subscriber /></>);
+    const idle = icon()!.childElementCount;
+    state.restored = ['hosted'];
+    await act(async () => { setDataOwnerGeneration('restored-owner'); });
+    await waitFor(() => expect(icon()!.childElementCount).toBe(idle + 1));
+  } finally {
+    Object.assign(window, { electronAPI: original });
+  }
 });
