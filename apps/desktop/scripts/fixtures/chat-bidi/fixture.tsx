@@ -51,7 +51,7 @@ const ORCA_MESSAGES = (['lead', 'worker'] as const).map((orcaSource) =>
 function Fixture({ composerOnly = false }: { composerOnly?: boolean }) {
   const [stream, setStream] = useState('...');
   const attachments = useAttachments('fixture-bidi');
-  return <main className="p-4 space-y-4" data-ui-page-subject>
+  return <main className="h-screen overflow-y-auto p-4 space-y-4" data-ui-page-subject>
     {!composerOnly && <>
     <section data-testid="user"><UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
       content={UI_MOCK_BIDI_TEXT} workingDir="" simplifiedBotConversation /></section>

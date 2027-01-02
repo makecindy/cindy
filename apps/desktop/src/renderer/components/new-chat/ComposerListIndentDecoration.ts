@@ -297,8 +297,8 @@ export function buildListIndentDecorations(
       .map(({ line, match }) => line.text.slice(0, match!.prefixLength));
     const fallbackStyle = widestListIndentValue(matchedPrefixes.map(listPrefixIndentValues));
 
+    const quoteOnly = hasFallbackLine && matchedPrefixes.every(isQuotePrefix);
     if (hasFallbackLine) {
-      const quoteOnly = matchedPrefixes.every(isQuotePrefix);
       decorations.push(
         Decoration.node(
           blockPos,
@@ -333,6 +333,7 @@ export function buildListIndentDecorations(
             Decoration.inline(contentBase + line.start, contentBase + line.end, {
               class: [
                 'composer-list-fallback-unindented',
+                !quoteOnly && /^[ \t\u3000]/.test(line.text) ? 'composer-list-prefix-indent' : '',
                 hasCjkPunctuation ? 'composer-list-cjk-punctuation-font' : '',
               ]
                 .filter(Boolean)
