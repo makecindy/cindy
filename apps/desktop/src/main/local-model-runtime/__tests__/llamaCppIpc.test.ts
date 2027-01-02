@@ -40,6 +40,7 @@ function harness() {
     resume: vi.fn(),
     dispose: vi.fn(),
     configure: vi.fn(),
+    reclaimStaging: vi.fn(),
   };
   const deps = {
     service,

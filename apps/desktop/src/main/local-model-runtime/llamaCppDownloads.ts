@@ -67,6 +67,13 @@ const log = createLogger('llamacpp-download');
 
 export type LlamaCppTransferEvents = Pick<DownloadOptions, 'onRetry' | 'onVerifying' | 'retry'>;
 
+export function isInterruptedDownload(error: unknown): boolean {
+  const source = error instanceof DownloadError ? error : (error as Error | undefined)?.cause;
+  return (
+    source instanceof DownloadError && ['NETWORK', 'HTTP_5XX', 'TIMEOUT'].includes(source.code)
+  );
+}
+
 export async function downloadLlamaCppAsset(
   asset: DownloadAsset,
   destination: string,
@@ -120,6 +127,7 @@ export async function downloadLlamaCppAsset(
       keep = true;
       throw new LlamaCppResumeReadError(error);
     }
+    keep = resume && isInterruptedDownload(error);
     throw error instanceof DownloadError ? downloadFailure(error) : error;
   } finally {
     if (!keep) await cleanupDownload(destination).catch(() => {});
