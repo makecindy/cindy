@@ -83,13 +83,19 @@ export interface RemotePluginIconCacheStore {
 
 export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, now: () => number = Date.now) {
   let inFlightUpdates = 0;
-  const runUpdate = async (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData): Promise<void> => {
+  let updateTail: Promise<void> = Promise.resolve();
+  const runUpdate = (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData): Promise<void> => {
     inFlightUpdates += 1;
-    try {
-      await store.update(mutator);
-    } finally {
-      inFlightUpdates -= 1;
-    }
+    const run = updateTail.then(() => store.update(mutator));
+    updateTail = run.then(
+      () => {
+        inFlightUpdates -= 1;
+      },
+      () => {
+        inFlightUpdates -= 1;
+      },
+    );
+    return run;
   };
   return {
     getForDevice(deviceId: string): RemotePluginIconSnapshot {

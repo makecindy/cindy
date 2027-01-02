@@ -159,4 +159,39 @@ describe('createRemotePluginIconCache', () => {
     expect(cacheAll.getForDevice('mac-2')).toEqual({ refs: [], icons: {} });
     expect(storeAll.read().icons).toEqual({});
   });
+
+  it('queues clearDevice and clearAll strictly behind an earlier putForDevice even when store.update acquires its lock asynchronously', async () => {
+    let state: RemotePluginIconCacheData = { icons: {}, deviceRefs: {} };
+    let releaseFirstLock!: () => void;
+    const firstLockGate = new Promise<void>((resolve) => {
+      releaseFirstLock = resolve;
+    });
+    let firstLockEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      firstLockEntered = resolve;
+    });
+    let calls = 0;
+    const unserializedStore = {
+      read: () => state,
+      update: async (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData) => {
+        calls += 1;
+        if (calls === 1) {
+          firstLockEntered();
+          await firstLockGate;
+        }
+        state = normalizeRemotePluginIconCacheData(mutator(state));
+      },
+    };
+    const cache = createRemotePluginIconCache(unserializedStore, () => 3_000);
+    const pendingPut = cache.putForDevice('mac-async', [refA], { [refA]: iconA });
+    await firstEntered;
+    const pendingClear = cache.clearDevice('mac-async');
+    await Promise.resolve();
+    expect(calls).toBe(1);
+    releaseFirstLock();
+    await Promise.all([pendingPut, pendingClear]);
+    expect(calls).toBe(2);
+    expect(cache.getForDevice('mac-async')).toEqual({ refs: [], icons: {} });
+    expect(state.icons).toEqual({});
+  });
 });
