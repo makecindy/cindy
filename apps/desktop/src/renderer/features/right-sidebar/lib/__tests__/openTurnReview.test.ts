@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   patchTabState: vi.fn(),
   routeSidebarCommand: vi.fn(),
   requestRightSidebarVisibility: vi.fn(),
-  captureSidebarSelection: vi.fn(() => () => true),
+  captureSidebarSelection: vi.fn<() => () => boolean>(() => () => true),
   requestRevealSessionTab: vi.fn(),
 }));
 
