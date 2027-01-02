@@ -1160,6 +1160,14 @@ process.stdin.on('end', () => process.exit(0));
       await git(child, 'reset', '--hard', 'origin/main');
       await git(child, 'reflog', 'expire', '--expire=now', '--all');
     }],
+    ['merge-autostash', 'submodule-unsupported', async (child: string) => {
+      const origin = await git(child, 'remote', 'get-url', 'origin');
+      await git(origin, 'commit', '--allow-empty', '-m', 'same tree upstream');
+      await git(child, 'fetch', 'origin');
+      await fs.writeFile(path.join(child, 'child.txt'), 'autostashed\n');
+      await git(child, 'merge', '--no-commit', '--no-ff', '--autostash', 'origin/main');
+      await git(child, 'checkout', '--', 'child.txt');
+    }],
     ['unlinked', 'submodule-unsupported', async (child: string) => {
       await fs.rm(path.join(child, '.git'));
     }],

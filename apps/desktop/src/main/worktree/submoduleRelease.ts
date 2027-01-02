@@ -11,7 +11,9 @@ const MAX_REPOSITORIES = 256;
 const MAX_REPOSITORY_DEPTH = 16;
 const MAX_EVIDENCE_COMMITS = 1_000;
 const MAX_EVIDENCE_ENTRIES = 20_000;
-const IN_PROGRESS_ENTRIES = ['worktrees', 'rebase-merge', 'rebase-apply'] as const;
+const IN_PROGRESS_ENTRIES = [
+  'worktrees', 'rebase-merge', 'rebase-apply', 'sequencer', 'MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+] as const;
 const READ_OPTS = {
   disableFsMonitor: true,
   extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
