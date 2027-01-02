@@ -6,6 +6,8 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/login/LoginPage.tsx"
   - "apps/desktop/src/main/bootstrap-electron.ts"
+  - "apps/desktop/src/main/maker-ipc/makerSendTransaction.ts"
+  - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/renderer/features/device-link/refreshRemoteSessions.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/remote-daemon/src/edge/daemonServer.ts"
@@ -51,6 +53,7 @@ Copy the code from the message and search this site, or open the [error code ref
 - **A custom MCP server fails to connect when a task starts.** Open **External tools** in desktop settings. For HTTP 401, check the configured credentials. If the connection can use OAuth and the server requests Bearer authorization, check the OAuth token or sign in again. For HTTP 5xx, try again later. For a connection failure, check the network and server URL. The hint clears after successful initialization.
 - **Remote or shared models are missing on desktop.** Open the model picker next to the message box and select the original source. Cindy retries failed reads when the connection returns. A previous model name may still appear while Cindy checks access. Select **Reload models** to try again. If the other computer is busy, you can still send a new task: Cindy keeps the message and sends it once the models load. It waits up to 2 minutes, and you can cancel. If the other computer is offline, wait for it to reconnect. If the share was removed, choose another source or ask for a new invitation.
 - **Too many relayed sessions on a shared model.** Your devices share one relay allowance for each invitation. If too many sessions are running, close any you no longer need. If you started too many sessions in a short time, try again later. You can keep using existing sessions. Update Cindy so new sessions can connect directly to the computer running them.
+- **The Cursor plugin cannot find the previous conversation.** Send your message as usual in the local desktop task. If the plugin confirms that the old session is missing, Cindy continues with a summary of the saved conversation. The summary may omit older details. The original messages remain in your task. If recovery fails, check the task history and connection before retrying to avoid sending a message twice.
 - **This computer has no usable buddy model after a handover.** Open settings from the prompt and set the default buddy model under **Providers → Smart routing**. Cindy will retry automatically.
 - **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner. With a smart model or smart provider, if your message has not reached the other computer yet, Cindy switches to another available source. If there is none, it waits and sends the message when the share is available again.
 - **A Codex task says the message may already have run.** Cindy handed the message to Codex but never got a reply, so it does not send it again and does not offer **Retry**. Check your files or commits for changes first. To run it again, copy the original message and send it as a new one, adding any attachments again.
