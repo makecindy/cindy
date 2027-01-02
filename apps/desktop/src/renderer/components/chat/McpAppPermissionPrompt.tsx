@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { localizeAutoReviewReason } from '@/lib/autoReviewReason';
 import { makerChatStore, type PendingAppPermission } from '@/lib/makerChatStore';
 import { Button } from '@/components/ui/button';
 const EMPTY: PendingAppPermission[] = [];
@@ -45,7 +46,11 @@ export function McpAppPermissionPrompt({
               {permission.mcpApp.serverId}
             </p>
             {(permission.autoReviewQuotaExhausted || permission.autoReviewReason) && (
-              <p className="text-12 text-[var(--text-secondary)]">{permission.autoReviewQuotaExhausted ? t('chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA') : permission.autoReviewReason}</p>
+              <p className="text-12 text-[var(--text-secondary)]">
+                {permission.autoReviewQuotaExhausted
+                  ? t('chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA')
+                  : permission.autoReviewReason && localizeAutoReviewReason(permission.autoReviewReason, t)}
+              </p>
             )}
             <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-12 text-[var(--text-secondary)]">
               {JSON.stringify(permission.input, null, 2)}

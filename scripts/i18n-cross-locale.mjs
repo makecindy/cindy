@@ -14,6 +14,7 @@ export const CROSS_LOCALE_KEYS = [
   'cindyMake.history.revertTaskTitle',
   'modelNames',
   'forwardedRequest',
+  'logic.autoReviewAsk',
 ];
 
 function collect(node, prefix, out) {
