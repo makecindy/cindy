@@ -80,7 +80,7 @@ vi.mock('../../maker-ipc/memoryTidyWriteActivityCore.js', () => ({
 import { ignoreAutoSyncSkill, listIgnoredAutoSyncSkills } from '../autoSyncPreferences';
 import { SkillhubAutoSyncService } from '../autoSyncService';
 import { importLocalSkill } from '../importLocalSkill';
-import { install, type SkillInstallPorts } from '../installService';
+import { cancelInstall, install, type SkillInstallPorts } from '../installService';
 import { stageIo } from '../installStage';
 import { nativeTrashStage, runNativeSkillUninstall } from '../nativeTrash';
 import { fileIdentity } from '../uninstallJournal';
@@ -943,6 +943,103 @@ describe('skillhub Windows transient rename retry', () => {
       expect(res).toMatchObject({ success: false, errorCode: 'WRITE_FAILED' });
       expect(swapAttempts).toBe(1);
       expect(fs.existsSync(finalDir)).toBe(false);
+    });
+
+    it('reports WRITE_FAILED with backup path when post-switch owner change fails to restore old dir', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const origRename = fs.promises.rename.bind(fs.promises);
+      const finalDir = path.join(TEST_HOME, '.agents', 'skills', 'mkt-post-switch-owner');
+      fs.mkdirSync(finalDir, { recursive: true });
+      fs.writeFileSync(path.join(finalDir, 'SKILL.md'), 'v1-owner-keep');
+      const zipV2 = await makeZip({ 'SKILL.md': '---\nname: mkt-post-switch-owner\ndescription: v2\n---\nv2\n' });
+
+      let currentOwner = 'user-1';
+      let backupPath = '';
+      let restoreAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === finalDir && String(to).includes('.xdt-replacing-mkt-post-switch-owner-')) {
+          backupPath = String(to);
+        }
+        if (backupPath && String(from) === backupPath && String(to) === finalDir) {
+          restoreAttempts += 1;
+          throw errnoError('EACCES');
+        }
+        const result = await origRename(from, to);
+        if (String(from).includes('.xdt-installing-mkt-post-switch-owner-') && String(to) === finalDir) {
+          currentOwner = 'user-2';
+        }
+        return result;
+      });
+
+      const ports: SkillInstallPorts = {
+        ...createInstallPorts(zipV2, 'mkt-post-switch-owner', '2.0.0'),
+        getCurrentDataOwnerId: () => currentOwner,
+      };
+      const failedEvents: Array<{ errorCode?: string; message?: string }> = [];
+      const res = await advanceFakeTimersUntilSettled(
+        install(
+          ports,
+          { name: 'mkt-post-switch-owner', installPath: finalDir, force: true },
+          (event) => {
+            if (event.phase === 'failed') failedEvents.push(event);
+          },
+        ),
+      );
+
+      expect(res).toMatchObject({ success: false, errorCode: 'WRITE_FAILED' });
+      expect(backupPath).not.toBe('');
+      if (!res.success) {
+        expect(res.message).toContain(backupPath);
+      }
+      expect(restoreAttempts).toBe(7);
+      expect(failedEvents.some((e) => e.errorCode === 'WRITE_FAILED')).toBe(true);
+      expect(failedEvents.some((e) => e.errorCode === 'CANCELLED')).toBe(false);
+      expect(fs.readFileSync(path.join(backupPath, 'SKILL.md'), 'utf8')).toBe('v1-owner-keep');
+      expect(registryMock.addInstall).not.toHaveBeenCalled();
+    });
+
+    it('reports WRITE_FAILED when pre-registry cancel fails to clean up newly created fresh install dir', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const origRm = fs.promises.rm.bind(fs.promises);
+      const finalDir = path.join(TEST_HOME, '.agents', 'skills', 'mkt-pre-reg-cancel-rm-fail');
+      const zipV1 = await makeZip({ 'SKILL.md': '---\nname: mkt-pre-reg-cancel-rm-fail\ndescription: v1\n---\nv1\n' });
+
+      const basePorts = createInstallPorts(zipV1, 'mkt-pre-reg-cancel-rm-fail', '1.0.0');
+      const ports: SkillInstallPorts = {
+        ...basePorts,
+        fetch: (async (apiPath: string, opts?: unknown) => {
+          if (apiPath.includes('/batch-detail')) {
+            cancelInstall('mkt-pre-reg-cancel-rm-fail');
+          }
+          return basePorts.fetch(apiPath, opts as never);
+        }) as SkillInstallPorts['fetch'],
+      };
+
+      let rmBlocked = false;
+      vi.spyOn(fs.promises, 'rm').mockImplementation(async (target, opts) => {
+        if (String(target) === finalDir) {
+          rmBlocked = true;
+          throw errnoError('EPERM');
+        }
+        return origRm(target, opts);
+      });
+
+      const failedEvents: Array<{ errorCode?: string; message?: string }> = [];
+      const res = await advanceFakeTimersUntilSettled(
+        install(
+          ports,
+          { name: 'mkt-pre-reg-cancel-rm-fail', installPath: finalDir },
+          (event) => {
+            if (event.phase === 'failed') failedEvents.push(event);
+          },
+        ),
+      );
+
+      expect(rmBlocked).toBe(true);
+      expect(res).toMatchObject({ success: false, errorCode: 'WRITE_FAILED' });
+      expect(failedEvents.some((e) => e.errorCode === 'WRITE_FAILED')).toBe(true);
+      expect(failedEvents.some((e) => e.errorCode === 'CANCELLED')).toBe(false);
+      expect(registryMock.addInstall).not.toHaveBeenCalled();
     });
   });
 

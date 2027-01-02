@@ -186,7 +186,7 @@ function rand(): string {
   return crypto.randomBytes(4).toString('hex');
 }
 
-async function pathEntryExists(p: string): Promise<boolean> {
+export async function pathEntryExists(p: string): Promise<boolean> {
   try {
     await fs.promises.lstat(p);
     return true;
@@ -580,13 +580,14 @@ export async function install(
   const signal = transaction ? AbortSignal.any([ac.signal, transaction.signal]) : ac.signal;
   inflight.set(p.name, ac);
 
+  const isAborted = (): boolean =>
+    signal.aborted ||
+    (remoteGuard !== undefined && !remoteGuard.current()) ||
+    !ports.canUseSkillHubCloud() ||
+    ports.getCurrentDataOwnerId() !== installOwnerId;
+
   const checkAbort = (): boolean => {
-    if (
-      signal.aborted ||
-      (remoteGuard !== undefined && !remoteGuard.current()) ||
-      !ports.canUseSkillHubCloud() ||
-      ports.getCurrentDataOwnerId() !== installOwnerId
-    ) {
+    if (isAborted()) {
       ac.abort();
       onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
       return true;
@@ -806,6 +807,42 @@ export async function install(
       }
       return true;
     };
+    const failRollbackResult = (restoreErr: unknown, cancelled: boolean): InstallResult => {
+      const reason = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+      let message: string;
+      if (rollbackState.backupDir) {
+        const backupHint = !reason.includes(rollbackState.backupDir)
+          ? `；旧版本备份保留在 ${rollbackState.backupDir}`
+          : '';
+        message = cancelled
+          ? `安装已取消，但旧目录未能还原：${reason}${backupHint}`
+          : `安装失败，且旧目录未能还原：${reason}${backupHint}`;
+      } else {
+        message = cancelled
+          ? `安装已取消，但新目录清理失败：${reason}`
+          : `安装失败，且新目录清理失败：${reason}`;
+      }
+      onProgress({ phase: 'failed', name: p.name, errorCode: 'WRITE_FAILED', message });
+      return { success: false, errorCode: 'WRITE_FAILED', message };
+    };
+    const abortAndRollbackAfterSwitch = async (logLabel: string, cleanStaging = false): Promise<InstallResult> => {
+      ac.abort();
+      let rollbackErr: unknown = null;
+      try {
+        await rollbackFinalSwitch(finalDir, rollbackState);
+      } catch (err) {
+        rollbackErr = err;
+        log.error(`[skillInstall] ${logLabel}:`, err);
+      }
+      if (cleanStaging) {
+        await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      }
+      if (rollbackErr) {
+        return failRollbackResult(rollbackErr, true);
+      }
+      onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
+      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    };
     try {
       if (await pathExists(finalDir)) {
         const replaceDir = path.join(switchParentDir, `.xdt-replacing-${p.name}-${rand()}`);
@@ -843,21 +880,11 @@ export async function install(
     } catch (err) {
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (restoreError) {
-        const restoreReason = restoreError instanceof Error ? restoreError.message : String(restoreError);
-        const backupHint =
-          rollbackState.backupDir && !restoreReason.includes(rollbackState.backupDir)
-            ? `；旧版本备份保留在 ${rollbackState.backupDir}`
-            : '';
-        const message = cancelledDuringSwitch
-          ? `安装已取消，但旧目录未能还原：${restoreReason}${backupHint}`
-          : `安装失败，且旧目录未能还原：${restoreReason}${backupHint}`;
-        onProgress({ phase: 'failed', name: p.name, errorCode: 'WRITE_FAILED', message });
-        return { success: false, errorCode: 'WRITE_FAILED', message };
+        return failRollbackResult(restoreError, cancelledDuringSwitch);
       }
       if (cancelledDuringSwitch && err instanceof TransientRetryAbortedError && !(err instanceof TransientRetrySourceChangedError)) {
-        if (!checkAbort()) {
-          onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
-        }
+        ac.abort();
+        onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
         return { success: false, errorCode: 'CANCELLED', message: '已取消' };
       }
       const prefix = hadBackup ? '安装失败，已尝试恢复旧目录' : '安装失败';
@@ -866,20 +893,13 @@ export async function install(
       return { success: false, errorCode: 'WRITE_FAILED', message };
     }
 
-    if (checkAbort()) {
-      await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
-        log.error('[skillInstall] rollback after owner change failed:', rollbackErr);
-      });
-      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    if (isAborted()) {
+      return abortAndRollbackAfterSwitch('rollback after owner change failed', true);
     }
 
     onProgress({ phase: 'registering', name: p.name });
-    if (checkAbort()) {
-      await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
-        log.error('[skillInstall] rollback before registry commit failed:', rollbackErr);
-      });
-      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    if (isAborted()) {
+      return abortAndRollbackAfterSwitch('rollback before registry commit failed');
     }
 
     let authorId = await marketAuthor(ports, p, signal);
@@ -914,11 +934,8 @@ export async function install(
     const nextAutoSynced =
       p.autoSync === true ? true : existingRegistryEntry ? existingRegistryEntry.autoSynced : false;
 
-    if (checkAbort()) {
-      await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
-        log.error('[skillInstall] rollback before registry metadata commit failed:', rollbackErr);
-      });
-      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    if (isAborted()) {
+      return abortAndRollbackAfterSwitch('rollback before registry metadata commit failed');
     }
 
     let logicalRegistryWritten = false;
