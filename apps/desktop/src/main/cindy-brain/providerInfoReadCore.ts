@@ -44,6 +44,7 @@ export interface ProviderInfoPorts {
   overview(): ProviderInfoOverview | null;
   shares: ProviderInfoShares | null;
   listProviders(): Promise<readonly ProviderView[]>;
+  connection?(provider: ProviderView): Awaitable<boolean | null>;
   pluginEngines(): readonly PluginEngineView[];
   savedCapacity: boolean;
   payAsYouGo(accountId: string): boolean;
@@ -61,6 +62,7 @@ export interface ProviderInfoPorts {
 export const PROVIDER_INFO_READ_NOTES = {
   shared: '桌面和 Host 共用这份线路、账号和计费判断，两端只提供各自的只读来源。',
   readOnly: '所有来源只读缓存或本地记录。这里不登录、不联网、不刷新，也不写盘。',
+  connection: '供应商列表的「未连接」分不清是已退出还是还没读过。提供 connection 的一端可以返回 null，整条回答就是未知。',
   missing: '某端没有的来源返回 null。结果保留为未知或不可用，不猜测、不改用别的账号。',
 } as const;
 
@@ -257,7 +259,9 @@ export async function readProviderInfo(
   const providers = await ports.listProviders();
   const provider = providers.find(item => item.id === route.providerId);
   if (!provider) return null;
-  const connected = provider.connected && !provider.suspended && !provider.removed;
+  const connected = !provider.suspended && !provider.removed
+    && (ports.connection ? await ports.connection(provider) : provider.connected);
+  if (connected === null) return { ...unknown(topology), ...resolvedModel };
   const ref = resolveSubscriptionPoolProvider(route.providerId);
   const routedAccount = route.accountId ?? (query.sessionId && row?.providerId === route.providerId
     ? ports.boundAccount(query.sessionId, route.providerId) : undefined)

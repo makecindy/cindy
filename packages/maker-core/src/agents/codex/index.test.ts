@@ -1,4 +1,5 @@
 import { AppServerClient, AppServerRequestTimeoutError, AppServerResponseError } from './app-server/client.js';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -55,6 +56,8 @@ import {
   type SendOptions,
   type StartSessionOptions,
   type TurnPermissionPolicy,
+  REPORT_UNKNOWN_TURN_OUTCOME,
+  TurnOutcomeUnknownError,
 } from '../base-agent.js';
 import type { AuthAdapter } from '../../interfaces/auth-adapter.js';
 import { ACCOUNT_PROVIDER_ID, CODEX_AUTH_ADAPTER_ENTRY_INPUTS, CODEX_AUTH_ADAPTER_INPUTS_BY_PATH } from './__tests__/authAdapterEntryInputs.js';
@@ -9084,6 +9087,68 @@ describe('CodexAgent fast mode service tier', () => {
       expect.objectContaining({ inputTokens: 20, outputTokens: 10, priceVariant: 'standard' }),
     ]);
     await handle.close();
+  });
+
+  it.each([
+    { name: 'written and timed out', written: true, unknown: true },
+    { name: 'explicitly refused', written: false, unknown: false },
+    { name: 'never requested', written: true, requested: false, unknown: false },
+    { name: 'stopped by signal', written: true, stop: 'signal', unknown: false },
+    { name: 'stopped by abort', written: true, stop: 'abort', unknown: false },
+    { name: 'force-retired after the write', written: true, retire: 'force', unknown: true },
+    { name: 'force-retired before the write', written: false, retire: 'force', unknown: false },
+    { name: 'transport lost after the write', written: true, retire: 'transport', unknown: true },
+    { name: 'started, then timed out', written: true, started: true, unknown: true },
+    { name: 'started, then force-retired', written: true, started: true, retire: 'force', unknown: true },
+    { name: 'started, then transport lost', written: true, started: true, retire: 'transport', unknown: true },
+    { name: 'timed out, then force-retired', written: true, late: 'force', unknown: true },
+    { name: 'timed out, then transport lost', written: true, late: 'transport', unknown: true },
+    { name: 'started and timed out, then force-retired', written: true, started: true, late: 'force', unknown: true },
+    { name: 'started and timed out, then transport lost', written: true, started: true, late: 'transport', unknown: true },
+  ])('reports the outcome of turn/start once: $name', async ({ written, requested = true, started, stop, retire, late, unknown }) => {
+    const agent = new CodexAgent(createDeps());
+    const start = deferred<unknown>();
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? start.promise : undefined);
+    const handle = await agent.startSession({ sessionId: 'session-turn-outcome', model: 'gpt-5.4', workingDir: '/repo' });
+    const events: AgentEvent[] = [];
+    const streamEnded = (async () => { for await (const event of handle.events()) events.push(event); })();
+    const stopper = new AbortController();
+    const sent = handle.send({ type: 'user', content: 'work' }, {
+      signal: stopper.signal, throwOnStartFailure: true, ...(requested ? { [REPORT_UNKNOWN_TURN_OUTCOME]: true as const } : {}),
+    }).then(() => undefined, (error: unknown) => error);
+    const call = () => host.request.mock.calls.find(([method]) => method === Method.TurnStart);
+    await waitForExpectation(() => expect(call()).toBeDefined());
+    const delivery = (call()![2] as { delivery?: { awaitingReply: boolean } }).delivery;
+    expect(delivery).toEqual(requested ? { awaitingReply: false } : undefined);
+    if (delivery) delivery.awaitingReply = written;
+    if (stop === 'signal') stopper.abort();
+    if (stop === 'abort') await handle.abort();
+    const loseHost = (kind?: string) => {
+      if (kind === 'force') host.getThreadHandlers()!.hostForcedRetire!({ reason: 'host exited' });
+      if (kind === 'transport') host.getThreadHandlers()!.error!({
+        threadId: 'start-thread-id', turnId: '', willRetry: false, scope: 'transport', error: { message: 'host exited' },
+      });
+    };
+    if (started) host.getThreadHandlers()!.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-lost', status: 'inProgress' } } as never);
+    loseHost(retire);
+    start.reject(new Error('codex app-server turn/start timed out after 60000ms: 429 usage limit, network error'));
+    const failure = await sent;
+    loseHost(late);
+    expect(handle.isTurnRunning!()).toBe(false);
+    await handle.close();
+    await streamEnded;
+
+    const errors = events.filter(event => event.type === 'error');
+    if (!unknown) {
+      expect(failure).not.toBeInstanceOf(TurnOutcomeUnknownError);
+      for (const event of errors) expect(event.data).not.toHaveProperty('reason', TURN_OUTCOME_UNKNOWN_REASON);
+      return;
+    }
+    expect(failure).toBeInstanceOf(TurnOutcomeUnknownError);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.data).toMatchObject({
+      isTerminal: true, message: TURN_OUTCOME_UNKNOWN_MESSAGE, reason: TURN_OUTCOME_UNKNOWN_REASON,
+    });
   });
 
   it('calibrates the accepted tier before replaying buffered usage notifications', async () => {

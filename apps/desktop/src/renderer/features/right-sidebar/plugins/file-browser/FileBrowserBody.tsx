@@ -637,6 +637,7 @@ function FileBrowserBodyWithWorkdir({
                 sessionId={externalFile ? undefined : ctx.sessionId}
                 relPath={activeRelPath}
                 content={activeContent}
+                videoStream={externalFile ? undefined : fileContent.videoStream}
                 jumpQuery={pendingJump?.query}
                 jumpLine={pendingJump?.line}
                 onSearchJumpConsumed={() => setSearchJump(null)}

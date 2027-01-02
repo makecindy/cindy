@@ -17,6 +17,7 @@ import { stopServiceCommands } from '../../../remote-daemon/src/service/serviceM
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { createHostRemoteDesktop } from '../device-link/remoteDesktopCore.js';
 import { onHostMainWindowConnected } from '../ipc/document-lifetime.js';
+import type { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { isHostRemoteDaemonOptIn } from '../remote-daemon-bridge.js';
 
 type Realm = 'cn' | 'global';
@@ -39,6 +40,7 @@ export interface HostRemoteDesktopSources {
   readonly settled: boolean;
   readonly signedIn: SignedIn | null;
   readonly leaving: SignedIn | null;
+  readonly platformClient: Pick<ReturnType<typeof createPlatformClientBridge>, 'captureUnlockWindow'> | null;
   request: ServerRequest;
   fetch: typeof fetch;
   activityChanged(): void;
@@ -122,6 +124,7 @@ export function assembleHostRemoteDesktop(sources: HostRemoteDesktopSources) {
         { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
       ));
     },
+    unlockWindow: () => sources.platformClient?.captureUnlockWindow() ?? null,
     stopCommands: stopServiceCommands,
     activityChanged: () => sources.activityChanged(),
     permissionsNeeded: () => sources.permissionsNeeded(),

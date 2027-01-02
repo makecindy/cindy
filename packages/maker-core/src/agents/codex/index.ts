@@ -53,6 +53,8 @@ import {
   AgentStartupCleanupPendingError,
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchRejectedError,
+  TurnOutcomeUnknownError,
+  REPORT_UNKNOWN_TURN_OUTCOME,
   type AgentSessionHandle,
   type AppliedRemoteRuntimeSelection,
   type RemoteRuntimeAxes,
@@ -172,6 +174,7 @@ import {
 } from '../shared/overload-error.js';
 import { isRemoteCompactEncryptedContentError } from '../shared/remote-compact-encrypted-error.js';
 import { listCodexModels } from './app-server/list-models.js';
+import type { RequestDelivery } from './app-server/transport.js';
 import { buildCodexEnv } from './env-builder.js';
 import { codexCommandRustLogExclusion } from './app-server/response-timing.js';
 import type { CodexErrorInfo } from './app-server/protocol.js';
@@ -291,6 +294,8 @@ import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
+  TURN_OUTCOME_UNKNOWN_MESSAGE,
+  TURN_OUTCOME_UNKNOWN_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { codexCompactProxyLimit, codexLocalRequestBodyLimitReceipt } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
@@ -5070,7 +5075,7 @@ assertRouteCurrent();
         this.deps.isCodexAccountProvider?.(activeTurnProviderId) ? 'oauth-bearer' :
           resolveAgentCredentialMode({ agentKind: 'codex', providerId: activeTurnProviderId, model: activeTurnModel }) ?? sessionCredentialMode) ?? null,
     });
-    const inFlightStarts = new Map<number, {
+    type InFlightStart = {
       usageRoute: UsageRoute;
       quarantined: boolean;
       terminalSettled: boolean;
@@ -5079,8 +5084,22 @@ assertRouteCurrent();
       serviceTier?: ServiceTier | null;
       sendGen: number;
       startedAtMs: number;
-    }>();
+      stopSignal?: AbortSignal;
+      stopped?: boolean;
+      delivery?: RequestDelivery;
+      outcomeUnknown?: boolean;
+    };
+    const inFlightStarts = new Map<number, InFlightStart>();
+    const isStartOutcomeUnknown = (entry: InFlightStart): boolean =>
+      entry.outcomeUnknown ||= Boolean(
+        entry.delivery?.awaitingReply && !entry.terminalSettled && !entry.stopped && !entry.stopSignal?.aborted,
+      );
+    const settleUnknownStarts = (): { message: string; reason: string } | undefined =>
+      [...inFlightStarts.values()].filter(isStartOutcomeUnknown).length > 0
+        ? { message: TURN_OUTCOME_UNKNOWN_MESSAGE, reason: TURN_OUTCOME_UNKNOWN_REASON }
+        : undefined;
     let turnStartSeq = 0;
+    let unknownOutcomeReported = false;
     let sendGeneration = 0;
     let reviewGeneration: number | undefined;
     let threadProcess: object | undefined;
@@ -5092,6 +5111,7 @@ assertRouteCurrent();
       serviceTier?: ServiceTier | null,
     ): number => {
       const seq = ++turnStartSeq;
+      unknownOutcomeReported = false;
       inFlightStarts.set(seq, {
         usageRoute: activeUsageRoute(),
         quarantined: false,
@@ -13242,6 +13262,7 @@ assertRouteCurrent();
         }
         discardYieldContinuationClaims('app-server force-retired');
 
+        const unknownOutcome = settleUnknownStarts();
         markInFlightStartsTerminallySettled();
         quarantineAllInFlightStarts();
         discardOverloadRetry('app-server force-retired');
@@ -13276,6 +13297,7 @@ assertRouteCurrent();
             isTerminal: true,
             willRetry: false,
             reason: 'app-server-force-retired',
+            ...unknownOutcome,
             ...(retiredUnsettledUsage ? { usage: retiredUnsettledUsage } : {}),
           },
           source: 'codex',
@@ -14113,7 +14135,9 @@ assertRouteCurrent();
             }
           }
         }
+        if (isTerminalError && isTransportError && settleUnknownStarts()) return;
         if (isTerminalError && isTransportError && !targetsCurrentTurn) {
+          if (unknownOutcomeReported) return;
           translateErrorNotification(effectiveParams, eventQueue, { rt: translatorRt, log });
           return;
         }
@@ -14499,6 +14523,7 @@ assertRouteCurrent();
       },
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
+        const stopSignal = sendOpts?.signal;
         const admission = subscriptionDispatch();
         if (admission) sendOpts = {
           ...sendOpts,
@@ -14991,6 +15016,17 @@ assertRouteCurrent();
           capabilitySelectionText,
           turnParams.serviceTier,
         );
+        const trackStartDelivery = (): { delivery: RequestDelivery } | undefined => {
+          const entry = inFlightStarts.get(initialStartSeq);
+          if (!entry || !sendOpts?.[REPORT_UNKNOWN_TURN_OUTCOME] || opts.remoteHostId || hostedGuest || review) return undefined;
+          const delivery = { awaitingReply: false };
+          Object.assign(entry, { stopSignal, delivery });
+          return { delivery };
+        };
+        const ownStartOutcomeUnknown = (): boolean => {
+          const entry = inFlightStarts.get(initialStartSeq);
+          return entry !== undefined && isStartOutcomeUnknown(entry);
+        };
         let receiptTurn: string | undefined;
         const nativeReceipt = review ? Promise.withResolvers<boolean>() : undefined;
         const earlyReceipts = new Map<string, boolean>();
@@ -15012,6 +15048,7 @@ assertRouteCurrent();
         }
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
+        let initialStartOutcomeUnknown = false;
         let initialStartReconciledByStoppedGate = false;
         let hadActivePlanBeforeFinally = false;
         let initialStartTransportGen = transportDisconnectGeneration;
@@ -15022,6 +15059,7 @@ assertRouteCurrent();
           if (turnStartsInPlanMode) planDispatchSnapshot = notePlanModeTurnDispatched();
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
             ...criticalThreadRpcOptions(Method.TurnStart),
+            ...trackStartDelivery(),
             ...(admission && { beforeDispatch: admission.beforeDispatch }),
             ...(review && { existingProcess: originalProcess, beforeDispatch: (process: object) => {
               admission?.beforeDispatch();
@@ -15059,7 +15097,7 @@ assertRouteCurrent();
           if (isLocalAcceptBoundaryError(e)) {
             throw e;
           }
-          if (!review && /thread not found/i.test(String(e))) {
+          if (!review && !ownStartOutcomeUnknown() && /thread not found/i.test(String(e))) {
             log.info('turn/start hit "thread not found" — daemon likely restarted, attempting thread/resume + retry', {
               threadId,
             });
@@ -15143,6 +15181,7 @@ assertRouteCurrent();
               }
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
+                ...trackStartDelivery(),
                 ...(admission && { beforeDispatch: admission.beforeDispatch }),
               });
               initialStartResp = resp;
@@ -15178,6 +15217,7 @@ assertRouteCurrent();
         } finally {
           const initialStartEntry = inFlightStarts.get(initialStartSeq);
           initialStartSettledByCancel = initialStartEntry?.terminalSettled === true;
+          initialStartOutcomeUnknown = ownStartOutcomeUnknown();
           if (
             !initialStartSettledOk
             && overloadRetry?.sendGen === mySendGen
@@ -15234,9 +15274,12 @@ assertRouteCurrent();
               threadId,
             });
           } else if (yieldAttempt == null && !internalOpts?.[CODEX_INTERACTION_CONTINUATION]) {
+            unknownOutcomeReported = initialStartOutcomeUnknown;
             eventQueue.push({
               type: 'error',
-              data: { message: `turn/start failed: ${String(finalErr)}`, isTerminal: true },
+              data: initialStartOutcomeUnknown
+                ? { message: TURN_OUTCOME_UNKNOWN_MESSAGE, reason: TURN_OUTCOME_UNKNOWN_REASON, isTerminal: true }
+                : { message: `turn/start failed: ${String(finalErr)}`, isTerminal: true },
               source: 'codex',
             });
             eventQueue.push({
@@ -15246,6 +15289,7 @@ assertRouteCurrent();
             });
           }
           if (sendOpts?.throwOnStartFailure) {
+            if (initialStartOutcomeUnknown) throw new TurnOutcomeUnknownError();
             throw new Error(`Codex turn/start failed: ${String(finalErr)}`);
           }
         }
@@ -15493,6 +15537,7 @@ assertRouteCurrent();
       },
 
       async abort() {
+        for (const entry of inFlightStarts.values()) entry.stopped = true;
         const pendingHelperRecovery = mcpRecoveryPending;
         mcpRecoveryAbort?.abort();
         if (pendingHelperRecovery) await pendingHelperRecovery.catch(() => {});

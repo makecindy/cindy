@@ -8,6 +8,21 @@ export const HANDOVER_SWITCH_REQUIRES_BETA = true;
 
 const ARGUMENT = '--handover-to-host';
 
+export function isMacOutsideApplicationsFolder(input: {
+  platform: NodeJS.Platform;
+  packaged: boolean;
+  isolated?: boolean;
+  inApplicationsFolder?: () => boolean;
+}): boolean {
+  if (input.platform !== 'darwin' || !input.packaged || input.isolated) return false;
+  if (typeof input.inApplicationsFolder !== 'function') return false;
+  try {
+    return !input.inApplicationsFolder();
+  } catch {
+    return false;
+  }
+}
+
 function readSaved(file: string): { enabled?: boolean; failed: boolean } {
   try {
     const text = readAtomicFileSync(file, { repair: false });
@@ -35,6 +50,7 @@ export function createHandoverSwitch(input: {
   region: string;
   argv: string[];
   started: () => boolean;
+  outsideApplications?: () => boolean;
   beta?: () => boolean;
 }) {
   const { packaged } = input;
@@ -58,6 +74,7 @@ export function createHandoverSwitch(input: {
     beta,
     chosen: () => readSaved(file).enabled === true,
     started: () => input.started(),
+    outsideApplications: () => input.outsideApplications?.() === true,
     withdrawn: () => withdrawn,
     failed: () => readSaved(file).failed,
     choose(enabled: boolean) {

@@ -52,6 +52,7 @@ interface RuntimeSetModelActiveSession {
   agentKind: EngineKind;
   remoteHostId?: string | null;
   isTurnRunning?: () => boolean;
+  isCompacting?: () => boolean;
 }
 
 export interface RuntimeSetModelMaker {

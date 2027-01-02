@@ -1032,12 +1032,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
-      const supportsV3 = FEISHU_CHAT_SETTINGS.every(channel => {
-        const extended = findHostIpcEntry(`${channel}:v3`);
+      const version = ['v4', 'v3'].find(version => FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:${version}`);
         return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
-      });
-      if (supportsV3) {
-        entry = findHostIpcEntry(`${entry.channel}:v3`)!;
+      }));
+      if (version !== 'v4' && entry.channel === 'maker:im-chat-settings:set'
+        && args[2] && typeof args[2] === 'object' && 'inheritedEffort' in args[2]) {
+        throw unsupported(findHostIpcEntry(`${entry.channel}:v4`) ?? entry);
+      }
+      if (version) {
+        entry = findHostIpcEntry(`${entry.channel}:${version}`)!;
       } else {
         const usesConnectionId =
           (entry.channel === 'maker:im-chat-settings:list' && args[1] && typeof args[1] === 'object'
