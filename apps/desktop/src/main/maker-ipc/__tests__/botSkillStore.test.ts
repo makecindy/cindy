@@ -657,14 +657,21 @@ describe('atomic SKILL.md writes', () => {
       await fs.mkdir(skillDir, { recursive: true });
       const skillPath = path.join(skillDir, 'SKILL.md');
       const sharedPath = path.join(skillDir, 'shared-source.md');
-      await fs.writeFile(sharedPath, '# Legacy\nhello from shared\n', 'utf8');
+      await fs.writeFile(
+        sharedPath,
+        '---\nname: Shared\ndescription: legacy skill\nupdatedAt: 2026-01-01T00:00:00.000Z\n---\nhello from shared\n',
+        'utf8',
+      );
       await fs.link(sharedPath, skillPath);
       const beforeIno = (await fs.stat(skillPath, { bigint: true })).ino;
 
       await readBotSkill(dir, 'bot_a', 'shared');
+      const migrated = await fs.readFile(sharedPath, 'utf8');
+      expect(migrated).toContain('metadata:');
+      expect(migrated).toContain('displayName: "Shared"');
       expect((await fs.stat(skillPath, { bigint: true })).ino).toBe(beforeIno);
       expect((await fs.stat(sharedPath, { bigint: true })).ino).toBe(beforeIno);
-      expect(await fs.readFile(sharedPath, 'utf8')).toBe(await fs.readFile(skillPath, 'utf8'));
+      expect(migrated).toBe(await fs.readFile(skillPath, 'utf8'));
 
       await saveBotSkillSource(dir, 'bot_a', 'shared', '---\nname: shared\ndescription: updated\n---\nsynced\n');
       expect((await fs.stat(skillPath, { bigint: true })).ino).toBe(beforeIno);
@@ -713,6 +720,78 @@ describe('atomic SKILL.md writes', () => {
       expect((await fs.lstat(linkPath)).isSymbolicLink()).toBe(true);
       await expect(fs.access(missingParent)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects saving over a read-only (0444) SKILL.md and preserves content and mode', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-readonly-'));
+    try {
+      const first = await saveBotSkill(dir, 'bot_a', {
+        slug: 'readonly',
+        name: 'Readonly',
+        description: 'first',
+        body: 'locked',
+      });
+      const original = await fs.readFile(first.record.filePath, 'utf8');
+      await fs.chmod(first.record.filePath, 0o444);
+
+      await expect(saveBotSkill(dir, 'bot_a', {
+        slug: 'readonly',
+        name: 'Readonly',
+        description: 'second',
+        body: 'should fail',
+      })).rejects.toMatchObject({ code: 'EACCES' });
+
+      expect(await fs.readFile(first.record.filePath, 'utf8')).toBe(original);
+      expect((await fs.stat(first.record.filePath)).mode & 0o777).toBe(0o444);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects migrating a read-only (0444) legacy SKILL.md on read and preserves content and mode', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-readonly-migrate-'));
+    try {
+      const skillDir = path.join(botSkillsDir(dir, 'bot_a'), 'ro-legacy');
+      await fs.mkdir(skillDir, { recursive: true });
+      const filePath = path.join(skillDir, 'SKILL.md');
+      const legacy = '---\nname: RoLegacy\ndescription: locked legacy\nupdatedAt: 2026-01-01T00:00:00.000Z\n---\nlocked body\n';
+      await fs.writeFile(filePath, legacy, 'utf8');
+      await fs.chmod(filePath, 0o444);
+
+      await expect(readBotSkill(dir, 'bot_a', 'ro-legacy')).rejects.toMatchObject({ code: 'EACCES' });
+
+      expect(await fs.readFile(filePath, 'utf8')).toBe(legacy);
+      expect((await fs.stat(filePath)).mode & 0o777).toBe(0o444);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to replace a symlink targeting a non-regular socket file', async () => {
+    if (process.platform === 'win32') return;
+    const net = await import('node:net');
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-sock-'));
+    const sockPath = path.join(dir, 'dummy.sock');
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+    try {
+      const skillDir = path.join(botSkillsDir(dir, 'bot_a'), 'sockskill');
+      await fs.mkdir(skillDir, { recursive: true });
+      const linkPath = path.join(skillDir, 'SKILL.md');
+      await fs.symlink(sockPath, linkPath);
+
+      await expect(
+        saveBotSkillSource(dir, 'bot_a', 'sockskill', '---\nname: sock\ndescription: bad\n---\nno\n'),
+      ).rejects.toThrow();
+
+      expect((await fs.lstat(linkPath)).isSymbolicLink()).toBe(true);
+      expect((await fs.lstat(sockPath)).isSocket()).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

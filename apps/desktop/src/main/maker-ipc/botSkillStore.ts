@@ -227,7 +227,7 @@ async function writeSkillFileAtomic(filePath: string, content: string): Promise<
     }
     if (!writeInPlace) {
       const targetStat = await fs.stat(target);
-      if (targetStat.nlink > 1) {
+      if (!targetStat.isFile() || targetStat.nlink > 1) {
         writeInPlace = true;
       } else {
         existingMode = targetStat.mode & 0o777;
@@ -239,6 +239,9 @@ async function writeSkillFileAtomic(filePath: string, content: string): Promise<
   if (writeInPlace) {
     await fs.writeFile(target, content, 'utf8');
     return;
+  }
+  if (existingMode !== undefined) {
+    await fs.access(target, fs.constants.W_OK);
   }
   const temporary = path.join(path.dirname(target), `.skill-${randomUUID()}.tmp`);
   try {
