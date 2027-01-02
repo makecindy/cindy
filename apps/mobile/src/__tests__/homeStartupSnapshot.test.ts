@@ -175,7 +175,7 @@ async function boot(
     invalidateOfflineScheduleIndexFailureFor: noop, reconcileHomeDeviceSyncScope: noop, markHomeScheduleIndexDirty: noop,
     requestHomeFullReload: noop, updateDeviceConnectionState: noop, setRefreshing: noop, setDevices: noop,
     setCompleteRosterRoute, setLastSyncedAt: noop, setHomeDirectoryRetryAttempt: noop, setDirectoryAuthoritative: noop,
-    setDeviceRosterState: noop, setDeviceConnectionStates: noop, setDisplayOrderSeed, hydrateRemoteProjectAliases,
+    setCacheRestorePending: vi.fn(), setDeviceRosterState: noop, setDeviceConnectionStates: noop, setDisplayOrderSeed, hydrateRemoteProjectAliases,
     collectHomeListSnapshot, restoreSessionScheduleIndexEntries,
     setScheduleIndex: (update: (current: ScheduleIndex) => ScheduleIndex) =>
       getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, update(readScheduleIndex())),
@@ -418,6 +418,20 @@ it.each(['partial', 'stale', 'non-account'])('uses the first complete directory 
   app.finish();
   await advance();
   expect(app.readDeviceList).toHaveBeenCalledTimes(2);
+  await checkRows(['new-a', 'old-b']);
+});
+
+it('retains a staged snapshot when the retry starts after a partial sync finishes', async () => {
+  const app = await boot(true, {}, { rosterVersion: 1 });
+  app.readDeviceList.mockResolvedValueOnce({ ...app.directory, partial: true });
+  app.deliver();
+  app.finish();
+  await advance();
+  expect(app.bindings.syncInFlightRef.current).toBeNull();
+  expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(true);
+  await app.loadHome();
+  await advance();
+  expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(false);
   await checkRows(['new-a', 'old-b']);
 });
 

@@ -883,6 +883,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [homeAppActive, setHomeAppActive] = useState(() => getEffectiveAppState() === 'active');
   const [homeAppBackgrounded, setHomeAppBackgrounded] = useState(() => getEffectiveAppState() === 'background');
   const displayOrderScopeRef = useRef('');
+  const [cacheRestorePending, setCacheRestorePending] = useState(false);
   const [displayOrderSeed, setDisplayOrderSeed] = useState<HomeDisplayOrder | null>(null);
   const [displayOrderRevision, setDisplayOrderRevision] = useRetainedHomeState(viewSession, 'displayOrderRevision', 0);
   const resetDisplayOrder = useCallback(() => setDisplayOrderRevision(value => value + 1), [setDisplayOrderRevision]);
@@ -1180,6 +1181,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     syncQueuedRef.current = null;
     lastCompleteCacheDirectoryRef.current = null;
     homeCacheDirectoryRef.current = 'waiting';
+    setCacheRestorePending(false);
     pendingHomeCacheRestoreRef.current = null;
     devicesRef.current = [];
     homeSyncTargetDeviceIdsRef.current.clear();
@@ -2127,11 +2129,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const directory = homeCacheDirectoryRef.current;
       const allowed = new Map<string, string>();
       if (late) {
-        if (syncInFlightRef.current || directory === 'waiting') {
+        if (syncInFlightRef.current || directory === 'waiting' || directory === null) {
+          setCacheRestorePending(true);
           pendingHomeCacheRestoreRef.current = () => applySnapshot(snapshot, true);
           return;
         }
-        if (!directory || deviceRosterStateRef.current !== 'complete'
+        setCacheRestorePending(false);
+        if (deviceRosterStateRef.current !== 'complete'
           || !homeDeviceRosterPublisher.canPublish(expectedAccountGeneration, HOME_LIST_SUBSCRIPTION_OWNER,
             deviceRosterStateRef.current, devicesRef.current.length).publishIdentity
           || observeDirectoryBudgetExpiry(directoryBudgetRef.current)) return;
@@ -3571,6 +3575,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     revision: displayOrderRevision,
     ready: homeListCacheHydrated && homeViewPreferencesHydrated && deviceIdentityCacheReady,
     settled: lastSyncedAt !== null,
+    cacheRestorePending,
     visible: screenFocused && active && homeAppActive,
     session: viewSession,
     seed: displayOrderSeed,

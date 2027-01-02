@@ -22,7 +22,7 @@ function setup(seed: HomeDisplayOrder | null = null) {
   const node = document.createElement('div');
   root = createRoot(node);
   let result: HomeSection[] = [];
-  let input = { collapsedGroups: [] as string[], sections: projects('a', 'b'), scope: 'all', revision: 0, ready: true, settled: false, visible: true,
+  let input = { collapsedGroups: [] as string[], sections: projects('a', 'b'), scope: 'all', revision: 0, ready: true, settled: false, cacheRestorePending: false, visible: true,
     session: new HomeViewSession(), seed, onCommit: vi.fn() };
   function View() { result = useStableHomeSections(input); return null; }
   const render = (patch: Partial<typeof input> = {}) => { input = { ...input, ...patch }; act(() => root.render(<View />)); };
@@ -57,6 +57,20 @@ describe('Home display order during incremental loading', () => {
     expect(session.has('displayOrder')).toBe(false);
     app.render({ ready: true, seed: { scope: 'all', keys: keys('b', 'a') } });
     expect(app.keys()).toEqual(keys('b', 'a'));
+  });
+
+  it('shows live rows without committing over unseen cached rows during restore', () => {
+    const app = setup();
+    const session = new HomeViewSession();
+    const seed = { scope: 'all', keys: keys('b', 'a') };
+    const onCommit = vi.fn();
+    app.render({ session, seed, onCommit, sections: projects('a'), cacheRestorePending: true });
+    expect(app.keys()).toEqual(keys('a'));
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(session.has('displayOrder')).toBe(false);
+    app.render({ sections: projects('a', 'b'), cacheRestorePending: false, settled: true });
+    expect(app.keys()).toEqual(seed.keys);
+    expect(onCommit).toHaveBeenCalledWith(seed);
   });
 
   it('does not erase the cached order while the device projection is still empty', () => {
