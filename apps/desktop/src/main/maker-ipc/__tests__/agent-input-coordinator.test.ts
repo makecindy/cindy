@@ -14880,6 +14880,40 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
     expect(h.sendToAgent.mock.lastCall?.[1]).toMatchObject({ content: 'follow up' });
     expect(queuedIds(h)).toEqual([]);
   });
+
+  it('aborts background-wait steer and keeps item queued if pending interaction starts during async await', async () => {
+    let releaseHint: (() => void) | null = null;
+    let holdHint = false;
+    const { h, setAwaiting } = await waitingHarness({
+      sendToSessionHint: (_sessionId, phase) => {
+        if (phase !== 'live' || !holdHint) return undefined;
+        return new Promise<undefined>((resolve) => {
+          releaseHint = () => resolve(undefined);
+        });
+      },
+    });
+    holdHint = true;
+    setAwaiting(true);
+    h.coordinator.enqueue(sid, makeItem('follow-up', 'how is it going'));
+    await flush();
+    expect(releaseHint).not.toBeNull();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+
+    h.setPendingInteraction(true);
+    releaseHint!();
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h)).toEqual(['follow-up']);
+
+    holdHint = false;
+    h.setPendingInteraction(false);
+    h.coordinator.onInteractionResolved(sid);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h)).toEqual([]);
+  });
 });
 
 describe('AgentInputCoordinator steer transaction', () => {
