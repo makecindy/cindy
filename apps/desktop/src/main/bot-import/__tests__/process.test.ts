@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createStreamingEnvironmentRedactor, createEnvironmentRedactor, importedProcessEnvironment, redactEnvironmentData, redactEnvironmentValues } from '../process.js';
-import { previewImportRedactions } from '../environmentSelection.js';
+import { previewImportRedactions, selectedImportRedactions } from '../environmentSelection.js';
 import { connectionRedactions, importedContentRedactions, redactImportedResult } from '../connectionCatalog.js';
 
 it('reuses a local matcher without changing longest matches, boundaries, callbacks or replacement text', () => {
@@ -206,5 +206,228 @@ it('matches whole-file redaction at every chunk boundary without corrupting Unic
     for (let offset = 0; offset < text.length; offset += size) output += redact(text.slice(offset, offset + size));
     output += redact('', true);
     expect(output, `chunk size ${size}`).toBe(expected);
+  }
+});
+
+it('preserves common non-sensitive env config values across selected, unselected and streaming redaction', () => {
+  const ordinaryEnv = {
+    TERMINAL_ENV: 'local',
+    TERMINAL_SSH_USER: 'agent',
+    HERMES_HUMAN_DELAY_MODE: 'off',
+    TERMINAL_LIFETIME_SECONDS: '300',
+    CAMOFOX_ADOPT_EXISTING_TAB: 'false',
+    CUSTOM_CONFIRM: 'yes',
+    CUSTOM_LEGACY: 'no',
+    CUSTOM_STREAM: 'on',
+    SANDBOX_MODE: 'auto',
+    FALLBACK_POLICY: 'default',
+    RETRY_BEHAVIOR: 'none',
+    VALIDATION_LEVEL: 'strict',
+    MATCH_PROFILE: 'relaxed',
+    WORKSPACE_PATH: '/usr/local/bin',
+    TERMINAL_CWD: '.',
+    SSH_USER: 'alice',
+  };
+  const prose = 'You are a careful agent. Prefer local files under /usr/local/bin as alice and turn off debug output after 300 seconds. Flags: false yes no on auto default none strict relaxed.';
+  const commandOutput = '{"ok": false, "count": 300, "env": "local", "user": "agent", "mode": "off", "bin": "/usr/local/bin"}';
+  const unselectedItems = Object.entries(ordinaryEnv).map(([name, value], index) => ({
+    view: { id: `unselected-${index}`, name, category: 'connections' as const, selected: false },
+    env: { [name]: value },
+  }));
+  const selectedItems = Object.entries(ordinaryEnv).map(([name, value], index) => ({
+    view: { id: `selected-${index}`, name, category: 'connections' as const, selected: true },
+    env: { [name]: value },
+  }));
+  for (const masks of [
+    ordinaryEnv,
+    previewImportRedactions(unselectedItems),
+    previewImportRedactions(selectedItems),
+    selectedImportRedactions(selectedItems),
+    importedContentRedactions({ env: ordinaryEnv, mcp: [], credentials: [] }),
+  ]) {
+    expect(redactEnvironmentValues(prose, masks)).toBe(prose);
+    expect(redactEnvironmentValues(commandOutput, masks)).toBe(commandOutput);
+    for (const size of [1, 3, 7, prose.length]) {
+      const stream = createStreamingEnvironmentRedactor(masks);
+      let output = '';
+      for (let offset = 0; offset < prose.length; offset += size) output += stream(prose.slice(offset, offset + size));
+      output += stream('', true);
+      expect(output, `chunk size ${size}`).toBe(prose);
+    }
+  }
+});
+
+it('still masks credential-named short values and secret-like values under ordinary or public names', () => {
+  const credentialNamedEnv = {
+    API_KEY: 'local',
+    AUTH_TOKEN: 'agent',
+    APP_SECRET: 'off',
+    DB_PASSWORD: '300',
+    SSH_PASSWD: 'false',
+    PRIVATE: 'auto',
+    WEBHOOK_SIGNING: 'default',
+    WEBHOOK_URL: 'none',
+    SENTRY_DSN: 'strict',
+    GITHUB_PAT: 'relaxed',
+    SESSION_COOKIE: 'yes',
+    KEY_PASSPHRASE: 'no',
+  };
+  for (const [name, value] of Object.entries(credentialNamedEnv)) {
+    expect(redactEnvironmentValues(`value=${value}`, { [name]: value })).toBe(`value=[${name}]`);
+  }
+  const secretValuesEnv = {
+    CUSTOM_SETTING: ['sk', 'proj', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
+    CUSTOM_GH: ['ghp', '1234567890abcdef123456'].join('_'),
+    CUSTOM_SLACK: ['xoxb', '1234567890', 'abcdef123456'].join('-'),
+    CUSTOM_JWT: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTYifQ', 's9f8g7h6j5k4l3m2n1'].join('.'),
+    CUSTOM_DB: 'postgres://alice:s3cr3tpass@db.example.invalid:5432/app',
+    CUSTOM_CONN: 'Server=db.example.invalid;Password=s3cr3tpass',
+    CUSTOM_RANDOM: 'xK9mP2vQ7nR4wL8zT5yB1cD6',
+    CUSTOM_HEX: 'deadbeef0123456789abcdef01234567',
+    FEISHU_BOT_NAME: ['sk', 'ant', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
+    TERMINAL_SSH_USER: 'k9Xm2Qp7Lw4Vn8Zr1Yt5aB3c',
+    WORKSPACE_DIR: '/etc/ssl/private/server.key',
+    DATA_DIR: '/opt/mN5pQ8rS1tU4vW7xZ2yA6bC9',
+  };
+  const mixedEnv = {
+    TERMINAL_ENV: 'local',
+    TERMINAL_LIFETIME_SECONDS: '300',
+    CAMOFOX_ADOPT_EXISTING_TAB: 'false',
+    ...secretValuesEnv,
+  };
+  const text = `local 300 false ${Object.values(secretValuesEnv).join(' ')}`;
+  const expected = createEnvironmentRedactor(mixedEnv)(text);
+  expect(expected.startsWith('local 300 false ')).toBe(true);
+  for (const secret of Object.values(secretValuesEnv)) {
+    expect(expected).not.toContain(secret);
+  }
+  for (const size of [1, 4, 11, text.length]) {
+    const stream = createStreamingEnvironmentRedactor(mixedEnv);
+    let output = '';
+    for (let offset = 0; offset < text.length; offset += size) output += stream(text.slice(offset, offset + size));
+    output += stream('', true);
+    expect(output, `chunk size ${size}`).toBe(expected);
+  }
+});
+
+it('masks password and credential aliases before scalar exemptions without affecting pass-containing ordinary settings', () => {
+  const credentialAliases = {
+    DB_PASS: '123456',
+    DB_PWD: 'local',
+    PASS: 'false',
+    PWD: 'off',
+    DB_CRED: 'auto',
+    VPN_PSK: 'none',
+    API_ACCESS_ID: '300',
+    SESSION_ID: '42',
+    WEBHOOK_SIGNATURE: 'strict',
+  };
+  for (const [name, value] of Object.entries(credentialAliases)) {
+    const items = [{ view: { id: `env-${name}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(`secret=${value}`, masks)).not.toContain(value);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(`secret=${value}`, true)).not.toContain(value);
+    }
+  }
+  const safeLookalikes = { BYPASS_PROXY: 'false', COMPASS_MODE: 'auto', PASSTHROUGH_ENABLED: 'true' };
+  const safeItems = Object.entries(safeLookalikes).map(([name, value], index) => ({
+    view: { id: `safe-${index}`, name, category: 'connections' as const, selected: false },
+    env: { [name]: value },
+  }));
+  const text = 'false auto true';
+  expect(redactEnvironmentValues(text, safeLookalikes)).toBe(text);
+  expect(redactEnvironmentValues(text, previewImportRedactions(safeItems))).toBe(text);
+});
+
+it('preserves readable public identifiers while still masking real secrets under public setting names', () => {
+  const readableIdentifiers = [
+    { name: 'FEISHU_BOT_NAME', value: 'My-Personal-Assistant' },
+    { name: 'FEISHU_BOT_NAME', value: 'My-Personal-Assistant-2' },
+    { name: 'FEISHU_BOT_NAME', value: 'GitHub-Issue-Triage-Bot' },
+    { name: 'TERMINAL_SSH_USER', value: 'My-Personal-User-Name' },
+  ];
+  for (const { name, value } of readableIdentifiers) {
+    const items = [{ view: { id: `id-${value}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    const sentence = `You are ${value}.`;
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(sentence, masks)).toBe(sentence);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(sentence, true)).toBe(sentence);
+    }
+  }
+  const secretBotValues = [
+    ['sk', 'ant', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
+    'k9Xm2Qp7Lw4Vn8Zr1Yt5aB3c',
+    'AbCdEfGhIjKl+MnOpQrStUv==',
+    'postgres://alice:s3cr3tpass@db.example.invalid:5432/app',
+  ];
+  for (const secret of secretBotValues) {
+    expect(redactEnvironmentValues(`bot=${secret}`, { FEISHU_BOT_NAME: secret })).toBe('bot=[FEISHU_BOT_NAME]');
+  }
+});
+
+it('masks slash-prefixed base64 secrets and restricts path exemptions to explicit path settings', () => {
+  const slashSecrets = [
+    { name: 'CUSTOM_SETTING', value: '/aB3dF6gH9jK2/mN5pQ8rS1tU4/vW7xZ2yA6bC9d' },
+    { name: 'WORKSPACE_PATH', value: '/aB3dF6gH9jK2/mN5pQ8rS1tU4/vW7xZ2yA6bC9d' },
+    { name: 'CUSTOM_SETTING', value: '/aBcDeFgHiJkL/mNoPqRsTuVwX/yZaBcDeFgHiJ' },
+    { name: 'REPORT_FILE', value: '/missing/report.csv' },
+    { name: 'CUSTOM_SETTING', value: '/usr/local/bin' },
+  ];
+  for (const { name, value } of slashSecrets) {
+    const items = [{ view: { id: `slash-${name}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(`out=${value}`, masks)).not.toContain(value);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(`out=${value}`, true)).not.toContain(value);
+    }
+  }
+  const safePaths = { WORKSPACE_PATH: '/usr/local/bin', TERMINAL_CWD: '.', DATA_DIR: '/Users/My-Personal-Assistant/work' };
+  const text = '/usr/local/bin . /Users/My-Personal-Assistant/work';
+  expect(redactEnvironmentValues(text, safePaths)).toBe(text);
+});
+
+it('preserves boolean feature switches under extended credential names while keeping real and core credentials masked', () => {
+  const switches = {
+    OTP_ENABLED: 'true',
+    SIGNING_ENABLED: 'true',
+    DISABLE_RECOVERY: 'true',
+    PIN_DISABLED: 'false',
+  };
+  const prose = 'Keep true and false literals unchanged in instructions.';
+  const unselectedItems = Object.entries(switches).map(([name, value], index) => ({
+    view: { id: `switch-${index}`, name, category: 'connections' as const, selected: false },
+    env: { [name]: value },
+  }));
+  const selectedItems = unselectedItems.map(item => ({ ...item, view: { ...item.view, selected: true } }));
+  for (const masks of [switches, previewImportRedactions(unselectedItems), selectedImportRedactions(selectedItems)]) {
+    expect(redactEnvironmentValues(prose, masks)).toBe(prose);
+    const stream = createStreamingEnvironmentRedactor(masks);
+    expect(stream(prose, true)).toBe(prose);
+  }
+  const realValues: Array<[string, string]> = [
+    ['OTP_ENABLED', 'fixture-otp-value'],
+    ['OTP_ENABLED', '1'],
+    ['SIGNING_ENABLED', 'fixture-signing-value'],
+    ['SIGNING_ENABLED', '0'],
+    ['DISABLE_RECOVERY', 'fixture-recovery-value'],
+    ['PIN_DISABLED', '123456'],
+    ['OTP', 'true'],
+    ['PIN', '1'],
+    ['OTP_REQUIRE_CODE', '0'],
+    ['AUTH_ALLOW_DEBUG', 'true'],
+    ['API_KEY', 'true'],
+    ['SECRET_ENABLED', 'true'],
+    ['TOKEN_ENABLED', 'true'],
+    ['PASSWORD_DISABLED', 'false'],
+  ];
+  for (const [index, [name, value]] of realValues.entries()) {
+    const items = [{ view: { id: `cred-${index}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(`flag=${value}`, masks)).toMatch(/^flag=\[[^\]]+\]$/);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(`flag=${value}`, true)).toMatch(/^flag=\[[^\]]+\]$/);
+    }
   }
 });

@@ -65,8 +65,136 @@ export function runImportedProcess(input: {
   });
 }
 
-export function isPublicImportSetting(name: string, value: string): boolean {
-  if (/(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE)/i.test(name)) return false;
+const CORE_CREDENTIAL_SETTING_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE)|^(?:command_(?:literal|argument|input)|content_retry)_/i;
+
+const EXTENDED_CREDENTIAL_SETTING_NAME = /(?:PASSPHRASE|PASS_PHRASE|PRIVATE|SIGNING)|(?:^|_)(?:PASS|PWD|CRED|CREDS|PSK|HMAC|SIGNATURE|ACCESS_ID|SESSION_ID|WEBHOOK_URL|DSN|PAT|PIN|OTP|TOTP|PASSCODE|JWT|BEARER|CERT|CERTIFICATE|PEM|SALT|MNEMONIC|SEED|RECOVERY)(?:_|$)|^CODE$/i;
+
+const BOOLEAN_SWITCH_SETTING_NAME = /(?:^|_)(?:ENABLED|DISABLED|HEADLESS|UNBUFFERED)(?:_|$)|(?:^|_)(?:FORCE|REQUIRE|OBSERVE|ALLOW|USE|ENABLE|DISABLE)_|(?:^|_)(?:DEBUG|VERBOSE|PROXIES|STEALTH|SEND_READ_RECEIPTS)$/i;
+
+function isNamedBooleanSwitch(name: string, value: string): boolean {
+  return BOOLEAN_SWITCH_SETTING_NAME.test(name) && /^(?:true|false)$/i.test(value);
+}
+
+function isCredentialSetting(name: string, value: string): boolean {
+  if (CORE_CREDENTIAL_SETTING_NAME.test(name)) return true;
+  if (!EXTENDED_CREDENTIAL_SETTING_NAME.test(name)) return false;
+  return !isNamedBooleanSwitch(name, value);
+}
+
+const KNOWN_SECRET_VALUE = /^(?:sk-(?:proj-|ant-|or-|live-|test-|svcacct-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{16,}|pk_live_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=_-]{16,}|SG\.[A-Za-z0-9_-]{16,}|dop_v1_[a-f0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|\d{6,15}:[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})$|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+
+const AUTH_SCHEME_VALUE = /^(?:Bearer|Basic|Token)\s+\S{8,}$/i;
+
+const CONNECTION_PASSWORD_PARAM = /(?:^|;)[ \t]*(?:Password|Pwd|SharedAccessKey|AccountKey)[ \t]*=[ \t]*[^;\s]+/i;
+
+const CREDENTIAL_PATH_SEGMENT = /(?:secret|token|credential|password|passwd|private|id_rsa|id_ed25519|\.(?:pem|key|p12|pfx|jks|kdbx)$)/i;
+
+const PATH_SETTING_NAME = /(?:^|_)(?:PATH|DIR|HOME|ROOT|CWD|WORKDIR|WORKSPACE|SHELL|BIN|FOLDER|SOCKET)$/i;
+
+const ORDINARY_CONFIG_WORDS = new Set([
+  'local', 'remote', 'agent', 'auto', 'manual', 'default', 'none', 'null',
+  'strict', 'relaxed', 'normal', 'standard', 'minimal', 'full', 'compact', 'natural',
+  'enabled', 'disabled', 'active', 'inactive', 'always', 'never',
+  'allow', 'deny', 'allowlist', 'denylist', 'open', 'closed', 'public', 'inherit', 'ignore',
+  'docker', 'modal', 'daytona', 'singularity', 'sandbox', 'ssh', 'host', 'native', 'builtin', 'custom',
+  'headless', 'browser', 'desktop', 'mobile', 'web', 'cli', 'gui', 'tui',
+  'debug', 'info', 'warn', 'warning', 'error', 'fatal', 'trace', 'silent', 'quiet', 'verbose',
+  'low', 'medium', 'high', 'fast', 'slow',
+  'system', 'development', 'production', 'staging', 'test',
+  'http', 'https', 'stdio', 'sse', 'websocket', 'polling', 'long_polling', 'webhook',
+  'json', 'yaml', 'toml', 'plain', 'markdown', 'html', 'xml', 'csv', 'utf-8', 'utf8', 'ascii', 'utc',
+  'bash', 'zsh', 'sh', 'fish', 'cmd', 'powershell', 'pwsh',
+  'human', 'bot', 'assistant', 'admin', 'root', 'guest',
+  'all', 'any', 'read', 'write', 'readonly', 'readwrite', 'sync', 'async', 'stream', 'batch',
+]);
+
+function shannonEntropy(value: string): number {
+  const counts = new Map<string, number>();
+  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const probability = count / value.length;
+    entropy -= probability * Math.log2(probability);
+  }
+  return entropy;
+}
+
+function hasConnectionCredentials(value: string): boolean {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      if (url.password || url.username) return true;
+      for (const [param, paramValue] of url.searchParams) {
+        if (paramValue && isCredentialSetting(param, paramValue)) return true;
+      }
+    } catch {
+      return /:\/\/[^/\s@]*:[^/\s@]+@/.test(value);
+    }
+  }
+  return CONNECTION_PASSWORD_PARAM.test(value);
+}
+
+function isReadableIdentifier(value: string): boolean {
+  if (!/^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)+$/.test(value)) return false;
+  return value.split(/[._-]/).every(part =>
+    /^(?:[A-Z][a-z]{1,20}|[a-z]{2,20}|[A-Z]{2,6}|v?\d{1,3})$/.test(part),
+  );
+}
+
+function isReadablePathSegment(segment: string): boolean {
+  if (segment === '~' || segment === '.' || segment === '..') return true;
+  if (/^[A-Za-z]:$/.test(segment)) return true;
+  if (/^\.[A-Za-z0-9._-]{1,40}$/.test(segment)) return !/[A-Z]/.test(segment) || !/\d/.test(segment);
+  if (isReadableIdentifier(segment)) return true;
+  return /^(?:[A-Za-z][a-z0-9._ -]{0,39}|[A-Z0-9_-]{1,16}|[a-z0-9._ -]{1,40})$/.test(segment)
+    && !(segment.length >= 16 && /[a-zA-Z]/.test(segment) && /\d/.test(segment) && shannonEntropy(segment) >= 3.3);
+}
+
+function isOrdinarySystemPath(value: string): boolean {
+  if (value === '.' || value === '..' || value === '/') return true;
+  if (value.includes('//') || value.includes('://')) return false;
+  const unixPath = /^(?:\/|~\/|\.\.?\/)[A-Za-z0-9._/@ -]{1,240}$/.test(value);
+  const windowsPath = /^[A-Za-z]:[\\/][A-Za-z0-9._\\/@ -]{1,240}$/.test(value);
+  if (!unixPath && !windowsPath) return false;
+  const segments = value.split(/[\\/]/).filter(Boolean);
+  return segments.length > 0 && segments.every(segment =>
+    !CREDENTIAL_PATH_SEGMENT.test(segment) && !KNOWN_SECRET_VALUE.test(segment) && isReadablePathSegment(segment),
+  );
+}
+
+function isHighEntropySecret(value: string): boolean {
+  if (value.length < 20 || value.length > 4096 || /\s/.test(value)) return false;
+  if (/^[0-9a-f]{32,}$/i.test(value)) return shannonEntropy(value) >= 3.0;
+  if (!/^[A-Za-z0-9._~+/=-]+$/.test(value)) return false;
+  if (isOrdinarySystemPath(value)) return false;
+  if (isReadableIdentifier(value)) return false;
+  const hasLower = /[a-z]/.test(value);
+  const hasUpper = /[A-Z]/.test(value);
+  const hasDigit = /\d/.test(value);
+  const hasBase64Symbol = /[+/=]/.test(value);
+  const hasOtherSymbol = /[._~-]/.test(value);
+  const classes = Number(hasLower) + Number(hasUpper) + Number(hasDigit) + Number(hasBase64Symbol || hasOtherSymbol);
+  const entropy = shannonEntropy(value);
+  if (classes >= 3 && (hasDigit || hasBase64Symbol) && entropy >= 3.5) return true;
+  return value.length >= 24 && (hasLower || hasUpper) && hasDigit && entropy >= 3.5;
+}
+
+function isSecretLikeValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return KNOWN_SECRET_VALUE.test(trimmed)
+    || AUTH_SCHEME_VALUE.test(trimmed)
+    || hasConnectionCredentials(trimmed)
+    || isHighEntropySecret(trimmed);
+}
+
+function isOrdinaryPublicValue(value: string): boolean {
+  return /^(?:true|false|yes|no|on|off|0|1)$/i.test(value)
+    || /^[+-]?\d{1,6}(?:\.\d{1,4})?$/.test(value)
+    || ORDINARY_CONFIG_WORDS.has(value.toLowerCase());
+}
+
+function isNamedPublicImportSetting(name: string, value: string): boolean {
   return (/(?:^|_)(?:ENABLED|DISABLED|COUNT|RETRIES|RETRY|LIMIT|TIMEOUT|INTERVAL|SIZE|TEMPERATURE|TOP_P|HEADLESS|UNBUFFERED)(?:_|$)|^(?:MAX_|MIN_|PYTHONUNBUFFERED$)/i.test(name)
       && /^(?:true|false|[+-]?\d+(?:\.\d+)?)$/i.test(value))
     || (/(?:^|_)(?:FORCE|REQUIRE|OBSERVE|ALLOW|USE|ENABLE|DISABLE)_|(?:^|_)(?:DEBUG|VERBOSE|PROXIES|STEALTH|SEND_READ_RECEIPTS)$/i.test(name)
@@ -82,6 +210,22 @@ export function isPublicImportSetting(name: string, value: string): boolean {
     || /(?:^|_)PORT$/i.test(name) && /^\d{1,5}$/.test(value) && Number(value) <= 65535
     || /^LOG_LEVEL$/i.test(name) && /^(?:trace|debug|info|warn|warning|error|fatal|silent)$/i.test(value)
     || /^NODE_ENV$/i.test(name) && /^(?:development|production|test)$/i.test(value);
+}
+
+export function isNonDataImportSetting(name: string, value: string): boolean {
+  if (isCredentialSetting(name, value) || isSecretLikeValue(value)) return false;
+  return isNamedPublicImportSetting(name, value);
+}
+
+export function isPublicImportSetting(name: string, value: string): boolean {
+  if (isCredentialSetting(name, value) || isSecretLikeValue(value)) return false;
+  if (isOrdinaryPublicValue(value)) return true;
+  return isNamedPublicImportSetting(name, value)
+    || PATH_SETTING_NAME.test(name) && isOrdinarySystemPath(value)
+    || /(?:^|_)(?:USER|USERNAME|LOGIN|LOGNAME|OWNER|AUTHOR)$/i.test(name) && /^[a-z_][a-z0-9._-]{0,31}$/i.test(value)
+    || /(?:^|_)THEME$/i.test(name) && /^(?:light|dark|system)$/i.test(value)
+    || /(?:^|_)FORMAT$/i.test(name) && /^(?:json|yaml|toml|text|plain|markdown|html|xml|csv)$/i.test(value)
+    || /(?:^|_)(?:TZ|TIMEZONE|TIME_ZONE)$/i.test(name) && /^(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){1,2})$/.test(value);
 }
 
 export function environmentRedactions(env: Record<string, string>): Record<string, string> {

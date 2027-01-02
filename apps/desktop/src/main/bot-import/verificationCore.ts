@@ -7,7 +7,7 @@ import { IMPORTED_TOOL_LIMIT, listImportedTools, withImportedConnection } from '
 import { object, string, type ImportItem, type ImportedMcpServer } from './types.js';
 import { connectionRedactions, importedContentRedactions, publicConnectionName, redactImportedTool, restoreImportedArguments } from './connectionCatalog.js';
 import { fingerprint, writeImportFiles } from './files.js';
-import { importedProcessEnvironment, isPublicImportSetting, redactEnvironmentValues, redactEnvironmentData, runImportedProcess } from './process.js';
+import { importedProcessEnvironment, isNonDataImportSetting, redactEnvironmentValues, redactEnvironmentData, runImportedProcess } from './process.js';
 import { importedHttpBases, publicImportHttpBases, resolveImportHttpPath } from './httpBindings.js';
 import type { WithAuthorizedImportProbe } from './probeAuthorizationCore.js';
 import { isSkillContextFile, readSkillArchiveContext } from './skillArchive.js';
@@ -125,7 +125,7 @@ export async function verifyImportedAutomation(ports: ImportVerificationPorts, r
     const bases = importedHttpBases(environment, allowedVariables);
     const publicBases = publicImportHttpBases(bases);
     const httpSecrets = importedContentRedactions(environment, bases.map(base => environment.env[base.variable]!));
-    const isDataVariable = (name: string) => !isPublicImportSetting(name, environment.env[name] ?? '')
+    const isDataVariable = (name: string) => !isNonDataImportSetting(name, environment.env[name] ?? '')
       || bases.some(base => base.authVariables.includes(name));
     const requiredVariables = new Set([...allowedVariables].filter(isDataVariable));
     const entriesById = new Map(selectedItems.map(entry => [entry.view.id, entry]));
