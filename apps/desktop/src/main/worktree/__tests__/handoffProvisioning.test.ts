@@ -5,6 +5,7 @@ import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  canDiscardOrphanWorktreeForRow,
   createHandoffProvisioningService,
   INTERRUPTED_PROVISIONING_MESSAGE,
   WORKTREE_PROVISIONING_LOCK_ID,
@@ -1363,5 +1364,16 @@ describe('handoffProvisioning', () => {
     ]);
     expect(onWorktreeBound).not.toHaveBeenCalled();
     expect(h.locks.get('s-cancel-during-bind')).toBe(false);
+  });
+
+  it('preserves bound worktrees owned by archived or active sessions while allowing unbound or deleted discards', () => {
+    const wt = '/repo/.cindy-worktrees/task-1';
+    expect(canDiscardOrphanWorktreeForRow(null, wt)).toBe(true);
+    expect(canDiscardOrphanWorktreeForRow({ status: 'deleted', workingDir: wt, worktreePath: wt }, wt)).toBe(true);
+    expect(canDiscardOrphanWorktreeForRow({ status: 'active', workingDir: '/repo', worktreePath: null }, wt)).toBe(true);
+    expect(canDiscardOrphanWorktreeForRow({ status: 'archived', workingDir: '/repo', worktreePath: null }, wt)).toBe(true);
+    expect(canDiscardOrphanWorktreeForRow({ status: 'archived', workingDir: wt, worktreePath: wt }, wt)).toBe(false);
+    expect(canDiscardOrphanWorktreeForRow({ status: 'archived', workingDir: wt, worktreePath: null }, wt)).toBe(false);
+    expect(canDiscardOrphanWorktreeForRow({ status: 'active', workingDir: wt, worktreePath: wt }, wt)).toBe(false);
   });
 });

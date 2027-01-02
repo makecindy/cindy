@@ -26,6 +26,23 @@ export const DEFAULT_FAST_WAIT_MS = 3_000;
 export const INTERRUPTED_PROVISIONING_MESSAGE =
   '应用重启导致 worktree 创建中断，请重试创建或删除该任务。';
 
+function normalizeWorktreePathForCompare(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function canDiscardOrphanWorktreeForRow(
+  row: { status?: string | null; workingDir?: string | null; worktreePath?: string | null } | null | undefined,
+  worktreePath: string,
+): boolean {
+  if (!row || row.status === 'deleted') return true;
+  const target = normalizeWorktreePathForCompare(worktreePath);
+  const ownsWorktree =
+    (typeof row.worktreePath === 'string' && row.worktreePath.length > 0 && normalizeWorktreePathForCompare(row.worktreePath) === target)
+    || (typeof row.workingDir === 'string' && row.workingDir.length > 0 && normalizeWorktreePathForCompare(row.workingDir) === target);
+  return !ownsWorktree;
+}
+
 export interface PersistedProvisioningEntry {
   sessionId: string;
   baseRepo: string;

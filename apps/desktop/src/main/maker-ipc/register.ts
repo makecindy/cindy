@@ -1415,6 +1415,7 @@ import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { shouldUseMultibox } from '../worktree/multibox.js';
 import { isWorktreeCreationQueueBusy } from '../worktree/worktreeConcurrency.js';
 import {
+  canDiscardOrphanWorktreeForRow,
   createHandoffProvisioningService,
   WORKTREE_PROVISIONING_LOCK_ID,
   type HandoffProvisioningService,
@@ -9649,7 +9650,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ),
     discardOrphanWorktree: async (sessionId, worktreePath) => {
       await worktreeManager.discardPrecreatedWorktree(sessionId, worktreePath, {
-        canRemove: async () => !isAppSessionBoundaryPending(),
+        canRemove: async () => {
+          if (isAppSessionBoundaryPending()) return false;
+          try {
+            const [row] = await getDbClient()
+              .drizzle.select({
+                status: sessions.status,
+                workingDir: sessions.workingDir,
+                worktreePath: sessions.worktreePath,
+              })
+              .from(sessions)
+              .where(eq(sessions.id, sessionId))
+              .limit(1);
+            return canDiscardOrphanWorktreeForRow(row, worktreePath);
+          } catch {
+            return false;
+          }
+        },
       });
     },
     isQueueBusy: async (baseRepo) =>

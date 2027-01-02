@@ -573,7 +573,7 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/s
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { wireHelperSessionTools } from './assembly/helper-session-tools.js';
 import { setSessionActivityProvisioningLookup, setSessionActivityTurnRunningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
-import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
+import { canDiscardOrphanWorktreeForRow, createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
@@ -7222,7 +7222,23 @@ function startDeviceLink(): void {
       discardOrphanWorktree: async (sessionId, worktreePath, assertLease) => {
         await worktree.discardPrecreatedWorktree(sessionId, worktreePath, {
           assertWriteAllowed: assertLease,
-          canRemove: async () => !inputQueue.profileHoldReason(),
+          canRemove: async () => {
+            if (inputQueue.profileHoldReason()) return false;
+            try {
+              const [row] = await getDbClient()
+                .drizzle.select({
+                  status: sessionTable.status,
+                  workingDir: sessionTable.workingDir,
+                  worktreePath: sessionTable.worktreePath,
+                })
+                .from(sessionTable)
+                .where(eq(sessionTable.id, sessionId))
+                .limit(1);
+              return canDiscardOrphanWorktreeForRow(row, worktreePath);
+            } catch {
+              return false;
+            }
+          },
         });
       },
       isQueueBusy: async (baseRepo) =>
