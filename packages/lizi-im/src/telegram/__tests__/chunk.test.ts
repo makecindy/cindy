@@ -76,6 +76,21 @@ describe('chunkTelegramSource', () => {
       }
     }
   });
+
+  it('does not treat a more deeply indented nested fence inside a list code block as a closing fence', () => {
+    const markdown = [
+      '1. 示例：',
+      '    ```md',
+      '      ```',
+      ...Array.from({ length: 120 }, (_, i) => `    const line${i} = "still inside fence with enough length";`),
+      '    ```',
+    ].join('\n');
+    const chunks = chunkTelegramSource(markdown);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks.slice(1)) {
+      expect(chunk.startsWith('```md\n')).toBe(true);
+    }
+  });
 });
 
 function expectFencedChunks(

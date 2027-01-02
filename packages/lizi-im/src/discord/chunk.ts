@@ -139,7 +139,7 @@ function isClosingFence(token: string, openingIndent: string): boolean {
   if (!closing) return false;
   const openWidth = indentWidth(openingIndent);
   const closeWidth = indentWidth(closing[1] ?? '');
-  return openWidth <= 3 ? closeWidth <= 3 : closeWidth <= openWidth + 3;
+  return closeWidth <= Math.max(3, openWidth);
 }
 
 function normalizeFenceIndent(indent: string): string {

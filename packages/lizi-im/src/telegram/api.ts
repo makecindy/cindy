@@ -49,7 +49,9 @@ export function createTelegramApiClient(
         throw new DOMException(redact(error.message), error.name);
       if (!(error instanceof Error)) throw new Error('Telegram request failed');
       const code = transportCodeOf(error);
-      throw new Error(`${redact(error.message)}${code ? ` (${code})` : ''}`);
+      const wrapped = new Error(`${redact(error.message)}${code ? ` (${code})` : ''}`) as Error & { code?: string };
+      if (code) wrapped.code = code;
+      throw wrapped;
     }
   }
 

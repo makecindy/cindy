@@ -6,7 +6,13 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IMCardActionEvent, IMHost, IMMessageEvent } from '../../types.js';
-import { TelegramApiError, type TelegramApiClient, type TgMessage, type TgUpdate } from '../api.js';
+import {
+  createTelegramApiClient,
+  TelegramApiError,
+  type TelegramApiClient,
+  type TgMessage,
+  type TgUpdate,
+} from '../api.js';
 import { decodeMessageId, encodeCallbackData, encodeMessageId } from '../codec.js';
 import { TelegramIM, type TelegramBehaviorConfig, type TelegramGroupWindowEntry } from '../index.js';
 import { stripTelegramHtmlTags } from '../markdown.js';
@@ -5308,7 +5314,6 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     const transportError = Object.assign(new Error('fetch failed via http://secret-proxy.internal:8080'), {
       cause: { code: 'ECONNREFUSED' },
     });
-    const fakeApi = createFakeApi({ getMeError: transportError });
     const testCtx = createHost(os.tmpdir());
     testCtx.host.createLogger = () => ({
       trace: () => undefined,
@@ -5320,7 +5325,11 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
       error: () => undefined,
       fatal: () => undefined,
     });
-    const testIm = new TelegramIM(testCtx.host, { apiFactory: () => fakeApi });
+    const testIm = new TelegramIM(testCtx.host, {
+      apiFactory: (token) => createTelegramApiClient(token, async () => {
+        throw transportError;
+      }),
+    });
     testIm.registerIpc();
     try {
       await testCtx.handlers.get('telegramBot:set-config')!({
