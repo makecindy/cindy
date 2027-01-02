@@ -2043,12 +2043,14 @@ const config: ForgeConfig = {
         );
         if (desktopBlurBuild.error || desktopBlurBuild.status !== 0)
           throw new Error('Native desktop blur build failed');
-        const loginItemBuild = spawnSync(process.execPath, [
-          path.join(__dirname, 'native/login-item/build.mjs'),
-          path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node'), arch,
-        ], { stdio: 'inherit' });
-        if (loginItemBuild.error || loginItemBuild.status !== 0)
-          throw new Error('Native login item build failed');
+        for (const addon of ['login-item', 'app-icon']) {
+          const build = spawnSync(process.execPath, [
+            path.join(__dirname, `native/${addon}/build.mjs`),
+            path.join(__dirname, `resources/tools/${addon}/cindy-${addon}.node`), arch,
+          ], { stdio: 'inherit' });
+          if (build.error || build.status !== 0)
+            throw new Error(`Native ${addon} build failed`);
+        }
         const trackpadBuild = spawnSync(
           process.execPath,
           [

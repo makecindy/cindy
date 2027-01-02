@@ -21,6 +21,7 @@ vi.mock('electron', () => ({
   nativeTheme: { get shouldUseDarkColors() { return state.dark; } },
 }));
 vi.mock('../appearance-settings-store.js', () => ({ readAppearanceSettings: () => ({ appIcon: state.icon }) }));
+vi.mock('../window-theme-mode-store.js', () => ({ readWindowThemeSnapshot: () => ({ mode: 'system' }) }));
 vi.mock('../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 
 beforeEach(() => {
