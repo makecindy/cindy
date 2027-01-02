@@ -230,3 +230,15 @@ it('keeps a reopened group form closable when a late onClosed arrives on the lat
   await act(async () => h.groupSheet.onClosed());
   expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'fresh-group');
 });
+
+it('navigates normally when onClose and onClosed fire synchronously in the same dismiss tick', async () => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction('group'));
+  await act(async () => {
+    h.groupSheet.onCreated('sync-group');
+    h.groupSheet.onClose();
+    h.groupSheet.onClosed();
+  });
+  expect(h.groupSheet.visible).toBe(false);
+  expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'sync-group');
+});
