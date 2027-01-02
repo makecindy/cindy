@@ -2881,6 +2881,7 @@ function messageDelete(
             AND rewind_at IS NULL
             AND deleted_at IS NULL`,
       );
+      const lowerBoundOp = proof?.windowedStartStrict ? '>' : '>=';
       const selectWindowedLinkedSubagents = effectiveWindow
         ? effectiveWindow.startedAtExclusive === undefined
           ? db.prepare(
@@ -2890,7 +2891,7 @@ function messageDelete(
                   AND parent_tool_use_id = ?
                   AND rewind_at IS NULL
                   AND deleted_at IS NULL
-                  AND started_at >= ?`,
+                  AND started_at ${lowerBoundOp} ?`,
             )
           : db.prepare(
               `SELECT id
@@ -2899,7 +2900,7 @@ function messageDelete(
                   AND parent_tool_use_id = ?
                   AND rewind_at IS NULL
                   AND deleted_at IS NULL
-                  AND started_at >= ?
+                  AND started_at ${lowerBoundOp} ?
                   AND started_at < ?`,
             )
         : null;

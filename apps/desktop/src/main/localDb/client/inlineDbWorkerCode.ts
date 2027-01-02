@@ -1377,13 +1377,14 @@ function messageDelete(readyDb, args) {
       const selectLinkedSubagents = readyDb.prepare(
         'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL',
       );
+      const lowerBoundOp = proof?.windowedStartStrict ? '>' : '>=';
       const selectWindowedLinkedSubagents = effectiveWindow
         ? effectiveWindow.startedAtExclusive === undefined
           ? readyDb.prepare(
-              'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ?',
+              'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL AND started_at ' + lowerBoundOp + ' ?',
             )
           : readyDb.prepare(
-              'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ? AND started_at < ?',
+              'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL AND started_at ' + lowerBoundOp + ' ? AND started_at < ?',
             )
         : null;
       const parentToolUseIds = new Set(

@@ -21,6 +21,7 @@ interface MessageDeletePlan {
   evidence: Map<string, string>;
   allowedTools: Set<string>;
   windowedTools?: Set<string>;
+  windowedStartStrict?: boolean;
   roundWindow?: SubagentRoundWindow;
 }
 
@@ -65,11 +66,13 @@ export function planMessageDelete(
   const parentRounds = new Map<string, string | null>();
   const roundStarts = new Map<string, number>();
   const roundEnds = new Map<string, number>();
+  const strictRoundStarts = new Set<string>();
   const allowedTools = new Set<string>();
   const windowedTools = new Set<string>();
   const evidence = new Map<string, string>();
   let historyComplete = true;
   let roundComplete = true;
+  let maxPriorCreatedAt: number | null = null;
   let round: string | null = null;
   let visibleRound: string | null = null;
   let current: HistoryRow[] = [];
@@ -88,6 +91,8 @@ export function planMessageDelete(
     evidence.set(row.id, JSON.stringify({ deleteEvidence: 1, messageId: row.id, head, round: anchor, tool }));
   };
   for (const row of rows.iterate(sessionId) as Iterable<HistoryRow>) {
+    const priorMaxCreatedAt = maxPriorCreatedAt;
+    maxPriorCreatedAt = maxPriorCreatedAt === null ? row.createdAt : Math.max(maxPriorCreatedAt, row.createdAt);
     const visible = session.clearedAt === null || row.createdAt > session.clearedAt;
     const meta = parse(row.meta) as Record<string, unknown> | null;
     if (row.role === 'message_tombstone') {
@@ -109,6 +114,9 @@ export function planMessageDelete(
         if (meta.head) {
           round = row.id;
           roundComplete = true;
+          if (!historyComplete && priorMaxCreatedAt === row.createdAt) {
+            strictRoundStarts.add(round);
+          }
           if (visible) {
             if (visibleRound !== null && visibleRound !== round) roundEnds.set(visibleRound, row.createdAt);
             visibleRound = round;
@@ -125,6 +133,9 @@ export function planMessageDelete(
     if (head) {
       round = row.rewindAt === null ? row.id : null;
       roundComplete = true;
+      if (!historyComplete && round !== null && priorMaxCreatedAt === row.createdAt) {
+        strictRoundStarts.add(round);
+      }
       if (visible) {
         if (row.rewindAt !== null && selected === current) unknownBoundary = true;
         if (round !== null && visibleRound !== null && visibleRound !== round) roundEnds.set(visibleRound, row.createdAt);
@@ -172,11 +183,13 @@ export function planMessageDelete(
     }
     recordEvidence(row, selectedHead, selectedRound, tool);
   }
+  const windowedStartStrict = windowedTools.size > 0 && selectedRound !== null && strictRoundStarts.has(selectedRound);
   return {
     target: { role: requested.role, deletedClientIds: selected.map(row => row.clientId) },
     evidence,
     allowedTools,
     ...(windowedTools.size > 0 ? { windowedTools } : {}),
+    ...(windowedStartStrict ? { windowedStartStrict: true } : {}),
     ...(roundWindow ? { roundWindow } : {}),
   };
 }

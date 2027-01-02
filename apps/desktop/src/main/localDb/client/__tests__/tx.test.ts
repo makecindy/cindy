@@ -5355,6 +5355,34 @@ describe('db worker tx handlers', () => {
         ]);
       }, { useInlineWorker: inline });
     });
+
+    it(`Host deletion preserves an earlier corrupted-round Subagent sharing the target round start timestamp, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['broken-same-ts', 'message_tombstone', 400, null, null],
+          ['U2', 'user', 400, null, null],
+          ['A2', 'assistant', 500, 'reused-tool', null],
+          ['U3', 'user', 600, null, null],
+        ]);
+        for (const [id, parent, startedAt] of [
+          ['earlier-same-ts-linked', 'reused-tool', 400],
+          ['target-after-start-linked', 'reused-tool', 500],
+        ] as const) await addRun(client, id, parent, startedAt);
+
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({
+          subagentRunIds: ['target-after-start-linked'],
+        });
+        expect(await runState(client)).toEqual([
+          { id: 'earlier-same-ts-linked', title: 'earlier-same-ts-linked title', description: 'earlier-same-ts-linked prompt', summary: 'earlier-same-ts-linked result', deleted_at: null },
+          { id: 'target-after-start-linked', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+        expect(await client.query('SELECT run_id FROM subagent_transcript_entries ORDER BY run_id')).toEqual([
+          { run_id: 'earlier-same-ts-linked' },
+        ]);
+      }, { useInlineWorker: inline });
+    });
   }
 
   it('message.delete rejects non-deletable rows without clearing the sdk binding', async () => {
