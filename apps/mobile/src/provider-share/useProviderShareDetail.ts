@@ -212,8 +212,15 @@ export function useProviderShareDetail(input: {
     relayGeneration: getSelfHostedRelayRouteGeneration(),
   });
   const hasPendingRequestsRef = useRef((initialCached?.share?.requests.length ?? 0) > 0);
-  const linkIdRef = useRef<string | null>(null);
-  const linkSeenInListRef = useRef(false);
+  const shareMembersRef = useRef<ReadonlySet<string> | null>(
+    initialCached?.sharesLoaded ? new Set((initialCached.share?.members ?? []).map((member) => member.memberId)) : null,
+  );
+  const linkWatchRef = useRef<{
+    linkId: string;
+    seenInList: boolean;
+    createdAtMs: number;
+    baselineMemberIds: ReadonlySet<string> | null;
+  } | null>(null);
   const groupRef = useRef<ShareGroupView | null>(initialCached?.group ?? null);
   const busy = useRef({ shares: false, group: false, quota: false, write: false });
   const lastAt = useRef({ group: 0, quota: 0 });
@@ -241,22 +248,29 @@ export function useProviderShareDetail(input: {
     busy.current.shares = true;
     const current = fence();
     const cacheScope = captureDetailScope();
+    const loadStartedAt = Date.now();
+    const startedWatch = linkWatchRef.current;
     try {
       const shares = await readOwnedShares(invoke, deviceId);
       if (!current()) return;
       const found = shares.find((entry) => entry.providerId === providerId) ?? null;
-      const shownLinkId = linkIdRef.current;
-      if (shownLinkId) {
-        const presentInLinks = found?.links?.some((entry) => entry.linkId === shownLinkId) ?? false;
-        if (presentInLinks) linkSeenInListRef.current = true;
-        if (found?.requests.some((request) => request.linkId === shownLinkId)
-          || (linkSeenInListRef.current && found?.links !== undefined && !presentInLinks)) {
-          linkIdRef.current = null;
-          linkSeenInListRef.current = false;
+      const watch = linkWatchRef.current;
+      if (watch) {
+        const presentInLinks = found?.links?.some((entry) => entry.linkId === watch.linkId) ?? false;
+        if (presentInLinks) watch.seenInList = true;
+        const memberJoined = watch.baselineMemberIds !== null
+          && (found?.members.some((member) => !watch.baselineMemberIds!.has(member.memberId)) ?? false);
+        const absentAfterRefresh = startedWatch === watch
+          && found?.links !== undefined
+          && !presentInLinks
+          && (watch.seenInList || memberJoined || loadStartedAt - watch.createdAtMs >= STATUS_POLL_MS);
+        if (found?.requests.some((request) => request.linkId === watch.linkId) || absentAfterRefresh) {
+          linkWatchRef.current = null;
           setLink({ status: 'idle' });
         }
       }
       const nextShare = found && { ...found, requests: found.requests.filter((request) => !settled.current.has(request.requestId)) };
+      shareMembersRef.current = new Set((nextShare?.members ?? []).map((member) => member.memberId));
       hasPendingRequestsRef.current = (nextShare?.requests.length ?? 0) > 0;
       setShare(nextShare);
       setSharesLoaded(true);
@@ -400,16 +414,16 @@ export function useProviderShareDetail(input: {
     if (busy.current.write) return;
     busy.current.write = true;
     const current = fence();
-    linkIdRef.current = null;
-    linkSeenInListRef.current = false;
+    const baselineMemberIds = shareMembersRef.current ? new Set(shareMembersRef.current) : null;
+    linkWatchRef.current = null;
     setLink({ status: 'creating' });
     void createShareLink(invoke, deviceId, providerId, () => {
       if (!current()) throw new Error('provider share scope changed');
     }).then((created) => {
       if (!current()) return;
-      linkIdRef.current = created.linkId;
-      linkSeenInListRef.current = false;
-      setNow(Date.now());
+      const createdAtMs = Date.now();
+      linkWatchRef.current = { linkId: created.linkId, seenInList: false, createdAtMs, baselineMemberIds };
+      setNow(createdAtMs);
       setLink({ status: 'ready', link: created });
       invalidateProviderShareOverviewCache(deviceId);
       kick.current();
@@ -431,9 +445,8 @@ export function useProviderShareDetail(input: {
       if (!current()) throw new Error('provider share scope changed');
     }).then(() => {
       if (!current()) return;
-      if (linkIdRef.current === linkId) {
-        linkIdRef.current = null;
-        linkSeenInListRef.current = false;
+      if (linkWatchRef.current?.linkId === linkId) {
+        linkWatchRef.current = null;
         setLink({ status: 'idle' });
       }
       setShare((value) => {
@@ -480,6 +493,7 @@ export function useProviderShareDetail(input: {
             ? { ...entry, status: status === 'pause' ? 'paused' as const : 'active' as const }
             : entry);
         const next = { ...value, members };
+        shareMembersRef.current = new Set(members.map((entry) => entry.memberId));
         patchCachedDetail(cacheScope, deviceId, providerId, { share: next });
         return next;
       });

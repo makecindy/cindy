@@ -664,6 +664,64 @@ it('creates a 24h link without a waiting-for-approval spinner, and handles legac
   expect(screen.getByTestId('providerShareDetail.createLink').textContent).toBe('providerShare.manage.link.create');
 });
 
+it('clears a direct-join link consumed before the first refresh ever lists it', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const joinedMember = {
+    memberId: 'm-2', displayName: 'Alice', avatarUrl: null, region: 'global', status: 'active', joinedAt: '2026-11-02T00:00:00.000Z',
+  };
+  let consumed = false;
+  const computer = host({
+    owned: () => ({
+      ready: true,
+      shares: [{
+        ...ownedShare('anthropic', consumed ? [member, joinedMember] : [member], []),
+        links: [],
+      }],
+    }),
+    view: noGroup,
+    'quota-account': weekQuota,
+    'create-link': () => {
+      consumed = true;
+      return { link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() };
+    },
+  });
+  render(<ProviderShareDetailScreen />);
+  const create = await screen.findByTestId('providerShareDetail.createLink');
+  const beforeCreate = computer.count('owned');
+
+  fireEvent.click(create);
+  await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(beforeCreate));
+  expect(await screen.findByTestId('providerShareDetail.member.m-2')).toBeDefined();
+  expect(screen.queryByTestId('providerShareDetail.linkText')).toBeNull();
+});
+
+it('keeps a new link through an immediate stale snapshot, then clears it if still absent from links after the next poll', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const computer = host({
+    owned: () => ({
+      ready: true,
+      shares: [{
+        ...ownedShare('anthropic', [member], []),
+        links: [],
+      }],
+    }),
+    view: noGroup,
+    'quota-account': weekQuota,
+    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() }),
+  });
+  render(<ProviderShareDetailScreen />);
+  const create = await screen.findByTestId('providerShareDetail.createLink');
+  const beforeCreate = computer.count('owned');
+
+  fireEvent.click(create);
+  expect((await screen.findByTestId('providerShareDetail.linkText')).textContent).toBe(LINK);
+  await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(beforeCreate));
+  expect(screen.getByTestId('providerShareDetail.linkText').textContent).toBe(LINK);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  await waitFor(() => expect(screen.queryByTestId('providerShareDetail.linkText')).toBeNull());
+});
+
 it('keeps refreshing shares on the normal interval while the group status is still on its way', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let requested = false;
