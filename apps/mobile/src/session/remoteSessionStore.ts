@@ -1530,14 +1530,45 @@ function releaseInboxSignals(sessionId: string): boolean {
   return released;
 }
 
+function clearMirroredWorkerPendingQuestion(sessionId: string): boolean {
+  const deviceId = sessionDeviceIndex.get(sessionId);
+  if (!deviceId) return false;
+  const shard = shards.get(deviceId);
+  if (!shard) return false;
+  const idx = shard.sessions.findIndex((session) => session.id === sessionId);
+  if (idx < 0) return false;
+  const current = shard.sessions[idx];
+  if (current.orcaRole !== 'worker' || current.orcaHasPendingQuestion !== true) return false;
+  const updated = { ...current, orcaHasPendingQuestion: false };
+  const nextShard = shard.sessions.slice();
+  nextShard[idx] = updated;
+  shard.sessions = nextShard;
+  const mergedIdx = mergedSessions.findIndex((session) => session.id === sessionId);
+  if (mergedIdx >= 0) {
+    const mergedUpdated = { ...mergedSessions[mergedIdx], orcaHasPendingQuestion: false };
+    const nextMerged = mergedSessions.slice();
+    nextMerged[mergedIdx] = mergedUpdated;
+    mergedSessions = nextMerged;
+    mergedSessionById.set(sessionId, mergedUpdated);
+  }
+  reconcileVisibleSessions();
+  reconcileHomeSessions();
+  sessionCatalogNotifyPending = true;
+  return true;
+}
+
 function releaseInboxWaitingSignals(
   sessionId: string,
   remaining: readonly PendingInteraction[],
 ): boolean {
+  const hasQuestion = remaining.some((item) => item.request.kind === 'ask_user_question');
   const released = offlineInboxHold.releaseInteractionWaiting(sessionId, {
     hasAny: remaining.length > 0,
-    hasQuestion: remaining.some((item) => item.request.kind === 'ask_user_question'),
+    hasQuestion,
   });
+  if (released && !hasQuestion) {
+    clearMirroredWorkerPendingQuestion(sessionId);
+  }
   if (released) bumpHomeStatusVersion();
   return released;
 }

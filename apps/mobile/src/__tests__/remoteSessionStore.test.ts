@@ -9631,11 +9631,54 @@ describe('offline waiting hold release on interaction settlement', () => {
 
     remoteSessionStore.setPendingInteractions('worker-mirrored', [], { deviceId: 'dev-1' });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored')).toBeUndefined();
+    expect(projectOrcaQuestionRows(
+      [session('lead-1', { orcaRole: 'lead' }), ...remoteSessionStore.getSessions().filter(s => s.id === 'worker-mirrored')],
+      remoteSessionStore,
+      undefined,
+      true,
+    ).pendingCounts.get('lead-1')).toBeUndefined();
 
     remoteSessionStore.setPendingInteractions('worker-flag', [], { deviceId: 'dev-1' });
     remoteSessionStore.setPendingInteractions('worker-activity', [], { deviceId: 'dev-1' });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-flag')).toEqual({ asking: true });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-activity')).toEqual({ asking: true });
+
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored')).toBeUndefined();
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-flag')).toEqual({ asking: true });
+  });
+
+  it('clears mirrored worker pending question on authoritative dismissal so lead pendingCounts is empty and re-offline does not restore asking', () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-wd1' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-mirrored-dismiss', { orcaRole: 'lead' }),
+      session('worker-mirrored-dismiss', {
+        orcaRole: 'worker',
+        orcaLeadSessionId: 'lead-mirrored-dismiss',
+        orcaHasPendingQuestion: true,
+      }),
+    ]);
+    remoteSessionStore.setPendingInteractions('worker-mirrored-dismiss', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored-dismiss')).toEqual({ asking: true });
+
+    remoteSessionStore.setPendingInteractions('worker-mirrored-dismiss', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 'worker-mirrored-dismiss',
+      requestId: 'req-wd1',
+      reason: 'resolved',
+    });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored-dismiss')).toBeUndefined();
+    expect(projectOrcaQuestionRows(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore,
+      undefined,
+      true,
+    ).pendingCounts.get('lead-mirrored-dismiss')).toBeUndefined();
+
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored-dismiss')).toBeUndefined();
   });
 
   it('releases interaction-only worker offline asking when an authoritative snapshot only keeps a permission request, while regular tasks stay waiting', () => {
