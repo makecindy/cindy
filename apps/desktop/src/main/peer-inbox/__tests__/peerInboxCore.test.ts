@@ -888,12 +888,13 @@ describe('Cindy message inbox', () => {
   });
 
   it('keeps immediate claim retries bounded across 15-minute schedule windows while allowing scheduled messages to retry in the next window', async () => {
+    let failImmediate = true;
     let failScheduled = true;
     const h = harness({
       preferences: { arrival: 'now', scheduleMinutes: 15, people: { [KAI]: { arrival: 'scheduled' } } },
       beforeRequest: async (path) => {
         if (!path.endsWith('/claim')) return;
-        if (path.includes(immediate.id)) throw new Error('persistent immediate claim failure');
+        if (path.includes(immediate.id) && failImmediate) throw new Error('persistent immediate claim failure');
         if (path.includes(scheduled.id) && failScheduled) throw new Error('persistent scheduled claim failure');
       },
     });
@@ -925,6 +926,11 @@ describe('Cindy message inbox', () => {
     h.tick(60_000);
     await vi.waitFor(() => expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: scheduled.id })));
     expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(5);
+
+    failImmediate = false;
+    await h.inbox.act({ kind: 'handle', messageId: immediate.id });
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(6);
+    expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: immediate.id }));
     h.inbox.dispose();
   });
 });

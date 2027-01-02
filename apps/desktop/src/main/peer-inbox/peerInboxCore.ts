@@ -177,15 +177,17 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   let loadRetryAt: number | null = null;
   let loadRetryDelay = SCHEDULE_TICK_MS;
   const createClaimRetryState = () => ({ at: null as number | null, delay: SCHEDULE_TICK_MS, attempts: 0 });
-  let immediateClaimRetry = createClaimRetryState();
+  let immediateClaimRetryAt: number | null = null;
+  let immediateClaimRetryDelay = SCHEDULE_TICK_MS;
+  const immediateClaimAttempts = new Map<string, { attempts: number; requestedAt: string | null }>();
   let scheduledClaimRetry = createClaimRetryState();
   let claimRetryScheduleIds = new Set<string>();
-  let exhaustedImmediateClaimIds = new Set<string>();
   const clearAllClaimRetries = () => {
-    immediateClaimRetry = createClaimRetryState();
+    immediateClaimRetryAt = null;
+    immediateClaimRetryDelay = SCHEDULE_TICK_MS;
+    immediateClaimAttempts.clear();
     scheduledClaimRetry = createClaimRetryState();
     claimRetryScheduleIds.clear();
-    exhaustedImmediateClaimIds.clear();
   };
   const isScheduledMessageCandidate = (message: PeerInboxMessage): boolean =>
     !message.requestedAt && !message.replyToId && peerInboxArrivalFor(preferences, message.fromId) === 'scheduled';
@@ -246,9 +248,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
           return { ...state, claims };
         });
         stopClaim(messageId, entry.epoch);
-        noteChanged();
+        scheduleDebouncedSync();
       } else if (error instanceof PeerInboxError && error.code === 'NOT_HANDLING_DEVICE') {
-        noteChanged();
+        scheduleDebouncedSync();
       } else ports.warn('renew', error);
     } finally {
       entry.renewing = false;
@@ -422,13 +424,12 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       return;
     }
     const candidateIds = new Set(candidates.map(item => item.id));
-    for (const id of exhaustedImmediateClaimIds) {
-      if (!candidateIds.has(id)) exhaustedImmediateClaimIds.delete(id);
+    for (const id of immediateClaimAttempts.keys()) {
+      if (!candidateIds.has(id)) immediateClaimAttempts.delete(id);
     }
     const nextCapped = new Set<string>();
     const nextRetryScheduleIds = new Set<string>();
-    const failedImmediateIds = new Set<string>();
-    let immediateTransientFailure = false;
+    let needsImmediateRetry = false;
     let scheduledTransientFailure = false;
     for (const message of candidates) {
       if (disposed) return;
@@ -439,11 +440,20 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       }
       if (!handlesMessageHere(message)) continue;
       const isScheduledCandidate = isScheduledMessageCandidate(message);
-      if (!isScheduledCandidate && exhaustedImmediateClaimIds.has(message.id)) continue;
+      const requestedAt = message.requestedAt ?? null;
+      const trackedImmediate = immediateClaimAttempts.get(message.id);
+      if (
+        !isScheduledCandidate &&
+        trackedImmediate &&
+        trackedImmediate.attempts > MAX_CLAIM_RETRY_ATTEMPTS &&
+        trackedImmediate.requestedAt === requestedAt
+      ) {
+        continue;
+      }
       const scheduleDue = freshScheduleDue || claimRetryScheduleIds.has(message.id);
       const decision = decidePeerInboxHandling({
         message: {
-          id: message.id, fromId: message.fromId, replyToId: message.replyToId, requestedAt: message.requestedAt ?? null,
+          id: message.id, fromId: message.fromId, replyToId: message.replyToId, requestedAt,
           attempts: message.attempts ?? 0, claimed: message.claimed === true || active.has(message.id), recalled: message.recalled,
           createdAt: message.createdAt,
         },
@@ -460,19 +470,32 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       if (decision.counted && nextCapped.has(message.fromId)) {
         continue;
       }
-      await startHandling(message, decision.counted, decision.continuation).catch(error => {
-        ports.warn('handle', error);
-        if (isTransientHandleError(error)) {
-          const usedScheduleWindow = scheduleDue && isScheduledCandidate;
-          if (usedScheduleWindow) {
-            scheduledTransientFailure = true;
-            nextRetryScheduleIds.add(message.id);
-          } else {
-            immediateTransientFailure = true;
-            failedImmediateIds.add(message.id);
+      const handledOk = await startHandling(message, decision.counted, decision.continuation)
+        .then(() => true)
+        .catch(error => {
+          ports.warn('handle', error);
+          if (isTransientHandleError(error)) {
+            const usedScheduleWindow = scheduleDue && isScheduledCandidate;
+            if (usedScheduleWindow) {
+              scheduledTransientFailure = true;
+              nextRetryScheduleIds.add(message.id);
+            } else {
+              const priorAttempts =
+                trackedImmediate && trackedImmediate.requestedAt === requestedAt
+                  ? trackedImmediate.attempts
+                  : 0;
+              const nextAttempts = priorAttempts + 1;
+              immediateClaimAttempts.set(message.id, { attempts: nextAttempts, requestedAt });
+              if (nextAttempts <= MAX_CLAIM_RETRY_ATTEMPTS) {
+                needsImmediateRetry = true;
+              }
+            }
           }
-        }
-      });
+          return false;
+        });
+      if (handledOk) {
+        immediateClaimAttempts.delete(message.id);
+      }
     }
     if (disposed) return;
     if (!canProcessHere()) {
@@ -480,17 +503,12 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       clearAllClaimRetries();
       return;
     }
-    if (immediateTransientFailure) {
-      if (immediateClaimRetry.attempts < MAX_CLAIM_RETRY_ATTEMPTS) {
-        immediateClaimRetry.at = ports.now() + immediateClaimRetry.delay;
-        immediateClaimRetry.delay = Math.min(immediateClaimRetry.delay * 2, MAX_LOAD_RETRY_MS);
-        immediateClaimRetry.attempts += 1;
-      } else {
-        for (const id of failedImmediateIds) exhaustedImmediateClaimIds.add(id);
-        immediateClaimRetry = createClaimRetryState();
-      }
+    if (needsImmediateRetry) {
+      immediateClaimRetryAt = ports.now() + immediateClaimRetryDelay;
+      immediateClaimRetryDelay = Math.min(immediateClaimRetryDelay * 2, MAX_LOAD_RETRY_MS);
     } else {
-      immediateClaimRetry = createClaimRetryState();
+      immediateClaimRetryAt = null;
+      immediateClaimRetryDelay = SCHEDULE_TICK_MS;
     }
     if (scheduledTransientFailure) {
       if (scheduledClaimRetry.attempts < MAX_CLAIM_RETRY_ATTEMPTS) {
@@ -569,17 +587,22 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     return syncing;
   }
 
-  function noteChanged(): void {
-    if (disposed) return;
-    immediateClaimRetry = createClaimRetryState();
-    scheduledClaimRetry = createClaimRetryState();
-    exhaustedImmediateClaimIds.clear();
-    if (cancelDebounce) return;
+  function scheduleDebouncedSync(): void {
+    if (disposed || cancelDebounce) return;
     cancelDebounce = ports.setTimer(() => {
       cancelDebounce?.();
       cancelDebounce = null;
       void sync();
     }, CHANGE_DEBOUNCE_MS);
+  }
+
+  function noteChanged(): void {
+    if (disposed) return;
+    immediateClaimRetryAt = null;
+    immediateClaimRetryDelay = SCHEDULE_TICK_MS;
+    immediateClaimAttempts.clear();
+    scheduledClaimRetry = createClaimRetryState();
+    scheduleDebouncedSync();
   }
 
   function scheduleWaiting(): boolean {
@@ -595,10 +618,10 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         return;
       }
       if (!canProcessHere()) return;
-      const dueImmediate = immediateClaimRetry.at !== null && ports.now() >= immediateClaimRetry.at;
+      const dueImmediate = immediateClaimRetryAt !== null && ports.now() >= immediateClaimRetryAt;
       const dueScheduled = scheduledClaimRetry.at !== null && ports.now() >= scheduledClaimRetry.at;
       if (dueImmediate || dueScheduled) {
-        if (dueImmediate) immediateClaimRetry.at = null;
+        if (dueImmediate) immediateClaimRetryAt = null;
         if (dueScheduled) scheduledClaimRetry.at = null;
         void sync();
         return;
@@ -700,6 +723,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         break;
       case 'handle':
         await post(`/inbox/messages/${action.messageId}/request`, action.here ? { here: true } : {});
+        immediateClaimAttempts.delete(action.messageId);
+        immediateClaimRetryAt = null;
+        immediateClaimRetryDelay = SCHEDULE_TICK_MS;
         break;
       case 'mark':
         await post(`/inbox/messages/${action.messageId}/state`, action.state === 'handled' ? { state: 'handled', outcome: 'manual' } : { state: 'new' });
