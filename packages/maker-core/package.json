@@ -19,6 +19,7 @@
     "./image-compressor": "./src/agents/shared/image-compressor.ts",
     "./tool-lifecycle": "./src/agents/shared/tool-lifecycle.ts",
     "./customization-scanner": "./src/agents/shared/customization-worker-api.ts",
+    "./pi-provider-adapters": "./src/agents/pi/provider-adapters.ts",
     "./pi-extension-ui": "./src/agents/pi/extension-ui-capabilities.ts",
     "./jsonl-lines": "./src/agents/shared/jsonl-lines.ts",
     "./pi-subagent-runs": "./src/agents/pi/pi-subagent-runs.ts",
@@ -63,6 +64,7 @@
     "@cindy/frontmatter": "workspace:*",
     "@cindy/maker-shared": "workspace:*",
     "@cindy/model-providers": "workspace:*",
+    "@earendil-works/pi-ai": "0.85.1",
     "diff": "^8.0.4",
     "js-yaml": "^4.3.3",
     "zod": "4.6.7"

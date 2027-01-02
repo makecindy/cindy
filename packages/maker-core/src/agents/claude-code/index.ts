@@ -3,18 +3,11 @@ import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/libra
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
-import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 import { promises as fs } from 'node:fs';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  createSdkMcpServer,
-  tool as sdkTool,
-  query as sdkQuery,
-  forkSession as sdkForkSession,
-} from '@anthropic-ai/claude-agent-sdk';
 import type {
   Query,
   CanUseTool,
@@ -258,6 +251,31 @@ import { classifyShellCommand } from '../shared/auto-review.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 
 type ClaudeSdkEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk');
+type ClaudeNativeRecoveryHooksModule = typeof import('./native-recovery-hooks.js');
+
+let claudeSdkLoadPromise: Promise<ClaudeAgentSdkModule> | null = null;
+let claudeNativeRecoveryHooksLoadPromise: Promise<ClaudeNativeRecoveryHooksModule> | null = null;
+
+function loadClaudeSdk(): Promise<ClaudeAgentSdkModule> {
+  if (!claudeSdkLoadPromise) {
+    claudeSdkLoadPromise = import('@anthropic-ai/claude-agent-sdk').catch((error) => {
+      claudeSdkLoadPromise = null;
+      throw error;
+    });
+  }
+  return claudeSdkLoadPromise;
+}
+
+function loadClaudeNativeRecoveryHooks(): Promise<ClaudeNativeRecoveryHooksModule> {
+  if (!claudeNativeRecoveryHooksLoadPromise) {
+    claudeNativeRecoveryHooksLoadPromise = import('./native-recovery-hooks.js').catch((error) => {
+      claudeNativeRecoveryHooksLoadPromise = null;
+      throw error;
+    });
+  }
+  return claudeNativeRecoveryHooksLoadPromise;
+}
 
 function isEmptyZeroTurnSuccessResult(rawMsg: unknown): boolean {
   if (!rawMsg || typeof rawMsg !== 'object') return false;
@@ -1042,6 +1060,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         nativeCliAuth: true,
         subagentModel: null,
       });
+      const { query: sdkQuery } = await loadClaudeSdk();
       const probeTokenFile = claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR);
       assertModelRefreshCurrent(options);
       q = sdkQuery({
@@ -1305,6 +1324,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     opts: StartSessionOptions,
     onRuntimeStartAttempted: () => void,
   ): Promise<AgentSessionHandle> {
+    const claudeSdk = await loadClaudeSdk();
+    const { claudeNativeRecoveryHooks } = await loadClaudeNativeRecoveryHooks();
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/claude-code` : 'claude-code');
     const reviewMode = opts.reviewMode === true;
@@ -3737,10 +3758,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       const requestedHostSkips = duplicateMcpChoices.skipHostServers;
       const mcpServers = imQuery ? {
         ...buildMcpServers(mcpEntries),
-        cindy_project: createSdkMcpServer({
+        cindy_project: claudeSdk.createSdkMcpServer({
           name: 'cindy_project',
           tools: [
-            ...(imQuery.snapshot ? [sdkTool(SNAPSHOT_QUERY_TOOL.name, SNAPSHOT_QUERY_TOOL.description,
+            ...(imQuery.snapshot ? [claudeSdk.tool(SNAPSHOT_QUERY_TOOL.name, SNAPSHOT_QUERY_TOOL.description,
               { operation: z.enum(SNAPSHOT_QUERY_TOOL.inputSchema.properties.operation.enum), arguments_json: z.string() },
               async input => {
                 const policy = activeTurnPermissionPolicy;
@@ -3756,7 +3777,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 const text = typeof result === 'object' ? result.error : result || unavailable;
                 return { content: [{ type: 'text' as const, text }], isError: !success };
               })] : []),
-            sdkTool('cindy_request_worktree',
+            claudeSdk.tool('cindy_request_worktree',
             imQuery.snapshot
               ? SNAPSHOT_CHECKOUT_DESCRIPTION
               : 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
@@ -4495,8 +4516,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       let sdkAdditionalDirectories: string[] = [];
       let sdkStartPermissionMode: SdkPermissionMode = 'default';
       let guestAccountEnv: Record<string, string> = {};
-      const createLocalQueryArgs = (): Parameters<typeof sdkQuery>[0] => ({
-        prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
+      const createLocalQueryArgs = (): Parameters<typeof claudeSdk.query>[0] => ({
+        prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof claudeSdk.query>[0]['prompt'],
         options: {
           abortController,
           cwd: opts.workingDir,
@@ -4704,7 +4725,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         const queryArgs = createLocalQueryArgs();
         if (newSdkSessionId) sdkSessionId = newSdkSessionId;
         onRuntimeStartAttempted();
-        query = sdkQuery(queryArgs);
+        query = claudeSdk.query(queryArgs);
         const requestSessionId = newSdkSessionId ?? resumeSdkSid;
         if (requestSessionId) trackRequestSession(requestSessionId);
         releaseRequestSessions(requestSessionId);
@@ -8503,6 +8524,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         })),
       });
     };
+    const { forkSession: sdkForkSession } = await loadClaudeSdk();
     const forkOnce = async () => {
       const { workingDir, sourceSdkSessionId } = opts;
       const forkOptions = {

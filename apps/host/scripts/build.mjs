@@ -18,18 +18,17 @@ import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 
 const { openToOtherUsers, releaseIdentity, renderHostLauncher, stageSqliteVec, runBehindHostUntilItStops, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
-const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM } = await tsImport('./host-package-inputs.ts', import.meta.url);
+const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM } = await tsImport('./host-package-inputs.ts', import.meta.url);
 const {
   SEPARATE_HOST_WORKSPACES,
   addImplicitHostRuntimePackages,
   buildSeparateWorkspacePackage,
   createHostCommonBuildOptions,
-  createHostMainBuildOptions,
   createHostNodePlugins,
   packageRoot,
 } = await tsImport('./host-package-bundle.ts', import.meta.url);
 
-const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
+const { hostEntryOptions, writeHostEntry } = tsxRequire('./host-package-ascii.ts', import.meta.url);
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
 const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
 const { stageHostTreeObserver } = await tsImport('./host-package-tree-observer.ts', import.meta.url);
@@ -208,11 +207,8 @@ try {
       outfile: path.join(bin, 'power-worker.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
   }
   const common = createHostCommonBuildOptions({ repo, plugins: nodePlugins, metadata, region });
-  const entry = await build(createHostMainBuildOptions(common, path.join(bin, 'host.mjs'), { ...hostAsciiOptions, write: false }));
-  const [bundle] = entry.outputFiles;
-  const { code, notices } = asciiHostEntry(bundle.text);
-  await fs.writeFile(bundle.path, code);
-  if (notices) await fs.writeFile(bundle.path + '.licenses.txt', notices);
+  const entry = await build({ ...common, ...hostEntryOptions, entryPoints: [HOST_PACKAGE_MAIN], outdir: bin });
+  await writeHostEntry(entry.outputFiles);
   const hostLocalesOut = path.join(bin, 'i18n-locales');
   await fs.mkdir(hostLocalesOut, { recursive: true });
   const desktopLocalesRoot = path.join(desktop, 'src', 'renderer', 'i18n', 'locales');
