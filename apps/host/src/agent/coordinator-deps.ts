@@ -64,6 +64,7 @@ export interface HostPluginTaskLifecycleHooks {
     execution: { instanceId: string; generation: number },
     outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted',
     outputMessageId: string | undefined,
+    inputClientIds?: readonly string[],
   ): void;
   onTargetAccepted?(
     sessionId: string,

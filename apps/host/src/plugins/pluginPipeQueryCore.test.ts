@@ -1172,6 +1172,87 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
   assertSlowFsObserved(t);
 });
 
+test('targets-request settles receipts after context-overflow recovery succeeds or fails on Host', async t => {
+  let mode: 'succeed' | 'fail' | 'rebuild-then-fail' = 'succeed';
+  let gate: Promise<void> | null = null;
+  let rolloverRuntime: { replay: (...args: any[]) => Promise<{ accepted: boolean }>; noteRebuilt: (id: string) => void } | null = null;
+  let f!: Awaited<ReturnType<typeof boundTargetQueue>>;
+  f = await boundTargetQueue(t, {
+    createContextRecoveryRollover(runtime: { replay: (...args: any[]) => Promise<{ accepted: boolean }>; noteRebuilt: (id: string) => void }) {
+      rolloverRuntime = runtime;
+      return {
+        claim: () => 'claimed' as const,
+        async prepareUnhealthySession() { return false; },
+        async tryRecover(sessionId: string) {
+          if (gate) await gate;
+          if (mode === 'fail') return false;
+          await f.maker.closeSession(sessionId);
+          if (mode === 'rebuild-then-fail') {
+            await f.queue.ensureBound(sessionId, {
+              id: sessionId, agentKind: 'cc', workingDir: f.profile, model: f.route.model, providerId: f.route.providerId,
+            });
+            return false;
+          }
+          const replayed = await rolloverRuntime!.replay(sessionId, { type: 'user', content: 'Recovered note' }, {
+            id: sessionId, agentKind: 'cc', workingDir: f.profile, model: f.route.model, providerId: f.route.providerId,
+          });
+          if (replayed.accepted) rolloverRuntime!.noteRebuilt(sessionId);
+          return replayed.accepted;
+        },
+        cancelRecovery() {},
+      };
+    },
+  });
+  const target = { kind: 'task', id: f.taskId };
+  const get = (requestKey: string) => f.call({ kind: 'get', requestKey }).then(r => r.data);
+  const overflow = { message: 'prompt is too long: 210000 tokens > 200000 maximum', reason: 'context_overflow', isTerminal: true };
+
+  assert.equal((await f.call({ kind: 'send', requestKey: 'overflow-ok', target, text: 'Overflow note' })).ok, true);
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 1, 'initial turn must start');
+  const firstSession = f.maker.getSession(f.taskId)!;
+  firstSession.emit({ type: 'error', data: overflow });
+
+  await waitUntil(() => {
+    const current = f.maker.getSession(f.taskId);
+    return Boolean(current && current !== firstSession && current.sent.length === 1);
+  }, 'context-overflow recovery must replay on a rebuilt session');
+  const rebuiltSession = f.maker.getSession(f.taskId)!;
+  assert.notEqual(rebuiltSession.instanceId, firstSession.instanceId);
+  assert.equal((await get('overflow-ok')).settled, false);
+
+  rebuiltSession.emit({ type: 'text', data: { text: 'Recovered answer' } });
+  rebuiltSession.emit({ type: 'done', data: { status: 'completed', result: 'Recovered answer' } });
+  await waitUntil(async () => (await get('overflow-ok')).settled === true, 'recovered turn must settle original plugin target receipt');
+  const settledOk = await get('overflow-ok');
+  assert.equal(settledOk.result?.outcome, 'completed');
+  assert.equal(settledOk.result?.instanceId, rebuiltSession.instanceId);
+  assert.ok(settledOk.result?.outputMessageId);
+
+  mode = 'fail';
+  let releaseSlowRecovery!: () => void;
+  gate = new Promise<void>(resolve => { releaseSlowRecovery = resolve; });
+  assert.equal((await f.call({ kind: 'send', requestKey: 'overflow-fail', target, text: 'Overflow fails' })).ok, true);
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 2, 'second turn must start');
+  rebuiltSession.emit({ type: 'error', data: overflow });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await get('overflow-fail')).settled, false);
+  releaseSlowRecovery();
+  await waitUntil(async () => (await get('overflow-fail')).settled === true, 'failed context-overflow recovery must settle receipt as failed');
+  const settledFail = await get('overflow-fail');
+  assert.equal(settledFail.result?.outcome, 'failed');
+
+  mode = 'rebuild-then-fail';
+  gate = null;
+  assert.equal((await f.call({ kind: 'send', requestKey: 'overflow-rebuild-fail', target, text: 'Overflow rebuild fails' })).ok, true);
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 3, 'third turn must start');
+  rebuiltSession.emit({ type: 'error', data: overflow });
+  await waitUntil(async () => (await get('overflow-rebuild-fail')).settled === true, 'failed replay after session rebuild must settle original receipt as failed');
+  const settledRebuildFail = await get('overflow-rebuild-fail');
+  assert.equal(settledRebuildFail.result?.outcome, 'failed');
+  assert.notEqual(f.maker.getSession(f.taskId)?.instanceId, rebuiltSession.instanceId);
+  await f.queue.dispose();
+});
+
 test('targets-request preserves storage errors during queued acceptance instead of misclassifying them as unauthorized', async t => {
   const f = await boundTargetQueue(t);
   const page = f.pages.get('query-full')!;

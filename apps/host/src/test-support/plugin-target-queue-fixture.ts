@@ -374,6 +374,7 @@ export async function boundTargetQueue(t: TestContext, extra: {
   taskControls?: TaskControls;
   worktrees?: (lifecycle: HostWorktreeLifecycle) => HostWorktreeLifecycle;
   publish?: (event: object) => void;
+  createContextRecoveryRollover?: Parameters<typeof createInputQueue>[0]['createContextRecoveryRollover'];
 } = {}) {
   const maker = createFakeMaker();
   const { catalog, views } = localTaskCatalog();
@@ -429,6 +430,7 @@ export async function boundTargetQueue(t: TestContext, extra: {
     statDirectory: (dir: string) => fs.stat(dir),
     readSession: createHostSessionReader(botId => extra.companions?.includes(botId) === true),
     persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
+    ...(extra.createContextRecoveryRollover ? { createContextRecoveryRollover: extra.createContextRecoveryRollover } : {}),
     sent() {},
   });
   held = { profileHoldGeneration: () => queue.profileHoldGeneration(), isHeldForDesktop: () => queue.isHeldForDesktop() };

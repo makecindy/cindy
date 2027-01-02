@@ -445,7 +445,7 @@ export function createTurnExecutor(deps) {
     return turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
   }
 
-  function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
+  function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null, pluginTargetInputIds = undefined) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
     if (!event && turn.silentStopDoneAt !== undefined && turn.exclusiveSilentStop
@@ -466,8 +466,9 @@ export function createTurnExecutor(deps) {
     if (turn.session) deps.memoryReceipts?.sealTurn(turn.session, event, consumed);
     history.flushOrphanToolResults(sessionId, event?.agentMeta ?? null);
     sealLastReply(sessionId, history, Boolean(error), event);
+    const suppressedError = Boolean(error && !recoveryOwnsError && !lostWhileStopping && event && deps.isSessionErrorSuppressed?.(sessionId, event) === true);
     if (error && !recoveryOwnsError && !lostWhileStopping) {
-      if (event && deps.isSessionErrorSuppressed?.(sessionId, event) === true && deps.holdSuppressedError) {
+      if (suppressedError && deps.holdSuppressedError) {
         history.saveTurnStartedAtForDeferred(sessionId);
         const orcaTerminal = productOwner && isTerminalTurnErrorEvent(event)
           ? deps.productTurn?.peekWorkerTerminal?.(productOwner) ?? null
@@ -534,8 +535,13 @@ export function createTurnExecutor(deps) {
         } : undefined;
         if (turn.session?.instanceId && typeof turn.generation === 'number' && deps.isCurrent()
           && !recoveryOwnsError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
+          const settledTargetIds = [...new Set([
+            ...(pluginTargetInputIds ?? []),
+            ...(turn.pluginTargetInputIds ?? []),
+            ...(typeof turn.clientId === 'string' ? [turn.clientId] : []),
+          ].filter(id => id.startsWith('plugin-target:')))];
           deps.onPluginTerminal?.(sessionId, { instanceId: turn.session.instanceId, generation: turn.generation },
-            event, error, consumed ?? undefined);
+            event, error, consumed ?? undefined, settledTargetIds.length ? settledTargetIds : undefined);
         }
         deps.onTerminal(sessionId, error ? 'error' : 'done', error, turn.terminalMeta, turn.direct === true,
           turn.terminalHandedOver === true, groupTerminal);
@@ -573,7 +579,9 @@ export function createTurnExecutor(deps) {
     if (!bindings.has(sessionId)) return;
     deps.getGitSnapshot?.()?.onSessionClosed(sessionId);
     clearPendingTurnChangeSets(sessionId);
-    deps.productTurn?.closed(sessionId, bindings.get(sessionId).session);
+    deps.productTurn?.closed(sessionId, bindings.get(sessionId).session, {
+      preserveRecovery: recovery?.isRecovering(sessionId) === true,
+    });
     listActivityInTurn.delete(sessionId);
     deps.usage?.clear(sessionId);
     pendingFailedTurnAssistantPersistId.delete(sessionId);
@@ -717,7 +725,7 @@ export function createTurnExecutor(deps) {
     const productTurn = deps.productTurn;
     const suppressed = deps.isSessionErrorSuppressed?.(sessionId, event) === true;
     const recoveryOwns = claim !== 'idle';
-    if (suppressed) productTurn.defer(owner);
+    if (suppressed && !recoveryOwns) productTurn.defer(owner, { settlePluginTasks: false });
     listActivityInTurn.delete(sessionId);
     const resumeHeld = deps.isAutoResumeHeld?.(sessionId) === true;
     if (event.turnOrigin?.kind !== 'goal') {
@@ -738,7 +746,7 @@ export function createTurnExecutor(deps) {
       }
       productTurn.finish(owner);
     }
-    if (!successfulReply && !recoveryOwns && !suppressed) productTurn.interrupt(sessionId, owner);
+    if (!successfulReply && !recoveryOwns && !suppressed) productTurn.interrupt(sessionId, owner, { settlePluginTasks: false });
   }
 
   function recordTurnUsage(session, event, history, consumed) {
@@ -833,7 +841,11 @@ export function createTurnExecutor(deps) {
           preTerminalDeliveredTurn = undefined;
         }
       }
-      const turnInputClientIds = event.type === 'done' ? deps.activeInputClientIds?.(sessionId) ?? [] : [];
+      const isForegroundTerminal = (event.type === 'done' || isTerminalTurnErrorEvent(event))
+        && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event);
+      const terminalInputClientIds = isForegroundTerminal
+        ? deps.activeInputClientIds?.(sessionId, event.sessionTurnGeneration) ?? [] : [];
+      const turnInputClientIds = event.type === 'done' ? terminalInputClientIds : [];
       const captureHandoff = prepared && event.type === 'done' && event.turnScope !== 'background'
         && !isTurnContinuationBoundaryEvent(event) && event.data?.silentStop !== true;
       const deliveredInputs = captureHandoff
@@ -948,15 +960,24 @@ export function createTurnExecutor(deps) {
           turn.groupResumeHeld = true;
         }
       }
-      const productOwner = deps.productTurn && (event.type === 'done' || isTerminalTurnErrorEvent(event))
-        && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)
-        ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event, preTerminalDeliveredTurn)) : null;
+      const pluginTargetInputIds = isForegroundTerminal ? [...new Set([
+        ...terminalInputClientIds,
+        ...(turn.pluginTargetInputIds ?? []),
+        ...(typeof turn.clientId === 'string' ? [turn.clientId] : []),
+      ].filter(id => id.startsWith('plugin-target:')))] : [];
+      const productOwner = deps.productTurn && isForegroundTerminal
+        ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event, preTerminalDeliveredTurn, pluginTargetInputIds)) : null;
       const recoveryTerminal = recovery && !turn.assertMarkerCurrent && event.type === 'error' && isTerminalTurnErrorEvent(event)
         && event.turnScope !== 'background'
-        ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
+        ? { session, event, history, fields,
+          ...(pluginTargetInputIds.length ? { pluginTargetInputIds } : {}),
+          isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
           deferProductTurn: () => { if (productOwner) deps.productTurn.defer(productOwner); },
+          clearProductTurn: () => { if (productOwner) deps.productTurn.clearDeferred(sessionId, { data: event.data, meta: event.agentMeta }); },
           notifyProductTurn: () => {
-            if (productOwner) deps.productTurn.interrupt(sessionId, productOwner);
+            if (productOwner && !deps.productTurn.settleDeferred(sessionId, { data: event.data, meta: event.agentMeta })) {
+              deps.productTurn.interrupt(sessionId, productOwner);
+            }
             if (turn.groupInputId && !turn.interruptedByShutdown && deps.isCurrent()) {
               void history.drain().then(() => {
                 if (history.hasFailedWrites() || !deps.isCurrent()) return;
@@ -1045,7 +1066,7 @@ export function createTurnExecutor(deps) {
             }
           }
         }
-        void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
+        void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner, pluginTargetInputIds);
         if (claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) && deps.turnNotificationRegistry) {
           const silencedOnPurpose =
             deps.turnNotificationRegistry.getActiveRecord(sessionId)?.explicitOverride === 'silent';
@@ -1924,7 +1945,9 @@ export function createTurnExecutor(deps) {
   async function replay(sessionId, message, createOpts, sendOpts = {}) {
     if (turns.get(sessionId)?.running || deps.getMaker().getSession(sessionId)) return { accepted: false };
     createOpts = { ...createOpts, id: sessionId };
+    const replayTargets = recovery?.replayPluginTargetIds?.(sessionId);
     const turn = openTurn(sessionId, createOpts, sendOpts, recovery?.replayClientId(sessionId));
+    if (replayTargets?.length) turn.pluginTargetInputIds = [...replayTargets];
     turn.preparing = (async () => {
       const stored = await readExecutionSession(sessionId);
       assertHostTaskExecutionSupported(createOpts, stored);
