@@ -40,6 +40,7 @@ function makeTransport(options: {
   const invoke = async () => ({ ok: true });
   const poller = new RemoteAgentPoller(invoke);
   const transport: ShareSessionTransport = {
+    runsOnOwner: false,
     shareId,
     sessionId,
     ...(options.memberKey ? { memberKey: options.memberKey } : {}),

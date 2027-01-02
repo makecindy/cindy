@@ -109,6 +109,7 @@ test('Host bot-group reads page cloud rooms, refuse hidden and local rooms, and 
   const selfId = randomUUID();
   const server = chatServer(selfId);
   const entry = createHostGroupEntry({
+    translate: key => key,
     endpoint: () => endpoint, now: () => 1_000, captureAccess: () => () => {},
     profileHoldGeneration: () => hold, profileHeld: () => held,
     request: (route: string) => server.request(route) as never,
@@ -312,6 +313,7 @@ test('direct conversations, thread read state and departures use the authorized 
   const selfId = randomUUID();
   const server = conversationServer(selfId);
   const entry = createHostGroupEntry({
+    translate: key => key,
     endpoint: () => endpoint, now: () => 1_000, captureAccess: () => () => {},
     profileHoldGeneration: () => 0, profileHeld: () => false,
     request: (route: string, _signal: AbortSignal, method?: string) => server.request(route, method) as never,
@@ -399,6 +401,7 @@ test('a closed window, an owner boundary or an account switch rejects in-flight 
   const selfId = randomUUID();
   const server = chatServer(selfId);
   const entry = createHostGroupEntry({
+    translate: key => key,
     endpoint: () => endpoint, now: () => 1_000, captureAccess: () => () => {},
     profileHoldGeneration: () => 0, profileHeld: () => false,
     request: (route: string) => server.request(route) as never,
@@ -474,6 +477,7 @@ async function departureRig(t: import('node:test').TestContext) {
   const selfId = randomUUID();
   const server = conversationServer(selfId);
   const entry = createHostGroupEntry({
+    translate: key => key,
     endpoint: () => endpoint, now: () => 1_000, captureAccess: () => () => {},
     profileHoldGeneration: () => 0, profileHeld: () => false,
     request: (route: string, _signal: AbortSignal, method?: string) =>

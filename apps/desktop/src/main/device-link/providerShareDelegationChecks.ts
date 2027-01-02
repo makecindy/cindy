@@ -1,3 +1,5 @@
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline.js';
+
 export interface DelegationCheckInput {
   shareId: string; memberId: string; guestDeviceId: string; executorDeviceId: string;
 }
@@ -35,6 +37,7 @@ export class DelegationCheckDeferredError extends Error {
 }
 
 const QUEUE_DEADLINE_MS = 15_000;
+const MIN_SPACING_MS = 750;
 const MAX_PENDING = 128;
 interface Job {
   key: string; scope: Scope; deadline: number; background: boolean;
@@ -50,7 +53,7 @@ interface Queue {
   key: string; pending: Map<string, Job>; waiting: Job[]; running: boolean;
   nextAt: number; retryAt: number; failures: number; gatewayFailures: number;
   lastBackground: boolean;
-  timer?: ReturnType<typeof setTimeout>;
+  cancelPump?: () => void;
 }
 
 function isTransientGatewayStatus(status: number): boolean {
@@ -74,10 +77,15 @@ export function createProviderShareDelegationChecks(deps: {
   let current: Queue | undefined;
   const scopes = new Map<string, Queue>();
 
+  function cancelPump(state: Queue): void {
+    state.cancelPump?.();
+    state.cancelPump = undefined;
+  }
+
   function clear(): void {
     const old = current;
     if (!old) return;
-    clearTimeout(old.timer);
+    cancelPump(old);
     for (const job of old.pending.values()) {
       clearTimeout(job.timer);
       const error = deps.scopeChanged();
@@ -88,11 +96,16 @@ export function createProviderShareDelegationChecks(deps: {
     old.waiting.length = 0;
   }
   function schedule(state: Queue): void {
-    if (current !== state || state.running || !state.waiting.length) return;
-    clearTimeout(state.timer);
+    if (current !== state) return;
+    cancelPump(state);
+    if (state.running || !state.waiting.length) return;
     const deadline = Math.min(...state.waiting.map(job => job.deadline));
-    state.timer = setTimeout(() => pump(state), Math.max(0, Math.min(state.nextAt, deadline) - Date.now()));
-    state.timer.unref?.();
+    const remaining = Math.max(0, Math.min(state.nextAt, deadline) - Date.now());
+    const delay = remaining > QUEUE_DEADLINE_MS ? MIN_SPACING_MS : remaining;
+    state.cancelPump = scheduleUnrefTimeout(() => {
+      state.cancelPump = undefined;
+      pump(state);
+    }, delay);
   }
   function pump(state: Queue): void {
     if (current !== state || state.running) return;
@@ -163,7 +176,7 @@ export function createProviderShareDelegationChecks(deps: {
         state.running = false;
         const spacingMs = gatewayFailure
           ? gatewaySpacingMs(state.gatewayFailures, random)
-          : 750 + Math.floor(random() * 500);
+          : MIN_SPACING_MS + Math.floor(random() * 500);
         state.nextAt = Math.max(state.retryAt, Date.now() + spacingMs);
         schedule(state);
       }
@@ -213,6 +226,7 @@ export function createProviderShareDelegationChecks(deps: {
       if (!job.started) {
         state.pending.delete(key);
         state.waiting = state.waiting.filter(queued => queued !== job);
+        if (!state.waiting.length) cancelPump(state);
       }
       const error = new DelegationCheckDeferredError(Date.now() + 5_000);
       job.controller.abort(error);

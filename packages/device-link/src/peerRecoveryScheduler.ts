@@ -12,6 +12,7 @@ export interface PeerRecoveryRound {
 
 export interface PeerRecoverySchedulerOptions {
   leadAfterCancel?: boolean;
+  isPriorityPeer?(deviceId: string): boolean;
   maxConcurrent?: number;
   unrefRetryTimers?: boolean;
   retryBaseMs?: number;
@@ -124,6 +125,7 @@ class ActiveRound implements PeerRecoveryRound {
 export class PeerRecoveryScheduler {
   private readonly runPeer: (deviceId: string, round: PeerRecoveryRound) => Promise<PeerRecoveryResult>;
   private readonly leadAfterCancel: boolean;
+  private readonly isPriorityPeer?: PeerRecoverySchedulerOptions['isPriorityPeer'];
   private readonly onError?: PeerRecoverySchedulerOptions['onError'];
   private readonly maxConcurrent: number;
   private readonly unrefRetryTimers: boolean;
@@ -163,6 +165,7 @@ export class PeerRecoveryScheduler {
     this.runPeer = run;
     this.onError = options.onError;
     this.leadAfterCancel = options.leadAfterCancel ?? false;
+    this.isPriorityPeer = options.isPriorityPeer;
     this.unrefRetryTimers = options.unrefRetryTimers ?? false;
     this.maxConcurrent = normalizePositiveInteger(
       options.maxConcurrent,
@@ -195,7 +198,15 @@ export class PeerRecoveryScheduler {
   }
 
   requestMany(deviceIds: Iterable<string>): void {
-    for (const deviceId of deviceIds) this.request(deviceId);
+    const priority = this.isPriorityPeer;
+    if (!priority) {
+      for (const deviceId of deviceIds) this.request(deviceId);
+      return;
+    }
+    const batch = [...deviceIds];
+    const selected = batch.findIndex(priority);
+    if (selected > 0) batch.unshift(...batch.splice(selected, 1));
+    for (const deviceId of batch) this.request(deviceId);
   }
 
   cancel(deviceId: string, resetAttempt = true): void {
@@ -292,9 +303,10 @@ export class PeerRecoveryScheduler {
   private drain(): void {
     if (this.paused) return;
     for (;;) {
-      const index = this.queue.findIndex((id) => (
-        this.active < this.maxConcurrent || Boolean(this.entries.get(id)?.unsettled.size)
-      ));
+      const eligible = (id: string) => this.active < this.maxConcurrent || Boolean(this.entries.get(id)?.unsettled.size);
+      const priority = this.isPriorityPeer;
+      const preferred = priority ? this.queue.findIndex(id => eligible(id) && priority(id)) : -1;
+      const index = preferred >= 0 ? preferred : this.queue.findIndex(eligible);
       if (index < 0) return;
       const [deviceId] = this.queue.splice(index, 1) as [string];
       this.queued.delete(deviceId);

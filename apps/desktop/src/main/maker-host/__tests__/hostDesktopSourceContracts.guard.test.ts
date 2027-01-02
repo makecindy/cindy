@@ -342,12 +342,15 @@ describe('Host main.ts wiring', () => {
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
     const prepare = call(stopBoundary, 'prepare:asyncerrors=>{');
     assert.ok(stop.indexOf('const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));') < stop.indexOf('finishHostShutdown('));
+    assert.ok(stop.replace(/\s+/g, '').includes('hostRemoteDesktop?.unlockEnded()]);returnshutdownAfterUsage();'), 'the window stays connected until a running unlock has ended');
     assert.ok(prepare.includes('constsettled=awaitPromise.allSettled([startup,remoteDesktopClosed,'), 'a clean exit waits for remote desktop to finish writing');
     assert.ok(prepare.includes("errors.push(...settled.filter(result=>result.status==='rejected').map(result=>result.reason));"));
     const dispose = call(stopBoundary, 'dispose:async()=>{');
     const reap = dispose.indexOf('reapCodexToolTreesSync();');
-    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close]){try{awaitclose();}');
+    const writers = dispose.indexOf('constexitWritesFinished=hostExitWrites.close(remoteDesktopCloseLimitMsForStop(owner));');
+    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close,exitWritesFinished]){try{awaitclose();}');
     assert.ok(reap > 0 && closing > reap, 'the account runtime stops first, then the process-wide owners, all before the sign-out is committed');
+    assert.ok(writers > reap && writers < closing, 'a clean exit waits for everything that still writes to the profile');
     assert.equal(stopBoundary.split('disposeOwnerRuntime').length - 1, 1);
     const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
     assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));

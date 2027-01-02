@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { rehydrateDeviceLinkPeer, rehydrateDeviceLinkTopics } from '@/device-link/rehydrate';
 import type { DeviceLinkRehydrateDeps } from '@/device-link/rehydrate';
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { DeviceLinkTopicRegistry } from '@/device-link/topicRegistry';
 import type { Topic } from '@cindy/device-link';
 
@@ -85,6 +86,27 @@ describe('rehydrateDeviceLinkTopics', () => {
 
     expect(vi.mocked(harness.rebuildSessionSnapshot).mock.calls.map(([, id]) => id)).toEqual(['a', 'c', 'd']);
     expect(harness.requestSessionsReseed).toHaveBeenCalledExactlyOnceWith('pc');
+  });
+
+  it('uses the current focus after waiting for old reads and between queued snapshots', async () => {
+    const { harness } = deps();
+    const topics: Topic[] = ['session:a', 'session:b', 'session:c', 'sessions'];
+    let leave = focusRecoverySession('pc', 'a');
+    try {
+      harness.waitForEarlierReads = async () => {
+        leave();
+        leave = focusRecoverySession('pc', 'c');
+        return true;
+      };
+      vi.mocked(harness.rebuildSessionSnapshot).mockImplementationOnce(async () => {
+        leave();
+        leave = focusRecoverySession('pc', 'b');
+      });
+      await rehydrateDeviceLinkPeer({ deviceId: 'pc', openLink: false, topics }, harness);
+      expect(vi.mocked(harness.rebuildSessionSnapshot).mock.calls.map(([, id]) => id)).toEqual(['c', 'b', 'a']);
+      expect(topics).toEqual(['session:a', 'session:b', 'session:c', 'sessions']);
+      expect(harness.requestSessionsReseed).toHaveBeenCalledOnce();
+    } finally { leave(); }
   });
 
   it('restores the visible task before a list registered earlier, without starting background reads while it waits', async () => {

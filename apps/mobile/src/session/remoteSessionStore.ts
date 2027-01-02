@@ -59,6 +59,7 @@ import {
 import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
+  isProductTurnCompletionTailEvent,
   isProductTurnDoneEvent,
   isTurnContinuationBoundaryEvent,
 } from '@cindy/maker-shared/turn-continuation';
@@ -168,6 +169,11 @@ let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_
 
 export const sessionMetaWriteGuard = createLatestWriteGuard();
 export const sessionMetaWriteQueue = createSessionWriteQueue();
+export const SESSION_CONTROL_WRITES = ['controls'] as const;
+
+export function whenSessionControlsWritten(sessionId: string): Promise<void> {
+  return sessionMetaWriteQueue.enqueue(sessionId, SESSION_CONTROL_WRITES, async () => undefined);
+}
 
 function noteModelEffortSnapshot(
   incoming: RemoteSession,
@@ -854,6 +860,7 @@ let inputProjectionRemoteEpochFloor = 0;
 const inputProjectionRemoteQueuedEvidence = new Map<string, Map<string, number>>();
 const INPUT_PROJECTION_REMOTE_EVIDENCE_LIMIT = 256;
 const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
+const silentStopPending = new Set<string>();
 type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
   confirmed: boolean;
   receiptVersion: number;
@@ -1452,6 +1459,20 @@ function scheduleErrorLiveActivityExpiryTimer(): void {
   }, delay);
 }
 
+function hasPendingActivityAfterTurn(sessionId: string, event: Record<string, unknown>): boolean {
+  const projection = inputProjections.get(sessionId);
+  if (event.type === 'error') return !!projection?.autoResumePending;
+  const data = isRecord(event.data) ? event.data : null;
+  if (data?.cancelled === true || data?.status === 'cancelled') return false;
+  if (event.type === 'status' && event.source === 'claude-code' && data?.status === 'Done') return true;
+  if (event.type === 'status' && data?.status === 'Done' && silentStopPending.has(sessionId)) return true;
+  if (event.type === 'done' && data?.silentStop === true) {
+    silentStopPending.add(sessionId);
+    return true;
+  }
+  return !!projection && (!!projection.autoResumePending || projection.compactQueued === true || projection.pendingQueue.length > 0);
+}
+
 function deleteSessionLiveActivity(
   sessionId: string,
   options?: { preserveManualUnreadHold?: boolean },
@@ -1460,6 +1481,7 @@ function deleteSessionLiveActivity(
   if (!options?.preserveManualUnreadHold) {
     reconcileManualUnreadHoldsForActivity(sessionId, undefined);
   }
+  silentStopPending.delete(sessionId);
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -7140,6 +7162,15 @@ export const remoteSessionStore = {
     const staleHostTurn = hostTurn === 'stale';
     if (staleHostTurn && !turnBoundaryEvent) return;
     const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
+    if (!staleHostTurn && event.turnScope !== 'background'
+      && (newHostTurn || turnBoundaryEvent || (type === 'status' && isRecord(event.data) && event.data.isRunning === true))) {
+      silentStopPending.delete(sessionId);
+    }
+    const endedRunningActivity = endsHostTurn && !staleHostTurn && event.turnScope !== 'background'
+      && (turnBoundaryEvent || isProductTurnCompletionTailEvent(event))
+      && sessionLiveActivity.get(sessionId)?.phase === 'running'
+      && !hasPendingActivityAfterTurn(sessionId, event)
+      && deleteSessionLiveActivity(sessionId);
     const previousTurnEndSeen = sessionMakerTurnRunning.get(sessionId) !== true;
     const hostTurnReset = newHostTurn
       && resetRunStateForNewHostTurn(sessionId, hostTurn === 'replaced', isTurnContinuationBoundaryEvent(event));
@@ -7273,17 +7304,17 @@ export const remoteSessionStore = {
             ? { clientId: persistId, message: readString(event.data, 'message')! }
             : null,
         });
-      if (!staleHostTurn) {
-        this.setSessionRunning(
-          sessionId,
-          false,
-          isRecord(event.agentMeta) ? event.agentMeta : null,
-        );
-      }
-      if (terminalPlanChanged) {
-        bumpMessageVersion(sessionId);
-      }
-      if (terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
+      this.batch(() => {
+        if (!staleHostTurn) {
+          this.setSessionRunning(
+            sessionId,
+            false,
+            isRecord(event.agentMeta) ? event.agentMeta : null,
+          );
+        }
+        if (terminalPlanChanged) bumpMessageVersion(sessionId);
+        if (endedRunningActivity || terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
+      });
       return;
     }
 
@@ -7495,6 +7526,7 @@ export const remoteSessionStore = {
       };
       if (
         writeSessionRunStatus(sessionId, next)
+        || endedRunningActivity
         || taskUpdatesCleared
         || turnBoundaryChanged
         || textFlushed
@@ -7637,6 +7669,7 @@ export const remoteSessionStore = {
     inputProjectionRemoteQueuedEvidence.clear();
     if (sessionLiveActivity.size > 0 || sessionRunning.size > 0) {
       const hadRunning = sessionRunning.size > 0;
+      silentStopPending.clear();
       sessionLiveActivity.clear();
       sessionRunning.clear();
       bumpHomeStatusVersion();
@@ -8466,6 +8499,7 @@ function writeSessionLiveActivity(
   )) {
     return false;
   }
+  if (next.phase !== 'running') silentStopPending.delete(sessionId);
   sessionLiveActivity.set(sessionId, next);
   if (current && isRunningStepTextChange(current, next)) {
     runningStepVersion += 1;
@@ -9168,6 +9202,14 @@ export function useSessionRunning(sessionId: string): boolean {
     () => remoteSessionStore.isSessionRunning(sessionId),
     subscribe,
   );
+}
+
+export function useSessionStarting(sessionId: string): boolean {
+  const subscribe = useCallback(
+    (cb: () => void) => remoteSessionStore.subscribeSessionRunning(sessionId, cb),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribe, () => remoteSessionStore.isSessionStarting(sessionId));
 }
 
 export function useSessionRunningOrStarting(sessionId: string): boolean {

@@ -156,6 +156,7 @@ const sessionSlots = new Map<string, DailySlot>();
 const sessionStreams = new Set<fs.WriteStream>();
 let logsSealed = false;
 let sessionCleanup: Promise<void> | undefined;
+const dailyCleanups = new Set<Promise<void>>();
 let logRootDir = '';
 let userDataLogsPointerDir = '';
 const CURRENT_MAIN_LOG_POINTER = 'current.log';
@@ -550,6 +551,7 @@ async function cleanupOldDailyLogs(dir: string, prefix: string, ext: string): Pr
   try { files = await fs.promises.readdir(dir); } catch { return; }
   const cutoff = Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   for (const f of files) {
+    if (logsSealed) return;
     if (f.startsWith(MAIN_LOG_RESERVE_PREFIX)) {
       if (!f.endsWith('.tmp')) {
         const owner = parseMainLogReserveOwner(f);
@@ -1068,7 +1070,8 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
     reportSlotFailure(slot, 'open', err);
   }
   if (slot === mainSlot && !slot.sentinelWritten) writeRecordFormatSentinel(slot);
-  void cleanupOldDailyLogs(slot.dir, slot.prefix, slot.ext);
+  const cleanup = cleanupOldDailyLogs(slot.dir, slot.prefix, slot.ext).finally(() => { dailyCleanups.delete(cleanup); });
+  dailyCleanups.add(cleanup);
 }
 
 function sessionAgentSlot(sessionId: string): DailySlot | null {
@@ -1095,9 +1098,10 @@ function sessionAgentSlot(sessionId: string): DailySlot | null {
 }
 
 export async function sealLogsForExit(): Promise<void> {
+  publishMainLogReservation({});
   logsSealed = true;
   sessionSlots.clear();
-  await Promise.all([sessionCleanup, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
+  await Promise.all([sessionCleanup, ...dailyCleanups, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
     stream.once('close', resolve);
     stream.end();
   }))]);
@@ -1201,7 +1205,7 @@ function roundMainLogReserveBytes(bytes: number): number {
 }
 
 function publishMainLogReservation(source?: Record<string, number>): boolean {
-  if (!mainSlot.dir || !mainLogReserveFileName) return true;
+  if (logsSealed || !mainSlot.dir || !mainLogReserveFileName) return true;
   const incoming = source ?? mainLogReservedMapByDate();
   const ordered: Record<string, number> = {};
   for (const key of Object.keys(incoming).sort()) {
@@ -1466,7 +1470,7 @@ function readPeerMainLogReservedBytes(dateKey: string): number | null {
     const filePath = path.join(mainSlot.dir, name);
     const owner = parseMainLogReserveOwner(name);
     if (!owner || !reservationOwnerAlive(owner.pid, owner.instance)) {
-      try { fs.unlinkSync(filePath); } catch { }
+      if (!logsSealed) try { fs.unlinkSync(filePath); } catch { }
       continue;
     }
     let raw: string;

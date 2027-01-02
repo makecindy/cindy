@@ -38,7 +38,7 @@
 
 卡顿事件的 `durationMs` 是心跳超期时长。`JS_STALL_SEVERE` 取当次，`JS_STALL_BURST` 的所有耗时都取三次中超期最久的那次。前台时长和资源快照取上报时刻，连续卡顿时可能晚于最慢区间。
 
-- 两类卡顿都保留 `heapMiBTotal`（JS 已分配量）。严重卡顿另带 `storeSubscriberCount`（任务数据的订阅数）。字段预算有限，带阶段计时的事件省略堆容量、堆外内存、回收次数、历史窗口使用页数和网页视图数。旧事件的 `gcCount` 是 Hermes 启动以来的累计值。
+- 两类卡顿都保留 `heapMiBTotal`（JS 已分配量）。字段预算有限，带阶段计时的事件省略堆容量、堆外内存、回收次数、历史窗口使用页数、网页视图数、任务数据的订阅数（`storeSubscriberCount`）和连续卡顿次数（`stallCount`，固定为 3）。旧事件的 `gcCount` 是 Hermes 启动以来的累计值。
 - `longTaskMs` 是心跳超期那段时间里，被 React Native 长任务覆盖的时长，不会超过 `durationMs`。长任务指连续至少 50 毫秒没有检查是否该让出线程的任务。
     - 接近 `durationMs`：这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。
     - 接近 0：已结束并记录下来的长任务只覆盖了很少的超期时间。优先查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起或短任务连续占用，但不能排除频繁检查让出的长渲染：只要每次检查的间隔都短于 50 毫秒，它就不会被记为长任务。
@@ -59,8 +59,12 @@
 | `react_render` | React 执行的组件渲染、提交和副作用，含提交时在 JS 线程上做的原生布局，不含已单独计时的嵌套工作，也不含 Suspense 限速后由定时器补做的提交 |
 | `frame_handle` | 分发设备连接消息，不含传输帧解码和请求结果返回后的后续处理。旧版本单独记为 `frameHandleMs` |
 
+- `phaseLongestMs` 是 `phase` 那个阶段里最长一次调用的用时，不含其中已归到别的阶段的部分，同阶段直接嵌套的调用并入外层算一次；中间隔着别的阶段时，内外两层分开算。`phase` 为 `none` 时不带，没有这个字段表示未知。
+    - 接近 `phaseMs`：时间几乎都花在一次调用上。`history_fs` 查那次系统文件调用为什么没有及时返回。`history_fit` 查单份快照的大小，以及线程当时是否没分到处理器时间或在回收内存。
+    - 远小于 `phaseMs`：很多次调用累加而成，至少有 `phaseMs / phaseLongestMs` 次。查循环、批量清理或重复计算。
+    - 进程被系统暂停的时间也会算进当时正在执行的那次调用，所以一次很长的调用不能单独证明是代码慢。
 - `unclassifiedMs` 是 `durationMs` 减去上表各阶段和上述两项计时的总和，最低为 0，表示卡顿里至少有这么久没有归类。阶段计时含正常的首秒，所以实际未归类时长可能更多。没有 `phase` 时也没有这一项。
-- `react_render` 在渲染器加载时接入。没接上时整条记录不带 `phase`、`phaseMs` 和 `unclassifiedMs`，不会报成 0。
+- `react_render` 在渲染器加载时接入。没接上时整条记录不带 `phase`、`phaseMs`、`phaseLongestMs` 和 `unclassifiedMs`，不会报成 0。
 
 内存事件另带 `heapSizeMiBTotal`（JS 堆已向系统申请的容量）、`externalMiBTotal`（JS 对象持有的堆外内存）、`historyConsumerCount`（使用历史窗口的任务页数）、`storeSubscriberCount`、`historyMessageCount`（所有历史窗口和展开详情里保留的消息条数）和 `detachedCount`（没有页面在用的历史窗口数）。
 
@@ -80,6 +84,36 @@
 - `reason` 是最后一次收到的采集失败，`source` 是同一串失败里的第一次；两者只记录收到了什么，不等于根因。恢复后，从未静音且未重连时收到的首个音频块起，满 10 秒再收到符合条件的块就重新计；中间静音或重连不暂停计时，再次安排恢复会重置起点。没有收到过失败时两项都不带。`startup_timeout` 带着原因时，那是超时之前的失败，不代表后来卡住的那次启动也是同一原因。
 - 取值固定：`engine_configuration_changed` 音频引擎配置变化、`input_route_lost` 输入设备断开、`system_interruption` 系统中断、`system_resume_failed` 中断后恢复失败、`capture_overflow` 采集积压、`capture_interrupted` 安卓读取中断、`playback_failed` 播放失败（iOS 引擎已停时，播放可能先于配置变化报错，所以不能排除后者）、`audio_session_failed` 音频会话激活失败、`audio_engine_failed` 引擎启动失败、`permission` 预检通过后，音频错误被归类为权限相关、`watch_unavailable` 手表断开、`other` 未识别。
 - `capturedAudioMs` 是通话最近一次请求打开采集之后收到的音频时长，静音期间收到的也算。每次请求都从零计，请求后因静音没有真正启动的也会清零；原生层自行恢复的不清零。为 0 表示那次请求之后没有收到声音，也可能是一直静音。
+
+#### 手机附件上传停在哪一步
+
+手机上传失败（`category=media-error`）的 `code` 只分大类，`phase` 是失败时所在的步骤，`reason` 是固定清单内的原因。两者都不含文件名、路径、地址和报错原文。
+
+| `phase` | 停在哪里 |
+| --- | --- |
+| `token` | 取登录凭证 |
+| `source` | 打开选择器、从相册或文件取出内容、读取大小。iPhone 照片的取出和格式转换也在这一步 |
+| `preprocess` | 压缩图片、复核大小 |
+| `upload` | 已交给上传函数，但它没有提供更细的步骤，例如群聊的自定义上传 |
+| `connection` | 上传开始前核对账号、线路和大小限制 |
+| `snapshot` | 为上传复制一份本地文件，并核对大小 |
+| `digest` | 读取本地文件计算摘要 |
+| `peer` | 直接传给电脑，含开始前对账号和线路的复核 |
+| `encrypted` | 加密媒体通道 |
+| `presign` | 向服务端申请上传地址 |
+| `oss` | 把文件传到中转存储，或恢复之前没传完的中转上传 |
+| `retain` | 上传完成后保存本地副本、加入输入框 |
+| `unknown` | 上报处没有提供步骤 |
+
+- 先直传再改走中转时，只记录最后失败的那一步，看不到直传为什么中断，也看不出有没有试过直传。加密通道失败后会再试一次直传：直传没有报错但仍没送达的，记 `encrypted`；直传自己报错的，记 `peer` 或 `digest`。
+- `SOURCE_SIZE_CHANGED` 只说明复制出来的文件与上传前记录的大小不一致，此时没有发出上传请求。记录的大小可能来自选择器、格式转换或重新读取。`OSS_SIZE_LIMIT` 是文件超过中转上限，又没能直接传给电脑。
+- `ENOENT`、`EACCES`、`ERR_PHOTO_*`、`ERR_FILE_NOT_EXISTS` 和 `ERR_FILE_NOT_READABLE` 指向本地文件读不到，`ERR_FILE_NOT_WRITABLE` 和 `ENOSPC` 指向写不进去。
+- `IO_ERROR` 是安卓上传时的读写失败，连接断开和读不到本地文件都会报，不能单凭它认定是网络。报错里能认出系统错误时，会改记 `ECONNRESET` 等更具体的值。
+- `*_OWNER_CHANGED` 是上传途中账号、线路或相关设置变了，这次上传因此失效。
+- `UNLISTED_CODE` 是错误带了清单外的代码，`UNCODED` 是没有可识别的代码。两者增多时补清单，不要放行原文。
+- 10 秒内相邻的两条只有 `phase` 和 `reason` 等都相同才会合并。页面、文件类型和大小不参与比较，合并后保留第一条的，所以不能用条数推断失败次数，要看 `repeatCount`。
+- 没有 `sizeBucket` 表示这条记录没有可用的大小，不代表上传时也不知道。旧版本会把这种情况记成 `<1MB`，不能当作小文件的证据。
+- 已经交给任务页发件箱的上传，失败时不经过这里，没有这条记录。
 
 #### 远程桌面为什么退回截图画面
 

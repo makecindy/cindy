@@ -1066,7 +1066,7 @@ export function UserMessage({
 
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
-    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'edit-message' });
   }, [sessionId]);
 
   const handleEdit = useCallback(() => {

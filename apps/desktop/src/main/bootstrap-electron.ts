@@ -11,6 +11,7 @@ import {
   hasManagedRetirement,
   hasStaleMacLoginSessionNotice,
   managedSwitchPostponed,
+  managedSwitchPostponedReason,
   pendingManagedRetirement,
 } from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
@@ -486,6 +487,7 @@ import {
   cleanupOwnedUnpersistedStagedChatAttachments,
   getChatAttachmentCacheRoot,
   getChatAttachmentOwnerCacheRoot,
+  getChatFileRevealCacheRoots,
   getRemoteFileCacheRoot,
   stageLocalFileToCache,
 } from './file-browser/remote-file-cache';
@@ -1063,7 +1065,7 @@ import { getDesktopPeerAppUpdateHandler } from './device-link/peerAppUpdate.desk
 import { registerProviderGroupIpc } from './provider-group/ipc.js';
 import { registerSubscriptionAccountsIpc } from './subscription-accounts/ipc.js';
 import { startUpgradeSplitRepair } from './subscription-accounts/upgradeSplitRepair.desktop.js';
-import { acquireSubscriptionAccount, attachDefaultSubscriptionPool, disconnectSubscriptionPool, hasCreatedOpenAiImageAuth } from './subscription-accounts/runtime.js';
+import { acquireSubscriptionAccount, attachDefaultSubscriptionPool, disconnectSubscriptionPool, hasCreatedOpenAiImageAuth, readSubscriptionAccountReserveHold } from './subscription-accounts/runtime.js';
 import { resolveSubscriptionPoolProvider } from './subscription-accounts/placement.js';
 import { registerProviderGroupRemoteHandler } from './provider-group/remoteRegistration.js';
 import { providerGroupReshare, registerProviderGroupReshare } from './provider-group/reshareRuntime.js';
@@ -1129,6 +1131,7 @@ import { registerModelVisibilityOwnerClaimIpc } from './maker-host/model-visibil
 import { registerRemotePrecreatedWorktreeLedgerIpc } from './remotePrecreatedWorktreeLedger';
 import { registerTerminalHandlers } from './maker-ipc/terminal-handlers';
 import { registerLocalThemesIpc } from './local-themes/register';
+import { disposePathWatchHost } from './path-watch-host/index.js';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
   registerRemoteSshIpc,
@@ -1245,6 +1248,7 @@ import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelayCore.js';
 import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
+import { setViewerHostConnected } from './remote-desktop-viewer/credentials.js';
 import { createHostStandbyView } from './remote-desktop/hostStandbyCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
@@ -1318,6 +1322,7 @@ import {
   withSendToSessionLock,
   pendingRequestForAlert,
   tryGetBotGroupChatService,
+  checkHostOutboundConnectivity,
 } from './maker-ipc/register.js';
 import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
 import { buildPermissionAlert, buildQuestionAlert } from './device-link/mobileNotify.js';
@@ -1496,6 +1501,7 @@ import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
 import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
+import { createManagedCliOperations } from './agent-binaries/managedCliOperationsCore.js';
 import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
 import {
   openInitialEngineRootDialog,
@@ -1851,6 +1857,7 @@ import {
   resetGoalController,
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
+import { GoalStorage } from './goal-host/storage.js';
 import { startLearnHost, getLearnController, resetLearnController } from './learn-host/index.js';
 import { admitLocalPluginEngineSwitchTarget } from './maker-ipc/pluginEngineLocalAdmission.js';
 import { readModelDisableOverrides } from './maker-host/model-disable-store.js';
@@ -2131,6 +2138,10 @@ function installHostClientMode(): boolean {
     async readSession(sessionId) {
       const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
       return result && typeof result === 'object' ? result as HostNotificationSessionSnapshot : null;
+    },
+    async readBot(botId) {
+      const result = await hostClient.request('/api/bots/get', { botId }, AbortSignal.timeout(2_000));
+      return result && typeof result === 'object' ? result as HostNotificationBotSnapshot : null;
     },
     async listBots() {
       const result = await hostClient.request('/api/bots/list', {}, AbortSignal.timeout(2_000));
@@ -3437,6 +3448,7 @@ function installHostClientMode(): boolean {
       }
       hostConnectionState = { ...state, instanceId: connectedInstance, capabilities: hostUiCapabilities };
       sendToAllWindows('host-client:connection', hostConnectionState);
+      setViewerHostConnected(state.status === 'connected');
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
       }
@@ -4121,6 +4133,7 @@ const chatEmbeddingControl = createChatEmbeddingControl({
 });
 
 onQuit('chat-embedding-settings-watcher', () => chatEmbeddingSettingsWatcher.dispose());
+onQuit('path-watch-host', disposePathWatchHost);
 onQuit('workdir-probe-host', () => workdirProbeHostClient.dispose(), 'sync');
 
 async function shutdownChatEmbeddingConsumer(): Promise<void> {
@@ -5015,7 +5028,7 @@ registerLayoutIpc();
 
 setCodexImageAuthBinding({
   acquireAuth: createCodexImageAuthAcquirer({
-    resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
+    resolveSubscriptionPoolProvider, acquireSubscriptionAccount, readSubscriptionAccountReserveHold,
     getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth,
     readRemoteReservePercent: readHostProviderShareReserve,
   }),
@@ -8711,7 +8724,7 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
-        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && hasManagedRetirement()) {
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && (hasManagedRetirement() || managedSwitchPostponedReason() === 'not-in-applications')) {
           setImmediate(() => {
             if (!s.ownerBoundaryPending && getActiveAppSession().dataOwnerId === s.dataOwnerId) void routineHandover.signedIn();
           });
@@ -9205,8 +9218,15 @@ const registerIpcHandlers = () => {
         return getProjectAutomationLoader();
       });
       registerGoalHandlers();
-      setGoalClearObserver((sid) => {
-        void getGoalController()?.clearGoal(sid);
+      setGoalClearObserver(async (sid) => {
+        const controller = getGoalController();
+        if (controller) {
+          await controller.clearGoal(sid);
+          return;
+        }
+        await new GoalStorage(() => getDbClient().drizzle).clear(sid);
+        const lateController = getGoalController();
+        if (lateController) await lateController.clearGoal(sid);
       });
       setGoalIdleObserver((sid) => {
         void getGoalController()?.maybeContinueActiveGoal(sid);
@@ -9315,30 +9335,32 @@ const registerIpcHandlers = () => {
         }
       });
     }
-    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
+    const managedCliOperations = createManagedCliOperations<{
       disabled: boolean;
       lockedByEnv: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
-    }>>();
+    }>();
     ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
       assertTrustedAppRendererEvent(event);
-      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'wait-install' && action !== 'uninstall' && action !== 'install')) {
         throwIpcError('INVALID_PARAMS', 'kind and action required');
       }
-      if (action === 'get') {
+      const runningInstall = managedCliOperations.runningInstall(kind);
+      if (action === 'wait-install' && runningInstall) return runningInstall;
+      if (action === 'get' || action === 'wait-install') {
         const disabled = isManagedCliDisabled(kind);
         return {
           disabled,
           lockedByEnv: isManagedCliEnvDisabled(kind),
           hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
+          ...(runningInstall ? { installing: true } : {}),
         };
       }
-      const existing = managedCliInFlight.get(kind);
-      if (existing) {
+      if (managedCliOperations.isBusy(kind)) {
         throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
       }
-      const task = (async () => {
+      return managedCliOperations.run(kind, action, async () => {
         if (action === 'uninstall') {
           setManagedCliDisabled(kind, true);
           await abortBinaryBackgroundUpdate(kind);
@@ -9379,13 +9401,7 @@ const registerIpcHandlers = () => {
           cleanupIncomplete: false,
           hasResidualFiles: false,
         };
-      })().finally(() => {
-        if (managedCliInFlight.get(kind) === task) {
-          managedCliInFlight.delete(kind);
-        }
       });
-      managedCliInFlight.set(kind, task);
-      return task;
     });
   }
 
@@ -9406,6 +9422,7 @@ const registerIpcHandlers = () => {
     canRegisterPi: () => getMakerIfReady() === null || registerPiAgentIfAvailable(),
     createPiRecovery: () => createPiRuntimeRecovery({
       isOnline: () => net.isOnline(),
+      probeConnectivity: checkHostOutboundConnectivity,
       prepare: () => binaryPrepare('pi', {
         broadcastFailure: false,
         broadcastProgress: false,
@@ -11037,7 +11054,7 @@ const registerIpcHandlers = () => {
     const generation = getActiveAppSession().generation;
     if (isAppSessionBoundaryPending()) return null;
     const target = await resolveChatFileForReveal(
-      filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
+      filePath, getChatFileRevealCacheRoots(getActiveAttachedClientData()?.profileDir), isPathAllowed,
     );
     return !isAppSessionBoundaryPending() && generation === getActiveAppSession().generation ? target : null;
   }
@@ -13277,7 +13294,7 @@ onQuit('im', async () => {
     throw error;
   }
   if (!proceed && (hasManagedRetirement() || managedSwitchPostponed() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
-  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
+  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host') || installedHandoverSwitch()?.outsideApplications?.() === true)) ||
       process.env.CINDY_HOST_API || (!proceed && await routineHandover.blocked())) return stopImConnection('quit');
   const customVersion = proceed ? undefined : prepareCustomVersionForHandoverWithRollback(profileDir, process.platform);
   if (customVersion && !customVersion.ready) return stopImConnection('quit');

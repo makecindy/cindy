@@ -511,9 +511,9 @@ describe('command concurrency gate', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await expect(second).resolves.toBe('refused');
 
-      await vi.advanceTimersByTimeAsync(55_000);
-      const winner = gate.acquire({ toolUseId: 'b3', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
-      const sibling = gate.acquire({ toolUseId: 'b4', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(47_500);
+      const winner = gate.acquire({ toolUseId: 'b3', sessionId: 'b', heavy: true, giveUpAfterMs: 1_000 });
+      const sibling = gate.acquire({ toolUseId: 'b4', sessionId: 'b', heavy: true, giveUpAfterMs: 1_000 });
       await vi.advanceTimersByTimeAsync(1_000);
       await expect(winner).resolves.toBe('wait-timeout');
       await expect(sibling).resolves.toBe('refused');

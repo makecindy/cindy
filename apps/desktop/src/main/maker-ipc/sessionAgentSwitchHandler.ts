@@ -67,6 +67,11 @@ import {
 } from './sessionRuntimeControl.js';
 import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
+import {
+  assertWorkingDirReadyForSwitch,
+  isWorkingDirectoryNotReadyError,
+  type SwitchWorkingDirPreflight,
+} from './workingDirectoryPreflight.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
@@ -427,7 +432,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     model: string;
     thinking: boolean;
   }): void;
-  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean; assertCurrent?: () => void }): Promise<void>;
+  prepareWorkingDirForStart?: SwitchWorkingDirPreflight;
+  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean; assertCurrent?: () => void; preferFallbackOnMissing?: boolean }): Promise<void>;
   withCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   pendingSwitches?: PendingAgentSwitchRegistry;
   onPendingSwitchChanged?(
@@ -1100,20 +1106,23 @@ function bootstrapSwitchedSessionWithThinking(
   thinkingEnabled: boolean | undefined,
   nativeHistoryResume = false,
   assertCurrent?: () => void,
+  preferFallbackOnMissing = false,
 ): Promise<void> {
   if (nativeHistoryResume) {
     return deps.bootstrapSwitchedSession(sessionId, {
       thinkingEnabled,
       nativeHistoryResume: true,
       ...(assertCurrent ? { assertCurrent } : {}),
+      ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
     });
   }
-  if (thinkingEnabled === undefined && !assertCurrent) {
+  if (thinkingEnabled === undefined && !assertCurrent && !preferFallbackOnMissing) {
     return deps.bootstrapSwitchedSession(sessionId);
   }
   return deps.bootstrapSwitchedSession(sessionId, {
     ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
     ...(assertCurrent ? { assertCurrent } : {}),
+    ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
   });
 }
 
@@ -1198,6 +1207,7 @@ export async function performSessionAgentSwitch(
     providerGroupSwitchReason?: 'quota-rebalance';
     permissionMode?: string;
     scheduledModelSwitch?: boolean;
+    preferFallbackOnMissing?: boolean;
     preserveModelGroupBinding?: boolean;
     modelGroupPickedKey?: string;
     routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
@@ -1207,6 +1217,7 @@ export async function performSessionAgentSwitch(
   const ownerGeneration = deps.readOwnerGeneration?.();
   const { signal } = params;
   const thinkingEnabled = typeof params.thinking === 'boolean' ? params.thinking : undefined;
+  const preferFallbackOnMissing = params.preferFallbackOnMissing === true || params.scheduledModelSwitch === true;
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
@@ -1224,9 +1235,6 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   if (!row || row.status === 'deleted') {
     throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
-  }
-  if (params.runtimeSource === 'agent' && row.status === 'archived') {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'archived task cannot change harness');
   }
   if (row.source === 'review') {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
@@ -1850,6 +1858,29 @@ export async function performSessionAgentSwitch(
     }
     throwIfAgentSwitchAborted(signal);
     params.assertSelectionCurrent?.();
+    const mayResumeNative = Boolean(parked) || Boolean(
+      builtinTarget && relocating && !forcedRelocation && !cleanSafetyRebuild && !subscriptionAccountChanges
+      && fromDbKind === toDbKind && deps.relocateNativeHistory && row.workingDir && (row.sdkSessionId || live),
+    );
+    if (mayResumeNative && !row.remoteHostId && deps.prepareWorkingDirForStart) {
+      const prepareWorkingDir = deps.prepareWorkingDirForStart;
+      await assertWorkingDirReadyForSwitch({
+        sessionId,
+        workingDir: row.workingDir ?? undefined,
+        agentKind: targetAgentKind,
+        remoteHostId: row.remoteHostId ?? undefined,
+        preferFallbackOnMissing,
+        prepareWorkingDirForStart: (id, workingDir, agentKind, remoteHostId, preflightOpts) =>
+          readBeforeAgentSwitch(prepareWorkingDir(id, workingDir, agentKind, remoteHostId, preflightOpts), signal),
+        assertCurrent: () => {
+          if (deps.readOwnerGeneration?.() !== ownerGeneration) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
+          throwIfAgentSwitchAborted(signal);
+          params.assertSelectionCurrent?.();
+        },
+        log: deps.log,
+        logMessage: 'agent-switch: working directory check failed before switch',
+      });
+    }
     if (live) {
       if (params.onRelocationMutationStart) {
         params.assertSelectionCurrent?.();
@@ -1956,7 +1987,14 @@ export async function performSessionAgentSwitch(
       if (normalizedProviderId !== undefined) deps.setSessionProvider(sessionId, normalizedProviderId);
       try {
         assertTransferCurrent();
-        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, true, switchWriteAdmission?.assertCurrent);
+        await bootstrapSwitchedSessionWithThinking(
+          deps,
+          sessionId,
+          thinkingEnabled,
+          true,
+          switchWriteAdmission?.assertCurrent,
+          preferFallbackOnMissing,
+        );
         assertTransferCurrent();
         if (deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');
@@ -1964,10 +2002,15 @@ export async function performSessionAgentSwitch(
         nativeBootstrapReady = true;
       } catch (error) {
         await restoreNativeProbeSource(error);
-        if (isSwitchTargetUnavailable(error)) {
-          deps.log.warn('agent-switch: quota relocation target cannot take the task; staying on the source', {
-            sessionId, error: error instanceof Error ? error.message : String(error),
-          });
+        if (isSwitchTargetUnavailable(error) || isWorkingDirectoryNotReadyError(error)) {
+          deps.log.warn(
+            isWorkingDirectoryNotReadyError(error)
+              ? 'agent-switch: working directory is not ready for quota relocation; staying on the source'
+              : 'agent-switch: quota relocation target cannot take the task; staying on the source',
+            {
+              sessionId, error: error instanceof Error ? error.message : String(error),
+            },
+          );
           throw error;
         }
         relocatedNativeId = null;
@@ -2258,7 +2301,14 @@ export async function performSessionAgentSwitch(
     if ((toDbKind !== 'acp' || parked) && !nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
       assertSwitchCurrent();
       try {
-        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, !!relocatedNativeId, switchWriteAdmission?.assertCurrent);
+        await bootstrapSwitchedSessionWithThinking(
+          deps,
+          sessionId,
+          thinkingEnabled,
+          !!relocatedNativeId,
+          switchWriteAdmission?.assertCurrent,
+          preferFallbackOnMissing,
+        );
         if (rebuildingRoute) assertTransferCurrent();
         if (relocatedNativeId && deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');
@@ -2266,7 +2316,15 @@ export async function performSessionAgentSwitch(
       } catch (err) {
         assertSwitchCurrent();
         if (rebuildingRoute) assertTransferCurrent();
-        if (relocatedNativeId || parked) {
+        if (parked && !relocatedNativeId && isWorkingDirectoryNotReadyError(err)) {
+          engineReady = false;
+          bootstrapError = err.message;
+          deps.log.warn('agent-switch: working directory became unavailable before parked resume; next send will lazy-create', {
+            sessionId,
+            targetAgentKind,
+            err: err.message,
+          });
+        } else if (relocatedNativeId || parked) {
           if (relocatedNativeId) {
             await closeFailedNativeSession();
             assertTransferCurrent();
@@ -2378,10 +2436,17 @@ export async function performSessionAgentSwitch(
           } else {
             deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
           }
-          if (fallbackCommitted && toDbKind !== 'acp') {
+          if (fallbackCommitted && toDbKind !== 'acp' && !isWorkingDirectoryNotReadyError(err)) {
             assertSwitchCurrent();
             try {
-              await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, false, switchWriteAdmission?.assertCurrent);
+              await bootstrapSwitchedSessionWithThinking(
+                deps,
+                sessionId,
+                thinkingEnabled,
+                false,
+                switchWriteAdmission?.assertCurrent,
+                preferFallbackOnMissing,
+              );
             } catch (err2) {
               assertSwitchCurrent();
               engineReady = false;
@@ -2392,6 +2457,9 @@ export async function performSessionAgentSwitch(
                 err: err2 instanceof Error ? err2.message : String(err2),
               });
             }
+          } else if (isWorkingDirectoryNotReadyError(err)) {
+            engineReady = false;
+            bootstrapError = err.message;
           }
         } else {
           engineReady = false;
@@ -2618,7 +2686,22 @@ export function applyPendingAgentSwitchIfIdle(
         throwIfAgentSwitchAborted(opts?.signal);
         if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff &&
             !result.deferForAccountHandoff && !deps.getLiveSession(sessionId)) {
-          await bootstrapSwitchedSessionWithThinking(deps, sessionId, intent.thinking);
+          try {
+            await bootstrapSwitchedSessionWithThinking(
+              deps,
+              sessionId,
+              intent.thinking,
+              false,
+              undefined,
+              opts?.scheduled === true,
+            );
+          } catch (err) {
+            if (!isWorkingDirectoryNotReadyError(err)) throw err;
+            deps.log.warn('agent-switch: same-agent bootstrap skipped while working directory is not ready', {
+              sessionId,
+              err: err.message,
+            });
+          }
         }
         return;
       }
@@ -2672,6 +2755,7 @@ export function applyPendingAgentSwitchIfIdle(
         agentDeviceId: intent.targetAgentDeviceId,
         nextInputChars: opts?.nextInputChars,
         skipBootstrap: opts?.bootstrapAfterSwitch !== true,
+        ...(opts?.scheduled === true ? { preferFallbackOnMissing: true } : {}),
         accountReplay: opts?.accountReplay,
         ...(opts?.retryClientId ? { retryClientId: opts.retryClientId } : {}),
         ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true, modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
@@ -2769,6 +2853,7 @@ export function applyPendingAgentSwitchIfIdle(
       if (
         opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
+        isWorkingDirectoryNotReadyError(err) ||
         withdrawableContextFailure ||
         intent.sameAgentSelection ||
         intent.runtimeSource === 'agent' ||

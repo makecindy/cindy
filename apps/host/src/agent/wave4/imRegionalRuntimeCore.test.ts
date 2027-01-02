@@ -61,6 +61,7 @@ async function fixture(context: TestContext, proof = true, boundWechat = false) 
     starts: 0, stopped: 0, boots: 0, writes: 0, fail: false, refuseStop: false,
     failTeamStartup: false, teamStarts: 0, teamDrains: 0, wait: Promise.resolve(),
     wechatStarts: 0, wechatPolls: 0, wechatStops: 0,
+    onDrainStart: undefined as (() => void) | undefined,
     onStopped: undefined as (() => void) | undefined,
   };
   const occupancy = await admitHostProfile(profile, root, {
@@ -145,6 +146,7 @@ async function fixture(context: TestContext, proof = true, boundWechat = false) 
         teamTerms.push(term);
         boundTerm = term;
         term.onDrain(async () => {
+          state.onDrainStart?.();
           await drainHook;
           state.teamDrains++;
           if (boundTerm === term) boundTerm = undefined;
@@ -694,4 +696,52 @@ test('SSE disconnect with bound WeChat lets Host resume, preserves normal stop n
   await f.center.close();
   assert.equal(f.state.stopped, 3);
   assert.equal(f.state.wechatStops, 1);
+});
+
+test('concurrent hold during SSE disconnect drain preserves previousConnectionLost for reconnect recovery', async t => {
+  const f = await fixture(t);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+
+  const drainStarted = Promise.withResolvers<void>();
+  const waitDrain = Promise.withResolvers<void>();
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.setDrainHook(waitDrain.promise);
+  f.state.onDrainStart = drainStarted.resolve;
+  f.state.onStopped = disconnectDrained.resolve;
+
+  f.a.stop();
+  await drainStarted.promise;
+  const paused = f.center.pause();
+  waitDrain.resolve();
+  await Promise.all([disconnectDrained.promise, paused]);
+
+  f.center.resume();
+  const recovered = await f.b.request('take', 'reconnect-after-overlap', 3);
+  assert.equal(recovered.phase, 'take');
+  assert.equal(recovered.epoch, 3);
+  await f.b.request('active', 'reconnect-after-overlap', 3);
+  await f.center.whenTeammatesReady();
+  await f.center.close();
+});
+
+test('SSE disconnect during take startup failure still retires cleanly so Desktop can reclaim', async t => {
+  const f = await fixture(t);
+  f.state.fail = true;
+  const takeRejected = assert.rejects(f.a.request('take'));
+  void takeRejected.catch(() => {});
+  await eventually(async () => {
+    const taken = f.gate.ledgerTail();
+    assert.ok(taken?.epoch === 2 && taken.holder === 'host');
+  });
+  f.a.stop();
+  await takeRejected;
+
+  const peer = await eventually(() => f.gate.reclaim('peer-after-take-startup-disconnect', 2));
+  assert.equal(peer.phase, 'active');
+  assert.equal(peer.epoch, 3);
+  assert.equal(peer.holder, 'desktop');
+  await f.gate.retireLocal();
+  assert.equal(f.gate.phase(), 'idle');
 });

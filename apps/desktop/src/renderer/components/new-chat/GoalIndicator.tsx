@@ -285,52 +285,43 @@ function createGoalActionErrorReporter(
   };
 }
 
-function ResumeGoalButton({ sessionId, waiting, onUnsupported }: {
-  sessionId: string;
-  waiting: boolean;
-  onUnsupported?: () => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const [pending, setPending] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const label = t(waiting ? 'goal.wake' : 'goal.resume');
+function useOptimisticGoal(sessionId: string | null | undefined) {
+  const confirmed = useGoalStatus(sessionId);
+  const confirmedRef = useRef(confirmed);
+  confirmedRef.current = confirmed;
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+  const [shown, setShown] = useState<{
+    sessionId: string; goal: GoalStatusPayload | null; confirmed?: GoalStatusPayload | null;
+  } | null>(null);
+  const pending = shown !== null && shown.sessionId === sessionId && shown.confirmed === undefined;
+  const current = shown?.sessionId === sessionId && (pending || shown?.confirmed === confirmed);
+  useEffect(() => () => { sessionRef.current = null; }, []);
 
-  async function resume() {
-    if (pending) return;
-    const reportError = createGoalActionErrorReporter(sessionId, 'maker:goal:resume', t, (key) => i18n.exists(key));
-    setPending(true);
+  async function run(next: GoalStatusPayload | null, action: () => Promise<unknown>, onError: (error: unknown) => void) {
+    if (!sessionId || pending) return;
+    const before = confirmedRef.current;
+    setShown({ sessionId, goal: next });
+    let failed = false;
     try {
-      const result = await goalApiFor(sessionId).resumeGoal(sessionId);
-      if (button.current && !result?.ok) toast.error(t('ipcError.INTERNAL'));
+      await action();
     } catch (error) {
-      if (!button.current) return;
-      const unsupported = extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY';
-      if (unsupported && onUnsupported) onUnsupported();
-      else reportError(error);
-    } finally {
-      setPending(false);
+      failed = true;
+      if (sessionRef.current === sessionId) onError(error);
     }
+    const latest = await goalApiFor(sessionId).getGoalStatus(sessionId).catch(() => undefined);
+    if (sessionRef.current !== sessionId) return;
+    if (confirmedRef.current !== before) return setShown(null);
+    const goal = latest === undefined ? failed ? before : next : latest;
+    setShown({ sessionId, goal, confirmed: before });
   }
 
-  return (
-    <button
-      ref={button}
-      type="button"
-      aria-label={label}
-      title={label}
-      disabled={pending}
-      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80 disabled:opacity-50"
-      style={{ color: 'var(--accent-cta-bg)' }}
-      onClick={resume}
-    >
-      <Play size={12} strokeWidth={2.5} />
-    </button>
-  );
+  return { goal: current ? shown!.goal : confirmed, pending, run };
 }
 
 export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactElement | null {
   const { t, i18n } = useTranslation();
-  const goal = useGoalStatus(sessionId);
+  const { goal, pending, run } = useOptimisticGoal(sessionId);
   const waiting = goal?.status === 'active' && goal?.waitingSince != null;
   const active = goal?.status === 'active' && !waiting;
   const [unsupportedWake, setUnsupportedWake] = useState<string>();
@@ -343,9 +334,17 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
 
   if (!goal || !sessionId) return null;
 
-  const runGoalAction = (channel: IndicatorActionChannel, action: () => Promise<unknown>) => {
+  const runGoalAction = (
+    channel: IndicatorActionChannel,
+    next: GoalStatusPayload | null,
+    action: () => Promise<unknown>,
+    onUnsupported?: () => void,
+  ) => {
     const reportError = createGoalActionErrorReporter(sessionId, channel, t, (key) => i18n.exists(key));
-    void action().catch(reportError);
+    void run(next, action, (error) => {
+      if (onUnsupported && extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') onUnsupported();
+      else reportError(error);
+    });
   };
 
   const resumeKey = JSON.stringify([sessionId, goal.status, goal.waitingSince]);
@@ -451,10 +450,12 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
                 type="button"
                 aria-label={t('goal.pause')}
                 title={t('goal.pause')}
+                disabled={pending}
                 className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
                 style={{ color: 'var(--text-tertiary)' }}
                 onClick={() => {
-                  runGoalAction('maker:goal:pause', () => goalApiFor(sessionId).pauseGoal(sessionId));
+                  runGoalAction('maker:goal:pause', { ...goal, status: 'paused', waitingSince: null },
+                    () => goalApiFor(sessionId).pauseGoal(sessionId));
                 }}
               >
                 <Pause size={12} strokeWidth={2} />
@@ -464,21 +465,32 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
               goal.status === 'blocked' ||
               goal.status === 'usageLimited' ||
               waiting) && (
-              <ResumeGoalButton
-                key={resumeKey}
-                sessionId={sessionId}
-                waiting={waiting}
-                onUnsupported={waitingOnHost ? () => setUnsupportedWake(resumeKey) : undefined}
-              />
+              <button
+                type="button"
+                aria-label={t(waiting ? 'goal.wake' : 'goal.resume')}
+                title={t(waiting ? 'goal.wake' : 'goal.resume')}
+                disabled={pending}
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
+                style={{ color: 'var(--accent-cta-bg)' }}
+                onClick={() => {
+                  runGoalAction('maker:goal:resume', { ...goal, status: 'active', waitingSince: null, usageResetAt: null }, async () => {
+                    const result = await goalApiFor(sessionId).resumeGoal(sessionId);
+                    if (!result?.ok) throw new Error('Goal resume was not accepted');
+                  }, waitingOnHost ? () => setUnsupportedWake(resumeKey) : undefined);
+                }}
+              >
+                <Play size={12} strokeWidth={2.5} />
+              </button>
             )}
             <button
               type="button"
               aria-label={t('goal.clear')}
               title={t('goal.clear')}
+              disabled={pending}
               className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
               style={{ color: 'var(--text-tertiary)' }}
               onClick={() => {
-                runGoalAction('maker:goal:clear', () => goalApiFor(sessionId).clearGoal(sessionId));
+                runGoalAction('maker:goal:clear', null, () => goalApiFor(sessionId).clearGoal(sessionId));
               }}
             >
               <Trash2 size={12} strokeWidth={2} />

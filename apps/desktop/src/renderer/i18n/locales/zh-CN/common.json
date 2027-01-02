@@ -89,6 +89,7 @@
     "SWITCH_POSTPONED_BUSY": "当前有任务正在运行，这次没有切换到后台服务。等任务结束后重新打开 Cindy 会再试。",
     "SWITCH_POSTPONED_SHARING": "这台电脑正在把模型分享给别人，后台服务暂时还不能接手分享，所以这次没有切换。可以先撤销分享，再重新打开 Cindy；也可以等以后的版本支持。",
     "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "切换到后台服务后暂不支持自建中转，所以这次先不切换。",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "请先将 Cindy 移动到「应用程序」文件夹，再重新打开以切换到后台服务。",
     "ENTRY_REFUSED": "Cindy 不认识资料目录里的这个文件，为了保护你的资料，这次先没有打开：",
     "ENTRY_REFUSED_HELP": "请退出可能正在使用它的程序，把它移到别处，不要删除，再重新打开 Cindy。如果还是打不开，请重启电脑后再试。",
     "ENTRY_LINKED": "资料目录里的这个文件和别处的文件连在一起，为了保护你的资料，这次先没有打开：",
@@ -386,12 +387,12 @@
   "taskMove": {
     "sourceProjects": "任务所在电脑的项目",
     "offline": "离线",
+    "wakes": "移动时自动唤醒",
     "loading": "加载中…",
     "retry": "加载失败，重试",
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
     "otherComputers": "在另一台电脑继续",
-    "remoteAgentUnavailable": "Agent 在另一台电脑运行，暂不能移动完整任务。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "这一轮结束后再移",
@@ -406,13 +407,19 @@
         "remoteControl": "未开启远程控制",
         "upgrade": "需要更新 Cindy",
         "model": "没有可用于此任务的模型",
+        "sourceUpgrade": "任务所在电脑需要更新 Cindy",
         "unreachable": "无法连接"
       },
+      "offlineCount_one": "{{count}} 台电脑离线",
+      "offlineCount_other": "{{count}} 台电脑离线",
+      "borrowsModel": "{{name}} 上没有适用于此任务的模型，到达后会继续使用 {{source}} 提供的模型。请让 {{source}} 保持开机并联网。",
       "sourceUpgrade": "请先更新任务所在电脑上的 Cindy，再移动任务。",
       "autoContinue": "到达后自动继续",
       "autoContinueOn": "任务到达后立即从中断处接着做。",
       "autoContinueOff": "任务会在那台电脑上等你发下一条消息。",
       "running": "任务正在运行",
+      "queued": "还有消息在排队，全部处理完后会自动移动。",
+      "waking": "正在唤醒 {{name}}…",
       "whenRunning": {
         "wait": "这一轮结束后再移（期间发新消息就留在这里）",
         "stop": "立即停止并移走"
@@ -420,7 +427,8 @@
       "bindings": "以下内容留在这台电脑上，任务移走后会暂停。如有需要，请在那台电脑上重新设置：",
       "bindingsMove": "以下内容会跟着任务移过去，在那台电脑上继续生效：",
       "leavesBehind": "不会带走：项目文件夹以外的内容、正在运行的进程和服务，以及这台电脑上的登录状态和设置。",
-      "start": "移到 {{name}}"
+      "start": "移到 {{name}}",
+      "choose": "选择一台电脑"
     },
     "bindings": {
       "schedule": "自动化",
@@ -439,12 +447,14 @@
     },
     "banner": {
       "waiting": "这一轮结束后，任务将移到 {{name}}。",
+      "waitingQueue": "排队的消息全部处理完后，任务将移到 {{name}}。",
+      "waitingDirectory": "其他任务正在使用同一个文件夹，等它们结束后会自动移到 {{name}}。",
       "keepHere": "留在这里",
       "moving": "正在移到 {{name}}…",
       "movingProgress": "正在移到 {{name}}… {{percent}}%",
       "movingLocked": "移动结束前不接收新消息。",
       "cancel": "取消移动",
-      "confirming": "无法确认 {{name}} 是否已收到此任务。确认之前，这里保持锁定。",
+      "confirming": "正在确认 {{name}} 是否已收到此任务，确认后会自动继续。在此之前，这里保持锁定。",
       "interrupted": "移到 {{name}} 的过程被中断了。",
       "retry": "重试",
       "moved": "此任务已移到 {{name}} 继续，这里只读。",
@@ -462,6 +472,8 @@
     "divider": {
       "moved": "已从 {{from}} 移到 {{to}}",
       "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
+      "modelHost": "模型仍由 {{host}} 提供，请让它保持开机并联网。",
+      "needsModel": "这里没有可用于此任务的模型，请先选择模型再继续。",
       "anotherComputer": "另一台电脑"
     },
     "headerChip": {
@@ -525,7 +537,6 @@
       "MIGRATION_PATH_COLLISION": "与另一个文件仅大小写不同",
       "MIGRATION_UNSUPPORTED_ENTRY": "特殊文件（如套接字、管道），无法移动"
     },
-    "selectedComputer": "所选电脑",
     "estimating": "正在统计文件数量和大小…",
     "fileSummary": "项目文件：{{count}} 个，共 {{size}}",
     "changesSummary": "只传代码改动：{{count}} 个文件，共 {{size}}。依赖、构建产物等被 Git 忽略的文件不带，.worktreeinclude 里列出的除外。",
@@ -20301,6 +20312,7 @@
         "operation": "正在整合分支改动，请完成后再切换",
         "occupied": "{{branch}} 已在另一个 worktree 中打开，这里不能再切换过去",
         "changed": "分支或改动已经变化，请检查目录后再试",
+        "dirtySubmodule": "子模块里有未提交的改动。请先处理这些改动，再存起来并切换分支。",
         "undoChanged": "分支或改动已经变化，请检查目录后再试。只有仍停在切过去的分支时才能撤销",
         "restoreChanged": "当前分支已变化，请回到保存这些改动的分支后再恢复",
         "conflict": "改动与目标分支冲突，无法带过去。请选择留在原分支，或改用 worktree",
@@ -21057,6 +21069,7 @@
       "acpInlineMediaLimit": "对话中的图片等媒体总量已超出引擎上限。",
       "continueWithText": "仅用文字继续",
       "acpUnreadableMedia": "引擎无法读取对话中的文件或媒体。请先发送纯文字消息继续。如果仍然失败，请新建任务。",
+      "acpUnreadableMediaNewTask": "引擎无法读取对话中的文件或媒体。请在 {{appName}} 中新建任务。",
       "acpExecutorStepInterrupted": "插件引擎内部执行状态异常，本轮回复已中断。在此任务中重试或继续，Cindy 会自动重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
@@ -21115,6 +21128,8 @@
       "switchClaudeSubscriptionTitle": "把当前任务切换到 Claude.ai 订阅并重试",
       "switchingClaudeSubscription": "正在切换到 Claude.ai…",
       "claudeSubscriptionSwitchFailed": "无法切换到 Claude.ai 或重试当前任务：{{msg}}",
+      "turnOutcomeUnknown": "这条消息可能已经执行。请先看看有没有改动；需要再做一次时，复制原文重新发送。",
+      "turnOutcomeUnknownWithAttachments": "这条消息可能已经执行。请先看看有没有改动；需要再做一次时，复制原文重新发送。附件需要重新添加。",
       "codexAppServerRetired": "与 Codex 的连接已断开，本次请求已中断。你可以在当前任务中继续。",
       "codexAuthMissing": "远端 Codex 还没同步登录态（401 Unauthorized）。点击右侧「同步登录态」把本机 Codex 凭证推到远端 Cindy Codex home，然后重试发送。",
       "codexAuthMissingLocal": "本机的「{{provider}}」连接未通过验证。请前往该连接的设置检查登录状态，修复后回到此任务继续。",

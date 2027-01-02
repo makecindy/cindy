@@ -12,6 +12,12 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, setSessionsSubscribedListener, pushSessionActivityToController } from '../dispatch.desktop';
+import {
+  applyPersistedAttachments,
+  persistedAttachmentError,
+  resolveRestoredAttachmentRefs,
+} from '../../maker-ipc/attachmentReplay.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import * as pluginEnginesIpc from '../../maker-ipc/pluginEnginesIpc';
 import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
@@ -444,6 +450,170 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(JSON.stringify(results.get('r1'))).not.toMatch(privateText);
     expect(results.get('r2').result[0].agentMeta.origin).toEqual(privateOrigin);
     expect(results.get('r3').result.pendingQueue[0].origin).toEqual({ kind: 'session', senderSessionId: '', displayText: 'please review' });
+  });
+
+  it('restores sent OSS attachment refs for shared-task guests across projection pushes and all maker:input invoke replies without mutating host items', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestA, ['session:task-a']);
+    subscriptions.subscribe('own-task', ['session:task-a']);
+
+    const pdfRef = 'cindy-oss-attach:pdf-object-key';
+    const imageRef = 'xdt-oss-attach://img-object-key?name=screen.png';
+    const hostPdfPath = '/Users/host-owner/Library/Application Support/Cindy/cindy-media/blobs/aaa.pdf';
+    const hostPdfUrl = 'cindy-media://blobs/aaa.pdf';
+    const hostImagePath = '/Users/host-owner/Library/Application Support/Cindy/image-cache/bbb.png';
+    const hostImageUrl = 'xdt-image://bbb.png';
+    const hostImagePath2 = '/Users/host-owner/Library/Application Support/Cindy/image-cache/ccc.png';
+    const hostImageUrl2 = 'xdt-image://ccc.png';
+
+    const originalPersisted = JSON.stringify({
+      text: 'check attachments',
+      files: [{ name: 'report.pdf', path: pdfRef, url: pdfRef }],
+      images: [{ url: imageRef }],
+    });
+    const localizedPersisted = JSON.stringify({
+      text: 'check attachments',
+      files: [{ name: 'report.pdf', path: hostPdfPath, url: hostPdfUrl }],
+      images: [{ url: hostImageUrl }],
+    });
+    const relocalizedPersisted = JSON.stringify({
+      text: 'check attachments',
+      files: [{ name: 'report.pdf', path: hostPdfPath, url: hostPdfUrl }],
+      images: [{ url: hostImageUrl2 }],
+    });
+
+    const item: AgentInputQueuedMessage = {
+      clientId: 'q-attach',
+      text: 'check attachments',
+      persistedContent: originalPersisted,
+      model: 'model',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/workspace/project',
+      files: [
+        { id: 'f1', name: 'report.pdf', path: pdfRef, url: pdfRef, category: 'pdf', ext: '.pdf', size: 12, mimeType: 'application/pdf' },
+        { id: 'i1', name: 'screen.png', path: imageRef, url: imageRef, category: 'image', ext: '.png', size: 24, mimeType: 'image/png' },
+      ],
+      chatMessage: {
+        clientId: 'q-attach',
+        role: 'user',
+        content: originalPersisted,
+        files: [{ name: 'report.pdf', path: pdfRef, url: pdfRef }],
+        images: [{ url: imageRef, mimeType: 'image/png', originalName: 'screen.png' }],
+      },
+      createOpts: { agentKind: 'codex', model: 'model', workingDir: '/workspace/project' },
+    };
+
+    applyPersistedAttachments(item, localizedPersisted, new Map([
+      [pdfRef, { absPath: hostPdfPath, url: hostPdfUrl }],
+      [imageRef, { absPath: hostImagePath, url: hostImageUrl }],
+    ]));
+    applyPersistedAttachments(item, relocalizedPersisted, new Map([
+      [hostImageUrl, { absPath: hostImagePath2, url: hostImageUrl2 }],
+    ]));
+
+    const projectedClone = { ...item };
+    const recoveryClone = { ...item, clientId: 'q-attach-recovery', chatMessage: { ...item.chatMessage, clientId: 'q-attach-recovery' } };
+    const projection = {
+      sessionId: 'task-a',
+      pendingQueue: [projectedClone],
+      recovery: { kind: 'active-turn', item: recoveryClone },
+      unsentInputs: [{ item: projectedClone, generation: 1, receivedAt: 1 }],
+    };
+
+    __testing.forwardPush('maker:input:projection', projection);
+    await vi.advanceTimersByTimeAsync(300);
+
+    const guestPush = transport.sendPush.mock.calls.find(
+      (call) => call[0] === guestA && call[1] === 'maker:input:projection',
+    )?.[2];
+    const ownPush = transport.sendPush.mock.calls.find(
+      (call) => call[0] === 'own-task' && call[1] === 'maker:input:projection',
+    )?.[2];
+
+    expect(guestPush).toBeDefined();
+    expect(guestPush).not.toHaveProperty('unsentInputs');
+    expect(JSON.stringify(guestPush)).not.toMatch(/host-owner|cindy-media:\/\/|xdt-image:\/\/|desktop-host/);
+    expect(guestPush.pendingQueue[0].files).toEqual([
+      expect.objectContaining({ id: 'f1', path: pdfRef, url: pdfRef }),
+      expect.objectContaining({ id: 'i1', path: imageRef, url: imageRef }),
+    ]);
+    expect(guestPush.pendingQueue[0].files[1]).not.toHaveProperty('pathOrigin');
+    expect(guestPush.pendingQueue[0].chatMessage.files).toEqual([{ name: 'report.pdf', path: pdfRef, url: pdfRef }]);
+    expect(guestPush.pendingQueue[0].chatMessage.images).toEqual([{ url: imageRef, mimeType: 'image/png', originalName: 'screen.png' }]);
+    expect(JSON.parse(guestPush.pendingQueue[0].persistedContent)).toEqual(JSON.parse(originalPersisted));
+    expect(JSON.parse(guestPush.pendingQueue[0].chatMessage.content)).toEqual(JSON.parse(originalPersisted));
+    expect(guestPush.recovery.item.files[0]).toMatchObject({ path: pdfRef, url: pdfRef });
+    expect(guestPush.recovery.item.files[1]).toMatchObject({ path: imageRef, url: imageRef });
+    expect(guestPush.recovery.item.files[1]).not.toHaveProperty('pathOrigin');
+    expect(Object.keys(guestPush.pendingQueue[0]).sort()).toEqual(Object.keys(projectedClone).sort());
+
+    expect(ownPush.pendingQueue[0].files[0]).toMatchObject({ path: hostPdfPath, url: hostPdfUrl });
+    expect(ownPush.pendingQueue[0].files[1]).toMatchObject({ path: hostImagePath2, url: hostImageUrl2, pathOrigin: 'desktop-host' });
+    expect(item.files?.[0]).toMatchObject({ path: hostPdfPath, url: hostPdfUrl });
+    expect(item.files?.[1]).toMatchObject({ path: hostImagePath2, url: hostImageUrl2, pathOrigin: 'desktop-host' });
+
+    const projectionChannels = [
+      'maker:input:get-projection',
+      'maker:input:enqueue',
+      'maker:input:resume',
+      'maker:input:set-expanded',
+      'maker:input:stop',
+      'maker:input:remove',
+      'maker:input:update-text',
+      'maker:input:update-content',
+      'maker:input:set-edit-lock',
+    ] as const;
+    for (const channel of projectionChannels) {
+      __testing.sendInvokeResultSafe(
+        transport as never,
+        guestA,
+        `guest-${channel}`,
+        { ok: true, result: projection },
+        channel,
+        ['task-a'],
+      );
+    }
+    __testing.sendInvokeResultSafe(transport as never, guestA, 'guest-steer', { ok: true, result: true }, 'maker:input:steer', ['task-a']);
+    __testing.sendInvokeResultSafe(transport as never, 'own-task', 'own-enqueue', { ok: true, result: projection }, 'maker:input:enqueue', ['task-a']);
+
+    const replies = new Map(transport.sendInvokeResult.mock.calls.map((call) => [call[1], call[2]]));
+    for (const channel of projectionChannels) {
+      const reply = replies.get(`guest-${channel}`);
+      expect(reply?.ok).toBe(true);
+      expect(reply.result).not.toHaveProperty('unsentInputs');
+      expect(JSON.stringify(reply.result)).not.toMatch(/host-owner|cindy-media:\/\/|xdt-image:\/\/|desktop-host/);
+      expect(reply.result.recovery.item.files[0]).toMatchObject({ path: pdfRef, url: pdfRef });
+    }
+    expect(replies.get('guest-steer')).toEqual({ ok: true, result: true });
+    expect(replies.get('own-enqueue').result.recovery.item.files[0]).toMatchObject({ path: hostPdfPath, url: hostPdfUrl });
+
+    const newOssRef = 'xdt-oss-attach://new-image-key?name=extra.png';
+    const guestEdited: AgentInputQueuedMessage = {
+      ...guestPush.pendingQueue[0],
+      text: 'edited attachments',
+      persistedContent: JSON.stringify({
+        text: 'edited attachments',
+        files: [{ name: 'report.pdf', path: pdfRef, url: pdfRef }],
+        images: [{ url: imageRef }, { url: newOssRef }],
+      }),
+      files: [
+        ...guestPush.pendingQueue[0].files,
+        { id: 'i2', name: 'extra.png', path: newOssRef, url: newOssRef, category: 'image', ext: '.png', size: 10, mimeType: 'image/png' },
+      ],
+    };
+    const resolved = resolveRestoredAttachmentRefs(projectedClone, guestEdited);
+    expect(resolved.files?.[0]).toMatchObject({ path: hostPdfPath, url: hostPdfUrl });
+    expect(resolved.files?.[1]).toMatchObject({ path: hostImagePath2, url: hostImageUrl2, pathOrigin: 'desktop-host' });
+    expect(resolved.files?.[2]).toMatchObject({ path: newOssRef, url: newOssRef });
+    expect(resolved.files?.[2]).not.toHaveProperty('pathOrigin');
+    expect(JSON.parse(resolved.persistedContent)).toEqual({
+      text: 'edited attachments',
+      files: [{ name: 'report.pdf', path: hostPdfPath, url: hostPdfUrl }],
+      images: [{ url: hostImageUrl2 }, { url: newOssRef }],
+    });
+    expect(await persistedAttachmentError(resolved)).toContain('ATTACHMENT_SOURCE_UNAVAILABLE');
   });
 });
 

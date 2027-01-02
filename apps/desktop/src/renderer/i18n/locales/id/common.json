@@ -89,6 +89,7 @@
     "SWITCH_POSTPONED_BUSY": "Ada tugas yang sedang berjalan, jadi kali ini Cindy belum beralih ke layanan latar belakang. Buka kembali Cindy setelah selesai untuk mencoba lagi.",
     "SWITCH_POSTPONED_SHARING": "Komputer ini sedang membagikan model kepada orang lain, dan layanan latar belakang belum dapat mengambil alih pembagian, jadi kali ini Cindy tidak beralih. Cabut pembagian lalu buka kembali Cindy, atau tunggu versi berikutnya.",
     "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Setelah beralih ke layanan latar belakang, relay sendiri belum didukung, jadi Cindy belum beralih untuk saat ini.",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "Pindahkan Cindy ke folder Applications terlebih dahulu, lalu buka kembali untuk beralih ke layanan latar belakang.",
     "ENTRY_REFUSED": "Cindy tidak mengenali berkas ini di folder datanya. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
     "ENTRY_REFUSED_HELP": "Tutup program yang mungkin sedang memakainya, pindahkan berkas itu ke tempat lain tanpa menghapusnya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
     "ENTRY_LINKED": "Berkas di folder data Cindy ini tertaut dengan berkas di tempat lain. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
@@ -386,12 +387,12 @@
   "taskMove": {
     "sourceProjects": "Proyek di komputer tempat tugas berada",
     "offline": "Offline",
+    "wakes": "Akan dibangunkan",
     "loading": "Memuat…",
     "retry": "Gagal memuat. Coba lagi",
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
     "otherComputers": "Lanjutkan di komputer lain",
-    "remoteAgentUnavailable": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Pindahkan setelah giliran ini selesai",
@@ -406,13 +407,19 @@
         "remoteControl": "Kontrol jarak jauh nonaktif",
         "upgrade": "Perlu memperbarui Cindy",
         "model": "Tidak ada model untuk tugas ini",
+        "sourceUpgrade": "Komputer tempat tugas ini berada perlu memperbarui Cindy",
         "unreachable": "Tidak bisa dihubungi"
       },
+      "offlineCount_one": "{{count}} komputer offline",
+      "offlineCount_other": "{{count}} komputer offline",
+      "borrowsModel": "{{name}} tidak punya model untuk tugas ini, jadi tugas tetap memakai model dari {{source}}. Pastikan {{source}} tetap menyala dan online.",
       "sourceUpgrade": "Perbarui Cindy di komputer tempat tugas ini berada untuk memindahkannya.",
       "autoContinue": "Lanjutkan otomatis saat tiba",
       "autoContinueOn": "Tugas langsung melanjutkan dari titik terakhir begitu tiba.",
       "autoContinueOff": "Tugas menunggu pesan berikutnya darimu di komputer itu.",
       "running": "Tugas sedang berjalan",
+      "queued": "Masih ada pesan dalam antrean. Tugas akan dipindahkan otomatis setelah semuanya selesai.",
+      "waking": "Membangunkan {{name}}…",
       "whenRunning": {
         "wait": "Pindahkan setelah giliran ini selesai (pesan baru membuatnya tetap di sini)",
         "stop": "Hentikan sekarang dan pindahkan"
@@ -420,7 +427,8 @@
       "bindings": "Ini tetap di komputer ini dan dijeda setelah tugas dipindahkan. Atur ulang di sana jika perlu:",
       "bindingsMove": "Ini ikut pindah bersama tugas dan tetap berjalan di sana:",
       "leavesBehind": "Tidak ikut dipindahkan: apa pun di luar folder proyek, proses dan server yang sedang berjalan, serta info masuk dan pengaturan komputer ini.",
-      "start": "Pindahkan ke {{name}}"
+      "start": "Pindahkan ke {{name}}",
+      "choose": "Pilih komputer"
     },
     "bindings": {
       "schedule": "Otomasi",
@@ -439,12 +447,14 @@
     },
     "banner": {
       "waiting": "Tugas ini akan dipindahkan ke {{name}} setelah giliran ini selesai.",
+      "waitingQueue": "Tugas ini akan dipindahkan ke {{name}} setelah pesan dalam antrean selesai.",
+      "waitingDirectory": "Tugas lain sedang memakai folder yang sama. Setelah selesai, tugas ini otomatis dipindahkan ke {{name}}.",
       "keepHere": "Tetap di sini",
       "moving": "Memindahkan ke {{name}}…",
       "movingProgress": "Memindahkan ke {{name}}… {{percent}}%",
       "movingLocked": "Tugas tidak menerima pesan baru sampai pemindahan selesai.",
       "cancel": "Batalkan pemindahan",
-      "confirming": "Tidak bisa memastikan apakah {{name}} sudah menerima tugas ini. Tugas tetap terkunci di sini sampai jelas.",
+      "confirming": "Memeriksa apakah {{name}} sudah menerima tugas ini. Setelah jelas, tugas berlanjut otomatis. Sampai saat itu, tugas tetap terkunci di sini.",
       "interrupted": "Pemindahan ke {{name}} terputus.",
       "retry": "Coba lagi",
       "moved": "Tugas ini sekarang berlanjut di {{name}}. Salinan ini hanya baca.",
@@ -462,6 +472,8 @@
     "divider": {
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
+      "modelHost": "Model tetap disediakan oleh {{host}}. Pastikan komputer itu tetap menyala dan online.",
+      "needsModel": "Tidak ada model untuk tugas ini di sini. Pilih model untuk melanjutkan.",
       "anotherComputer": "komputer lain"
     },
     "headerChip": {
@@ -525,7 +537,6 @@
       "MIGRATION_PATH_COLLISION": "Hanya beda huruf besar-kecil dengan berkas lain",
       "MIGRATION_UNSUPPORTED_ENTRY": "File khusus (seperti socket atau pipe) yang tidak bisa dipindahkan"
     },
-    "selectedComputer": "Komputer terpilih",
     "estimating": "Menghitung jumlah dan ukuran berkas…",
     "fileSummary": "Berkas proyek: {{count}}, total {{size}}",
     "changesSummary": "Hanya perubahan kode yang dikirim: {{count}} berkas, total {{size}}. Dependensi, hasil build, dan berkas lain yang diabaikan Git tetap di sini, kecuali yang tercantum di .worktreeinclude.",
@@ -20380,6 +20391,7 @@
         "operation": "Perubahan branch sedang digabungkan, selesaikan dulu sebelum memindah",
         "occupied": "{{branch}} sudah terbuka di worktree lain dan tidak bisa dipindah ke sini",
         "changed": "Branch atau perubahannya sudah berubah. Periksa direktori lalu coba lagi",
+        "dirtySubmodule": "Tangani perubahan yang belum dikomit di submodul sebelum menyimpan perubahan dan beralih cabang.",
         "undoChanged": "Branch atau perubahannya sudah berubah. Periksa direktori lalu coba lagi. Pembatalan hanya tersedia selama masih di branch yang dituju.",
         "restoreChanged": "Branch saat ini sudah berubah. Kembali ke branch tempat perubahan ini disimpan sebelum memulihkan",
         "conflict": "Perubahan bertabrakan dengan branch tujuan dan tidak bisa dibawa. Pilih tetap di branch asal, atau pakai worktree",
@@ -21144,6 +21156,7 @@
       "acpInlineMediaLimit": "Ukuran total gambar dan media lain dalam percakapan ini melebihi batas mesin.",
       "continueWithText": "Lanjutkan dengan teks saja",
       "acpUnreadableMedia": "Mesin tidak dapat membaca file atau media dalam percakapan ini. Kirim pesan berisi teks saja untuk melanjutkan. Jika masih gagal, buat tugas baru.",
+      "acpUnreadableMediaNewTask": "Mesin tidak dapat membaca file atau media dalam percakapan ini. Buat tugas baru di {{appName}}.",
       "acpExecutorStepInterrupted": "Mesin Plugin mengalami kesalahan status eksekusi internal sehingga balasan ini terputus. Coba lagi atau lanjutkan di tugas ini untuk memulai proses mesin yang baru.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
@@ -21202,6 +21215,8 @@
       "switchClaudeSubscriptionTitle": "Ganti tugas ini ke langganan Claude.ai lalu coba lagi",
       "switchingClaudeSubscription": "Mengganti ke Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Tidak bisa mengganti ke Claude.ai atau mencoba ulang tugas ini: {{msg}}",
+      "turnOutcomeUnknown": "Pesan ini mungkin sudah dijalankan. Periksa dulu apakah ada perubahan. Untuk menjalankannya lagi, salin pesan aslinya lalu kirim.",
+      "turnOutcomeUnknownWithAttachments": "Pesan ini mungkin sudah dijalankan. Periksa dulu apakah ada perubahan. Untuk menjalankannya lagi, salin pesan aslinya lalu kirim. Tambahkan lagi lampirannya.",
       "codexAppServerRetired": "Layanan Codex dimulai ulang atau diganti. Permintaan saat ini terputus; jalankan lagi.",
       "codexAuthMissing": "Status login Codex jarak jauh belum disinkronkan (401 Unauthorized). Klik “Sinkronkan status login” untuk mendorong kredensial Codex lokal ke Cindy Codex home jarak jauh, lalu coba kirim lagi.",
       "codexAuthMissingLocal": "Koneksi “{{provider}}” di komputer ini gagal diverifikasi. Buka pengaturan koneksi tersebut untuk memeriksa status login, lalu kembali ke tugas ini setelah diperbaiki.",

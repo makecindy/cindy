@@ -32,6 +32,7 @@ import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { svgPreviewUrl } from '../../../shared/svgPreviewUrl';
 import { videoCoverUrl } from '../../../shared/videoCoverUrl';
+import { imageThumbnailUrl } from '@/lib/mediaThumbnail';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
@@ -317,7 +318,9 @@ function GeneratedFileChip({
     remoteOrigin && rewrittenBotThumbnail === localBotThumbnail ? null : rewrittenBotThumbnail;
   const botThumbnail = reachableBotThumbnail && /\.svg$/i.test(file.path)
     ? svgPreviewUrl(reachableBotThumbnail)
-    : reachableBotThumbnail && videoCover ? videoCoverUrl(reachableBotThumbnail) : reachableBotThumbnail;
+    : reachableBotThumbnail && videoCover
+      ? videoCoverUrl(reachableBotThumbnail)
+      : reachableBotThumbnail && (imageThumbnailUrl(reachableBotThumbnail) ?? reachableBotThumbnail);
   const summaryLabel = artifact?.summary
     ? t(`chat.generatedFiles.summary.${artifact.summary.kind}`, {
         count: formatArtifactSummaryValue(artifact.summary),

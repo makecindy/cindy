@@ -39,6 +39,8 @@ function git(cwd: string, ...args: string[]) {
 function initRepo(dir: string, branch: string, fileName: string, content: string, remoteBare?: string) {
   fs.mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q', '-b', branch);
+  git(dir, 'config', '--local', 'gc.auto', '0');
+  git(dir, 'config', '--local', 'maintenance.auto', 'false');
   git(dir, 'config', '--local', 'core.autocrlf', 'false');
   git(dir, 'config', '--local', 'core.eol', 'lf');
   git(dir, 'config', '--local', 'user.email', 'fixture@example.invalid');
@@ -49,6 +51,9 @@ function initRepo(dir: string, branch: string, fileName: string, content: string
   git(dir, 'commit', '-qm', 'initial');
   if (remoteBare) {
     git(path.dirname(remoteBare), 'init', '--bare', '-q', '-b', branch, remoteBare);
+    git(remoteBare, 'config', '--local', 'gc.auto', '0');
+    git(remoteBare, 'config', '--local', 'maintenance.auto', 'false');
+    git(remoteBare, 'config', '--local', 'receive.autogc', 'false');
     git(dir, 'remote', 'add', 'origin', remoteBare);
     git(dir, 'push', '-qu', 'origin', branch);
   }

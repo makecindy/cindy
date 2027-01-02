@@ -3361,7 +3361,7 @@ test('setup apply held on Host after the plugin result returns the role and neve
   assert.equal(again.secrets?.state, 'ready');
   const rest = ['secrets', 'ssh:box'];
   const answer = await fresh.apply({ planId: again.planId, keys: rest, approvedPluginKeys: [] });
-  assert.deepEqual(answer.results, rest.map(key => ({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' })));
+  assert.deepEqual(answer.results, ['ssh:box', 'secrets'].map(key => ({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' })));
   assert.deepEqual([remote.installs, remote.keys, [...remote.builtin.keys()], remote.hosts.length, f.effects.confirms],
     [1, 1, [], 0, 1]);
   assert.deepEqual([f.effects.desktopPlugins, f.effects.sshKeys, f.effects.desktopKeys], [0, 0, []]);

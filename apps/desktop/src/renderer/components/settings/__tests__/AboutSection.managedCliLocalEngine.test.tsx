@@ -623,4 +623,213 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
     });
   });
+
+  describe.each([
+    ['claude-code', 'Claude Code'],
+    ['codex', 'Codex'],
+  ] as const)('leaving and reopening the page while %s is reinstalling', (kind, name) => {
+    const versionRow = () =>
+      screen.getByRole('button', { name: `settings.about.harnessManage ${name}` }).closest('div')!;
+
+    async function leaveDuringInstallAndReopen({
+      settleBeforeStatusRead,
+      probeError = 'binary_not_ready',
+      leftoverVersion,
+      holdStatusRead,
+    }: {
+      settleBeforeStatusRead?: 'success' | 'failure';
+      probeError?: string;
+      leftoverVersion?: string;
+      holdStatusRead?: Promise<void>;
+    } = {}) {
+      const completion = Promise.withResolvers<{ disabled: boolean; lockedByEnv: boolean }>();
+      let installing = false;
+      let ready = false;
+      let pendingSettle = settleBeforeStatusRead;
+      disabledByKind[kind] = true;
+      const finishInstall = () => {
+        ready = true;
+        for (const listener of authStateListeners) listener({ agentKind: kind });
+        installing = false;
+        completion.resolve({ disabled: false, lockedByEnv: false });
+      };
+      const failInstall = () => {
+        installing = false;
+        disabledByKind[kind] = true;
+        completion.reject(new Error('managed cli install failed'));
+      };
+      const baseManagedCli = managedCli.getMockImplementation()!;
+      managedCli.mockImplementation((target: ManagedKind, action: string) => {
+        if (target !== kind) return baseManagedCli(target, action);
+        if (action === 'install') {
+          if (installing) return Promise.reject(new Error('managed cli operation already in progress'));
+          installing = true;
+          disabledByKind[kind] = false;
+          return completion.promise;
+        }
+        if (action === 'wait-install' && installing) return completion.promise;
+        if (pendingSettle && installing) {
+          const outcome = pendingSettle;
+          pendingSettle = undefined;
+          if (outcome === 'success') finishInstall();
+          else failInstall();
+        }
+        const snapshot = () => ({
+          disabled: disabledByKind[kind],
+          lockedByEnv: false,
+          hasResidualFiles: false,
+          ...(installing ? { installing: true } : {}),
+        });
+        return installing && holdStatusRead ? holdStatusRead.then(snapshot) : Promise.resolve(snapshot());
+      });
+      const baseGetBinaryVersion = getBinaryVersion.getMockImplementation()!;
+      getBinaryVersion.mockImplementation((target: ManagedKind, options?: { checkLatest?: boolean }) =>
+        target === kind && !ready && !disabledByKind[kind]
+          ? Promise.resolve({
+              kind,
+              binaryPath: null,
+              version: leftoverVersion ?? null,
+              ...(leftoverVersion || !probeError ? {} : { error: probeError }),
+              latestVersion: leftoverVersion && options?.checkLatest ? '1.0.0' : null,
+              updateAvailable: Boolean(leftoverVersion && options?.checkLatest),
+              latestCheckFailed: false,
+            })
+          : baseGetBinaryVersion(target, options),
+      );
+
+      const firstPage = renderAbout();
+      await waitFor(() => expect(versionRow().textContent).toContain('settings.about.version.uninstalled'));
+      await openHarnessMenu(name);
+      fireEvent.click(screen.getByRole('menuitem', { name: `settings.about.harnessInstallButton ${name}` }));
+      await waitFor(() => expect(managedCli).toHaveBeenCalledWith(kind, 'install'));
+      firstPage.unmount();
+
+      renderAbout();
+      if (!settleBeforeStatusRead && !leftoverVersion) {
+        await waitFor(() =>
+          expect(versionRow().textContent).toContain(
+            probeError === 'binary_not_ready' ? 'settings.about.version.notReady' : 'settings.about.version.unknown',
+          ),
+        );
+      }
+
+      return {
+        succeed: () => act(async () => finishInstall()),
+        fail: () => act(async () => failInstall()),
+      };
+    }
+
+    it('shows the installed version once the install succeeds', async () => {
+      const install = await leaveDuringInstallAndReopen();
+      await install.succeed();
+
+      await waitFor(() => expect(versionRow().textContent).toContain('1.0.0'));
+      expect(versionRow().textContent).not.toContain('settings.about.harnessInstalling');
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(`settings.about.harnessInstalledToast ${name}`);
+    });
+
+    it('returns to uninstalled and offers the install again once the install fails', async () => {
+      const install = await leaveDuringInstallAndReopen();
+      await install.fail();
+
+      await waitFor(() => expect(versionRow().textContent).toContain('settings.about.version.uninstalled'));
+      expect(versionRow().textContent).not.toContain('settings.about.harnessInstalling');
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(`settings.about.harnessInstallFailed ${name}`);
+      await openHarnessMenu(name);
+      expect(
+        screen
+          .getByRole('menuitem', { name: `settings.about.harnessInstallButton ${name}` })
+          .getAttribute('aria-disabled'),
+      ).not.toBe('true');
+    });
+
+    it.each([
+      ['success', '1.0.0'],
+      ['failure', 'settings.about.version.uninstalled'],
+    ] as const)('shows the real result when the install ends in %s while the page is still loading', async (outcome, shown) => {
+      await leaveDuringInstallAndReopen({ settleBeforeStatusRead: outcome });
+
+      await waitFor(() => expect(versionRow().textContent).toContain(shown));
+      expect(versionRow().textContent).not.toContain('settings.about.harnessInstalling');
+    });
+
+    it.each([
+      ['success', '1.0.0'],
+      ['failure', 'settings.about.version.uninstalled'],
+    ] as const)('follows the install to %s when leftover engine files fail the version check', async (outcome, shown) => {
+      const install = await leaveDuringInstallAndReopen({ probeError: 'spawn EACCES' });
+      await waitFor(() => expect(versionRow().textContent).toContain('settings.about.harnessInstalling'));
+      await (outcome === 'success' ? install.succeed() : install.fail());
+
+      await waitFor(() => expect(versionRow().textContent).toContain(shown));
+      expect(versionRow().textContent).not.toContain('settings.about.harnessInstalling');
+    });
+
+    it('shows the new version when the first check reported neither a version nor an error', async () => {
+      await leaveDuringInstallAndReopen({ settleBeforeStatusRead: 'success', probeError: '' });
+
+      await waitFor(() => expect(versionRow().textContent).toContain('1.0.0'));
+    });
+
+    it('drops an uninstall confirmed after the page has caught up with the running install', async () => {
+      const statusRead = Promise.withResolvers<void>();
+      const install = await leaveDuringInstallAndReopen({ holdStatusRead: statusRead.promise });
+      await openHarnessMenu(name);
+      fireEvent.click(screen.getByRole('menuitem', { name: `settings.about.harnessUninstallButton ${name}` }));
+      const confirm = await screen.findByRole('button', { name: `settings.about.harnessUninstallConfirm ${name}` });
+
+      await act(async () => statusRead.resolve());
+      await waitFor(() => expect(managedCli).toHaveBeenCalledWith(kind, 'wait-install'));
+      await act(async () => {
+        fireEvent.click(confirm);
+      });
+
+      expect(managedCli).not.toHaveBeenCalledWith(kind, 'uninstall');
+      expect(versionRow().textContent).toContain('settings.about.harnessInstalling');
+      await install.succeed();
+      await waitFor(() => expect(versionRow().textContent).toContain('1.0.0'));
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(`settings.about.harnessInstalledToast ${name}`);
+    });
+
+    it('drops an update confirmed after the page has caught up with the running install', async () => {
+      const statusRead = Promise.withResolvers<void>();
+      const relaunchForHarnessUpdate = vi.fn(async () => {});
+      Object.assign((window as unknown as { electronAPI: object }).electronAPI, {
+        prepareHarnessUpdate: vi.fn(async () => ({ applied: false })),
+        anyActivityBlockingRelaunch: vi.fn(async () => false),
+        relaunchForHarnessUpdate,
+      });
+      const install = await leaveDuringInstallAndReopen({
+        leftoverVersion: '0.9.0',
+        holdStatusRead: statusRead.promise,
+      });
+      await waitFor(() => expect(versionRow().textContent).toContain('settings.about.harnessUpdateAvailable'));
+      await openHarnessMenu(name);
+      fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`harnessUpdateButton ${name}`) }));
+      const confirm = await screen.findByRole('button', { name: `settings.about.harnessUpdateConfirm ${name}` });
+
+      await act(async () => statusRead.resolve());
+      await waitFor(() => expect(managedCli).toHaveBeenCalledWith(kind, 'wait-install'));
+      await act(async () => {
+        fireEvent.click(confirm);
+      });
+
+      expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+      await install.succeed();
+    });
+
+    it('keeps showing the install in progress and blocks further changes until it settles', async () => {
+      const install = await leaveDuringInstallAndReopen();
+
+      await waitFor(() => expect(versionRow().textContent).toContain('settings.about.harnessInstalling'));
+      await openHarnessMenu(name);
+      expect(screen.queryByRole('menuitem', { name: `settings.about.harnessInstallButton ${name}` })).toBeNull();
+      for (const item of screen.getAllByRole('menuitem')) {
+        expect(item.getAttribute('aria-disabled')).toBe('true');
+      }
+      expect(managedCli.mock.calls.filter(([, action]) => action === 'install')).toHaveLength(1);
+      await install.succeed();
+    });
+  });
 });

@@ -310,12 +310,16 @@ export class AcpUpdateTranslator {
     return this.tools.get(toolCallId);
   }
 
+  isSettledToolCall(id: string): boolean {
+    return !this.tools.has(id) && this.settledToolCalls.has(id);
+  }
+
   shouldIgnoreToolUpdate(update: AcpRecord): boolean {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
     const id = asNonEmptyString(update.toolCallId);
     if (id === undefined) return false;
     if (this.recentPermissionRejections.has(id)) return true;
-    if (update.sessionUpdate === 'tool_call_update' && !this.tools.has(id) && this.settledToolCalls.has(id)) return true;
+    if (update.sessionUpdate === 'tool_call_update' && this.isSettledToolCall(id)) return true;
     const expected = this.tools.get(id)?.mcpInvocationId;
     const actual = readAcpMcpInvocationId(update._meta);
     if (actual && this.cancelledMcpInvocationIds.has(actual)) return true;
@@ -623,7 +627,7 @@ export class AcpUpdateTranslator {
   }
 
   private upsertTool(fields: AcpToolCallFields, events: AgentEvent[], source: ToolCallSource = 'update'): ToolState {
-    if (source === 'update' && !this.tools.has(fields.toolCallId) && this.settledToolCalls.has(fields.toolCallId)) {
+    if (source === 'update' && this.isSettledToolCall(fields.toolCallId)) {
       return { ...fields, settled: true };
     }
     this.flushText(events);

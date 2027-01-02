@@ -1,6 +1,11 @@
 import { mountPage, subscription } from '../../ui-page/harness';
 import { ChatSessionFileProvider } from '../../../src/renderer/components/chat/ChatSessionFileContext';
 import { FileLightbox } from '../../../src/renderer/components/chat/FileLightbox';
+import { FileBodyView } from '../../../src/renderer/features/cc-agent/workdir-browse/FileBodyView';
+import { MediaPreviewTabBody } from '../../../src/renderer/features/right-sidebar/plugins/media-preview/MediaPreviewTabBody';
+import type { TabKindHostContext } from '../../../src/renderer/features/right-sidebar/types';
+import { buildRemoteMediaUrl, isRemoteMediaUrl } from '../../../src/shared/remoteMediaUrl';
+import { sampleVideo } from '../markdown-preview-find/sample-video';
 
 const MB = 1024 * 1024;
 const TOTAL = 64 * MB;
@@ -36,11 +41,16 @@ function sampleCover() {
 
 (globalThis as { fixtureVideoCover?: string }).fixtureVideoCover = sampleCover();
 
+const videoArrives = new Promise<void>((resolve) => {
+  window.addEventListener('fixture:send-video', () => resolve(), { once: true });
+});
+
 function simulateVideoSource(playable: boolean) {
   const setAttribute = HTMLMediaElement.prototype.setAttribute;
   HTMLMediaElement.prototype.setAttribute = function simulate(name: string, value: string) {
-    if (name !== 'src') setAttribute.call(this, name, value);
-    else if (!playable) queueMicrotask(() => this.dispatchEvent(new Event('error')));
+    if (name !== 'src' || !isRemoteMediaUrl(value)) setAttribute.call(this, name, value);
+    else if (playable) void videoArrives.then(() => setAttribute.call(this, name, sampleVideo));
+    else queueMicrotask(() => this.dispatchEvent(new Event('error')));
   };
 }
 
@@ -70,8 +80,36 @@ mountPage({
   }),
   render: (ctx) => {
     document.body.dataset.fixtureCase = ctx.case;
-    simulateVideoSource(ctx.case === 'opening');
+    simulateVideoSource(ctx.case === 'opening' || ctx.case === 'files');
     const name = ctx.case === 'default' ? '发票归档.zip' : 'game-trailer-1080p.mp4';
+    if (ctx.case === 'files' || ctx.case === 'sidebar') {
+      return (
+        <div className="flex h-screen bg-[var(--surface)] text-14 text-[var(--text-primary)]">
+          <main className="min-w-0 flex-1 p-10">预告片剪好了，点开就能看。</main>
+          <aside className="flex w-[640px] border-l border-[var(--border-default)]">
+            {ctx.case === 'files' ? (
+              <FileBodyView
+                visible
+                workdir="/fixture"
+                relPath={name}
+                deviceId="device-1"
+                content={{ kind: 'stream', stat: { relPath: name, type: 'file', size: TOTAL, mtimeMs: Date.UTC(2026, 0, 5, 4) } }}
+                videoStream={{ downloadInstead: () => {}, fetchCopy: async () => null }}
+              />
+            ) : (
+              <MediaPreviewTabBody
+                state={{
+                  kind: 'video',
+                  name,
+                  src: buildRemoteMediaUrl({ kind: 'device', deviceId: 'device-1' }, `xdt-file://local/?path=/fixture/${name}`),
+                }}
+                ctx={{ workdir: '/fixture' } as TabKindHostContext}
+              />
+            )}
+          </aside>
+        </div>
+      );
+    }
     return (
       <ChatSessionFileProvider
         value={{ sessionId: 'fixture-session', workingDir: '/fixture', origin: { kind: 'device', deviceId: 'device-1' } }}

@@ -89,6 +89,7 @@
     "SWITCH_POSTPONED_BUSY": "Há tarefas em andamento, então o Cindy não mudou para o serviço em segundo plano desta vez. Abra o Cindy novamente quando terminarem para tentar de novo.",
     "SWITCH_POSTPONED_SHARING": "Este computador está compartilhando modelos com outras pessoas, e o serviço em segundo plano ainda não consegue assumir o compartilhamento. Por isso, a mudança não foi feita desta vez. Revogue os compartilhamentos e abra o Cindy novamente ou aguarde uma versão futura.",
     "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Depois da mudança para o serviço em segundo plano, retransmissores próprios ainda não têm suporte. Por isso, a mudança não será feita por enquanto.",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "Primeiro mova o Cindy para a pasta Aplicativos e abra-o novamente para mudar para o serviço em segundo plano.",
     "ENTRY_REFUSED": "O Cindy não reconhece este arquivo na pasta de dados. Para proteger seus dados, ele não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Feche os programas que possam estar usando o arquivo, mova-o para outro lugar sem excluí-lo e abra o Cindy novamente. Se ele ainda não abrir, reinicie o computador e tente de novo.",
     "ENTRY_LINKED": "Este arquivo na pasta de dados do Cindy está vinculado a um arquivo em outro lugar. Para proteger seus dados, ele não foi aberto desta vez:",
@@ -388,12 +389,12 @@
   "taskMove": {
     "sourceProjects": "Projetos no computador da tarefa",
     "offline": "Offline",
+    "wakes": "Será acordado",
     "loading": "Carregando…",
     "retry": "Não foi possível carregar. Tentar novamente",
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
     "otherComputers": "Continuar em outro computador",
-    "remoteAgentUnavailable": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover quando esta rodada terminar",
@@ -408,13 +409,20 @@
         "remoteControl": "Controle remoto desativado",
         "upgrade": "Precisa atualizar o Cindy",
         "model": "Nenhum modelo para esta tarefa",
+        "sourceUpgrade": "O computador da tarefa precisa atualizar o Cindy",
         "unreachable": "Inacessível"
       },
+      "offlineCount_one": "{{count}} computador offline",
+      "offlineCount_other": "{{count}} computadores offline",
+      "offlineCount_many": "{{count}} computadores offline",
+      "borrowsModel": "{{name}} não tem um modelo para esta tarefa, então ela continua usando o de {{source}}. Mantenha {{source}} ligado e online.",
       "sourceUpgrade": "Atualize o Cindy no computador em que esta tarefa está para movê-la.",
       "autoContinue": "Continuar automaticamente ao chegar",
       "autoContinueOn": "A tarefa retoma de onde parou assim que chega.",
       "autoContinueOff": "A tarefa espera sua próxima mensagem nesse computador.",
       "running": "A tarefa está em execução",
+      "queued": "Ainda há mensagens na fila. A tarefa será movida sozinha quando terminarem.",
+      "waking": "Acordando {{name}}…",
       "whenRunning": {
         "wait": "Mover quando esta rodada terminar (uma nova mensagem a mantém aqui)",
         "stop": "Parar agora e mover"
@@ -422,7 +430,8 @@
       "bindings": "Estes itens ficam neste computador e são pausados quando a tarefa é movida. Configure-os de novo lá se precisar:",
       "bindingsMove": "Estes itens vão junto com a tarefa e continuam funcionando lá:",
       "leavesBehind": "Não incluído: nada fora da pasta do projeto, processos e servidores em execução, nem logins e configurações deste computador.",
-      "start": "Mover para {{name}}"
+      "start": "Mover para {{name}}",
+      "choose": "Escolha um computador"
     },
     "bindings": {
       "schedule": "Automação",
@@ -441,12 +450,14 @@
     },
     "banner": {
       "waiting": "Esta tarefa vai para {{name}} quando esta rodada terminar.",
+      "waitingQueue": "Esta tarefa vai para {{name}} quando as mensagens na fila terminarem.",
+      "waitingDirectory": "Outra tarefa está usando a mesma pasta. Quando terminar, esta vai sozinha para {{name}}.",
       "keepHere": "Manter aqui",
       "moving": "Movendo para {{name}}…",
       "movingProgress": "Movendo para {{name}}… {{percent}}%",
       "movingLocked": "Ela não aceita novas mensagens até a mudança terminar.",
       "cancel": "Cancelar mudança",
-      "confirming": "Não foi possível confirmar se {{name}} recebeu esta tarefa. Ela fica bloqueada aqui até que isso se esclareça.",
+      "confirming": "Verificando se {{name}} recebeu esta tarefa. Ela continua sozinha assim que isso se esclarecer e, até lá, fica bloqueada aqui.",
       "interrupted": "A mudança para {{name}} foi interrompida.",
       "retry": "Tentar novamente",
       "moved": "Esta tarefa agora continua em {{name}}. Esta cópia é somente leitura.",
@@ -467,6 +478,8 @@
     "divider": {
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
+      "modelHost": "O modelo continua em {{host}}. Mantenha esse computador ligado e online.",
+      "needsModel": "Não há modelo para esta tarefa aqui. Escolha um modelo para continuar.",
       "anotherComputer": "outro computador"
     },
     "headerChip": {
@@ -530,7 +543,6 @@
       "MIGRATION_PATH_COLLISION": "Difere de outro arquivo apenas entre maiúsculas e minúsculas",
       "MIGRATION_UNSUPPORTED_ENTRY": "Arquivo especial (como socket ou pipe) que não pode ser movido"
     },
-    "selectedComputer": "computador selecionado",
     "estimating": "Contando arquivos e calculando o tamanho…",
     "fileSummary": "Arquivos do projeto: {{count}}, totalizando {{size}}",
     "changesSummary": "Só as alterações de código são enviadas: {{count}} arquivos, totalizando {{size}}. Dependências, saídas de build e outros arquivos que o Git ignora ficam aqui, exceto os listados em .worktreeinclude.",
@@ -20657,6 +20669,7 @@
         "operation": "As alterações dos branches estão sendo combinadas. Conclua essa operação antes de alternar",
         "occupied": "{{branch}} já está aberto em outro Worktree e não pode ser usado aqui",
         "changed": "A branch ou as alterações mudaram. Verifique o diretório antes de tentar novamente",
+        "dirtySubmodule": "Resolva as alterações não confirmadas nos submódulos antes de guardar as alterações e mudar de branch.",
         "undoChanged": "A branch ou as alterações mudaram. Verifique o diretório. Só é possível desfazer enquanto estiver na branch de destino.",
         "restoreChanged": "A branch atual mudou. Volte à branch onde salvou essas alterações antes de restaurá-las",
         "conflict": "Estas alterações entram em conflito com a branch de destino. Guarde-as primeiro ou use worktree.",
@@ -21394,6 +21407,7 @@
       "acpInlineMediaLimit": "O tamanho total das imagens e outras mídias desta conversa excede o limite do mecanismo.",
       "continueWithText": "Continuar só com texto",
       "acpUnreadableMedia": "O mecanismo não conseguiu ler um arquivo ou uma mídia da conversa. Envie uma mensagem só de texto para continuar. Se o problema persistir, inicie uma nova tarefa.",
+      "acpUnreadableMediaNewTask": "O mecanismo não conseguiu ler um arquivo ou uma mídia da conversa. Inicie uma nova tarefa no {{appName}}.",
       "acpExecutorStepInterrupted": "O mecanismo do plugin encontrou um erro interno de estado de execução, interrompendo esta resposta. Tente novamente ou continue nesta tarefa para iniciar um novo processo do mecanismo.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
@@ -21452,6 +21466,8 @@
       "switchClaudeSubscriptionTitle": "Mudar esta tarefa para a assinatura do Claude.ai e tentar novamente",
       "switchingClaudeSubscription": "Mudando para Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Não foi possível mudar para Claude.ai ou tentar novamente nesta tarefa: {{msg}}",
+      "turnOutcomeUnknown": "Esta mensagem pode já ter sido executada. Primeiro, verifique se houve alterações. Para executá-la de novo, copie a mensagem original e envie.",
+      "turnOutcomeUnknownWithAttachments": "Esta mensagem pode já ter sido executada. Primeiro, verifique se houve alterações. Para executá-la de novo, copie a mensagem original e envie. Adicione os anexos novamente.",
       "codexAppServerRetired": "A conexão com o Codex foi perdida e a solicitação em andamento foi interrompida. Você pode continuar nesta tarefa.",
       "codexAuthMissing": "O Codex remoto ainda não está conectado (401 Unauthorized). Clique em “Sincronizar autenticação” para enviar suas credenciais locais do Codex ao Cindy Codex home remoto e tente novamente.",
       "codexAuthMissingLocal": "Não foi possível autenticar a conexão “{{provider}}” neste computador. Verifique o estado de login nas configurações e volte a esta tarefa após restabelecer a conexão.",

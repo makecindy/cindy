@@ -758,7 +758,9 @@ describe('远端电脑与设备互联终态错误本地化', () => {
       const message =
         'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
       const failure = { reason: 'acp-request-failed', errorStatus: 400, unreadableMedia: true, message };
-      const expected = '引擎无法读取对话中的文件或媒体。请先发送纯文字消息继续。如果仍然失败，请新建任务。';
+      const expected = options?.surface === 'personal'
+        ? '引擎无法读取对话中的文件或媒体。请在 Cindy 中新建任务。'
+        : '引擎无法读取对话中的文件或媒体。请先发送纯文字消息继续。如果仍然失败，请新建任务。';
       expect(terminalErrorText(failure, options)).toBe(expected);
       expect(terminalErrorNotice(message, options)).toBe(expected);
       expect(terminalErrorNotice({ reason: 'turn-failed', message }, options)).toBeNull();

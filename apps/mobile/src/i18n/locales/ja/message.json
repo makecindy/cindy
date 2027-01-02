@@ -468,6 +468,8 @@
     "taskMove": {
       "moved": "{{from}} から {{to}} に移動しました",
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
+      "modelHost": "モデルは引き続き {{host}} のものを使います。電源を入れたまま、オンラインにしておいてください。",
+      "needsModel": "ここにはこのタスクに使えるモデルがありません。モデルを選んで続けてください。",
       "anotherComputer": "別のコンピューター"
     },
     "pluginModelRoute": {

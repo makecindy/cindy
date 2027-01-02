@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
+import type { UsageDeviceStatus, UsageDeviceSummary } from '../../shared/usageHistory.js';
 import { createLogger } from '../logger.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import {
@@ -16,29 +17,14 @@ import {
   type UsageTaskDelta,
 } from './usageDeviceRows.js';
 
+export type { UsageDeviceStatus, UsageDeviceSummary } from '../../shared/usageHistory.js';
+
 const log = createLogger('peerUsageSync');
 
 const USAGE_DEVICE_ROWS_CHANNEL = MAKER_INVOKE.USAGE_DEVICE_ROWS;
 const SYNC_MIN_INTERVAL_MS = 60_000;
 const PEER_FANOUT = 3;
 const CACHE_VERSION = 2;
-
-export type UsageDeviceStatus =
-  | 'ok'
-  | 'syncing'
-  | 'offline'
-  | 'remote-disabled'
-  | 'unsupported'
-  | 'error';
-
-export interface UsageDeviceSummary {
-  deviceId: string;
-  name: string;
-  platform: string | null;
-  isSelf: boolean;
-  syncedAt: number | null;
-  status: UsageDeviceStatus;
-}
 
 interface CachedPeer {
   name: string;

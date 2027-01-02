@@ -89,6 +89,7 @@
     "SWITCH_POSTPONED_BUSY": "Sessions are currently running, so Cindy didn’t switch to the background service this time. Reopen Cindy once they finish to try again.",
     "SWITCH_POSTPONED_SHARING": "This computer is sharing models with other people, and the background service can’t take over sharing yet, so Cindy didn’t switch this time. To switch now, revoke the shares and reopen Cindy, or wait for a later version.",
     "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Self-hosted relays aren’t supported yet after switching to the background service, so Cindy isn’t switching for now.",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "Move Cindy to the Applications folder, then reopen it to switch to the background service.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
@@ -386,12 +387,12 @@
   "taskMove": {
     "sourceProjects": "Projects on the session’s computer",
     "offline": "Offline",
+    "wakes": "Wakes up automatically",
     "loading": "Loading…",
     "retry": "Could not load. Retry",
     "moved": "Session moved",
     "failed": "Could not move the session. Stop it, check the destination directory and retry.",
     "otherComputers": "Continue on another computer",
-    "remoteAgentUnavailable": "Its Agent runs on another computer, so the full session can’t move yet.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Move when this turn ends",
@@ -406,13 +407,19 @@
         "remoteControl": "Remote control is off",
         "upgrade": "Needs a Cindy update",
         "model": "No model for this session",
+        "sourceUpgrade": "The session’s computer needs a Cindy update",
         "unreachable": "Can’t reach it"
       },
+      "offlineCount_one": "{{count}} computer offline",
+      "offlineCount_other": "{{count}} computers offline",
+      "borrowsModel": "{{name}} has no model for this session, so it keeps using the one on {{source}}. Keep {{source}} on and online.",
       "sourceUpgrade": "Update Cindy on the computer this session is on to move it.",
       "autoContinue": "Continue automatically when it arrives",
       "autoContinueOn": "The session picks up where it left off as soon as it arrives.",
       "autoContinueOff": "The session waits on that computer for your next message.",
       "running": "The session is running",
+      "queued": "Some messages are still queued. The session moves by itself once they’re done.",
+      "waking": "Waking {{name}}…",
       "whenRunning": {
         "wait": "Move when this turn ends (a new message keeps it here)",
         "stop": "Stop now and move it"
@@ -420,7 +427,8 @@
       "bindings": "These stay on this computer and are paused once the session moves. Set them up again there if you need them:",
       "bindingsMove": "These go along with the session and keep working there:",
       "leavesBehind": "Not included: anything outside the project folder, running processes and servers, and this computer’s sign-ins and settings.",
-      "start": "Move to {{name}}"
+      "start": "Move to {{name}}",
+      "choose": "Choose a computer"
     },
     "bindings": {
       "schedule": "Automation",
@@ -439,12 +447,14 @@
     },
     "banner": {
       "waiting": "This session moves to {{name}} when this turn ends.",
+      "waitingQueue": "This session moves to {{name}} once its queued messages are done.",
+      "waitingDirectory": "Another session is using the same folder. This one moves to {{name}} by itself when that’s done.",
       "keepHere": "Keep it here",
       "moving": "Moving to {{name}}…",
       "movingProgress": "Moving to {{name}}… {{percent}}%",
       "movingLocked": "It takes no new messages until the move ends.",
       "cancel": "Cancel move",
-      "confirming": "Couldn’t confirm whether {{name}} received this session. It stays locked here until that’s clear.",
+      "confirming": "Checking whether {{name}} received this session. It continues by itself once that’s clear, and stays locked here until then.",
       "interrupted": "Moving to {{name}} was interrupted.",
       "retry": "Try again",
       "moved": "This session now continues on {{name}}. This copy is read-only.",
@@ -462,6 +472,8 @@
     "divider": {
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "modelHost": "The model still runs on {{host}}. Keep that computer on and online.",
+      "needsModel": "No model for this session is available here. Choose a model to continue.",
       "anotherComputer": "another computer"
     },
     "headerChip": {
@@ -525,7 +537,6 @@
       "MIGRATION_PATH_COLLISION": "Differs from another file only in letter case",
       "MIGRATION_UNSUPPORTED_ENTRY": "Special file (such as a socket or pipe) that can’t move"
     },
-    "selectedComputer": "selected computer",
     "estimating": "Counting files and calculating size…",
     "fileSummary": "Project files: {{count}}, totaling {{size}}",
     "changesSummary": "Only code changes go: {{count}} files, totaling {{size}}. Dependencies, build output and other files Git ignores stay here, except those listed in .worktreeinclude.",
@@ -20435,6 +20446,7 @@
         "operation": "Branch changes are being combined. Finish that operation before switching",
         "occupied": "{{branch}} is already open in another worktree and cannot be switched to here",
         "changed": "The branch or changes have changed. Check the directory before trying again",
+        "dirtySubmodule": "Resolve uncommitted changes in submodules before stashing and switching branches.",
         "undoChanged": "The branch or changes have changed. Check the directory before trying again. Undo is only available while still on the branch you switched to.",
         "restoreChanged": "The current branch has changed. Return to the branch where you saved these changes before restoring",
         "conflict": "These changes overlap with the target branch and cannot be brought along. Save them first or use worktree.",
@@ -21199,6 +21211,7 @@
       "acpInlineMediaLimit": "Images and other media in this conversation exceed the engine’s size limit.",
       "continueWithText": "Continue with text only",
       "acpUnreadableMedia": "The engine couldn’t read a file or media in this conversation. Send a text-only message to continue. If that fails, start a new session.",
+      "acpUnreadableMediaNewTask": "The engine couldn’t read a file or media in this conversation. Start a new session in {{appName}}.",
       "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
@@ -21257,6 +21270,8 @@
       "switchClaudeSubscriptionTitle": "Switch this session to the Claude.ai subscription and retry",
       "switchingClaudeSubscription": "Switching to Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Couldn’t switch to Claude.ai or retry this session: {{msg}}",
+      "turnOutcomeUnknown": "This message may already have run. Check for changes first. To run it again, copy the original message and send it.",
+      "turnOutcomeUnknownWithAttachments": "This message may already have run. Check for changes first. To run it again, copy the original message and send it. Add the attachments again.",
       "codexAppServerRetired": "The connection to Codex was lost. The current request was interrupted. You can continue in this session.",
       "codexAuthMissing": "Remote Codex hasn't been signed in yet (401 Unauthorized). Click “Sync auth” to push your local Codex credentials to the remote Cindy Codex home, then retry.",
       "codexAuthMissingLocal": "The “{{provider}}” connection on this computer could not authenticate. Check its sign-in status in settings, then return to this session after restoring the connection.",

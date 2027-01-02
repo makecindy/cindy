@@ -89,6 +89,7 @@
     "SWITCH_POSTPONED_BUSY": "Derzeit werden Aufgaben ausgeführt, daher wurde diesmal nicht zum Hintergrunddienst gewechselt. Öffne Cindy erneut, sobald sie abgeschlossen sind, um es noch einmal zu versuchen.",
     "SWITCH_POSTPONED_SHARING": "Dieser Computer teilt gerade Modelle mit anderen, und der Hintergrunddienst kann das Teilen noch nicht übernehmen. Deshalb wurde diesmal nicht gewechselt. Widerrufe die Freigaben und öffne Cindy erneut, oder warte auf eine spätere Version.",
     "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Nach dem Wechsel zum Hintergrunddienst werden eigene Relays noch nicht unterstützt. Deshalb wird vorerst nicht gewechselt.",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "Verschiebe Cindy zuerst in den Programme-Ordner und öffne die App dann erneut, um zum Hintergrunddienst zu wechseln.",
     "ENTRY_REFUSED": "Cindy kennt diese Datei im Datenordner nicht. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
     "ENTRY_REFUSED_HELP": "Beende Programme, die die Datei verwenden könnten, verschiebe sie an einen anderen Ort, ohne sie zu löschen, und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
     "ENTRY_LINKED": "Diese Datei im Datenordner ist mit einer Datei an einem anderen Ort verknüpft. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
@@ -386,12 +387,12 @@
   "taskMove": {
     "sourceProjects": "Projekte auf dem Computer der Aufgabe",
     "offline": "Offline",
+    "wakes": "Wird aufgeweckt",
     "loading": "Wird geladen…",
     "retry": "Laden fehlgeschlagen. Erneut versuchen",
     "moved": "Aufgabe verschoben",
     "failed": "Die Aufgabe konnte nicht verschoben werden. Stoppe sie, prüfe das Zielverzeichnis und versuche es erneut.",
     "otherComputers": "Auf einem anderen Computer fortsetzen",
-    "remoteAgentUnavailable": "Der Agent läuft auf einem anderen Computer, daher lässt sich die vollständige Aufgabe noch nicht verschieben.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Nach dieser Runde verschieben",
@@ -406,13 +407,19 @@
         "remoteControl": "Fernsteuerung ist aus",
         "upgrade": "Cindy-Update nötig",
         "model": "Kein Modell für diese Aufgabe",
+        "sourceUpgrade": "Der Computer der Aufgabe braucht ein Cindy-Update",
         "unreachable": "Nicht erreichbar"
       },
+      "offlineCount_one": "{{count}} Computer offline",
+      "offlineCount_other": "{{count}} Computer offline",
+      "borrowsModel": "Auf {{name}} gibt es kein Modell für diese Aufgabe, daher nutzt sie weiter das Modell von {{source}}. Lass {{source}} eingeschaltet und online.",
       "sourceUpgrade": "Aktualisiere Cindy auf dem Computer der Aufgabe, um sie zu verschieben.",
       "autoContinue": "Nach dem Eintreffen automatisch fortsetzen",
       "autoContinueOn": "Die Aufgabe macht dort weiter, wo sie aufgehört hat, sobald sie eintrifft.",
       "autoContinueOff": "Die Aufgabe wartet auf diesem Computer auf deine nächste Nachricht.",
       "running": "Die Aufgabe läuft",
+      "queued": "Es warten noch Nachrichten. Danach wird die Aufgabe automatisch verschoben.",
+      "waking": "{{name}} wird aufgeweckt…",
       "whenRunning": {
         "wait": "Nach dieser Runde verschieben (eine neue Nachricht hält sie hier)",
         "stop": "Jetzt stoppen und verschieben"
@@ -420,7 +427,8 @@
       "bindings": "Diese bleiben auf diesem Computer und werden pausiert, sobald die Aufgabe verschoben ist. Richte sie bei Bedarf dort neu ein:",
       "bindingsMove": "Diese ziehen mit der Aufgabe um und laufen dort weiter:",
       "leavesBehind": "Nicht enthalten: alles außerhalb des Projektordners, laufende Prozesse und Server sowie Anmeldungen und Einstellungen dieses Computers.",
-      "start": "Nach {{name}} verschieben"
+      "start": "Nach {{name}} verschieben",
+      "choose": "Computer auswählen"
     },
     "bindings": {
       "schedule": "Automatisierung",
@@ -439,12 +447,14 @@
     },
     "banner": {
       "waiting": "Diese Aufgabe wird nach dieser Runde nach {{name}} verschoben.",
+      "waitingQueue": "Diese Aufgabe wird nach {{name}} verschoben, sobald die wartenden Nachrichten abgearbeitet sind.",
+      "waitingDirectory": "Eine andere Aufgabe verwendet denselben Ordner. Danach wird diese Aufgabe automatisch nach {{name}} verschoben.",
       "keepHere": "Hier behalten",
       "moving": "Wird nach {{name}} verschoben…",
       "movingProgress": "Wird nach {{name}} verschoben… {{percent}} %",
       "movingLocked": "Bis zum Ende des Verschiebens nimmt sie keine neuen Nachrichten an.",
       "cancel": "Verschieben abbrechen",
-      "confirming": "Es ließ sich nicht bestätigen, ob {{name}} diese Aufgabe erhalten hat. Bis das geklärt ist, bleibt sie hier gesperrt.",
+      "confirming": "Es wird geprüft, ob {{name}} diese Aufgabe erhalten hat. Danach geht es automatisch weiter. Bis dahin bleibt sie hier gesperrt.",
       "interrupted": "Das Verschieben nach {{name}} wurde unterbrochen.",
       "retry": "Erneut versuchen",
       "moved": "Diese Aufgabe läuft jetzt auf {{name}} weiter. Diese Kopie ist schreibgeschützt.",
@@ -462,6 +472,8 @@
     "divider": {
       "moved": "Von {{from}} nach {{to}} verschoben",
       "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "modelHost": "Das Modell läuft weiterhin auf {{host}}. Lass diesen Computer eingeschaltet und online.",
+      "needsModel": "Hier ist kein Modell für diese Aufgabe verfügbar. Wähle ein Modell, um fortzufahren.",
       "anotherComputer": "einem anderen Computer"
     },
     "headerChip": {
@@ -525,7 +537,6 @@
       "MIGRATION_PATH_COLLISION": "Unterscheidet sich von einer anderen Datei nur durch Groß- und Kleinschreibung",
       "MIGRATION_UNSUPPORTED_ENTRY": "Sonderdatei (etwa Socket oder Pipe), die sich nicht verschieben lässt"
     },
-    "selectedComputer": "ausgewählter Computer",
     "estimating": "Dateien werden gezählt und Größe berechnet…",
     "fileSummary": "Projektdateien: {{count}}, insgesamt {{size}}",
     "changesSummary": "Nur Codeänderungen werden übertragen: {{count}} Dateien, insgesamt {{size}}. Abhängigkeiten, Build-Ausgaben und andere von Git ignorierte Dateien bleiben hier, außer denen in .worktreeinclude.",
@@ -20437,6 +20448,7 @@
         "operation": "Branch-Änderungen werden zusammengeführt. Schließe diesen Vorgang vor dem Wechsel ab",
         "occupied": "{{branch}} ist bereits in einem anderen Worktree geöffnet. Hier kann nicht dorthin gewechselt werden",
         "changed": "Der Branch oder die Änderungen haben sich geändert. Prüfe das Verzeichnis und versuche es erneut",
+        "dirtySubmodule": "Bearbeite zuerst die nicht gespeicherten Änderungen in den Submodulen. Der Branch wurde nicht gewechselt.",
         "undoChanged": "Der Branch oder die Änderungen haben sich geändert. Prüfe das Verzeichnis. Rückgängig ist nur möglich, solange du auf dem Zielbranch bleibst.",
         "restoreChanged": "Der aktuelle Branch hat sich geändert. Wechsle zum Branch zurück, auf dem du diese Änderungen gespeichert hast, um sie wiederherzustellen",
         "conflict": "Diese Änderungen kollidieren mit dem Zielbranch. Speichere sie zwischen oder verwende worktree.",
@@ -21160,6 +21172,7 @@
       "acpInlineMediaLimit": "Bilder und andere Medien in dieser Unterhaltung überschreiten zusammen das Größenlimit der Engine.",
       "continueWithText": "Nur mit Text fortfahren",
       "acpUnreadableMedia": "Die Engine konnte eine Datei oder einen Medieninhalt im Chat nicht lesen. Sende eine reine Textnachricht, um fortzufahren. Falls das fehlschlägt, starte eine neue Aufgabe.",
+      "acpUnreadableMediaNewTask": "Die Engine konnte eine Datei oder einen Medieninhalt im Chat nicht lesen. Starte eine neue Aufgabe in {{appName}}.",
       "acpExecutorStepInterrupted": "Die Plugin-Engine ist auf einen internen Ausführungsstatusfehler gestoßen und hat diese Antwort unterbrochen. Versuche es erneut oder fahre in dieser Aufgabe fort, um einen neuen Engine-Prozess zu starten.",
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
@@ -21218,6 +21231,8 @@
       "switchClaudeSubscriptionTitle": "Diese Aufgabe auf das Claude.ai-Abonnement umstellen und erneut versuchen",
       "switchingClaudeSubscription": "Wechsel zu Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Wechsel zu Claude.ai oder erneuter Versuch dieser Aufgabe fehlgeschlagen: {{msg}}",
+      "turnOutcomeUnknown": "Diese Nachricht wurde möglicherweise bereits ausgeführt. Prüfe zuerst, ob es Änderungen gibt. Wenn du sie erneut ausführen möchtest, kopiere die ursprüngliche Nachricht und sende sie.",
+      "turnOutcomeUnknownWithAttachments": "Diese Nachricht wurde möglicherweise bereits ausgeführt. Prüfe zuerst, ob es Änderungen gibt. Wenn du sie erneut ausführen möchtest, kopiere die ursprüngliche Nachricht und sende sie. Füge die Anhänge erneut hinzu.",
       "codexAppServerRetired": "Die Verbindung zu Codex wurde getrennt. Die laufende Anfrage wurde unterbrochen. Du kannst in dieser Aufgabe fortfahren.",
       "codexAuthMissing": "Remote-Codex ist noch nicht angemeldet (401 Unauthorized). Klicke auf „Authentifizierung synchronisieren“, um deine lokalen Codex-Zugangsdaten in das entfernte Cindy Codex home zu übertragen, und versuch es dann erneut.",
       "codexAuthMissingLocal": "Die Verbindung „{{provider}}“ auf diesem Computer konnte nicht authentifiziert werden. Prüfe ihren Anmeldestatus in den Einstellungen und kehre nach der Wiederherstellung zu dieser Aufgabe zurück.",

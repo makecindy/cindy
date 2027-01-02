@@ -89,6 +89,7 @@
     "SWITCH_POSTPONED_BUSY": "진행 중인 작업이 있어 이번에는 백그라운드 서비스로 전환하지 않았습니다. 작업이 끝난 뒤 Cindy를 다시 열면 다시 시도합니다.",
     "SWITCH_POSTPONED_SHARING": "이 컴퓨터에서 모델을 다른 사람과 공유하고 있고, 백그라운드 서비스가 아직 공유를 넘겨받을 수 없어 이번에는 전환하지 않았습니다. 공유를 취소한 뒤 Cindy를 다시 열거나 이후 버전을 기다려 주세요.",
     "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "백그라운드 서비스로 전환하면 아직 내 중계를 지원하지 않아 이번에는 전환하지 않습니다.",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "먼저 Cindy를 응용 프로그램 폴더로 이동한 뒤 다시 열면 백그라운드 서비스로 전환됩니다.",
     "ENTRY_REFUSED": "데이터 폴더에 Cindy가 알 수 없는 파일이 있습니다. 데이터를 보호하기 위해 이번에는 열지 않았습니다:",
     "ENTRY_REFUSED_HELP": "이 파일을 사용 중일 수 있는 프로그램을 종료하고, 삭제하지 말고 다른 위치로 옮긴 다음 Cindy를 다시 열어 주세요. 그래도 열리지 않으면 컴퓨터를 다시 시작한 후 시도해 주세요.",
     "ENTRY_LINKED": "데이터 폴더의 이 파일은 다른 위치의 파일과 연결되어 있습니다. 데이터를 보호하기 위해 이번에는 열지 않았습니다:",
@@ -386,12 +387,12 @@
   "taskMove": {
     "sourceProjects": "작업이 있는 컴퓨터의 프로젝트",
     "offline": "오프라인",
+    "wakes": "자동으로 깨웁니다",
     "loading": "불러오는 중…",
     "retry": "불러오지 못했습니다. 다시 시도",
     "moved": "작업을 이동했습니다",
     "failed": "작업을 이동할 수 없습니다. 작업을 중지하고 대상 폴더를 확인한 후 다시 시도하세요.",
     "otherComputers": "다른 컴퓨터에서 계속",
-    "remoteAgentUnavailable": "Agent가 다른 컴퓨터에서 실행 중이라 전체 작업을 아직 옮길 수 없습니다.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "이번 차례가 끝나면 옮기기",
@@ -406,13 +407,19 @@
         "remoteControl": "원격 제어가 꺼져 있음",
         "upgrade": "Cindy 업데이트 필요",
         "model": "이 작업에 사용할 모델 없음",
+        "sourceUpgrade": "작업이 있는 컴퓨터의 Cindy 업데이트 필요",
         "unreachable": "연결할 수 없음"
       },
+      "offlineCount_one": "컴퓨터 {{count}}대 오프라인",
+      "offlineCount_other": "컴퓨터 {{count}}대 오프라인",
+      "borrowsModel": "{{name}}에는 이 작업에 사용할 모델이 없어 옮긴 뒤에도 {{source}}의 모델을 계속 사용합니다. {{source}}을(를) 켜 두고 온라인 상태로 유지하세요.",
       "sourceUpgrade": "작업을 옮기려면 작업이 있는 컴퓨터의 Cindy를 업데이트하세요.",
       "autoContinue": "도착하면 자동으로 계속",
       "autoContinueOn": "도착하는 즉시 멈춘 곳부터 이어서 진행합니다.",
       "autoContinueOff": "그 컴퓨터에서 다음 메시지를 기다립니다.",
       "running": "작업이 실행 중입니다",
+      "queued": "아직 대기 중인 메시지가 있습니다. 모두 처리되면 자동으로 옮겨집니다.",
+      "waking": "{{name}} 깨우는 중…",
       "whenRunning": {
         "wait": "이번 차례가 끝나면 옮기기(그동안 새 메시지를 보내면 여기에 남음)",
         "stop": "지금 중지하고 옮기기"
@@ -420,7 +427,8 @@
       "bindings": "다음 항목은 이 컴퓨터에 남고, 작업을 옮기면 일시 중지됩니다. 필요하면 그 컴퓨터에서 다시 설정하세요:",
       "bindingsMove": "다음 항목은 작업과 함께 옮겨져 그 컴퓨터에서 계속 작동합니다:",
       "leavesBehind": "포함되지 않는 항목: 프로젝트 폴더 밖의 내용, 실행 중인 프로세스와 서버, 이 컴퓨터의 로그인 정보와 설정.",
-      "start": "{{name}}에서 계속"
+      "start": "{{name}}에서 계속",
+      "choose": "컴퓨터 선택"
     },
     "bindings": {
       "schedule": "자동화",
@@ -439,12 +447,14 @@
     },
     "banner": {
       "waiting": "이번 차례가 끝나면 작업이 {{name}}(으)로 옮겨집니다.",
+      "waitingQueue": "대기 중인 메시지가 모두 처리되면 작업이 {{name}}(으)로 옮겨집니다.",
+      "waitingDirectory": "다른 작업이 같은 폴더를 사용 중입니다. 끝나면 자동으로 {{name}}(으)로 옮겨집니다.",
       "keepHere": "여기에 두기",
       "moving": "{{name}}(으)로 옮기는 중…",
       "movingProgress": "{{name}}(으)로 옮기는 중… {{percent}}%",
       "movingLocked": "옮기기가 끝날 때까지 새 메시지를 받지 않습니다.",
       "cancel": "옮기기 취소",
-      "confirming": "{{name}}이(가) 이 작업을 받았는지 확인할 수 없습니다. 확인될 때까지 여기는 잠겨 있습니다.",
+      "confirming": "{{name}}이(가) 이 작업을 받았는지 확인하고 있습니다. 확인되면 자동으로 이어집니다. 그때까지 여기는 잠겨 있습니다.",
       "interrupted": "{{name}}(으)로 옮기기가 중단되었습니다.",
       "retry": "다시 시도",
       "moved": "이 작업은 이제 {{name}}에서 계속됩니다. 여기는 읽기 전용입니다.",
@@ -462,6 +472,8 @@
     "divider": {
       "moved": "{{from}}에서 {{to}}(으)로 옮김",
       "modelChanged": "여기서는 {{from}}을(를) 사용할 수 없어 {{to}}(으)로 계속합니다",
+      "modelHost": "모델은 계속 {{host}}에서 제공합니다. 해당 컴퓨터를 켜 두고 온라인 상태로 유지하세요.",
+      "needsModel": "여기에는 이 작업에 사용할 모델이 없습니다. 모델을 선택해 계속하세요.",
       "anotherComputer": "다른 컴퓨터"
     },
     "headerChip": {
@@ -525,7 +537,6 @@
       "MIGRATION_PATH_COLLISION": "다른 파일과 대소문자만 다름",
       "MIGRATION_UNSUPPORTED_ENTRY": "옮길 수 없는 특수 파일(소켓, 파이프 등)"
     },
-    "selectedComputer": "선택한 컴퓨터",
     "estimating": "파일 수와 크기 계산 중…",
     "fileSummary": "프로젝트 파일: {{count}}개, 총 {{size}}",
     "changesSummary": "코드 변경만 보냅니다: 파일 {{count}}개, 총 {{size}}. 의존성, 빌드 결과물 등 Git이 무시하는 파일은 보내지 않습니다(.worktreeinclude에 적힌 파일은 제외).",
@@ -20301,6 +20312,7 @@
         "operation": "브랜치 변경 사항을 합치는 중입니다. 완료한 후 전환하세요",
         "occupied": "{{branch}}가 다른 worktree에서 열려 있어 여기서는 전환할 수 없습니다",
         "changed": "브랜치나 변경 내용이 바뀌었습니다. 디렉터리를 확인한 후 다시 시도하세요",
+        "dirtySubmodule": "변경 사항을 임시 저장하고 브랜치를 전환하기 전에 하위 모듈에서 커밋하지 않은 변경 사항을 먼저 처리하세요.",
         "undoChanged": "브랜치나 변경 내용이 바뀌었습니다. 디렉터리를 확인하세요. 전환한 브랜치에 있을 때만 실행 취소할 수 있습니다.",
         "restoreChanged": "현재 브랜치가 바뀌었습니다. 변경 내용을 저장한 브랜치로 돌아간 후 복원하세요",
         "conflict": "대상 브랜치와 충돌하는 변경 사항은 가져올 수 없습니다. 임시 저장하거나 worktree를 사용하세요.",
@@ -21057,6 +21069,7 @@
       "acpInlineMediaLimit": "이 대화의 이미지와 기타 미디어의 총 크기가 엔진 한도를 초과했습니다.",
       "continueWithText": "텍스트만으로 계속하기",
       "acpUnreadableMedia": "엔진이 대화의 파일이나 미디어를 읽지 못했습니다. 텍스트만 보내 대화를 계속하세요. 그래도 실패하면 새 작업을 시작하세요.",
+      "acpUnreadableMediaNewTask": "엔진이 대화의 파일이나 미디어를 읽지 못했습니다. {{appName}}에서 새 작업을 시작하세요.",
       "acpExecutorStepInterrupted": "플러그인 엔진에서 내부 실행 상태 오류가 발생해 이번 응답이 중단되었습니다. 이 작업에서 다시 시도하거나 계속하면 새 엔진 프로세스로 이어서 진행합니다.",
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
@@ -21115,6 +21128,8 @@
       "switchClaudeSubscriptionTitle": "이 작업을 Claude.ai 구독으로 전환하고 다시 시도",
       "switchingClaudeSubscription": "Claude.ai로 전환하는 중…",
       "claudeSubscriptionSwitchFailed": "Claude.ai로 전환하거나 이 작업을 다시 시도할 수 없습니다: {{msg}}",
+      "turnOutcomeUnknown": "이 메시지는 이미 실행되었을 수 있습니다. 먼저 변경된 내용이 있는지 확인하고, 다시 실행하려면 원래 메시지를 복사해 보내세요.",
+      "turnOutcomeUnknownWithAttachments": "이 메시지는 이미 실행되었을 수 있습니다. 먼저 변경된 내용이 있는지 확인하고, 다시 실행하려면 원래 메시지를 복사해 보내세요. 첨부 파일은 다시 추가해야 합니다.",
       "codexAppServerRetired": "Codex 연결이 끊겨 진행 중이던 요청이 중단되었습니다. 이 작업에서 계속할 수 있습니다.",
       "codexAuthMissing": "원격 Codex가 아직 로그인되지 않았습니다(401 Unauthorized). 「인증 동기화」를 클릭하여 로컬 Codex 자격 증명을 원격 Cindy Codex home으로 푸시한 후 다시 시도하세요.",
       "codexAuthMissingLocal": "이 컴퓨터의 “{{provider}}” 연결을 인증하지 못했습니다. 설정에서 해당 연결의 로그인 상태를 확인하고 연결을 복구한 뒤 이 작업으로 돌아와 계속하세요.",

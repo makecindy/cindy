@@ -2901,4 +2901,85 @@ describe('streaming past a table', () => {
     expect(next.reusedBlockCount).toBe(0);
     expect(next.blocks).toEqual(parseMobileMarkdownDocument(next.source).blocks);
   });
+
+  it.each(['<br>', '<br/>', '<br />', '<BR>', '<Br />'])('parses %s as a line break only inside table cells', (tag) => {
+    const blocks = parseMobileMarkdown(`| 头${tag}换 | 代码 |\n| --- | --- |\n| 第一行${tag}第二行 | \`<br>\` |\n\n正文${tag}不变`);
+    const tableBlock = blocks.find((block) => block.type === 'table');
+    expect(tableBlock?.type).toBe('table');
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.header[0]).toEqual([
+      { type: 'text', text: '头' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '换' },
+    ]);
+    expect(tableBlock.rows[0].cells[0]).toEqual([
+      { type: 'text', text: '第一行' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '第二行' },
+    ]);
+    expect(tableBlock.rows[0].cells[1]).toEqual([{ type: 'code', text: '<br>' }]);
+    expect(mobileMarkdownTableToTsv(tableBlock)).toBe('头 换\t代码\n第一行 第二行\t<br>');
+    const paragraph = blocks.find((block) => block.type === 'paragraph');
+    expect(paragraph?.type === 'paragraph' && paragraph.inlines).toEqual([{ type: 'text', text: `正文${tag}不变` }]);
+  });
+
+  it('parses <br> inside formatted table cell spans while keeping escaped, attributed, and other HTML literal', () => {
+    const blocks = parseMobileMarkdown(
+      '| **粗<br>体** | \\<br> |\n| --- | --- |\n| <br onclick="alert(1)"> | </br> |\n| <script>alert(1)</script><br>ok | <!-- <br> --> |',
+    );
+    const tableBlock = blocks[0];
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.header[0]).toEqual([
+      { type: 'strong', text: '粗' },
+      { type: 'break', text: '\n' },
+      { type: 'strong', text: '体' },
+    ]);
+    expect(tableBlock.header[1].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[0].cells[0].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[0].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[1].cells[0]).toEqual([
+      { type: 'text', text: '<script>alert(1)</script>' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: 'ok' },
+    ]);
+    expect(tableBlock.rows[1].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+  });
+
+  it('ignores <br> nested inside HTML tag attributes while still breaking standalone <br> in the same cell', () => {
+    const blocks = parseMobileMarkdown(
+      '| 单元格 A | 单元格 B |\n| --- | --- |\n| <span title="a<br>b">x</span> | <img alt="<br>"> |\n| <a title=\'a<br>b\'>前<br>后</a> | `<span title="` <br> `">` |',
+    );
+    const tableBlock = blocks[0];
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.rows[0].cells[0]).toEqual([{ type: 'text', text: '<span title="a<br>b">x</span>' }]);
+    expect(tableBlock.rows[0].cells[1]).toEqual([{ type: 'text', text: '<img alt="<br>">' }]);
+    expect(tableBlock.rows[1].cells[0]).toEqual([
+      { type: 'text', text: "<a title='a<br>b'>前" },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '后</a>' },
+    ]);
+    expect(tableBlock.rows[1].cells[1]).toEqual([
+      { type: 'code', text: '<span title="' },
+      { type: 'text', text: ' ' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: ' ' },
+      { type: 'code', text: '">' },
+    ]);
+  });
+
+  it('preserves enclosing HTML tag context for marked spans inside attributes and scales linearly on many <br> tags', () => {
+    const attrBlocks = parseMobileMarkdown(
+      '| 属性 | 嵌套 |\n| --- | --- |\n| <span title="*a<br>b*">x</span> | <span title="**_a<br>b_**">y</span> |',
+    );
+    const attrTable = attrBlocks[0];
+    if (attrTable?.type !== 'table') throw new Error('missing table');
+    expect(attrTable.rows[0].cells[0].some((inline) => inline.type === 'break')).toBe(false);
+    expect(attrTable.rows[0].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+
+    const repeatedCell = Array.from({ length: 4000 }, (_, i) => `r${i}`).join('<br>');
+    const bigBlocks = parseMobileMarkdown(`| col | b |\n| --- | --- |\n| ${repeatedCell} | ok |`);
+    const bigTable = bigBlocks[0];
+    if (bigTable?.type !== 'table') throw new Error('missing table');
+    expect(bigTable.rows[0].cells[0].filter((inline) => inline.type === 'break')).toHaveLength(3999);
+  });
 });

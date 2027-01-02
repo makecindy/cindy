@@ -4,6 +4,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createWebAuth } from './web-auth.mjs';
 import { createEventHub } from './events.mjs';
@@ -1209,4 +1210,152 @@ test('hasNativeClient tracks connected native event streams and ignores web stre
   native.response.destroy();
   await nativeClosed;
   assert.equal(server.hasNativeClient(), false);
+});
+
+test('ipc onReplyFinished waits for HTTP reply finish and marks delivered false on flush error or timeout', async (t) => {
+  const outcomes = [];
+  const server = createHostServer({
+    token: TOKEN,
+    instanceId: 'fixture-host',
+    replyFlushTimeoutMs: 40,
+    probe: () => ({ status: 'ok' }),
+    ipcRoute: {
+      deletionReplies: false,
+      handle({ onReplyFinished }) {
+        onReplyFinished((outcome) => {
+          outcomes.push({ ...outcome });
+        });
+        return { status: 200, body: { ok: true, result: 'ok' } };
+      },
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+  const { port } = server.address();
+
+  const okRes = await fetch(`http://127.0.0.1:${port}/api/ipc/${encodeURIComponent('workspace-migration:schedule')}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', connection: 'close' },
+    body: JSON.stringify({ args: [] }),
+  });
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(await okRes.json(), { ok: true, result: 'ok' });
+  assert.deepEqual(outcomes, [{ delivered: true }]);
+
+  const runSyntheticIpc = (mode) => new Promise((resolve) => {
+    const modeOutcomes = [];
+    const synthServer = createHostServer({
+      token: TOKEN,
+      instanceId: 'fixture-host',
+      replyFlushTimeoutMs: 40,
+      probe: () => ({ status: 'ok' }),
+      ipcRoute: {
+        deletionReplies: false,
+        handle({ onReplyFinished }) {
+          onReplyFinished((outcome) => {
+            modeOutcomes.push({ ...outcome });
+            queueMicrotask(() => resolve({ modeOutcomes, destroyed: fakeRes.destroyed }));
+          });
+          return { status: 200, body: { ok: true, result: 'ok' } };
+        },
+      },
+    });
+    const bodyBuf = Buffer.from(JSON.stringify({ args: [] }));
+    const fakeReq = Object.assign(new EventEmitter(), {
+      method: 'POST',
+      url: `/api/ipc/${encodeURIComponent('workspace-migration:schedule')}`,
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        'content-type': 'application/json',
+        host: '127.0.0.1',
+      },
+      aborted: false,
+      socket: { remoteAddress: '127.0.0.1' },
+      [Symbol.asyncIterator]: async function* () { yield bodyBuf; },
+    });
+    const fakeSocket = Object.assign(new EventEmitter(), { destroyed: false, errored: null });
+    const fakeRes = Object.assign(new EventEmitter(), {
+      socket: fakeSocket,
+      destroyed: false,
+      closed: false,
+      errored: null,
+      headersSent: false,
+      writableEnded: false,
+      writableFinished: false,
+      setHeader() {},
+      writeHead() { this.headersSent = true; },
+      end() {
+        this.writableEnded = true;
+        assert.equal(modeOutcomes.length, 0);
+        if (mode === 'finish') {
+          queueMicrotask(() => {
+            this.writableFinished = true;
+            this.emit('finish');
+          });
+        } else if (mode === 'socket-error') {
+          queueMicrotask(() => {
+            fakeSocket.errored = new Error('ECONNRESET');
+            fakeSocket.destroyed = true;
+            fakeSocket.emit('error', fakeSocket.errored);
+          });
+        }
+      },
+      destroy() {
+        this.destroyed = true;
+        this.closed = true;
+        this.emit('close');
+      },
+    });
+    synthServer.emit('request', fakeReq, fakeRes);
+  });
+
+  const finished = await runSyntheticIpc('finish');
+  assert.deepEqual(finished.modeOutcomes, [{ delivered: true }]);
+  const errored = await runSyntheticIpc('socket-error');
+  assert.deepEqual(errored.modeOutcomes, [{ delivered: false }]);
+  const timedOut = await runSyntheticIpc('timeout');
+  assert.deepEqual(timedOut.modeOutcomes, [{ delivered: false }]);
+  assert.equal(timedOut.destroyed, true);
+});
+
+test('ipc onReplyFinished isolates throwing finalizers and logs a safe throttled warning', async (t) => {
+  const warnings = [];
+  let secondCalls = 0;
+  const server = createHostServer({
+    token: TOKEN,
+    instanceId: 'fixture-host',
+    serverLog: { warn: (message, fields) => warnings.push({ message, fields }) },
+    probe: () => ({ status: 'ok' }),
+    ipcRoute: {
+      deletionReplies: false,
+      handle({ onReplyFinished }) {
+        onReplyFinished(() => {
+          const err = Object.assign(new Error('sensitive secret path /Users/private/token'), { code: 'E_FINALIZE_BOOM' });
+          throw err;
+        });
+        onReplyFinished((outcome) => {
+          if (outcome?.delivered === true) secondCalls += 1;
+        });
+        return { status: 200, body: { ok: true, result: 'ok' } };
+      },
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+  const { port } = server.address();
+
+  for (let i = 0; i < 2; i += 1) {
+    const res = await fetch(`http://127.0.0.1:${port}/api/ipc/${encodeURIComponent('workspace-migration:schedule')}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', connection: 'close' },
+      body: JSON.stringify({ args: [] }),
+    });
+    assert.equal(res.status, 200);
+    await res.json();
+  }
+  assert.equal(secondCalls, 2);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].fields.code, 'E_FINALIZE_BOOM');
+  assert.equal(warnings[0].fields.delivered, true);
+  assert.ok(!JSON.stringify(warnings).includes('sensitive secret path'));
 });

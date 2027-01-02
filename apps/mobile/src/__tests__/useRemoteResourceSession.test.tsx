@@ -72,6 +72,7 @@ import { useRemoteResourceSession } from '@/session/useRemoteResourceSession';
 import { companionReadThrough } from '@/session/teammateUnread';
 import { sessionReturnsToTaskList } from '@/session/sessionDrawerNavigation';
 import { captureRemoteInputStop } from '@/session/remoteInputStop';
+import { createSessionStopRequests } from '@/session/sessionStopRequest';
 const screen = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -418,7 +419,8 @@ it.each(['confirming', 'failed'])('keeps new input untouched when send races a r
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
     hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
-    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork },
+    sending: false, setSending, sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(),
+    createOutboxClientId: () => 'follow-up', queueEditingRef: { current: null }, remoteSessionStore: { acquireSessionMessageWork },
   };
   const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
   await expect(send({ independentText: 'Keep this input' })).resolves.toBeUndefined();
@@ -448,7 +450,9 @@ it('keeps the composer document when cancellation begins during the native input
     holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
     beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend), createOutboxClientId: () => 'follow-up',
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
-    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    sending: false, setSending, sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(),
+    composerDocumentRef: { current: {} }, composerDocumentProjectedText: () => 'Keep this input',
+    remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => handoff,
     composerInputRef: { current: input }, queueEditingRef: { current: null },
     params: {}, readRouteParam: () => undefined,
@@ -483,9 +487,10 @@ it('does not save or clear a follow-up when cancellation starts during message r
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
     hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
-    sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    sending: false, setSending: vi.fn(), sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(),
+    remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
-    composerInputRef: { current: { blur: vi.fn() } }, queueEditingRef: { current: null },
+    composerInputRef: { current: { blur: vi.fn() } }, queueEditingRef: { current: null }, composerDocumentRef: { current: document },
     outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' }, slashCommandsRef: { current: [] },
     params: {}, readRouteParam: () => undefined,
     composerDocumentProjectedText: () => 'Keep this quoted follow-up',
@@ -531,7 +536,7 @@ function pushChange(payload: object) {
 }
 
 function screenStop(stop: ReturnType<typeof vi.fn>) {
-  const names = ['remoteTransportUnavailable', 'remoteStopUnavailable', 'composerStopDisabled', 'stopSession'];
+  const names = ['remoteTransportUnavailable', 'hostStopUnavailable', 'remoteStopUnavailable', 'composerStopDisabled', 'stopSession'];
   const declarations = new Map<string, string>();
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(screen))) {
@@ -545,8 +550,10 @@ function screenStop(stop: ReturnType<typeof vi.fn>) {
     companionEntry: result, deviceId: 'mac', sessionId: h.sessionId, status: 'online', targetAvailableForDispatch: true,
     isDeviceUnresponsive: false, outboxRecoverySyncHeld: false, canUseComposer: result.canCompose, sessionSettingsLocked: false,
     composerLayout: { stop: { disabled: false } }, Platform: { OS: 'ios' }, queueBusy: false,
-    maker: { input: { stop } }, captureRemoteInputStop, playHaptic: vi.fn(), setStopPending: vi.fn(), setError: vi.fn(),
-    runQueueAction: async (action: () => Promise<boolean>) => action(),
+    maker: { input: { stop } }, captureRemoteInputStop, playHaptic: vi.fn(), setError: vi.fn(),
+    canStopBeforeArrival: false, canStopQueue: false, canStopCurrentRun: true, sendInFlightRef: { current: false },
+    outboxConnectionDispatchBlocked: false, sessionStopRequests: createSessionStopRequests(),
+    remoteSessionStore: { captureInputProjectionAuthorityEpoch: () => 1 }, applyProjectionIfCurrent: vi.fn(),
   };
   return new Function(...Object.keys(scope), `${code} return { disabled: composerStopDisabled, press: stopSession };`)(...Object.values(scope));
 }
@@ -574,7 +581,7 @@ it('keeps the iOS stop entry usable through continuous message and read updates 
   const button = screenStop(stop);
   expect(button.disabled).toBe(false);
   button.press();
-  expect(stop).toHaveBeenCalledExactlyOnceWith('task-1', { keepQueue: true, pauseQueue: true });
+  expect(stop).toHaveBeenCalledExactlyOnceWith('task-1', { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
   await act(async () => vi.advanceTimersByTimeAsync(100));
   expect(result.ready).toBe(true);
 });
