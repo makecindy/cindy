@@ -486,15 +486,16 @@ function assignedVariableValue(
   name: string,
   codeEnd: (index: number) => number | undefined,
   outerDoubleQuoted = false,
-): { value: string | undefined; exported: boolean } {
+): { value: string | undefined; exported: boolean | undefined; assigned: boolean } {
   type Scope = {
-    exported: boolean;
+    exported: boolean | undefined;
     segmentStart: number;
     value: string | undefined;
+    assigned: boolean;
     status: boolean | undefined;
     connector: string;
   };
-  let scope: Scope = { segmentStart: start, exported: false, value: undefined, status: undefined, connector: '' };
+  let scope: Scope = { segmentStart: start, exported: false, value: undefined, assigned: false, status: undefined, connector: '' };
   const parents: Array<{ scope: Scope; close: string }> = [];
   const assignment = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
   const continuations = new Set<number>();
@@ -510,7 +511,7 @@ function assignedVariableValue(
     const parent = parents.at(-1);
     if (operator === '(' || (operator === '\x60' && parent?.close !== operator)) {
       parents.push({ scope, close: operator === '(' ? ')' : operator });
-      scope = { segmentStart: index + 1, exported: scope.exported, value: scope.value, status: undefined, connector: '' };
+      scope = { segmentStart: index + 1, exported: scope.exported, value: scope.value, assigned: scope.assigned, status: undefined, connector: '' };
       continue;
     }
     if (operator === ')' || operator === '\x60') {
@@ -541,22 +542,36 @@ function assignedVariableValue(
       if (executes && synchronous) {
         if (standalone && prefix?.[2] === name) {
           scope.value = assigned.value;
+          scope.assigned = true;
           if (prefix[1]) scope.exported = true;
         }
         if (exportName?.[1] === name) scope.exported = true;
         if (unsetNames?.includes(name)) {
           scope.value = '';
+          scope.assigned = true;
           scope.exported = false;
         }
       } else if (executes === undefined && synchronous) {
-        if (standalone && prefix?.[2] === name && (assigned.value !== scope.value || (prefix[1] && !scope.exported && scope.value !== ''))) {
-          scope.value = undefined;
+        if (standalone && prefix?.[2] === name) {
+          if (assigned.value !== scope.value) {
+            scope.value = undefined;
+            scope.assigned = true;
+          }
+          if (prefix[1] && scope.exported === false) {
+            scope.exported = undefined;
+          }
         }
-        if (exportName?.[1] === name && !scope.exported && scope.value !== '') {
-          scope.value = undefined;
+        if (exportName?.[1] === name && scope.exported === false) {
+          scope.exported = undefined;
         }
-        if (unsetNames?.includes(name) && (scope.value !== '' || scope.exported)) {
-          scope.value = undefined;
+        if (unsetNames?.includes(name)) {
+          if (scope.value !== '') {
+            scope.value = undefined;
+            scope.assigned = true;
+          }
+          if (scope.exported === true) {
+            scope.exported = undefined;
+          }
         }
       }
       scope.status = executes && synchronous
@@ -1753,11 +1768,13 @@ export class ExecutorWorkspace {
           codeEndAt(payloadStart),
           payloadStart > 0 && state.quote === 'double',
         );
-        if (!payloadStart || local.value !== undefined) return local.value;
+        if (!payloadStart || local.assigned) return local.value;
         const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
         if (prefix.value !== undefined) return prefix.value;
         const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
-        return parent.exported || parent.value === undefined ? parent.value : '';
+        if (parent.exported === true) return parent.value;
+        if (parent.exported === false) return parent.value === undefined ? undefined : '';
+        return parent.value === '' ? '' : undefined;
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
       return variableSuffixReachesPathBoundary(text, expansion, variableValue, outerClose, (index, quoted) => {
