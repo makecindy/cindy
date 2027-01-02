@@ -212,6 +212,7 @@ interface HostPendingSwitchOptions {
   signal?: AbortSignal;
   scheduled?: boolean;
   clientId?: string;
+  retryClientId?: string;
   nextInputChars?: number;
   hasImages?: boolean;
   autoResume?: boolean;
@@ -1023,6 +1024,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       await applyPendingAgentSwitchIfIdle(switchDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
         scheduled: options?.scheduled, inputClientId: options?.clientId,
+        ...(options?.retryClientId ? { retryClientId: options.retryClientId } : {}),
         accountReplay: deps.inputQueue.accountSelectionReplay(sessionId, options?.clientId),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });

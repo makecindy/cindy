@@ -16,6 +16,26 @@ final class InstallationMarkerTests: XCTestCase {
       Set(["installation-id", abandoned.lastPathComponent]))
   }
 
+  func testExistingMarkerIsOnlyRead() throws {
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent("cindy-marker-test-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let directory = parent.appendingPathComponent("viewer")
+    let id = try InstallationMarker.loadOrCreate(directory: directory)
+    let places = [parent, directory, directory.appendingPathComponent("installation-id")]
+    let before = try places.map(recordedState)
+    for _ in 0..<5 { XCTAssertEqual(try InstallationMarker.loadOrCreate(directory: directory), id) }
+    XCTAssertEqual(try places.map(recordedState), before)
+    XCTAssertEqual(try Data(contentsOf: places[2]), Data(id.uuidString.lowercased().utf8))
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["installation-id"])
+  }
+
+  private func recordedState(_ file: URL) throws -> [Int] {
+    var info = stat()
+    guard lstat(file.path, &info) == 0 else { throw CredentialError.unavailable }
+    return [Int(info.st_ino), Int(info.st_mode), Int(info.st_size), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
+      info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+  }
+
   func testConcurrentCreatorsAdoptOneCompleteMarker() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cindy-marker-test-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }

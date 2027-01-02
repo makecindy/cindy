@@ -29,6 +29,7 @@ export interface ModelGroupSessionStartPorts {
   commit(decisionId: string): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
   isBound?(sessionId: string, groupId?: string, route?: ModelGroupSessionTarget): boolean;
+  clearBinding?(sessionId: string): void;
   bindingRevision?(sessionId: string): string | undefined;
   recordFailure?(
     target: ModelGroupStartRoute,
@@ -58,6 +59,7 @@ export interface ModelGroupStartRoute {
 }
 
 export interface ModelGroupStartRetryOptions {
+  capacityRejectedDevices?: ReadonlySet<string>;
   failedCandidate?: ModelGroupStartRoute;
   accountUnavailable?: boolean;
   connectionUnreachable?: boolean;
@@ -205,6 +207,16 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       if (byToken.get(token) === item) byToken.delete(token);
       if (item.result.decisionId) ports.discardDecision?.(item.result.decisionId);
     },
+    discardRejectedStart(token: string, sessionId: string): void {
+      const item = attached.get(sessionId);
+      if (!item || item.token !== token) return;
+      attached.delete(sessionId);
+      byToken.delete(token);
+      if (item.result.decisionId) ports.discardDecision?.(item.result.decisionId);
+      if (item.boundRevision && ports.bindingRevision?.(sessionId) === item.boundRevision) {
+        ports.clearBinding?.(sessionId);
+      }
+    },
     async retrySharedAcp(token: string, attempted: ReadonlySet<string>, hasImages: boolean) {
       const item = prepared.get(token);
       if (!item || item.result.outcome !== 'routed') return null;
@@ -235,14 +247,17 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       if (!item) return null;
       const failed = options.failedCandidate
         ?? (item.result.outcome === 'routed' ? toStartRoute(item.result.route) : undefined);
-      if (failed) {
+      if (failed && !options.capacityRejectedDevices) {
         ports.recordFailure?.(failed, {
           accountUnavailable: options.accountUnavailable,
           connectionUnreachable: options.connectionUnreachable,
           unavailableDeviceId: options.unavailableDeviceId,
         });
       }
-      const eligible = createModelGroupRetryFilter(failed, attempted, options);
+      const retryable = createModelGroupRetryFilter(failed, attempted, options);
+      const rejected = options.capacityRejectedDevices;
+      const eligible = (candidate: ModelGroupCandidate) => retryable(candidate)
+        && (!rejected || (candidate.agentKind !== 'acp' && !(candidate.agentDeviceId && rejected.has(candidate.agentDeviceId))));
       const context = item.requestOptions.context || item.requestOptions.scheduled || options.hasImages !== undefined
         ? {
             ...item.requestOptions.context,

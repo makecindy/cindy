@@ -40,6 +40,7 @@ import { isRemoteAttachmentRef, parseRemoteAttachmentRef } from '../../device-li
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
+import { redactInputProjectionForSharedGuest, redactSharedGuestPush } from '../../device-link/sharedTaskMessageOrigin.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
@@ -5320,6 +5321,135 @@ describe('maker SEND transaction', () => {
       expect(release).toHaveBeenCalledOnce();
     },
   );
+
+  it('hides localized host paths from shared-task guests on post-persist recovery and repeated retry while owner retries still use local files', async ({ onTestFinished }) => {
+    const root = await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-guest-redact-'));
+    onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true }));
+    const pdfBytes = Buffer.from('%PDF-1.4 shared-guest');
+    const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const pdfKey = 'fixture/guest-redaction.pdf';
+    const pngKey = 'fixture/guest-redaction.png';
+    const pdfRef = buildAttachmentOssRef({
+      ossKey: pdfKey, originalName: 'report.pdf', mimeType: 'application/pdf',
+      size: pdfBytes.length, sha256: createHash('sha256').update(pdfBytes).digest('hex'),
+    });
+    const pngRef = buildAttachmentOssRef({
+      ossKey: pngKey, originalName: 'shot.png', mimeType: 'image/png',
+      size: pngBytes.length, sha256: createHash('sha256').update(pngBytes).digest('hex'),
+    });
+    const releasedKeys = new Set<string>();
+    const release = vi.fn(async (key: string) => { releasedKeys.add(key); });
+    const download = vi.fn(async (refObj: { ossKey?: string }, dest: string) => {
+      if (refObj.ossKey && releasedKeys.has(refObj.ossKey)) throw new Error('remote object removed');
+      await attachmentFs.writeFile(dest, refObj.ossKey === pngKey ? pngBytes : pdfBytes);
+    });
+    const blobs = createBlobStore({ getUserDataDir: () => root });
+    const ingestMedia = vi.fn(async (params: { buffer?: Uint8Array; filePath?: string; mimeType: string }) => {
+      const data = params.buffer ?? await attachmentFs.readFile(params.filePath!);
+      const hash = createHash('sha256').update(data).digest('hex');
+      const url = `cindy-media://blobs/${hash}.png`;
+      const absPath = blobs.resolveSafe(url).absPath;
+      await attachmentFs.mkdir(path.dirname(absPath), { recursive: true });
+      await attachmentFs.writeFile(absPath, data);
+      return { url, refIds: [] } as never;
+    });
+    const normalizer = createAttachmentNormalizer({
+      getTempDir: () => root, getTaskLocation: async () => 'unknown', imageCacheStore: createImageCacheStore(() => root),
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
+      ingestMedia, isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: download, removeRemote: release,
+    });
+    const { deps, session } = createDeps({
+      materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
+      prepareSendUserMessage: (id, message, replay) => normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], replay),
+    }, createSession({ id: 'guest-redact-session', instanceId: 'runtime-guest-redact', agentDeviceId: 'remote-computer' }));
+    const send = vi.mocked(session.send);
+    send.mockImplementationOnce(async (_message, options) => {
+      await options?.onAccepted?.();
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    send.mockImplementationOnce(async () => ({ accepted: false, reason: 'cancelled-before-dispatch' }));
+    const tx = createMakerSendTransaction(deps);
+    const emitProjection = vi.fn<AgentInputCoordinatorDeps['emitProjection']>();
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (id, message, opts, sendOpts) => (await tx.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection, touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    onTestFinished(() => {
+      queue.clearSession(session.id);
+    });
+
+    const text = 'inspect both';
+    const clientId = 'shared-guest-input';
+    const pdfFile = { name: 'report.pdf', path: pdfRef, url: pdfRef };
+    const pngImage = { url: pngRef, mimeType: 'image/png', originalName: 'shot.png' };
+    const persistedContent = JSON.stringify({ text, files: [pdfFile], images: [{ url: pngRef }] });
+    const input: AgentInputQueuedMessage = {
+      clientId, text, persistedContent, model: 'model', effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+      sharedTaskAuthor: { sharedTaskId: 'shared', sessionId: session.id, memberId: 'member', accountId: 'guest', displayName: 'Guest' },
+      fromDeviceLinkClient: true, durableDelivery: true,
+      files: [
+        { ...pdfFile, id: 'pdf-1', category: 'pdf', ext: '.pdf', size: pdfBytes.length, mimeType: 'application/pdf' },
+        { id: 'img-1', name: 'shot.png', path: pngRef, url: pngRef, category: 'image', ext: '.png', size: pngBytes.length, mimeType: 'image/png' },
+      ],
+      chatMessage: { clientId, content: text, role: 'user', files: [pdfFile], images: [pngImage] },
+      createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir, agentDeviceId: 'remote-computer' },
+    };
+
+    const deferred = await normalizer.materializeQueuedOssAttachmentsDeferred(session.id, input, { deferRemoteOssMaterialization: true });
+    queue.enqueue(session.id, deferred.item as AgentInputQueuedMessage);
+    await vi.waitFor(() => expect(queue.getProjection(session.id).recovery?.kind).toBe('active-turn'));
+
+    const previewUrl = `cindy-media://blobs/${createHash('sha256').update(pngBytes).digest('hex')}.png`;
+    const assertGuestRedacted = (projection: ReturnType<AgentInputCoordinator['getProjection']>) => {
+      const guestProjection = redactInputProjectionForSharedGuest(projection);
+      const guestPush = redactSharedGuestPush('maker:input:projection', projection) as typeof guestProjection;
+      for (const view of [guestProjection, guestPush]) {
+        const targetItem = view.recovery?.kind === 'active-turn' ? view.recovery.item : view.pendingQueue[0];
+        expect(targetItem).toBeDefined();
+        const serialized = JSON.stringify(targetItem);
+        expect(serialized).not.toContain(root);
+        expect(serialized).not.toContain(JSON.stringify(root).slice(1, -1));
+        expect(serialized.split(previewUrl).join('')).not.toMatch(/cindy-media:\/\/|xdt-image:\/\/|desktop-host/);
+        expect(targetItem?.files).toEqual([
+          expect.objectContaining({ id: 'pdf-1', path: pdfRef, url: pdfRef }),
+          expect.objectContaining({ id: 'img-1', path: previewUrl, url: previewUrl }),
+        ]);
+        expect(targetItem?.files?.[1]).not.toHaveProperty('pathOrigin');
+        expect(targetItem?.chatMessage.files).toEqual([pdfFile]);
+        expect(targetItem?.chatMessage.images).toEqual([{ ...pngImage, url: previewUrl }]);
+        expect(JSON.parse(targetItem?.persistedContent ?? '{}')).toMatchObject({
+          text, files: [expect.objectContaining({ path: pdfRef, url: pdfRef })], images: [expect.objectContaining({ url: previewUrl })],
+        });
+      }
+    };
+
+    const firstOwnerProjection = queue.getProjection(session.id);
+    expect(firstOwnerProjection.recovery?.kind).toBe('active-turn');
+    if (firstOwnerProjection.recovery?.kind === 'active-turn') {
+      expect(firstOwnerProjection.recovery.item.files?.[0].path).toContain(root);
+    }
+    assertGuestRedacted(firstOwnerProjection);
+    assertGuestRedacted(emitProjection.mock.lastCall![0]);
+
+    await queue.retryLastError(session.id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(queue.getProjection(session.id).recovery?.kind).toBe('queue-head'));
+    expect(queue.getProjection(session.id).pendingQueue[0]?.files?.[0].path).toContain(root);
+    assertGuestRedacted(queue.getProjection(session.id));
+
+    await queue.retryLastError(session.id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[2][0]).toMatchObject({
+      content: expect.arrayContaining([
+        expect.objectContaining({ type: 'file', path: expect.stringContaining(root) }),
+        expect.objectContaining({ type: 'image' }),
+      ]),
+    });
+  });
 
   it('materializes direct OSS attachments after session/workdir preflight', async () => {
     const events: string[] = [];

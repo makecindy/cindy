@@ -38,7 +38,7 @@ import {
 import type { ImDefaultResolutionOptions, ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
 import { makerToDbAgentKind } from '../../shared/agentKindConversion.js';
 import { isExhaustedRemoteOpenAiFallback } from '../../shared/providerQuotaSource.js';
-import { isBelowReserveUnavailable, isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
+import { isBelowReserveUnavailable, isCreditsExcludedFallback, sanitizeLocalCustomModelGroupSelection, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
 
@@ -145,7 +145,7 @@ export async function resolveImSessionDefaults(
   routeOverride?: ImLaneRouteOverride | null,
   options?: ImDefaultResolutionOptions,
 ): Promise<ResolvedImSessionDefaults> {
-  const raw = applyImRouteOverride(readImDefaultSettings(channel), routeOverride);
+  let raw = applyImRouteOverride(readImDefaultSettings(channel), routeOverride);
   const groupBridge = raw.modelGroup ? getModelGroupStartBridge() : null;
   let unavailableGroup: ModelGroupResolveResult | undefined;
   if (raw.modelGroup && groupBridge) {
@@ -153,6 +153,8 @@ export async function resolveImSessionDefaults(
     const rejectPi = Boolean(
       channel && channelEnforcesTurnPolicyForMode(channel, raw.permissionMode ?? config.defaultPermissionMode),
     );
+    let missing = false;
+    let pendingToken: string | undefined;
     try {
       const materializeGroupRoute = async (
         route: {
@@ -200,12 +202,15 @@ export async function resolveImSessionDefaults(
           selection: { type: 'route', id: raw.modelGroup },
           dryRun: true,
         });
+        missing = preview.outcome === 'missing';
         if (preview.outcome === 'unavailable') unavailableGroup = preview;
         if (preview.outcome === 'routed' && !(rejectPi && preview.route.agentKind === 'pi')) {
           return await materializeGroupRoute(preview.route);
         }
       } else {
-        const prepared = await groupBridge.prepare(raw.modelGroup, { keptModelName });
+        const prepared = await groupBridge.prepare(raw.modelGroup, { keptModelName, throwOnResolveError: true });
+        missing = !prepared;
+        pendingToken = prepared?.token;
         unavailableGroup = prepared?.unavailable;
         const route = prepared?.route;
         if (prepared && route && !(rejectPi && route.agentKind === 'pi')) {
@@ -213,10 +218,16 @@ export async function resolveImSessionDefaults(
         }
       }
     } catch (err) {
-      log.warn('im default model group unavailable; falling back to concrete route', {
-        modelGroup: raw.modelGroup,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      if (pendingToken) groupBridge.discard(pendingToken);
+      throw err;
+    }
+    if (pendingToken) groupBridge.discard(pendingToken);
+    if (missing && sanitizeLocalCustomModelGroupSelection({ type: 'route', id: raw.modelGroup })) {
+      if (routeOverride) return resolveImSessionDefaults(config, providerSnapshot, channel, null, options);
+      raw = { ...raw, agentKind: IM_DEFAULT_SETTINGS.agentKind, agents: IM_DEFAULT_SETTINGS.agents, modelGroup: undefined };
+    } else if (missing || (unavailableGroup?.outcome === 'unavailable' && !isBelowReserveUnavailable(unavailableGroup)
+      && !unavailableGroup.creditsExcludedSources?.length)) {
+      throw new Error('IM smart route temporarily unavailable: ' + raw.modelGroup);
     }
   }
   if (options?.newTask && isBelowReserveUnavailable(unavailableGroup)) {

@@ -51,6 +51,7 @@ import {
   resolveBackgroundCommandStartedAtMs,
 } from '@/lib/backgroundCommands';
 import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTaskStop';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import {
   getWorkflowProgressFor,
@@ -135,19 +136,16 @@ function canStopItem(item: SessionTaskItem, sessionId: string | null): boolean {
 
 function StopButton({ sessionId, taskId }: { sessionId: string; taskId: string }) {
   const { t } = useTranslation();
-  const [stopping, setStopping] = useState(false);
+  const stopKey = backgroundTaskStopKey(sessionId, taskId);
+  const stopping = useStopPending(stopKey, true);
   const handleStop = useCallback(
     (e: MouseEvent) => {
       e.stopPropagation();
-      if (stopping) return;
-      setStopping(true);
-      void stopBackgroundTask(sessionId, taskId)
-        .catch((error: unknown) => {
-          reportBackgroundTaskStopFailure(error, t);
-        })
-        .finally(() => setStopping(false));
+      void trackStop(stopKey, () => stopBackgroundTask(sessionId, taskId)).catch((error: unknown) => {
+        reportBackgroundTaskStopFailure(error, t);
+      });
     },
-    [sessionId, taskId, stopping, t],
+    [sessionId, stopKey, taskId, t],
   );
   const actionLabel = t('rightSidebar.backgroundTasks.stop');
   const label = stopping

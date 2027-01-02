@@ -2247,6 +2247,22 @@ describe('automatic Pi protocol connection test', () => {
   });
 });
 
+it.each(['codex', 'pi', 'claude-code'] as const)('probes the Grok 5 Beta enterprise Responses endpoint on %s', async agent => {
+  const modelId = 'grok-5-beta';
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({
+    status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong' }] }],
+  }));
+  await expect(runProviderProbe({
+    agent, modelId, baseUrl: 'https://api.grok.com/v1', wireProtocol: 'openai-responses',
+    apiKey: 'fixture-grok-beta',
+  }, fetcher)).resolves.toMatchObject({ ok: true });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const [url, init] = fetcher.mock.calls[0]!;
+  expect(String(url)).toBe('https://api.grok.com/v1/responses');
+  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-grok-beta');
+  expect(JSON.parse(String(init?.body)).model).toBe(modelId);
+});
+
 describe('saved Grok subscription probes', () => {
   const account = buildUserProvider({
     id: 'xai-probe', name: 'Grok probe', auth: { method: 'oauth', native: 'xai' }, runtimes: {},

@@ -191,8 +191,8 @@ describe('代输入 requests the agent makes', () => {
     h.service.dismissForOwnerMessage('task');
     expect(h.latest()).toMatchObject({ phase: 'cancelled', terminal: true });
     expect(h.continued).toEqual([]);
-    expect(h.service.ownerMessageNote('task')).toContain('owner sent the message');
-    expect(h.service.ownerMessageNote('task')).toContain('owner sent the message');
+    expect(h.service.ownerMessageNote('task')).toContain('user sent the message');
+    expect(h.service.ownerMessageNote('task')).toContain('user sent the message');
     h.service.ownerMessageNoteDelivered('task');
     expect(h.service.ownerMessageNote('task')).toBeNull();
     h.service.dismissForOwnerMessage('task');

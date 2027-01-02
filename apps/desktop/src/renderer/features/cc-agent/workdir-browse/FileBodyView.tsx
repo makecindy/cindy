@@ -18,6 +18,7 @@ import {
 import { createPortal } from 'react-dom';
 import { ListTree, Save, Table2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
@@ -42,15 +43,19 @@ import {
 import { MermaidLightboxHost } from '@/components/markdown/MermaidLightboxHost';
 import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEditor';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
+import { RemoteFileWaiting } from '@/components/chat/RemoteFileWaiting';
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
 import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
-import type { RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
+import { freshMediaUrl } from '../../../../shared/mediaReload';
+import { rewriteToRemoteMedia, type RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
+import { imageThumbnailUrl, remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
+import { FIRST_FRAME_TIMEOUT_MS, releaseMediaElement } from '@/lib/remoteVideoPlayback';
 import { detectRenderable } from '@/lib/textPreview';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-import type { FileContent } from './hooks/useFileContent';
+import type { FileContent, VideoStreamActions } from './hooks/useFileContent';
 import { useDelayedFlag } from './hooks/useDelayedFlag';
 import { DrawioPreview } from './DrawioPreview';
 import { ImagePreview } from './ImagePreview';
@@ -60,8 +65,9 @@ import { isProjectSearchEscape } from './search/projectSearchEscape';
 import { getActiveFileBodyHandle, setActiveFileBodyHandle } from './lib/activeFileBodyHandle';
 import { fileContentScope, invalidateCachedFile } from './lib/fileContentCache';
 import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
+import { remoteVideoStreamUrl } from './lib/remoteVideoStream';
 import { isVideoPath } from './lib/videoExt';
-import { basename, formatBytes, formatMtime, toOsAbsolutePath } from './lib/fileMeta';
+import { basename, formatBytes, formatMtime, joinPath, toOsAbsolutePath } from './lib/fileMeta';
 import { OpenInSystemActions } from './OpenInSystemActions';
 import { isDrawioPath } from './lib/drawioExt';
 import { isImagePath } from './lib/imageExt';
@@ -170,6 +176,7 @@ export interface FileBodyViewProps {
   }) => void;
   onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
   remoteCopyIdentity?: { sourceId: string; documentId: string } | null;
+  videoStream?: VideoStreamActions;
   jumpQuery?: string | null;
   jumpLine?: number | null;
   onSearchJumpConsumed?: () => void;
@@ -191,6 +198,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     onSaved,
     onPdfRenderStateChange,
     remoteCopyIdentity = null,
+    videoStream,
     allowEdit = true,
     visible = true,
     autosaveReady = true,
@@ -956,7 +964,35 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }
 
   if (content.kind === 'fetching') {
-    return <FetchingProgress key={content.requestId} {...content} />;
+    return (
+      <FetchingProgress
+        key={content.requestId}
+        {...content}
+        coverUrl={remoteFileCoverUrl(workdir, relPath, remoteHostId, deviceId)}
+      />
+    );
+  }
+
+  if (content.kind === 'stream') {
+    if (!deviceId) return null;
+    const url = remoteVideoStreamUrl(workdir, deviceId, content.stat);
+    return (
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
+        {content.progress && (
+          <FetchingProgress key={content.progress.requestId} {...content.progress} compact />
+        )}
+        <div className="min-h-0 flex-1">
+          <StreamedVideoPreview
+            key={url}
+            url={url}
+            coverUrl={remoteFileCoverUrl(workdir, content.stat.relPath, remoteHostId, deviceId)}
+            stat={content.stat}
+            visible={visible}
+            actions={videoStream}
+          />
+        </div>
+      </div>
+    );
   }
 
   if (content.kind === 'cached') {
@@ -1643,7 +1679,6 @@ function VideoFilePreview({ workdir, stat, filePath, visible, cached = false }: 
   visible: boolean;
   cached?: boolean;
 }) {
-  const { t } = useTranslation();
   const [videoFailed, setVideoFailed] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -1676,18 +1711,112 @@ function VideoFilePreview({ workdir, stat, filePath, visible, cached = false }: 
           onError={() => setVideoFailed(true)}
         />
       </div>
-      <div className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
-        {basename(stat.relPath)}
-        {stat.size > 0 && (
-          <>
-            {' · '}
-            {formatBytes(stat.size)}
-            {' · '}
-            {t('ccAgent.workdirBrowse.unrenderable.modifiedAt', { time: formatMtime(stat.mtimeMs) })}
-          </>
-        )}
-      </div>
+      <VideoFileMeta stat={stat} />
       <OpenInSystemActions absPath={filePath} systemPreview={!cached} className="shrink-0" />
+    </div>
+  );
+}
+
+function VideoFileMeta({ stat }: { stat: { relPath: string; size: number; mtimeMs: number } }) {
+  const { t } = useTranslation();
+  return (
+    <div className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
+      {basename(stat.relPath)}
+      {stat.size > 0 && (
+        <>
+          {' · '}
+          {formatBytes(stat.size)}
+          {' · '}
+          {t('ccAgent.workdirBrowse.unrenderable.modifiedAt', { time: formatMtime(stat.mtimeMs) })}
+        </>
+      )}
+    </div>
+  );
+}
+
+function StreamedVideoPreview({ url, coverUrl, stat, visible, actions }: {
+  url: string;
+  coverUrl?: string;
+  stat: { relPath: string; size: number; mtimeMs: number };
+  visible: boolean;
+  actions?: VideoStreamActions;
+}) {
+  const { t } = useTranslation();
+  const [src, setSrc] = useState(url);
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const resumeAt = useRef(0);
+  const downloadInstead = actions?.downloadInstead;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || failed) return;
+    video.setAttribute('src', src);
+    return () => releaseMediaElement(video);
+  }, [src, failed]);
+  useEffect(() => {
+    if (!visible) videoRef.current?.pause();
+  }, [visible]);
+  useEffect(() => {
+    if (ready || failed || copying || !visible || !downloadInstead) return;
+    const timer = setTimeout(downloadInstead, FIRST_FRAME_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [ready, failed, copying, visible, downloadInstead]);
+  if (failed) {
+    return (
+      <div
+        role="status"
+        className="flex h-full w-full flex-col items-center justify-center gap-3 text-13 text-[var(--text-secondary)]"
+      >
+        {t('chat.media.videoUnavailable')}
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setSrc(freshMediaUrl(url));
+            setReady(false);
+            setFailed(false);
+          }}
+        >
+          {t('attachmentPreview.retry')}
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-8 py-6">
+      <div className="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
+        {!ready && (
+          <div className="pointer-events-none absolute inset-0">
+            <RemoteFileWaiting name={basename(stat.relPath)} coverUrl={coverUrl} />
+          </div>
+        )}
+        <video
+          ref={videoRef}
+          controls
+          playsInline
+          className={cn('min-h-0 min-w-0 max-h-full max-w-full rounded-lg bg-black', !ready && 'opacity-0')}
+          preload="metadata"
+          onLoadedMetadata={event => {
+            if (resumeAt.current > 0) event.currentTarget.currentTime = resumeAt.current;
+          }}
+          onLoadedData={() => setReady(true)}
+          onPlay={event => { if (!visible) event.currentTarget.pause(); }}
+          onError={event => {
+            if (!ready && downloadInstead) {
+              downloadInstead();
+              return;
+            }
+            resumeAt.current = event.currentTarget.currentTime;
+            setFailed(true);
+          }}
+        />
+      </div>
+      <VideoFileMeta stat={stat} />
+      {actions && (
+        <OpenInSystemActions absPath={actions.fetchCopy} fileName={stat.relPath} className="shrink-0" onFetchingChange={setCopying} />
+      )}
     </div>
   );
 }
@@ -1894,18 +2023,32 @@ function CachedTextBody({
 }
 
 
+function remoteFileCoverUrl(
+  workdir: string,
+  relPath: string | null,
+  remoteHostId: string | null | undefined,
+  deviceId: string | null | undefined,
+): string | undefined {
+  if (!relPath || !deviceId || remoteHostId || isSharedTaskPeer(deviceId)) return undefined;
+  const url = rewriteToRemoteMedia(toLocalFileUrl(joinPath(workdir, relPath)), deviceId);
+  return isImagePath(relPath) ? imageThumbnailUrl(url) : remoteVideoCoverUrl(url);
+}
+
 function FetchingProgress({
   received,
   total,
   phase,
   compact = false,
+  coverUrl,
 }: {
   received: number;
   total: number;
   phase?: 'upload' | 'download';
   compact?: boolean;
+  coverUrl?: string;
 }) {
   const { t } = useTranslation();
+  const [coverShown, setCoverShown] = useState(false);
   const sample = useRef(createFileTransferProgressValues());
   const values = sample.current({ received, total, phase });
   const status = t(
@@ -1935,11 +2078,30 @@ function FetchingProgress({
     );
   }
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center gap-3">
-      <Spinner size={18} className="text-[var(--cmd-palette-item-meta)]" />
-      <span className="text-13 text-[var(--cmd-palette-item-meta)]">
-        {status}
-      </span>
+    <div className={cn('flex h-full w-full flex-col items-center justify-center', coverShown ? 'gap-4 px-8 py-6' : 'gap-3')}>
+      {coverUrl && (
+        <div
+          className={cn(
+            'min-h-0 w-full flex-1 items-center justify-center overflow-hidden',
+            coverShown ? 'flex' : 'hidden',
+          )}
+        >
+          <img
+            src={coverUrl}
+            alt=""
+            draggable={false}
+            className="min-h-0 min-w-0 max-h-full max-w-full rounded-lg object-contain"
+            onLoad={() => setCoverShown(true)}
+            onError={() => setCoverShown(false)}
+          />
+        </div>
+      )}
+      <div className={cn('flex shrink-0', coverShown ? 'h-16 items-start gap-2' : 'flex-col items-center gap-3')}>
+        <Spinner size={coverShown ? 14 : 18} className={cn('text-[var(--cmd-palette-item-meta)]', coverShown && 'mt-[3px]')} />
+        <span className="text-13 tabular-nums text-[var(--cmd-palette-item-meta)]">
+          {status}
+        </span>
+      </div>
     </div>
   );
 }

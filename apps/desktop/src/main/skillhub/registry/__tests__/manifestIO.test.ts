@@ -11,6 +11,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   try {
     fs.rmSync(userDataDir, { recursive: true, force: true });
   } catch { }
@@ -137,29 +138,53 @@ describe('manifestIO', () => {
       expect(JSON.parse(raw)).toEqual(m);
     });
 
-    it('rename 失败时 tmp 文件被清理，抛 REGISTRY_IO_FAILED', async () => {
-      const m = makeManifest('atomic-fail');
-      const renameOrig = fs.promises.rename.bind(fs.promises);
-      let firstRename = true;
-      const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dest) => {
-        if (firstRename && String(src).includes('.tmp.')) {
-          firstRename = false;
-          throw new Error('simulated rename error');
-        }
-        return renameOrig(src, dest);
+    function failRenames(code: string, failures: number) {
+      const renameOrig = fs.renameSync.bind(fs);
+      const error = Object.assign(new Error(`${code}: simulated rename error`), { code });
+      let calls = 0;
+      vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+      vi.spyOn(fs, 'renameSync').mockImplementation((src, dest) => {
+        calls += 1;
+        if (calls <= failures) throw error;
+        renameOrig(src, dest);
       });
+      return { error, calls: () => calls };
+    }
 
-      try {
-        await expect(writeFileAtomic('atomic-fail', m)).rejects.toMatchObject({
-          code: 'REGISTRY_IO_FAILED',
-        });
-        const root = manifestsRoot();
-        const files = fs.readdirSync(root);
-        const tmpFiles = files.filter((f) => f.includes('.tmp.'));
-        expect(tmpFiles).toHaveLength(0);
-      } finally {
-        spy.mockRestore();
-      }
+    it('rename 失败时 tmp 文件被清理，抛 REGISTRY_IO_FAILED', async () => {
+      const renames = failRenames('EIO', 1);
+      await expect(writeFileAtomic('atomic-fail', makeManifest('atomic-fail'))).rejects.toMatchObject({
+        code: 'REGISTRY_IO_FAILED',
+        cause: renames.error,
+      });
+      expect(renames.calls()).toBe(1);
+      expect(fs.readdirSync(manifestsRoot())).toEqual([]);
+    });
+
+    it.each(['EPERM', 'EBUSY', 'EACCES'])('Windows 上文件被短暂占用（%s）时重试后存上', async (code) => {
+      await writeFileAtomic('busy', makeManifest('busy'));
+      const next = makeManifest('busy', { installs: {} });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const renames = failRenames(code, 3);
+      await writeFileAtomic('busy', next);
+      expect(renames.calls()).toBe(4);
+      expect(await readFile('busy')).toEqual(next);
+      expect(fs.readdirSync(manifestsRoot())).toEqual(['busy.json']);
+    });
+
+    it('Windows 上文件一直被占用时仍报原来的错，旧内容不变，tmp 文件被清理', async () => {
+      const previous = makeManifest('locked');
+      await writeFileAtomic('locked', previous);
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const renames = failRenames('EPERM', Infinity);
+      await expect(writeFileAtomic('locked', makeManifest('locked', { installs: {} }))).rejects.toMatchObject({
+        code: 'REGISTRY_IO_FAILED',
+        cause: renames.error,
+        message: expect.stringContaining('EPERM: simulated rename error'),
+      });
+      expect(renames.calls()).toBe(4);
+      expect(await readFile('locked')).toEqual(previous);
+      expect(fs.readdirSync(manifestsRoot())).toEqual(['locked.json']);
     });
   });
 

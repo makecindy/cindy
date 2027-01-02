@@ -885,5 +885,34 @@
       "unknownOutcome": "未及验复而连断，已刷新列表以核实情。",
       "actionFailed": "未能更新 MCP 司署，请重试。"
     }
+  },
+  "voiceKeyboard": {
+    "label": "语音输入法",
+    "screenTitle": "语音输入法",
+    "openAccessibility": "启「语音输入法」之设",
+    "statusAdded": "已添",
+    "statusNotAdded": "未添",
+    "statusSetup": "待启",
+    "unavailable": "唯内测版可用",
+    "step1Title": "其一 · 添置系统键盘",
+    "systemStatusLabel": "系统键盘",
+    "step1Line1": "点下方「赴系统设置」，再入「键盘」",
+    "step1Line2": "序启「Cindy」与「允许完全访问」",
+    "openSettings": "赴系统设置",
+    "step1Footer": "「允许完全访问」唯用于与 Cindy 主应用通录音及润色之果，不录他语。",
+    "step2Title": "其二 · 启语音通道",
+    "channelStatusLabel": "语音通道",
+    "channelArmed": "已启 · 余 {{minutes}} 分",
+    "channelIdle": "未启",
+    "enableChannel": "启语音通道",
+    "extendChannel": "延十五分",
+    "disableChannel": "闭语音通道",
+    "armFailed": "未能启语音通道。于系统设置允 Cindy 用麦克风后再试。",
+    "openSettingsForMic": "赴系统设置启麦克风",
+    "step2Footer": "iOS 须由主应用启后台语音通道。每启效十五分，其间可于诸应用长按而言。",
+    "tryTitle": "其三 · 即刻一试",
+    "tryPlaceholder": "点此唤键盘，长按左下地球键换至「Cindy」试言一句…",
+    "tryFooter": "长按而言释手自润，轻点入免提，右滑切中英即译。",
+    "clearDraft": "清"
   }
 }

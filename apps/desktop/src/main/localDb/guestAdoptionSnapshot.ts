@@ -627,8 +627,10 @@ function workspaceScheduleCommandRebinder(
       } catch {
         throw unavailableScheduleBinding();
       }
-      return !absolute && path.resolve(map(cwd!), script) === target ? script : target;
-    }, allowDirectExecutable);
+      const unchanged = !absolute && path.resolve(map(cwd!), script) === target;
+      if (requiresExecutable && !allowDirectExecutable && !unchanged) throw unavailableScheduleBinding();
+      return unchanged ? script : target;
+    }, allowDirectExecutable || 'relative');
 }
 
 function projectAutomationLookup(root: string, segments: readonly string[]) {

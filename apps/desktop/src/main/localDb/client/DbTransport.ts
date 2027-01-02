@@ -106,7 +106,17 @@ export interface RpcRequest {
   args?: unknown;
 }
 
-export interface RpcTiming { startedAt: number; finishedAt: number }
+export interface SlowWriteTiming {
+  cpuMs?: number;
+  lockMs?: number;
+  statementsMs?: number;
+  commitMs?: number;
+  contentChars?: number;
+  walPages?: number;
+  walCheckpointedPages?: number;
+}
+
+export interface RpcTiming { startedAt: number; finishedAt: number; slowWrite?: SlowWriteTiming }
 
 export type RpcResponse = (
   | { id: number; ok: true; result: unknown }

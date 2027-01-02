@@ -10,6 +10,8 @@ export default {
     'remote-model-window': { about: 'A blocked remote switch explains stale metadata and how to recover', viewport: { width: 360, height: 440 } },
     'claude-login': { about: 'Claude session sign-in recovery in the live banner', viewport: { width: 560, height: 210 } },
     'claude-login-history': { about: 'Claude session sign-in guidance after reopening a task', viewport: { width: 320, height: 260 } },
+    'unknown-outcome': { about: 'A Codex message whose outcome is unknown explains what to check and offers no resend', viewport: { width: 640, height: 200 } },
+    'unknown-outcome-attachments': { about: 'The same explanation reminds the user to add attachments again', viewport: { width: 320, height: 320 } },
     'tools-unsupported': { about: 'An unsupported tool call offers model selection without resending', viewport: { width: 560, height: 240 } },
     'tools-unsupported-switched': { about: 'After switching models the retained request waits for an explicit retry', viewport: { width: 320, height: 300 } },
     'tools-unsupported-reopened': { about: 'A reopened task can continue manually after a model switch', viewport: { width: 320, height: 300 } },
@@ -47,6 +49,13 @@ export default {
   async check(page, ui) {
     if (ui.case.startsWith('claude-login')) {
       assert.ok(await page.getByText(await ui.t('chat.errorBanner.claudeSessionLoginMismatch'), { exact: true }).isVisible());
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '0');
+      return;
+    }
+    if (ui.case.startsWith('unknown-outcome')) {
+      const key = ui.case === 'unknown-outcome' ? 'turnOutcomeUnknown' : 'turnOutcomeUnknownWithAttachments';
+      assert.ok(await page.getByText(await ui.t(`chat.errorBanner.${key}`), { exact: true }).isVisible());
+      assert.equal(await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).count(), 0);
       assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '0');
       return;
     }

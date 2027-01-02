@@ -646,4 +646,60 @@ describe('idle archive lifecycle', () => {
       subscriptions.__testing.reset();
     }
   });
+
+  it('protects borrowed managed worktrees across POSIX and Windows paths while allowing regular directories', async () => {
+    const f = fixture();
+    const clean = f.add('clean', { workingDir: '/repo/app' } as Partial<ArchiveCandidateRow>);
+    const borrowed = f.add('borrowed', { workingDir: '/repo/.cindy-worktrees/wt-1/src' } as Partial<ArchiveCandidateRow>);
+    const legacyBorrowed = f.add('legacy-borrowed', { workingDir: '/repo/.xdt-worktrees/wt-2' } as Partial<ArchiveCandidateRow>);
+    const winBorrowed = f.add('win-borrowed', { workingDir: 'C:\\Repo\\.CINDY-WORKTREES\\wt-3\\src' } as Partial<ArchiveCandidateRow>);
+    const safeOpts = { protection: f.protection, busy: false };
+    const idleOpts = { now: 40 * DAY, days: 7, protection: f.protection, busy: false };
+
+    for (const workingDir of [
+      '/repo/.cindy-worktrees/wt',
+      '/repo/.cindy-worktrees/wt/',
+      '/repo/.cindy-worktrees/wt/packages/app',
+      '/repo/.xdt-worktrees/legacy',
+      'C:\\Repo\\.cindy-worktrees\\wt',
+      'C:/Repo/.CINDY-WORKTREES/wt/src',
+      '\\\\?\\C:\\Repo\\.cindy-worktrees\\wt',
+      '\\\\Server\\Share\\Repo\\.cindy-worktrees\\wt',
+    ]) {
+      expect(safeArchiveSkipReason({ ...clean, workingDir } as ArchiveCandidateRow, safeOpts)).toBe('worktree');
+      expect(taskArchiveKeepReason({ ...clean, workingDir } as ArchiveCandidateRow, idleOpts)).toBe('worktree');
+    }
+
+    for (const workingDir of [
+      null,
+      '',
+      '   ',
+      '/repo/app',
+      '/repo/.cindy-worktrees',
+      '/repo/.cindy-worktrees/',
+      '/repo/.cindy-worktrees/wt/..',
+      '/repo/.cindy-worktrees-backup/wt',
+      '/repo/.worktrees/feature',
+      '/repo/.claude/worktrees/feature',
+      '/repo/.CINDY-WORKTREES/wt',
+    ]) {
+      expect(safeArchiveSkipReason({ ...clean, workingDir } as ArchiveCandidateRow, safeOpts)).toBeNull();
+      expect(taskArchiveKeepReason({ ...clean, workingDir } as ArchiveCandidateRow, idleOpts)).toBeNull();
+    }
+
+    expect(
+      safeArchiveSkipReason({ ...clean, remoteHostId: 'host-1', workingDir: '/repo/.cindy-worktrees/wt' } as ArchiveCandidateRow, safeOpts),
+    ).toBe('managed');
+    expect(
+      taskArchiveKeepReason({ ...clean, remoteHostId: 'host-1', workingDir: '/repo/.cindy-worktrees/wt' } as ArchiveCandidateRow, idleOpts),
+    ).toBe('unknown');
+
+    const engine = createTaskArchiveEngine(f.ports);
+    expect(await engine.preview()).toEqual({ candidateCount: 1, keptCount: 3, lastCheckAt: null });
+    await engine.check(true);
+    expect(f.rows.get(clean.id)!.status).toBe('archived');
+    expect(f.rows.get(borrowed.id)!.status).toBe('active');
+    expect(f.rows.get(legacyBorrowed.id)!.status).toBe('active');
+    expect(f.rows.get(winBorrowed.id)!.status).toBe('active');
+  });
 });

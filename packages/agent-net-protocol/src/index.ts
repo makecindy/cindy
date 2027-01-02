@@ -222,6 +222,8 @@ export interface PushRegistration {
   apnsEnv: 'prod' | 'sandbox' | null;
   notificationKey?: NotificationKeyBinding;
 }
+export const MAX_SIGNED_NOTIFICATION_BYTES = 1_889;
+
 export interface NotificationKeyBinding {
   v: 2;
   networkId: string;

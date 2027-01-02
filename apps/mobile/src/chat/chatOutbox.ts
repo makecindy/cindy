@@ -274,20 +274,85 @@ function slowmodeScopeFor(row: DurableOutboxRecord, fallbackChatMode?: BotGroupC
   });
 }
 
+const UPPER_ERROR_CODE = /^[A-Z][A-Z0-9_]{2,64}$/;
+const GENERIC_HTTP_CODE = /^HTTP_\d+$/;
+const GENERIC_ERROR_CODES = new Set(['INVALID_PARAMS', 'INTERNAL']);
+const REFUSED_OPERATION_CODES = new Set([
+  'TOPIC_POST_FORBIDDEN',
+  'THREAD_SHARE_FORBIDDEN',
+  'ALL_HUMANS_MENTION_FORBIDDEN',
+  'ALL_BOTS_MENTION_DISABLED',
+  'TOPIC_LOCK_FORBIDDEN',
+  'TOPIC_RENAME_FORBIDDEN',
+  'TOPIC_LOCKED',
+  'TOPIC_ROOT_DELETED',
+  'QUOTE_UNAVAILABLE',
+  'MENTION_UNAVAILABLE',
+  'ATTACHMENT_UNAVAILABLE',
+  'MEDIA_NOT_FOUND',
+  'SHARE_UNAVAILABLE',
+]);
+const REFUSED_SEND_CODES = new Set([
+  ...REFUSED_OPERATION_CODES,
+  'SLOWMODE_LIMITED',
+  'TOPIC_TITLE_REQUIRED',
+  'ATTACHMENT_TOO_LARGE',
+]);
+const KNOWN_MESSAGE_ERROR_CODES = new Set([
+  ...REFUSED_SEND_CODES,
+  'NOT_MEMBER',
+  'CONVERSATION_NOT_FOUND',
+  'MESSAGE_NOT_FOUND',
+]);
+
+function isSpecificErrorCode(value: string): boolean {
+  return UPPER_ERROR_CODE.test(value)
+    && !GENERIC_HTTP_CODE.test(value)
+    && !GENERIC_ERROR_CODES.has(value);
+}
+
+function extractErrorCodeFromMessage(message: string): string | undefined {
+  const trimmed = message.trim();
+  if (isSpecificErrorCode(trimmed)) return trimmed;
+  let fallback: string | undefined;
+  for (const match of trimmed.matchAll(/\b([A-Z][A-Z0-9_]{2,64})\b/g)) {
+    const candidate = match[1];
+    if (!candidate || !isSpecificErrorCode(candidate)) continue;
+    if (KNOWN_MESSAGE_ERROR_CODES.has(candidate)) return candidate;
+    if (!fallback && candidate.includes('_')) fallback = candidate;
+  }
+  return fallback;
+}
+
+export function chatErrorCode(error: unknown): string {
+  if (chatRejection(error, 429, 'SLOWMODE_LIMITED')) return 'SLOWMODE_LIMITED';
+  if (chatRejection(error, 409, 'TOPIC_LOCKED')) return 'TOPIC_LOCKED';
+  const rawCode = error && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+  if (typeof rawCode === 'string' && isSpecificErrorCode(rawCode)) return rawCode;
+  if (error instanceof Error && error.message) {
+    const fromMessage = extractErrorCodeFromMessage(error.message);
+    if (fromMessage) return fromMessage;
+  }
+  if (typeof rawCode === 'string' && UPPER_ERROR_CODE.test(rawCode)) return rawCode;
+  return 'CHAT_SEND_FAILED';
+}
+
 function diagnosticErrorCode(error: unknown): string {
   if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
     return (error as { code: string }).code;
   }
   if (error instanceof Error) {
-    if (/^[A-Z][A-Z0-9_]{2,64}$/.test(error.message)) return error.message;
+    if (UPPER_ERROR_CODE.test(error.message)) return error.message;
     return error.name || 'Error';
   }
   return 'CHAT_SEND_FAILED';
 }
 
 function refusedOperation(error: unknown): string | undefined {
-  const code = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : undefined);
-  return code === 'TOPIC_POST_FORBIDDEN' || code === 'THREAD_SHARE_FORBIDDEN' ? code : undefined;
+  const code = chatErrorCode(error);
+  return REFUSED_OPERATION_CODES.has(code) ? code : undefined;
 }
 
 interface SendBatch {
@@ -333,15 +398,19 @@ export function createChatOutboxDelivery(deps: {
   ): Promise<{ stale?: boolean; refused?: boolean }> => {
     if (!current(row)) return { stale: true };
     if (revoking.has(room)) return {};
+    const errorCode = chatErrorCode(error);
     const lost = chatAccessLost(error) && !refusedOperation(error);
     if (lost) revoking.add(room);
     const status = (error as { status?: number })?.status;
-    const message = row.chat?.messageId && row.chat.shareToMain
+    const isShareFailure = Boolean(row.chat?.messageId && row.chat.shareToMain && row.chat.shareToMain.state !== 'sent');
+    const message = isShareFailure
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
-      : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
+      : errorCode !== 'CHAT_SEND_FAILED'
+        ? errorCode
+        : error instanceof Error && error.message ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
-    if (message === 'SLOWMODE_LIMITED') {
+      || REFUSED_SEND_CODES.has(errorCode);
+    if (errorCode === 'SLOWMODE_LIMITED') {
       const details = (error as { details?: Record<string, unknown> })?.details;
       const scope = details?.scope === 'topic_post' || details?.scope === 'message'
         ? details.scope
@@ -504,7 +573,9 @@ export function createChatOutboxDelivery(deps: {
             const refused = refusedOperation(error);
             if (error === ACCOUNT_COOLDOWN || error === DELIVERY_PAUSED || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
             if (!current(row)) continue;
-            const unavailable = !!refused || (error instanceof Error && error.message === 'SHARE_UNAVAILABLE');
+            const code = chatErrorCode(error);
+            const retryableShareRefusal = code === 'TOPIC_LOCKED' || code === 'SLOWMODE_LIMITED';
+            const unavailable = (!retryableShareRefusal && !!refused) || code === 'SHARE_UNAVAILABLE' || code === 'TOPIC_ROOT_DELETED' || code === 'MESSAGE_NOT_FOUND';
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
               state: unavailable ? 'unavailable' : 'failed', error: unavailable ? 'SHARE_UNAVAILABLE' : 'THREAD_SHARE_FAILED' } } });
             continue;

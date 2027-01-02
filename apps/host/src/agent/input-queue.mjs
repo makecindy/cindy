@@ -19,11 +19,12 @@ import { holdError, markProfileHold, releaseFailure } from './profile-hold.ts';
 import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { resolveRestoredAttachmentRefs } from '../../../desktop/src/main/maker-ipc/attachmentReplay.ts';
 import { createSessionRewindStop } from '../../../desktop/src/main/maker-ipc/sessionRewindStop.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { isAcpToolFreeTurnUnsupportedError } from '../../../desktop/src/shared/inputError.ts';
-import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isUncertainIsolatedQueueItem, sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampSharedTaskInput } from '../../../desktop/src/main/maker-ipc/sharedTaskInput.ts';
 import { assertSharedTaskInputCurrent, bindSharedTaskInput } from './sharedTaskInputCore.ts';
@@ -63,6 +64,7 @@ import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sh
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { describeErrorChain } from '../../../desktop/src/main/utils/errorChain.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
@@ -141,8 +143,12 @@ function readRemoteWorkerAssignment(item, stored) {
       displayText: typeof item.origin.displayText === 'string' ? item.origin.displayText : item.text } };
 }
 
-function composeInput(item, stored, handoff, remoteAssignment, rendererInput = false) {
+function assertInputClientId(item) {
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
+}
+
+function composeInput(item, stored, handoff, remoteAssignment, rendererInput = false) {
+  assertInputClientId(item);
   const text = typeof item.text === 'string' ? item.text : item.content;
   const taskInput = handoff?.assertTaskPending && handoff.sourcePlugin && item.clientId.startsWith('plugin-task:');
   const hasAttachments = Array.isArray(item.files) && item.files.some(
@@ -490,6 +496,16 @@ export function createInputQueue(deps) {
       const current = coordinator.getClearBoundaryMs(id);
       if (expected !== current) throwIpcError('PRECONDITION_FAILED',
         `REMOTE_OPTIMISTIC_INPUT_CLEARED: expectedClearBoundaryMs=${expected ?? 'null'}; currentClearBoundaryMs=${current ?? 'null'}`);
+    }
+
+    async function steerWasReceived(id, clientId) {
+      if (coordinator.hasKnownClientId(id, clientId)) return true;
+      try {
+        return (await deps.getPersistedClientIds?.(id, [clientId]))?.has(clientId) === true;
+      } catch (error) {
+        log.warn('steer delivery record lookup failed', { sessionId: id, clientId, error: describeErrorChain(error) });
+        throwIpcError('INTERNAL', 'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable');
+      }
     }
 
     function unpause(id) {
@@ -2732,6 +2748,17 @@ export function createInputQueue(deps) {
           const stored = await deps.readSession(id);
           assertSteerReady();
           if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
+          if (!steersStoredRow) {
+            assertInputClientId(item);
+            if (isUncertainIsolatedQueueItem(storedRow()) || coordinator.hasUncertainPeerDeliveryRecovery(id, item.clientId)) return false;
+            if (await steerWasReceived(id, item.clientId)) {
+              await control?.beforeMutation?.();
+              assertSteerReady();
+              assertSharedTaskInputCurrent(id, item);
+              return true;
+            }
+            assertSteerReady();
+          }
           const composed = composeInput(item, stored, control?.handoff, undefined, options?.[DEVICE_INPUT_ORIGIN] === 'local');
           const missingRowDelivered = async () => {
             if (coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)) return true;
@@ -2949,8 +2976,8 @@ export function createInputQueue(deps) {
             stored = await deps.readSession(id);
             assertEditAdmitted();
           }
-          const edited = { ...(request ? queueEditBase(old) : old), ...item, clientId,
-            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
+          const edited = resolveRestoredAttachmentRefs(old, { ...(request ? queueEditBase(old) : old), ...item, clientId,
+            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent });
           const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
           if (remoteHostId) assertSshInputFields(edited);
           const composed = composeInput(edited, stored);

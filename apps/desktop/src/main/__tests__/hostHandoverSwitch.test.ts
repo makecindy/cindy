@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHandoverSwitch, type PackagedHandover } from '../hostHandoverSwitchCore.js';
+import { createHandoverSwitch, isMacOutsideApplicationsFolder, type PackagedHandover } from '../hostHandoverSwitchCore.js';
 import { linuxCutoverPaths } from '../linuxCutoverBinding.js';
 import { managedHandoverStarted } from '../profileHandoverLauncher.js';
 
@@ -158,6 +158,20 @@ describe('the switch that lets this computer move to the Host', () => {
     expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => false).open()).toBe(true);
     expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => { throw new Error('unreadable'); }).open()).toBe(true);
     expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => false).chosen()).toBe(false);
+  });
+
+  it('detects packaged macOS runs outside Applications while allowing ~/Applications, dev, isolated, Windows and Linux', () => {
+    expect(isMacOutsideApplicationsFolder({ platform: 'darwin', packaged: true, inApplicationsFolder: () => false })).toBe(true);
+    expect(isMacOutsideApplicationsFolder({ platform: 'darwin', packaged: true, inApplicationsFolder: () => true })).toBe(false);
+    expect(isMacOutsideApplicationsFolder({ platform: 'darwin', packaged: false, inApplicationsFolder: () => false })).toBe(false);
+    expect(isMacOutsideApplicationsFolder({ platform: 'darwin', packaged: true, isolated: true, inApplicationsFolder: () => false })).toBe(false);
+    expect(isMacOutsideApplicationsFolder({ platform: 'win32', packaged: true, inApplicationsFolder: () => false })).toBe(false);
+    expect(isMacOutsideApplicationsFolder({ platform: 'linux', packaged: true, inApplicationsFolder: () => false })).toBe(false);
+    expect(isMacOutsideApplicationsFolder({ platform: 'darwin', packaged: true })).toBe(false);
+    expect(start('off').outsideApplications()).toBe(false);
+    expect(createHandoverSwitch({
+      packaged: 'off', appData, region: 'global', argv: [], started: () => false, outsideApplications: () => true,
+    }).outsideApplications()).toBe(true);
   });
 });
 

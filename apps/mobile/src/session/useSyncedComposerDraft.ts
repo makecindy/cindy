@@ -399,7 +399,7 @@ export interface UseSyncedComposerDraftOptions {
   getCurrentAttachments: () => readonly RemoteSerializedAttachment[];
   onApplyRemoteText: (text: string) => void;
   onApplyRemoteAttachments: (attachments: RemoteSerializedAttachment[]) => void;
-  onRemoteCleared: () => void;
+  onRemoteCleared: (source: 'cached' | 'live') => void;
   onAttachmentMaterialized?: (
     attachmentId: string,
     materialized: RemoteSerializedAttachment,
@@ -407,6 +407,7 @@ export interface UseSyncedComposerDraftOptions {
 }
 
 export interface UseSyncedComposerDraftResult {
+  localHydrated: boolean;
   hydrated: boolean;
   syncText: (text: string, syncOptions?: { immediate?: boolean }) => void;
   syncUploadedAttachment: (attachment: RemoteSerializedAttachment) => void;
@@ -1526,7 +1527,7 @@ export function useSyncedComposerDraft(
     }
   };
 
-  const clearPresentation = useCallback(() => {
+  const clearPresentation = useCallback((source: 'cached' | 'live' = 'live') => {
     clearEpochRef.current += 1;
     if (textFlushRef.current === 'waiting-for-writer') textFlushRef.current = 'idle';
     pendingTextRef.current = null;
@@ -1541,7 +1542,7 @@ export function useSyncedComposerDraft(
     inFlightAddIdsRef.current = new Set();
     applyingRemoteRef.current = true;
     try {
-      optionsRef.current.onRemoteCleared();
+      optionsRef.current.onRemoteCleared(source);
     } finally {
       applyingRemoteRef.current = false;
     }
@@ -1726,7 +1727,7 @@ export function useSyncedComposerDraft(
         }
         if (cached.pendingClear && !hasNewDraftContent) {
           if (optionsRef.current.getCurrentText() || optionsRef.current.getCurrentAttachments().length) {
-            clearPresentation();
+            clearPresentation('cached');
           }
           updateObservedComposerDraft(deviceId, sessionKey, revisionRef.current, true, '');
           return;
@@ -2372,12 +2373,11 @@ export function useSyncedComposerDraft(
 
   const waitingForRemoteHydration =
     connected || (connecting && connectWaitTimedOutToken !== currentRemoteSyncToken);
-  const hydrated =
-    activeScopeKey !== null &&
-    localHydratedToken === currentScopeToken &&
-    (!waitingForRemoteHydration || remoteHydratedToken === currentRemoteSyncToken);
+  const localHydrated = activeScopeKey !== null && localHydratedToken === currentScopeToken;
+  const hydrated = localHydrated && (!waitingForRemoteHydration || remoteHydratedToken === currentRemoteSyncToken);
 
   return {
+    localHydrated,
     hydrated,
     syncText,
     syncUploadedAttachment,

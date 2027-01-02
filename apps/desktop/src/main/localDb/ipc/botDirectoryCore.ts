@@ -6,7 +6,7 @@ import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
 import { parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
 import { BOT_FAILURE_REASONS, isBotFailureAttentionWorthy, type BotFailureReason } from '../../../shared/botFailureReason.js';
 import { botInvitationProgress } from '../../../shared/botInvitation.js';
-import { type BotModelRoute, normalizeBotModelChain } from '../../../shared/botModelChain.js';
+import { type BotModelRoute, projectedBotModelOverride } from '../../../shared/botModelChain.js';
 import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
@@ -568,7 +568,7 @@ export async function readBotProfileProjection(
         (typeof config.model === 'string' ? config.model : 'claude-sonnet-4-6'),
       modelOverride: normalizeBotModelOverride(config.modelOverride),
       providerId:
-        primaryModelRoute?.providerId ??
+        primaryModelRoute ? primaryModelRoute.providerId :
         (typeof config.providerId === 'string'
           ? config.providerId
           : config.providerId === null
@@ -580,9 +580,7 @@ export async function readBotProfileProjection(
         primaryModelRoute?.harness ??
         (config.harness === 'codex' || config.harness === 'pi' || config.harness === 'acp' ? config.harness : 'claude'),
       modelChain,
-      modelChainOverride: Array.isArray(config.modelChainOverride)
-        ? normalizeBotModelChain(config.modelChainOverride)
-        : null,
+      modelChainOverride: projectedBotModelOverride(config, modelChain),
       skillMode: config.skillMode === 'allowlist' ? 'allowlist' : 'inherit',
       skillsExcluded: Array.isArray(config.skillsExcluded)
         ? config.skillsExcluded.filter((item): item is string => typeof item === 'string')

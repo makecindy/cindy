@@ -729,9 +729,14 @@ test('concurrent hold during SSE disconnect drain preserves previousConnectionLo
 test('SSE disconnect during take startup failure still retires cleanly so Desktop can reclaim', async t => {
   const f = await fixture(t);
   f.state.fail = true;
-  const takePromise = f.a.request('take');
+  const takeRejected = assert.rejects(f.a.request('take'));
+  void takeRejected.catch(() => {});
+  await eventually(async () => {
+    const taken = f.gate.ledgerTail();
+    assert.ok(taken?.epoch === 2 && taken.holder === 'host');
+  });
   f.a.stop();
-  await assert.rejects(takePromise);
+  await takeRejected;
 
   const peer = await eventually(() => f.gate.reclaim('peer-after-take-startup-disconnect', 2));
   assert.equal(peer.phase, 'active');
