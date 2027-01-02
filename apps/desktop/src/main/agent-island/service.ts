@@ -2788,6 +2788,25 @@ export class AgentIslandService {
     this.notifyTaskOverview();
   }
 
+  private startupSnoozedAwaiting: {
+    scope: string; epoch: number | undefined; tasks: readonly StartupInterruptedTask[];
+  } | undefined;
+
+  setStartupSnoozedAwaitingTasks(tasks: readonly StartupInterruptedTask[]): void {
+    const scope = activeOwnerScopeKey();
+    const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+    if (this.startupSnoozedAwaiting?.scope === scope && this.startupSnoozedAwaiting.epoch === epoch
+      && JSON.stringify(this.startupSnoozedAwaiting.tasks) === JSON.stringify(tasks)) return;
+    this.startupSnoozedAwaiting = { scope, epoch, tasks };
+    this.notifyTaskOverview();
+  }
+
+  private currentStartupSnoozedAwaitingTasks(): readonly StartupInterruptedTask[] {
+    return !isAppSessionBoundaryPending() && this.startupSnoozedAwaiting?.scope === activeOwnerScopeKey()
+      && this.startupSnoozedAwaiting.epoch === getCurrentDbClientSnapshot()?.clientEpoch
+      ? this.startupSnoozedAwaiting.tasks : [];
+  }
+
   private foregroundSummaryKey = '';
   private foregroundRevision = 0;
 
@@ -2844,7 +2863,11 @@ export class AgentIslandService {
         } as AgentIslandSessionSnapshot);
       }
     }
+    const snoozedAwaitingRows = this.currentStartupSnoozedAwaitingTasks().map(({ sessionId }) => ({
+      sessionId, phase: 'needs-interaction' as const, lastActivityAt: 0,
+    }));
     const extra = new Map([
+      ...snoozedAwaitingRows,
       ...this.leadRunningRows(now, loadMissing),
       ...this.restoredAwaitingRows(now),
       ...restoredValidationRows,
@@ -2897,7 +2920,10 @@ export class AgentIslandService {
     }, () => undefined).finally(() => this.orcaWorkerLeadsLoading.delete(sessionId));
   }
 
-  private refreshInboxFacts(rows: readonly AgentIslandSessionSnapshot[], now: number): void {
+  private refreshInboxFacts(
+    rows: readonly Pick<AgentIslandSessionSnapshot, 'sessionId' | 'phase' | 'lastActivityAt'>[],
+    now: number,
+  ): void {
     this.inboxFacts.sync(new Map(rows.map((row) =>
       [row.sessionId, row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`])));
     let wakeAt = Infinity;
@@ -2932,7 +2958,8 @@ export class AgentIslandService {
     const hadCachedOrLoading = this.inboxFacts.discard(sessionId);
     if (policyChanged) {
       this.publish();
-    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length) {
+    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length
+      || this.currentStartupSnoozedAwaitingTasks().length) {
       this.notifyTaskOverview();
     }
   }

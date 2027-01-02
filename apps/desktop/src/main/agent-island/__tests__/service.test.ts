@@ -5771,6 +5771,80 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('tracks filtered snoozed startup questions and refreshes when the snooze is cancelled', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    mocks.readSessionInboxFacts.mockResolvedValue({
+      status: 'active', kind: 'task',
+      snoozedAt: new Date().toISOString(), snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    const overview = vi.fn();
+    service.subscribeTaskOverview(overview);
+    try {
+      const question = {
+        sessionId: 'snoozed-1', title: 'Snoozed', startedAt: 1, direct: true,
+        interruptions: [['snoozed-1', 1]] as [string, number][],
+      };
+      service.setStartupInterruptedTasks([], []);
+      service.setStartupSnoozedAwaitingTasks([question]);
+      service.getLocalTaskOverview();
+      await settleAsyncReads();
+      expect(mocks.readSessionInboxFacts).toHaveBeenCalledWith('snoozed-1');
+      expect(service.getForegroundTaskActivity()).toMatchObject({ waitingCount: 0, selected: null });
+
+      overview.mockClear();
+      mocks.readSessionInboxFacts.mockResolvedValue({
+        status: 'active', kind: 'task', snoozedAt: null, snoozedUntil: null,
+      });
+      service.handleSessionInboxFactsChanged('snoozed-1');
+      expect(overview).toHaveBeenCalled();
+      await settleAsyncReads();
+      service.setStartupInterruptedTasks([], [question]);
+      service.setStartupSnoozedAwaitingTasks([]);
+      expect(service.getForegroundTaskActivity()).toMatchObject({
+        waitingCount: 1, selected: { sessionId: 'snoozed-1', title: 'Snoozed', status: 'attention' },
+      });
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
+  it('wakes the phone summary when a filtered startup question snooze ends', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    try {
+      mocks.readSessionInboxFacts.mockResolvedValue({
+        status: 'active', kind: 'task', snoozedAt: '2026-01-01T00:00:00.000Z',
+        snoozedUntil: '2026-01-01T01:00:00.000Z', userSendAt: null,
+      });
+      const overview = vi.fn();
+      service.subscribeTaskOverview(overview);
+      service.setStartupSnoozedAwaitingTasks([{
+        sessionId: 'snoozed-1', title: 'Snoozed', startedAt: 1, direct: true, interruptions: [['snoozed-1', 1]],
+      }]);
+      service.getLocalTaskOverview();
+      await vi.advanceTimersByTimeAsync(0);
+      service.getLocalTaskOverview();
+      await vi.advanceTimersByTimeAsync(0);
+      overview.mockClear();
+      await vi.advanceTimersByTimeAsync(59 * 60_000);
+      expect(overview).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(overview).toHaveBeenCalled();
+    } finally {
+      service.resetRuntimeState();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not play a completion sound or reveal card for a silenced scheduler completion', async () => {
     vi.useFakeTimers();
     try {

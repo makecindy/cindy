@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { getDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { StartupInterruptedActivity } from '../../device-link/taskActivity.js';
 import type { StartupInterruptedAutoResumeRunner, StartupInterruptedAutoResumeSummary } from '../startupInterruptedAutoResume.js';
 
@@ -46,6 +47,8 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
     getDeviceLinkInvokeContext, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText,
     refreshDeviceLinkTaskActivity: () => {},
     isSessionNotificationsMutedSync: () => false,
+    readSessionInboxFacts: async () => null,
+    taskSnoozeUntil,
     ...bindings,
   };
   return new Function(...Object.keys(ports), program)(...Object.values(ports)) as StartupInterruptedEntry;

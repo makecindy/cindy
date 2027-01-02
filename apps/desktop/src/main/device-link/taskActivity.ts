@@ -44,6 +44,7 @@ export interface StartupInterruptedActivity {
   exhausted?: boolean;
   tasks: StartupInterruptedTask[];
   awaitingAnswer?: StartupInterruptedTask[];
+  snoozedAwaitingAnswer?: StartupInterruptedTask[];
 }
 
 export function createStartupInterruptedActivityReader(
