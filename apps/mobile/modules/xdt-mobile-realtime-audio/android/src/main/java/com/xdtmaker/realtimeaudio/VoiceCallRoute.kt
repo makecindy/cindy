@@ -4,6 +4,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.util.Log
 import androidx.annotation.RequiresApi
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -15,7 +16,9 @@ internal class VoiceCallRoute(
 ) {
   private var active = false
   private var fallbackPending = true
-  private var requestedSpeaker = false
+  private var requested: AudioDeviceInfo? = null
+  private var hadExternal = false
+  private var reportedEnumerationFailure = false
 
   private val callbacks = Executor { task ->
     try {
@@ -41,27 +44,46 @@ internal class VoiceCallRoute(
     active = false
     runCatching { manager.unregisterAudioDeviceCallback(devices) }
     runCatching { manager.removeOnCommunicationDeviceChangedListener(selection) }
-    releaseSpeaker()
+    releaseRequest()
   }
 
   private fun refresh() {
-    val available = runCatching { manager.availableCommunicationDevices }.getOrElse { return }
-    val current = runCatching { manager.communicationDevice }.getOrElse { return }
-    if (current?.isExternal() == true || available.any { it.isExternal() }) {
-      fallbackPending = true
-      releaseSpeaker()
+    val available = runCatching { manager.availableCommunicationDevices }.getOrElse {
+      if (!reportedEnumerationFailure) {
+        reportedEnumerationFailure = true
+        Log.w("VoiceCallRoute", "refresh: COMMUNICATION_DEVICE_ENUMERATION_FAILED")
+      }
       return
     }
-    if (!fallbackPending || requestedSpeaker) return
+    val current = runCatching { manager.communicationDevice }.getOrElse { return }
+    val external = available.filter { it.isExternal() }
+    val wasExternal = hadExternal
+    hadExternal = current?.isExternal() == true || external.isNotEmpty()
+    val previous = requested
+    if (previous != null && available.none { it.id == previous.id }) releaseRequest()
+    if (hadExternal) {
+      fallbackPending = true
+      if (requested?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) releaseRequest()
+      if (wasExternal || current?.isExternal() == true) return
+      val headset = external.singleOrNull() ?: return
+      if (headset.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || headset.type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+        request(headset)
+      }
+      return
+    }
+    if (!fallbackPending || requested != null) return
     val speaker = available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return
     fallbackPending = false
-    if (current?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return
-    requestedSpeaker = runCatching { manager.setCommunicationDevice(speaker) }.getOrDefault(false)
+    if (current?.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) request(speaker)
   }
 
-  private fun releaseSpeaker() {
-    if (requestedSpeaker && runCatching { manager.clearCommunicationDevice() }.isSuccess) {
-      requestedSpeaker = false
+  private fun request(device: AudioDeviceInfo) {
+    if (runCatching { manager.setCommunicationDevice(device) }.getOrDefault(false)) requested = device
+  }
+
+  private fun releaseRequest() {
+    if (requested != null && runCatching { manager.clearCommunicationDevice() }.isSuccess) {
+      requested = null
     }
   }
 
