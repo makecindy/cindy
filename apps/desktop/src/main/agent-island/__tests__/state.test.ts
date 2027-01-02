@@ -3917,6 +3917,7 @@ describe('sidebar-hidden tasks on Agent Island', () => {
       requestId: 'perm-1',
       kind: 'permission',
       toolName: 'Bash',
+      input: {},
     }, 4_000);
     applyAgentIslandEvent(state, meta, { type: 'done', data: {} }, 8_500);
 
