@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -391,6 +391,119 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
     .read(restored!.input.clientId, restored!.signature as string)).toMatchObject({ receipt: 'broadcast-receipt' });
 });
 
+it('forgets only matching room entries while preserving confirmed receipts and other rooms', () => {
+  const owner = state.owner;
+  const journal = chatSendJournal<{ text: string }>('https://chat.example', () => state.owner === owner);
+  journal.save('k-room-a', 'sig-a', { text: 'a' }, 'room-a');
+  journal.save('k-room-b', 'sig-b', { text: 'b' }, 'room-b');
+  journal.save('k-confirmed', 'sig-c', { text: 'c' }, 'room-a');
+  journal.confirm('k-confirmed', 'sig-c', 'receipt-c');
+
+  journal.forgetRoom('room-a');
+  expect(journal.read('k-room-a', 'sig-a')).toBeNull();
+  expect(journal.read('k-room-b', 'sig-b')).toMatchObject({ intent: { text: 'b' } });
+  expect(journal.read('k-confirmed', 'sig-c')).toMatchObject({ receipt: 'receipt-c' });
+
+  journal.forgetRoom('room-b');
+  expect(journal.read('k-room-b', 'sig-b')).toBeNull();
+  expect(journal.read('k-confirmed', 'sig-c')).toMatchObject({ receipt: 'receipt-c' });
+});
+
+it('reads only pending sends of the forgotten room and skips directory scans on a warm journal', () => {
+  const journal = chatSendJournal('https://chat.example', () => true);
+  journal.save('a', 's', {}, 'first');
+  journal.save('b', 's', {}, 'second');
+  journal.save('c', 's', {}, 'first');
+  journal.confirm('c', 's', 'sent');
+  journal.save('d', 's', {}, 'first');
+  journal.save('d', 's', {}, 'second');
+  const reads = vi.spyOn(fs, 'readFileSync');
+  const listings = vi.spyOn(fs, 'readdirSync');
+  const stats = vi.spyOn(fs, 'statSync');
+  try {
+    journal.forgetRoom('first');
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(listings).not.toHaveBeenCalled();
+    expect(stats.mock.calls.filter(([file]) => String(file).endsWith('.json'))).toHaveLength(0);
+    journal.forgetRoom('first');
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(listings).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(journal.read('a', 's')).toBeNull();
+  expect(journal.read('b', 's')).toMatchObject({ roomId: 'second' });
+  expect(journal.read('c', 's')).toMatchObject({ receipt: 'sent' });
+  expect(journal.read('d', 's')).toMatchObject({ roomId: 'second' });
+});
+
+function changeJournalDirectoryTimestamp(endpoint: string) {
+  const root = path.join(state.root, state.owner.dataOwnerId, 'chat-send-journal', createHash('sha256').update(endpoint).digest('hex'));
+  fs.utimesSync(root, 1, 1);
+}
+
+it('rebuilds room membership from disk after restart or an independent atomic write', () => {
+  const current = () => true;
+  const first = chatSendJournal('https://chat.example', current);
+  first.save('a', 's', {}, 'first');
+  first.save('b', 's', {}, 'second');
+  const restarted = chatSendJournal('https://chat.example', current);
+  restarted.forgetRoom('first');
+  expect(first.read('a', 's')).toBeNull();
+  first.save('b', 's', {}, 'third');
+  first.save('c', 's', {}, 'second');
+  changeJournalDirectoryTimestamp('https://chat.example');
+  restarted.save('d', 's', {}, 'second');
+  restarted.forgetRoom('second');
+  expect(first.read('b', 's')).toMatchObject({ roomId: 'third' });
+  expect(first.read('c', 's')).toBeNull();
+  expect(first.read('d', 's')).toBeNull();
+});
+
+it('leaves the owner check to the first journal operation when room preloading is disabled', () => {
+  const current = vi.fn(() => true);
+  const journal = chatSendJournal('https://chat.example', current, { preloadRooms: false });
+  expect(journal.roomIndexPreload).toBeUndefined();
+  expect(current).not.toHaveBeenCalled();
+  journal.read('a', 's');
+  expect(current).toHaveBeenCalledOnce();
+});
+
+it('preloads an existing journal without scanning on the first room cleanup', async () => {
+  const writer = chatSendJournal('https://chat.example', () => true);
+  for (let i = 0; i < 12; i++) writer.save(String(i), 's', {}, i < 2 ? 'first' : 'second');
+  const reads = vi.spyOn(fs, 'readFileSync');
+  const listings = vi.spyOn(fs, 'readdirSync');
+  try {
+    const journal = chatSendJournal('https://chat.example', () => true, { preloadRooms: true });
+    await journal.roomIndexPreload;
+    journal.forgetRoom('first');
+    expect(listings).not.toHaveBeenCalled();
+    expect(reads).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(writer.read('0', 's')).toBeNull();
+  expect(writer.read('1', 's')).toBeNull();
+  expect(writer.read('2', 's')).toMatchObject({ roomId: 'second' });
+});
+
+it('discards a preload when the journal changes and never cleans a stale owner', async () => {
+  const owner = state.owner;
+  const writer = chatSendJournal('https://chat.example', () => true);
+  writer.save('a', 's', {}, 'first');
+  const journal = chatSendJournal('https://chat.example', () => state.owner === owner, { preloadRooms: true });
+  writer.save('b', 's', {}, 'first');
+  changeJournalDirectoryTimestamp('https://chat.example');
+  await journal.roomIndexPreload;
+  journal.forgetRoom('first');
+  expect(writer.read('b', 's')).toBeNull();
+  writer.save('c', 's', {}, 'second');
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(() => journal.forgetRoom('second')).toThrow('OWNER_CHANGED');
+  expect(writer.read('c', 's')).toMatchObject({ roomId: 'second' });
+});
+
 it('persists room thread index across restarts, fences owners and removes revoked rooms', async () => {
   const owner = state.owner;
   const current = () => state.owner === owner;
@@ -443,6 +556,45 @@ it('persists room thread index across restarts, fences owners and removes revoke
   writeFileSync(path.join(legacyDir, subDir!, file!), JSON.stringify({ ...index, version: 1 }));
   expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
   legacyCache.dispose();
+  const writer = { live: true };
+  const guarded = createChatThreadIndexCache('https://chat.example', () => 'actor-3', current, 'guarded-thread-index');
+  guarded.save(roomId, index, () => writer.live);
+  guarded.save(roomId, { ...index, cursor: '300' });
+  writer.live = false;
+  await guarded.flush();
+  expect(existsSync(path.join(state.root, owner.dataOwnerId, 'guarded-thread-index'))).toBe(false);
+  expect(guarded.peek(roomId)).toBeUndefined();
+  guarded.save(roomId, { ...index, cursor: '301' }, () => true);
+  await guarded.flush();
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-3', current, 'guarded-thread-index').load(roomId))
+    .toEqual({ ...index, cursor: '301' });
+  guarded.dispose();
+
+  const revocable = createChatThreadIndexCache('https://chat.example', () => 'actor-4', current, 'revoked-thread-index');
+  const onDisk = () => createChatThreadIndexCache('https://chat.example', () => 'actor-4', current, 'revoked-thread-index').load(roomId);
+  revocable.save(roomId, index);
+  expect(revocable.peek(roomId)).toEqual(index);
+  await revocable.flush();
+  const peeked = { live: true };
+  revocable.save(roomId, { ...index, cursor: '400' }, () => peeked.live);
+  peeked.live = false;
+  expect(revocable.peek(roomId)).toBeUndefined();
+  const loaded = { live: true };
+  revocable.save(roomId, { ...index, cursor: '401' }, () => loaded.live);
+  loaded.live = false;
+  expect(await revocable.load(roomId)).toEqual(index);
+  const derived = { live: true };
+  revocable.save(roomId, { ...index, cursor: '402' }, () => derived.live);
+  derived.live = false;
+  revocable.save(roomId, { ...index, cursor: '403' });
+  expect(revocable.peek(roomId)).toBeUndefined();
+  await revocable.flush();
+  expect(await onDisk()).toEqual(index);
+  revocable.save(roomId, { ...index, cursor: '404' });
+  expect(revocable.peek(roomId)?.cursor).toBe('404');
+  await revocable.flush();
+  expect((await onDisk())?.cursor).toBe('404');
+  revocable.dispose();
   state.owner = { dataOwnerId: 'b', generation: 2 };
   expect(await restarted.load(roomId)).toBeNull();
   restarted.dispose();

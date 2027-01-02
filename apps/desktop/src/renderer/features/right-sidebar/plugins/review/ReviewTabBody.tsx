@@ -1,3 +1,12 @@
+import { LocalMerge } from './LocalMerge';
+import { ReviewComments, useAddReviewComment } from './ReviewComments';
+import {
+  clearSelectedReviewRepo,
+  getSelectedReviewRepo,
+  resolveEffectiveReviewRepoPath,
+  ReviewRepoSelector,
+  setSelectedReviewRepo,
+} from './ReviewRepoSelector';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -52,6 +61,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn, basename } from '@/lib/utils';
 import type {
   FileDiff,
+  ReviewActiveAutoRepo,
   ReviewBranchBaseCandidate,
   ReviewBranchDiffData,
   ReviewBranchDiffWarning,
@@ -69,11 +79,18 @@ import type {
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 
 import { gitReviewApiFor, isReviewRemoteOversizeError } from '@/lib/gitReviewTransport';
-import { clearComposerVoiceDictation, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, flushDraft, getDraft, plainTextToTiptapDoc, saveDraft, tiptapDocHasContent } from '@/lib/composerDraftStore';
 import {
   buildBranchConflictResolvePrompt,
   formatConflictFilesSummary,
 } from '@/lib/branchConflictPrompt';
+import { condenseCommitFailureOutput, prefillCommitFailureDraft } from '@/lib/commitFailurePrompt';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { extractIpcError } from '@/utils/ipcError';
@@ -104,12 +121,21 @@ import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMet
 import { openFileInSidebarFileBrowser } from '../../lib/openInSidebarFileBrowser';
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
+import {
+  discardTargetFromDiff,
+  isStaleReviewStageError,
+} from '../../../../../shared/gitReviewDiscardSnapshot';
 import { capabilitiesFor, type ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
+import {
+  hasTurnChangeCaptureFailure,
+  type TurnChangeIncompleteReason,
+} from '../../../../../shared/turnChangeSet';
 import type { TabKindHostContext } from '../../types';
 import type { ReviewState } from './index';
 import { getReviewDiffsExpanded, setReviewDiffsExpanded } from './diffExpansionPreference';
 import { PlainUnifiedDiff, type DiffViewMode } from './DiffViewer/PlainUnifiedDiff';
 import { MarkdownDiffPreview } from './DiffViewer/MarkdownDiffPreview';
+import { ReviewPreviewScopeContext } from './DiffViewer/previewScopeContext';
 import {
   countDiffRows,
   DIFF_ROW_VIRTUAL_THRESHOLD,
@@ -135,7 +161,7 @@ import {
 import { getGitApplyCopyAvailability } from './gitApplyCommand';
 import { getRichMarkdownPreviewEligibility } from './markdownPreview';
 import { REVIEW_TURN_LOCAL_ONLY_ERROR, useReviewSource } from './useReviewSource';
-import { useReviewCommits, useReviewFileDiff } from './useReviewGitState';
+import { useReviewCommits, useReviewFileDiff, useReviewRepos } from './useReviewGitState';
 import { reviewGitErrorText } from './reviewGitErrorCopy';
 
 interface ReviewTabBodyProps {
@@ -468,6 +494,17 @@ export function descriptorForReviewSource(
   return { kind: source };
 }
 
+function repoSwitchResetPatch(currentDescriptor: ReviewSourceDescriptor): Partial<ReviewState> {
+  return {
+    branchBaseRef: null,
+    ...(currentDescriptor.kind === 'commit'
+      ? { descriptor: { kind: 'unstaged' } }
+      : currentDescriptor.kind === 'branch'
+        ? { descriptor: { kind: 'branch', baseRef: null } }
+        : {}),
+  };
+}
+
 export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }: ReviewTabBodyProps) {
   const reviewVisible = active && shellVisible;
   const { t } = useTranslation();
@@ -509,19 +546,124 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   const selectMessageSnapshot = useCallback(() => {
     if (messageSnapshot) setDescriptor(messageSnapshot);
   }, [messageSnapshot, setDescriptor]);
+  const reposDiscoveryEnabled = Boolean(
+    sessionId &&
+    !deviceLinkDeviceId &&
+    !ctx.remoteHostId &&
+    typeof window.electronAPI?.gitReview?.repos === 'function',
+  );
+  const reposState = useReviewRepos(
+    reposDiscoveryEnabled ? sessionId : null,
+    ctx.workdir,
+    reviewVisible && reposDiscoveryEnabled,
+  );
+  const dataOwner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const taskRepoKey = `${sessionId ?? ''}\0${ctx.workdir ?? ''}`;
+  const effectiveRepoScopeKey = `${dataOwner.dataOwnerId}\0${dataOwner.generation}\0${taskRepoKey}`;
+  const [selectedRepoOverride, setSelectedRepoOverride] = useState<{
+    key: string;
+    repoPath: string | null;
+  } | null>(null);
+  const lastEffectiveRepoRef = useRef<{
+    key: string;
+    repoPath: string | null;
+    autoRepo: ReviewActiveAutoRepo | null;
+  } | null>(null);
+  const rememberedRepoPath =
+    selectedRepoOverride?.key === taskRepoKey
+      ? selectedRepoOverride.repoPath
+      : (getSelectedReviewRepo(sessionId, ctx.workdir) ?? state.selectedRepoPath ?? null);
+  const previousEffectiveRepo =
+    lastEffectiveRepoRef.current?.key === effectiveRepoScopeKey
+      ? lastEffectiveRepoRef.current
+      : null;
+  const effectiveRepoPath = reposDiscoveryEnabled
+    ? resolveEffectiveReviewRepoPath(
+        reposState.data,
+        rememberedRepoPath,
+        previousEffectiveRepo
+          ? {
+              repoPath: previousEffectiveRepo.repoPath,
+              isAutoRepo: previousEffectiveRepo.autoRepo !== null,
+            }
+          : null,
+      )
+    : null;
+  useEffect(() => {
+    if (!reposDiscoveryEnabled) {
+      lastEffectiveRepoRef.current = null;
+      return;
+    }
+    if (reposState.data === null) {
+      if (lastEffectiveRepoRef.current?.key !== effectiveRepoScopeKey) {
+        lastEffectiveRepoRef.current = null;
+      }
+      return;
+    }
+    if (!reposState.data.eligible) {
+      lastEffectiveRepoRef.current = null;
+      return;
+    }
+    const retainedAutoRepo =
+      effectiveRepoPath === null
+        ? (reposState.data.activeAutoRepo ??
+          (reposState.data.truncated ? (previousEffectiveRepo?.autoRepo ?? null) : null))
+        : null;
+    lastEffectiveRepoRef.current = {
+      key: effectiveRepoScopeKey,
+      repoPath: effectiveRepoPath,
+      autoRepo: retainedAutoRepo,
+    };
+  }, [
+    effectiveRepoPath,
+    effectiveRepoScopeKey,
+    previousEffectiveRepo?.autoRepo,
+    reposDiscoveryEnabled,
+    reposState.data,
+  ]);
+  const repoParam = useMemo(
+    () => (effectiveRepoPath ? { repoPath: effectiveRepoPath } : {}),
+    [effectiveRepoPath],
+  );
+  const reposReady = !reposDiscoveryEnabled || reposState.data !== null || reposState.error !== null;
+  useEffect(() => {
+    if (!reposDiscoveryEnabled || !reposState.data?.eligible || !rememberedRepoPath) return;
+    if (reposState.data.truncated) return;
+    if (reposState.data.repos.some((repo) => repo.relativePath === rememberedRepoPath)) return;
+    clearSelectedReviewRepo(sessionId, ctx.workdir);
+    setSelectedRepoOverride((current) => (current?.key === taskRepoKey ? null : current));
+    ctx.patchState({
+      ...(state.selectedRepoPath ? { selectedRepoPath: null } : {}),
+      ...repoSwitchResetPatch(descriptor),
+    });
+  }, [
+    ctx,
+    descriptor,
+    rememberedRepoPath,
+    reposDiscoveryEnabled,
+    reposState.data,
+    sessionId,
+    state.selectedRepoPath,
+    taskRepoKey,
+  ]);
   const sourceState = useReviewSource(descriptor, sessionId, {
     hideWhitespace,
     deviceLinkDeviceId: ctx.deviceLinkDeviceId,
     remoteHostId: ctx.remoteHostId,
     workdir: ctx.workdir,
-    enabled: reviewVisible,
+    enabled: reviewVisible && reposReady,
+    repoPath: effectiveRepoPath,
   });
   const data = sourceState.reviewData;
   const svn = data?.scope.vcs === 'svn';
   useEffect(() => {
     if (svn && descriptor.kind !== 'unstaged') setSource('unstaged');
   }, [descriptor.kind, setSource, svn]);
-  const loading = sourceState.loading;
+  const loading = sourceState.loading || (reposDiscoveryEnabled && !reposReady);
   const error = sourceState.error;
   const errorCode = sourceState.gitErrorCode;
   const refresh = sourceState.refreshGit;
@@ -531,13 +673,24 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     branchBaseRef,
     deviceLinkDeviceId,
     ctx.workdir,
-    reviewVisible,
+    reviewVisible && reposReady,
+    effectiveRepoPath,
   );
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
+  const [commitFailure, setCommitFailure] = useState<ReviewCommitFailureState | null>(null);
   const [operationSummary, setOperationSummary] = useState<ReviewStageOperationSummary | null>(
     null,
   );
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [jumpRequest, setJumpRequest] = useState<ReviewFileJumpRequest | null>(null);
   const [selectedCappedFileId, setSelectedCappedFileId] = useState<string | null>(null);
   const [reviewWriteVersion, setReviewWriteVersion] = useState(0);
@@ -555,17 +708,26 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   const wordDiff = state.wordDiff ?? false;
   const richMarkdownPreview = state.richMarkdownPreview ?? true;
   const persistedDiffsExpanded = state.diffsExpanded ?? true;
-  const diffsExpanded = getReviewDiffsExpanded(sessionId ?? '', persistedDiffsExpanded);
+  const [diffExpansionVersion, setDiffExpansionVersion] = useState(0);
+  const diffExpansionKey = effectiveRepoPath
+    ? `${sessionId ?? ''}\0${effectiveRepoPath}`
+    : reposState.data?.eligible && data?.scope.repoRoot
+      ? `${sessionId ?? ''}\0auto\0${data.scope.repoRoot}`
+      : (sessionId ?? '');
+  const diffsExpanded = useMemo(
+    () => getReviewDiffsExpanded(diffExpansionKey, persistedDiffsExpanded),
+    [diffExpansionKey, diffExpansionVersion, persistedDiffsExpanded],
+  );
   const [diffExpansionOverrides, setDiffExpansionOverrides] = useState<Map<string, boolean>>(
     () => new Map(),
   );
   useEffect(() => {
     if (!sessionId) return;
-    setReviewDiffsExpanded(sessionId, diffsExpanded);
-    if (diffsExpanded !== persistedDiffsExpanded) {
+    setReviewDiffsExpanded(diffExpansionKey, diffsExpanded);
+    if (!effectiveRepoPath && diffsExpanded !== persistedDiffsExpanded) {
       ctx.patchState({ diffsExpanded });
     }
-  }, [ctx, diffsExpanded, persistedDiffsExpanded, sessionId]);
+  }, [ctx, diffExpansionKey, diffsExpanded, effectiveRepoPath, persistedDiffsExpanded, sessionId]);
   const rawUnstaged = data?.diffs.unstaged ?? [];
   const rawStaged = data?.diffs.staged ?? [];
   const worktreeCapped = data?.diffs.capped ?? null;
@@ -636,7 +798,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     reviewWriteVersion,
     deviceLinkDeviceId,
     ctx.workdir,
-    reviewVisible,
+    reviewVisible && reposReady,
+    effectiveRepoPath,
   );
   const cappedFileDiffData = cappedFileDiffState.data;
   const maybeCappedLoadedDiff = cappedFileDiffData?.diff ?? null;
@@ -644,7 +807,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     maybeCappedLoadedDiff?.id === selectedCappedSummaryDiff?.id ? maybeCappedLoadedDiff : null;
   const lastTurnHydrating =
     source === 'last-turn' && sourceState.loading && sourceState.diffs.length === 0;
-  const lastTurnHydrationError = source === 'last-turn' ? sourceState.error : null;
+  const incompleteEmpty = source === 'last-turn' && sourceState.isPartial && visibleDiffs.length === 0;
   const expansionAction = useMemo(
     () =>
       getReviewDiffExpansionAction(
@@ -685,6 +848,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           commitOid: diff.source === 'commit' ? effectiveCommitOid : null,
           branchBaseRef:
             diff.source === 'branch' ? (currentBranchDiffData?.baseRef ?? branchBaseRef) : null,
+          ...repoParam,
         } as Parameters<typeof window.electronAPI.gitReview.imagePreview>[0])
         .catch((err) => {
           if (isReviewRemoteOversizeError(err))
@@ -697,6 +861,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       currentBranchDiffData?.baseRef,
       deviceLinkDeviceId,
       effectiveCommitOid,
+      repoParam,
       sessionId,
       t,
       trimPreviewDiff,
@@ -712,6 +877,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           commitOid: diff.source === 'commit' ? effectiveCommitOid : null,
           branchBaseRef:
             diff.source === 'branch' ? (currentBranchDiffData?.baseRef ?? branchBaseRef) : null,
+          ...repoParam,
         } as Parameters<typeof window.electronAPI.gitReview.markdownPreview>[0])
         .catch((err) => {
           if (isReviewRemoteOversizeError(err))
@@ -724,6 +890,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       currentBranchDiffData?.baseRef,
       deviceLinkDeviceId,
       effectiveCommitOid,
+      repoParam,
       sessionId,
       t,
       trimPreviewDiff,
@@ -736,13 +903,13 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   const openReviewFile = useCallback(
     (diff: FileDiff) => {
       if (!sessionId) return;
-      void window.electronAPI.gitReview.openFile({ sessionId, path: diff.path }).catch((err) => {
+      void window.electronAPI.gitReview.openFile({ sessionId, path: diff.path, ...repoParam }).catch((err) => {
         const message =
           extractIpcError(err)?.message ?? (err instanceof Error ? err.message : String(err));
         toast.error(t('rightSidebar.review.openFileFailed', { error: message }));
       });
     },
-    [sessionId, t],
+    [repoParam, sessionId, t],
   );
   const openFileHandler =
     !svn && capabilities.canOpenFile && shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)
@@ -863,17 +1030,122 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   const clearOperationNotice = useCallback(() => {
     setOperationError(null);
+    setCommitFailure(null);
     setOperationSummary(null);
   }, []);
 
   useClearReviewOperationNoticeOnSourceChange(source, clearOperationNotice);
 
+  const previousTargetScopeRef = useRef<string>(
+    JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation, sessionId, ctx.workdir, effectiveRepoPath]),
+  );
+  useEffect(() => {
+    const nextScope = JSON.stringify([
+      dataOwner.dataOwnerId,
+      dataOwner.generation,
+      sessionId,
+      ctx.workdir,
+      effectiveRepoPath,
+    ]);
+    if (previousTargetScopeRef.current === nextScope) return;
+    previousTargetScopeRef.current = nextScope;
+    setPendingKey(null);
+    clearOperationNotice();
+  }, [
+    clearOperationNotice,
+    ctx.workdir,
+    dataOwner.dataOwnerId,
+    dataOwner.generation,
+    effectiveRepoPath,
+    sessionId,
+  ]);
+
+  const lastTrackedRepoRef = useRef<{
+    key: string;
+    ready: boolean;
+    repoPath: string | null;
+    autoName: string | null;
+    repoRoot: string | null;
+  }>({
+    key: taskRepoKey,
+    ready: false,
+    repoPath: null,
+    autoName: null,
+    repoRoot: null,
+  });
+  useEffect(() => {
+    const currentAutoName =
+      reposState.data?.eligible ? (reposState.data.activeAutoRepo?.name ?? null) : null;
+    const currentRepoRoot = data?.scope.repoRoot ?? null;
+    const prev = lastTrackedRepoRef.current;
+    if (prev.key !== taskRepoKey) {
+      lastTrackedRepoRef.current = {
+        key: taskRepoKey,
+        ready: reposReady,
+        repoPath: reposReady ? effectiveRepoPath : null,
+        autoName: reposReady ? currentAutoName : null,
+        repoRoot: reposReady ? currentRepoRoot : null,
+      };
+      return;
+    }
+    if (!reposReady) return;
+    if (!prev.ready) {
+      lastTrackedRepoRef.current = {
+        key: taskRepoKey,
+        ready: true,
+        repoPath: effectiveRepoPath,
+        autoName: currentAutoName,
+        repoRoot: currentRepoRoot,
+      };
+      return;
+    }
+    const repoSwitched =
+      prev.repoPath !== effectiveRepoPath ||
+      (prev.autoName !== null && currentAutoName !== null && prev.autoName !== currentAutoName) ||
+      (prev.repoRoot !== null && currentRepoRoot !== null && prev.repoRoot !== currentRepoRoot);
+    lastTrackedRepoRef.current = {
+      key: taskRepoKey,
+      ready: true,
+      repoPath: effectiveRepoPath,
+      autoName: currentAutoName,
+      repoRoot: repoSwitched ? currentRepoRoot : (currentRepoRoot ?? prev.repoRoot),
+    };
+    if (!repoSwitched) return;
+    clearOperationNotice();
+    if (
+      state.branchBaseRef !== null ||
+      (descriptor.kind === 'branch' && descriptor.baseRef !== null) ||
+      descriptor.kind === 'commit'
+    ) {
+      ctx.patchState(repoSwitchResetPatch(descriptor));
+    }
+  }, [
+    clearOperationNotice,
+    ctx,
+    data?.scope.repoRoot,
+    descriptor,
+    effectiveRepoPath,
+    reposReady,
+    reposState.data,
+    state.branchBaseRef,
+    taskRepoKey,
+  ]);
+
   const refreshAll = useCallback(() => {
     clearOperationNotice();
+    if (reposDiscoveryEnabled) reposState.refresh();
     sourceState.refresh();
     commitsState.refresh();
     if (currentCapped) cappedFileDiffState.refresh();
-  }, [cappedFileDiffState, clearOperationNotice, commitsState, currentCapped, sourceState]);
+  }, [
+    cappedFileDiffState,
+    clearOperationNotice,
+    commitsState,
+    currentCapped,
+    reposDiscoveryEnabled,
+    reposState,
+    sourceState,
+  ]);
 
   const messageFromOperationError = useCallback(
     (err: unknown): string => {
@@ -889,45 +1161,142 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     [t],
   );
 
+  const latestWriteScopeRef = useRef({
+    sessionId,
+    repoPath: effectiveRepoPath,
+    repoRoot: data?.scope.repoRoot ?? null,
+    workdir: ctx.workdir,
+  });
+  latestWriteScopeRef.current = {
+    sessionId,
+    repoPath: effectiveRepoPath,
+    repoRoot: data?.scope.repoRoot ?? null,
+    workdir: ctx.workdir,
+  };
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
+  const isWriteScopeStillCurrent = useCallback(
+    (
+      capturedSessionId: string | null,
+      capturedRepoPath: string | null,
+      capturedRepoRoot: string | null,
+      capturedWorkdir: string,
+      capturedOwner: ReturnType<typeof getDataOwnerGeneration>,
+    ): boolean => {
+      const latest = latestWriteScopeRef.current;
+      const ownerNow = getDataOwnerGeneration();
+      return (
+        latest.sessionId === capturedSessionId &&
+        latest.repoPath === capturedRepoPath &&
+        (capturedRepoRoot === null ||
+          latest.repoRoot === null ||
+          latest.repoRoot === capturedRepoRoot) &&
+        latest.workdir === capturedWorkdir &&
+        ownerNow.generation === capturedOwner.generation &&
+        ownerNow.dataOwnerId === capturedOwner.dataOwnerId
+      );
+    },
+    [],
+  );
+
   const runWrite = useCallback(
     async (
       key: string,
-      exec: () => Promise<void>,
+      exec: (isCurrent: () => boolean) => Promise<void>,
       decorateError?: (message: string, err: unknown) => string,
+      shouldToastBackgroundError?: () => boolean,
     ): Promise<boolean> => {
+      const capturedSessionId = sessionId;
+      const capturedRepoPath = effectiveRepoPath;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const startedOwner = getDataOwnerGeneration();
+      const isTargetCurrent = () =>
+        mountedRef.current &&
+        isWriteScopeStillCurrent(
+          capturedSessionId,
+          capturedRepoPath,
+          capturedRepoRoot,
+          capturedWorkdir,
+          startedOwner,
+        );
       setPendingKey(key);
       clearOperationNotice();
       try {
-        await exec();
-        return true;
+        await exec(isTargetCurrent);
+        return isTargetCurrent();
       } catch (err) {
+        if (!isDataOwnerGenerationCurrent(startedOwner)) return false;
+        const targetCurrent = isTargetCurrent();
+        if (!targetCurrent && shouldToastBackgroundError?.() === false) return false;
         const message = messageFromOperationError(err);
-        setOperationError(decorateError ? decorateError(message, err) : message);
+        const decorated = decorateError ? decorateError(message, err) : message;
+        if (!targetCurrent) {
+          toast.error(decorated);
+          return false;
+        }
+        setOperationError(decorated);
         refresh();
         return false;
       } finally {
-        setPendingKey(null);
+        if (isTargetCurrent()) setPendingKey(null);
       }
     },
-    [clearOperationNotice, messageFromOperationError, refresh],
+    [
+      clearOperationNotice,
+      ctx.workdir,
+      data?.scope.repoRoot,
+      effectiveRepoPath,
+      isWriteScopeStillCurrent,
+      messageFromOperationError,
+      refresh,
+      sessionId,
+    ],
   );
   const updateReviewDataFromWrite = useCallback(
-    (nextData: typeof data) => {
+    (nextData: typeof data, targetRepoPath: string | null = effectiveRepoPath) => {
       if (!nextData) return;
       setReviewWriteVersion((version) => version + 1);
+      if (reposState.data?.eligible) {
+        if (targetRepoPath) {
+          const nextRepos = reposState.data.repos.map((repo) =>
+            repo.relativePath === targetRepoPath
+              ? {
+                  ...repo,
+                  branch: nextData.scope.branch,
+                  isDetached: nextData.scope.isDetached,
+                  changedFiles: nextData.summary.totalFiles,
+                }
+              : repo,
+          );
+          reposState.setData({ ...reposState.data, repos: nextRepos });
+        } else if (reposState.data.activeAutoRepo) {
+          reposState.setData({
+            ...reposState.data,
+            activeAutoRepo: {
+              ...reposState.data.activeAutoRepo,
+              branch: nextData.scope.branch,
+              isDetached: nextData.scope.isDetached,
+              changedFiles: nextData.summary.totalFiles,
+            },
+          });
+        }
+      }
       if (hideWhitespace) {
         refresh();
         return;
       }
       setReviewData(nextData);
     },
-    [hideWhitespace, refresh, setReviewData],
+    [effectiveRepoPath, hideWhitespace, refresh, reposState, setReviewData],
   );
 
   const runStageOperation = useCallback(
     (action: ReviewToggleAction, targets: ReviewFileTarget[], key: string) => {
       if (!sessionId || targets.length === 0) return;
-      void runWrite(key, async () => {
+      const capturedRepoPath = effectiveRepoPath;
+      void runWrite(key, async (isCurrent) => {
         const api =
           action === 'stage'
             ? targets.length === 1
@@ -936,28 +1305,41 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             : targets.length === 1
               ? window.electronAPI.gitReview.unstageFile
               : window.electronAPI.gitReview.unstageAll;
-        const result = await api({ sessionId, targets });
-        updateReviewDataFromWrite(result.data);
+        const result = await api({
+          sessionId,
+          targets,
+          ...(capturedRepoPath ? { repoPath: capturedRepoPath } : {}),
+        });
+        if (!isCurrent()) return;
+        updateReviewDataFromWrite(result.data, capturedRepoPath);
         setOperationSummary(result.operation);
       });
     },
-    [runWrite, sessionId, updateReviewDataFromWrite],
+    [effectiveRepoPath, runWrite, sessionId, updateReviewDataFromWrite],
   );
 
   const runHunkOperation = useCallback(
     (action: ReviewToggleAction, diff: FileDiff, hunkIndex: number) => {
       if (!sessionId) return;
-      void runWrite(`${action}:hunk:${diff.id}:${hunkIndex}`, async () => {
+      const capturedRepoPath = effectiveRepoPath;
+      void runWrite(`${action}:hunk:${diff.id}:${hunkIndex}`, async (isCurrent) => {
         const api =
           action === 'stage'
             ? window.electronAPI.gitReview.stageHunk
             : window.electronAPI.gitReview.unstageHunk;
-        const result = await api({ sessionId, diff, hunkIndex, ignoreWhitespace: hideWhitespace });
-        updateReviewDataFromWrite(result.data);
+        const result = await api({
+          sessionId,
+          diff,
+          hunkIndex,
+          ignoreWhitespace: hideWhitespace,
+          ...(capturedRepoPath ? { repoPath: capturedRepoPath } : {}),
+        });
+        if (!isCurrent()) return;
+        updateReviewDataFromWrite(result.data, capturedRepoPath);
         setOperationSummary(result.operation);
       });
     },
-    [hideWhitespace, runWrite, sessionId, updateReviewDataFromWrite],
+    [effectiveRepoPath, hideWhitespace, runWrite, sessionId, updateReviewDataFromWrite],
   );
 
   const confirmDiscard = useCallback(
@@ -979,198 +1361,375 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     [confirm, t],
   );
 
+  const isDiscardScopeStillCurrent = useCallback(
+    (
+      capturedSessionId: string,
+      capturedRepoPath: string | null,
+      capturedRepoRoot: string | null,
+      capturedWorkdir: string,
+      capturedOwner: ReturnType<typeof getDataOwnerGeneration>,
+    ): boolean =>
+      isWriteScopeStillCurrent(
+        capturedSessionId,
+        capturedRepoPath,
+        capturedRepoRoot,
+        capturedWorkdir,
+        capturedOwner,
+      ),
+    [isWriteScopeStillCurrent],
+  );
+
   const runDiscardFileOperation = useCallback(
     (diff: FileDiff) => {
       if (!sessionId) return;
+      const capturedSessionId = sessionId;
+      const capturedRepoPath = effectiveRepoPath;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const capturedOwner = getDataOwnerGeneration();
+      const capturedHideWhitespace = hideWhitespace;
+      const capturedTarget = discardTargetFromDiff(diff);
       void (async () => {
         if (!(await confirmDiscard('file', [diff]))) return;
-        await runWrite(`discard:file:${diff.id}`, async () => {
+        if (
+          !isDiscardScopeStillCurrent(
+            capturedSessionId,
+            capturedRepoPath,
+            capturedRepoRoot,
+            capturedWorkdir,
+            capturedOwner,
+          )
+        ) {
+          if (
+            latestWriteScopeRef.current.sessionId === capturedSessionId &&
+            latestWriteScopeRef.current.repoPath === capturedRepoPath &&
+            getDataOwnerGeneration().generation === capturedOwner.generation
+          ) {
+            setOperationError(t('rightSidebar.review.staleDiff'));
+            setOperationSummary(null);
+            refreshRef.current();
+          }
+          return;
+        }
+        await runWrite(`discard:file:${diff.id}`, async (isCurrent) => {
           const result = await window.electronAPI.gitReview.discardFile({
-            sessionId,
-            targets: [targetFromDiff(diff)],
+            sessionId: capturedSessionId,
+            targets: [capturedTarget],
+            expectedRepoRoot: capturedRepoRoot,
+            ignoreWhitespace: capturedHideWhitespace,
+            ...(capturedRepoPath ? { repoPath: capturedRepoPath } : {}),
           });
-          updateReviewDataFromWrite(result.data);
+          if (!isCurrent()) return;
+          updateReviewDataFromWrite(result.data, capturedRepoPath);
           setOperationSummary(result.operation);
         });
       })();
     },
-    [confirmDiscard, runWrite, sessionId, updateReviewDataFromWrite],
+    [
+      confirmDiscard,
+      ctx.workdir,
+      data?.scope.repoRoot,
+      effectiveRepoPath,
+      hideWhitespace,
+      isDiscardScopeStillCurrent,
+      refresh,
+      runWrite,
+      sessionId,
+      t,
+      updateReviewDataFromWrite,
+    ],
   );
 
   const runDiscardHunkOperation = useCallback(
     (diff: FileDiff, hunkIndex: number) => {
       if (!sessionId) return;
+      const capturedSessionId = sessionId;
+      const capturedRepoPath = effectiveRepoPath;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const capturedOwner = getDataOwnerGeneration();
+      const capturedHideWhitespace = hideWhitespace;
       void (async () => {
         if (!(await confirmDiscard('hunk', [diff]))) return;
-        await runWrite(`discard:hunk:${diff.id}:${hunkIndex}`, async () => {
+        if (
+          !isDiscardScopeStillCurrent(
+            capturedSessionId,
+            capturedRepoPath,
+            capturedRepoRoot,
+            capturedWorkdir,
+            capturedOwner,
+          )
+        ) {
+          if (
+            latestWriteScopeRef.current.sessionId === capturedSessionId &&
+            latestWriteScopeRef.current.repoPath === capturedRepoPath &&
+            getDataOwnerGeneration().generation === capturedOwner.generation
+          ) {
+            setOperationError(t('rightSidebar.review.staleDiff'));
+            setOperationSummary(null);
+            refreshRef.current();
+          }
+          return;
+        }
+        await runWrite(`discard:hunk:${diff.id}:${hunkIndex}`, async (isCurrent) => {
           const result = await window.electronAPI.gitReview.discardHunk({
-            sessionId,
+            sessionId: capturedSessionId,
             diff,
             hunkIndex,
-            ignoreWhitespace: hideWhitespace,
+            ignoreWhitespace: capturedHideWhitespace,
+            ...(capturedRepoPath ? { repoPath: capturedRepoPath } : {}),
           });
-          updateReviewDataFromWrite(result.data);
+          if (!isCurrent()) return;
+          updateReviewDataFromWrite(result.data, capturedRepoPath);
           setOperationSummary(result.operation);
         });
       })();
     },
-    [confirmDiscard, hideWhitespace, runWrite, sessionId, updateReviewDataFromWrite],
+    [
+      confirmDiscard,
+      ctx.workdir,
+      data?.scope.repoRoot,
+      effectiveRepoPath,
+      hideWhitespace,
+      isDiscardScopeStillCurrent,
+      refresh,
+      runWrite,
+      sessionId,
+      t,
+      updateReviewDataFromWrite,
+    ],
   );
 
   const runDiscardSectionOperation = useCallback(
     (diffsToDiscard: FileDiff[], key: string) => {
       if (!sessionId || diffsToDiscard.length === 0) return;
+      const capturedSessionId = sessionId;
+      const capturedRepoPath = effectiveRepoPath;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const capturedOwner = getDataOwnerGeneration();
+      const capturedHideWhitespace = hideWhitespace;
+      const capturedTargets = diffsToDiscard.map(discardTargetFromDiff);
       void (async () => {
         if (!(await confirmDiscard('section', diffsToDiscard))) return;
-        await runWrite(key, async () => {
+        if (
+          !isDiscardScopeStillCurrent(
+            capturedSessionId,
+            capturedRepoPath,
+            capturedRepoRoot,
+            capturedWorkdir,
+            capturedOwner,
+          )
+        ) {
+          if (
+            latestWriteScopeRef.current.sessionId === capturedSessionId &&
+            latestWriteScopeRef.current.repoPath === capturedRepoPath &&
+            getDataOwnerGeneration().generation === capturedOwner.generation
+          ) {
+            setOperationError(t('rightSidebar.review.staleDiff'));
+            setOperationSummary(null);
+            refreshRef.current();
+          }
+          return;
+        }
+        await runWrite(key, async (isCurrent) => {
           const result = await window.electronAPI.gitReview.discardAll({
-            sessionId,
-            targets: diffsToDiscard.map(targetFromDiff),
+            sessionId: capturedSessionId,
+            targets: capturedTargets,
+            expectedRepoRoot: capturedRepoRoot,
+            ignoreWhitespace: capturedHideWhitespace,
+            ...(capturedRepoPath ? { repoPath: capturedRepoPath } : {}),
           });
-          updateReviewDataFromWrite(result.data);
+          if (!isCurrent()) return;
+          updateReviewDataFromWrite(result.data, capturedRepoPath);
           setOperationSummary(result.operation);
         });
       })();
     },
-    [confirmDiscard, runWrite, sessionId, updateReviewDataFromWrite],
+    [
+      confirmDiscard,
+      ctx.workdir,
+      data?.scope.repoRoot,
+      effectiveRepoPath,
+      hideWhitespace,
+      isDiscardScopeStillCurrent,
+      refresh,
+      runWrite,
+      sessionId,
+      t,
+      updateReviewDataFromWrite,
+    ],
   );
 
   const applyPushResult = useCallback(
-    (result: ReviewPushResult) => {
-      updateReviewDataFromWrite(result.data);
+    (
+      result: ReviewPushResult,
+      shouldUpdateView: boolean,
+      targetRepoPath: string | null = effectiveRepoPath,
+    ) => {
+      if (shouldUpdateView) updateReviewDataFromWrite(result.data, targetRepoPath);
       return result;
     },
-    [updateReviewDataFromWrite],
+    [effectiveRepoPath, updateReviewDataFromWrite],
   );
 
-  const runPushFlow = useCallback(async () => {
-    if (!sessionId) return;
-    const result = applyPushResult(await window.electronAPI.gitReview.push({ sessionId }));
-    if (result.kind !== 'needs-force') {
-      toast.success(t('rightSidebar.review.push.successToast'));
-      return;
-    }
-
-    const runForcePush = async (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+  const runPushFlow = useCallback(
+    async (
+      targetSessionId: string,
+      targetOwner: DataOwnerGeneration,
+      targetRepoPath: string | null,
+      isViewCurrent: () => boolean,
     ) => {
-      const forceResult = applyPushResult(
-        await window.electronAPI.gitReview.push({
-          sessionId,
+      const isOwnerCurrent = () => isDataOwnerGenerationCurrent(targetOwner);
+      const pushRepoParam = targetRepoPath ? { repoPath: targetRepoPath } : {};
+      if (!isOwnerCurrent()) return;
+      const initialPush = await window.electronAPI.gitReview.push({
+        sessionId: targetSessionId,
+        ...pushRepoParam,
+      });
+      if (!isOwnerCurrent()) return;
+      const result = applyPushResult(initialPush, isViewCurrent(), targetRepoPath);
+      if (result.kind !== 'needs-force') {
+        toast.success(t('rightSidebar.review.push.successToast'));
+        return;
+      }
+
+      const runForcePush = async (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        if (!isOwnerCurrent()) return;
+        const rawForceResult = await window.electronAPI.gitReview.push({
+          sessionId: targetSessionId,
           confirmForce: {
             remoteRef: needsForce.remoteRef,
             expectedOid: needsForce.remoteOid,
           },
-        }),
-      );
-      if (forceResult.kind === 'needs-force') {
-        throw new Error(t('rightSidebar.review.push.forceStillRejected'));
-      }
-      toast.success(t('rightSidebar.review.push.successToast'));
-    };
-
-    const askAgentToResolve = (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
-    ) => {
-      const draftKey = composerDraftKeyForRightSidebarSession(sessionId);
-      const branchName =
-        needsForce.branch ??
-        needsForce.data.scope.branch ??
-        needsForce.remoteRef.replace(/^refs\/heads\//, '');
-      const remoteDisplay =
-        needsForce.upstream ??
-        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const prompt = buildBranchConflictResolvePrompt(t, {
-        branch: branchName,
-        remoteRef: remoteDisplay,
-        ahead: needsForce.ahead,
-        behind: needsForce.behind,
-        dirtyFiles: needsForce.dirty ? needsForce.data.summary.totalFiles : 0,
-        conflictFiles: needsForce.conflictFiles,
-        pushAfterSync: true,
-      });
-      const existing = getDraft(draftKey);
-      clearComposerVoiceDictation(draftKey);
-      saveDraft(draftKey, {
-        ...existing,
-        text: plainTextToTiptapDoc(prompt),
-        attachments: existing?.attachments ?? [],
-      });
-      toast.info(t('rightSidebar.review.push.agentPromptFilled'));
-    };
-
-    const promptConflictOptions = async (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
-    ) => {
-      const remoteDisplay =
-        needsForce.upstream ??
-        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const description =
-        needsForce.conflictFiles && needsForce.conflictFiles.length > 0
-          ? t('rightSidebar.review.push.divergedConflictDesc', {
-              count: needsForce.behind,
-              remoteRef: remoteDisplay,
-              files: formatConflictFilesSummary(needsForce.conflictFiles),
-            })
-          : needsForce.dirty
-            ? t('rightSidebar.review.push.divergedDirtyDesc', {
-                count: needsForce.behind,
-                remoteRef: remoteDisplay,
-              })
-            : t('rightSidebar.review.push.divergedGeneralDesc', {
-                count: needsForce.behind,
-                remoteRef: remoteDisplay,
-              });
-      const choice = await confirmThree({
-        title: t('rightSidebar.review.push.divergedTitle'),
-        description,
-        confirmText: t('rightSidebar.review.push.askAgentSyncConfirm'),
-        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
-        cancelText: t('rightSidebar.review.push.forceCancel'),
-        maxWidth: 440,
-        autoFocusConfirm: true,
-      });
-      if (choice === 'confirm') {
-        askAgentToResolve(needsForce);
-      } else if (choice === 'tertiary') {
-        await runForcePush(needsForce);
-      }
-    };
-
-    if (result.canSyncCleanly) {
-      const remoteDisplay =
-        result.upstream ?? `${result.remote}/${result.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const choice = await confirmThree({
-        title: t('rightSidebar.review.push.divergedTitle'),
-        description: t('rightSidebar.review.push.syncCleanDesc', {
-          count: result.behind,
-          remoteRef: remoteDisplay,
-        }),
-        confirmText: t('rightSidebar.review.push.syncAndPushConfirm'),
-        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
-        cancelText: t('rightSidebar.review.push.forceCancel'),
-        autoFocusConfirm: true,
-      });
-      if (choice === 'confirm') {
-        const syncedResult = applyPushResult(
-          await window.electronAPI.gitReview.push({
-            sessionId,
-            syncBeforePush: true,
-          }),
-        );
-        if (syncedResult.kind === 'needs-force') {
-          await promptConflictOptions(syncedResult);
-          return;
+          ...pushRepoParam,
+        });
+        if (!isOwnerCurrent()) return;
+        const forceResult = applyPushResult(rawForceResult, isViewCurrent(), targetRepoPath);
+        if (forceResult.kind === 'needs-force') {
+          throw new Error(t('rightSidebar.review.push.forceStillRejected'));
         }
-        toast.success(t('rightSidebar.review.push.syncedAndPushedToast'));
-      } else if (choice === 'tertiary') {
-        await runForcePush(result);
-      }
-      return;
-    }
+        toast.success(t('rightSidebar.review.push.successToast'));
+      };
 
-    await promptConflictOptions(result);
-  }, [applyPushResult, confirmThree, sessionId, t]);
+      const askAgentToResolve = (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        if (!isOwnerCurrent()) return;
+        const draftKey = composerDraftKeyForRightSidebarSession(targetSessionId);
+        const branchName =
+          needsForce.branch ??
+          needsForce.data.scope.branch ??
+          needsForce.remoteRef.replace(/^refs\/heads\//, '');
+        const remoteDisplay =
+          needsForce.upstream ??
+          `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const prompt = buildBranchConflictResolvePrompt(t, {
+          branch: branchName,
+          remoteRef: remoteDisplay,
+          ...(targetRepoPath
+            ? { repoPath: needsForce.data.scope.repoRoot ?? targetRepoPath }
+            : {}),
+          ahead: needsForce.ahead,
+          behind: needsForce.behind,
+          dirtyFiles: needsForce.dirty ? needsForce.data.summary.totalFiles : 0,
+          conflictFiles: needsForce.conflictFiles,
+          pushAfterSync: true,
+        });
+        flushDraft(draftKey);
+        const existing = getDraft(draftKey);
+        const promptDocument = plainTextToTiptapDoc(prompt);
+        const promptBlocks = promptDocument.content ?? [];
+        const existingBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+        if (existingBlocks.length === 0) clearComposerVoiceDictation(draftKey);
+        if (JSON.stringify(existingBlocks.slice(0, promptBlocks.length)) === JSON.stringify(promptBlocks)) return;
+        saveDraft(draftKey, {
+          ...existing,
+          text: { ...promptDocument, content: [...promptBlocks, ...existingBlocks] },
+          attachments: existing?.attachments ?? [],
+        });
+        toast.info(t('rightSidebar.review.push.agentPromptFilled'));
+      };
+
+      const promptConflictOptions = async (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        const remoteDisplay =
+          needsForce.upstream ??
+          `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const description =
+          needsForce.conflictFiles && needsForce.conflictFiles.length > 0
+            ? t('rightSidebar.review.push.divergedConflictDesc', {
+                count: needsForce.behind,
+                remoteRef: remoteDisplay,
+                files: formatConflictFilesSummary(needsForce.conflictFiles),
+              })
+            : needsForce.dirty
+              ? t('rightSidebar.review.push.divergedDirtyDesc', {
+                  count: needsForce.behind,
+                  remoteRef: remoteDisplay,
+                })
+              : t('rightSidebar.review.push.divergedGeneralDesc', {
+                  count: needsForce.behind,
+                  remoteRef: remoteDisplay,
+                });
+        const choice = await confirmThree({
+          title: t('rightSidebar.review.push.divergedTitle'),
+          description,
+          confirmText: t('rightSidebar.review.push.askAgentSyncConfirm'),
+          tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+          cancelText: t('rightSidebar.review.push.forceCancel'),
+          maxWidth: 440,
+          autoFocusConfirm: true,
+        });
+        if (!isOwnerCurrent()) return;
+        if (choice === 'confirm') {
+          askAgentToResolve(needsForce);
+        } else if (choice === 'tertiary') {
+          await runForcePush(needsForce);
+        }
+      };
+
+      if (result.canSyncCleanly) {
+        const remoteDisplay =
+          result.upstream ?? `${result.remote}/${result.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const choice = await confirmThree({
+          title: t('rightSidebar.review.push.divergedTitle'),
+          description: t('rightSidebar.review.push.syncCleanDesc', {
+            count: result.behind,
+            remoteRef: remoteDisplay,
+          }),
+          confirmText: t('rightSidebar.review.push.syncAndPushConfirm'),
+          tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+          cancelText: t('rightSidebar.review.push.forceCancel'),
+          autoFocusConfirm: true,
+        });
+        if (!isOwnerCurrent()) return;
+        if (choice === 'confirm') {
+          const rawSyncedResult = await window.electronAPI.gitReview.push({
+            sessionId: targetSessionId,
+            syncBeforePush: true,
+            ...pushRepoParam,
+          });
+          if (!isOwnerCurrent()) return;
+          const syncedResult = applyPushResult(rawSyncedResult, isViewCurrent(), targetRepoPath);
+          if (syncedResult.kind === 'needs-force') {
+            await promptConflictOptions(syncedResult);
+            return;
+          }
+          toast.success(t('rightSidebar.review.push.syncedAndPushedToast'));
+        } else if (choice === 'tertiary') {
+          await runForcePush(result);
+        }
+        return;
+      }
+
+      await promptConflictOptions(result);
+    },
+    [applyPushResult, confirmThree, t],
+  );
 
   const decoratePushError = useCallback(
     (message: string, err: unknown) => {
@@ -1189,45 +1748,117 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       pushAfterCommit: boolean,
     ): Promise<ReviewCommitRunResult> => {
       if (!sessionId) return Promise.resolve({ committed: false, completed: false });
+      const targetSessionId = sessionId;
+      const targetOwner = getDataOwnerGeneration();
+      const capturedRepoPath = effectiveRepoPath;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const isTargetCurrent = () =>
+        mountedRef.current &&
+        isWriteScopeStillCurrent(
+          targetSessionId,
+          capturedRepoPath,
+          capturedRepoRoot,
+          capturedWorkdir,
+          targetOwner,
+        );
       let committed = false;
       return runWrite(
         pushAfterCommit ? 'commit-push' : 'commit',
-        async () => {
+        async (isCurrent) => {
           const result = await window.electronAPI.gitReview.commit({
-            sessionId,
+            sessionId: targetSessionId,
             message,
             includeUnstaged,
+            ...(capturedRepoPath ? { repoPath: capturedRepoPath } : {}),
           });
           committed = true;
-          updateReviewDataFromWrite(result.data);
-          if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
-          commitsState.refresh();
-          if (source === 'branch') sourceState.refresh();
-          if (pushAfterCommit) await runPushFlow();
+          if (isCurrent()) {
+            updateReviewDataFromWrite(result.data, capturedRepoPath);
+            if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
+            commitsState.refresh();
+            if (source === 'branch') sourceState.refresh();
+          }
+          if (pushAfterCommit && isDataOwnerGenerationCurrent(targetOwner)) {
+            await runPushFlow(targetSessionId, targetOwner, capturedRepoPath, isCurrent);
+          }
         },
         (messageText, err) => {
-          if (!committed) return messageText;
-          return decoratePushError(messageText, err);
+          if (committed) return decoratePushError(messageText, err);
+          if (extractIpcError(err)?.code !== 'COMMIT_FAILED') return messageText;
+          if (isTargetCurrent()) {
+            setCommitFailure({
+              output: messageText,
+              handedOff: false,
+              sessionId: targetSessionId,
+              owner: targetOwner,
+              repoPath: capturedRepoPath,
+              repoRoot: capturedRepoRoot,
+            });
+          }
+          return `${t('rightSidebar.review.commit.failedTitle')}\n${messageText}`;
         },
+        () => committed,
       ).then((completed) => ({ committed, completed }));
     },
     [
       commitsState,
+      ctx.workdir,
+      data?.scope.repoRoot,
       decoratePushError,
+      effectiveRepoPath,
+      isWriteScopeStillCurrent,
       runPushFlow,
       runWrite,
       sessionId,
       setDescriptor,
       source,
       sourceState,
+      t,
       updateReviewDataFromWrite,
     ],
   );
 
+  const activeCommitFailure =
+    commitFailure &&
+    isCommitFailureTargetCurrent(commitFailure, sessionId, dataOwner, effectiveRepoPath)
+      ? commitFailure
+      : null;
+
+  const askAgentToFixCommit = useCallback(() => {
+    if (
+      !commitFailure ||
+      commitFailure.handedOff ||
+      !isCommitFailureTargetCurrent(
+        commitFailure,
+        activeSessionIdRef.current,
+        getDataOwnerGeneration(),
+        latestWriteScopeRef.current.repoPath,
+      )
+    ) {
+      return;
+    }
+    prefillCommitFailureDraft(
+      t,
+      composerDraftKeyForRightSidebarSession(commitFailure.sessionId),
+      commitFailure.output,
+      commitFailure.repoPath ? (commitFailure.repoRoot ?? commitFailure.repoPath) : null,
+    );
+    setCommitFailure({ ...commitFailure, handedOff: true });
+    toast.info(t('rightSidebar.review.commit.agentPromptFilled'));
+  }, [commitFailure, t]);
+
   const pushCurrentBranch = useCallback(() => {
     if (!sessionId) return;
-    void runWrite('push', runPushFlow, decoratePushError);
-  }, [decoratePushError, runPushFlow, runWrite, sessionId]);
+    const targetSessionId = sessionId;
+    const targetOwner = getDataOwnerGeneration();
+    const capturedRepoPath = effectiveRepoPath;
+    void runWrite(
+      'push',
+      (isCurrent) => runPushFlow(targetSessionId, targetOwner, capturedRepoPath, isCurrent),
+      decoratePushError,
+    );
+  }, [decoratePushError, effectiveRepoPath, runPushFlow, runWrite, sessionId]);
 
   useEffect(() => {
     if (
@@ -1322,9 +1953,49 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     if (expansionAction === 'disabled') return;
     const nextDiffsExpanded = expansionAction === 'expand';
     setDiffExpansionOverrides(new Map());
-    if (sessionId) setReviewDiffsExpanded(sessionId, nextDiffsExpanded);
-    ctx.patchState({ diffsExpanded: nextDiffsExpanded });
-  }, [ctx, expansionAction, sessionId]);
+    if (sessionId) setReviewDiffsExpanded(diffExpansionKey, nextDiffsExpanded);
+    setDiffExpansionVersion((version) => version + 1);
+    if (!effectiveRepoPath) ctx.patchState({ diffsExpanded: nextDiffsExpanded });
+  }, [ctx, diffExpansionKey, effectiveRepoPath, expansionAction, sessionId]);
+  const handleSelectRepo = useCallback(
+    (nextRepoPath: string | null) => {
+      if (!sessionId || pendingKey || nextRepoPath === effectiveRepoPath) return;
+      if (nextRepoPath === null) {
+        clearSelectedReviewRepo(sessionId, ctx.workdir);
+      } else {
+        setSelectedReviewRepo(sessionId, ctx.workdir, nextRepoPath);
+      }
+      lastEffectiveRepoRef.current = {
+        key: effectiveRepoScopeKey,
+        repoPath: nextRepoPath,
+        autoRepo:
+          nextRepoPath === null && reposState.data?.eligible
+            ? (reposState.data.activeAutoRepo ?? previousEffectiveRepo?.autoRepo ?? null)
+            : null,
+      };
+      setSelectedRepoOverride({ key: taskRepoKey, repoPath: nextRepoPath });
+      setDiffExpansionOverrides(new Map());
+      setSelectedCappedFileId(null);
+      setJumpRequest(null);
+      clearOperationNotice();
+      ctx.patchState({
+        selectedRepoPath: nextRepoPath,
+        ...repoSwitchResetPatch(descriptor),
+      });
+    },
+    [
+      clearOperationNotice,
+      ctx,
+      descriptor,
+      effectiveRepoPath,
+      effectiveRepoScopeKey,
+      pendingKey,
+      previousEffectiveRepo?.autoRepo,
+      reposState.data,
+      sessionId,
+      taskRepoKey,
+    ],
+  );
   const copyGitApplyCommand = useCallback(() => {
     const availability = getGitApplyCopyAvailability(visibleDiffs, hideWhitespace, platform);
     if (!availability.canCopy) return;
@@ -1364,6 +2035,61 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     return () => observer.disconnect();
   }, [headerEl]);
 
+  const retainedMissingRepo =
+    reposDiscoveryEnabled &&
+    reposState.data?.eligible &&
+    reposState.data.truncated &&
+    effectiveRepoPath &&
+    !reposState.data.repos.some((repo) => repo.relativePath === effectiveRepoPath)
+      ? {
+          relativePath: effectiveRepoPath,
+          branch: data?.scope.branch ?? null,
+          isDetached: data?.scope.isDetached ?? false,
+          changedFiles: data ? data.summary.totalFiles : null,
+        }
+      : null;
+  const selectorRepos = reposState.data?.eligible
+    ? retainedMissingRepo
+      ? [retainedMissingRepo, ...reposState.data.repos]
+      : reposState.data.repos
+    : [];
+  const activeAutoRepo = reposState.data?.eligible
+    ? (reposState.data.activeAutoRepo ??
+      (reposState.data.truncated && effectiveRepoPath === null
+        ? (previousEffectiveRepo?.autoRepo ?? null)
+        : null))
+    : null;
+  const totalSelectableRepos = selectorRepos.length + (activeAutoRepo ? 1 : 0);
+  const repoSelectorBanner =
+    reposDiscoveryEnabled &&
+    reposState.data?.eligible &&
+    (totalSelectableRepos >= 2 || Boolean(retainedMissingRepo)) ? (
+      <ReviewRepoSelector
+        repos={selectorRepos}
+        activeAutoRepo={activeAutoRepo}
+        selectedRepoPath={effectiveRepoPath}
+        truncated={reposState.data.truncated && reposState.data.truncatedReason !== null}
+        compact={headerWidth > 0 && headerWidth < 310}
+        disabled={Boolean(pendingKey)}
+        disabledReason={
+          pendingKey ? t('rightSidebar.review.repoSelector.disabledWhileWriting') : undefined
+        }
+        onSelectRepo={handleSelectRepo}
+      />
+    ) : null;
+
+  const wrapWithRepoSelector = (content: ReactNode) =>
+    repoSelectorBanner ? (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
+        <div className="shrink-0 border-b border-[var(--border-default)] px-3 pt-2 pb-0.5">
+          {repoSelectorBanner}
+        </div>
+        {content}
+      </div>
+    ) : (
+      content
+    );
+
   if (!sessionId) {
     return (
       <CenteredState
@@ -1374,13 +2100,13 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     );
   }
 
-  if (source !== 'turn' && !data && sourceState.gitLoading) {
-    return (
+  if (source !== 'turn' && !data && (sourceState.gitLoading || (reposDiscoveryEnabled && !reposReady))) {
+    return wrapWithRepoSelector(
       <CenteredState
         icon={<Spinner icon={RefreshCw} size={24} />}
         title={t('rightSidebar.review.loadingTitle')}
         desc={t('rightSidebar.review.loadingDesc')}
-      />
+      />,
     );
   }
 
@@ -1405,14 +2131,14 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         />
       );
     }
-    return (
+    return wrapWithRepoSelector(
       <CenteredState
         icon={<AlertTriangle size={24} />}
         title={t('rightSidebar.review.errorTitle')}
         desc={reviewGitErrorText(t, errorCode, sourceState.gitError)}
         actionLabel={t('rightSidebar.review.refresh')}
-        onAction={refresh}
-      />
+        onAction={refreshAll}
+      />,
     );
   }
 
@@ -1423,14 +2149,14 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     const disabledDesc = t(`rightSidebar.review.disabled.${data.scope.disabledReason}.desc`, {
       defaultValue: data.scope.disabledMessage ?? t('rightSidebar.review.disabled.default.desc'),
     });
-    return (
+    return wrapWithRepoSelector(
       <CenteredState
         icon={<AlertTriangle size={24} />}
         title={disabledTitle}
         desc={disabledDesc}
         actionLabel={t('rightSidebar.review.refresh')}
-        onAction={refresh}
-      />
+        onAction={refreshAll}
+      />,
     );
   }
 
@@ -1462,8 +2188,30 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           : t('rightSidebar.review.moreMenu.copyGitApplyDisabledEmpty')
         : undefined;
 
+  const partialNotice =
+    !loading && !error && sourceState.isPartial && !incompleteEmpty
+      ? getTurnReviewPartialNotice(source, sourceState.partialReasons)
+      : null;
+
+  const previewScopeKey = `${sessionId ?? ''}\0${effectiveRepoPath ?? ''}\0${data?.scope.repoRoot ?? ''}`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
+      <ReviewPreviewScopeContext.Provider value={previewScopeKey}>
+      <ReviewComments
+        sessionId={crossSession ? '' : sessionId}
+        deviceId={deviceLinkDeviceId}
+        repoPath={source === 'turn' ? null : effectiveRepoPath}
+        draftScopeKey={
+          source === 'turn'
+            ? 'snapshot:turn'
+            : effectiveRepoPath
+              ? `repo:${effectiveRepoPath}`
+              : data?.scope.repoRoot
+                ? `root:${data.scope.repoRoot}`
+                : null
+        }
+      >
       <header
         ref={setHeaderEl}
         className={cn(
@@ -1471,6 +2219,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           toolbarMinimal ? 'px-2' : 'px-3',
         )}
       >
+        {repoSelectorBanner}
         <div
           className={cn('flex min-h-8 min-w-0 items-center', toolbarMinimal ? 'gap-1' : 'gap-1.5')}
         >
@@ -1571,6 +2320,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
               </>
             )}
             {!svn && <CommitOrPushDropdown
+              key={`${sessionId ?? ''}\0${effectiveRepoPath ?? ''}\0${data?.scope.repoRoot ?? ''}`}
+              draftKey={`${sessionId ?? ''}\0${effectiveRepoPath ?? ''}\0${data?.scope.repoRoot ?? ''}`}
               branchLabel={branchLabel}
               totalAdd={totalAdd}
               totalDel={totalDel}
@@ -1595,6 +2346,22 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             />}
           </div>
         </div>
+        {source === 'branch' && sessionId && !svn && !deviceLinkDeviceId &&
+          !window.electronAPI.hostClientMode && data?.scope.worktreePath && data.scope.branch &&
+          data.scope.source !== 'remote' && window.electronAPI.gitReview.previewLocalMerge &&
+          window.electronAPI.gitReview.localMerge && (
+            <LocalMerge
+              key={JSON.stringify([sessionId, effectiveRepoPath, data.scope.repoRoot, data.scope.branch])}
+              sessionId={sessionId}
+              sourceBranch={data.scope.branch}
+              candidates={branchCandidates}
+              disabled={!canWrite}
+              repoPath={effectiveRepoPath}
+              preview={window.electronAPI.gitReview.previewLocalMerge}
+              merge={window.electronAPI.gitReview.localMerge}
+              refresh={sourceState.refresh}
+            />
+          )}
         {!svn && effectiveWriteDisabledReasons.length > 0 && (
           <div className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-2.5 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
             <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
@@ -1606,14 +2373,26 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           </div>
         )}
         {(Boolean(operationError) || (operationSummary?.failed.length ?? 0) > 0) && (
-          <OperationNotice error={operationError} summary={operationSummary} />
+          <OperationNotice
+            error={operationError}
+            summary={operationSummary}
+            commitFailed={activeCommitFailure !== null}
+            onAskAgent={activeCommitFailure?.handedOff === false ? askAgentToFixCommit : undefined}
+          />
         )}
       </header>
 
-      {!loading && !error && sourceState.isPartial && (
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
-          <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
-          <span>{t('rightSidebar.review.turn.partialNotice')}</span>
+      {partialNotice && (
+        <div
+          className={cn(
+            'flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]',
+            partialNotice.isWarning ? 'bg-[var(--warning-bg-soft)]' : 'bg-[var(--surface)]',
+          )}
+        >
+          {partialNotice.isWarning && (
+            <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
+          )}
+          <span>{t(partialNotice.key)}</span>
         </div>
       )}
 
@@ -1830,21 +2609,13 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           title={t('rightSidebar.review.loadingTitle')}
           desc={t('rightSidebar.review.loadingDesc')}
         />
-      ) : source === 'last-turn' && lastTurnHydrationError ? (
-        <CenteredState
-          icon={<AlertTriangle size={24} />}
-          title={t('rightSidebar.review.errorTitle')}
-          desc={localizeReviewError(lastTurnHydrationError)}
-          actionLabel={t('rightSidebar.review.refresh')}
-          onAction={refreshAll}
-        />
-      ) : source === 'last-turn' && sourceState.rawDiffCount === 0 ? (
-        <CenteredState
-          icon={<FileDiffIcon size={24} />}
-          title={t('rightSidebar.review.lastTurnEmpty.title')}
-          desc={t('rightSidebar.review.lastTurnEmpty.desc')}
-          actionLabel={t('rightSidebar.review.lastTurnEmpty.action')}
-          onAction={() => setSource('branch')}
+      ) : source === 'last-turn' && (error || incompleteEmpty || sourceState.rawDiffCount === 0) ? (
+        <LastTurnEmptyState
+          error={localizeReviewError(error)}
+          partial={sourceState.isPartial}
+          outsideWorkspace={sourceState.lastTurnOutsideWorkspace}
+          onRefresh={refreshAll}
+          onBranch={() => setSource('branch')}
         />
       ) : !hasAnyDiff ? (
         <CenteredState
@@ -1918,6 +2689,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           }
         />
       )}
+      </ReviewComments>
+      </ReviewPreviewScopeContext.Provider>
     </div>
   );
 }
@@ -1988,7 +2761,29 @@ function getPushControlState({
   };
 }
 
+const MAX_RETAINED_COMMIT_DRAFTS = 64;
+const commitDraftByScope = new Map<string, { message: string; includeUnstaged: boolean }>();
+
+subscribeDataOwnerGeneration(() => {
+  commitDraftByScope.clear();
+});
+
+function saveCommitDraft(key: string, message: string, includeUnstaged: boolean): void {
+  if (!message && !includeUnstaged) {
+    commitDraftByScope.delete(key);
+    return;
+  }
+  commitDraftByScope.delete(key);
+  commitDraftByScope.set(key, { message, includeUnstaged });
+  while (commitDraftByScope.size > MAX_RETAINED_COMMIT_DRAFTS) {
+    const oldest = commitDraftByScope.keys().next().value;
+    if (oldest === undefined) break;
+    commitDraftByScope.delete(oldest);
+  }
+}
+
 function CommitOrPushDropdown({
+  draftKey,
   branchLabel,
   totalAdd,
   totalDel,
@@ -2002,6 +2797,7 @@ function CommitOrPushDropdown({
   platform,
   onCommit,
 }: {
+  draftKey: string;
   branchLabel: string;
   totalAdd: number;
   totalDel: number;
@@ -2021,8 +2817,27 @@ function CommitOrPushDropdown({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [message, setMessage] = useState('');
-  const [includeUnstaged, setIncludeUnstaged] = useState(false);
+  const [message, setMessageState] = useState(() => commitDraftByScope.get(draftKey)?.message ?? '');
+  const [includeUnstaged, setIncludeUnstagedState] = useState(
+    () => commitDraftByScope.get(draftKey)?.includeUnstaged ?? false,
+  );
+  const setMessage = useCallback(
+    (next: string) => {
+      setMessageState(next);
+      saveCommitDraft(draftKey, next, includeUnstaged);
+    },
+    [draftKey, includeUnstaged],
+  );
+  const setIncludeUnstaged = useCallback(
+    (updater: (current: boolean) => boolean) => {
+      setIncludeUnstagedState((current) => {
+        const next = updater(current);
+        saveCommitDraft(draftKey, message, next);
+        return next;
+      });
+    },
+    [draftKey, message],
+  );
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const writeDisabledTooltip = writeDisabledText
     ? t('rightSidebar.review.topAction.disabledWriteGateWithReasons', {
@@ -2269,7 +3084,7 @@ function CommitDropdownAction({
   );
 }
 
-function FileJumpPopover({
+export function FileJumpPopover({
   diffs,
   onSelectFile,
 }: {
@@ -2316,6 +3131,7 @@ function FileJumpPopover({
   );
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         setSelectedIndex((current) => moveReviewFileJumpSelection(current, 1, results.length));
@@ -2366,6 +3182,9 @@ function FileJumpPopover({
       <PopoverContent
         align="end"
         sideOffset={6}
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           requestAnimationFrame(() => inputRef.current?.focus());
@@ -3054,37 +3873,93 @@ export function lastTurnDiscardableDiffs(diffs: readonly FileDiff[]): FileDiff[]
   return [];
 }
 
-function OperationNotice({
+export interface ReviewCommitFailureState {
+  readonly output: string;
+  readonly handedOff: boolean;
+  readonly sessionId: string;
+  readonly owner: DataOwnerGeneration;
+  readonly repoPath?: string | null;
+  readonly repoRoot?: string | null;
+}
+
+export function isCommitFailureTargetCurrent(
+  target: Pick<ReviewCommitFailureState, 'sessionId' | 'owner' | 'repoPath'>,
+  currentSessionId: string | null,
+  currentOwner: DataOwnerGeneration,
+  currentRepoPath?: string | null,
+): boolean {
+  return (
+    currentSessionId !== null &&
+    target.sessionId === currentSessionId &&
+    target.owner.dataOwnerId === currentOwner.dataOwnerId &&
+    target.owner.generation === currentOwner.generation &&
+    (currentRepoPath === undefined || (target.repoPath ?? null) === currentRepoPath)
+  );
+}
+
+const INLINE_ERROR_DETAIL_MAX_LINES = 3;
+
+export function OperationNotice({
   error,
   summary,
+  commitFailed = false,
+  onAskAgent,
 }: {
   error: string | null;
   summary: ReviewStageOperationSummary | null;
+  commitFailed?: boolean;
+  onAskAgent?: () => void;
 }) {
   const { t } = useTranslation();
   const failed = summary?.failed ?? [];
   const errorLines = error ? error.split(/\r?\n/) : [];
   const errorTitle = errorLines[0] ?? null;
-  const errorDetails = errorLines.slice(1).join('\n').trim();
+  const rawDetails = errorLines.slice(1).join('\n').trim();
+  const inlineDetails = useMemo(() => {
+    const condensed = commitFailed ? condenseCommitFailureOutput(rawDetails) : '';
+    return condensed.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES ? condensed : '';
+  }, [commitFailed, rawDetails]);
+  const shownInFull =
+    inlineDetails !== '' && rawDetails.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES;
+  const errorDetails = shownInFull ? '' : rawDetails;
   if (!error && failed.length === 0) return null;
+  const allFailedStale =
+    !errorTitle &&
+    (summary?.succeeded.length ?? 0) === 0 &&
+    failed.length > 0 &&
+    failed.every((item) => isStaleReviewStageError(item.error));
+  const formatFailedItem = ({ path, error, stderr }: ReviewStageOperationSummary['failed'][number]) => {
+    if (isStaleReviewStageError(error)) {
+      return `${path}: ${t('rightSidebar.review.staleDiff')}`;
+    }
+    const diagnostic = stderr?.trim();
+    const reason = diagnostic && !error.includes(diagnostic) ? `${error} (${diagnostic})` : error;
+    return `${path}: ${reason}`.replace(/\r?\n/g, ' ');
+  };
+  const failedDetailText = allFailedStale
+    ? failed.map((item) => item.path).join('\n')
+    : failed.map(formatFailedItem).join('\n');
   return (
     <ErrorNotice
       className="mt-2"
       message={
         errorTitle ??
-        t('rightSidebar.review.actions.partialFailure', {
-          succeeded: summary?.succeeded.length ?? 0,
-          failed: failed.length,
-        })
+        (allFailedStale
+          ? t('rightSidebar.review.staleDiff')
+          : t('rightSidebar.review.actions.partialFailure', {
+              succeeded: summary?.succeeded.length ?? 0,
+              failed: failed.length,
+            }))
       }
-      details={
-        [
-          errorDetails,
-          failed.length > 0 ? `${failed[0].path}: ${failed[0].stderr || failed[0].error}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n') || undefined
+      description={inlineDetails || undefined}
+      actions={
+        onAskAgent && (
+          <Button size="sm" compact type="button" onClick={onAskAgent}>
+            {t('rightSidebar.review.commit.askAgentFix')}
+          </Button>
+        )
       }
+      details={[errorDetails, failedDetailText].filter(Boolean).join('\n') || undefined}
     />
   );
 }
@@ -4379,7 +5254,7 @@ export function BranchBaseDropdown({
     options: {
       current: (rows) => rows.find((row) => row.hasAttribute('data-menu-current')),
       currentAttributes: ['data-menu-current'],
-      keyboardSource: inputRef.current ?? undefined,
+      keyboardSource: () => inputRef.current,
     },
   });
   const normalizedQuery = query.trim().toLowerCase();
@@ -4551,6 +5426,56 @@ function branchWarningText(
     default:
       return warning.message;
   }
+}
+
+export function getTurnReviewPartialNotice(
+  source: ReviewSource | 'turn',
+  reasons: readonly TurnChangeIncompleteReason[],
+): {
+  key: 'chat.turnChanges.partial' | 'chat.turnChanges.outsideWorkingDirectory' | 'rightSidebar.review.turn.partialNotice';
+  isWarning: boolean;
+} {
+  if (source === 'last-turn') {
+    return { key: 'chat.turnChanges.partial', isWarning: true };
+  }
+  const isWarning = hasTurnChangeCaptureFailure(reasons);
+  if (reasons.includes('opaque-tool')) {
+    return { key: 'rightSidebar.review.turn.partialNotice', isWarning };
+  }
+  if (reasons.includes('outside-workspace') && !isWarning) {
+    return { key: 'chat.turnChanges.outsideWorkingDirectory', isWarning: false };
+  }
+  return { key: 'chat.turnChanges.partial', isWarning };
+}
+
+export function LastTurnEmptyState({
+  error, partial, outsideWorkspace = false, onRefresh, onBranch,
+}: {
+  error: string | null;
+  partial: boolean;
+  outsideWorkspace?: boolean;
+  onRefresh: () => void;
+  onBranch: () => void;
+}) {
+  const { t } = useTranslation();
+  const retry = Boolean(error) || partial;
+  return (
+    <CenteredState
+      icon={retry ? <AlertTriangle size={24} /> : <FileDiffIcon size={24} />}
+      title={t(retry ? 'rightSidebar.review.source.lastTurn' : 'rightSidebar.review.lastTurnEmpty.title')}
+      desc={
+        error || t(
+          partial
+            ? 'rightSidebar.review.errorTitle'
+            : outsideWorkspace
+              ? 'chat.turnChanges.outsideWorkingDirectory'
+              : 'rightSidebar.review.lastTurnEmpty.desc',
+        )
+      }
+      actionLabel={t(retry ? 'rightSidebar.review.refresh' : 'rightSidebar.review.lastTurnEmpty.action')}
+      onAction={retry ? onRefresh : onBranch}
+    />
+  );
 }
 
 function CenteredState({
@@ -4846,8 +5771,10 @@ function FileRow({
         ]
       : []),
   ];
+  const onComment = useAddReviewComment();
   const plainDiffBody = (
     <PlainUnifiedDiff
+      onComment={onComment}
       diff={diff}
       viewMode={viewMode}
       wordWrap={wordWrap}

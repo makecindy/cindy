@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { BUNDLED_CATALOG, parseCatalog, presetDisplayName, sanitizePresets, sortPresetsForRegion } from '../catalog.js';
+import { providerPresetOAuthRuntimes } from '../providerPresetOAuth.js';
 import { mergeWithBundled } from '../source.js';
 import bundledProviders from '../../catalog/providers.json';
 import { buildUserProvider } from '../user-provider.js';
@@ -36,6 +37,73 @@ const VALID_PRESET = {
     'claude-code': { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'a', name: 'A' }] },
   },
 };
+
+it('keeps the Ainestra Cloud discovery preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const baseUrl = 'https://api.ainestracloud.com/v1';
+  const modelsUrl = 'https://api.ainestracloud.com/v1/models';
+  expect(merged.presets?.find(candidate => candidate.id === 'ainestra-cloud')).toMatchObject({
+    name: 'Ainestra Cloud',
+    docsUrl: 'https://docs.ainestracloud.com/clients/ide-sdk/',
+    runtimes: {
+      'claude-code': { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      codex: { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      pi: { baseUrl, modelsUrl, wireProtocol: 'openai-chat', models: [] },
+    },
+  });
+});
+
+it('keeps the TrustedRouter discovery preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const baseUrl = 'https://api.trustedrouter.com/v1';
+  const modelsUrl = 'https://api.trustedrouter.com/v1/models';
+  expect(merged.presets?.find(candidate => candidate.id === 'trustedrouter')).toMatchObject({
+    name: 'TrustedRouter',
+    docsUrl: 'https://trustedrouter.com/docs/agent-setup',
+    runtimes: {
+      'claude-code': { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      codex: { baseUrl, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+      pi: { baseUrl, modelsUrl, wireProtocol: 'openai-chat', models: [] },
+    },
+  });
+});
+
+it('uses the Voight bundled preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const origin = 'https://gateway.voight.xyz';
+  const modelsUrl = `${origin}/v1/models`;
+  const preset = merged.presets?.find(candidate => candidate.id === 'voight');
+  expect(preset?.runtimes).toEqual({
+    'claude-code': { baseUrl: origin, modelsUrl, wireProtocol: 'anthropic-messages', models: [] },
+    codex: { baseUrl: `${origin}/v1`, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+    pi: { baseUrl: `${origin}/v1`, modelsUrl, wireProtocol: 'openai-chat', models: [] },
+  });
+});
+
+it('uses the MartLLM bundled preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const origin = 'https://api.martllm.com';
+  const modelsUrl = `${origin}/v1/models`;
+  const preset = merged.presets?.find(candidate => candidate.id === 'martllm');
+  expect(preset?.runtimes).toEqual({
+    'claude-code': { baseUrl: origin, modelsUrl, wireProtocol: 'anthropic-messages', models: [] },
+    codex: { baseUrl: `${origin}/v1`, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+    pi: { baseUrl: `${origin}/v1`, modelsUrl, wireProtocol: 'openai-chat', models: [] },
+  });
+});
+
+it('uses the QuickSilver Pro preset for all three runtimes when the remote catalog omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const preset = merged.presets?.find(candidate => candidate.id === 'quicksilverpro');
+  const origin = 'https://api.quicksilverpro.io';
+  const modelsUrl = origin + '/v1/models';
+  expect(preset?.name).toBe('QuickSilver Pro');
+  expect(preset?.runtimes).toEqual({
+    'claude-code': { baseUrl: origin, modelsUrl, wireProtocol: 'anthropic-messages', models: [] },
+    codex: { baseUrl: origin + '/v1', modelsUrl, wireProtocol: 'openai-responses', models: [] },
+    pi: { baseUrl: origin + '/v1', modelsUrl, wireProtocol: 'openai-chat', models: [] },
+  });
+});
 
 describe('StepFun presets', () => {
   it.each([
@@ -630,6 +698,42 @@ describe('OpenCode bundled recommendations', () => {
 });
 
 describe('mergeWithBundled presets 兜底', () => {
+  it.each([['codex', false], ['pi', true]] as const)(
+    'applies the OpenCode Go Kimi K3 image capability for %s',
+    (agent, image) => {
+      const catalog = mergeWithBundled(minimalCatalog());
+      const preset = catalog.presets!.find(candidate => candidate.id === 'opencode-go')!;
+      const runtime = preset.runtimes[agent]!;
+      const model = runtime.models.find(candidate => candidate.id === 'kimi-k3')!;
+      const provider = buildUserProvider({
+        id: 'open-code-go', name: 'OpenCode Go',
+        runtimes: { [agent]: { ...runtime, catalogPresetId: preset.id, models: [model] } },
+      }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.[0]).toMatchObject({
+        id: 'kimi-k3', supportsImageInput: image, supportsToolCalls: true,
+      });
+    },
+  );
+
+  it.each([
+    ['opencode', 'amazon-ergo-1.0', 1_048_576, 131_072, false],
+    ['opencode-go', 'deepseek-v4-pro', 1_000_000, 384_000, false],
+    ['vercel-ai-gateway', 'anthropic/claude-sonnet-4.6', 1_000_000, 128_000, true],
+  ] as const)('keeps verified specs in the %s preset for %s', (id, modelId, context, output, image) => {
+    const catalog = mergeWithBundled(minimalCatalog());
+    const preset = catalog.presets!.find(candidate => candidate.id === id)!;
+    const runtime = preset.runtimes.pi!;
+    const model = runtime.models.find(candidate => candidate.id === modelId)!;
+    const provider = buildUserProvider({
+      id: 'custom-provider', name: 'Custom provider',
+      runtimes: { pi: { ...runtime, catalogPresetId: id, models: [model] } },
+    }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+    expect(provider.models.pi?.[0]).toMatchObject({
+      id: modelId, contextWindowMax: context, maxOutput: output,
+      supportsImageInput: image, supportsToolCalls: true,
+    });
+  });
+
   it('远端 xAI 目录缺少 Pi 时不在 bundled 合并层复活静态成员', () => {
     const bundledXai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'xai')!;
     const remoteXai = {
@@ -1049,6 +1153,23 @@ describe('MiniMax OpenAI Responses 预设契约 (issue #345)', () => {
       reasoningDefaultEffort: 'max',
     });
     expect(piModels?.[0]?.maxOutputTokens).toBe(id === 'minimax-cn' ? 262_144 : undefined);
+
+    const oauthRuntimes = providerPresetOAuthRuntimes(preset!);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const m27 = oauthRuntimes[agent]?.models.find(model => model.id === 'MiniMax-M2.7');
+      const m27Highspeed = oauthRuntimes[agent]?.models.find(model => model.id === 'MiniMax-M2.7-highspeed');
+      const m25 = oauthRuntimes[agent]?.models.find(model => model.id === 'MiniMax-M2.5');
+      if (id === 'minimax-cn') {
+        expect(m27?.contextWindow).toBeUndefined();
+        expect(m27?.supportsImageInput).toBeUndefined();
+        expect(m27Highspeed?.contextWindow).toBeUndefined();
+        expect(m27Highspeed?.supportsImageInput).toBeUndefined();
+      } else {
+        expect(m27).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+        expect(m27Highspeed).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+      }
+      expect(m25).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+    }
   });
 });
 
@@ -1359,23 +1480,26 @@ describe('官方渠道预设契约', () => {
     }
   });
 
-  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'])(
-    '%s declares Claude Chat and three efforts for DeepSeek V4.1 Flash without switching other models',
-    (id) => {
+  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'].flatMap(id =>
+    ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214'].map(modelId => [id, modelId] as const),
+  ))(
+    '%s declares Claude Chat and native efforts for %s without switching other models',
+    (id, modelId) => {
       const plan = sanitizePresets(bundledProviders.presets).find(candidate => candidate.id === id)!;
       const claude = plan.runtimes['claude-code']!;
-      const model = claude.models.find(m => m.id === 'deepseek-v4.1-flash');
+      const model = claude.models.find(m => m.id === modelId);
+      const efforts = modelId === 'deepseek-v4.1-flash-1214' ? ['high', 'max'] : ['low', 'high', 'max'];
       expect(model).toMatchObject({
         route: {
           baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
           wireProtocol: 'openai-chat',
         },
-        efforts: ['low', 'high', 'max'],
+        efforts,
         defaultEffort: 'high',
       });
       expect(claude.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic');
-      expect(claude.models.filter(m => m.id !== 'deepseek-v4.1-flash' && m.route?.wireProtocol === 'openai-chat')).toEqual([]);
-      expect(plan.runtimes.codex!.models.find(m => m.id === 'deepseek-v4.1-flash')?.supportsImageInput).toBe(false);
+      expect(claude.models.filter(m => !['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214'].includes(m.id) && m.route?.wireProtocol === 'openai-chat')).toEqual([]);
+      expect(plan.runtimes.codex!.models.find(m => m.id === modelId)?.supportsImageInput).toBe(false);
       expect(plan.runtimes.pi!.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
       for (const storedModel of [model!, { id: model!.id, name: model!.name }]) {
         const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
@@ -1383,8 +1507,27 @@ describe('官方渠道预设契约', () => {
         } }, { presets: [plan], modelRegistry: projectRegistryV5(BUNDLED_CATALOG.modelRegistry!) });
         expect(provider.models['claude-code']?.[0]).toMatchObject({
           api: 'openai-completions', route: model!.route,
-          efforts: ['low', 'high', 'max'], defaultEffort: 'high',
+          efforts, defaultEffort: 'high',
         });
+      }
+
+      const bundled = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === id)!;
+      for (const [agent, api] of [
+        ['claude-code', 'openai-completions'],
+        ['codex', 'openai-responses'],
+        ['pi', 'openai-completions'],
+      ] as const) {
+        const runtime = bundled.runtimes[agent]!;
+        const bundledModel = runtime.models.find(candidate => candidate.id === modelId)!;
+        for (const storedModel of [bundledModel, { id: modelId, name: model!.name }]) {
+          const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+            [agent]: { ...runtime, catalogPresetId: id, models: [storedModel] },
+          } }, BUNDLED_CATALOG);
+          expect(provider.models[agent]?.[0], `${id}/${agent}/${modelId}`).toMatchObject({
+            api, efforts, defaultEffort: 'high',
+          });
+          if (agent === 'claude-code') expect(provider.models[agent]?.[0]?.route).toEqual(model!.route);
+        }
       }
     },
   );
@@ -1536,6 +1679,7 @@ describe('官方渠道预设契约', () => {
         'gemini-4-neon',
         'gemini-4-carbon',
         'gemini-4-argon',
+        'gemini-helium',
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.6-flash',
@@ -1544,6 +1688,10 @@ describe('官方渠道预设契约', () => {
       const models = gemini?.runtimes[agent]?.models;
       expect(models?.find(model => model.id === 'gemini-3.5-flash')?.defaultEnabled).toBe(false);
       expect(models?.find(model => model.id === 'gemini-4-argon')?.defaultEnabled).toBe(false);
+      const helium = models?.find(model => model.id === 'gemini-helium');
+      expect(helium).toBeDefined();
+      expect(helium?.defaultEnabled).not.toBe(false);
+      expect(models?.find(model => model.id === 'gemini-4-hydrogen')?.defaultEnabled).toBe(false);
       expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
         .toEqual(expect.arrayContaining(['gemini-4-carbon', 'gemini-3.6-flash']));
     }

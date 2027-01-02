@@ -23,7 +23,6 @@ vi.mock('@/lib/checkForUpdateWithToast', () => ({
 import { MenuButton } from '@/components/title-bar/MenuButton';
 import { PerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import type { PerformanceTraceState } from '../../../../shared/performanceTrace';
-vi.mock('@/features/device-link/useSharedTaskTasks', () => ({ useSharedTaskTasks: vi.fn() }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
   JoinSharedTaskDialog: () => null,
 }));
@@ -148,5 +147,15 @@ describe('MenuButton tooltip and dropdown interaction', () => {
     } finally {
       unsub();
     }
+  });
+
+  it('marks the opened menu surface as no-drag so settings stays clickable over window drag regions', async () => {
+    const user = userEvent.setup();
+    render(<MenuButton />);
+    await user.click(screen.getByRole('button', { name: 'titleBar.menu' }));
+    const menu = screen.getByRole('menu');
+    expect(
+      (menu.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion,
+    ).toBe('no-drag');
   });
 });

@@ -116,6 +116,18 @@ export function useTaskMigrationStatus(session: Session) {
   return { status, refresh };
 }
 
+const WAITING_TEXT = {
+  turn: 'taskMove.banner.waiting',
+  queue: 'taskMove.banner.waitingQueue',
+  directory: 'taskMove.banner.waitingDirectory',
+} as const;
+const CONNECTION_ERRORS = new Set([
+  'DEVICE_OFFLINE',
+  'DEVICE_LINK_DEVICE_OFFLINE',
+  'MIGRATION_TIMEOUT',
+  'MIGRATION_FAILED',
+]);
+
 type BannerKind = 'waiting' | 'moving' | 'confirming' | 'interrupted' | 'moved' | 'failed';
 
 export function taskMoveBannerKind(
@@ -126,7 +138,17 @@ export function taskMoveBannerKind(
   if (session.taskMove?.state === 'moved' || move?.stage === 'complete') return 'moved';
   if (move?.waitingForTurn && move.stage === 'preparing') return 'waiting';
   if (move?.running) return 'moving';
-  if (move?.stage === 'transferring') return 'confirming';
+  if (move?.stage === 'transferring') {
+    if (
+      !move.confirming &&
+      (move.error === 'MIGRATION_PEER_REJECTED' ||
+        move.error === 'MIGRATION_NO_SPACE' ||
+        move.error === 'MIGRATION_RELAY_BLOCKED' ||
+        move.error === 'MIGRATION_UNSUPPORTED')
+    )
+      return 'interrupted';
+    return 'confirming';
+  }
   if (move?.stage === 'preparing') return 'interrupted';
   if (session.taskMove?.state === 'moving') return 'moving';
   if (move?.stage === 'cancelled' && move.error) return 'failed';
@@ -185,7 +207,9 @@ export function TaskMoveBanner({
   const cancel = () => run(() => requestTaskMove(session, { action: 'cancel', sessionId: session.id }));
   const retry = () => run(() => requestTaskMove(session, { action: 'retry', sessionId: session.id }));
   const errorText = (code: string) =>
-    t(`taskMigration.errors.${code}`, { defaultValue: t('taskMigration.failed', { code }) });
+    code === 'DEVICE_OFFLINE' || code === 'DEVICE_LINK_DEVICE_OFFLINE'
+      ? t('taskMigration.errors.MIGRATION_TARGET_UNREACHABLE')
+      : t(`taskMigration.errors.${code}`, { defaultValue: t('taskMigration.failed', { code }) });
   const errorDetail =
     [
       status?.errorPath ? t('taskMigration.errorPath', { path: status.errorPath }) : '',
@@ -210,7 +234,7 @@ export function TaskMoveBanner({
   let actions: ReactNode = null;
   switch (kind) {
     case 'waiting':
-      message = t('taskMove.banner.waiting', { name });
+      message = t(WAITING_TEXT[status?.waitingFor ?? 'turn'], { name });
       actions = (
         <Button size="sm" compact disabled={busy} onClick={() => void cancel()}>
           {t('taskMove.banner.keepHere')}
@@ -235,7 +259,7 @@ export function TaskMoveBanner({
         kind === 'confirming'
           ? t('taskMove.banner.confirming', { name })
           : t('taskMove.banner.interrupted', { name });
-      description = status?.error
+      description = status?.error && !(kind === 'confirming' && CONNECTION_ERRORS.has(status.error))
         ? [errorText(status.error), errorDetail].filter(Boolean).join(' ')
         : null;
       actions = (
@@ -335,14 +359,14 @@ export function TaskMoveBanner({
           aria-hidden
           className={cn(
             'mt-0.5 inline-flex shrink-0',
-            kind === 'failed' || kind === 'confirming'
+            kind === 'failed'
               ? 'text-[var(--error-fg)]'
               : 'text-[var(--text-secondary)]',
           )}
         >
           {kind === 'moving' || (kind === 'waiting' && busy) ? (
             <Spinner size={16} />
-          ) : kind === 'failed' || kind === 'confirming' ? (
+          ) : kind === 'failed' ? (
             <AlertCircle size={16} />
           ) : (
             <MonitorUp size={16} />

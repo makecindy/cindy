@@ -4,6 +4,7 @@ import { AccessibilityInfo, Alert, findNodeHandle, Modal, Platform, ScrollView, 
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { showConfirm } from '@/platform/chrome/showActionMenu';
+import { presentNativeActionMenu } from '@/session/nativeModalPresentation';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { ScrollFade, ScrollThumb, useScrollOverflow } from '@/components/ScrollOverflow';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
@@ -23,8 +24,19 @@ export function useSharedTaskConfirmation() {
   const confirm = useCallback((next: Confirmation): Promise<boolean> => {
     if (Platform.OS === 'ios') {
       if (next.cancelLabel !== undefined) return showConfirm({ ...next, cancelLabel: next.cancelLabel });
-      return new Promise((resolve) => Alert.alert(next.title, next.message, [{ text: next.confirmLabel, onPress: () => { next.onConfirm?.(); resolve(true); } }],
-        { cancelable: true, onDismiss: () => resolve(false) }));
+      return new Promise((resolve) => {
+        let settled = false;
+        presentNativeActionMenu((dismiss) => {
+          const finish = (accepted: boolean) => {
+            if (settled) return;
+            settled = true;
+            dismiss();
+            resolve(accepted);
+          };
+          Alert.alert(next.title, next.message, [{ text: next.confirmLabel, onPress: () => { next.onConfirm?.(); finish(true); } }],
+            { cancelable: true, onDismiss: () => finish(false) });
+        });
+      });
     }
     if (resolver.current) return Promise.resolve(false);
     return new Promise((resolve) => { resolver.current = resolve; setRequest(next); });

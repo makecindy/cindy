@@ -1,4 +1,5 @@
-import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
+import { formatUnavailableModelGroup, isAcpSourceUnavailableError } from '@cindy/maker-shared/error-redaction';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupReserveForDispatch, readModelGroupReservePolicyForDispatch } from '../model-groups/sessionBindings.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
@@ -12,6 +13,7 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type {
   ProviderGroupConfig,
+  ProviderGroupCoolingInfo,
   ProviderGroupMember,
   ProviderGroupMemberQuota,
   ProviderGroupRebalanceSuggestion,
@@ -180,6 +182,7 @@ export interface ProviderGroupServiceDeps {
   readAutoRebalance?(sessionId: string): boolean;
   writeAutoRebalance?(sessionId: string): Promise<void>;
   readRebalanceDisabled?(sessionId: string): boolean;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   writeRebalanceEnabled?(sessionId: string, enabled: boolean): Promise<void>;
   guestSwitch?: Pick<ProviderGroupGuestSwitch, 'offer' | 'hasOffer' | 'claim' | 'release' | 'drop'>;
   directGuestSession?(sessionId: string): {
@@ -220,7 +223,7 @@ export interface ProviderGroupService {
     model: string;
     startRow?: ProviderGroupSessionRow;
   }): Promise<ProviderGroupStartContext | null>;
-  nextAfterStartFailure(context: ProviderGroupStartContext, error: unknown): Promise<ProviderGroupStartContext | null>;
+  nextAfterStartFailure(context: ProviderGroupStartContext, error: unknown, options?: { resuming: boolean }): Promise<ProviderGroupStartContext | null>;
   resolveSwitchTarget(
     sessionId: string,
     target: {
@@ -289,7 +292,7 @@ function errorText(error: unknown): string {
 
 type SourcePick =
   | { kind: 'none' }
-  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; full?: true }
+  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo; full?: true }
   | { kind: 'member'; member: ProviderGroupMember; label: string; labelOf(memberKey: string): string | undefined };
 
 interface RebalanceTarget {
@@ -697,7 +700,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     cool(providerId, memberKey, cause, resetAt, model) {
       if (!isAccountCause(cause)) return;
       router.markCooling(providerId, memberKey, coolUntil(cause, resetAt),
-        cause === 'usage-limit' || cause === 'overload' ? model : undefined);
+        cause === 'usage-limit' || cause === 'overload' ? model : undefined, cause);
     },
     async isKnownDown(providerId, memberKey, model) {
       return router.coolingUntil(providerId, memberKey, model) !== null;
@@ -710,7 +713,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       if (reservePercent > 0 && (usage?.limited || (usage?.minWindowLeft != null && usage.minWindowLeft <= reservePercent))) {
         return { reason: 'below-reserve' };
       }
-      const cooling = router.coolingUntil(providerId, memberKey, model) !== null || usage?.limited === true;
+      const cooling = router.coolingUntil(providerId, memberKey, model, state) !== null || usage?.limited === true;
       if (state.state === 'ok' && !cooling) return false;
       return { reason: cooling ? 'cooling' : state.state };
     },
@@ -1289,6 +1292,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     const current = await verifyBinding(sessionId, source, binding, config, row);
     if (!current) return false;
     if (!lease) return true;
+    if (current.kind === 'share' && !current.paused && isAccountCause(cause)) {
+      if (await guestFailover(sessionId, signals, token, lease, run, cause, hooks, directRecovery, row)) return true;
+      if (run.superseded || !deps.isLeaseCurrent(sessionId, lease) || !(run.isCurrent?.() ?? true)) return true;
+    }
     const boundRow = { ...row, model: row.model };
     let result: boolean | number = true;
     await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent, handBack, setAccountSwitchChecked) => {
@@ -1511,13 +1518,14 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     cause: ProviderGroupFailureCause,
     hooks: ProviderGroupTurnErrorHooks | undefined,
     directRecovery: DirectGuestRecovery | null | undefined,
+    eligibleRow?: ProviderGroupSessionRow,
   ): Promise<boolean> {
     const guestSwitch = deps.guestSwitch;
     if (!guestSwitch) return false;
-    const row = await deps.readSessionRow(sessionId);
+    const row = eligibleRow ?? await deps.readSessionRow(sessionId);
     const shareRoute = row?.agentDeviceId;
     if (!row?.model || row.remoteHostId || !shareRoute || !isProviderShareAgentDeviceId(shareRoute)) return false;
-    if (!(await deps.isFailoverEligible(sessionId, { kind: 'failure', token, lease, reason: signals.reason }))) return false;
+    if (!eligibleRow && !(await deps.isFailoverEligible(sessionId, { kind: 'failure', token, lease, reason: signals.reason }))) return false;
     if (!guestSwitch.claim(sessionId)) {
       const direct = directRecovery === undefined ? deps.directGuestSession?.(sessionId) : directRecovery;
       const directIsCurrent = () => directRecovery ? directRecovery.isCurrent()
@@ -1598,6 +1606,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
   }): Promise<{ kind: 'exhausted' | 'accounts-exhausted'; groupResetAtMs?: number } | void> {
     const { sessionId, signals, decision, binding, source, config, row, current, lease, isCurrent, handBack, hooks } = input;
     const { cause } = decision;
+    const switchCardCause: ProviderGroupFailureCause = cause === 'auth'
+      && isAcpSourceUnavailableError(signals.message ?? '', signals.reason) ? 'source-unavailable' : cause;
     const askAccounts = (cause === 'usage-limit' || cause === 'auth' || cause === 'overload') && deps.readAccountSwitch !== undefined;
     const accountSwitch = askAccounts ? await readAccountSwitch(sessionId) : null;
     if (askAccounts && !isCurrent()) return;
@@ -1711,7 +1721,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         attempt: 1,
         maxAttempts: 1,
         sessionTotal: 0,
-        agentSwitch: { from: fromLabel, to: pick.label, cause },
+        agentSwitch: { from: fromLabel, to: pick.label, cause: switchCardCause },
       });
       if (outcome === 'resumed') hooks?.resumed?.();
       else deps.cancelContinue(sessionId, continueToken);
@@ -1724,6 +1734,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     row: ProviderGroupSessionRow,
     agentKind: AgentKind,
     model: string,
+    unpersistedStart?: ProviderGroupSessionRow,
   ): Promise<ProviderGroupStartContext | null> {
     const ownerDeviceId = row.agentDeviceId;
     if (!deps.remote || !ownerDeviceId || isProviderShareAgentDeviceId(ownerDeviceId)) return null;
@@ -1782,8 +1793,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         config,
       };
     }
-    const pick = await source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model, exclude: new Set(),
-      allowOffline: true })
+    const choose = (allowOffline: boolean) => source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model,
+      exclude: new Set(), allowOffline });
+    let pick = await choose(true)
       .catch(async (error): Promise<SourcePick> => {
         if (isProviderGroupLocalCapacityError(error)) {
           deps.log.warn('provider group: local routing capacity is exhausted', { sessionId });
@@ -1795,6 +1807,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         return { kind: 'none' };
       });
+    if (pick.kind === 'unavailable' && pick.cooling?.model === model && agentKind === 'claude-code'
+      && config.members.some(member => member.kind === 'share' && !member.paused)) {
+      await sleep(2_000);
+      const current = (await deps.readSessionRow(sessionId)) ?? unpersistedStart;
+      if (!current || current.remoteHostId || current.agentDeviceId !== ownerDeviceId || current.model !== row.model
+        || current.agentKind !== row.agentKind || current.sdkSessionId || await deps.hasAssistantHistory(sessionId)
+        || await remoteProviderId({ ...current, agentKind, model }) !== groupProviderId) throw providerGroupUnavailableError(pick);
+      const retry = await choose(false).catch(() => null);
+      if (retry && retry.kind !== 'none') pick = retry;
+    }
     if (pick.kind === 'none') return null;
     if (pick.kind === 'unavailable') {
       deps.log.warn('provider group: no computer available for a new task', { sessionId, groupProviderId, remote: true });
@@ -1821,7 +1843,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
   return {
     async assignBeforeStart({ sessionId, agentKind, model, startRow }) {
-      const row = (await deps.readSessionRow(sessionId)) ?? startRow ?? null;
+      const persistedRow = await deps.readSessionRow(sessionId);
+      const row = persistedRow ?? startRow;
       if (!row || row.remoteHostId) return null;
       const existingBinding = deps.readBinding(sessionId);
       if (existingBinding) {
@@ -1889,7 +1912,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           ...(hasRun ? {} : { offlineRouting: true }),
         };
       }
-      if (row.agentDeviceId) return assignFromRemoteGroup(sessionId, row, agentKind, model);
+      if (row.agentDeviceId) return assignFromRemoteGroup(sessionId, row, agentKind, model, persistedRow ? undefined : startRow);
       const groupProviderId = row.providerId ?? (await deps.resolveImplicitProvider(agentKind, model));
       const config = groupProviderId ? await localSource.readGroup(groupProviderId) : null;
       if (!groupProviderId || !config) return null;
@@ -1937,7 +1960,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       };
     },
 
-    async nextAfterStartFailure(context, error) {
+    async nextAfterStartFailure(context, error, options) {
+      if (context.member.kind === 'share') deps.guestSwitch?.release(context.sessionId);
+      if (deps.isAwaitingCodexAccount?.(context.sessionId, { agentKind: context.agentKind, ...context.route })) return null;
       const signals = providerGroupFailureSignals(error);
       const decision = decide(context.sessionId, signals, 'start', context.member.key);
       const source = sourceFor(context.groupDeviceId);
@@ -1955,6 +1980,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         return null;
       }
       if (!config?.autoSwitch) return null;
+      if (context.member.kind === 'share' && isAccountCause(cause) && deps.guestSwitch?.hasOffer(context.sessionId)
+        && config.members.some(member => member.key === context.member.key && !member.paused)) {
+        if (options?.resuming) return null;
+        if (deps.guestSwitch.claim(context.sessionId)) return { ...context, config };
+      }
       const askAccounts = (cause === 'usage-limit' || cause === 'auth' || cause === 'overload') && deps.readAccountSwitch !== undefined;
       const accountSwitch = askAccounts ? await readAccountSwitch(context.sessionId) : null;
       if (decision.cool && !accountSwitch) {
@@ -2064,6 +2094,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       return Boolean(
         config?.autoSwitch && !config.localAccountIds?.length && current
           && (config.members.some((m) => m.key !== current.key) || localAccountFailure
+            || (current.kind === 'share' && !current.paused && isAccountCause(decision.cause)
+              && (deps.guestSwitch?.hasOffer(sessionId) || deps.directGuestSession?.(sessionId)))
             || (decision.cause === 'usage-limit' && deps.readAccountSwitch !== undefined)),
       );
     },
@@ -2226,10 +2258,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         await releaseDeletedGroup(sessionId, groupOf(source, binding.providerId));
         return;
       }
-      const canSwitch = (config.autoSwitch || accepted !== undefined)
+      const eligible = (config.autoSwitch || accepted !== undefined)
         && await deps.isFailoverEligible(sessionId, { kind: 'before-send', clientId: options?.clientId, scheduled: options?.scheduled });
       const rawRow = await deps.readSessionRow(sessionId);
       if (!rawRow?.model || rawRow.remoteHostId) return;
+      const canSwitch = eligible && !deps.isAwaitingCodexAccount?.(sessionId, rawRow);
       let row: ProviderGroupSessionRow & { model: string } = { ...rawRow, model: rawRow.model };
       if (row.agentDeviceId && row.agentDeviceId === source.ownerDeviceId && !row.providerId) {
         const providerId = await remoteProviderId(row);
@@ -2542,6 +2575,14 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           const token = await recovery.requestSwitch().catch(() => undefined);
           if (!token || !isCurrent()) return null;
           deps.guestSwitch?.offer(sessionId, token);
+        }
+        const binding = deps.readBinding(sessionId);
+        if (binding && !isPluginGroupProviderId(binding.providerId) && deps.guestSwitch?.hasOffer(sessionId)) {
+          const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_ADOPT_TIMEOUT_MS);
+          const current = deps.readBinding(sessionId);
+          if (!bound?.config?.autoSwitch || current?.memberKey !== binding.memberKey
+            || current.providerId !== binding.providerId || current.groupDeviceId !== binding.groupDeviceId
+            || !bound.config.members.some(m => m.key === binding.memberKey && m.kind === 'share' && !m.paused)) return null;
         }
         if (!isCurrent() || !deps.guestSwitch?.claim(sessionId)) return null;
         claimed = true;

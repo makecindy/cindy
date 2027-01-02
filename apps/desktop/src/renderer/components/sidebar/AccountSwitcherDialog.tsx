@@ -9,9 +9,12 @@ import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provide
 import { Tip } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import type { DesktopSavedAccount } from '@/lib/authService';
+import {
+  runAccountLeave,
+} from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
+import { hostProfileHoldI18nKey } from '@/utils/ipcError';
 
 interface AccountSwitcherDialogProps {
   open: boolean;
@@ -54,7 +57,7 @@ export function AccountSwitcherDialog({
   onAddAccount,
   triggerRef,
 }: AccountSwitcherDialogProps) {
-  const { listAccounts, syncAccounts, switchAccount } = useAuth();
+  const { listAccounts, syncAccounts, switchAccount, prepareAddAccount } = useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const { t } = useTranslation();
   const [accounts, setAccounts] = useState<DesktopSavedAccount[]>([]);
@@ -93,42 +96,19 @@ export function AccountSwitcherDialog({
     };
   }, [listAccounts, open, syncAccounts, t]);
 
-  const promptRunningTaskInterruption = async (): Promise<boolean> => {
-    if (!confirmDialog) return false;
-    return confirmDialog.confirm({
-      title: t('sidebar.accountSwitcher.runningTaskTitle'),
-      description: t('sidebar.accountSwitcher.runningTaskDescription'),
-      confirmText: t('sidebar.accountSwitcher.runningTaskConfirm'),
-      cancelText: t('logic.confirm.cancel'),
-      confirmVariant: 'destructive',
-    });
-  };
-
-  const checkLocalRunningTaskInterruption = async (): Promise<'none' | 'confirmed' | 'cancelled'> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return 'none';
-    return (await promptRunningTaskInterruption()) ? 'confirmed' : 'cancelled';
-  };
 
   const handleSwitch = async (account: DesktopSavedAccount) => {
     if (account.isCurrent || switchingKey || addingAccount || !mutationAllowed) return;
     setSwitchingKey(account.accountKey);
 
     try {
-      const localCheck = await checkLocalRunningTaskInterruption();
-      if (localCheck === 'cancelled') return;
-
-      try {
-        await switchAccount(account.accountKey);
-      } catch (error) {
-        if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
-        const confirmed = localCheck === 'confirmed' || (await promptRunningTaskInterruption());
-        if (!confirmed) return;
-        await switchAccount(account.accountKey, { interruptConfirmed: true });
-      }
+      if (!await runAccountLeave({
+        action: { leaveAction: 'switch', accountKey: account.accountKey }, confirm: confirmDialog?.confirm, t,
+        commit: async options => {
+          if (options) await switchAccount(account.accountKey, options);
+          else await switchAccount(account.accountKey);
+        },
+      })) return;
       onOpenChange(false);
     } catch (error) {
       const holdKey = hostProfileHoldI18nKey(error);
@@ -142,10 +122,13 @@ export function AccountSwitcherDialog({
     if (switchingKey || addingAccount || !mutationAllowed) return;
     setAddingAccount(true);
     try {
-      if ((await checkLocalRunningTaskInterruption()) === 'cancelled') return;
+      if (!await runAccountLeave({
+        action: { leaveAction: 'add-account' }, confirm: confirmDialog?.confirm, t,
+        commit: async options => { if (options) await prepareAddAccount(options); },
+      })) return;
       onAddAccount();
     } catch {
-      toast.error(t('sidebar.accountSwitcher.switchFailed'));
+      toast.error(t('sidebar.accountSwitcher.startFailed'));
     } finally {
       setAddingAccount(false);
     }
@@ -211,17 +194,17 @@ export function AccountSwitcherDialog({
                 <button
                   key={account.accountKey}
                   type="button"
+                  aria-current={account.isCurrent ? 'true' : undefined}
+                  aria-disabled={account.isCurrent || undefined}
                   disabled={
-                    account.isCurrent ||
-                    switchingKey !== null ||
-                    addingAccount ||
-                    !mutationAllowed
+                    !account.isCurrent &&
+                    (switchingKey !== null || addingAccount || !mutationAllowed)
                   }
                   onClick={() => void handleSwitch(account)}
                   className={cn(
                     'flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',
                     'hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                    'disabled:cursor-default disabled:opacity-100',
+                    'disabled:cursor-default disabled:opacity-100 aria-disabled:cursor-default',
                   )}
                 >
                   <AccountAvatar account={account} />

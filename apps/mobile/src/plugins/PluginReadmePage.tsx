@@ -56,6 +56,7 @@ export function PluginReadmePage({
   if (state.status === "ready" && content && imageSources)
     return (
       <MarkdownFileReader
+        onFailure={() => setState({ status: "failed" })}
         markdown={content.markdown}
         imageSources={imageSources}
         testID="plugins.readme.content"

@@ -4,8 +4,8 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
 
 import {
-  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DeviceLinkClient, PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY,
-  parseProviderSharePeer, providerShareHostPeer, type Envelope, type InvokePayload, type InvokeResultPayload,
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DeviceLinkClient, PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, REMOTE_AGENT_CHANNEL,
+  parseProviderSharePeer, providerShareHostPeer, type Envelope, type HelloPayload, type InvokePayload, type InvokeResultPayload,
 } from '@cindy/device-link';
 import { DEVICE_LINK_REVOCATION_COUNTS_V1, deviceLinkRevocationKey } from '@cindy/maker-shared/device-link-revocation';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -20,6 +20,7 @@ import { createHostDeviceLink } from '../device-link.js';
 import { captureDirIdentity } from '../device-link/fsDomainKey.js';
 import { LOCAL, claude, providerGroupFixture } from './provider-group-fixture.js';
 import { assembleHostReceivedShares } from './received-shares.js';
+import { shareRelayRefusal } from './share-relay-rule.js';
 
 export const SHARE_CATALOG = { providers: [{ ...claude('anthropic'), auth: { method: 'oauth', native: 'claude' }, remoteInvocationEnabled: true }] };
 export const shareMember = (shareId: string) => ({
@@ -62,6 +63,7 @@ function scopedFrame(src: string, frame: Envelope) {
 
 async function startRelay(t: TestContext) {
   const sockets = new Map<string, WebSocket>();
+  const hellos = new Map<string, HelloPayload>();
   const sent: Array<{ src: string; frame: Envelope }> = [];
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   wss.on('connection', (socket, request) => {
@@ -71,13 +73,20 @@ async function startRelay(t: TestContext) {
     socket.on('message', raw => {
       const frame = JSON.parse(raw.toString()) as Envelope;
       if (frame.kind === 'hello') {
+        hellos.set(id, frame.payload as HelloPayload);
         socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
           serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-user', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } }));
       } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
       else if (frame.dst) {
         sent.push({ src: id, frame });
         const scope = frame.providerShare as { shareId: string } | undefined;
-        if (scope) sockets.get(providerShareHostPeer(scope.shareId, frame.dst))?.send(JSON.stringify({ ...frame, providerShare: undefined, src: id }));
+        if (scope) {
+          const to = providerShareHostPeer(scope.shareId, frame.dst);
+          const refused = shareRelayRefusal(hellos.get(id), hellos.get(to));
+          if (refused) socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'relay-error', ...(frame.id ? { id: frame.id } : {}),
+            payload: { ...refused, dst: frame.dst }, providerShare: scope }));
+          else sockets.get(to)?.send(JSON.stringify({ ...frame, providerShare: undefined, src: id }));
+        }
         else if (parseProviderSharePeer(id)) sockets.get(frame.dst)?.send(JSON.stringify(scopedFrame(id, frame)));
       }
     });
@@ -91,21 +100,32 @@ async function startRelay(t: TestContext) {
     url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
     frames: (kind: Envelope['kind'], dst?: string) => sent.filter(entry => entry.src === 'host' && entry.frame.kind === kind
       && (dst === undefined || entry.frame.dst === dst)).length,
+    dropGuest: () => sockets.get('host')?.terminate(),
     inject: (src: string, kind: Envelope['kind'], payload: unknown) => sockets.get('host')!.send(JSON.stringify(parseProviderSharePeer(src)
       ? scopedFrame(src, { v: PROTOCOL_VERSION, kind, payload, dst: 'host' } as Envelope) : { v: PROTOCOL_VERSION, kind, payload, src })),
   };
 }
 
 export type ShareHostBehaviour = 'catalog' | 'refuse' | 'hold';
+type HostLink = ReturnType<typeof createHostDeviceLink>;
+type LinkHook = Partial<Pick<Parameters<typeof createHostDeviceLink>[0], 'settingsAuthority' | 'desktopSettings'>>;
 
 async function startShareHost(t: TestContext, url: string, shareId: string, hostDeviceId: string, invoked: string[]) {
   const peerId = providerShareHostPeer(shareId, hostDeviceId);
   const held: Envelope[] = [];
+  const asked: Array<[channel: string, args: unknown[]]> = [];
   let linkOpens = 0;
   const state = { acceptLinks: true, behaviour: 'catalog' as ShareHostBehaviour, refusal: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'share revoked' } } as InvokeResultPayload };
+  const remote = {
+    handle: null as null | ((src: string, request: unknown) => Promise<unknown>),
+    frames: [] as Array<{ op?: string; method?: string; runId?: string; callId?: string }>,
+    holdNext: 0,
+    held: [] as Array<() => Promise<void>>,
+  };
   const peer = new DeviceLinkClient({
     getWsUrl: () => url, getToken: async () => 'synthetic-' + peerId,
-    getHello: () => ({ deviceName: hostDeviceId, platform: 'darwin', appVersion: 'fixture', remoteControlEnabled: true, busy: false }),
+    getHello: () => ({ deviceName: hostDeviceId, platform: 'darwin', appVersion: 'fixture', remoteControlEnabled: true, busy: false,
+      capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] }),
     createWebSocket: (target, headers) => new WebSocket(target, { headers }) as never,
   });
   const answer = (frame: Envelope, result: InvokeResultPayload) => peer.sendInvokeResult('host', frame.id!, result);
@@ -114,7 +134,27 @@ async function startShareHost(t: TestContext, url: string, shareId: string, host
     if (frame.kind === 'link-open' && state.acceptLinks) peer.sendLinkAccept('host', frame.id!, { appVersion: 'fixture', allowlistHash: 'fixture',
       capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] });
     if (frame.kind !== 'invoke') return;
-    invoked.push(`${shareId}@${hostDeviceId} ${(frame.payload as InvokePayload).channel}`);
+    const payload = frame.payload as InvokePayload;
+    if (payload.channel === REMOTE_AGENT_CHANNEL && remote.handle) {
+      const request = (payload.args?.[0] ?? {}) as (typeof remote.frames)[number];
+      remote.frames.push(request);
+      const respond = async () => {
+        let result: InvokeResultPayload;
+        try {
+          result = { ok: true, result: await remote.handle!(frame.src ?? 'host', request) };
+        } catch (error) {
+          result = { ok: false, error: { code: 'IPC_ERROR', message: (error as Error).message } };
+        }
+        try { answer(frame, result); } catch { }
+      };
+      if (remote.holdNext > 0) {
+        remote.holdNext--;
+        remote.held.push(respond);
+      } else void respond();
+      return;
+    }
+    asked.push([payload.channel, payload.args]);
+    invoked.push(`${shareId}@${hostDeviceId} ${payload.channel}`);
     if (state.behaviour === 'hold') held.push(frame);
     else answer(frame, state.behaviour === 'refuse' ? state.refusal : { ok: true, result: SHARE_CATALOG });
   });
@@ -123,6 +163,8 @@ async function startShareHost(t: TestContext, url: string, shareId: string, host
   await peer.waitUntilOnline(4_000);
   return {
     state,
+    remote,
+    asked,
     held: () => held.length,
     linkOpens: () => linkOpens,
     finish(result: InvokeResultPayload = { ok: true, result: SHARE_CATALOG }) { answer(held.shift()!, result); },
@@ -138,7 +180,10 @@ export async function until(read: () => boolean) {
 }
 
 export async function shareDirectoryFixture(t: TestContext, settingsAuthority: 'desktop' | 'host' = 'desktop',
-  shares: Array<[shareId: string, hostDeviceId: string]> = [['a', 'desk'], ['b', 'desk']]) {
+  shares: Array<[shareId: string, hostDeviceId: string]> = [['a', 'desk'], ['b', 'desk']],
+  options: { desktopSettings?(...args: [...Parameters<NonNullable<Parameters<typeof createHostDeviceLink>[0]['desktopSettings']>>, profile: string]):
+    ReturnType<NonNullable<Parameters<typeof createHostDeviceLink>[0]['desktopSettings']>>;
+    start?(create: (hook: LinkHook) => HostLink, profile: string): HostLink; } = {}) {
   const list = shareListServer();
   const received = assembleHostReceivedShares(t, list as unknown as ParityServer);
   const hold = { generation: 0 };
@@ -160,10 +205,13 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
     [`${shareId}@${hostDeviceId}`, await startShareHost(t, relay.url, shareId, hostDeviceId, invoked)] as const)));
   const refuseWrite = () => { throw new Error('A shared computer read attempted a write'); };
   const startup = new EventEmitter();
-  const connecting = once(startup, 'connecting', { signal: AbortSignal.any([t.signal, AbortSignal.timeout(10_000)]) });
-  const link = createHostDeviceLink({
-    profileDir: group.profile, worktree: createHostWorktreeLifecycle(group.profile), version: 'fixture', settingsAuthority,
+  const worktree = createHostWorktreeLifecycle(group.profile);
+  const build = (hook: LinkHook) => createHostDeviceLink({
+    profileDir: group.profile, worktree, version: 'fixture', settingsAuthority,
+    readDeviceInfo: async () => ({ osVersion: 'fixture' }),
     revocationEvidence: () => evidence.format === undefined ? undefined : { format: evidence.format, counts: { ...evidence.counts } },
+    ...options.desktopSettings ? { desktopSettings: (store, closeEpochs) => options.desktopSettings!(store, closeEpochs, group.profile) } : {},
+    ...hook,
     receivedShareHost: shareId => received.guest.list({ retainUnavailable: true }).find(row => row.shareId === shareId)?.hostDeviceId ?? null,
     profileHoldGeneration: () => hold.generation,
     getWsUrl: () => relay.url, getToken: async () => { startup.emit('connecting'); return 'synthetic-host'; }, canRegister: () => true,
@@ -175,17 +223,43 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
     setExtraDirs: refuseWrite, piSubagent: { control: refuseWrite, stopDetachedTask: refuseWrite, getLiveSession: () => undefined },
     isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false, isSessionClaimed: async () => false,
   });
-  t.after(() => link.stop());
-  await connecting;
-  await until(() => link.state().status === 'online');
+  const started = new Set<HostLink>();
+  let live: HostLink | undefined;
+  async function launch() {
+    const connecting = once(startup, 'connecting', { signal: AbortSignal.any([t.signal, AbortSignal.timeout(10_000)]) });
+    let made: HostLink | undefined;
+    const create = (hook: LinkHook) => {
+      made = build(hook);
+      started.add(made);
+      return made;
+    };
+    try {
+      live = options.start ? options.start(create, group.profile) : create({});
+    } catch (error) {
+      connecting.catch(() => {});
+      throw Object.assign(error as object, { link: made });
+    }
+    const next = live;
+    await connecting;
+    await until(() => next.state().status === 'online');
+    return next;
+  }
+  t.after(() => Promise.all([...started].map(link => link.stop())));
+  const link = await launch();
   directory = createHostShareDirectory({
     ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending, holdGeneration: () => hold.generation,
-    shares: received.guest, revocation: () => link.settingsRevocation, read: read => link.invokeGuardedDeviceRead(read),
+    shares: received.guest, revocation: () => live?.settingsRevocation ?? null, read: read => live!.invokeGuardedDeviceRead(read),
   });
   group.writes.length = 0;
   let barriers = 0;
   return {
     ...group, list, received, relay, hosts, invoked, evidence, link, directory: directory!,
+    current: () => live,
+    relink: launch,
+    async stopLink(target = live) {
+      if (target === live) live = undefined;
+      await target?.stop();
+    },
     trusted: captureDirIdentity(group.profile, { followSymlink: true }).kind === 'directory',
     endpoint: PARITY_ENDPOINT,
     bump(key: string) { evidence.counts = { ...evidence.counts, [key]: (evidence.counts[key] ?? 0) + 1 }; },
@@ -196,6 +270,7 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
       evidence.counts = { ...evidence.counts, [deviceLinkRevocationKey(target)]: (evidence.counts[deviceLinkRevocationKey(target)] ?? 0) + 1 };
       group.writes.splice(before);
     },
+    holdGeneration: () => hold.generation,
     holdChanged() { hold.generation++; },
     async scopedClose(shareId: string, hostDeviceId: string, reason = 'peer-closed') {
       const barrier = `barrier-${++barriers}`;
@@ -207,7 +282,7 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
       await seen;
     },
     async drain() {
-      await link.drainGuardedDeviceReads();
+      await (live ?? link).drainGuardedDeviceReads();
       for (let i = 0; i < 20; i++) await nextTurn();
     },
   };

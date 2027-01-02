@@ -8,8 +8,10 @@ import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
   DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
   DL_SUBSCRIBE_CHANNEL,
+  isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
   isSharedTaskPeer,
@@ -34,6 +36,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
 import { requiresSessionLink } from '../device-link/linkRecovery';
 import { createSubscriptionReplayScheduler } from '../device-link/subscriptionReplayScheduler';
+import { logicalPoolShare } from '../device-link/agentNetPoolTarget';
 import {
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
@@ -128,8 +131,8 @@ function providerRecoveryHarness() {
   let accepted!: (peer: string, streamId: string) => void;
   let routeOffline!: (change: { state: string; deviceId: string; connectionEpoch: number; linkGeneration: number }) => void;
   let scopedStatus!: (connection: unknown, status: string) => void;
-  const connection = { getStatus: () => relayOnline ? 'online' : 'disconnected', getConnectionEpoch: () => 3, getPeerLinkGeneration: () => 4 };
-  const otherConnection = { getStatus: () => 'online' };
+  const connection = { getStatus: () => relayOnline ? 'online' : 'disconnected', getConnectionEpoch: () => 3, getPeerLinkGeneration: () => 4, hasOfflineDirectPath: (id: string) => id === retained };
+  const otherConnection = { getStatus: () => 'online', hasOfflineDirectPath: () => false };
   const connectionFor = (id: string) => id === peer || id === retained ? connection : otherConnection;
   const client = { connectionFor, hasOfflineDirectPath: () => false,
     onPeerStreamAccepted: (cb: typeof accepted) => { accepted = cb; },
@@ -142,16 +145,20 @@ function providerRecoveryHarness() {
   const activeDirectTargets = new Set<string>();
   const context = createContext({
     client, routedClient: { connectionFor, onScopedConnectionStatus: (cb: typeof scopedStatus) => { scopedStatus = cb; } },
-    presenceAvailableByDevice: presence, presenceOnlineByDevice: online,
-    isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
+    presenceAvailableByDevice: presence, presenceOnlineByDevice: online, presenceRemoteDesktopByDevice: new Map<string, boolean>(),
+    isAppSessionBoundaryPending: () => false, clearControllerPlatformsExcept: () => {},
+    isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
     parseProviderSharePeer, parseSharedTaskPeer, shortDeviceRef, isDeviceResponsivenessProbeEligible,
     isProviderShareHostProbeEligible,
     findReceivedShareForExecution: (shareId: string) => activeShares.get(shareId) ?? null,
+    logicalPoolShare,
     providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
     isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
+    refreshRemoteStatus: vi.fn(),
+    remotePluginCallService: { onPeerOffline: () => {}, onTransportDisconnected: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     clearPeerUntrustedTransport: () => {},
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
@@ -321,6 +328,7 @@ const subscriptionRegistry = new Script(ts.transpileModule(
 ).outputText);
 function subscriptionRegistryRequire(id: string): unknown {
   if (id === '@cindy/device-link') return deviceLink;
+  if (id === '../utils/scheduleDeadline') return { scheduleUnrefDeadline: () => () => undefined };
   throw new Error(`subscriptions.ts sandbox: unexpected runtime import ${id}`);
 }
 
@@ -389,7 +397,7 @@ class RecoverySocket implements WsLike {
 
 function recoveryDesktop(relay: RecoveryRelay, id: string) {
   const exports = {} as typeof SubscriptionRegistry;
-  subscriptionRegistry.runInNewContext({ exports, require: subscriptionRegistryRequire });
+  subscriptionRegistry.runInNewContext({ exports, require: subscriptionRegistryRequire, performance: { now: () => Date.now() } });
   const registry = exports;
   const diagnostic = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const client = new DeviceLinkClient({
@@ -400,7 +408,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
   });
   const noOp = () => {};
   const context = createContext({
-    client, ports: {}, subscriptions: registry, isProviderSharePeer, isSharedTaskPeer,
+    client, ports: {}, subscriptions: registry, isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer, isSharedTaskPeer,
     viewPackagesEnabled: () => false,
     cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
     isControllerRevoked: () => false, resolveControllerName: (_peer: string, name: string) => name,
@@ -417,7 +425,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     disabledLinkOpenRejectAt: new Map<string, number>(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
-    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
     CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
     CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
     CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
@@ -507,7 +515,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
     expect(bootstrap).toMatch(/import \{[^}]*\binitDeviceLinkService\b[^}]*\} from '\.\/device-link';/);
     const serviceInit = bootstrap.search(/\binitDeviceLinkService\s*\(\s*\{/);
-    const ipcRegistration = bootstrap.search(/\bregisterDeviceLinkIpc\s*\(\s*\)\s*;/);
+    const ipcRegistration = bootstrap.search(/\bregisterDeviceLinkIpc\s*\(\s*undefined\s*,\s*viewerRelay\s*\)\s*;/);
     expect(serviceInit).toBeGreaterThanOrEqual(0);
     expect(ipcRegistration).toBeGreaterThanOrEqual(0);
     expect(serviceInit).toBeLessThan(ipcRegistration);
@@ -559,7 +567,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     if (sameStream) sharedHostStreams.set(peer, { streamId: 'accepted-stream', epoch: 1 });
     acceptedRegistration.runInNewContext({
       client: { onPeerStreamAccepted: (callback: typeof callbacks[number]) => callbacks.push(callback) },
-      isProviderSharePeer,
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer,
       parseSharedTaskPeer,
       shortDeviceRef,
       replayActiveSubscriptions,
@@ -602,7 +610,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
     });
     Object.assign(a.context, {
-      isScopedPeer, revokedByRemote: new Set<string>(),
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, isScopedPeer, revokedByRemote: new Set<string>(),
       activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
       sharedTaskTopics, assertNotStandby: () => {}, assertRemoteControlTargetEnabled: () => {},
       assertRemoteControlTargetEnabledAfterReopen: () => {},
@@ -639,8 +647,11 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       expect(a.registry.getControllersForTopic('session:remote-a')).toEqual(['desktop-b']);
       expect(c.registry.getControllersForTopic('session:healthy-c')).toEqual(['desktop-a']);
 
+      const expireFreshness = vi.fn();
+      const broadcast = vi.fn();
       Object.assign(a.context, {
-        replayActiveSubscriptions: scheduler.replay, DEVICE_LINK_PUSH, broadcast: vi.fn(),
+        replayActiveSubscriptions: scheduler.replay, DEVICE_LINK_PUSH, broadcast,
+        expireProviderMetadataFreshness: expireFreshness,
         clearPeerUntrustedTransport: () => {},
         parseSharedTaskPeer, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
       });
@@ -661,6 +672,9 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       await relay.flush(); await reopened;
 
       expect(a.client.isLinkReady('desktop-b')).toBe(true);
+      expect(expireFreshness).toHaveBeenCalledExactlyOnceWith('desktop-b');
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'desktop-b' });
+      expect(expireFreshness.mock.invocationCallOrder[0]).toBeLessThan(broadcast.mock.invocationCallOrder[0]);
       expect(outboundAccepted.mock.calls.length).toBeLessThanOrEqual(confirm ? 1 : 0);
       expect(relay.sent.slice(recoveryStart).filter(({ sender, envelope }) =>
         sender === 'desktop-a' && envelope.kind === 'link-open')).toHaveLength(outboundAccepted.mock.calls.length);

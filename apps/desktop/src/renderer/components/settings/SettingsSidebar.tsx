@@ -23,7 +23,7 @@ export function SettingsSidebar({
   const navigationId = useId();
   return (
     <aside
-      className={`flex h-full min-h-0 w-[var(--settings-menu-width)] max-w-[max(40%,calc(100%-320px))] shrink-0 flex-col gap-2 pl-6 pr-4 pt-7 max-sm:h-auto max-sm:max-h-[55%] max-sm:w-full max-sm:max-w-full max-sm:px-4 max-sm:pt-2${context ? '' : ' overflow-y-auto'}`}
+      className={`flex h-full min-h-0 w-[var(--settings-menu-width)] max-w-[max(40%,calc(100%-320px))] shrink-0 flex-col gap-2 pl-6 pr-4 pt-7 max-sm:h-auto max-sm:max-h-[55%] max-sm:w-full max-sm:max-w-full max-sm:px-4 max-sm:pt-2${context ? '' : ' max-sm:overflow-y-auto'}`}
       style={{ '--settings-menu-width': `${width}px` } as CSSProperties}
       aria-label={title}
     >
@@ -69,7 +69,9 @@ export function SettingsSidebar({
             {children}
           </div>
         ) : (
-          children
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+            {children}
+          </div>
         )}
       </div>
     </aside>

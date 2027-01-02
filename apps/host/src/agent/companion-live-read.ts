@@ -19,13 +19,13 @@ export function createHostCompanionLiveRead(ports: HostCompanionLiveReadPorts) {
   });
   return async (raw: unknown) => {
     const caller = getDeviceLinkInvokeContext();
-    if (!caller || caller.channel !== COMPANION_LIVE_CHANNEL || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
+    if (!caller?.controllerDeviceId.trim() || caller.channel !== COMPANION_LIVE_CHANNEL || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
       throwIpcError('PERMISSION_DENIED', 'An authorized same-account device link is required');
     const device = caller.controllerDeviceId;
     const access = ports.captureAccess(device);
     const owner = activeOwnerScopeKey();
     const assertCurrent = () => {
-      if (getDeviceLinkInvokeContext()?.controllerDeviceId !== device)
+      if (getDeviceLinkInvokeContext() !== caller || caller.controllerDeviceId !== device || caller.sharedTask || caller.channel !== COMPANION_LIVE_CHANNEL)
         throwIpcError('PERMISSION_DENIED', 'Companion live caller changed');
       access();
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner)

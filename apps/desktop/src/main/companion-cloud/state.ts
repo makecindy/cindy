@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { userDataPath } from '../userDataPath.js';
@@ -34,6 +36,7 @@ const pref = z.object({
   revision: z.number().int().nonnegative(),
   prefRevision: z.number().int().nonnegative().optional(),
   local: z.boolean().optional(),
+  clearedAtMs: z.number().int().positive().optional(),
 });
 const bot = z.object({
   actorId: z.string(),
@@ -63,8 +66,11 @@ const bot = z.object({
   skillFileGaps: z.record(z.string(), z.object({ omitted: z.array(z.string()), truncated: z.boolean().optional(), stale: z.record(z.string(), z.string()).optional() })).optional(),
   retirePending: z.boolean().optional(),
   retireDisposition: z.enum(['purge', 'keep_project']).optional(),
+  retireUnassigned: z.boolean().optional(),
+  retireMarkerPending: z.boolean().optional(),
   cloudClear: z.object({ stage: z.enum(['values', 'room']), before: z.string().optional(), disablePending: z.literal(true).optional() }).optional(),
   cloudCleared: z.boolean().optional(),
+  localPrunedBefore: z.number().optional(),
 });
 const file = z.object({ version: z.literal(1), bots: z.record(z.string(), bot) });
 
@@ -105,7 +111,8 @@ export function createCompanionCloudState(options: {
     clearingBotIds: (): string[] => Object.entries(load().bots).flatMap(([botId, entry]) => entry.cloudClear ? [botId] : []),
     botForRoom: (roomId: string): string | null =>
       Object.entries(load().bots).find(([, entry]) => entry.roomId === roomId)?.[0] ?? null,
-    update(botId: string, actorId: string, mutate: (entry: CompanionBotState) => void): CompanionBotState {
+    update(botId: string, actorId: string, mutate: (entry: CompanionBotState) => void,
+      persistence?: { required: boolean }): CompanionBotState {
       if (options.current && !options.current()) throw new Error('OWNER_CHANGED');
       const state = load();
       const previous = state.bots[botId];
@@ -113,15 +120,37 @@ export function createCompanionCloudState(options: {
         ? structuredClone(previous) : { actorId, prefs: {} };
       mutate(entry);
       const next = { ...state, bots: { ...state.bots, [botId]: bot.parse(entry) } };
-      data = next;
       try {
         io.write(options.filePath, JSON.stringify(next));
       } catch (error) {
+        if (persistence?.required) throw error;
         options.log?.warn('Companion sync state not saved; will retry', { code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN' });
       }
+      data = next;
       return next.bots[botId]!;
     },
   };
 }
 
 export type CompanionCloudState = ReturnType<typeof createCompanionCloudState>;
+
+export function deferCompanionRetirement(botId: string, options: {
+  keepLocalProject?: boolean; expectedActorId?: string; repairOnRead?: boolean;
+}): void {
+  const directory = ownerScopedUserDataPath('companion-cloud');
+  let names: string[];
+  try { names = readdirSync(directory); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const name of names) {
+    if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
+    const state = createCompanionCloudState({ filePath: path.join(directory, name), repairOnRead: options.repairOnRead });
+    const entry = state.bot(botId);
+    if (!entry || entry.demoted || (options.expectedActorId && entry.actorId !== options.expectedActorId)) continue;
+    state.update(botId, entry.actorId, next => {
+      next.retirePending = true;
+      next.retireDisposition = options.keepLocalProject ? 'keep_project' : 'purge';
+    }, { required: true });
+  }
+}

@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { VideoPrefetchDeferred } from '@/session/videoPrefetch';
 import { i18n } from '@/i18n';
 import {
   createRemoteMediaResolveQueue,
@@ -49,6 +50,63 @@ async function flush(): Promise<void> {
 }
 
 describe('remoteMediaResolveQueue', () => {
+  it('keeps adaptive playback out of original exports and evicts both versions together', async () => {
+    const url = 'xdt-video://local/movie.mp4';
+    const resolve = vi.fn(async (media: RemoteMediaRequest) => resolvedMedia(
+      media.adaptivePlayback ? 'preview' : 'original',
+      { mimeType: 'video/mp4', ...(media.adaptivePlayback ? { playbackPreview: 'mobile' as const } : {}) },
+    ));
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const media = { kind: 'video' as const, url };
+    const adaptive = { ...media, adaptivePlayback: true as const };
+    const stalled = { ...media, adaptivePlayback: 'stalled' as const };
+    const [preview, original] = await Promise.all([queue.request(adaptive), queue.request(media)]);
+    expect(preview.playbackPreview).toBe('mobile');
+    expect(original.playbackPreview).toBeUndefined();
+    expect(queue.peekFresh(url)).toEqual(original);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    await queue.request(stalled);
+    await queue.request(stalled);
+    expect(resolve).toHaveBeenCalledTimes(3);
+    queue.evict(url);
+    await queue.request(adaptive);
+    await queue.request(stalled);
+    expect(resolve).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(['tap', 'join', 'aborted', 'idle', 'race'])('tracks demand through in-flight video preparation (%s)', async mode => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const media = { kind: 'video' as const, url: 'xdt-video://local/movie.mp4' };
+    const controller = new AbortController();
+    let promote!: () => void;
+    const first = queue.request(media, { prefetch: true, signal: controller.signal, onQueued: fn => { promote = fn; } });
+    const demand = pending[0].hooks?.videoUploadRequested;
+    expect(demand?.()).toBe(false);
+    const extra = mode === 'join' ? queue.request(media, { front: true }) : undefined;
+    if (mode === 'tap' || mode === 'aborted') promote();
+    if (mode === 'aborted') controller.abort();
+    if (mode === 'tap' || mode === 'join') {
+      expect(demand?.()).toBe(true);
+      pending[0].resolve(resolvedMedia(media.url));
+      await Promise.all([first, extra]);
+      expect(resolve).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(demand?.()).toBe(false);
+    pending[0].reject(new VideoPrefetchDeferred());
+    if (mode === 'race') promote();
+    else await expect(first).rejects.toThrow('VIDEO_PREFETCH_DEFERRED');
+    await vi.waitFor(() => expect(queue.stats().inFlight).toBe(mode === 'race' ? 1 : 0));
+    const next = mode === 'race' ? first : queue.request(media, { front: true });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[1].hooks?.videoUploadRequested?.()).toBe(true);
+    pending[1].resolve(resolvedMedia(media.url));
+    await expect(next).resolves.toMatchObject({ previewable: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
   it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
     const { resolve, pending } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve });
@@ -679,13 +737,30 @@ it('returns an already queued thumbnail to both row and viewer without taking an
   expect(resolve).toHaveBeenCalledTimes(1);
 });
 
+it('discards preview-only disk reads after a source switch without resolving the original', async () => {
+  const { resolve } = manualResolver();
+  let source = 'first';
+  const queue = createRemoteMediaResolveQueue({
+    resolve, sourceKey: url => source + url, shouldRevalidate: () => true,
+    lookupCachedPreview: async () => resolvedMedia('stale'),
+  });
+  const thumb = { ...imageRequest('switched'), thumbnail: true };
+  const preview = queue.request(thumb, { cachedOnly: true });
+  source = 'second';
+  await expect(preview).rejects.toThrow('取消');
+  expect(queue.peekFresh(thumb.url)).toBeNull();
+  expect(resolve).not.toHaveBeenCalled();
+});
+
 it('keeps a slot available while prefetching the two neighbors and promotes the selected one', async () => {
   const { pending, resolve } = manualResolver();
   const queue = createRemoteMediaResolveQueue({ resolve });
   const left = queue.request(imageRequest('left.png'), { prefetch: true });
   const right = queue.request(imageRequest('right.png'), { prefetch: true });
+  expect(pending[0].hooks?.prefetch).toBe(true);
   expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
   await queue.request(imageRequest('right.png'), { front: true, cachedOnly: true }).catch(() => undefined);
+  expect(pending[1].hooks?.prefetch).toBe(false);
   expect(pending.map(item => item.media.url)).toEqual([imageRequest('left.png').url, imageRequest('right.png').url]);
   pending[0]!.resolve(resolvedMedia('left.png'));
   pending[1]!.resolve(resolvedMedia('right.png'));
@@ -736,4 +811,59 @@ it('does not deliver the previous account’s pending disk or transfer result af
   const fresh = resolvedMedia('fresh.png');
   pending[1]!.resolve(fresh);
   await expect(current).resolves.toBe(fresh);
+});
+
+it.each(['abort', 'release', 'cached'])('keeps a shared stream until its last recipient is done (%s)', async mode => {
+  const { recordPeerMediaPlayback } = await import('@/device-link/peerFileRegistry');
+  const { resolveMobileRemoteMedia } = await import('@/session/remoteMedia');
+  const fetched = { ossKey: '', size: 2_000_000, mimeType: 'video/mp4' };
+  const close = vi.fn(async () => {});
+  recordPeerMediaPlayback(fetched, { url: 'http://127.0.0.1:10000/opaque', isOpen: () => !close.mock.calls.length, close });
+  const media = { kind: 'video' as const, url: 'xdt-file://open?path=/movie.mp4' };
+  const resolve = vi.fn(() => resolveMobileRemoteMedia(media,
+    { fetchRemoteMedia: async () => fetched, presignGet: vi.fn() }));
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const first = queue.request(media);
+  if (mode === 'cached') await first;
+  const [left, right] = await Promise.all([first, queue.request(media)]);
+  expect(resolve).toHaveBeenCalledOnce();
+  if (mode === 'release') left.protectLocalFile!()();
+  else left.closeUnusedStream!();
+  left.closeUnusedStream!();
+  expect(close).not.toHaveBeenCalled();
+  expect(right.isAvailable!()).toBe(true);
+  const release = right.protectLocalFile!();
+  release();
+  release();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('revalidates every file request, reports progress to live waiters, and never hands files to media viewers', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve, shouldRevalidate: media => media.kind === 'file' });
+  const file = { kind: 'file' as const, url: 'xdt-file://open?path=/clip.mp4' };
+  const left = new AbortController();
+  const cancelled = vi.fn();
+  const progress = vi.fn();
+  void queue.request(file, { signal: left.signal, onProgress: cancelled }).catch(cancelled);
+  await flush();
+  left.abort();
+  await flush();
+  expect(cancelled).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+  const returned = queue.request(file, { onProgress: progress });
+  pending[0]!.hooks!.onProgress(5, 10);
+  expect(progress).toHaveBeenCalledExactlyOnceWith(5, 10);
+  expect(cancelled).toHaveBeenCalledOnce();
+  pending[0]!.resolve(resolvedMedia('clip.mp4', { url: 'file:///staged/1' }));
+  await returned;
+  expect(resolve).toHaveBeenCalledTimes(1);
+
+  const video = queue.request({ kind: 'video', url: file.url });
+  const again = queue.request(file);
+  await flush();
+  expect(resolve).toHaveBeenCalledTimes(3);
+  pending[1]!.resolve(resolvedMedia('clip.mp4', { url: 'http://127.0.0.1/clip' }));
+  pending[2]!.resolve(resolvedMedia('clip.mp4', { url: 'file:///staged/2' }));
+  expect((await video).url).toBe('http://127.0.0.1/clip');
+  expect((await again).url).toBe('file:///staged/2');
 });

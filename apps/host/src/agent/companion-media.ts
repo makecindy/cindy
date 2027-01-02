@@ -1,3 +1,4 @@
+import { remoteMediaTraffic } from '../../../desktop/src/main/device-link/remoteMediaDrainCore.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,8 +79,11 @@ export function createHostCompanionMedia(api: CompanionApi, current: () => boole
     fetch: (url, init) => { check(); return fetchImpl(url, init); },
     readMedia: hostBlobStore.readFile,
     supportedMime: hostBlobStore.supportedMime,
-    cacheGeneration: () => 0,
-    captureCacheValidity: () => check,
+    cacheGeneration: remoteMediaTraffic.generation,
+    captureCacheValidity() {
+      const valid = remoteMediaTraffic.capture();
+      return () => { check(); valid(); };
+    },
     persistentImageCache: (base, room, id, valid) => persistent(['chat-server', base, room, id], undefined, valid),
     isTransientGetTransportReset,
     findForegroundFile: stage.findForegroundFile,

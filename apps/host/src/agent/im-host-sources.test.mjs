@@ -12,6 +12,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { createFeishuIM } from '@cindy/im';
+import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.ts';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { directDeliveryFile, prepareDirectDelivery } from '../../../desktop/src/main/im/imessage/directDelivery.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -24,11 +25,12 @@ import { pluginEngineProviderId } from '../../../desktop/src/shared/pluginEngine
 import { IM_DEFAULT_SETTINGS } from '../../../desktop/src/shared/imDefaultSettings.ts';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.ts';
 import { setControlProjectCatalogSource } from '../../../desktop/src/main/im/shared/controlProjects.ts';
-import { addBotImConnectionRecord, updateBotImConnectionRecord, secretKeyPrefixFor, setBotImConnectionFeishuReplySetting } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
+import { addBotImConnectionRecord, readBotImConnection, removeBotImConnectionRecord, updateBotImConnectionRecord, secretKeyPrefixFor, setBotImConnectionFeishuReplySetting } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../assembly/im-personal.ts';
 import { IM_TEAMMATE_STAGE5_CHANNELS } from '../assembly/im-teammate-stage5.ts';
 import { createHostFeishuRegistrationSource } from './im-personal-sources.ts';
 import { createHostImSources } from './im-host-sources.ts';
+import { serializeTeammateChange } from './im-teammate-sources.ts';
 
 async function setup(t, physicalHold) {
   const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'im-host-source-'));
@@ -122,6 +124,14 @@ test('Host sources share one add winner across instances and use real group, acc
   const groups = [{ chatId: '-7', chatName: 'Group', activation: 'mention' }];
   assert.deepEqual((await f.call('botImConnection:list-groups', { id })).groups, groups);
   assert.deepEqual((await f.call('telegramBot:list-groups')).groups, groups);
+  const broadcasts = f.events.filter(e => e === 'broadcast').length;
+  assert.deepEqual(await f.call('botImConnection:set-group-activation', { id, chatId: '-7', mode: 'always' }),
+    { connectionId: id, groups: [{ ...groups[0], activation: 'always' }] });
+  assert.deepEqual(readBotImConnection(id).groupActivation, { '-7': 'always' });
+  assert.equal(f.events.filter(e => e === 'broadcast').length, broadcasts + 1);
+  await assert.rejects(f.call('botImConnection:set-group-activation', { id: '000000000001', chatId: '-7', mode: 'always' }), { code: 'NOT_FOUND' });
+  await assert.rejects(f.call('botImConnection:set-group-activation', { id, chatId: 'general', mode: 'always' }), { code: 'INVALID_PARAMS' });
+  assert.deepEqual((await f.call('botImConnection:set-group-activation', { id, chatId: '-7', mode: 'mention' })).groups, groups);
   assert.equal((await f.call('botImConnection:list-adoptable')).bots[0].identity, 'fixture');
   const discord = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
   const access = { channels: [{ guildId: '123456789012345678', channelId: '223456789012345678' }] };
@@ -139,6 +149,21 @@ test('Host sources share one add winner across instances and use real group, acc
   await f.call('botImConnection:remove', im);
   assert.equal(fs.existsSync(dir), false);
   assert.equal(f.call('botImConnection:list').connections.length, 2);
+});
+
+test('saving iMessage settings waits for a companion delete without blocking what that delete still has to do', async t => {
+  const f = await setup(t);
+  const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  let saving;
+  await withBotProfileLocks(['bot'], async () => {
+    saving = assert.rejects(f.call('botImConnection:update-imessage-config', { id: im.id, config: {} }), { code: 'NOT_FOUND' });
+    const stuck = Promise.withResolvers();
+    // real-wait: a blocked delete must fail here instead of hanging the whole file
+    const timer = setTimeout(stuck.reject, 5_000, new Error('the delete is stuck behind the settings change'));
+    await Promise.race([serializeTeammateChange(() => removeBotImConnectionRecord(im.id)), stuck.promise]).finally(() => clearTimeout(timer));
+  });
+  await saving;
+  assert.equal(readBotImConnection(im.id), null);
 });
 
 test('Host personal project survives post-commit hold and refuses a stale project after an account round trip', async t => {

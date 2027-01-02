@@ -21,6 +21,8 @@ export interface ScanAggregateRow {
   archivedTaskCount: number;
   messageCount: number;
   estimatedMessageBytes: number;
+  auxReclaimableCount?: number;
+  auxReclaimableBytes?: number;
 }
 
 export type DbSlimmingProcessCommand =

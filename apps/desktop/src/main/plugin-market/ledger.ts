@@ -818,21 +818,25 @@ export class PluginMarketLedger {
     return this.installationLookup(this.readFiles());
   }
 
-  createListingLookup(): {
+  createListingLookup(options?: { trackCurrent?: boolean }): {
     lookup: (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup;
     isDefaultInstallSuppressed: (userId: string, pluginId: string) => boolean;
     isCurrent: () => boolean;
   } {
     const files = this.readFiles();
-    const captured = JSON.stringify(files);
+    const captured = options?.trackCurrent === false ? null : JSON.stringify(files);
     const optOuts = this.mergeInstallations(files.main, files.custom, files.namespaced).defaultInstallOptOuts;
     return {
       lookup: this.installationLookup(files),
       isDefaultInstallSuppressed: (userId, pluginId) =>
         optOuts[userId]?.includes(pluginId) ?? false,
       isCurrent: () => {
-        try { return captured === JSON.stringify(this.readFiles()); }
-        catch { return false; }
+        if (captured === null) return false;
+        try {
+          return captured === JSON.stringify(this.readFiles());
+        } catch {
+          return false;
+        }
       },
     };
   }

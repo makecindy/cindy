@@ -26,6 +26,7 @@ import {
   memberStatusText,
   providerGroupAccountName,
   providerGroupDeviceVersion,
+  useProviderGroupQuotaExpansion,
 } from './providerGroupPresentation';
 
 const REFRESH_INTERVAL_MS = 15_000;
@@ -318,18 +319,23 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
   return { view, versions, failed, memberFailed, expired, snapshots: snapshots.current };
 }
 
-export function RemoteProviderGroupMembers({
-  deviceId,
-  providerId,
-  config,
-}: {
+interface RemoteProviderGroupMembersProps {
   deviceId: string;
   providerId: string;
   config: ProviderGroupConfig;
-}) {
+}
+
+export function RemoteProviderGroupMembers(props: RemoteProviderGroupMembersProps) {
+  const scopeKey = JSON.stringify([props.deviceId, props.providerId]);
+  return <RemoteProviderGroupMembersContent key={scopeKey} {...props} />;
+}
+
+function RemoteProviderGroupMembersContent({ deviceId, providerId, config }: RemoteProviderGroupMembersProps) {
   const { t } = useTranslation();
   const { view, versions, failed, memberFailed, expired, snapshots } = useRemoteProviderGroupView(deviceId, providerId);
-  const members = expired ? config.members : view?.config?.members ?? config.members;
+  const roster = expired ? config : view?.config ?? config;
+  const members = roster.members;
+  const quota = useProviderGroupQuotaExpansion(roster, providerId, deviceId);
   const staleView = failed || expired || view?.providerContinuity?.stale === true;
   const statusOf = (member: ProviderGroupMember) => staleView
     ? undefined
@@ -351,6 +357,8 @@ export function RemoteProviderGroupMembers({
             <MemberRow
               key={member.key}
               member={member}
+              quotaOpen={quota.isOpen(member.key)}
+              onToggleQuota={() => quota.toggle(member.key)}
               status={statusOf(member)}
               appVersion={appVersionOf(member)}
               first={index === 0}
@@ -444,6 +452,8 @@ function DeviceHeader({
 
 function MemberRow({
   member,
+  quotaOpen,
+  onToggleQuota,
   status,
   appVersion,
   first,
@@ -451,6 +461,8 @@ function MemberRow({
   ownerDeviceId,
 }: {
   member: ProviderGroupMember;
+  quotaOpen: boolean;
+  onToggleQuota: () => void;
   status: ProviderGroupMemberStatus | undefined;
   appVersion?: string;
   first: boolean;
@@ -468,7 +480,6 @@ function MemberRow({
   const running = status?.running ?? 0;
   const appendRunning = running > 0 && status != null
     && (unreachableHere || (status.state !== 'available' && status.state !== 'full'));
-  const [quotaOpen, setQuotaOpen] = useState(false);
   const quotaId = useId();
   const selfDeviceId = useOptionalAuthDeviceId();
   const versionStatus = withAppVersion(status, appVersion);
@@ -533,7 +544,7 @@ function MemberRow({
         type="button"
         aria-expanded={quotaOpen}
         aria-controls={quotaOpen ? quotaId : undefined}
-        onClick={() => setQuotaOpen((open) => !open)}
+        onClick={onToggleQuota}
         className={cn(
           'group flex w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
           accountName === null ? 'items-center gap-3 px-3 py-2.5' : 'pl-3',

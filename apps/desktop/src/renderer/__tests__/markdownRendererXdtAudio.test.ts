@@ -26,7 +26,7 @@ describe('MarkdownRenderer — <a> renderer routes xdt-audio:// to <audio>', () 
     expect(linkComponentMatch).not.toBeNull();
     const branch = linkComponentMatch![0];
     expect(branch).toContain("target.kind === 'audio'");
-    expect(branch).toContain('<InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} />');
+    expect(branch).toContain('<InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} sessionId={sessionId} />');
   });
 
   it('renders <audio controls> with preload="metadata" controlsList="nodownload" src={href}', () => {

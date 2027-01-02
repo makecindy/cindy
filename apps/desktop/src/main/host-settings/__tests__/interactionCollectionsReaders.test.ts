@@ -21,7 +21,7 @@ vi.mock('../../utility-model/resolveAuxiliaryModelChain.js', () => ({ getEffecti
 vi.mock('../../input-devices/registry.js', () => ({ resumeInputDeviceTaskSlots: state.forbidden }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: state.forbidden }));
 vi.mock('../../windowFocusClassifier.js', () => ({ isAppContentWindow: state.forbidden }));
-vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: state.forbidden }));
+vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: state.forbidden, isOfficialDeepSeekDirectTarget: state.forbidden }));
 vi.mock('../../maker-host/model-visibility-owner-claim.js', () => ({ claimLegacyModelVisibilityOwner: state.forbidden }));
 vi.mock('../personalization.js', () => ({ currentSettingsOwner: state.forbidden }));
 
@@ -149,6 +149,51 @@ describe('actual interaction preference readers', () => {
     const other = inspectInteractionSettings({ ...context(), ownerRoot: path.join(root, 'owner-b'), ownerId: 'owner-b' });
     expect(value(other, 'worklouder.codex-micro.deviceEnabled')).toBe(false);
   });
+  it('projects custom HTTP batch ASR as unsupported protocol in V2 without extending V2 schema', () => {
+    write('voice-input-models.json', {
+      serviceMode: 'byok',
+      asrProvider: 'custom-realtime-asr',
+      customAsr: { protocol: 'openai-http-batch', websocketUrl: 'https://asr.example.test/v1', model: 'whisper-1' },
+    });
+    const result = noWrites(read);
+    expect(value(result, 'voice.customAsrConfigured')).toBe(true);
+    expect(result.fields['voice.customAsr.protocol']).toEqual({ status: 'unsupported' });
+    expect(value(result, 'voice.customAsr.endpointConfigured')).toBe(true);
+    expect(value(result, 'voice.customAsr.modelConfigured')).toBe(true);
+    const projected = projectSettingsSnapshotV2({
+      fields: {
+        ...Object.fromEntries(SETTINGS_READ_FIELD_IDS.map(id => [id, { status: 'unsupported' } as const])),
+        ...result.fields,
+      },
+      collections: Object.fromEntries(SETTINGS_READ_COLLECTION_IDS.map(id => [id, { status: 'unavailable' } as const])),
+    });
+    expect(projected.fields['voice.customAsr.protocol']).toEqual({ status: 'unsupported' });
+    expect(projected.fields['voice.customAsrConfigured']).toEqual({ status: 'value', source: 'override', value: true });
+
+    write('voice-input-models.json', {
+      serviceMode: 'byok',
+      asrProvider: 'custom-realtime-asr',
+      customAsr: { protocol: 'openai-http-batch', websocketUrl: '', model: 'whisper-1', providerId: 'openai-api' },
+    });
+    const reused = noWrites(read);
+    expect(value(reused, 'voice.customAsrConfigured')).toBe(true);
+    expect(reused.fields['voice.customAsr.protocol']).toEqual({ status: 'unsupported' });
+    expect(value(reused, 'voice.customAsr.endpointConfigured')).toBe(true);
+    expect(value(reused, 'voice.customAsr.modelConfigured')).toBe(true);
+
+    write('voice-input-models.json', {
+      serviceMode: 'byok',
+      asrProvider: 'custom-realtime-asr',
+      customAsr: { protocol: 'qwen-realtime', websocketUrl: 'wss://asr.example.test/v1/realtime', model: 'qwen-asr' },
+    });
+    const realtime = noWrites(read);
+    expect(value(realtime, 'voice.customAsr.protocol')).toBe('qwen-realtime');
+
+    write('voice-input-models.json', { serviceMode: 'byok' });
+    const unset = noWrites(read);
+    expect(value(unset, 'voice.customAsrConfigured')).toBe(false);
+    expect(value(unset, 'voice.customAsr.protocol')).toBeNull();
+  });
   it('keeps corrupt bytes, isolates failures, rejects symlinks and marks unclaimed legacy migration', () => {
     const file = write('voice-input-data.v1.json', '{bad');
     write('telegram-bot-behavior.json', '[]');
@@ -231,6 +276,15 @@ describe('known persisted dynamic collections', () => {
     const prices = result.modelPrices;
     expect(prices.status).toBe('value');
     if (prices.status === 'value') expect(Object.keys(prices.entries[0].fields)).toEqual(['currency', 'inputPerMtok', 'cacheReadPerMtok']);
+  });
+  it('keeps received-share scoped context limits out of the local modelContextBudget collection', () => {
+    write('model-context-limit-prefs.json', { limits: {
+      'pi:private:retired': 99_999,
+      'remote:share%3Aalpha:pi:private:retired': 200_000,
+    } });
+    const collection = lists().modelContextBudget;
+    expect(collection).toMatchObject({ status: 'value', total: 1, complete: true, entries: [{ key: 'pi:private:retired' }] });
+    expect(collection.status === 'value' && collection.entries[0]?.fields.contextLimit).toMatchObject({ status: 'value', value: 99_999 });
   });
   it.each([
     ['model-disable-prefs.json', { disabledModels: { test: false } }, 'modelDisable'],

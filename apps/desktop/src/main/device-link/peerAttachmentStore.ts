@@ -14,6 +14,6 @@ const inbox = createPeerAttachmentStore(() => {
 
 export const { handlePeerAttachment, takePeerAttachment, discardPeerAttachment } = inbox;
 
-export function copyPeerAttachment(ref: PeerAttachment, destination: string) {
-  return inbox.copyPeerAttachment(ref, destination, getDeviceLinkInvokeContext()?.controllerDeviceId);
+export function copyPeerAttachment(ref: PeerAttachment, destination: string, peerDeviceId?: string) {
+  return inbox.copyPeerAttachment(ref, destination, peerDeviceId ?? getDeviceLinkInvokeContext()?.controllerDeviceId);
 }

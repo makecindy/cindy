@@ -5,6 +5,7 @@ public class CindyComposerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyComposer")
     Constant("available") { true }
+    Constant("interruptedKeyboardRecovery") { true }
     Constant("keyboardRecovery") { true }
     Constant("hardwareSubmit") { true }
     Constant("detachDraftForSend") { true }
@@ -28,10 +29,15 @@ public class CindyComposerModule: Module {
       AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }
       AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }
       AsyncFunction("setDocument") { (view: CindyComposerView, value: [String: Any], offset: Int, focus: Bool) in
-        guard view.apply(value) else { return }
+        let round = value["voiceKeyboardRound"] as? String
+        guard view.apply(value) else {
+          if let round { view.traceKeyboard(.writeFailed, round) }
+          return
+        }
+        if let round { view.traceKeyboard(.writeOK, round) }
         view.editor.selectedRange = NSRange(location: min(max(0, offset), view.editor.attributedText.length), length: 0)
         view.revealCaret()
-        if focus { view.focus() }
+        if focus { view.focus(round: round) }
         view.emitSelection()
       }
       AsyncFunction("detachDraftForSend") { (view: CindyComposerView, text: String, expectedRevision: Int) in
@@ -206,6 +212,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   private var releasingForPresentation = false
   private static let minSoftwareKeyboardHeight: CGFloat = 100
   private var softwareKeyboardVisible = false
+  private var softwareKeyboardExpected = false
   private var keyboardHiddenWhileFocused = false
   private var recoveringKeyboard = false
   private var recoveryGeneration: UInt = 0
@@ -243,8 +250,12 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     addSubview(editor)
     editor.addSubview(placeholder)
     updateStyle()
+    if VoiceKeyboardTrace.enabled {
+      NotificationCenter.default.addObserver(self, selector: #selector(voiceKeyboardEvent(_:)),
+        name: Notification.Name("CindyVoiceKeyboardTrace"), object: nil)
+    }
     for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
-      NotificationCenter.default.addObserver(self, selector: #selector(keyboardHidden), name: name, object: nil)
+      NotificationCenter.default.addObserver(self, selector: #selector(keyboardHidden(_:)), name: name, object: nil)
     }
     NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide), name: UIResponder.keyboardDidHideNotification, object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
@@ -268,9 +279,38 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
   }
-  @objc private func keyboardHidden() {
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if VoiceKeyboardTrace.enabled { _ = window?.keyboardLayoutGuide }
+  }
+
+  private lazy var voiceTrace = VoiceKeyboardTrace()
+
+  @objc private func voiceKeyboardEvent(_ note: Notification) {
+    guard let raw = note.userInfo?["stage"] as? String, let stage = VoiceKeyboardTrace.Stage(rawValue: raw),
+          let round = note.userInfo?["round"] as? String else { return }
+    if stage == .beforeTap {
+      voiceTrace.reset()
+      guard let window, window === (note.object as? UIWindow),
+            window.bounds.intersects(convert(bounds, to: window)), !isHidden else { return }
+    }
+    traceKeyboard(stage, round)
+  }
+
+  func traceKeyboard(_ stage: VoiceKeyboardTrace.Stage, _ round: String? = nil) {
+    guard VoiceKeyboardTrace.enabled else { return }
+    let height = window?.keyboardLayoutGuide.layoutFrame.height ?? 0
+    let visible = stage == .didShow || stage == .didHide
+      ? softwareKeyboardVisible : height >= Self.minSoftwareKeyboardHeight
+    voiceTrace.record(stage, round: round, key: window?.isKeyWindow == true,
+                      focused: editor.isFirstResponder, visible: visible)
+  }
+
+  @objc private func keyboardHidden(_ note: Notification) {
+    if note.name == UIResponder.keyboardWillHideNotification { traceKeyboard(.willHide) }
     guard editor.isFirstResponder, coveredByPresentation else { return }
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
     recoveryGeneration &+= 1
@@ -280,17 +320,29 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     releasingForPresentation = false
   }
   @objc private func keyboardDidHide() {
+    defer { traceKeyboard(.didHide) }
     let wasVisible = softwareKeyboardVisible
     softwareKeyboardVisible = false
     guard wasVisible, editor.isFirstResponder, !releasingForPresentation, !recoveringKeyboard else { return }
     keyboardHiddenWhileFocused = true
   }
   @objc private func keyboardWillShow(_ note: Notification) {
+    traceKeyboard(.willShow)
     guard Self.isSoftwareKeyboardFrame(note) else { return }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     keyboardHiddenWhileFocused = false
   }
   @objc private func keyboardDidShow(_ note: Notification) {
-    guard Self.isSoftwareKeyboardFrame(note) else { return }
+    defer { traceKeyboard(.didShow) }
+    if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+       frame.height < Self.minSoftwareKeyboardHeight {
+      softwareKeyboardVisible = false
+      if frame.height != 0 { softwareKeyboardExpected = false }
+      keyboardHiddenWhileFocused = softwareKeyboardExpected && editor.isFirstResponder
+        && !recoveringKeyboard && !releasingForPresentation
+      return
+    }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     softwareKeyboardVisible = true
     keyboardHiddenWhileFocused = false
   }
@@ -302,19 +354,23 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
       self.recoverKeyboardIfNeeded()
     }
   }
-  func focus() {
+  func focus(round: String? = nil) {
+    traceKeyboard(.focusStart, round)
+    defer { traceKeyboard(.focusEnd, round) }
     if editor.isFirstResponder {
       recoverKeyboardIfNeeded()
       return
     }
     recoveryGeneration &+= 1
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     editor.becomeFirstResponder()
   }
   private func recoverKeyboardIfNeeded() {
     guard editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard, !coveredByPresentation, window != nil else { return }
     keyboardHiddenWhileFocused = false
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     let selection = editor.selectedRange
     releasingForPresentation = true
     editor.resignFirstResponder()
@@ -376,6 +432,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     recoveryGeneration &+= 1
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     guard focusHeldForPresentation || wasRecoveringUnfocused else { editor.resignFirstResponder(); return }
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
@@ -613,6 +670,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     onSelectionChange(["start": editor.selectedRange.location, "end": NSMaxRange(editor.selectedRange), "revision": revision])
   }
   func textViewDidBeginEditing(_ textView: UITextView) {
+    traceKeyboard(.beganEditing)
     focusHeldForPresentation = false
     keyboardHiddenWhileFocused = false
     followsCaret = false
@@ -632,7 +690,9 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     editor.scrollRectToVisible(rect, animated: false)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
+    traceKeyboard(.endedEditing)
     guard !releasingForPresentation else { return }
+    softwareKeyboardExpected = false
     recoveryGeneration &+= 1
     recoveringKeyboard = false
     focusHeldForPresentation = false

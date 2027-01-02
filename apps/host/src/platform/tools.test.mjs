@@ -122,6 +122,27 @@ test('owner boundary drops an in-flight browser result and refuses later dispatc
   assert.equal(f.jobs.length, 1);
 });
 
+test('computer bridge forwards PNG bytes only for requested captures and accepts older replies', async t => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const requests = [];
+  const f = await fixture(t, 'user-browser', {
+    async call(op) {
+      requests.push(structuredClone(op));
+      return { capture_id: 'frame', screenshot_file_path: 'desktop.png', ...(requests.length === 1 ? { managedPng: png } : {}) };
+    },
+  });
+  const client = f.tools.providers.find(p => p.name === 'cindy_computer').toHostTools({ sessionId: 'task-a', agentKind: 'codex' });
+  t.after(() => client.close());
+  for (const include_screenshot of [true, true, false]) {
+    const result = await client.call('get_window_state', { pid: 42, window_id: 7, include_screenshot });
+    assert.equal(result.content.length, requests.length === 1 ? 2 : 1);
+    assert.equal(JSON.parse(result.content[0].text).data.capture_id, 'frame');
+    assert.ok(!result.content[0].text.includes(png));
+    if (requests.length === 1) assert.deepEqual(result.content[1], { type: 'image', mimeType: 'image/png', data: png });
+  }
+  assert.deepEqual(requests.map(op => op.includeManagedPng), [true, true, undefined]);
+});
+
 test('computer OS worker is lazy, shared across attachments and disposed only by Host', async t => {
   const f = await fixture(t);
   assert.equal(f.powerFacts().powerStarts, 0);
@@ -144,6 +165,28 @@ test('frozen task policy and an unavailable embedded backend cannot be bypassed'
   assert.equal(f.jobs.length, 0);
 });
 
+
+test('delegated Computer Use only relies on an available secure focus check', async t => {
+  const calls = [];
+  const f = await fixture(t, 'user-browser', { call: async op => {
+    calls.push(op.method === 'computer.call' ? op.name : op.method);
+    if (op.method === 'computer.secureTarget') return true;
+    if (op.name === 'get_window_state') return { elements: [{ element_index: 1, role: 'Edit', is_password: true }] };
+    return { effect: 'confirmed' };
+  } });
+  const client = f.tools.providers.find(p => p.name === 'cindy_computer').toHostTools({ sessionId: 'guard', agentKind: 'codex' });
+  t.after(() => client.close());
+  const call = async (name, args) => JSON.parse((await client.call(name, { pid: 42, window_id: 7, ...args })).content[0].text);
+  assert.equal((await call('get_window_state', {})).ok, true);
+  const result = await call('hotkey', { keys: ['shift', '8'] });
+  if (process.platform === 'win32') {
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, ['get_window_state', 'hotkey']);
+  } else {
+    assert.equal(result.errorCode, 'SECURE_FIELD');
+    assert.deepEqual(calls, process.platform === 'darwin' ? ['get_window_state', 'computer.secureTarget'] : ['get_window_state']);
+  }
+});
 
 test('Host refuses foreground and background writes before opening a native driver session', async t => {
   const f = await fixture(t);
@@ -247,3 +290,38 @@ for (const frozen of [false, true]) for (const probe of [false, true]) {
     assert.equal(dispatched, 0);
   });
 }
+
+test('embedded backend forwards clearSessionMarks on turn-end and closeSession when attached and skips when detached', async t => {
+  const gate = createPlatformClientHandoff({ assertCurrent() {} });
+  t.after(() => gate.close());
+  const ops = [];
+  const identity = { id: 'executor', pid: 42 };
+  gate.attach({ ...identity, canDetach: async () => true, resume: async () => true,
+    call: async op => { ops.push(op); return { ok: true, tabs: [] }; } });
+  const f = await fixture(t, 'rsb-webview', gate);
+  const client = await f.client('task-marks');
+  assert.equal((await tabs(client)).isError, false);
+  f.tools.browser.clearEmbeddedBrowserMarksForSession('task-marks');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(
+    ops.filter(op => op.method === 'browser.clearSessionMarks'),
+    [{ method: 'browser.clearSessionMarks', sessionId: 'task-marks' }],
+  );
+  await f.tools.closeSession('task-marks');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(
+    ops.filter(op => op.method === 'browser.clearSessionMarks'),
+    [
+      { method: 'browser.clearSessionMarks', sessionId: 'task-marks' },
+      { method: 'browser.clearSessionMarks', sessionId: 'task-marks' },
+    ],
+  );
+
+  await gate.prepare(identity);
+  gate.detach(identity);
+  f.tools.browser.clearEmbeddedBrowserMarksForSession('task-detached');
+  await f.tools.closeSession('task-detached');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(gate.status().waiting, 0);
+  assert.equal(ops.filter(op => op.method === 'browser.clearSessionMarks').length, 2);
+});

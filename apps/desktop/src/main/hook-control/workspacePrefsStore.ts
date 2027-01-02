@@ -7,6 +7,7 @@ import {
   HOOK_WORKSPACE_ALIAS_RE,
   type HookPrefsPatch,
   type HookWorkspacePrefs,
+  type HookWorkspaceWorktreeMode,
 } from '../../shared/hookControlIpc.js';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
@@ -29,13 +30,14 @@ export interface WorkspacePrefsEntry {
   effort: string | null;
   agentKind: string | null;
   permissionMode: string | null;
+  worktreeMode?: HookWorkspaceWorktreeMode | null;
   rev?: number;
   dirty?: boolean;
   dirtyPatch?: HookPrefsPatch;
   renameTombstone?: boolean;
 }
 
-interface StoreFile {
+export interface WorkspacePrefsStoreFile {
   version: 1;
   migrated: Partial<Record<HookPrefsChannel, boolean>>;
   sharedAdopted?: Partial<Record<HookPrefsChannel, boolean>>;
@@ -44,6 +46,8 @@ interface StoreFile {
   releasedNames?: string[];
   entries: WorkspacePrefsEntry[];
 }
+
+type StoreFile = WorkspacePrefsStoreFile;
 
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 
@@ -87,15 +91,21 @@ function isNullablePrefField(value: unknown): value is string | null {
   );
 }
 
+function isNullableWorktreeMode(value: unknown): value is HookWorkspaceWorktreeMode | null {
+  return value === null || value === 'on-demand' || value === 'direct';
+}
+
 const PREF_FIELDS = ['model', 'effort', 'agentKind', 'permissionMode'] as const;
-type PrefField = (typeof PREF_FIELDS)[number];
+const PATCH_FIELDS = [...PREF_FIELDS, 'worktreeMode'] as const;
+type PatchField = (typeof PATCH_FIELDS)[number];
 
 function isDirtyPatch(value: unknown): value is HookPrefsPatch {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const patch = value as Record<string, unknown>;
-  if (Object.keys(patch).some((key) => !PREF_FIELDS.includes(key as PrefField))) return false;
-  return PREF_FIELDS.every(
-    (field) => patch[field] === undefined || isNullablePrefField(patch[field]),
+  if (Object.keys(patch).some((key) => !PATCH_FIELDS.includes(key as PatchField))) return false;
+  return (
+    PREF_FIELDS.every((field) => patch[field] === undefined || isNullablePrefField(patch[field])) &&
+    (patch.worktreeMode === undefined || isNullableWorktreeMode(patch.worktreeMode))
   );
 }
 
@@ -112,6 +122,7 @@ function isEntry(raw: unknown): raw is WorkspacePrefsEntry {
     isNullablePrefField(r.effort) &&
     isNullablePrefField(r.agentKind) &&
     isNullablePrefField(r.permissionMode) &&
+    (r.worktreeMode === undefined || isNullableWorktreeMode(r.worktreeMode)) &&
     (r.rev === undefined ||
       (typeof r.rev === 'number' && Number.isInteger(r.rev) && r.rev >= 0 && r.rev <= 1_000_000_000)) &&
     (r.dirty === undefined || typeof r.dirty === 'boolean') &&
@@ -214,12 +225,21 @@ function toHookPrefs(e: WorkspacePrefsEntry): HookWorkspacePrefs {
     effort: e.effort,
     agentKind: e.agentKind,
     permissionMode: e.permissionMode,
+    ...(e.worktreeMode === 'on-demand' || e.worktreeMode === 'direct' ? { worktreeMode: e.worktreeMode } : {}),
     teamId: e.teamId,
   };
 }
 
-function isBlankRow(row: Pick<WorkspacePrefsEntry, 'model' | 'effort' | 'agentKind' | 'permissionMode'>): boolean {
-  return row.model === null && row.effort === null && row.agentKind === null && row.permissionMode === null;
+function isBlankRow(
+  row: Pick<WorkspacePrefsEntry, 'model' | 'effort' | 'agentKind' | 'permissionMode' | 'worktreeMode'>,
+): boolean {
+  return (
+    row.model === null &&
+    row.effort === null &&
+    row.agentKind === null &&
+    row.permissionMode === null &&
+    (row.worktreeMode ?? null) === null
+  );
 }
 
 function rowRev(row: WorkspacePrefsEntry): number {
@@ -238,6 +258,7 @@ function mergePatch(base: HookPrefsPatch | undefined, patch: HookPrefsPatch): Ho
   for (const field of PREF_FIELDS) {
     if (patch[field] !== undefined) merged[field] = patch[field];
   }
+  if (patch.worktreeMode !== undefined) merged.worktreeMode = patch.worktreeMode;
   return merged;
 }
 
@@ -254,6 +275,7 @@ function mergeDirtyRowWithServer(
     effort: serverRow?.effort ?? null,
     agentKind: serverRow?.agentKind ?? null,
     permissionMode: serverRow?.permissionMode ?? null,
+    ...(localRow.worktreeMode != null ? { worktreeMode: localRow.worktreeMode } : {}),
     rev: rowRev(localRow),
     dirty: true,
     dirtyPatch: localRow.dirtyPatch,
@@ -261,6 +283,10 @@ function mergeDirtyRowWithServer(
   for (const field of PREF_FIELDS) {
     const value = localRow.dirtyPatch[field];
     if (value !== undefined) merged[field] = value;
+  }
+  if (localRow.dirtyPatch.worktreeMode !== undefined) {
+    if (localRow.dirtyPatch.worktreeMode === null) delete merged.worktreeMode;
+    else merged.worktreeMode = localRow.dirtyPatch.worktreeMode;
   }
   return merged;
 }
@@ -348,8 +374,48 @@ function adoptionPending(store: StoreFile): boolean {
   );
 }
 
+export function listWorkspacePrefsFromStore(
+  store: StoreFile,
+  channel: HookPrefsStoreChannel,
+): HookWorkspacePrefs[] {
+  return store.entries.filter((e) => e.channel === channel).map(toHookPrefs);
+}
+
+export function getWorkspacePrefFromStore(
+  store: StoreFile,
+  channel: HookPrefsStoreChannel,
+  teamId: string | null,
+  workspace: string,
+): HookWorkspacePrefs {
+  const entries = store.entries.filter((e) => e.channel === channel);
+  const hit =
+    entries.find((e) => sameKey(e, channel, teamId, workspace)) ??
+    entries.find((e) => sameKey(e, channel, null, workspace));
+  return hit
+    ? toHookPrefs(hit)
+    : { workspace, model: null, effort: null, agentKind: null, permissionMode: null, teamId };
+}
+
+export function withSharedPrefOriginInStore(
+  store: StoreFile,
+  workspace: string,
+  origin: SharedPrefOrigin | null,
+): StoreFile {
+  return withSharedOrigin(store, workspace, origin);
+}
+
+export function markSharedPrefsAdoptedInStore(
+  store: StoreFile,
+  channel: HookPrefsChannel,
+): StoreFile {
+  if (store.sharedAdopted?.[channel] === true) return store;
+  const next: StoreFile = { ...store, sharedAdopted: { ...store.sharedAdopted, [channel]: true } };
+  if (!adoptionPending(next)) delete next.releasedNames;
+  return next;
+}
+
 export function listWorkspacePrefs(channel: HookPrefsStoreChannel): HookWorkspacePrefs[] {
-  return readStore(filePath()).entries.filter((e) => e.channel === channel).map(toHookPrefs);
+  return listWorkspacePrefsFromStore(readStore(filePath()), channel);
 }
 
 export function getWorkspacePref(
@@ -357,13 +423,7 @@ export function getWorkspacePref(
   teamId: string | null,
   workspace: string,
 ): HookWorkspacePrefs {
-  const entries = readStore(filePath()).entries.filter((e) => e.channel === channel);
-  const hit =
-    entries.find((e) => sameKey(e, channel, teamId, workspace)) ??
-    entries.find((e) => sameKey(e, channel, null, workspace));
-  return hit
-    ? toHookPrefs(hit)
-    : { workspace, model: null, effort: null, agentKind: null, permissionMode: null, teamId };
+  return getWorkspacePrefFromStore(readStore(filePath()), channel, teamId, workspace);
 }
 
 function applyWorkspacePrefPatch(store: StoreFile, channel: HookPrefsStoreChannel, teamId: string | null, workspace: string, patch: HookPrefsPatch) {
@@ -402,10 +462,12 @@ function applyWorkspacePrefPatch(store: StoreFile, channel: HookPrefsStoreChanne
     ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
     ...(patch.agentKind !== undefined ? { agentKind: patch.agentKind } : {}),
     ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
+    ...(patch.worktreeMode !== undefined ? { worktreeMode: patch.worktreeMode } : {}),
     rev,
     dirty: true,
     dirtyPatch,
   };
+  if (nextRow.worktreeMode === null) delete nextRow.worktreeMode;
   delete nextRow.renameTombstone;
   const rest = store.entries.filter((e) => !sameKey(e, channel, teamId, workspace));
   const entries =
@@ -435,25 +497,44 @@ export function setWorkspacePref(
   return result;
 }
 
+export function applyWorkspacePrefPatchInStore(
+  store: StoreFile,
+  channel: HookPrefsStoreChannel,
+  teamId: string | null,
+  workspace: string,
+  patch: HookPrefsPatch,
+) {
+  return applyWorkspacePrefPatch(store, channel, teamId, workspace, patch);
+}
+
+export function applyWorkspacePrefsBatchInStore(
+  store: StoreFile,
+  channel: HookPrefsChannel,
+  updates: ReadonlyArray<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }>,
+): { store: StoreFile; changed: boolean } {
+  let next = store;
+  let changed = false;
+  let failure: unknown = null;
+  for (const { teamId, workspace, patch } of updates) {
+    try {
+      next = applyWorkspacePrefPatch(next, channel, teamId, workspace, patch).store;
+      changed = true;
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  if (failure !== null && !changed) throw failure;
+  return { store: next, changed };
+}
+
 export function setWorkspacePrefsBatch(
   channel: HookPrefsChannel,
   updates: ReadonlyArray<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }>,
 ): boolean {
   if (updates.length === 0) return false;
   const fp = filePath();
-  let store = readStore(fp);
-  let changed = false;
-  let failure: unknown = null;
-  for (const { teamId, workspace, patch } of updates) {
-    try {
-      store = applyWorkspacePrefPatch(store, channel, teamId, workspace, patch).store;
-      changed = true;
-    } catch (err) {
-      failure ??= err;
-    }
-  }
+  const { store, changed } = applyWorkspacePrefsBatchInStore(readStore(fp), channel, updates);
   if (changed) writeStore(fp, store);
-  if (failure !== null && !changed) throw failure;
   return changed;
 }
 
@@ -483,7 +564,8 @@ function samePrefs(row: WorkspacePrefsEntry, prefs: HookWorkspacePrefs): boolean
     row.model === prefs.model &&
     row.effort === prefs.effort &&
     row.agentKind === prefs.agentKind &&
-    row.permissionMode === prefs.permissionMode
+    row.permissionMode === prefs.permissionMode &&
+    (row.worktreeMode ?? null) === (prefs.worktreeMode ?? null)
   );
 }
 
@@ -809,6 +891,7 @@ export function moveWorkspacePrefsToRenamed(
         effort: row.effort,
         agentKind: row.agentKind,
         permissionMode: row.permissionMode,
+        ...(row.worktreeMode != null ? { worktreeMode: row.worktreeMode } : {}),
         rev: (target ? rowRev(target) : 0) + 1,
         dirty: true,
       };
@@ -893,6 +976,10 @@ const hostPrefsStore = createOverrideSettingsFile<StoreFile>({
   validateOverrides: raw => {
     if (raw.version !== undefined && raw.version !== 1 || raw.entries !== undefined && (!Array.isArray(raw.entries) || !raw.entries.every(isEntry))) throw new Error('Invalid workspace preferences');
     if (raw.migrated !== undefined && (!isSettingsRecord(raw.migrated) || Object.values(raw.migrated).some(value => typeof value !== 'boolean'))) throw new Error('Invalid migration state');
+    if (raw.sharedAdopted !== undefined && (!isSettingsRecord(raw.sharedAdopted) || Object.values(raw.sharedAdopted).some(value => typeof value !== 'boolean'))) throw new Error('Invalid shared adoption state');
+    if (raw.sharedOrigin !== undefined && (!isSettingsRecord(raw.sharedOrigin) || Object.entries(raw.sharedOrigin).some(([workspace, origin]) => !HOOK_WORKSPACE_ALIAS_RE.test(workspace) || (origin !== SHARED_PREF_EDITED && (!isChannel(origin) || origin === SHARED_PREFS_CHANNEL))))) throw new Error('Invalid shared preference origin');
+    if (raw.releasedNames !== undefined && (!Array.isArray(raw.releasedNames) || raw.releasedNames.some(name => typeof name !== 'string' || !HOOK_WORKSPACE_ALIAS_RE.test(name)))) throw new Error('Invalid released workspace names');
+    if (raw.legacyGlobalDefaultsCleared !== undefined && typeof raw.legacyGlobalDefaultsCleared !== 'boolean') throw new Error('Invalid legacy global defaults state');
   }, preserveUnreadableFile: true, maxBytes: 1024 * 1024,
   log: { info() {}, warn() {} }, label: 'hook-workspace-prefs',
 });
@@ -902,5 +989,13 @@ export function commitHostWorkspacePrefs(updates: Array<{ channel: HookPrefsStor
     let next = current.value;
     for (const update of updates) next = applyWorkspacePrefPatch(next, update.channel, update.teamId, update.workspace, update.patch).store;
     return next.sharedOrigin ? { set: { entries: next.entries, sharedOrigin: next.sharedOrigin } } : { set: { entries: next.entries }, clear: ['sharedOrigin'] };
+  }, options);
+}
+export function commitHostSharedPrefEdited(workspace: string, options: OverrideSettingsCommitOptions) {
+  return hostPrefsStore.commitAtomic(current => {
+    const origin = editedOrigin(current.value);
+    if ((current.value.sharedOrigin?.[workspace] ?? null) === origin) return {};
+    const next = withSharedOrigin(current.value, workspace, origin);
+    return next.sharedOrigin ? { set: { sharedOrigin: next.sharedOrigin } } : { clear: ['sharedOrigin'] };
   }, options);
 }

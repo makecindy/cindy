@@ -13,9 +13,11 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 
 import { createHostServer } from './server.mjs';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.ts';
 import {
   HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, hostIpcResultFields, mergeHostIpcBindings,
 } from './ipc-bindings/index.ts';
@@ -151,7 +153,8 @@ test('About reads the selected Host engine over HTTP during hold and drops repli
   });
   const read = (...args) => proxy.invoke(entry, args);
   assert.equal((await read('codex')).error, 'binary_not_ready');
-  assert.equal((await binaries.resolve()).codex, selected);
+  assert.equal((await binaries.resolve()).codex, true);
+  assert.equal(binaries.launchPath('codex'), selected);
   ready = true;
   putBinary('codex', '9.0.0');
   const fingerprint = () => fs.readdirSync(profile, { recursive: true, withFileTypes: true })
@@ -266,6 +269,7 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
 
 test('model-change refusals answer 409 with their code, and a typed code outside the table stays 500', { timeout: TEST_TIMEOUT_MS }, async t => {
   const codes = ['CREDENTIAL_SWITCH_BUSY', 'MODEL_CONTEXT_USAGE_UNKNOWN', 'MODEL_SELECTION_UNAVAILABLE',
+    'MODEL_CONTEXT_LIMIT_SMALLER_WINDOW', 'MODEL_CONTEXT_LIMIT_HIGH_USAGE',
     'MODEL_SWITCH_TASK_RUNNING', 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN', 'MODEL_WINDOW_PREPARATION_IN_PROGRESS',
     'MODEL_WINDOW_PROTECTION_UNAVAILABLE', 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'];
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => OWNER, unsupported: OTHERS,
@@ -443,6 +447,15 @@ test('Host bindings mirror the registry families, and the production table binds
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
+  const routeChannels = route => route({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }).manifest().entries.map(entry => entry.channel);
+  const internal = HOST_IPC_NATIVE_INTERNAL_ENTRIES.map(entry => entry.channel);
+  assert.ok(internal.length > 0 && internal.every(channel => !findHostIpcEntry(channel)));
+  assert.deepEqual(routeChannels(createSkillhubHostIpcRoute).filter(channel => !findHostIpcEntry(channel)).sort(), [...internal].sort());
+  assert.deepEqual(routeChannels(createHostIpcRoute).filter(channel => internal.includes(channel)), []);
+  const misdeclared = { family: 'native-probe', resultFields: {}, bind: () => ({}), nativeInternal: () => ({ [CHANNEL]: () => [] }) };
+  assert.throws(() => createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext(), [...HOST_FAMILY_ASSEMBLY, misdeclared]),
+    /not a native internal entry/);
 });
 
 test('production plan writes require a live authenticated native document', { timeout: TEST_TIMEOUT_MS }, async t => {

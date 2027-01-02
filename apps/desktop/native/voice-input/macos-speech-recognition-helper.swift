@@ -18,10 +18,47 @@ private func resolveLocale(_ identifier: String) -> Locale {
   return trimmed.isEmpty ? Locale.current : Locale(identifier: trimmed)
 }
 
-private struct TranscriptSnapshot: Equatable, Sendable {
+struct TranscriptSnapshot: Equatable, Sendable {
   var settled = ""
   var pending = ""
-  var text: String { settled + pending }
+  var previewTail = ""
+  var submission: String { settled + pending }
+  var text: String { submission + previewTail }
+
+  func transcriptEvent(sessionId: String) -> [String: Any] {
+    var event: [String: Any] = [
+      "type": "transcript",
+      "sessionId": sessionId,
+      "settled": settled,
+      "pending": pending + previewTail,
+      "text": text,
+      "isFinal": false,
+    ]
+    if !previewTail.isEmpty { event["submissionText"] = submission }
+    return event
+  }
+}
+
+struct SpeechTranscriptStream {
+  enum Phase { case listening, finishing, closed }
+  private(set) var phase: Phase = .listening
+  private var snapshot = TranscriptSnapshot()
+
+  mutating func update(_ next: TranscriptSnapshot) -> Bool {
+    guard phase != .closed, snapshot != next else { return false }
+    snapshot = next
+    return true
+  }
+
+  mutating func finishInput() {
+    if phase == .listening { phase = .finishing }
+  }
+
+  @discardableResult
+  mutating func close() -> String {
+    phase = .closed
+    return snapshot.submission
+  }
 }
 
 private final class OneShotBuffer: @unchecked Sendable {
@@ -77,9 +114,7 @@ private func makeInt16Buffer(data: Data, format: AVAudioFormat) -> AVAudioPCMBuf
   return buffer
 }
 
-#if compiler(>=6.2)
-@available(macOS 26.0, *)
-private struct SpeechPiece: Sendable, Equatable {
+struct SpeechPiece: Sendable, Equatable {
   enum Lane: Sendable, Equatable {
     case live
     case accurate
@@ -91,37 +126,69 @@ private struct SpeechPiece: Sendable, Equatable {
   var text: String
   var start: Double
   var end: Double
-
-  func isCovered(by covered: Double) -> Bool { (start + end) / 2 < covered }
 }
 
-@available(macOS 26.0, *)
-private struct SpeechTranscriptMerger {
-  private var accurate = ""
-  private var covered = 0.0
-  private var liveFinals: [SpeechPiece] = []
-  private var liveVolatile: SpeechPiece?
+struct SpeechTranscriptMerger {
+  private var aligned = ""
+  private var alignedEnd = 0.0
+  private var accurate: [SpeechPiece] = []
+  private var live: [SpeechPiece] = []
+
+  private var preview = TranscriptSnapshot()
+  private var previewEnd = 0.0
 
   mutating func add(_ piece: SpeechPiece) -> TranscriptSnapshot {
-    switch (piece.lane, piece.isFinal) {
-    case (.accurate, true), (.only, true):
-      accurate += piece.text
-      covered = max(covered, piece.end)
-      if piece.lane == .only { liveVolatile = nil }
-    case (.accurate, false):
-      break
-    case (.live, true):
-      liveFinals.append(piece)
-      liveVolatile = nil
-    case (.live, false), (.only, false):
-      liveVolatile = piece
+    if piece.lane == .accurate {
+      guard piece.isFinal, piece.end > (accurate.last?.end ?? alignedEnd),
+            !piece.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return preview }
     }
-    liveFinals.removeAll { $0.isCovered(by: covered) }
-    if let volatile = liveVolatile, volatile.isCovered(by: covered) { liveVolatile = nil }
-    return TranscriptSnapshot(settled: accurate + liveFinals.map(\.text).joined(), pending: liveVolatile?.text ?? "")
+    var next = merge(piece)
+    if piece.end < previewEnd, !next.submission.isEmpty, preview.text.hasPrefix(next.submission) {
+      next.previewTail = String(preview.text.dropFirst(next.submission.count))
+    } else {
+      previewEnd = max(piece.end, live.last?.end ?? 0, accurate.last?.end ?? alignedEnd)
+    }
+    preview = next
+    return next
+  }
+
+  private mutating func merge(_ piece: SpeechPiece) -> TranscriptSnapshot {
+    if piece.lane == .only {
+      if piece.isFinal { aligned += piece.text }
+      return TranscriptSnapshot(settled: aligned, pending: piece.isFinal ? "" : piece.text)
+    }
+    if piece.lane == .accurate {
+      accurate.append(piece)
+    } else if piece.end > alignedEnd {
+      live.removeAll { !$0.isFinal && $0.start < piece.end && piece.start < $0.end }
+      let index = live.firstIndex { $0.start >= piece.start } ?? live.endIndex
+      if index == live.endIndex || live[index].start != piece.start {
+        live.insert(piece, at: index)
+      }
+    }
+
+    let covered = accurate.last?.end ?? alignedEnd
+    guard let tail = live.first(where: { $0.end > covered }) else {
+      return TranscriptSnapshot(settled: aligned + accurate.map(\.text).joined())
+    }
+
+    if let boundary = accurate.lastIndex(where: { candidate in
+      candidate.end <= tail.start && !live.contains { $0.start < candidate.end && candidate.end < $0.end }
+    }) {
+      alignedEnd = accurate[boundary].end
+      aligned += accurate[...boundary].map(\.text).joined()
+      accurate.removeFirst(boundary + 1)
+      live.removeAll { $0.end <= alignedEnd }
+    }
+    let pending = live.firstIndex { !$0.isFinal } ?? live.endIndex
+    return TranscriptSnapshot(
+      settled: aligned + live[..<pending].map(\.text).joined(),
+      pending: live[pending...].map(\.text).joined()
+    )
   }
 }
 
+#if compiler(>=6.2)
 @available(macOS 26.0, *)
 private struct UncheckedAssetRequest: @unchecked Sendable {
   let request: AssetInstallationRequest
@@ -270,8 +337,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
   private let lock = NSLock()
   private var continuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
   private var work: Task<Void, Never>?
-  private var transcript = TranscriptSnapshot()
-  private var stopped = false
+  private var transcript = SpeechTranscriptStream()
 
   init?(
     sessionId: String,
@@ -314,19 +380,9 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
       let reader = Task {
         try await ModernSpeechBackend.merge(lanes) { [weak self] next in
           guard let self else { return }
-          let active = self.lock.withLock { () -> Bool in
-            self.transcript = next
-            return !self.stopped
-          }
+          let active = self.lock.withLock { self.transcript.update(next) }
           if active {
-            emitJSON([
-              "type": "transcript",
-              "sessionId": self.sessionId,
-              "settled": next.settled,
-              "pending": next.pending,
-              "text": next.text,
-              "isFinal": false,
-            ])
+            emitJSON(next.transcriptEvent(sessionId: self.sessionId))
           }
         }
       }
@@ -354,7 +410,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
         pump.cancel()
         reader.cancel()
         for analyzer in analyzers { await analyzer.cancelAndFinishNow() }
-        let shouldReport = self?.lock.withLock { !(self?.stopped ?? true) } ?? false
+        let shouldReport = self?.lock.withLock { self?.transcript.phase == .listening } ?? false
         if shouldReport {
           emitJSON([
             "type": "error",
@@ -368,7 +424,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
 
   func append(pcm16: Data) {
     guard !pcm16.isEmpty else { return }
-    let target = lock.withLock { stopped ? nil : continuation }
+    let target = lock.withLock { continuation }
     guard let target, let buffer = makeInt16Buffer(data: pcm16, format: inputFormat) else { return }
     if let converter {
       if let converted = converter.convert(buffer) {
@@ -381,7 +437,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
 
   func finish(timeoutMs: Double) async -> String {
     let (cont, task) = lock.withLock { () -> (AsyncStream<AVAudioPCMBuffer>.Continuation?, Task<Void, Never>?) in
-      stopped = true
+      transcript.finishInput()
       let c = continuation
       continuation = nil
       return (c, work)
@@ -390,12 +446,12 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
     if let task {
       await waitForTask(task, upToMs: timeoutMs)
     }
-    return lock.withLock { transcript.text }
+    return lock.withLock { transcript.close() }
   }
 
   func cancel() {
     let (cont, task) = lock.withLock { () -> (AsyncStream<AVAudioPCMBuffer>.Continuation?, Task<Void, Never>?) in
-      stopped = true
+      transcript.close()
       let c = continuation
       continuation = nil
       let t = work
@@ -779,6 +835,9 @@ private final class MainLoopExitState: @unchecked Sendable {
   }
 }
 
+#if MAC_SPEECH_MERGER_TEST
+validateSpeechMerger()
+#else
 private let exitState = MainLoopExitState()
 private let keepAlive = Port()
 RunLoop.main.add(keepAlive, forMode: .default)
@@ -792,3 +851,4 @@ Task.detached {
 while !exitState.shouldExit {
   RunLoop.main.run(mode: .default, before: .distantFuture)
 }
+#endif

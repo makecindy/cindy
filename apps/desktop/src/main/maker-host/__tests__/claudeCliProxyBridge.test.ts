@@ -10,27 +10,40 @@ vi.mock('../../logger.js', () => ({
 
 import { startSocks5Stub, type Socks5Stub } from '../../../../../../packages/anthropic-compat-proxy/src/test-socks5-stub.js';
 import { closeCliProxyBridge, ensureCliProxyBridge } from '../cli-proxy-bridge.js';
+import { createOutboundProxyResolver } from '../outboundProxyResolverCore.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
   await closeCliProxyBridge();
   while (cleanups.length > 0) await cleanups.pop()!();
+  vi.unstubAllEnvs();
 });
+
+function closeServer(server: Server | http.Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
 
 async function listen(server: Server | http.Server): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  cleanups.push(() => closeServer(server));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('no port');
   return address.port;
+}
+
+async function closedLoopbackPort(): Promise<number> {
+  const server = createServer();
+  const port = await listen(server);
+  await closeServer(server);
+  return port;
 }
 
 function startEchoServer(): Promise<number> {
   return listen(createServer((socket) => socket.pipe(socket)));
 }
 
-async function startHttpConnectProxy(tunnelToPort: number): Promise<{ port: number; targets: string[] }> {
+async function startHttpConnectProxy(tunnelToPort: number) {
   const targets: string[] = [];
   const server = http.createServer((_req, res) => res.writeHead(405).end());
   server.on('connect', (req, client: Socket) => {
@@ -43,7 +56,7 @@ async function startHttpConnectProxy(tunnelToPort: number): Promise<{ port: numb
     upstream.on('error', () => client.destroy());
     client.on('error', () => upstream.destroy());
   });
-  return { port: await listen(server), targets };
+  return { port: await listen(server), targets, close: () => closeServer(server) };
 }
 
 async function startStub(options: Parameters<typeof startSocks5Stub>[0]): Promise<Socks5Stub> {
@@ -79,6 +92,17 @@ function exchange(port: number, request: string, until: string, followUp?: strin
 }
 
 const connectTo = (authority: string) => `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`;
+
+function useSystemProxyResolver(resolveProxy: (url: string) => Promise<string>) {
+  for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'CINDY_CLI_PROXY_BRIDGE_URL']) {
+    vi.stubEnv(key, undefined);
+  }
+  return createOutboundProxyResolver({
+    isAppReady: () => true,
+    getProxySession: () => ({ resolveProxy }),
+    systemProxyFailureDetail: () => undefined,
+  });
+}
 
 describe('cli-proxy-bridge', () => {
   it('SOCKS5 出口:经代理打隧道,域名交给代理解析,数据原样双向转发', async () => {
@@ -142,11 +166,36 @@ describe('cli-proxy-bridge', () => {
     expect(resolver).not.toHaveBeenCalled();
   });
 
-  it('上游建隧道失败 → 502', async () => {
-    const stub = await startStub({ replyCode: 0x05 });
+  it.each([
+    [0x05, 'Bad Gateway - upstream connection refused'],
+    [0x02, 'Bad Gateway'],
+  ])('returns a fixed 502 reason for SOCKS5 reply %s', async (replyCode, reason) => {
+    const stub = await startStub({ replyCode });
     const url = await ensureCliProxyBridge(async () => `socks5://127.0.0.1:${stub.port}`);
-    const received = await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), '502');
-    expect(received).toContain('HTTP/1.1 502 Bad Gateway');
+    const received = await exchange(bridgePort(url), connectTo('provider.example:443'), '\r\n\r\n');
+    expect(received).toBe(`HTTP/1.1 502 ${reason}\r\n\r\n`);
+  });
+
+  it('returns a fixed timeout reason when the SOCKS5 handshake stalls', async () => {
+    const port = await listen(createServer(socket => socket.resume()));
+    const url = await ensureCliProxyBridge(async () => `socks5://127.0.0.1:${port}`, {
+      upstreamConnectTimeoutMs: 100,
+    });
+
+    const received = await exchange(bridgePort(url), connectTo('provider.example:443'), '\r\n\r\n');
+    expect(received).toBe('HTTP/1.1 502 Bad Gateway - upstream connection timed out\r\n\r\n');
+  });
+
+  it('returns a fixed timeout reason when the upstream HTTP proxy stalls', async () => {
+    const proxy = http.createServer();
+    proxy.on('connect', (_req, socket) => socket.on('end', () => socket.end()).resume());
+    const port = await listen(proxy);
+    const url = await ensureCliProxyBridge(async () => `http://127.0.0.1:${port}`, {
+      upstreamConnectTimeoutMs: 100,
+    });
+
+    const received = await exchange(bridgePort(url), connectTo('provider.example:443'), '\r\n\r\n');
+    expect(received).toBe('HTTP/1.1 502 Bad Gateway - upstream connection timed out\r\n\r\n');
   });
 
   it('复用同一个端口;新隧道用最近一次给的解析器', async () => {
@@ -323,5 +372,127 @@ describe('cli-proxy-bridge', () => {
     expect(received).toContain('ok');
     expect(stub.credentials).toEqual([{ username: 'u', password: 'p' }]);
     expect(stub.requests).toEqual([expect.objectContaining({ host: 'daily-cloudcode-pa.googleapis.com', port: 443 })]);
+  });
+
+  it.each(['http', 'socks5'])('本机 %s 代理端口拒绝连接后仅重新解析失败的目标', async (kind) => {
+    const echoPort = await startEchoServer();
+    const target = `127.0.0.1:${echoPort}`;
+    const targetUrl = `https://${target}/`;
+    const healthyTarget = 'healthy.test:443';
+    const healthyTargetUrl = 'https://healthy.test/';
+    const proxy = await startHttpConnectProxy(echoPort);
+    const healthyRoute = `http://127.0.0.1:${proxy.port}`;
+    let targetRoute = healthyRoute;
+    const resolver = vi.fn((url: string) => url === targetUrl ? targetRoute : healthyRoute);
+    const port = bridgePort(await ensureCliProxyBridge(resolver));
+    targetRoute = `${kind}://127.0.0.1:${await closedLoopbackPort()}`;
+
+    expect(await exchange(port, connectTo(healthyTarget), 'warm', 'warm')).toContain('warm');
+    expect(await exchange(port, connectTo(target), '\r\n\r\n')).toContain('HTTP/1.1 502 Bad Gateway');
+    expect(resolver.mock.calls).toEqual([[healthyTargetUrl], [targetUrl]]);
+
+    targetRoute = healthyRoute;
+    expect(await exchange(port, connectTo(target), 'recovered', 'recovered')).toContain('recovered');
+    expect(await exchange(port, connectTo(healthyTarget), 'cached', 'cached')).toContain('cached');
+    expect(resolver.mock.calls).toEqual([[healthyTargetUrl], [targetUrl], [targetUrl]]);
+    expect(proxy.targets).toEqual([healthyTarget, target, healthyTarget]);
+  });
+
+  it('SOCKS5 代理拒绝目标连接时保留代理路由', async () => {
+    const stub = await startStub({ replyCode: 0x05 });
+    const resolveProxy = vi.fn(async () => `SOCKS5 127.0.0.1:${stub.port}`);
+    const { resolveDesktopOutboundProxy } = useSystemProxyResolver(resolveProxy);
+    const port = bridgePort(await ensureCliProxyBridge(resolveDesktopOutboundProxy));
+    const request = connectTo('example.test:443');
+
+    await exchange(port, request, '\r\n\r\n');
+    await exchange(port, request, '\r\n\r\n');
+    await expect(resolveDesktopOutboundProxy('https://example.test/')).resolves.toBe(`socks5://127.0.0.1:${stub.port}`);
+    expect(stub.requests).toHaveLength(2);
+    expect(resolveProxy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['PROXY', 'SOCKS5'])('本机 %s 代理拒绝后在系统缓存过期前重新读取 PAC，仅刷新失败目标', async (kind) => {
+    const echoPort = await startEchoServer();
+    const targetUrl = `https://127.0.0.1:${echoPort}/`;
+    const targetRequest = connectTo(`127.0.0.1:${echoPort}`);
+    const otherUrl = 'https://healthy.test/';
+    const otherRequest = connectTo('healthy.test:443');
+    const proxy = await startHttpConnectProxy(echoPort);
+    const healthyVerdict = `PROXY 127.0.0.1:${proxy.port}`;
+    let targetVerdict = healthyVerdict;
+    const resolveProxy = vi.fn(async (url: string) => url === targetUrl ? targetVerdict : healthyVerdict);
+    const { resolveDesktopOutboundProxy } = useSystemProxyResolver(resolveProxy);
+    const port = bridgePort(await ensureCliProxyBridge(resolveDesktopOutboundProxy));
+    targetVerdict = `${kind} 127.0.0.1:${await closedLoopbackPort()}; DIRECT`;
+
+    expect(await exchange(port, otherRequest, 'warm', 'warm')).toContain('warm');
+    expect(await exchange(port, targetRequest, '\r\n\r\n')).toContain('HTTP/1.1 502');
+    expect(resolveProxy.mock.calls).toEqual([[otherUrl], [targetUrl]]);
+
+    targetVerdict = healthyVerdict;
+    expect(await exchange(port, targetRequest, 'recovered', 'recovered')).toContain('recovered');
+    expect(await exchange(port, otherRequest, 'cached', 'cached')).toContain('cached');
+    expect(resolveProxy.mock.calls).toEqual([[otherUrl], [targetUrl], [targetUrl]]);
+    expect(proxy.targets).toEqual(['healthy.test:443', `127.0.0.1:${echoPort}`, 'healthy.test:443']);
+  });
+
+  it('旧 Worker 路由的拒绝不能清除同端口的新系统缓存', async () => {
+    const echoPort = await startEchoServer();
+    const oldProxy = await startHttpConnectProxy(echoPort);
+    const newProxy = await startHttpConnectProxy(echoPort);
+    const resolveProxy = vi.fn(async () => `PROXY 127.0.0.1:${oldProxy.port}`);
+    const { resolveDesktopOutboundProxy, resetOutboundProxyResolverStateForTest } = useSystemProxyResolver(resolveProxy);
+    const port = bridgePort(await ensureCliProxyBridge(resolveDesktopOutboundProxy));
+    const request = connectTo('example.test:443');
+
+    expect(await exchange(port, request, 'warm', 'warm')).toContain('warm');
+
+    resetOutboundProxyResolverStateForTest();
+    await expect(resolveDesktopOutboundProxy('https://example.test/')).resolves.toBe(`http://127.0.0.1:${oldProxy.port}`);
+    await oldProxy.close();
+    resolveProxy.mockResolvedValue(`PROXY 127.0.0.1:${newProxy.port}`);
+
+    expect(await exchange(port, request, '\r\n\r\n')).toContain('HTTP/1.1 502');
+    expect(await exchange(port, request, '\r\n\r\n')).toContain('HTTP/1.1 502');
+    expect(resolveProxy).toHaveBeenCalledTimes(2);
+
+    expect(await exchange(port, request, 'recovered', 'recovered')).toContain('recovered');
+    expect(resolveProxy).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['lookup failure', async () => { throw new Error('PAC unavailable'); }],
+    ['empty result', async () => ''],
+    ['unsupported proxy', async () => 'HTTPS unsupported.test:443'],
+    ['invalid proxy', async () => 'PROXY 127.0.0.1:99999; DIRECT'],
+    ['invalid SOCKS5 proxy', async () => 'SOCKS5 127.0.0.1:99999; DIRECT'],
+    ['invalid DIRECT', async () => 'DIRECT unexpected.test'],
+  ])('本机代理拒绝后，PAC 返回 %s 时不拨目标端口', async (_name, resolveAgain) => {
+    const directDial = vi.fn((socket: Socket) => socket.end());
+    const targetPort = await listen(createServer(directDial));
+    const resolveProxy = vi.fn(resolveAgain);
+    const { resolveDesktopOutboundProxy } = useSystemProxyResolver(resolveProxy);
+    const port = bridgePort(await ensureCliProxyBridge(resolveDesktopOutboundProxy));
+    const request = connectTo(`127.0.0.1:${targetPort}`);
+    resolveProxy.mockResolvedValueOnce(`PROXY 127.0.0.1:${await closedLoopbackPort()}`);
+
+    expect(await exchange(port, request, '\r\n\r\n')).toContain('HTTP/1.1 502');
+    expect(await exchange(port, request, '\r\n\r\n')).toContain('HTTP/1.1 502');
+    expect(resolveProxy).toHaveBeenCalledTimes(2);
+    expect(directDial).not.toHaveBeenCalled();
+  });
+
+  it('本机代理拒绝后，后续 PAC 明确返回 DIRECT 时按原路由直连', async () => {
+    const echoPort = await startEchoServer();
+    const resolveProxy = vi.fn(async () => 'DIRECT');
+    const { resolveDesktopOutboundProxy } = useSystemProxyResolver(resolveProxy);
+    const port = bridgePort(await ensureCliProxyBridge(resolveDesktopOutboundProxy));
+    const request = connectTo(`127.0.0.1:${echoPort}`);
+    resolveProxy.mockResolvedValueOnce(`PROXY 127.0.0.1:${await closedLoopbackPort()}`);
+
+    expect(await exchange(port, request, '\r\n\r\n')).toContain('HTTP/1.1 502');
+    expect(await exchange(port, request, 'direct', 'direct')).toContain('direct');
+    expect(resolveProxy).toHaveBeenCalledTimes(2);
   });
 });

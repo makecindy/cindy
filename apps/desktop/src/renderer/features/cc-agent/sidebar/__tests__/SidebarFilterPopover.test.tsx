@@ -4,9 +4,15 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@te
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
+import { controllerManualOrderForDevice, useRemoteHostProjectOrders } from '../../hooks/useRemoteHostProjectOrders';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import type { ProjectNode } from '../../lib/projectGrouping';
+import type { MachineSelection } from '@/features/device-link/selectedMachineStore';
+import {
+  SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
+  SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
+} from '@cindy/maker-shared/project-order-sync';
 import translations from '@/i18n/locales/zh-CN/common.json';
 
 vi.mock('react-i18next', () => ({
@@ -42,19 +48,10 @@ vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'self'
 vi.mock('@/features/provider-share/providerShareStore', () => ({
   useProviderShareReceived: () => ({ received: [], loaded: true }),
 }));
+const machine = vi.hoisted(() => ({ selection: 'all' as MachineSelection }));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
-  useEffectiveSelectedMachineId: () => 'all',
+  useEffectiveSelectedMachineId: () => machine.selection,
   useMachineSwitcher: () => ({ devices: [], select: vi.fn() }),
-}));
-vi.mock('../../hooks/useRemoteHostProjectOrders', () => ({
-  useLocalHostProjectOrder: () => ({ snapshot: undefined }),
-  useRemoteHostProjectOrders: () => ({ orders: new Map() }),
-  projectOrderWriteScopeForSelection: () => ({ kind: 'viewer' }),
-  controllerManualOrderForDevice: () => [],
-}));
-vi.mock('@cindy/maker-shared/project-order-sync', () => ({
-  resolveDisplayedProjectOrder: (_scope: unknown, _snapshot: unknown, viewer: unknown) => viewer,
-  projectOrderWriteLedger: () => 'viewer',
 }));
 
 function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebarFilterReturn {
@@ -112,7 +109,10 @@ async function openSubmenu(name: RegExp) {
 }
 const rowLabels = (rows: HTMLElement[]) =>
   rows.map((row) => row.getAttribute('aria-label')?.split(' ')[0] ?? row.querySelector('span')?.textContent);
+const checkedStates = (menu: HTMLElement) =>
+  within(menu).getAllByRole('menuitemradio').map((row) => [rowLabels([row])[0], row.getAttribute('aria-checked')]);
 beforeEach(() => {
+  machine.selection = 'all';
   identityCalls.calls.length = 0;
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
@@ -127,6 +127,74 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('sidebar display settings menu', () => {
+  it.each([
+    {
+      name: 'restores hidden and unloaded host projects',
+      saved: ['local:C:/Repo/B', 'local:/hidden', 'local:/unloaded', 'local:/A'],
+      displayed: ['device:host:c:/repo/b', 'device:host:/hidden', 'device:host:/unloaded', 'device:host:/A'],
+    },
+    {
+      name: 'seeds only the selected host when it has no history',
+      saved: [],
+      displayed: ['device:host:/A', 'device:host:c:/repo/b'],
+    },
+  ])('$name when switching project sorting back to manual', async ({ saved, displayed }) => {
+    machine.selection = ['host'];
+    const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 7 };
+    let order = { projectOrder: 'custom', manualProjectOrder: saved };
+    const invoke = vi.fn(async (_deviceId: string, channel: string, [request]: typeof order[]) => {
+      if (channel === SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL) order = request;
+      return { ...order, authoritative: true, available: true, ownerStamp };
+    });
+    const connect = () => Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush: () => vi.fn() } });
+    connect();
+    const projects: ProjectNode[] = [
+      'device:host:/A', 'device:other:/elsewhere', 'local:/here', 'device:host:c:/repo/b',
+    ].map((projectKey) => ({
+      projectKey, workingDir: projectKey, displayName: projectKey, segments: 1, sessions: [],
+      scope: projectKey.startsWith('local:') ? 'local' : 'remote', remoteHostId: null,
+      deviceLinkDeviceId: projectKey.startsWith('device:') ? projectKey.split(':')[1] : null,
+      deviceLinkDeviceName: null, deviceLinkConnectionStatus: null, latestActivityAt: '2026-10-01',
+    }));
+    const filter = makeFilter();
+    const menu = render(<SidebarFilterPopover filter={filter} allKnownProjects={projects} open />);
+    const submenu = await openSubmenu(/^排序/);
+    expect(invoke).toHaveBeenNthCalledWith(1, 'host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+    const choose = async (name: RegExp) => {
+      const item = within(submenu).getByRole('menuitemradio', { name });
+      await act(async () => { fireEvent.click(item); });
+    };
+    for (const call of [2, 3]) {
+      await choose(/^跟随任务/);
+      expect(invoke).toHaveBeenNthCalledWith(call, 'host', SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
+        ...ownerStamp, projectOrder: 'activity', manualProjectOrder: saved,
+      }]);
+    }
+    await choose(/^手动/);
+    expect(invoke).toHaveBeenNthCalledWith(4, 'host', SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
+      ...ownerStamp, projectOrder: 'custom', manualProjectOrder: saved.length ? saved : ['local:/A', 'local:c:/repo/b'],
+    }]);
+    expect(filter.setProjectOrder).not.toHaveBeenCalled();
+    menu.unmount();
+    connect();
+    const reread = renderHook(() => useRemoteHostProjectOrders(['host']));
+    await act(async () => {});
+    expect(invoke).toHaveBeenNthCalledWith(5, 'host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+    expect(controllerManualOrderForDevice('host', reread.result.current.orders.get('host'))).toEqual(displayed);
+  });
+
+  it('does not overwrite either order before the selected host supplies its owner stamp', async () => {
+    machine.selection = ['host'];
+    const invoke = vi.fn().mockResolvedValue({ available: true, authoritative: false });
+    Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush: () => vi.fn() } });
+    const filter = makeFilter();
+    render(<Preview filter={filter} />);
+    const submenu = await openSubmenu(/^排序/);
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^手动/ }));
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+    expect(filter.setProjectOrder).not.toHaveBeenCalled();
+  });
+
   it('does not enumerate project menu rows while closed, and uses fresh props on open', async () => {
     const projects = [] as NonNullable<
       React.ComponentProps<typeof SidebarFilterPopover>['allKnownProjects']
@@ -143,7 +211,7 @@ describe('sidebar display settings menu', () => {
     rerender(<SidebarFilterPopover filter={filter} allKnownProjects={projects} open />);
     expect(enumerate).toHaveBeenCalled();
     const submenu = await openSubmenu(/^排序/);
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
@@ -200,25 +268,41 @@ describe('sidebar display settings menu', () => {
     expect(within(root).queryAllByRole('radio').map((radio) => radio.textContent)).toEqual(['任务列表', '收件箱']);
     expect(rows[3].textContent).toContain('活跃');
     const status = await openSubmenu(/^任务状态/);
-    expect(rowLabels(within(status).getAllByRole('menuitem'))).toEqual(['活跃', '已归档', '全部']);
-    fireEvent.click(within(status).getByRole('menuitem', { name: '已归档' }));
+    expect(checkedStates(status)).toEqual([['活跃', 'true'], ['已归档', 'false'], ['全部', 'false']]);
+    fireEvent.click(within(status).getByRole('menuitemradio', { name: '已归档' }));
     expect(filter.setStatus).toHaveBeenCalledWith('archived');
     const display = await openSubmenu(/^显示/);
-    fireEvent.click(within(display).getByRole('menuitem', { name: '文字' }));
+    expect(checkedStates(display)).toEqual([['文字', 'false'], ['列表', 'true']]);
+    fireEvent.click(within(display).getByRole('menuitemradio', { name: '文字' }));
     expect(setMainViewMode).toHaveBeenCalledWith('text');
 
     const submenu = await openSubmenu(/^排序/);
     expect(root.contains(submenu)).toBe(false);
     expect(document.body.contains(submenu)).toBe(true);
-    expect(rowLabels(within(submenu).getAllByRole('menuitem'))).toEqual([
+    expect(rowLabels(within(submenu).getAllByRole('menuitemradio'))).toEqual([
       '优先级', '最近活动', '创建时间', '跟随任务', '手动',
     ]);
-    expect(within(submenu).getByRole('menuitem', { name: /^优先级/ }).textContent).toContain('等你处理的在前');
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
+    expect(within(submenu).getByRole('menuitemradio', { name: /^优先级/ }).textContent).toContain('等你处理的在前');
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^手动/ }));
     expect(filter.setProjectOrder).toHaveBeenCalledWith('custom');
     expect(screen.getAllByRole('menu')).toHaveLength(2);
+  });
+
+  it('keeps task sorting and project order as two named groups with one current choice each', async () => {
+    const filter = makeFilter({ sortBy: 'created', projectOrder: 'custom' });
+    const { rerender } = render(<Preview filter={filter} />);
+    const submenu = await openSubmenu(/^排序/);
+    const groups = () => within(submenu).getAllByRole('group').map((group) => [
+      group.getAttribute('aria-label'),
+      checkedStates(group).filter(([, checked]) => checked === 'true').map(([label]) => label),
+    ]);
+    expect(groups()).toEqual([['任务排序', ['创建时间']], ['项目排序', ['手动']]]);
+    expect(within(submenu).getAllByRole('group').flatMap((group) => within(group).getAllByRole('menuitemradio')))
+      .toEqual(within(submenu).getAllByRole('menuitemradio'));
+    rerender(<Preview filter={{ ...filter, groupBy: 'flat' }} />);
+    expect(groups()).toEqual([['任务排序', ['创建时间']]]);
   });
 
   it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
@@ -233,7 +317,7 @@ describe('sidebar display settings menu', () => {
     rerender(<Preview filter={{ ...filter, groupPlugin: false }} remote={false} />);
     expect(within(submenu).getAllByRole('menuitemcheckbox').map(row => [
       row.querySelector('span.truncate')?.textContent, row.getAttribute('aria-checked'),
-    ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
+    ])).toEqual([['项目', 'true'], ['worktree', 'false'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
   });
 
   it('lists plugin harnesses beside the built-in ones and keeps hiding apart from filtering', async () => {
@@ -249,7 +333,7 @@ describe('sidebar display settings menu', () => {
     expect(['Claude Code', 'Codex', 'Pi', 'Engine alpha'].map(checked)).toEqual(['false', 'false', 'true', 'false']);
     fireEvent.click(within(harness).getByRole('menuitemcheckbox', { name: 'Engine alpha' }));
     expect(filter.toggleVendor).toHaveBeenCalledWith(PLUGIN_HARNESS.key);
-    fireEvent.click(within(harness).getByRole('menuitem', { name: '全部' }));
+    fireEvent.click(within(harness).getByRole('menuitemradio', { name: '全部' }));
     expect(filter.setVendor).toHaveBeenCalledWith('all');
     fireEvent.click(within(submenu).getByRole('radio', { name: '7 天' }));
     expect(filter.setLastActivity).toHaveBeenCalledWith('7d');
@@ -335,10 +419,34 @@ describe('sidebar display settings menu', () => {
     render(<Preview filter={filter} remote={false} />);
     expect(within(screen.getByRole('menuitem', { name: /^分组/ })).getByLabelText('对话')).not.toBeNull();
     const group = await openSubmenu(/^分组/);
-    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化', '插件']);
+    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', 'worktree', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
     const sort = await openSubmenu(/^排序/);
-    expect(within(sort).queryByRole('menuitem', { name: /^跟随任务/ })).toBeNull();
+    expect(within(sort).queryByRole('menuitemradio', { name: /^跟随任务/ })).toBeNull();
+  });
+  it('offers an explicit worktree grouping mode and switches between project, worktree and flat', async () => {
+    const setGroupBy = vi.fn();
+    const filter = makeFilter({ groupBy: 'flat', setGroupBy });
+    const { rerender } = render(<Preview filter={filter} />);
+    let group = await openSubmenu(/^分组/);
+    const worktree = within(group).getByRole('menuitemcheckbox', { name: /^worktree/ });
+    expect(worktree.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(worktree);
+    expect(setGroupBy).toHaveBeenLastCalledWith('worktree');
+
+    rerender(<Preview filter={{ ...filter, groupBy: 'worktree' }} />);
+    group = await openSubmenu(/^分组/);
+    expect(within(group).getByRole('menuitemcheckbox', { name: '项目' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('project');
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: '项目' }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('flat');
+
+    rerender(<Preview filter={{ ...filter, groupBy: 'project' }} />);
+    group = await openSubmenu(/^分组/);
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('worktree');
   });
 });
 
@@ -354,9 +462,9 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   fireEvent.click(within(submenu).getByRole('menuitemcheckbox', { name: 'Dash Laptop' }));
   expect(filter.toggleCreator).toHaveBeenCalledWith('["remote","a"]');
   expect(screen.getAllByRole('menu')).toHaveLength(3);
-  fireEvent.click(within(submenu).getByRole('menuitem', { name: '全部' }));
+  fireEvent.click(within(submenu).getByRole('menuitemradio', { name: '全部' }));
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
-  expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
+  expect(within(submenu).queryByRole('menuitemradio', { name: '都不显示' })).toBeNull();
 });
 
 it('shows teammate tasks by default without marking filters active, and unhides them from Hide when hidden', async () => {
@@ -404,4 +512,24 @@ it('offers Hide empty projects in grouped tasks, flat tasks with pinned projects
   expect(inboxItem.getAttribute('aria-checked')).toBe('true');
   fireEvent.click(inboxItem);
   expect(setHideEmptyProjects).toHaveBeenLastCalledWith(false);
+});
+
+it('toggles Hide group chat tasks independently from Hide buddy tasks without marking filters active', async () => {
+  const setHideGroupChat = vi.fn();
+  const filter = makeFilter({ hideGroupChat: false, setHideGroupChat });
+  const { rerender } = render(<Preview filter={filter} />);
+  const hidden = await openSubmenu(/^隐藏/);
+  const item = within(hidden).getByRole('menuitemcheckbox', { name: '群聊产生的任务' });
+  expect(item.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(item);
+  expect(setHideGroupChat).toHaveBeenCalledWith(true);
+
+  rerender(<Preview filter={{ ...filter, hideGroupChat: true }} />);
+  expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="群聊产生的任务"]')).toBeTruthy();
+  const updatedHidden = await openSubmenu(/^隐藏/);
+  const checkedItem = within(updatedHidden).getByRole('menuitemcheckbox', { name: '群聊产生的任务' });
+  expect(checkedItem.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(checkedItem);
+  expect(setHideGroupChat).toHaveBeenLastCalledWith(false);
 });

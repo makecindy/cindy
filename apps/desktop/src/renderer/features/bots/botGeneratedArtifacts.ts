@@ -11,7 +11,7 @@ export const isBotSupportingGeneratedFile = (file: GeneratedFileRef, workingDir?
   isBotSupportingFile(file, workingDir);
 
 export const isBotPrimaryGeneratedFile = (file: GeneratedFileRef, workingDir?: string): boolean =>
-  isBotDeliverableFile(file, workingDir);
+  file.delivered === true || isBotDeliverableFile(file, workingDir);
 
 export function partitionBotGeneratedFiles(files: readonly GeneratedFileRef[], workingDir?: string): {
   primary: GeneratedFileRef[];

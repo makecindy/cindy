@@ -5,11 +5,13 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
+import { AcpSpeedUnavailableError, type AcpAgentDeps, type Capabilities, type StartSessionOptions } from '@cindy/maker-core';
 
 import {
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
+  onPluginEngineTurnActivity,
+  onPluginEngineTurnIdle,
   resetPluginEngineSessionsForTests,
 } from '../../cindy-brain/pluginHarnesses.js';
 import {
@@ -28,7 +30,9 @@ import {
 import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
 import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
 import {
+  getCachedPluginHarnessModels,
   getPluginEngineResumeSupport,
+  rememberPluginHarnessModels,
   resetPluginHarnessModelCacheForTests,
 } from '../pluginEngineModelCache.js';
 
@@ -38,10 +42,12 @@ const fakeSessions = vi.hoisted((): Array<{
   hasActiveBackgroundWork: () => boolean;
   close: () => Promise<void>;
   send: () => Promise<void>;
+  events: () => AsyncGenerator<unknown>;
+  endEvents: (error?: Error) => void;
   running: boolean;
   backgroundActive: boolean;
 }> => []);
-const startGate = vi.hoisted((): { wait: Promise<void> | null } => ({ wait: null }));
+const startGate = vi.hoisted((): { wait: Promise<void> | null; failure?: Error } => ({ wait: null }));
 
 vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
@@ -51,13 +57,22 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     }
     async startSession(_options: StartSessionOptions) {
       if (startGate.wait) await startGate.wait;
+      if (startGate.failure) throw startGate.failure;
+      let endEvents!: (error?: Error) => void;
+      const ended = new Promise<Error | undefined>(resolve => { endEvents = resolve; });
       const session = {
+        endEvents,
+        async *events() {
+          yield { type: 'text', data: 'hello' };
+          const error = await ended;
+          if (error) throw error;
+        },
         running: true,
         backgroundActive: false,
         isTurnRunning() { return session.running; },
         hasActiveBackgroundWork() { return session.backgroundActive; },
         async send() {},
-        async close() { session.running = false; session.backgroundActive = false; },
+        async close() { session.running = false; session.backgroundActive = false; endEvents(); },
       };
       fakeSessions.push(session);
       return session;
@@ -117,6 +132,69 @@ describe('plugin engine turn tracking', () => {
     fakeSessions[0].running = true;
     fakeSessions[0].backgroundActive = true;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
+  });
+
+  describe('when the event stream ends', () => {
+    const ghostId = '_root__engine-plugin';
+    async function streaming() {
+      const activity = vi.fn();
+      const idle = vi.fn();
+      const agent = buildAcpAgentCore({
+        logger: { child: () => ({}) } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        spawnHarness: vi.fn() as never,
+      });
+      const handle = await agent.startSession({ providerId: `acp-plugin:${ghostId}:agy` } as StartSessionOptions);
+      const events = handle.events()[Symbol.asyncIterator]();
+      await events.next();
+      const offActivity = onPluginEngineTurnActivity(activity);
+      const offIdle = onPluginEngineTurnIdle(idle);
+      const settle = async () => {
+        await new Promise<void>(resolve => { setImmediate(resolve); });
+        offActivity();
+        offIdle();
+      };
+      return { activity, idle, handle, events, session: fakeSessions[0], settle };
+    }
+
+    it.each([
+      { name: 'the engine exits by itself', error: undefined },
+      { name: 'the stream fails', error: new Error('stream failed') },
+    ])('drops the session once and checks for idle once when $name', async ({ error }) => {
+      const f = await streaming();
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(true);
+      const next = f.events.next();
+      f.session.endEvents(error);
+      if (error) await expect(next).rejects.toThrow('stream failed');
+      else await expect(next).resolves.toMatchObject({ done: true });
+      expect(f.session.running).toBe(true);
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(false);
+      await f.handle.close();
+      await f.settle();
+      expect(f.activity.mock.calls).toEqual([[ghostId]]);
+      expect(f.idle.mock.calls).toEqual([[ghostId]]);
+    });
+
+    it('does not count a host-initiated close as plugin activity', async () => {
+      const f = await streaming();
+      const next = f.events.next();
+      await f.handle.close();
+      await next;
+      await f.settle();
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(false);
+      expect(f.activity).not.toHaveBeenCalled();
+      expect(f.idle).toHaveBeenCalledExactlyOnceWith(ghostId);
+    });
+
+    it('keeps a live session tracked when its reader stops early', async () => {
+      const f = await streaming();
+      await f.events.return?.(undefined);
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(true);
+      await f.handle.close();
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(false);
+      await f.settle();
+    });
   });
 
   it('counts a message being prepared before the ACP turn begins', async () => {
@@ -513,6 +591,26 @@ describe('plugin engine turn tracking', () => {
     }
   });
 
+  it('drops a withdrawn speed after it stops a start, so the next start can settle', async () => {
+    resetPluginHarnessModelCacheForTests();
+    const key = '_root__engine-plugin:agy';
+    rememberPluginHarnessModels(key, [{ id: 'm', displayName: 'M', speeds: ['standard', 'fast'] }]);
+    const agent = buildAcpAgentCore({
+      logger: { child: () => ({}) } as never, appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never, spawnHarness: vi.fn() as never,
+    });
+    const cause = new AcpSpeedUnavailableError(true, 'not-offered');
+    cause.startCapabilities = { availableModels: [{ id: 'm', displayName: 'M' }] } as unknown as Capabilities;
+    startGate.failure = new Error('start failed', { cause });
+    try {
+      await expect(agent.startSession({ providerId: `acp-plugin:${key}` } as StartSessionOptions)).rejects.toThrow('start failed');
+    } finally {
+      startGate.failure = undefined;
+    }
+    expect(getCachedPluginHarnessModels(key)).toEqual([{ id: 'm', displayName: 'M' }]);
+    resetPluginHarnessModelCacheForTests();
+  });
+
   it('wires observeResumeSupport into buildAcpAgentCore so ACP resume capability is cached', () => {
     resetPluginHarnessModelCacheForTests();
     buildAcpAgentCore({
@@ -556,5 +654,69 @@ describe('plugin engine turn tracking', () => {
     await standalone.send({ type: 'user', content: 'hi' });
     await standalone.close();
     expect(onActivity).toHaveBeenCalledWith('_root__cindy-antigravity-acp:agy', undefined);
+  });
+
+  it('forwards workingDir to spawnHarness only for local tasks', async () => {
+    const child = {
+      pid: 4242,
+      stdout: { on: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), off: vi.fn() },
+      send: vi.fn(),
+      once: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+      kill: vi.fn(() => true),
+      killed: false,
+      exitCode: null,
+    };
+    const spawnHarness = vi.fn(async () => child as never);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: spawnHarness as never,
+    });
+    const endpoints = capturedDeps[0]!.endpoints;
+
+    await endpoints.connect('agy-plugin:agy', { workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { workingDir: '/local/project' });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, guestWorkspace: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true, guestWorkspace: true });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true });
+  });
+
+  it('applies the 16 MiB image prompt guard to every Antigravity plugin and harness alias', () => {
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+    });
+    const limit = capturedDeps[0]!.endpoints.imagePromptByteLimit;
+    expect(limit).toBeTypeOf('function');
+    for (const key of [
+      '_root__cindy-antigravity-acp:agy',
+      'agy-acp:agy',
+      '_root__agy-acp:agy',
+      '_root__cindy-antigravity-plugin:agy',
+      '_ns__local__agy-acp:agy',
+      '_root__antigravity:antigravity',
+    ]) {
+      expect(limit!(key), key).toBe(16 * 1024 * 1024);
+    }
+    for (const key of [
+      '_root__agy-plugin-preview:agy',
+      '_root__cindy-antigravity-acp:other',
+      '_root__other-plugin:agy',
+      'agy-acp',
+    ]) {
+      expect(limit!(key), key).toBeUndefined();
+    }
   });
 });

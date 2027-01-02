@@ -20,8 +20,10 @@ import {
   base64ToUint8Array,
   inferFileType,
 } from '@/lib/fileTypeInference';
+import { resolveClipboardImageBytes } from '@/lib/clipboardImage';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
+import { holdUnsentWork } from '@/lib/unsentWork';
 
 const log = createLogger('QuestionImageAttachments');
 
@@ -167,27 +169,19 @@ export function useQuestionImageAttachments({
         return false;
       }
 
-      const mimeType = blob.type || 'image/png';
-      const ext = MIME_TO_EXT[mimeType.toLowerCase()];
-      if (!ext) {
+      if (!MIME_TO_EXT[blob.type.toLowerCase() || 'image/png']) {
         pushRejections([t('chat.askUserQuestion.imageOnlyRejection')]);
         return false;
       }
-      if (blob.size === 0) {
-        pushRejections([
-          t('logic.toasts.attachmentReadError', {
-            name: suggestedName ?? `image${ext}`,
-            reason: t('logic.fileTypes.fileEmpty'),
-          }),
-        ]);
-        return false;
-      }
-
-      const timestamp = Date.now();
-      const name = suggestedName || `clipboard-${timestamp}${ext}`;
       try {
-        const buffer = new Uint8Array(await blob.arrayBuffer());
+        const image = await resolveClipboardImageBytes(blob);
         if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
+        if (!image) throw new Error(t('logic.fileTypes.fileEmpty'));
+        const { buffer } = image;
+        const mimeType = image.blob.type || 'image/png';
+        const ext = MIME_TO_EXT[mimeType.toLowerCase()]!;
+        const timestamp = Date.now();
+        const name = suggestedName || `clipboard-${timestamp}${ext}`;
 
         let cached: { url: string } | null = null;
         const canCacheBuffer = typeof window.electronAPI?.cacheImageFromBuffer === 'function';
@@ -206,34 +200,24 @@ export function useQuestionImageAttachments({
         }
         if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
 
-        if (cached?.url) {
-          return appendAttachments([{
-            id: crypto.randomUUID(),
-            name,
-            path: `clipboard://paste-${timestamp}`,
-            ext,
-            size: blob.size,
-            category: 'image',
-            mimeType,
-            url: cached.url,
-            originalName: name,
-          }]).length > 0;
-        }
-
-        const base64 = await blobToBase64(blob);
-        if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
-        if (sessionId && canCacheBuffer) {
-          toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
+        let base64: string | undefined;
+        if (!cached?.url) {
+          base64 = await blobToBase64(image.blob);
+          if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
+          if (!base64) throw new Error(t('logic.fileTypes.fileEmpty'));
+          if (sessionId && canCacheBuffer) {
+            toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
+          }
         }
         return appendAttachments([{
           id: crypto.randomUUID(),
           name,
           path: `clipboard://paste-${timestamp}`,
           ext,
-          size: blob.size,
+          size: buffer.byteLength,
           category: 'image',
           mimeType,
-          base64,
+          ...(cached?.url ? { url: cached.url } : { base64 }),
           originalName: name,
         }]).length > 0;
       } catch (err) {
@@ -472,6 +456,9 @@ export function useQuestionImageAttachments({
     });
   }, []);
 
+  const addImageFilesHeld = useCallback((...a: Parameters<typeof addImageFiles>) => holdUnsentWork('attachment', () => addImageFiles(...a)), [addImageFiles]);
+  const addClipboardImageHeld = useCallback((...a: Parameters<typeof addClipboardImage>) => holdUnsentWork('attachment', () => addClipboardImage(...a)), [addClipboardImage]);
+
   const updateAttachment = useCallback((id: string, patch: Partial<AttachedFile>) => {
     setAttachments((prev) => {
       const next = prev.map((file) => (file.id === id ? { ...file, ...patch } : file));
@@ -495,8 +482,8 @@ export function useQuestionImageAttachments({
     rejections,
     dismissRejection,
     clearRejections,
-    addImageFiles,
-    addClipboardImage,
+    addImageFiles: addImageFilesHeld,
+    addClipboardImage: addClipboardImageHeld,
     removeAttachment,
     updateAttachment,
     discardAttachments,

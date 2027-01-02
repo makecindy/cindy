@@ -1,7 +1,8 @@
+import { assertStandardSpeedHonored } from '../pluginEngineSessionAdmission';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, rememberExplicitAgentSelection, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock';
 import { takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessions';
@@ -10,12 +11,15 @@ import { resolveSessionRuntimeAxes, acceptSessionRuntimeMutation, captureSession
   sessionRuntimeControlOwnerEpochMatches, getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider,
   clearSessionRuntimeControlState, applySessionRuntimeOverrideForStart } from '../sessionRuntimeControl';
 import { resolveCatalogRuntimeAxes } from '../sessionControlRuntimeWriter';
+import { isLocalWorkerAcpExit, LOCAL_WORKER_ACP_EXIT_REQUIRED } from '../sessionRuntimeHarnessSelection';
 import { modelGroupCandidateKey } from '../../../shared/modelGroups';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
 import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
 import { runProviderGroupBeforeSend } from '../imSessionBootstrap';
+import { prepareImFreshStart } from '../imFreshStartPreparation';
+import { resolveModelGroupWithRemoteRecheck } from '../../model-groups/remoteRecheckCore';
 
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
@@ -31,10 +35,15 @@ let subscriptionRouteMove = '';
 let directSendEntry = '';
 let archivedAdmission = '';
 let terminalGuard = '';
+let codexReselectionAdmission = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let workerRuntimeAdapter = '';
+let pendingSelectionStage = '';
 function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'stagePendingSelection' && node.initializer) {
+    pendingSelectionStage = `const stagePendingSelection = ${node.initializer.getText(source)};`;
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'readSubscriptionRuntimeSession') {
     subscriptionRuntimeRead = node.getText(source);
   }
@@ -67,6 +76,9 @@ function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'canStageArchivedSelection') {
     archivedAdmission = node.initializer!.getText(source);
   }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'reselectBuiltinCodexSource' && node.initializer) {
+    codexReselectionAdmission = node.initializer.getText(source);
+  }
   if (ts.isIfStatement(node) && node.expression.getText(source) === "runtimeStatus.status !== 'active' && !canStageArchivedSelection") {
     terminalGuard = node.getText(source);
   }
@@ -77,8 +89,10 @@ function visit(node: ts.Node) {
     }
   }
   if (ts.isIfStatement(node) && node.expression.getText(source).includes('!internalOptions.applyingUserSelectionOnSend')
-    && node.thenStatement.getText(source).includes('pendingUntilSend: true')) {
-    branches.push(node.getText(source));
+    && (node.thenStatement.getText(source).includes('pendingUntilSend: true')
+      || node.thenStatement.getText(source).includes('return stagePendingSelection()'))) {
+    branches.push(node.thenStatement.getText(source).includes('return stagePendingSelection()')
+      ? `${pendingSelectionStage}\n${node.getText(source)}` : node.getText(source));
   }
   if (ts.isIfStatement(node) && node.thenStatement.getText(source).includes('targetContextWindow = confirmedContextWindow ?? targetContextWindow')) {
     piWindowOverride = node.getText(source);
@@ -125,6 +139,8 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     getSessionRowSnapshotStrict: async () => null,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     runProviderGroupBeforeSend,
+    prepareImFreshStart,
+    resolveModelGroupWithRemoteRecheck,
     providerGroupService: null,
     dbToMakerEngineKind,
     log: { warn: vi.fn() },
@@ -139,7 +155,7 @@ function axisCatalogBindings(row: object = {}) {
   const providers = [{ id: 'provider', connected: true, agents: ['codex', 'pi'], routing: { codex: {}, pi: {} },
     models: { codex: models, pi: models } }] as unknown as ProviderView[];
   return {
-    effectiveSourceIdForModel, findCatalogModel, resolveSessionRuntimeAxes,
+    effectiveSourceIdForModel, findCatalogModel, resolveSessionRuntimeAxes, assertStandardSpeedHonored,
     getActiveCatalog: () => ({}),
     getDesktopProviderService: () => ({ listProviders: async () => providers }),
     readUsableAgentDeviceProviders: vi.fn(async () => providers),
@@ -147,6 +163,41 @@ function axisCatalogBindings(row: object = {}) {
     throwIpcError: (code: string, message: string) => { throw new Error(`[${code}] ${message}`); },
   };
 }
+
+it('lets the Desktop Lead stage a local ACP exit with its current authority and generation', async () => {
+  const assertCurrent = vi.fn(async () => {});
+  const current = { agentKind: 'acp', model: 'fixture-acp-model' };
+  const next = { agentKind: 'pi', model: 'target' };
+  const receipt = { ok: true, status: 'deferred', effectiveBoundary: 'next_send', generation: 2,
+    effectiveProfile: current, pendingMutation: { generation: 2, source: 'agent', profile: next } };
+  const write = vi.fn(async () => receipt);
+  const setWorkerRuntime = compile(workerRuntimeAdapter, {
+    captureOrcaTaskAuthority: async () => ({ assertCurrent }),
+    orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
+    orcaRemoteWorkersForHost: undefined,
+    getSessionRowSnapshot: async () => current,
+    getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
+    sessionRuntimeGenerationMatches: (_id: string, generation: number) => generation === 1,
+    getSelfDeviceId: () => 'desktop',
+    isLocalWorkerAcpExit, LOCAL_WORKER_ACP_EXIT_REQUIRED,
+    sessionControlService: { setSessionRuntime: write },
+  });
+  const worker = { callerLeadSessionId: 'lead', workerId: 'w1' };
+  const target = { harness: 'pi', model: 'target' };
+  for (const patch of [{ model: 'target' }, { ...target, agentDeviceId: 'remote' }]) {
+    expect(await setWorkerRuntime({ ...worker, patch })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+  }
+  expect(await setWorkerRuntime({ ...worker, expectedGeneration: 0, patch: target }))
+    .toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  expect(write).not.toHaveBeenCalled();
+
+  expect(await setWorkerRuntime({ ...worker, patch: { ...target, agentDeviceId: 'desktop' } }))
+    .toEqual({ ...receipt, workerId: 'w1', sessionId: 'worker-s1' });
+  expect(write).toHaveBeenCalledExactlyOnceWith({
+    targetSessionId: 'worker-s1', expectedGeneration: 1, beforeMutation: assertCurrent,
+    patch: { ...target, agentDeviceId: null },
+  });
+});
 
 describe('Worker model-group account handoff', () => {
   function setup() {
@@ -198,6 +249,44 @@ describe('Worker model-group account handoff', () => {
     expect(h.settleAppliedModelChoice).toHaveBeenCalledExactlyOnceWith('worker-s1');
     expect(h.keepSessionTaskChoice).toHaveBeenCalledOnce();
   });
+
+  it('rechecks remote sources before failing a worker model-group switch', async () => {
+    let remoteReady = false;
+    const refreshAutoModelGroupRoutes = vi.fn(async (options?: { waitRemote?: boolean; forceRemote?: boolean }) => {
+      if (options?.forceRemote) remoteReady = true;
+    });
+    const resolve = vi.fn(async () => (remoteReady
+      ? { outcome: 'routed' as const, route: { agentKind: 'codex' as const, model: 'target', providerId: 'provider', accountId: 'next', effort: 'high' } }
+      : { outcome: 'unavailable' as const, groupName: 'group', trace: [{
+          agentKind: 'codex' as const, providerId: 'remote', model: 'target', agentDeviceId: 'studio', state: 'skipped' as const, why: 'unavailable' as const,
+        }] }));
+    const performSessionAgentSwitch = vi.fn(async () => ({ switched: true }));
+    const settleAppliedModelChoice = vi.fn();
+    const keepSessionTaskChoice = vi.fn();
+    const bindModelGroupSession = vi.fn();
+    const setWorkerRuntime = compile(workerRuntimeAdapter, {
+      ...axisCatalogBindings(),
+      captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
+      orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
+      orcaRemoteWorkersForHost: undefined,
+      getSessionRowSnapshot: async () => ({ agentKind: 'codex' }),
+      getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
+      sessionRuntimeGenerationMatches: () => true,
+      refreshAutoModelGroupRoutes,
+      desktopModelGroupRuntime: { resolver: { resolve }, refreshAutoModelGroupRoutes },
+      withSendToSessionLock, readSessionBoundSubscriptionAccount: () => 'previous',
+      getMaker: () => ({ getSession: () => undefined }), isSessionInTurn: () => false,
+      modelChoiceStore: { read: async () => ({ choice: { kind: 'applied' } }) }, settleAppliedModelChoice,
+      resolveCatalogRuntimeAxes, modelGroupCandidateKey, performSessionAgentSwitch,
+      routedLocalAccountStep: vi.fn(), keepSessionTaskChoice, bindModelGroupSession,
+      recordUserSessionRuntimeMutation: () => 2,
+    });
+    expect(await setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group' } }))
+      .toMatchObject({ ok: true, status: 'applied', modelGroup: 'group' });
+    expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true, forceRemote: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(performSessionAgentSwitch).toHaveBeenCalledOnce();
+  });
 });
 
 describe('owner settings during an automatic turn', () => {
@@ -217,7 +306,7 @@ describe('owner settings during an automatic turn', () => {
     expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('s1', patch);
   });
 
-  it('updates effort and refuses Fast against a saved plugin-engine baseline', async () => {
+  it('updates effort and admits speed against a saved plugin-engine baseline', async () => {
     const baseline = { scopeId: 'run', agentKind: 'acp', model: 'gemini-4', providerId: 'acp-plugin:agy:agy',
       effort: 'low', fastMode: false };
     const updateScheduledPreference = vi.fn(async () => {});
@@ -227,12 +316,20 @@ describe('owner settings during an automatic turn', () => {
       ...axisCatalogBindings(), parseScheduledModelBaseline,
       getDbClient: () => ({ drizzle: { select: () => query } }),
       sessions: {}, eq: vi.fn(), updateScheduledPreference,
-      admitPluginEngineTarget: (target: { effort?: unknown }) => ({ effort: target.effort === 'high' ? 'high' : '' }),
+      admitPluginEngineTarget: (target: { effort?: unknown; fastMode?: unknown }) => {
+        if (target.fastMode === true) throw new Error('[ACP_SPEED_UNAVAILABLE] not offered');
+        return { effort: target.effort === 'high' ? 'high' : '', fastMode: target.fastMode ?? false };
+      },
     });
     expect(await update('s1', { effort: 'high' }, assertCurrent)).toBe(true);
     expect(assertCurrent).toHaveBeenCalledOnce();
     expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('s1', { effort: 'high' });
-    await expect(update('s1', { fastMode: true }, assertCurrent)).rejects.toThrow(/Fast is unavailable for plugin engines/);
+    await expect(update('s1', { fastMode: true }, assertCurrent)).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(updateScheduledPreference).toHaveBeenCalledOnce();
+    expect(await update('s1', { fastMode: 'ultrafast' }, assertCurrent)).toBe(true);
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('s1', { fastMode: 'ultrafast' });
+    expect(await update('s1', { fastMode: false }, assertCurrent)).toBe(true);
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('s1', { fastMode: false });
   });
 
   it('admits effort updates against a remote plugin-engine baseline and pending switch via remote admission', async () => {
@@ -809,6 +906,7 @@ describe('Orca model-only picker intent admission', () => {
 
   it.each(['lead', 'worker'] as const)('stages %s model and axes on both execution locations until send', async orcaRole => {
     expect(branches).toHaveLength(2);
+    expect(codexReselectionAdmission).not.toBe('');
     for (const branch of branches) {
       const onOtherDevice = !branch.includes('!runtimeStatus.remoteHostId');
       const pending = new Map();
@@ -818,7 +916,8 @@ describe('Orca model-only picker intent admission', () => {
         agentKind: 'codex', model: 'old', providerId: 'old-provider', effort: 'low', fastMode: false };
       const internalOptions = { source: 'user', applyingUserSelectionOnSend: false };
       const bindings = {
-        internalOptions, runtimeStatus, sessionId: 's1', model: 'new',
+        stageExplicitAgentSelection: false,
+        internalOptions, runtimeStatus, sessionId: 's1', model: 'new', providerId: 'provider',
         targetProviderId: 'provider', effectiveProviderId: 'provider', currentProviderId: 'old-provider',
         agentKind: 'codex', dbToMakerAgentKind: (kind: string) => kind,
         targetEffort: 'high', targetFastMode: true, targetContextWindow: onOtherDevice ? 200000 : undefined as number | undefined,
@@ -829,19 +928,23 @@ describe('Orca model-only picker intent admission', () => {
         assertAgentDeviceRouteUsable: vi.fn(), supersededByOwnerBoundary: () => false,
         clearPendingCredentialSwitchForSession: vi.fn(), agentSwitchPending: pending,
         agentSwitchDeps: { onPendingSwitchChanged: changed },
-        projectPendingAgentSwitchIntent: (intent: unknown) => intent,
+        projectPendingAgentSwitchIntent: (intent: unknown) => intent, rememberExplicitAgentSelection,
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
         parseScheduledModelBaseline,
         parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,
       };
-      const compiled = ts.transpileModule(`return async () => { ${branch}; return applyLive(); };`,
+      const compiled = ts.transpileModule(`return async () => {
+        const reselectBuiltinCodexSource = ${codexReselectionAdmission};
+        ${branch}; return applyLive();
+      };`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
       const run = () => new Function(...Object.keys(bindings), compiled)(...Object.values(bindings))();
       expect(await run()).toMatchObject({ deferred: true, pendingUntilSend: true });
       expect(pending.get('s1')).toMatchObject({ sameAgentSelection: true, targetAgentKind: 'codex',
         model: 'new', providerId: 'provider', effort: 'high', fastMode: true });
+      expect(pending.get('s1')).not.toHaveProperty('reselectBuiltinCodexSource');
       expect(changed).toHaveBeenCalledTimes(1);
       expect(bindings.markRemoteSettingPersistedInsideHandler).toHaveBeenCalledOnce();
       expect(applyLive).not.toHaveBeenCalled();

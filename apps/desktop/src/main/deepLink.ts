@@ -8,9 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
+import { getDataOwnerLifetime } from './appSessionState';
 import { createLogger } from './logger';
-import { buildSessionDeepLink } from './sessionDeepLink';
+import { parseGroupThreadLink } from '../shared/groupThreadLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkValue } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
+import { restoreOpenFolderArgument } from './openFolderArgument';
 import { isValidGhostId } from '../shared/ghost';
 import { buildAskDeepLink, parseAskDeepLinkQuery, type DeepLinkAskPayload } from '../shared/askDeepLink';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
@@ -21,10 +24,12 @@ import {
   isDeepLinkImBotApp,
   isDeepLinkProviderConnectId,
   matchDeepLinkPrefix,
+  matchLaunchDeepLinkPrefix,
   type DeepLinkImBotApp,
 } from '../shared/deepLinkSchemes';
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from './device-link/broadcast-tap';
+import type { DataOwnerPushStamp } from '../shared/dataOwnerPush';
 
 const log = createLogger('deepLink');
 
@@ -40,6 +45,7 @@ export type DeepLinkPayload =
   | { type: 'public-group'; address: string }
   | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
   | { type: 'provider-share-join'; link: string }
+  | { type: 'device-share-join'; link: string }
   | { type: 'plugin'; pluginId: string }
   | { type: 'local-plugin-share'; snapshotId: string }
   | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
@@ -61,12 +67,13 @@ export type DeepLinkPayload =
   | DeepLinkAskPayload
   | { type: 'gift-card'; code: string }
   | { type: 'focus' }
-  | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+  | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: DataOwnerPushStamp }
   | { type: 'plugin-engine-settings'; engineKey: string }
   | { type: 'device-management' };
 
 export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (typeof url !== 'string') return null;
+  if (url.startsWith('cindy://group-thread/')) return parseGroupThreadLink(url);
   if (/^cindy:\/\/settings-link(?:[/?#]|$)/.test(url)) {
     const target = parseSettingsNavigationUrl(url);
     return target ? { type: 'settings-navigation', target } : null;
@@ -74,6 +81,7 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
   const v2 = parseAgentNetSharingInvitation(url, 'shared-task');
   if (v2) return { type: 'shared-task-join', invitation: v2.receipt.invitation, server: v2.server,
     link: buildAgentNetSharingInvitation(v2.receipt, v2.server) };
+  if (parseAgentNetSharingInvitation(url, 'device-share')) return { type: 'device-share-join', link: url };
   if (parseAgentNetSharingInvitation(url, 'provider-share')) return { type: 'provider-share-join', link: url };
   const invitation = parseSharedTaskInvitationIntent(url);
   if (invitation) return { type: 'shared-task-join', ...invitation };
@@ -145,13 +153,7 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     return { type: 'settings', tab: 'remote-control', focusDeviceId: rawValue };
   }
   if (type === 'session') {
-    const messageClientId = parseSessionQueryParam(rawValue, 'message');
-    const deviceId = parseSessionQueryParam(rawValue, 'device');
-    return {
-      type: 'session', id: decoded,
-      ...(messageClientId ? { messageClientId } : {}),
-      ...(deviceId ? { deviceId } : {}),
-    };
+    return parseSessionDeepLinkValue(decoded, rawValue);
   }
   if (type === 'project') {
     return { type: 'project', workingDir: decoded };
@@ -237,28 +239,7 @@ function parseSettingsConnectParam(rawValue: string): string | null | typeof INV
   return null;
 }
 
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
-  const hashIdx = rawValue.indexOf('#');
-  const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
-  const queryIdx = noHash.indexOf('?');
-  if (queryIdx < 0) return null;
-  const query = noHash.slice(queryIdx + 1);
-  for (const pair of query.split('&')) {
-    const eqIdx = pair.indexOf('=');
-    if (eqIdx <= 0 || pair.slice(0, eqIdx) !== key) continue;
-    const rawParam = pair.slice(eqIdx + 1);
-    if (!rawParam) return null;
-    try {
-      const decoded = decodeURIComponent(rawParam);
-      return decoded || null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-export { buildAskDeepLink, buildSessionDeepLink };
+export { buildAskDeepLink, buildSessionDeepLink, buildSessionMessageDeepLink };
 
 export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: string): string {
   const separator = sessionKey.indexOf('::');
@@ -267,15 +248,6 @@ export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: s
   return buildSessionDeepLink(sessionId, {
     deviceId: deviceId === 'local' ? localDeviceId : deviceId,
   });
-}
-
-export function buildSessionMessageDeepLink(
-  sessionId: string,
-  messageClientId: string,
-  opts?: { deviceId?: string | null },
-): string {
-  const device = opts?.deviceId ? `&device=${encodeURIComponent(opts.deviceId)}` : '';
-  return `${URL_PREFIX}session/${encodeURIComponent(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
 }
 
 function strictEncodeURIComponent(value: string): string {
@@ -295,10 +267,12 @@ export function buildFocusDeepLink(source: string): string {
 
 let pendingDeepLink: DeepLinkPayload | null = null;
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
+let mainLayoutOwnerLifetime = -1;
 const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;
 
 export function setDeepLinkMainWindow(win: BrowserWindow | null): void {
+  if (win !== mainWindowRef) mainLayoutOwnerLifetime = -1;
   mainWindowRef = win;
 }
 
@@ -307,7 +281,11 @@ export function getDeepLinkMainWindow(): BrowserWindow | null {
 }
 
 export function handleIncomingDeepLink(url: string, source: string): void {
-  const payload = parseDeepLink(url);
+  const prefix = matchLaunchDeepLinkPrefix(url);
+  const normalized = prefix && !url.startsWith(prefix) ? prefix + url.slice(prefix.length) : url;
+  const payload: DeepLinkPayload | null = normalized === DEEP_LINK_URL_PREFIX
+    ? { type: 'focus' }
+    : parseDeepLink(normalized);
   if (!payload) {
     log.warn('ignoring unparseable deep link', { source });
     return;
@@ -394,13 +372,29 @@ export function sendWindowDeepLink(
   ) {
     return false;
   }
+  if (win === mainWindowRef && payload.type === 'plugin') {
+    if (pendingDeepLink && pendingDeepLink.type !== 'plugin') return false;
+    dispatchDeepLink(payload, false, captureDataOwnerBroadcastScope());
+    return true;
+  }
   win.webContents.send('deep-link:navigate', payload);
   return true;
 }
 
-export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget, owner?: DataOwnerBroadcastScope): void {
+export function openMainWindowSettingsNavigation(
+  target: SettingsNavigationTarget,
+  owner?: DataOwnerBroadcastScope,
+  options?: { orgImConnect?: 'wecom' | 'dingtalk' },
+): void {
   if (!parseSettingsNavigationTarget(target)) throw new Error('Invalid settings target');
-  dispatchDeepLink({ type: 'settings-navigation', target }, true, owner);
+  dispatchDeepLink({
+    type: 'settings-navigation',
+    target,
+    ...(options?.orgImConnect === 'wecom' || options?.orgImConnect === 'dingtalk'
+      ? { orgImConnect: options.orgImConnect }
+      : {}),
+    ...(owner?.ownerStamp ? { ownerStamp: owner.ownerStamp } : {}),
+  }, true, owner);
 }
 
 export function openMainWindowPluginEngineSettings(engineKey: string): boolean {
@@ -440,7 +434,11 @@ export function openMainWindowSession(
 }
 
 export function openMainWindowChatMessage(groupId: string, messageId: string, threadRootId?: string, conversationKind?: 'direct'): void {
-  dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) });
+  dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) }, true, captureDataOwnerBroadcastScope());
+}
+
+function isMainFrameLoading(webContents: BrowserWindow['webContents']): boolean {
+  return webContents.isLoadingMainFrame?.() ?? webContents.isLoading();
 }
 
 export function sendMainWindowMessage(channel: string, payload: unknown): boolean {
@@ -450,7 +448,7 @@ export function sendMainWindowMessage(channel: string, payload: unknown): boolea
     win.isDestroyed() ||
     !win.webContents ||
     win.webContents.isDestroyed() ||
-    win.webContents.isLoading()
+    isMainFrameLoading(win.webContents)
   ) {
     return false;
   }
@@ -467,16 +465,31 @@ function safeDeepLinkLog(payload: DeepLinkPayload) {
       hasPrompt: Boolean(payload.prompt),
     };
   }
-  return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
+  if (payload.type === 'settings-navigation') {
+    return {
+      type: 'settings-navigation',
+      target: payload.target,
+      ...(payload.orgImConnect ? { orgImConnect: payload.orgImConnect } : {}),
+    };
+  }
+  return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'device-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
+}
+
+function waitsForMainLayout(payload: DeepLinkPayload, owner?: DataOwnerBroadcastScope): boolean {
+  if (owner || (payload.type !== 'session' && payload.type !== 'project' && payload.type !== 'settings')) return false;
+  return getDataOwnerLifetime() !== mainLayoutOwnerLifetime;
 }
 
 function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: DataOwnerBroadcastScope): void {
+  if (owner && !isDataOwnerBroadcastScopeCurrent(owner)) return;
   if (payload.type === 'focus') {
     if (shouldFocus) focusMainWindow();
     return;
   }
   const win = mainWindowRef;
-  const windowReady = win && !win.isDestroyed() && win.webContents && !win.webContents.isLoading();
+  const windowReady = win && !win.isDestroyed() && win.webContents
+    && !isMainFrameLoading(win.webContents)
+    && !waitsForMainLayout(payload, owner);
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
       && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
@@ -487,7 +500,7 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
     if (windowReady) win!.webContents.send('deep-link:navigate', payload);
     return;
   }
-  if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' || payload.type === 'ask') {
+  if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'device-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' || payload.type === 'ask') {
     if (pendingDeepLink) {
       if (pendingDeepLink.type === 'provider-import') {
         cancelProviderImport(pendingDeepLink.importId);
@@ -515,6 +528,7 @@ export function takePendingDeepLinkFromRenderer(
   if (!mainWindowRef || mainWindowRef.isDestroyed()
     || event.sender !== mainWindowRef.webContents
     || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
+  mainLayoutOwnerLifetime = getDataOwnerLifetime();
   return takePendingDeepLink();
 }
 
@@ -534,7 +548,7 @@ export function takePendingDeepLink(): DeepLinkPayload | null {
 export function findDeepLinkInArgv(argv: readonly string[]): string | null {
   for (let i = argv.length - 1; i >= 0; i--) {
     const arg = argv[i];
-    if (typeof arg === 'string' && matchDeepLinkPrefix(arg) !== null) return arg;
+    if (typeof arg === 'string' && matchLaunchDeepLinkPrefix(arg) !== null) return arg;
   }
   return null;
 }
@@ -542,14 +556,14 @@ export function findDeepLinkInArgv(argv: readonly string[]): string | null {
 export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string): void {
   for (let i = argv.length - 1; i >= 0; i -= 1) {
     const arg = argv[i];
-    const prefix = typeof arg === 'string' ? matchDeepLinkPrefix(arg) : null;
-    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?|ask(?:\/?\?|$))/.test(arg.slice(prefix.length)))) continue;
+    const prefix = typeof arg === 'string' ? matchLaunchDeepLinkPrefix(arg) : null;
+    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|device-share\/|shared-task\/|shared-session\?|ask(?:\/?\?|$))/.test(arg.slice(prefix.length)))) continue;
     argv[i] = `${DEEP_LINK_PRIMARY_SCHEME}://consumed`;
   }
 }
 
 export function findOpenFolderInArgv(argv: readonly string[]): string | null {
-  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG);
+  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG, restoreOpenFolderArgument);
 }
 
 function normalizeLocalFileArg(value: string): string | null {
@@ -589,29 +603,30 @@ export function findOpenShareFileInArgv(argv: readonly string[]): string | null 
   return null;
 }
 
-function findAbsolutePathAfterFlag(argv: readonly string[], flag: string): string | null {
+function findAbsolutePathAfterFlag(
+  argv: readonly string[],
+  flag: string,
+  normalize: (value: string) => string = (value) => value,
+): string | null {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (typeof arg !== 'string') continue;
     if (arg === flag) {
-      const next = argv[i + 1];
-      if (typeof next === 'string' && next.length > 0 && isAbsoluteFilesystemPath(next))
-        return next;
+      const nextRaw = argv[i + 1];
+      const next = typeof nextRaw === 'string' ? normalize(nextRaw) : null;
+      if (next !== null && next.length > 0 && isAbsoluteFilesystemPath(next)) return next;
 
       for (let j = i + 1; j < argv.length; j++) {
-        const candidate = argv[j];
-        if (
-          typeof candidate === 'string' &&
-          candidate.length > 0 &&
-          isAbsoluteFilesystemPath(candidate)
-        ) {
+        const raw = argv[j];
+        const candidate = typeof raw === 'string' ? normalize(raw) : null;
+        if (candidate !== null && candidate.length > 0 && isAbsoluteFilesystemPath(candidate)) {
           return candidate;
         }
       }
       return null;
     }
     if (arg.startsWith(`${flag}=`)) {
-      const value = arg.slice(flag.length + 1);
+      const value = normalize(arg.slice(flag.length + 1));
       return value.length > 0 && isAbsoluteFilesystemPath(value) ? value : null;
     }
   }
@@ -623,6 +638,7 @@ function isAbsoluteFilesystemPath(value: string): boolean {
   if (process.platform !== 'win32') {
     return path.posix.isAbsolute(value) || path.win32.isAbsolute(value);
   }
+  if (value.includes('"')) return false;
   return /^[a-zA-Z]:[\\/]/.test(value) || /^[/\\]{2}[^/\\]+[/\\][^/\\]+/.test(value);
 }
 
@@ -630,9 +646,13 @@ function isWindowsSlashSwitch(value: string): boolean {
   return /^\/[A-Za-z][A-Za-z0-9_-]*(?::|=)/.test(value);
 }
 
+export function mayRegisterWithOs(): boolean {
+  return app.isPackaged && !process.argv.includes('--smoke-test')
+    && !process.argv.includes('--no-protocol-registration');
+}
+
 export function registerDeepLinkProtocol(): void {
-  if (!app.isPackaged || process.argv.includes('--smoke-test')
-    || process.argv.includes('--no-protocol-registration')) return;
+  if (!mayRegisterWithOs()) return;
 
   for (const scheme of DEEP_LINK_SCHEMES) {
     const registered = app.setAsDefaultProtocolClient(scheme);

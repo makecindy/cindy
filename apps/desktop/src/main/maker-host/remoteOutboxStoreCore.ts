@@ -32,6 +32,7 @@ export interface DesktopRemoteOutboxAttachment {
   annotationSourceUrl?: string;
   annotationStrokes?: unknown[];
   annotationRegions?: unknown[];
+  annotationCrop?: unknown;
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
   remoteTargetDeviceId?: string;
@@ -55,12 +56,14 @@ export interface DesktopRemoteOutboxMessagePayload {
   permissionModeAtSend?: string;
   planModeAtSend?: boolean;
   skipQueue?: boolean;
+  annotationBurnFailure?: 'abort';
 }
 
 export interface DesktopRemoteOutboxMessageRecord {
   kind: 'message';
   id: string;
   deviceId: string;
+  companionId?: string;
   sessionId: string;
   clientId: string;
   createdAt: number;
@@ -184,6 +187,7 @@ function sanitizeAttachment(raw: unknown): DesktopRemoteOutboxAttachment | null 
       : {}),
     ...(Array.isArray(raw.annotationStrokes) ? { annotationStrokes: raw.annotationStrokes } : {}),
     ...(Array.isArray(raw.annotationRegions) ? { annotationRegions: raw.annotationRegions } : {}),
+    ...(isRecord(raw.annotationCrop) ? { annotationCrop: raw.annotationCrop } : {}),
     ...(raw.cacheUrlShared === true ? { cacheUrlShared: true } : {}),
     ...(raw.stagedPathShared === true ? { stagedPathShared: true } : {}),
     ...(typeof raw.remoteTargetDeviceId === 'string'
@@ -225,6 +229,7 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
       : {}),
     ...(typeof raw.planModeAtSend === 'boolean' ? { planModeAtSend: raw.planModeAtSend } : {}),
     ...(raw.skipQueue === true ? { skipQueue: true } : {}),
+    ...(raw.annotationBurnFailure === 'abort' ? { annotationBurnFailure: 'abort' as const } : {}),
   };
 }
 
@@ -243,6 +248,7 @@ export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutbo
   if (kind === 'message') {
     const queued = sanitizeMessagePayload(raw.queued);
     if (!queued) return null;
+    const companionId = readNonEmptyString(raw.companionId);
     const deliveryMode: DesktopRemoteOutboxDeliveryMode =
       raw.deliveryMode === 'steer' ? 'steer' : 'queue';
     const state =
@@ -253,6 +259,7 @@ export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutbo
       kind: 'message',
       id,
       deviceId,
+      ...(companionId && companionId === raw.companionId ? { companionId } : {}),
       sessionId,
       clientId,
       createdAt,

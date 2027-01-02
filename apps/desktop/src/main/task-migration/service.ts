@@ -1,18 +1,18 @@
 import fs from 'node:fs/promises';
 import { app, ipcMain } from 'electron';
-import { TASK_MIGRATION_LOCAL_CHANNEL, parseTaskMigrationRequest, type TaskMigrationView } from '@cindy/device-link';
+import { TASK_MIGRATION_LOCAL_CHANNEL, type TaskMigrationView } from '@cindy/device-link';
 import { upsertRecentWorkdir } from '../localDb/ipc/recentWorkdirs';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast';
-import { getSelfDeviceId, remoteInvoke } from '../device-link';
+import { getSelfDeviceId, remoteBackgroundInvoke, remoteInvoke } from '../device-link';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop';
-import { tryUploadPeerAttachment } from '../device-link/filePeer';
+import { taskCopyPeerPartLimit, tryUploadPeerAttachment } from '../device-link/filePeer';
 import { uploadLocalFile, removeRemote, MAX_MEDIA_BYTES } from '../device-link/mediaTransfer.desktop';
 import {
   materializeRemoteAttachment,
   parseRemoteAttachmentRef,
 } from '../device-link/remoteAttachment';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
-import { throwIpcError } from '../utils/ipcValidate';
+import { createTaskMigrationWindowHandler } from './windowCore';
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop';
 import { exportSessionShare } from '../session-share/sessionShareExport';
 import {
@@ -22,13 +22,16 @@ import {
 } from '../session-share/sessionShareImport';
 import { getMakerIfReady } from '../maker-host';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService';
+import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop';
 import { setTaskMoveRunningProbe } from './moveFence';
+import { createDeviceModelCheck } from './moveRouteCore';
 import {
   createWorktree,
   getForSession as getWorktreeForSession,
   removeWorktreeForSession,
 } from '../worktree/WorktreeManager';
-import { createTaskMigrationService, migrationErrorCode } from './serviceCore';
+import { createTaskMigrationService } from './serviceCore';
 
 export type { TaskMoveDivider, TaskMoveHost } from './serviceCore';
 
@@ -41,6 +44,7 @@ const migration = createTaskMigrationService({
   remoteInvoke: (...args) => remoteInvoke(...args),
   readDeviceLinkSettings: () => readDeviceLinkSettings(),
   tryUploadPeerAttachment: (...args) => tryUploadPeerAttachment(...args),
+  taskCopyPeerPartLimit: (...args) => taskCopyPeerPartLimit(...args),
   uploadLocalFile: (...args) => uploadLocalFile(...args),
   removeRemote: (...args) => removeRemote(...args),
   get maxMediaBytes() { return MAX_MEDIA_BYTES; },
@@ -53,6 +57,14 @@ const migration = createTaskMigrationService({
   cancelShareDraft: (...args) => cancelShareDraft(...args),
   getMakerIfReady: () => getMakerIfReady(),
   getProviderService: () => getDesktopProviderService(),
+  deviceOffersModel: createDeviceModelCheck({
+    providers: (deviceId, preSend) =>
+      readDeviceProviderViews(
+        (id, channel, args, options) => remoteBackgroundInvoke(id, channel, args, { ...options, preSend }),
+        deviceId,
+      ),
+    engines: (deviceId, preSend) => readRemotePluginEngines(deviceId, { forAdmission: true, preSend }),
+  }),
   createWorktree: (...args) => createWorktree(...args),
   getWorktreeForSession: (...args) => getWorktreeForSession(...args),
   removeWorktreeForSession: (...args) => removeWorktreeForSession(...args),
@@ -67,19 +79,5 @@ export function requestTaskMigration(raw: unknown, check?: () => void): Promise<
 
 export function registerTaskMigrationIpc(...args: Parameters<typeof migration.configure>) {
   migration.configure(...args);
-  ipcMain.handle(TASK_MIGRATION_LOCAL_CHANNEL, async (event, device: unknown, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const request = parseTaskMigrationRequest(raw);
-    const frame = event.senderFrame;
-    const check = () => {
-      assertTrustedAppRendererEvent(event);
-      if (frame !== event.senderFrame) throw new Error('MIGRATION_ACCESS_REVOKED');
-    };
-    try {
-      return await migration.route(request, device, check);
-    } catch (error) {
-      if ((error as { code?: string })?.code === 'PERMISSION_DENIED') throw error;
-      throwIpcError('PRECONDITION_FAILED', migrationErrorCode(error));
-    }
-  });
+  ipcMain.handle(TASK_MIGRATION_LOCAL_CHANNEL, createTaskMigrationWindowHandler(assertTrustedAppRendererEvent, migration));
 }

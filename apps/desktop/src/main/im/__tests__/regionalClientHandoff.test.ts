@@ -396,3 +396,28 @@ it('drains admitted regional callbacks and fences late work while unrelated chan
   expect(seen).toEqual(['unrelated', 'wecom', 'dingtalk', 'wechat']);
   expect(gate.counts().inflight).toBe(0);
 });
+
+it('retires local lease cleanly with abort receipt and retries through quarantine on unconfirmed close', async () => {
+  const { gate, personal, host, h, hostState } = fixture();
+  expect(gate.inspectBootEpoch()).toBe(0);
+  await gate.reclaim('boot', 0);
+  expect(gate.phase()).toBe('local');
+
+  personal.wecom.fail = 1;
+  await expect(gate.retireLocal()).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  expect(gate.phase()).toBe('quarantined');
+  expect(gate.counts().live).toBe(1);
+
+  await gate.retireLocal();
+  expect(gate.phase()).toBe('idle');
+  expect(gate.counts().live).toBe(0);
+  expect(gate.inspectBootEpoch()).toBe(1);
+
+  const next = await gate.reclaim('boot-2', 1);
+  expect(next).toMatchObject({ epoch: 2, phase: 'active', holder: 'desktop' });
+  expect((await gate.handover('handoff-2', 2)).phase).toBe('drained');
+  await host.take(h, 'handoff-2', 3);
+  host.active(h, 'handoff-2', 3);
+  hostState.drained = true;
+  host.retireCleanly();
+});

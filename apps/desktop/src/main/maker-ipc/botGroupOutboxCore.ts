@@ -1,3 +1,4 @@
+import { groupAttachmentLinks, retainGroupPublication } from './botGroupAttachmentUseCore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -11,7 +12,7 @@ import { isIpcError } from '../../shared/ipc-errors.js';
 import type { CommitChatSendReceipt } from './chatSendJournal.js';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../shared/botGroupChat.js';
 import {
-  BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED, isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry,
+  BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED, BOT_GROUP_OUTBOX_SEND_FAILED, isBotGroupOutboxSendPending, isExplicitBotGroupOutboxSubmission,
 } from '../../shared/botGroupOutboxStorage.js';
 import type {
   BotGroupOutboxChanged, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult,
@@ -74,7 +75,7 @@ function storageFailure(error: unknown): never {
   if (isIpcError(error)) throw error;
   return throwIpcError('INTERNAL', 'OUTBOX_STORAGE_FAILED');
 }
-const permanent = new Set(['TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
+const permanent = new Set(['TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE', 'NOT_FOUND', 'PERMISSION_DENIED']);
 const sameOwner = (a: BotGroupOutboxOwner, b: BotGroupOutboxOwner) =>
   a.dataOwnerId === b.dataOwnerId && a.generation === b.generation;
@@ -94,6 +95,7 @@ interface Settlement {
   entryRevision: number;
   result: BotGroupSendResult;
   resultUnknown: boolean;
+  unsubmitted?: true;
   confirmed?: {
     execution: BotGroupOutboxExecution;
     pending: BotGroupOutboxStoredEntry;
@@ -114,6 +116,31 @@ interface Account {
   inFlight: Map<string, number>; settlements: Map<string, Settlement>;
   journalReceipts: Map<string, string>;
 }
+const liveAccounts = new Set<WeakRef<Account>>();
+
+function attachmentLists(row: BotGroupOutboxStoredEntry) {
+  return [row.files, row.prepared, row.attachments, row.input.attachments];
+}
+
+export function* activeGroupOutboxLinks(root: string) {
+  for (const ref of liveAccounts) {
+    const account = ref.deref();
+    if (!account) liveAccounts.delete(ref);
+    else if (account.root === root) {
+      for (const row of account.rows.values()) yield* groupAttachmentLinks(...attachmentLists(row));
+    }
+  }
+}
+
+export function* storedGroupOutboxLinks(filename: string, value: unknown) {
+  if (value === null) return;
+  const parsed = entrySchema.safeParse(value);
+  if (!parsed.success || filename !== hash(keyOf(parsed.data.input.groupId, parsed.data.input.clientId)) + '.json') {
+    throw new Error('Invalid group outbox record');
+  }
+  yield* groupAttachmentLinks(...attachmentLists(parsed.data));
+}
+
 export interface StorageDependencies {
   currentOwner: () => BotGroupOutboxOwner;
   boundaryPending: () => boolean;
@@ -144,8 +171,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   const awaitingReceipt = (row: BotGroupOutboxStoredEntry) => row.deliveryPending === true
     && row.status !== 'sent' && !row.editHold && !requiresSubmit(row);
   const waitsForSend = (row: BotGroupOutboxStoredEntry) =>
-    row.status !== 'sent' && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row)
-    && !awaitingReceipt(row) && !requiresBotGroupOutboxManualRetry(row);
+    isBotGroupOutboxSendPending(row) && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row)
+    && !awaitingReceipt(row);
   let chain = Promise.resolve<unknown>(undefined);
   let lastOwner: BotGroupOutboxOwner | undefined;
   const serial = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -295,6 +322,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         rows: new Map(), claims: new Map(), high: new Map(), blocked: new Set(), migrationFailed: new Set(), protected: new Set(),
         operations: new Map(), intents: new Map(), tombstones: new Map(), inFlight: new Map(), settlements: new Map(), journalReceipts: new Map() };
       accounts.set(owner.dataOwnerId!, state);
+      for (const ref of liveAccounts) if (!ref.deref()) liveAccounts.delete(ref);
+      liveAccounts.add(new WeakRef(state));
     }
     const holdChanged = state.holdGeneration !== holdGeneration;
     if (holdChanged) {
@@ -326,6 +355,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         }
         const row = parsed.data as BotGroupOutboxStoredEntry;
         if (`${hash(rowKey(row))}.json` !== files[i]) continue;
+        if (row.prepared !== undefined) delete row.unsubmitted;
         const normalized = requiresSubmit(row) && (!Number.isSafeInteger(row.entryRevision) || row.entryRevision! <= 0)
           ? { ...row, entryRevision: row.editHold?.revision ?? 1 } : row;
         const key = rowKey(normalized);
@@ -524,7 +554,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const rateLimitRetryAt = result.ok || result.errorCode === 'AUTH_REQUIRED' || result.errorCode === 'SLOWMODE_LIMITED' ? undefined : result.retryAt;
       if (result.ok) {
         settled = { ...row, status: 'sent', messageId: result.messageId, baseline: undefined, retryAt: undefined, postRateLimited: undefined };
-      } else if (rateLimitRetryAt !== undefined && (row.retryAt === undefined || result.postRateLimited && !row.postRateLimited)) {
+      } else if (rateLimitRetryAt !== undefined && !row.postRateLimited && (row.retryAt === undefined || result.postRateLimited)) {
         settled = { ...row, status: 'sending', retryAt: rateLimitRetryAt, postRateLimited: result.postRateLimited,
           baseline: undefined, errorKey: undefined };
       } else {
@@ -536,11 +566,12 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
             : result.errorCode === 'INVALID_PARAMS' && (row.prepared as unknown[] | undefined)?.length
             ? 'bots.groupChat.composer.attachmentsFailed'
             : botGroupErrorVariant(result.errorCode)
-              ? `bots.groupChat.errors.${botGroupErrorVariant(result.errorCode)}` : 'bots.groupChat.composer.sendFailed',
+              ? `bots.groupChat.errors.${botGroupErrorVariant(result.errorCode)}` : BOT_GROUP_OUTBOX_SEND_FAILED,
           baseline: undefined };
       }
       try {
-        await save(state, { ...settled, deliveryPending: undefined }, assertCurrent);
+        await save(state, { ...settled, deliveryPending: undefined,
+          unsubmitted: rateLimitRetryAt !== undefined ? settlement.unsubmitted : undefined }, assertCurrent);
         finishSettlement(state, key);
       } catch { assertCurrent(); }
     }
@@ -555,6 +586,10 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       else assertWrite();
       if (sender.isDestroyed()) fail('WINDOW_GONE');
     };
+    const release = request.action === 'enqueue' || request.action === 'prepared'
+      ? retainGroupPublication(owner.dataOwnerId!, request.action === 'enqueue'
+        ? attachmentLists(request.entry) : [request.prepared, request.attachments])
+      : undefined;
     return serial<BotGroupOutboxCommandResult>(async () => {
       assertCurrent();
       if (!readOnly) { enabled.add(sender); watch(sender); }
@@ -614,6 +649,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
           postRateLimited: source && rowKey(source) === key ? source.postRateLimited : undefined,
           mediaCleanupPending: deps.releaseReplaced && (legacyResubmit || source && rowKey(source) === key) ? true : undefined,
           businessSignature, enqueueSource: request.editSource, editSource: source && rowKey(source) !== key ? request.editSource : undefined };
+        const prior = source && rowKey(source) === key ? source : existing;
+        row.unsubmitted = prior ? prior.unsubmitted : true;
         for (const field of ['editHold', 'prepared', 'messageId', 'errorKey', 'receiptTick', 'baseline', 'deliveryPending']) delete row[field];
         await save(state, row, assertCurrent);
         state.claims.delete(key);
@@ -648,7 +685,11 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
           if (row.prepared && canonical(row.prepared) !== canonical(request.prepared)) fail('PREPARED_CONFLICT');
           await save(state, { ...row, prepared: clone(request.prepared), attachments: clone(request.attachments) }, assertCurrent);
         } else {
-          await save(state, { ...row, status: 'failed', errorKey: request.errorKey, retryable: request.retryable }, assertCurrent);
+          const expiredEditCooldown = request.retryable && row.postRateLimited && row.retryAt !== undefined
+            && row.retryAt <= Date.now() && row.prepared === undefined && (row.files as unknown[]).length > 0
+            && row.enqueueSource?.groupId === row.input.groupId && row.enqueueSource.clientId === row.input.clientId;
+          await save(state, { ...row, status: 'failed', errorKey: request.errorKey, retryable: request.retryable,
+            ...(expiredEditCooldown ? { retryAt: undefined } : {}) }, assertCurrent);
           if (preserveLegacy) state.claims.delete(key);
         }
         return result(state, owner, state.rows.get(key), request.execution);
@@ -691,7 +732,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         throw error;
       }
       return result(state, owner, state.rows.get(key));
-    }).catch(storageFailure);
+    }).finally(release).catch(storageFailure);
   }
   async function send(sender: Sender, input: unknown, executionInput: unknown,
     service: ((input: BotGroupSendInput) => Promise<BotGroupSendResult>)
@@ -733,10 +774,12 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}) }));
       const savedInput = { ...row.input, ...(attachments.length ? { attachments } : {}) } as unknown as BotGroupSendInput;
       if (canonical(input) !== canonical(savedInput)) fail('INPUT_CONFLICT');
-      const pending = { ...row, status: 'sending' as const, deliveryPending: preserveLegacy ? true as const : undefined };
+      const pending = { ...row, status: 'sending' as const, deliveryPending: preserveLegacy ? true as const : undefined,
+        unsubmitted: undefined };
       await save(state, pending, assertAdmission);
       state.inFlight.set(key, row.entryRevision!);
       return { legacy: false as const, state, key, revision: row.entryRevision!, savedInput, execution, pending,
+        unsubmitted: row.unsubmitted,
         holdGeneration: state.holdGeneration };
     }).catch(storageFailure);
     let acknowledged: { messageId: string; confirm: CommitChatSendReceipt } | undefined;
@@ -766,13 +809,13 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       failure = undefined;
     }
     await serial(async () => {
-      const { state, key, revision, execution, pending, holdGeneration } = admitted;
+      const { state, key, revision, execution, pending, unsubmitted, holdGeneration } = admitted;
       if (holdGeneration !== deps.holdGeneration?.()) return;
       const current = deps.currentOwner();
       observeOwner();
       if (preserveLegacy && !sameOwner(execution.owner, current)) { finishSettlement(state, key); return; }
       const confirmed = preserveLegacy && outcome.ok ? { execution, pending, confirm: acknowledged?.confirm } : undefined;
-      state.settlements.set(key, { entryRevision: revision, result: outcome, resultUnknown, confirmed });
+      state.settlements.set(key, { entryRevision: revision, result: outcome, resultUnknown, unsubmitted, confirmed });
       if (!deps.boundaryPending() && current.dataOwnerId === state.ownerId) {
         const assertSettlement = captureWrite(current);
         try { await flush(state, assertSettlement); } catch { }
@@ -790,6 +833,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     const assertCurrent = preserveLegacy && request.action === 'list'
       ? () => { check(request.owner); signal?.throwIfAborted(); }
       : captureWrite(request.owner, signal);
+    const release = request.action === 'put' ? retainGroupPublication(request.owner.dataOwnerId!, attachmentLists(request.entry)) : undefined;
     return serial(async () => {
       const state = await account(request.owner, assertCurrent);
       assertCurrent();
@@ -799,11 +843,11 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (state.protected.has(key)) fail('EXECUTION_REQUIRED');
       if (request.action === 'put') {
         const row = { ...request.entry } as BotGroupOutboxStoredEntry;
-        for (const field of ['coordinated', 'entryRevision', 'queueOrdinal', 'editHold', 'editSource', 'enqueueSource', 'enqueueOperationId', 'businessSignature', 'retryAt', 'postRateLimited', 'mediaCleanupPending', 'deliveryPending']) delete row[field];
+        for (const field of ['coordinated', 'entryRevision', 'queueOrdinal', 'editHold', 'editSource', 'enqueueSource', 'enqueueOperationId', 'businessSignature', 'retryAt', 'postRateLimited', 'mediaCleanupPending', 'deliveryPending', 'unsubmitted']) delete row[field];
         await save(state, row, assertCurrent);
       } else await erase(state, key, assertCurrent);
       return [];
-    }).catch(storageFailure);
+    }).finally(release).catch(storageFailure);
   }
   return { command, send, access, recoverReceipts, releaseSender, observeOwner, instanceId };
 }

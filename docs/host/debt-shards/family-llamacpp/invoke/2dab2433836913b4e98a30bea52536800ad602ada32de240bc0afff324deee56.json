@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:llamacpp:status",
+  "row": "| `maker:llamacpp:status` | invoke | contract | — | 0 | `local-model-runtime/llamaCppIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

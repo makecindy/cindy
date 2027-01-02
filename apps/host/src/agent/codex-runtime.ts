@@ -13,10 +13,9 @@ import { createXaiAuthInvalidationHost } from '../../../desktop/src/main/maker-h
 import { createXaiRateLimitPublisher } from '../../../desktop/src/main/usage/xaiRateLimits.js';
 import { createSubscriptionFastPolicies } from '../../../desktop/src/main/maker-host/subscriptionFastPolicyCore.js';
 import { createSubscriptionFastRequestPolicy } from '../../../desktop/src/main/maker-host/subscriptionFastRequestCore.js';
-import { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
-import { createProviderGroupBindings } from '../../../desktop/src/main/provider-group/bindings.js';
-import type { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import type { createHostGroupStorage } from '../assembly/provider-group-storage.js';
 import { buildCodexGatewayBaseUrl, CODEX_OAUTH_UPSTREAM } from '../../../desktop/src/main/maker-host/codex-gateway-config.js';
+import { setCodexImageAuthBinding } from '../../../desktop/src/main/cindy-brain/codexImageAuthBinding.js';
 import * as routes from '../../../desktop/src/main/maker-host/codex-custom-provider-route.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { bearerKeyFromHeaders } from '../../../desktop/src/main/model-access/gatewayKeyRejectionCore.js';
@@ -42,11 +41,18 @@ import type { createHostModelAccess } from './model-access.js';
 import type { createHostSshCodex } from '../ssh/codex.js';
 import type { createHostMcpRuntime } from './mcp-runtime.js';
 
-export function createHostSubscriptionFastPolicies(availabilityPolicy: ReturnType<typeof createAvailabilityPolicy>) {
-  const groups = createProviderGroupStore(availabilityPolicy);
-  const bindings = createProviderGroupBindings(groups);
-  const policies = createSubscriptionFastPolicies({ ...groups, ...bindings });
-  return { groupStorage: { groups, bindings }, policies, requestPolicy: createSubscriptionFastRequestPolicy(policies) };
+type HostGroupStorage = ReturnType<typeof createHostGroupStorage>;
+export interface HostProviderGroupReads {
+  readonly groups: Pick<HostGroupStorage['groups'], 'readProviderGroup'>;
+  readonly bindings: Pick<HostGroupStorage['bindings'], 'readProviderGroupBinding'>;
+}
+
+export function createHostSubscriptionFastPolicies(storage: HostProviderGroupReads) {
+  const policies = createSubscriptionFastPolicies({
+    readProviderGroup: storage.groups.readProviderGroup,
+    readProviderGroupBinding: storage.bindings.readProviderGroupBinding,
+  });
+  return { policies, requestPolicy: createSubscriptionFastRequestPolicy(policies) };
 }
 
 const log = createLogger('host-codex-runtime');
@@ -170,11 +176,11 @@ export function createHostEngineLoginPorts(options: {
 }
 
 export function createHostCodexRuntime(options: {
-  profileDir: string; binaryPath: string;
+  profileDir: string; binaryPath: () => string;
   sshCodex?: ReturnType<typeof createHostSshCodex>;
   config: ReturnType<typeof createHostProviderConfig>;
   modelAccess: ReturnType<typeof createHostModelAccess>;
-  availabilityPolicy: ReturnType<typeof createAvailabilityPolicy>;
+  groupStorage: HostProviderGroupReads;
   mcp: ReturnType<typeof createHostMcpRuntime>;
   publish(channel: string, payload: unknown): void;
   isProfileHeld?: () => boolean;
@@ -185,7 +191,7 @@ export function createHostCodexRuntime(options: {
   const current = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   const check = () => { if (!current()) throw new Error('CODEX_RUNTIME_OWNER_CHANGED'); };
   const publish = (channel: string, payload: unknown) => { if (current()) options.publish(channel, payload); };
-  const { groupStorage, policies, requestPolicy } = createHostSubscriptionFastPolicies(options.availabilityPolicy);
+  const { policies, requestPolicy } = createHostSubscriptionFastPolicies(options.groupStorage);
   const xai = createXaiAuthInvalidationHost(options.config.grok);
   const usage = createXaiRateLimitPublisher(publish);
   xai.setXaiAuthInvalidatedHandler(id => {
@@ -241,6 +247,11 @@ export function createHostCodexRuntime(options: {
     isOpenAiSubscriptionProviderId: (...args) => accounts.isOpenAiSubscriptionProviderId(...args),
     recordXaiRateLimitSnapshot: (...args) => usage.recordXaiRateLimitSnapshot(...args),
   });
+  setCodexImageAuthBinding({
+    hasAuth: providerId => providerId === 'openai' && current() && native.hasLogin(),
+    getAuth: () => bridge.getChatgptBridgeAuth(),
+    onAuthFailure: failure => bridge.invalidateChatgptBridgeAuth(failure),
+  });
   const piWebSocket = createPiSubscriptionWebSocket({
     subscriptionRequestAllowsFast: (...args) => requestPolicy.subscriptionRequestAllowsFast(...args),
     getChatgptBridgeAuthForDispatch: (...args) => bridge.getChatgptBridgeAuthForDispatch(...args),
@@ -264,7 +275,10 @@ export function createHostCodexRuntime(options: {
       loginInProgress: () => options.config.codexAccounts.isCodexAccountLoginActive('openai'),
       isCurrent: current,
       disposeLocalHost: () => authBoundary.afterLogout(),
-      onInvalidated: credentialScope => authBoundary.afterInvalidation(reason, credentialScope) });
+      onInvalidated: credentialScope => {
+        options.config.nativeModelDiscovery?.authChanged('openai', false);
+        authBoundary.afterInvalidation(reason, credentialScope);
+      } });
   };
   const engineLogins = () => {
     const ports = createHostEngineLoginPorts({ native, accounts, invalidateNative, isProfileHeld: options.isProfileHeld, refusals: heldLogins });
@@ -275,7 +289,11 @@ export function createHostCodexRuntime(options: {
     return { authInjection: proxy.getCodexProxyAuthInjectionState() ?? (native.hasLogin() ? 'oauth-bearer' : 'env-key') };
   };
   const modelContext = createHostModelContext({ readGatewayKey: credential, hasCodexOAuthLogin: native.hasLogin,
-    codexAccountState: id => options.config.codexAccounts.codexAccountState(id), check });
+    codexAccountState: id => options.config.codexAccounts.codexAccountState(id),
+    projectCatalog: options.config.piGoogleAiUltra?.projectCatalog,
+    readSubscriptionPoolCodexModels: options.config.nativeModelDiscovery?.readSubscriptionPoolCodexModels,
+    readSubscriptionPoolClaudeModels: options.config.nativeModelDiscovery?.readSubscriptionPoolClaudeModels,
+    check });
   const spawnProxy: typeof proxy = {
     ...proxy,
     getCodexProxyEndpoint: () => inbound.track(proxy.getCodexProxyEndpoint(), proxy.isCodexProxyHandleReady()),
@@ -285,7 +303,7 @@ export function createHostCodexRuntime(options: {
       inbound.track(proxy.getCodexCustomContextProxyEndpoint(key), proxy.isCodexCustomContextProxyHandleReady(key)),
   };
   const prepare = createCodexSpawnConfig({
-    binaryPath: options.binaryPath, proxy: spawnProxy,
+    get binaryPath() { return options.binaryPath(); }, proxy: spawnProxy,
     getCodexHome: () => { check(); return path.join(options.profileDir, 'codex-home'); },
     getCodexExtraSpawnConfig: options.mcp.prepareCodexMcp,
     broadcastCodexRuntimeRoute: async () => publish(MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, readRoute()),
@@ -301,11 +319,24 @@ export function createHostCodexRuntime(options: {
     },
   });
   const threadStorage = createHostCodexThreadStorage({ profileDir: options.profileDir, accounts, check });
+  const codexLocalModelSink = createCodexLocalModelSink(options.config.list);
   const deps = {
     ...threadStorage.deps,
-    prepareCodexExtraSpawnConfig: async (...args) => { check(); const value = inbound.withToken(await prepare(...args)); check(); return value; },
+    prepareCodexExtraSpawnConfig: async (...args) => {
+      check();
+      if (!args[1]?.remoteHostId) options.binaryPath();
+      const value = inbound.withToken(await prepare(...args));
+      check();
+      return value;
+    },
     disableCodexPluginRuntime: true,
-    onCodexLocalModelsListed: createCodexLocalModelSink(options.config.list),
+    onCodexLocalModelsListed: async (models, providerId) => {
+      if (!providerId && options.config.nativeModelDiscovery) {
+        options.config.nativeModelDiscovery.noteCodexModels(models);
+        return;
+      }
+      await codexLocalModelSink(models, providerId);
+    },
     resolveCodexSubagentRoutingSignature: createCodexRoutingSignature(() => options.config.publicViews(Boolean(credential()))),
     resolveCodexLocalAuthPolicy: captureCodexLocalAuthPolicy,
     isCodexAccountProvider: id => id !== 'openai' && options.config.codexAccounts.isCodexAccountProvider(id),
@@ -333,7 +364,7 @@ export function createHostCodexRuntime(options: {
         });
     },
     getCodexSubagentIdentity: ({ childThreadId }) => proxy.getObservedCodexSubagentIdentity(childThreadId),
-    getCodexBudgetRequestId: proxy.getCodexBudgetRequestId,
+    getCodexBudgetResponse: proxy.getCodexBudgetResponse,
     hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,
     getObservedCodexUpstreamCapacity: proxy.getObservedCodexUpstreamCapacity,
@@ -348,7 +379,7 @@ export function createHostCodexRuntime(options: {
       locateCodexChild: threadStorage.locateCodexChild,
       classifyCodexHistoryOversized: threadStorage.classifyCodexHistoryOversized,
     },
-    isCurrent: current, groupStorage, fastPolicies: policies, fastRequestPolicy: requestPolicy, closeSession: proxy.unregister,
+    isCurrent: current, fastPolicies: policies, fastRequestPolicy: requestPolicy, closeSession: proxy.unregister,
     ...engineLogins(), authBoundary, systemAuthPath, systemLogin,
     inboundToken: () => inbound.token(),
     setLocalHostRetirement(handler: (reason: string, preserveSubscriptionAccounts?: boolean) => Promise<void>) { retireLocalHosts = handler; },

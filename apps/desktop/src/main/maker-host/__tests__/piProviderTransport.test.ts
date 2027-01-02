@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { decideProviderGroupFailure } from '../../provider-group/failurePolicy.js';
 import * as openaiCompletions from '@earendil-works/pi-ai/api/openai-completions';
 import * as bedrockAdapter from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 import { SseTranslator } from '@cindy/anthropic-responses-bridge';
@@ -21,9 +22,10 @@ const reply = [
 ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n';
 
 describe('Pi-owned transport for Cindy harnesses', () => {
-  it('drops empty thinking signatures while retaining substantive assistant output', () => {
+  it('drops empty thinking signatures and whitespace-only text blocks while retaining substantive assistant output', () => {
     expect(sanitizePiAssistantContent([
       { type: 'thinking', thinking: 'stale', thinkingSignature: '' },
+      { type: 'text', text: '\n  ' },
       { type: 'text', text: 'keep this' },
     ] as never)).toEqual([{ type: 'text', text: 'keep this' }]);
   });
@@ -237,11 +239,18 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(runtime.modelsUrl).toBe(`${root}/v1/models`);
   });
 
-  it.each(['anthropic-messages', 'openai-responses', 'openai-completions'] as const)(
-    'serializes Kimi V6 %s through the installed official adapter', async api => {
+  it.each([
+    ['k3.1-pro', 'anthropic-messages'],
+    ['k3.1-pro', 'openai-responses'],
+    ['k3.1-pro', 'openai-completions'],
+    ['k3.2-flash', 'anthropic-messages'],
+    ['k3.2-flash', 'openai-responses'],
+    ['k3.2-flash', 'openai-completions'],
+  ] as const)(
+    'serializes Kimi V6 %s (%s) through the installed official adapter', async (modelId, api) => {
       const provider = buildUserProvider({ id: 'kimi-v6', name: 'Kimi', runtimes: { codex: {
         baseUrl: 'https://api.kimi.com/coding/v1', catalogPresetId: 'moonshot-kimi-code', wireProtocol: 'openai-chat',
-        models: [{ id: 'k3.1-pro', name: 'K3.1', interfaceId: `moonshot-kimi-code-${api}` }],
+        models: [{ id: modelId, name: modelId, interfaceId: `moonshot-kimi-code-${api}` }],
       } } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
       const model = provider.models.codex![0];
       const row = invocationModelRecord(model, model.route!.baseUrl)!;
@@ -251,7 +260,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         destination = String(url);
         sent = JSON.parse(String(init?.body));
         const events = [
-          { type: 'message_start', message: { id: 'msg-fixture', type: 'message', role: 'assistant', model: 'k3.1-pro', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+          { type: 'message_start', message: { id: 'msg-fixture', type: 'message', role: 'assistant', model: modelId, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
           { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } },
           { type: 'message_stop' },
         ];
@@ -266,7 +275,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
       expect(destination.split('?')[0]).toBe('https://api.kimi.com/coding' + (api === 'anthropic-messages' ? '/v1/messages' : api === 'openai-responses' ? '/v1/responses' : '/v1/chat/completions'));
       expect(result).toContain('response.completed');
       expect(result).not.toContain('response.failed');
-      expect(sent).toMatchObject({ model: 'k3.1-pro' });
+      expect(sent).toMatchObject({ model: modelId });
       expect(Array.isArray(sent?.[api === 'openai-responses' ? 'input' : 'messages'])).toBe(true);
     },
   );
@@ -493,6 +502,47 @@ it('keeps native Gemini tool signatures across two turns through Responses histo
     expect(JSON.stringify(sent[1])).toContain('c2lnbmF0dXJl');
     expect(JSON.stringify(sent[1])).toContain('functionResponse');
     expect(JSON.stringify(sent[1])).not.toContain('cindy-pi-history-v1');
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+it('preserves native Gemini tool signatures when a tool-call turn also emitted whitespace-only text', async () => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const sent: Record<string, unknown>[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      sent.push(JSON.parse(Buffer.concat(chunks).toString()));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const parts = sent.length === 1
+        ? [{ text: '\n' }, { functionCall: { id: 'weather-call', name: 'weather', args: { city: 'Shanghai' } }, thoughtSignature: 'c2lnbmF0dXJl' }]
+        : [{ text: 'Sunny' }];
+      res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 } })}\n\n`);
+    });
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  try {
+    const address = server.address() as import('node:net').AddressInfo;
+    const row = { ...PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!,
+      upstream: `http://127.0.0.1:${address.port}/v1beta` };
+    const send = createPiProviderFetch({ row, providerId: 'user-google-connection', apiKey: 'fixture-key',
+      fetchImpl: globalThis.fetch });
+    const firstInput = [{ role: 'user', content: [{ type: 'input_text', text: 'What is the weather?' }] }];
+    const tools = [{ type: 'function', name: 'weather', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }];
+    const first = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, input: firstInput, tools, stream: true }) })).text();
+    const events = first.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const final = events.find(event => event.type === 'response.completed')?.response;
+    expect(final, first).toBeDefined();
+    const tool = final.output.find((item: Record<string, unknown>) => item.type === 'function_call');
+    const second = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, tools, stream: true,
+      input: [...firstInput, ...final.output, { type: 'function_call_output', call_id: tool.call_id, output: 'Sunny' }],
+    }) })).text();
+    expect(second).toContain('Sunny');
+    expect(JSON.stringify(sent[1])).toContain('c2lnbmF0dXJl');
+    const modelTurn = (sent[1] as { contents?: Array<{ role?: string; parts?: Array<Record<string, unknown>> }> }).contents
+      ?.find(item => item.role === 'model');
+    expect(modelTurn?.parts?.some(part => typeof part.text === 'string' && part.text.trim().length === 0)).toBe(false);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 
@@ -890,6 +940,23 @@ describe('native provider failure diagnostics', () => {
   });
 
   it.each([
+    [400, { action: 'stay', why: 'invalid-request' }],
+    [503, { action: 'switch', cause: 'failed', cool: false, connection: null }],
+  ])('handles a native HTTP %i rejection using the existing Codex routing policy', async (status, decision) => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: {
+      type: 'invalid_request_error', message: 'Synthetic upstream error',
+    } }), { status, headers: { 'content-type': 'application/json' } }));
+    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
+    const text = await (await send('https://unused.invalid', request())).text();
+    const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const failure = events.find(event => event.type === 'response.failed');
+    const message = `stream disconnected before completion: ${failure.response.error.message}`;
+    const { data } = classifyCodexError({ message, codexErrorInfo: 'other' });
+    expect(decideProviderGroupFailure(data, 'run')).toEqual(decision);
+    expect(classifyCodexError({ message: `Unrelated error quoted ${message}` }).errorStatus).toBeUndefined();
+  });
+
+  it.each([
     { code: 'context_length_exceeded', type: 'invalid_request_error' },
     { type: 'context_length_exceeded' },
   ])('preserves explicit context rejection without forwarding private text: %j', async error => {
@@ -910,7 +977,9 @@ describe('native provider failure diagnostics', () => {
     const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
     const failure = events.find(event => event.type === 'response.failed');
     expect(failure).toBeTruthy();
-    expect(classifyCodexError({ message: failure.response.error.message }).reason).toBe('context-overflow');
+    const { data } = classifyCodexError({ message: failure.response.error.message });
+    expect(data).toMatchObject({ reason: 'context-overflow', errorStatus: 400 });
+    expect(decideProviderGroupFailure(data, 'run')).toEqual({ action: 'stay', why: 'context' });
     expect(text).toContain('HTTP 400');
     const claude = new SseTranslator(row.id);
     const claudeEvents = events.flatMap(event => claude.push(event));
@@ -922,14 +991,42 @@ describe('native provider failure diagnostics', () => {
   });
 
   it.each([
+    { code: 'context_length_exceeded', type: 'invalid_request_error', message: 'private prompt' },
+    { type: 'context_length_exceeded', message: 'private prompt' },
+    { error: { code: 'context_length', message: 'private prompt' } },
+    { error: { type: 'context_length', message: 'private prompt' } },
+    { error: { message: 'Your input exceeds the context window of this model.' } },
+    { error: { message: 'Prompt is too long: 250000 tokens > 200000 maximum' } },
+    { error: { message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 131072 tokens." } },
+  ])('normalizes alternate context rejection fields only for opted-in callers: %j', async body => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(body), { status: 400 }));
+    for (const acceptAlternateContextErrors of [false, true]) {
+      const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', acceptAlternateContextErrors, fetchImpl });
+      const text = await (await send('https://unused.invalid', request())).text();
+      const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      const failure = events.find(event => event.type === 'response.failed');
+      expect(classifyCodexError({ message: failure.response.error.message }).reason)
+        .toBe(acceptAlternateContextErrors ? 'context-overflow' : undefined);
+      expect(text).toContain('HTTP 400');
+      expect(text).not.toContain('private prompt');
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
     JSON.stringify({ error: { type: 'invalid_request_error', message: 'context_length_exceeded private prompt' } }),
+    JSON.stringify({ error: { code: 'invalid_request_error', message: 'Invalid tool schema in private prompt: "Your input exceeds the context window of this model."' } }),
+    JSON.stringify({ type: 'invalid_request_error', param: 'context_length', message: 'context_length_exceeded private prompt' }),
+    JSON.stringify({ type: 'invalid_request_error', message: 'Your input exceeds the context window of this model.' }),
+    JSON.stringify({ code: 'context_length_exceeded', error: { type: 'invalid_request_error' } }),
+    JSON.stringify({ error: { code: 'CONTEXT_TOO_LONG', message: 'private prompt' } }),
     JSON.stringify({ error: { code: 'secret-fixture-key', type: 'private_type', message: 'private prompt' } }),
     JSON.stringify({ error: [{ code: 'context_length_exceeded' }] }),
     '{"error":{"code":"context_length_exceeded"},"private":"' + 'x'.repeat(NATIVE_ADAPTER_ERROR_BODY_LIMIT) + '"}',
     '{"error":{"code":"context_length_exceeded"}',
   ])('keeps unproven or incomplete rejection reasons generic (%#)', async body => {
     const fetchImpl = vi.fn(async () => new Response(body, { status: 400, headers: { 'content-type': 'application/json' } }));
-    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
+    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', acceptAlternateContextErrors: true, fetchImpl });
     const text = await (await send('https://unused.invalid', request())).text();
     expect(text).toContain('category=request_rejected');
     expect(text).not.toMatch(/context_length_exceeded|secret-fixture-key|private_type|private prompt/);
@@ -1116,4 +1213,48 @@ it.each([undefined, 256])('keeps legacy probe options isolated from automatic pr
     if (budget === undefined) expect(options).not.toHaveProperty('reasoning');
     else expect(options).toHaveProperty('reasoning');
   } finally { stream.mockRestore(); }
+});
+
+it('sets reasoning_effort to none for GPT-6 Luna Chat requests with function tools across custom connections', async () => {
+  const upstream = 'https://custom.example/v1';
+  const provider = buildUserProvider({ id: 'custom-luna', name: 'Custom Luna', runtimes: {
+    codex: { baseUrl: upstream, wireProtocol: 'openai-chat', models: [
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna' },
+      { id: 'openai/gpt-6-luna', name: 'OpenAI GPT-6 Luna' },
+      { id: 'GPT-6-Luna', name: 'GPT-6 Luna Upper', reasoning: true, reasoningEfforts: ['low', 'max'] },
+      { id: 'global.openai.gpt-6-luna', name: 'Global GPT-6 Luna', reasoning: true, reasoningEfforts: ['low', 'max'] },
+      { id: 'gpt-6-sol', name: 'GPT-6 Sol' },
+    ] },
+  } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const tools = [{ type: 'function', name: 'lookup', parameters: { type: 'object', properties: { key: { type: 'string' } } } }];
+  const sendWith = async (modelId: string, withTools: boolean, api: 'openai-completions' | 'openai-responses' = 'openai-completions') => {
+    const model = provider.models.codex!.find(item => item.id === modelId)!;
+    const row = invocationModelRecord(model, upstream, api)!;
+    let seen: Record<string, unknown> | undefined;
+    const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key',
+      fetchImpl: async (_url, init) => {
+        seen = JSON.parse(String(init?.body));
+        if (api === 'openai-completions' && /gpt-6-luna/i.test(modelId) && withTools && seen?.reasoning_effort && seen.reasoning_effort !== 'none') {
+          return new Response(JSON.stringify({ error: { message: "Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'." } }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(api === 'openai-responses'
+          ? 'data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[],"usage":{"input_tokens":0,"output_tokens":0}}}\n\n'
+          : reply, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    const text = await (await send('https://unused.invalid', { body: JSON.stringify({
+      model: modelId, stream: true, reasoning: { effort: 'max' }, input: 'hello',
+      ...(withTools ? { tools } : {}),
+    }) })).text();
+    expect(text).toContain('response.completed');
+    return seen!;
+  };
+  for (const id of ['gpt-6-luna', 'openai/gpt-6-luna', 'GPT-6-Luna', 'global.openai.gpt-6-luna']) {
+    const withTools = await sendWith(id, true);
+    expect(withTools.reasoning_effort, id).toBe('none');
+    expect(withTools.tools).toEqual([expect.objectContaining({ type: 'function' })]);
+  }
+  expect((await sendWith('gpt-6-luna', false)).reasoning_effort).toBe('max');
+  expect((await sendWith('gpt-6-sol', true)).reasoning_effort).toBe('max');
+  expect((await sendWith('gpt-6-luna', true, 'openai-responses')).reasoning).toMatchObject({ effort: 'max' });
 });

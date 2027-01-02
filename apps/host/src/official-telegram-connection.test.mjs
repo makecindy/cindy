@@ -7,8 +7,9 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import {
-  HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
-  HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_PROVIDER_WECOM,
+  ATTACHMENT_UPLOAD_FEATURE, HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
+  HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_PROVIDER_WECOM, HOOK_FEATURE_PROVIDER_DINGTALK,
+  HOOK_FEATURE_PROVIDER_TAPTAP,
   makePong, makeProviderBindState, makeProviderBindUpdate, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
 import { readAuthEndpoints } from './auth/endpoints.mjs';
@@ -53,6 +54,7 @@ async function hookRelay(t, options = {}) {
     }).setProviderEnabled('telegram', true);
   }
   const frames = [];
+  const statuses = [];
   let hellos = 0;
   const initialState = Promise.withResolvers();
   const send = (socket, frame) => {
@@ -112,6 +114,7 @@ async function hookRelay(t, options = {}) {
     ownerRoot: root,
     isCurrent: () => currentOwner,
     assertWritable() {},
+    onStatusChanged: view => { statuses.push(view); },
     getTelegramUrl: () => 'ws://127.0.0.1:' + relay.address().port,
     getAuthToken: async () => 'synthetic-cindy-hook-account',
     refreshAuthToken: async () => ++refreshes > 1 && options.refreshRecovers === true,
@@ -121,9 +124,11 @@ async function hookRelay(t, options = {}) {
     ...(options.explicitSettings && { settingsFile }),
     ...(options.dispatcher && { assemble: () => ({ dispatcher: options.dispatcher }) }),
     ...(options.getWecomUrl && { getWecomUrl: options.getWecomUrl }),
+    ...(options.getDingtalkUrl && { getDingtalkUrl: options.getDingtalkUrl }),
+    ...(options.getTaptapUrl && { getTaptapUrl: options.getTaptapUrl }),
   });
   t.after(async () => {
-    host.close();
+    await host.close();
     for (const socket of relay.clients) socket.terminate();
     await new Promise(resolve => relay.close(resolve));
     await rm(root, { force: true, recursive: true });
@@ -138,7 +143,7 @@ async function hookRelay(t, options = {}) {
   } else {
     assert.deepEqual(host.inboxScope(), { root, settingsFile: path.basename(expectedFile), fingerprint: accountFingerprint });
   }
-  return { host, lease, root, frames, cancelled, relay, send, initialState: initialState.promise, settingsFile,
+  return { host, lease, root, frames, statuses, retireOwner: () => { currentOwner = false; }, cancelled, relay, send, initialState: initialState.promise, settingsFile,
     refreshes: () => refreshes, upgrades: () => upgrades };
 }
 
@@ -154,7 +159,7 @@ test('expired official Telegram link closes the connection and stays disabled af
   for (let i = 0; i < 100 && relay.clients.size; i++) await delay(10);
   assert.equal(relay.clients.size, 0);
   const beforeRestart = upgrades();
-  host.close();
+  await host.close();
   const restarted = createHostOfficialTelegramConnection({
     ownerRoot: root, accountFingerprint: 'host-fixture-account', isCurrent: () => true,
     assertWritable() {}, getTelegramUrl: () => 'ws://127.0.0.1:' + relay.address().port,
@@ -311,6 +316,64 @@ test('an official Telegram authorization link is returned only by its local conn
   assert.equal(await cancelled, 'fixture-attempt');
 });
 
+test('a Host publishes each official Telegram binding step after the channel is switched on', { timeout: 5_000 }, async t => {
+  const { host, statuses, initialState, send } = await hookRelay(t, { admission: true, explicitSettings: true });
+  const { manager } = host.officialSettings();
+  manager.setProviderEnabled('telegram', true);
+  const socket = await initialState;
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+  assert.equal(statuses.at(-1).telegram.binding.state, 'pending');
+  assert.equal(statuses.at(-1).telegram.binding.connectUrl, LINK);
+  send(socket, makeProviderBindUpdate({
+    ...CURRENT, state: 'confirmed', bindingId: 'fixture-binding', principalId: 'fixture-user',
+    scopeId: 'fixture-scope', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+  }));
+  await flushRelayFrames(socket);
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+  assert.equal(statuses.at(-1).telegram.binding.state, 'confirmed');
+  assert.equal(statuses.at(-1).telegram.binding.connectUrl, null);
+});
+
+test('a failed official Telegram binding publishes the channel as switched off last', { timeout: 5_000 }, async t => {
+  const { host, statuses, initialState, send } = await hookRelay(t, { admission: true, explicitSettings: true });
+  const { manager } = host.officialSettings();
+  manager.setProviderEnabled('telegram', true);
+  const socket = await initialState;
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  const closed = once(socket, 'close');
+  send(socket, makeProviderBindUpdate({ ...CURRENT, state: 'failed', attemptId: 'fixture-attempt', reason: 'denied' }));
+  await closed;
+  assert.equal(manager.snapshot().telegram.enabled, false);
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+});
+
+for (const [reason, lose] of [
+  ['the writer admission is lost', ({ lease }) => { lease.current = false; }],
+  ['the account changes', ({ retireOwner }) => { retireOwner(); }],
+]) {
+  test(`a Host publishes no official binding status once ${reason}`, { timeout: 5_000 }, async t => {
+    const binding = {
+      ...CURRENT, state: 'confirmed', bindingId: 'current-binding', principalId: 'fixture-user',
+      scopeId: 'fixture-scope', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+    };
+    const relay = await hookRelay(t, { admission: true, explicitSettings: true, enabled: true, binding });
+    const socket = await relay.initialState;
+    await flushRelayFrames(socket);
+    assert.ok(relay.statuses.length > 0);
+    relay.statuses.length = 0;
+    lose(relay);
+    relay.send(socket, makeProviderBindUpdate({ ...binding, bindingId: 'late-binding' }));
+    await Promise.race([flushRelayFrames(socket), once(socket, 'close')]);
+    socket.terminate();
+    // real-wait: an absent status publication has no event to await.
+    await delay(100);
+    assert.deepEqual(relay.statuses, []);
+  });
+}
+
 test('an official Telegram Host refuses to replace an existing confirmed binding', { timeout: 5_000 }, async t => {
   const { host, frames } = await hookRelay(t, { binding: {
     ...CURRENT, state: 'confirmed', bindingId: 'other-binding', principalId: 'other-user',
@@ -388,7 +451,7 @@ test('the Host links the official WeCom (organization) lane by code only and acc
       const frame = parsed.message;
       wecomFrames.push(frame);
       if (frame.type === 'hello') {
-        assert.deepEqual([...frame.payload.features].sort(), [...wecomFeatures].sort());
+        assert.deepEqual([...frame.payload.features].sort(), [...wecomFeatures, ATTACHMENT_UPLOAD_FEATURE].sort());
         sendWecom(socket, makeWelcome({ serverName: 'Fixture WeCom', features: wecomFeatures }));
         sendWecom(socket, makeProviderBindState(unbound));
         wecomRelay.emit('fixture-welcomed', socket);
@@ -408,8 +471,8 @@ test('the Host links the official WeCom (organization) lane by code only and acc
     setEmojiReactionsMode() {}, settleAckReactions() {}, onMessageOpResult() {},
     handleDispatch(connectionId, payload) { handled.push([connectionId, payload.externalKey]); },
   };
-  const { host } = await hookRelay(t, {
-    dispatcher, getWecomUrl: () => `ws://127.0.0.1:${wecomRelay.address().port}/wecom`,
+  const { host, statuses } = await hookRelay(t, {
+    dispatcher, admission: true, explicitSettings: true, getWecomUrl: () => `ws://127.0.0.1:${wecomRelay.address().port}/wecom`,
   });
   const { store, manager } = host.officialSettings();
   const welcomed = once(wecomRelay, 'fixture-welcomed');
@@ -432,6 +495,8 @@ test('the Host links the official WeCom (organization) lane by code only and acc
   }));
   await flushRelayFrames(socket);
   assert.equal(store.get().wecomBindingCache?.principalId, 'member-1');
+  assert.equal(statuses.at(-1).wecom.binding.state, 'confirmed');
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
   assert.equal(store.get().discordBindingCache, null);
 
   sendWecom(socket, makeTaskDispatch({
@@ -447,6 +512,217 @@ test('the Host links the official WeCom (organization) lane by code only and acc
   assert.deepEqual(wecomFrames.filter(frame => frame.type === 'task.ack').map(frame => [frame.payload.requestId, frame.payload.result]),
     [['wecom-stranger', 'rejected']]);
   assert.deepEqual(handled, [['slack:host-fixture-account:wecom', 'wecom:grp:aib-fixture-bot:wrchat-1:member-1:g0']]);
+});
+
+test('the Host reads the DingTalk organization hook endpoint only as a published wss URL', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-dingtalk-manifest-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const writeManifest = (file, extra) => writeFile(path.join(root, file), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', telegramHookWsUrl: 'wss://hook.invalid/telegram', ...extra,
+  }));
+  await writeManifest('endpoint.json', { dingtalkHookWsUrl: 'wss://feishu-hook.invalid/dingtalk' });
+  assert.equal(readAuthEndpoints('cn', root).dingtalkHookWsUrl, 'wss://feishu-hook.invalid/dingtalk');
+  assert.equal(readAuthEndpoints('cn', root).wecomHookWsUrl, undefined);
+  await writeManifest('endpoint.json', { dingtalkHookWsUrl: '' });
+  assert.equal(readAuthEndpoints('cn', root).dingtalkHookWsUrl, undefined);
+  for (const rejected of ['ws://127.0.0.1/dingtalk', 'https://feishu-hook.invalid/dingtalk', 'wss://user:pass@feishu-hook.invalid/dingtalk']) {
+    await writeManifest('endpoint.json', { dingtalkHookWsUrl: rejected });
+    assert.equal(readAuthEndpoints('cn', root).dingtalkHookWsUrl, undefined);
+  }
+});
+
+test('the Host links the official DingTalk (organization) lane by code only and accepts only its bound staff member', { timeout: 8_000 }, async t => {
+  const dingtalkRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/dingtalk' });
+  await once(dingtalkRelay, 'listening');
+  t.after(async () => {
+    for (const socket of dingtalkRelay.clients) socket.terminate();
+    await new Promise(resolve => dingtalkRelay.close(resolve));
+  });
+  const dingtalkFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DINGTALK];
+  const unbound = { ...CURRENT, provider: 'dingtalk', scopeId: 'official:ding-corp-1', scopeName: 'Fixture corp' };
+  const dingtalkFrames = [];
+  const sendDingtalk = (socket, frame) => {
+    const payload = serializeHookMessage(frame);
+    assert.equal(parseHookMessage(payload).ok, true, 'the fixture produces a valid DingTalk frame');
+    socket.send(payload);
+  };
+  dingtalkRelay.on('connection', socket => {
+    socket.on('message', data => {
+      const parsed = parseHookMessage(data.toString());
+      assert.equal(parsed.ok, true);
+      const frame = parsed.message;
+      dingtalkFrames.push(frame);
+      if (frame.type === 'hello') {
+        assert.deepEqual([...frame.payload.features].sort(), [...dingtalkFeatures, ATTACHMENT_UPLOAD_FEATURE].sort());
+        sendDingtalk(socket, makeWelcome({ serverName: 'Fixture DingTalk', features: dingtalkFeatures }));
+        sendDingtalk(socket, makeProviderBindState(unbound));
+        dingtalkRelay.emit('fixture-welcomed', socket);
+      }
+      if (frame.type === 'provider.bind.start') {
+        assert.equal(frame.payload.provider, 'dingtalk');
+        sendDingtalk(socket, makeProviderBindUpdate({
+          ...unbound, replyTo: frame.payload.requestId, state: 'pending', attemptId: 'dingtalk-attempt',
+          bindCode: 'FIXTDING', expiresAt: Date.now() + 60_000, actions: ['copy_bind_code', 'cancel'],
+        }));
+      }
+    });
+  });
+  const handled = [];
+  const dispatcher = {
+    onConnected() {}, onDisconnected() {}, activateAccount() {}, async deactivateAccount() {}, dispose() {},
+    setEmojiReactionsMode() {}, settleAckReactions() {}, onMessageOpResult() {},
+    handleDispatch(connectionId, payload) { handled.push([connectionId, payload.externalKey]); },
+  };
+  const { host, statuses } = await hookRelay(t, {
+    dispatcher, admission: true, explicitSettings: true, getDingtalkUrl: () => `ws://127.0.0.1:${dingtalkRelay.address().port}/dingtalk`,
+  });
+  const { store, manager } = host.officialSettings();
+  const welcomed = once(dingtalkRelay, 'fixture-welcomed');
+  manager.setProviderEnabled('dingtalk', true);
+  const [socket] = await welcomed;
+  await flushRelayFrames(socket);
+  assert.equal(dingtalkFrames.some(frame => frame.type === 'provider.bind.start'), false);
+  assert.equal(manager.snapshot().dingtalk.available, true);
+
+  assert.equal(manager.providerBindStart('dingtalk'), true);
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.deepEqual(
+    (({ state, bindCode, connectUrl, actions }) => ({ state, bindCode, connectUrl, actions }))(manager.snapshot().dingtalk.binding),
+    { state: 'pending', bindCode: 'FIXTDING', connectUrl: null, actions: ['copy_bind_code', 'cancel'] },
+  );
+
+  sendDingtalk(socket, makeProviderBindState({
+    ...unbound, state: 'confirmed', bindingId: 'dingtalk-binding', principalId: 'staff-1', actions: ['revoke'],
+  }));
+  await flushRelayFrames(socket);
+  assert.equal(store.get().dingtalkBindingCache?.principalId, 'staff-1');
+  assert.equal(statuses.at(-1).dingtalk.binding.state, 'confirmed');
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+  assert.equal(store.get().wecomBindingCache, null);
+
+  sendDingtalk(socket, makeTaskDispatch({
+    requestId: 'dingtalk-stranger', externalKey: 'dingtalk:dm:official:ding-corp-1:staff-2:g0', workspace: 'chat', prompt: 'x',
+    source: { im: 'dingtalk' },
+  }));
+  sendDingtalk(socket, makeTaskDispatch({
+    requestId: 'dingtalk-other-scope', externalKey: 'dingtalk:dm:dingrobot-other:staff-1:g0', workspace: 'chat', prompt: 'x',
+    source: { im: 'dingtalk' },
+  }));
+  sendDingtalk(socket, makeTaskDispatch({
+    requestId: 'dingtalk-owner', externalKey: 'dingtalk:grp:official:ding-corp-1:cid-1:staff-1:g0', workspace: 'chat',
+    prompt: 'hello', source: { im: 'dingtalk' },
+  }));
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.deepEqual(dingtalkFrames.filter(frame => frame.type === 'task.ack').map(frame => [frame.payload.requestId, frame.payload.result]),
+    [['dingtalk-stranger', 'rejected'], ['dingtalk-other-scope', 'rejected']]);
+  assert.deepEqual(handled, [['slack:host-fixture-account:dingtalk', 'dingtalk:grp:official:ding-corp-1:cid-1:staff-1:g0']]);
+});
+
+test('the Host reads the TapTap hook endpoint only as a published wss URL', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-taptap-manifest-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const writeManifest = (file, extra) => writeFile(path.join(root, file), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', telegramHookWsUrl: 'wss://hook.invalid/telegram', ...extra,
+  }));
+  await writeManifest('endpoint.json', { taptapHookWsUrl: 'wss://feishu-hook.invalid/taptap' });
+  assert.equal(readAuthEndpoints('cn', root).taptapHookWsUrl, 'wss://feishu-hook.invalid/taptap');
+  assert.equal(readAuthEndpoints('cn', root).dingtalkHookWsUrl, undefined);
+  for (const rejected of ['', 'ws://127.0.0.1/taptap', 'https://feishu-hook.invalid/taptap', 'wss://user:pass@feishu-hook.invalid/taptap']) {
+    await writeManifest('endpoint.json', { taptapHookWsUrl: rejected });
+    assert.equal(readAuthEndpoints('cn', root).taptapHookWsUrl, undefined);
+  }
+});
+
+test('the Host links the official TapTap lane after a local confirmation and accepts only its own player', { timeout: 8_000 }, async t => {
+  const taptapRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/taptap' });
+  await once(taptapRelay, 'listening');
+  t.after(async () => {
+    for (const socket of taptapRelay.clients) socket.terminate();
+    await new Promise(resolve => taptapRelay.close(resolve));
+  });
+  const taptapFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TAPTAP];
+  const unbound = { ...CURRENT, provider: 'taptap', scopeId: '9001' };
+  const player = { ...unbound, principalId: '10001', principalName: 'Player One' };
+  const thread = '0123456789abcdef0123456789abcdef';
+  const taptapFrames = [];
+  const sendTaptap = (socket, frame) => {
+    const payload = serializeHookMessage(frame);
+    assert.equal(parseHookMessage(payload).ok, true, 'the fixture produces a valid TapTap frame');
+    socket.send(payload);
+  };
+  taptapRelay.on('connection', socket => {
+    socket.on('message', data => {
+      const parsed = parseHookMessage(data.toString());
+      assert.equal(parsed.ok, true);
+      const frame = parsed.message;
+      taptapFrames.push(frame);
+      if (frame.type === 'hello') {
+        assert.deepEqual([...frame.payload.features].sort(), [...taptapFeatures].sort());
+        sendTaptap(socket, makeWelcome({ serverName: 'Fixture TapTap', features: taptapFeatures }));
+        sendTaptap(socket, makeProviderBindState(unbound));
+        taptapRelay.emit('fixture-welcomed', socket);
+      }
+      if (frame.type === 'provider.bind.start') {
+        assert.equal(frame.payload.provider, 'taptap');
+        const attempt = { attemptId: 'taptap-attempt', expiresAt: Date.now() + 60_000 };
+        sendTaptap(socket, makeProviderBindUpdate({
+          ...unbound, ...attempt, replyTo: frame.payload.requestId, state: 'pending',
+          bindCode: 'H3KD-7QXA', actions: ['copy_bind_code', 'cancel'],
+        }));
+        sendTaptap(socket, makeProviderBindUpdate({
+          ...player, ...attempt, state: 'awaiting_confirmation', actions: ['confirm', 'cancel'],
+        }));
+      }
+      if (frame.type === 'provider.bind.confirm') {
+        sendTaptap(socket, makeProviderBindUpdate({
+          ...player, replyTo: frame.payload.requestId, state: 'confirmed', bindingId: 'taptap-binding', actions: ['revoke'],
+        }));
+      }
+    });
+  });
+  const handled = [];
+  const dispatcher = {
+    onConnected() {}, onDisconnected() {}, activateAccount() {}, async deactivateAccount() {}, dispose() {},
+    setEmojiReactionsMode() {}, settleAckReactions() {}, onMessageOpResult() {},
+    handleDispatch(connectionId, payload) { handled.push([connectionId, payload.externalKey]); },
+  };
+  const { host, statuses } = await hookRelay(t, {
+    dispatcher, admission: true, explicitSettings: true, getTaptapUrl: () => `ws://127.0.0.1:${taptapRelay.address().port}/taptap`,
+  });
+  const { store, manager } = host.officialSettings();
+  const welcomed = once(taptapRelay, 'fixture-welcomed');
+  manager.setProviderEnabled('taptap', true);
+  const [socket] = await welcomed;
+  await flushRelayFrames(socket);
+  assert.equal(taptapFrames.some(frame => frame.type === 'provider.bind.start'), false);
+  assert.equal(manager.snapshot().taptap.available, true);
+
+  assert.equal(manager.providerBindStart('taptap'), true);
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.equal(manager.snapshot().taptap.binding.state, 'awaiting_confirmation');
+  assert.equal(store.get().taptapBindingCache, null);
+  assert.equal(manager.providerBindConfirm('taptap', 'taptap-attempt', '10002'), false);
+  assert.equal(manager.providerBindConfirm('taptap', 'taptap-attempt', '10001'), true);
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.equal(store.get().taptapBindingCache?.principalId, '10001');
+  assert.equal(statuses.at(-1).taptap.binding.state, 'confirmed');
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+  assert.equal(store.get().dingtalkBindingCache, null);
+
+  for (const [requestId, externalKey] of [
+    ['taptap-stranger', `taptap:thr:9001:10002:${thread}:g0`],
+    ['taptap-other-bot', `taptap:thr:9002:10001:${thread}:g0`],
+    ['taptap-owner', `taptap:thr:9001:10001:${thread}:g0`],
+  ]) sendTaptap(socket, makeTaskDispatch({ requestId, externalKey, workspace: 'chat', prompt: 'hello', source: { im: 'taptap' } }));
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.deepEqual(taptapFrames.filter(frame => frame.type === 'task.ack').map(frame => [frame.payload.requestId, frame.payload.result]),
+    [['taptap-stranger', 'rejected'], ['taptap-other-bot', 'rejected']]);
+  assert.deepEqual(handled, [['slack:host-fixture-account:taptap', `taptap:thr:9001:10001:${thread}:g0`]]);
 });
 
 test('hello identity rejection retains the stage and code without the close reason', { timeout: 5_000 }, async t => {

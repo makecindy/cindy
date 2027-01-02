@@ -6,6 +6,7 @@ import { canJoin, ReplaceAroundStep } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 import type { ComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { applyListContinuation } from '@/lib/composerListContinuation';
+import { composerDocumentContainsList, plainTextToComposerDocument } from '@/lib/composerListDocument';
 import { hasUserVisibleText } from '../../../shared/visibleText';
 
 const BULLET_MARKER_RE = /^([-+*•])([ \t]+)$/;
@@ -51,7 +52,7 @@ function isFenceClosing(text: string, state: FenceState): boolean {
 
 function scanFenceState(text: string, initialFence: FenceState | null): FenceState | null {
   let fence = initialFence;
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r\n?|\n/)) {
     if (fence) {
       if (isFenceClosing(line, fence)) fence = null;
       continue;
@@ -61,15 +62,23 @@ function scanFenceState(text: string, initialFence: FenceState | null): FenceSta
   return fence;
 }
 
+function paragraphFenceText(paragraph: PMNode, to = paragraph.content.size): string {
+  return paragraph.textBetween(0, to, '\n', (node) => {
+    if (node.type.name === 'hardBreak') return '\n';
+    if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
+    return ' ';
+  });
+}
+
 function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolean {
-  return scanFenceState(paragraph.textBetween(0, offset, '\n', '\n'), null) !== null;
+  return scanFenceState(paragraphFenceText(paragraph, offset), null) !== null;
 }
 
 function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
   let fence: FenceState | null = null;
   doc.forEach((node, nodeOffset) => {
     if (nodeOffset >= position || node.type.name !== 'paragraph') return;
-    fence = scanFenceState(node.textBetween(0, node.content.size, '\n', '\n'), fence);
+    fence = scanFenceState(paragraphFenceText(node), fence);
   });
   return fence;
 }
@@ -616,6 +625,111 @@ export function isTrailingEmptyTopLevelParagraph(view: EditorView): boolean {
     $from.parent.content.size === 0 ||
     ($from.parent.childCount === 1 && $from.parent.firstChild?.type.name === 'hardBreak')
   );
+}
+
+function isClipboardList(node: PMNode | null): boolean {
+  return node?.type.name === 'orderedList' || node?.type.name === 'bulletList';
+}
+
+export function topLevelClipboardContent(slice: Slice): Fragment {
+  let content = slice.content;
+  for (let depth = slice.openStart; depth >= 2; depth -= 2) {
+    const list = content.firstChild;
+    const item = list?.firstChild;
+    if (!list || item?.type.name !== 'listItem' || !isClipboardList(item.firstChild)) {
+      break;
+    }
+
+    let rest = content.cut(list.nodeSize);
+    if (list.childCount > 1) {
+      const attrs =
+        list.type.name === 'orderedList'
+          ? { ...list.attrs, start: Number(list.attrs.start) + 1 }
+          : list.attrs;
+      rest = rest.addToStart(list.type.create(attrs, list.content.cut(item.nodeSize)));
+    }
+    content = item.content.append(rest);
+  }
+  return content;
+}
+
+function hasListItemAncestor($pos: EditorState['selection']['$from']): boolean {
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type.name === 'listItem') return true;
+  }
+  return false;
+}
+
+export function isSelectionInListOrCodeBlock(
+  view: EditorView,
+  serializedPrefix?: string,
+): boolean {
+  const { state } = view;
+  const { $from, $to } = state.selection;
+  if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
+  if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
+  if (serializedPrefix !== undefined) {
+    return scanFenceState(serializedPrefix, null) !== null;
+  }
+  if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
+    const prefix = paragraphFenceText($from.parent, $from.parentOffset);
+    if (scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function handleComposerTextPaste(
+  view: EditorView,
+  rawText: string,
+  html: string | undefined,
+  slice: Slice,
+): boolean {
+  const { state } = view;
+  const { $from } = state.selection;
+  const text = rawText.replace(/\r\n?/g, '\n');
+  const inList = selectedListItemDepth(view) !== null;
+  const copiedList =
+    html?.includes('data-pm-slice') &&
+    slice.content.childCount === 1 &&
+    isClipboardList(slice.content.firstChild);
+  if (inList && copiedList) return false;
+  const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
+  let fragment: Fragment | null = null;
+  if (pasteIntoTrailingEmptyLine || isTopLevelBlockSelection(view)) {
+    if (copiedList) {
+      fragment = topLevelClipboardContent(slice);
+    } else {
+      const normalized = plainTextToComposerDocument(text);
+      if (composerDocumentContainsList(normalized)) {
+        fragment = state.schema.nodeFromJSON(normalized).content;
+      }
+    }
+  }
+  if (fragment) {
+    if (pasteIntoTrailingEmptyLine && $from.parent.content.size > 0) {
+      fragment = fragment.addToStart(state.schema.nodes.paragraph.create());
+    }
+    const tr = pasteIntoTrailingEmptyLine
+      ? state.tr.replaceWith($from.before(1), $from.after(1), fragment)
+      : state.tr.replaceSelection(new Slice(fragment, 0, 0));
+    if (pasteIntoTrailingEmptyLine) tr.setSelection(TextSelection.atEnd(tr.doc));
+    view.dispatch(tr.scrollIntoView());
+    return true;
+  }
+  if ((html || inList) && text.includes('\n')) {
+    const nodes: PMNode[] = [];
+    text.split('\n').forEach((line, index) => {
+      if (index > 0) nodes.push(state.schema.nodes.hardBreak.create());
+      if (line) nodes.push(state.schema.text(line));
+    });
+    view.dispatch(state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)).scrollIntoView());
+    return true;
+  }
+  if (!html) return false;
+  view.dispatch(state.tr.insertText(text));
+  return true;
 }
 
 export function isTopLevelBlockSelection(view: EditorView): boolean {

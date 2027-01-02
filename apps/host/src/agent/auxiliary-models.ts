@@ -160,9 +160,10 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     readSettings: () => settings.readAuxiliaryModelSettings(),
     readSettingsState: () => settings.readAuxiliaryModelSettingsState(),
     writeSettingsPatch: async (...args) => {
-      await settings.writeAuxiliaryModelSettingsPatch(...args);
+      const written = await settings.writeAuxiliaryModelSettingsPatch(...args);
       const run = runGate.getStore();
-      if (run) run.committed = true;
+      if (run && written) run.committed = true;
+      return written;
     },
     captureRoutes: (...args) => agent().oneShot.captureAuxiliaryRoutes(...args),
     requestText: (...args) => agent().oneShot.requestUtilityText(...args),
@@ -171,7 +172,10 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     buildRouteOptions: (...args) => buildAuxiliaryRouteOptions(...args),
     refreshModelGroups: () => (options.hold.reason() ? undefined : options.refreshModelGroups()),
     getEffectiveChain: () => chain.getEffectiveAuxiliaryModelChain(),
-    recoverTestedRoutes: refs => routeHealth.recoverTestedAuxiliaryRoutes(refs),
+    recoverTestedRoutes: refs => {
+      routeHealth.recoverTestedAuxiliaryRoutes(refs);
+      service.reportAuxiliaryChainOutcome('success');
+    },
     retainRoutes: (effective, saved) => routeHealth.retainAuxiliaryModelRoutes(effective, saved),
     dismissNotice: (sessionId, noticeId) => routeHealth.dismissAuxiliaryModelNotice(sessionId, noticeId),
     refreshHealth: () => service.refreshAuxiliaryModelHealth(),
@@ -198,6 +202,9 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
   return {
     settings,
     chain,
+    hasOneshotProviderCredential: hasCredential,
+    reportPluginTaskAuxiliaryFallback: (route: Parameters<typeof service.reportPluginTaskAuxiliaryFallback>[0]) =>
+      service.reportPluginTaskAuxiliaryFallback(route),
     oneShotHealth: {
       isAuxiliaryModelTemporarilyUnavailable: (...args: Parameters<typeof routeHealth.isAuxiliaryModelTemporarilyUnavailable>) =>
         routeHealth.isAuxiliaryModelTemporarilyUnavailable(...args),
@@ -216,6 +223,11 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
       dismissNotice: (sessionId: unknown, noticeId: unknown) => core.dismissNoticeForWindow(sessionId, noticeId),
       readHealth: () => service.readAuxiliaryModelHealthForWindow(),
       readRouteHealth: (sessionId?: string) => routeHealth.getAuxiliaryModelHealthSnapshot(sessionId),
+    },
+    migration: {
+      readState: () => settings.readAuxiliaryModelSettingsState(),
+      importSettings: (...args: Parameters<typeof core.importAuxiliaryModelSettings>) =>
+        gated(() => core.importAuxiliaryModelSettings(...args)),
     },
   };
 }

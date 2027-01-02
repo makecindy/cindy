@@ -765,6 +765,16 @@ describe('composer keyboard geometry and motion', () => {
     );
   });
 
+  it('leaves the page height free on Android while keyboard avoidance is off', () => {
+    native.platform.OS = 'android';
+    const behaviorOf = (enabled: boolean) => {
+      act(() => root.render(<ComposerKeyboardAvoidingView
+        keyboard={{ height: 0, visible: false } as never} behavior="height" enabled={enabled} />));
+      return container.querySelector('[data-container="kav"]')?.getAttribute('data-behavior');
+    };
+    expect([behaviorOf(true), behaviorOf(false), behaviorOf(true)]).toEqual(['height', null, 'height']);
+  });
+
   it('mounts on web without native keyboard snapshot APIs or extra avoidance', () => {
     native.platform.OS = 'web';
     render({ inset: 34 });
@@ -821,6 +831,14 @@ describe('composer keyboard geometry and motion', () => {
     emit('keyboardWillChangeFrame', foreign(444, 400));
     emit('keyboardDidChangeFrame', foreign(444, 400));
     expect(height()).toBe(300);
+    emit('keyboardWillHide', foreign(844, 0));
+    expect(height()).toBe(300);
+    emit('keyboardDidHide', foreign(844, 0));
+    expect(height()).toBe(300);
+    emit('keyboardDidChangeFrame', keyboardEvent(564, 280));
+    expect(height()).toBe(280);
+    emit('keyboardWillHide');
+    expect(height()).toBe(0);
   });
 
   it('ignores a stale keyboardDidShow arriving after keyboardWillHide', () => {

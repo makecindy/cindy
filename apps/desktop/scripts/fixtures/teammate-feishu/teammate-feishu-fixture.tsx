@@ -30,11 +30,49 @@ mountPage({
       } : {}),
       onChanged: subscription('connections'),
       add: forbid('botImConnection.add'),
-      remove: forbid('botImConnection.remove'),
+      listAdoptable: async () => ({
+        bots: ctx.data.adoptableFeishu
+          ? [{ channel: 'feishu', identity: 'cli_personal1234', service: 'feishu' }]
+          : [],
+      }),
+      adopt: forbid('botImConnection.adopt'),
+      feishuRegistrationBegin: async () => ({
+        ok: true,
+        userCode: 'FEISHU-DEMO',
+        verificationUrl: 'https://open.feishu.cn/page/cli?user_code=FEISHU-DEMO',
+        expiresIn: 300,
+        runId: 1,
+      }),
+      feishuRegistrationCancel: async () => ({ ok: true }),
+      onFeishuRegistrationStatus: subscription('feishuRegistration'),
+      remove: ctx.data.removeFailure
+        ? async () => { throw new Error('Simulated connection removal failure'); }
+        : forbid('botImConnection.remove'),
     },
     openExternal: async () => undefined,
     maker: {
       imDefaultSettingsGet: async () => ({ agentKind: 'codex', agents: { codex: { model: 'gpt-6.1-sol' } } }),
+      ...(ctx.data.groupEdit ? {
+        imChatSettingsList: async (channel: string) => ({
+          channel,
+          connected: true,
+          source: 'local',
+          listError: null,
+          chats: [
+            { chatId: '@dm', kind: 'dm', name: null, avatarUrl: null, project: null, route: null, permissionMode: null, members: false, membersPaused: false, memberLimit: 10 },
+            ...(saved
+              ? [{ chatId: 'any;+;new-group', kind: 'group', name: 'New group', avatarUrl: null, project: null, route: null, permissionMode: null, members: false, memberPermission: 'default', groupActivation: 'mention', membersPaused: false, memberLimit: 10 }]
+              : ctx.data.groupEdit === 'replace'
+                ? [{ chatId: 'any;+;old-group', kind: 'group', name: 'Old group', avatarUrl: null, project: null, route: null, permissionMode: null, members: false, memberPermission: 'default', groupActivation: 'mention', membersPaused: false, memberLimit: 10 }]
+                : []),
+          ],
+          projects: [],
+          channelProject: null,
+          companionDefaults: { botId: 'fixture-cindy', name: 'Cindy', route: null, permissionMode: 'auto' },
+        }),
+        imChatSettingsSet: forbid('maker.imChatSettingsSet'),
+        imChatSettingsResumeMembers: forbid('maker.imChatSettingsResumeMembers'),
+      } : {}),
     },
     wechatBot: {
       getState: async () => ({ phase: 'disconnected', bound: false, queuedTasks: 0 }),

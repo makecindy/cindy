@@ -11,6 +11,7 @@ describe('manual compaction after a rejected Pi request', () => {
     '413 length limit exceeded',
     'Failed to buffer the request body: length limit exceeded',
     '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216","type":"BadRequest.TooLarge"}}',
+    '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}',
     '{"error":{"type":"request_too_large"}}',
   ])('recognizes %s', (error) => {
     expect(isPiRequestSizeError('pi', { error, lastStopWasSideTask: false })).toBe(true);

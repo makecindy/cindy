@@ -1,7 +1,7 @@
 import { piThinkingLabel, reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
 import type { TFunction } from 'i18next';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
-import { Fragment, memo, useEffect, useMemo, useCallback, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useCallback, useId, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -19,7 +19,7 @@ import {
   deriveAgentTaskStatus,
   PI_SUBAGENT_TOOL_NAME,
   formatAgentTaskTitle,
-  isClaudeSubagentToolName,
+  isClaudeSubagentResult,
   isSubagentResultError,
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
@@ -47,6 +47,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { Spinner } from '@/components/ui/spinner';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTaskStop';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { getWorkflowProgressFor, isRemoteSessionSticky } from '@/lib/makerTransport';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
@@ -54,16 +55,20 @@ import { isScopedPeer } from '@cindy/device-link';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { extractWorkflowTaskId } from '@/features/right-sidebar/plugins/background-tasks/listSessionTasks';
+import { canLocateBashTaskInSession } from '@/features/right-sidebar/plugins/background-tasks/selectedTask';
 import { WorkflowAgentStrip } from '@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip';
 import {
   fileStatusToTaskStatus,
   workflowAgentVisualState,
 } from '@/features/right-sidebar/plugins/background-tasks/workflowProgressModel';
 import { useSidebarPanelReachable } from '@/features/cc-agent/embeddedSessionNavigation';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { isStreamingContentOnlyUpdate } from './streamingMessageProjection';
 import { cn } from '@/lib/utils';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { CODEX_SUBAGENT_EFFORTS } from '../../../shared/subagentModelSettings';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
 
@@ -121,6 +126,7 @@ interface AgentTaskCardProps {
   update?: AgentTaskUpdate;
   result?: string;
   persistedStatus?: AgentTaskTerminalStatus;
+  fallbackStatus?: 'stopped';
   durableStatus?: AgentTaskStatus;
   subagentModel?: string;
   sessionId?: string;
@@ -142,6 +148,31 @@ function readInputStringArray(input: unknown, key: string): string[] {
   const value = (input as Record<string, unknown>)[key];
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+const PI_SUBAGENT_MAX_TASKS = 8;
+const TRANSPORT_TRUNCATION_MARKERS = [
+  '[device-link truncated]',
+  '[remote content truncated: payload too large]',
+];
+
+function isTransportTruncated(value: unknown): boolean {
+  if (typeof value === 'string') return TRANSPORT_TRUNCATION_MARKERS.some((marker) => value.endsWith(marker));
+  return Boolean(value && typeof value === 'object' && '__deviceLinkTruncated' in value);
+}
+
+function readPiRequestedCount(input: unknown): number | undefined {
+  if (!input || typeof input !== 'object' || isTransportTruncated(input)) return undefined;
+  const { action, tasks } = input as Record<string, unknown>;
+  if (action !== undefined && action !== 'run') return undefined;
+  if (!Array.isArray(tasks) || tasks.length < 2 || tasks.length > PI_SUBAGENT_MAX_TASKS) return undefined;
+  const complete = tasks.every((entry) => !isTransportTruncated(entry) && ['agent', 'task'].every((key) => {
+    const value = readInputString(entry, [key]);
+    return value !== undefined && !isTransportTruncated(value);
+  }));
+  return complete
+    ? tasks.length
+    : undefined;
 }
 
 function compactText(text: string | undefined, max = 260): string | undefined {
@@ -212,12 +243,68 @@ function readHistoryFileStatus(
   return pending;
 }
 
+function useBashTaskPanelLocatable(
+  sessionId: string | undefined,
+  taskId: string | undefined,
+  enabled: boolean,
+): boolean {
+  const cacheRef = useRef<{
+    sessionId: string;
+    taskId: string;
+    messages: ChatMessage[];
+    taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined;
+    isStreaming: boolean;
+    locatable: boolean;
+  } | null>(null);
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      enabled && sessionId ? makerChatStore.subscribe(sessionId, onStoreChange) : () => {},
+    [enabled, sessionId],
+  );
+
+  const getSnapshot = useCallback((): boolean => {
+    if (!enabled || !sessionId || !taskId) return false;
+    const state = makerChatStore.getSnapshot(sessionId);
+    const cached = cacheRef.current;
+    if (
+      cached &&
+      cached.sessionId === sessionId &&
+      cached.taskId === taskId &&
+      cached.taskUpdates === state.taskUpdates &&
+      cached.isStreaming === state.isStreaming &&
+      (cached.messages === state.messages ||
+        isStreamingContentOnlyUpdate(cached.messages, state.messages))
+    ) {
+      return cached.locatable;
+    }
+    const locatable = canLocateBashTaskInSession({
+      taskId,
+      messages: state.messages,
+      taskUpdates: state.taskUpdates,
+      isSessionStreaming: state.isStreaming,
+    });
+    cacheRef.current = {
+      sessionId,
+      taskId,
+      messages: state.messages,
+      taskUpdates: state.taskUpdates,
+      isStreaming: state.isStreaming,
+      locatable,
+    };
+    return locatable;
+  }, [enabled, sessionId, taskId]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+}
+
 export const AgentTaskCard = memo(function AgentTaskCard({
   renderItemKey,
   toolCall,
   update,
   result,
   persistedStatus,
+  fallbackStatus,
   durableStatus,
   subagentModel,
   sessionId,
@@ -251,16 +338,17 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   const [piResultExpanded, setPiResultExpanded] = useState(false);
 
   const isWorkflow = update?.taskType === 'local_workflow' || toolCall?.toolName === 'Workflow';
-  const workflowTaskId = update?.taskId ?? (isWorkflow ? extractWorkflowTaskId(result) : undefined);
+  const panelTaskId =
+    update?.taskId?.trim() || (isWorkflow ? extractWorkflowTaskId(result) : undefined);
 
   const [historyFileStatus, setHistoryFileStatus] = useState<
     'completed' | 'failed' | 'stopped' | null
   >(null);
   useEffect(() => {
-    if (!isWorkflow || update?.status || !sessionId || !workflowTaskId) return;
+    if (!isWorkflow || update?.status || !sessionId || !panelTaskId) return;
     let disposed = false;
     try {
-      void readHistoryFileStatus(sessionId, workflowTaskId).then((mapped) => {
+      void readHistoryFileStatus(sessionId, panelTaskId).then((mapped) => {
         if (disposed) return;
         if (mapped) setHistoryFileStatus(mapped);
       });
@@ -269,7 +357,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     return () => {
       disposed = true;
     };
-  }, [isWorkflow, update?.status, sessionId, workflowTaskId]);
+  }, [isWorkflow, update?.status, sessionId, panelTaskId]);
 
 
 
@@ -279,20 +367,17 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     ?? (toolCall?.toolName?.startsWith('collab:')
       ? 'codex'
       : toolCall?.toolName === 'acp:subagent' ? 'acp' : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME ? 'pi' : 'claude-code');
-  const claudeProtocolResult =
-    isSubagent
-    && (toolCall?.toolName !== undefined
-      ? isClaudeSubagentToolName(toolCall.toolName)
-      : provider === 'claude-code');
+  const claudeProtocolResult = isSubagent && isClaudeSubagentResult(toolCall?.toolName, provider);
+  const launchReceipt = subagentSpawnResultIndicatesRunning(toolCall?.toolName, result, provider);
 
   const status = isWorkflow
     ? (update?.status ?? historyFileStatus ?? (result ? 'completed' : 'running'))
-    : deriveAgentTaskStatus(update?.status, result, {
+    : deriveAgentTaskStatus(update?.status ?? fallbackStatus, result, {
         persistedStatus,
         durableStatus,
         resultIsLaunchReceipt:
           subagentSpawnReceiptName(toolCall?.toolName, toolCall?.toolInput, result) !== undefined
-          || subagentSpawnResultIndicatesRunning(toolCall?.toolName, result),
+          || launchReceipt,
         resultIsError: claudeProtocolResult && isSubagentResultError(result),
       });
   const reportedStatus = reportedActivityLabel(update?.reportedActivity, t);
@@ -305,7 +390,10 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   const title = compactText(
     formatAgentTaskTitle(provider, (isWorkflow ? update?.workflowName : undefined) ??
       update?.title ??
-      readInputString(toolCall?.toolInput, ['description', 'task', 'name']) ??
+      readInputString(
+        toolCall?.toolInput,
+        provider === 'acp' ? ['name', 'description', 'task'] : ['description', 'task', 'name'],
+      ) ??
       readInputString(toolCall?.toolInput, ['prompt'])),
     96,
   ) ?? t(isWorkflow ? 'chat.agentTask.provider.workflow' : 'chat.agentTask.emptyTitle');
@@ -314,11 +402,8 @@ export const AgentTaskCard = memo(function AgentTaskCard({
       readInputString(toolCall?.toolInput, ['prompt', 'description', 'task']),
   );
   const spawnReceiptName = subagentSpawnReceiptName(toolCall?.toolName, toolCall?.toolInput, result);
-  const resultIsPiLaunchReceipt = isPiDurableSubagent
-    && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
-  const resultIsClaudeLaunchReceipt = !isPiDurableSubagent
-    && provider === 'claude-code'
-    && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
+  const resultIsPiLaunchReceipt = isPiDurableSubagent && launchReceipt;
+  const resultIsClaudeLaunchReceipt = claudeProtocolResult && launchReceipt;
   const summary = spawnReceiptName
     ? (update
         ? detailText(update.summary)
@@ -328,6 +413,9 @@ export const AgentTaskCard = memo(function AgentTaskCard({
       : resultIsClaudeLaunchReceipt
         ? detailText(update?.summary)
         : detailText(result, update?.summary);
+  const showEmptyCodexDetails = isSubagent && provider === 'codex'
+    && !description && !summary && !update?.recentActivities?.length
+    && !update?.lastToolName && !update?.outputFile;
   const piResultNeedsCollapse = Boolean(
     isPiDurableSubagent
       && summary
@@ -350,6 +438,9 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         t,
       );
   const bashCommand = isBash ? readInputString(toolCall?.toolInput, ['command']) : undefined;
+  const bashPanelCommand = isBash
+    ? (bashCommand ?? (update?.description?.trim() || undefined))
+    : undefined;
   const providerLabel = isWorkflow
     ? t('chat.agentTask.provider.workflow')
     : isBash
@@ -360,7 +451,15 @@ export const AgentTaskCard = memo(function AgentTaskCard({
           ? t('chat.agentTask.provider.pi')
           : provider === 'acp' ? 'ACP' : t('chat.agentTask.provider.claude');
 
-  const [stopping, setStopping] = useState(false);
+  const isPiCall = toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
+    && !toolCall.acp
+    && !toolCall.mcpToolName
+    && (update?.provider ?? sessionAgentKind) === 'pi';
+  const requestedCount = isPiCall ? readPiRequestedCount(toolCall.toolInput) : undefined;
+  const requestedCountId = useId();
+
+  const stopKey = sessionId && update?.taskId ? backgroundTaskStopKey(sessionId, update.taskId) : null;
+  const stopping = useStopPending(stopKey, status === 'running');
   const providerCanStop = update?.provider === 'claude-code'
     || (update?.provider === 'pi' && update.taskType === 'pi_subagent');
   const canStop =
@@ -370,17 +469,23 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     providerCanStop &&
     Boolean(sessionId && canManageBackgroundTasks(sessionId));
   const handleStop = useCallback(() => {
-    if (!sessionId || !update?.taskId) return;
-    setStopping(true);
-    void stopBackgroundTask(sessionId, update.taskId)
-      .catch((error: unknown) => {
-        reportBackgroundTaskStopFailure(error, t);
-      })
-      .finally(() => setStopping(false));
-  }, [sessionId, update?.taskId, t]);
+    const taskId = update?.taskId;
+    if (!sessionId || !taskId || !stopKey) return;
+    void trackStop(stopKey, () => stopBackgroundTask(sessionId, taskId)).catch((error: unknown) => {
+      reportBackgroundTaskStopFailure(error, t);
+    });
+  }, [sessionId, stopKey, update?.taskId, t]);
 
   const panelReachable = useSidebarPanelReachable(sessionId);
-  const canOpenInPanel = Boolean(sessionId) && Boolean(workflowTaskId) && panelReachable;
+  const canOpenInPanel = Boolean(sessionId) && Boolean(panelTaskId) && panelReachable;
+  const canOpenWorkflowInPanel = isWorkflow && canOpenInPanel;
+  const bashTaskLocatable = useBashTaskPanelLocatable(
+    sessionId,
+    panelTaskId,
+    isBash && canOpenInPanel,
+  );
+  const canOpenBashInPanel = isBash && canOpenInPanel && bashTaskLocatable;
+  const canOpenInBackgroundTasksPanel = canOpenWorkflowInPanel || canOpenBashInPanel;
   const subagentFocusId = update?.taskId ?? toolCall?.toolUseId;
   const readOnlyDetailAvailable = provider !== 'pi' && isSubagent && sessionId
     && !isScopedPeer(getStickySessionDeviceId(sessionId) ?? '');
@@ -390,15 +495,27 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     Boolean(subagentFocusId) &&
     panelReachable;
   const openInPanel = useCallback(() => {
-    if (!sessionId || !workflowTaskId) return;
-    void openBackgroundTasksTab(sessionId, { focusTaskId: workflowTaskId });
-  }, [sessionId, workflowTaskId]);
+    if (!sessionId || !panelTaskId) return;
+    void settleUserSidebarOpen(
+      openBackgroundTasksTab(
+        sessionId,
+        isBash
+          ? {
+              focusTaskId: panelTaskId,
+              focusTaskKind: 'bash',
+              ...(title ? { focusTaskTitle: title } : {}),
+              ...(bashPanelCommand ? { focusTaskCommand: bashPanelCommand } : {}),
+            }
+          : { focusTaskId: panelTaskId },
+      ),
+    );
+  }, [sessionId, panelTaskId, isBash, title, bashPanelCommand]);
   const openSubagentInPanel = useCallback(() => {
     if (!sessionId || !subagentFocusId) return;
-    void openSubagentsTab(sessionId, {
+    void settleUserSidebarOpen(openSubagentsTab(sessionId, {
       focusRunId: subagentFocusId,
       focusProvider: provider,
-    });
+    }));
   }, [provider, sessionId, subagentFocusId]);
 
   const workflowSummary = useMemo(() => {
@@ -493,10 +610,16 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         <div className="flex w-full items-start gap-2">
         <button
           type="button"
-          onClick={canOpenSubagentInPanel ? openSubagentInPanel : isWorkflow && canOpenInPanel ? openInPanel : toggle}
+          onClick={
+            canOpenSubagentInPanel
+              ? openSubagentInPanel
+              : canOpenInBackgroundTasksPanel
+                ? openInPanel
+                : toggle
+          }
           data-agent-task-open-subagents={canOpenSubagentInPanel ? 'true' : undefined}
           className="flex min-w-0 flex-1 items-start gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          {...(canOpenSubagentInPanel || isWorkflow && canOpenInPanel
+          {...(canOpenSubagentInPanel || canOpenInBackgroundTasksPanel
             ? { 'aria-label': t('chat.agentTask.openInPanel') }
             : {
                 'aria-expanded': expanded,
@@ -504,6 +627,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
                   ? t('chat.agentTask.hideDetails')
                   : t('chat.agentTask.showDetails'),
               })}
+          aria-describedby={requestedCount ? requestedCountId : undefined}
         >
           <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
             <AvatarIcon size={14} aria-hidden="true" />
@@ -529,6 +653,11 @@ export const AgentTaskCard = memo(function AgentTaskCard({
                       className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5"
                     >
                       {chipLabel}
+                    </span>
+                  )}
+                  {part.key === 'provider' && requestedCount && (
+                    <span id={requestedCountId} data-agent-task-requested-count="true">
+                      {t('chat.agentTask.requestedCount', { count: requestedCount })}
                     </span>
                   )}
                 </Fragment>
@@ -572,7 +701,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
               </span>
             )}
           </span>
-          {canOpenSubagentInPanel || isWorkflow && canOpenInPanel ? (
+          {canOpenSubagentInPanel || canOpenInBackgroundTasksPanel ? (
             <PanelRight
               size={14}
               className="mt-1 shrink-0 text-[var(--text-tertiary)]"
@@ -590,7 +719,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
             />
           )}
         </button>
-        {canOpenSubagentInPanel && (
+        {(canOpenSubagentInPanel || canOpenBashInPanel) && (
           <button
             type="button"
             onClick={toggle}
@@ -626,7 +755,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         )}
         </div>
 
-        {!(isWorkflow && canOpenInPanel) && (
+        {!canOpenWorkflowInPanel && (
           <Collapse open={expanded}>
             <div className="mt-2 border-l-2 border-[var(--agent-actions-rail)] pl-3 text-13 leading-5 text-[var(--text-secondary)]">
               {isBash && (
@@ -639,6 +768,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
                   expanded={expanded}
                 />
               )}
+              {showEmptyCodexDetails && <p>{t('chat.agentTask.noDetailsAvailable')}</p>}
               {description && <p className="mb-1">{description}</p>}
               {summary && (
                 <>

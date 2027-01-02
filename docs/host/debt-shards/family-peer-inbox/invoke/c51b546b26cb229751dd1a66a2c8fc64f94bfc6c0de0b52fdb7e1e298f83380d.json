@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:peer-inbox:snapshot",
+  "row": "| `maker:peer-inbox:snapshot` | invoke | contract | — | 0 | `peer-inbox/peerInboxIpc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

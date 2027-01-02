@@ -69,6 +69,16 @@ export function getSessionListActivityAt<Value>(session: {
   return session.lastActivityAt ?? session.userSendAt ?? session.updatedAt;
 }
 
+export function getSessionInboxActivityAt<Value>(session: {
+  lastActivityAt?: Value | null;
+  userSendAt?: Value | null;
+  createdAt?: Value | null;
+  updatedAt: Value;
+}): Value {
+  if (session.lastActivityAt === undefined) return getSessionListActivityAt(session);
+  return session.lastActivityAt ?? session.userSendAt ?? session.createdAt ?? session.updatedAt;
+}
+
 export function getSessionArchivedActivityAt<Value>(session: {
   archivedAt?: Value | null;
   lastActivityAt?: Value | null;
@@ -164,6 +174,7 @@ export interface SessionActivityProjectionInput {
 
 export interface SessionInterruptionState {
   interruptedTurnStartedAt?: number | null;
+  interruptedAwaitingAnswerAt?: number | null;
   activeTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
   clearedAt?: string | null;
@@ -184,6 +195,13 @@ export function hasPendingSessionInterruption(
   );
 }
 
+export function pendingSessionInterruptionKind(
+  session: SessionInterruptionState | undefined,
+): 'awaiting-answer' | 'interrupted' | null {
+  if (!session || !hasPendingSessionInterruption(session)) return null;
+  return session.interruptedAwaitingAnswerAt === session.interruptedTurnStartedAt ? 'awaiting-answer' : 'interrupted';
+}
+
 const WORKFLOW_RULES: readonly {
   key: string;
   waitingOn?: SessionWorkflowWaitTarget;
@@ -200,9 +218,10 @@ const WORKFLOW_RULES: readonly {
 ];
 
 function workflowSuffix(title: string): string | null {
-  const parts = title.split('·');
-  const suffix = (parts.at(-1) ?? '').trim();
-  return parts.length > 1 && suffix ? suffix : null;
+  const separatorIndex = title.lastIndexOf('·');
+  if (separatorIndex < 0) return null;
+  const suffix = title.slice(separatorIndex + 1).trim();
+  return suffix || null;
 }
 
 function openWorkflowKey(label: string): string {
@@ -241,17 +260,18 @@ function resolvePhase(input: SessionActivityProjectionInput): SessionActivityPha
 export function projectSessionActivity(
   input: SessionActivityProjectionInput,
 ): SessionActivitySnapshot {
-  const interrupted = hasPendingSessionInterruption(input.interruption);
+  const interruption = pendingSessionInterruptionKind(input.interruption);
+  const activity = interruption === 'awaiting-answer' ? { ...input, waitingForUser: true } : input;
   return {
     sessionId: input.sessionId,
-    phase: interrupted ? 'error' : resolvePhase(input),
+    phase: interruption === 'interrupted' ? 'error' : resolvePhase(activity),
     currentTurnActive: input.running === true || input.livePhase === 'running',
     ...(input.recordStatus ? { recordStatus: input.recordStatus } : {}),
     startedAtMs: input.startedAtMs ?? null,
     lastActivityAtMs: input.lastActivityAtMs ?? null,
     currentActionSummary: input.currentActionSummary?.trim() || null,
     ...(input.interactionKind ? { interactionKind: input.interactionKind } : {}),
-    attention: interrupted || input.attention === true,
+    attention: interruption !== null || input.attention === true,
     workflow: sessionWorkflowFromTitle(input.title),
     turnGeneration: input.turnGeneration ?? null,
     gracefulStopState: input.gracefulStopState ?? 'none',

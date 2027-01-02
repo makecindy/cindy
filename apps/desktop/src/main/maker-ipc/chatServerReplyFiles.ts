@@ -2,13 +2,15 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { createHash, randomUUID } from 'node:crypto';
+import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Definition } from 'mdast';
+import { readTurnDeliveries } from '../companion-cloud/turnImages.js';
 import { messages, sessions } from '../localDb/schema.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
@@ -17,12 +19,18 @@ import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { isPathWithin, localTaskImagePath, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 import { fileRefusedHere } from './chatServerErrors.js';
-import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
+import {
+  INLINE_REPLY_REF_PROTOCOL,
+  isNetworkOrDevicePath,
+  missingReplyFile,
+  ReplyFileUnavailable,
+} from './chatServerReplyAttachments.js';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { hasLocalChatReplyImages } from './chatServerReplyImagesCore.js';
+import { disableGfmAutolinkLiterals } from '../../shared/markdownPreviewText.js';
 
-const parser = unified().use(remarkParse).use(remarkGfm);
+const parser = unified().use(remarkParse).use(remarkGfm).use(disableGfmAutolinkLiterals);
 const MAX_BYTES = 100 * 1024 * 1024;
 const LINE_LOCATOR = /(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L\d+)?)$/;
 const CODE_REFERENCE_EXT = new Set([
@@ -67,7 +75,17 @@ function isFileTarget(value: string): boolean {
   return /[\\/]/.test(value) || /\.[a-z0-9]{1,10}(\?.*)?$/i.test(value);
 }
 
-export function replyFileLinks(text: string) {
+type ParsedReplyFileLink = {
+  url: string;
+  start: number;
+  end: number;
+  label: string;
+  codeReference: boolean;
+  outputStart: number;
+  inRichComponent: boolean;
+};
+
+function parseReplyFileLinks(text: string) {
   const escaped: Array<{ start: number; end: number; text: string }> = [];
   visit(parser.parse(text), 'text', node => {
     const start = node.position?.start.offset, end = node.position?.end.offset;
@@ -79,12 +97,17 @@ export function replyFileLinks(text: string) {
   });
   for (const edit of escaped.sort((a, b) => b.start - a.start))
     text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  const parts = splitRichAnswer(text);
+  const richRanges = parts.flatMap(part => part.bodyStart !== undefined
+    ? [{ start: part.bodyStart, end: part.bodyStart + part.source.length }]
+    : []);
+  const inRichRange = (offset: number) => richRanges.some(range => offset >= range.start && offset < range.end);
   const tree = parser.parse(text);
   const definitions = new Map<string, Definition>();
   visit(tree, 'definition', node => {
     if (!definitions.has(node.identifier)) definitions.set(node.identifier, node);
   });
-  const links: Array<{ url: string; start: number; end: number; label: string; codeReference: boolean }> = [];
+  const links: Array<Omit<ParsedReplyFileLink, 'outputStart'>> = [];
   const usedDefinitions = new Set<string>();
   const imageDefinitions = new Set<string>();
   visit(tree, 'imageReference', node => { imageDefinitions.add(node.identifier); });
@@ -101,26 +124,53 @@ export function replyFileLinks(text: string) {
       end,
       label: text.slice(first, last),
       codeReference: isCodeReferenceTarget(target.url),
+      inRichComponent: inRichRange(start),
     });
     if (node.type === 'linkReference') usedDefinitions.add(node.identifier);
   });
-  const edits = links.map(link => ({ start: link.start, end: link.end, text: link.label }));
+  const definitionEdits: Array<{ start: number; end: number; text: string }> = [];
   for (const identifier of usedDefinitions) {
     if (imageDefinitions.has(identifier)) continue;
     const node = definitions.get(identifier)!;
     if (node.position?.start.offset !== undefined && node.position.end.offset !== undefined)
-      edits.push({ start: node.position.start.offset, end: node.position.end.offset, text: '' });
+      definitionEdits.push({ start: node.position.start.offset, end: node.position.end.offset, text: '' });
   }
+  const renderWithRefs = (refKeyByLink?: ReadonlyMap<ParsedReplyFileLink, string>): string => {
+    const edits = [
+      ...positionedLinks.map(link => {
+        const refKey = refKeyByLink?.get(link);
+        return {
+          start: link.start,
+          end: link.end,
+          text: refKey ? `[${link.label}](${INLINE_REPLY_REF_PROTOCOL}//${refKey})` : link.label,
+        };
+      }),
+      ...definitionEdits,
+    ];
+    let rendered = text;
+    for (const edit of edits.sort((a, b) => b.start - a.start))
+      rendered = rendered.slice(0, edit.start) + edit.text + rendered.slice(edit.end);
+    return rendered;
+  };
+  const plainEdits = [
+    ...links.map(link => ({ start: link.start, end: link.end, text: link.label })),
+    ...definitionEdits,
+  ];
   let deliveredText = text;
-  for (const edit of edits.sort((a, b) => b.start - a.start))
+  for (const edit of plainEdits.sort((a, b) => b.start - a.start))
     deliveredText = deliveredText.slice(0, edit.start) + edit.text + deliveredText.slice(edit.end);
-  const positionedLinks = links.map(link => ({ ...link, outputStart: link.start + edits
+  const positionedLinks: ParsedReplyFileLink[] = links.map(link => ({ ...link, outputStart: link.start + plainEdits
     .filter(edit => edit.end <= link.start)
     .reduce((delta, edit) => delta + edit.text.length - (edit.end - edit.start), 0) }));
-  return { links: positionedLinks, text: deliveredText };
+  return { links: positionedLinks, text: deliveredText, renderWithRefs };
 }
 
-function localPath(url: string, workDir: string): string | null {
+export function replyFileLinks(text: string) {
+  const parsed = parseReplyFileLinks(text);
+  return { links: parsed.links, text: parsed.text };
+}
+
+export function resolveReplyLocalPath(url: string, workDir: string): string | null {
   url = withoutLineLocator(url);
   let value = url;
   try {
@@ -207,6 +257,7 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
 
 interface PreparedChatReplyFiles {
   text: string;
+  inlineLinkedText?: string;
   attachments: ChatUploadAttachment[];
   relativeImageUrls?: string[];
   allowLocalImageImport?: false;
@@ -214,8 +265,13 @@ interface PreparedChatReplyFiles {
   unavailableFiles?: number;
 }
 
+export type ChatReplyTurnWindow =
+  | { input: string; reply: string }
+  | { input?: string; startedAt?: number; endAt: number; endRowid?: number | null };
+
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
-  fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null): Promise<PreparedChatReplyFiles> {
+  fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null,
+  turn?: ChatReplyTurnWindow): Promise<PreparedChatReplyFiles> {
   const snapshot = getCurrentDbClientSnapshot();
   let markdown = text;
   if (fallbackMessageClientId && snapshot) {
@@ -225,7 +281,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
     markdown = row ? visibleMessageText('assistant', row.content, { preserveWhitespace: true }) : text;
   }
-  const parsed = replyFileLinks(markdown);
+  const parsed = parseReplyFileLinks(markdown);
   const attachmentLinks = parsed.links.filter(link => !link.codeReference);
   let invalidRelativeImages = 0;
   const references = originalWorkingDir !== undefined ? taskImageReferences(parsed.text).flatMap<{
@@ -251,8 +307,46 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     assertExecution();
     return { text: parsed.links.length ? parsed.text : text, attachments: [] as ChatUploadAttachment[], ...handledImages };
   }
+  const delivered: { url: string; outputStart: number }[] = [];
+  if (turn && snapshot && originalWorkingDir) {
+    const db = snapshot.client.drizzle;
+    const anchor = async (role: 'user' | 'assistant', id: string) => {
+      const [row] = await db.select({ at: messages.createdAt, rowid: sql<number>`rowid` }).from(messages).where(and(
+        eq(messages.sessionId, sessionId), eq(messages.clientId, id), eq(messages.role, role), isNull(messages.rewindAt),
+      )).limit(1);
+      assertExecution();
+      if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
+      return row;
+    };
+    const startRow = turn.input ? await anchor('user', turn.input) : undefined;
+    if ('reply' in turn) {
+      const endRow = await anchor('assistant', turn.reply);
+      if (startRow && endRow && startRow.at < endRow.at) {
+        const urls = await readTurnDeliveries(db, sessionId, startRow.at, endRow.at);
+        delivered.push(...urls.map((url, index) => ({ url, outputStart: index - urls.length })));
+      }
+    } else {
+      const windowStart = startRow?.at ?? (turn.startedAt !== undefined ? turn.startedAt - 1 : undefined);
+      if (windowStart !== undefined && windowStart <= turn.endAt) {
+        const bounds = startRow || turn.endRowid !== undefined
+          ? {
+              ...(startRow ? { startRowid: startRow.rowid } : {}),
+              ...(turn.endRowid !== undefined ? { endRowid: turn.endRowid } : {}),
+            }
+          : undefined;
+        const urls = await readTurnDeliveries(
+          db,
+          sessionId,
+          windowStart,
+          turn.endAt,
+          bounds,
+        );
+        delivered.push(...urls.map((url, index) => ({ url, outputStart: index - urls.length })));
+      }
+    }
+  }
   const localImages = hasLocalChatReplyImages(parsed.text);
-  if (!attachmentLinks.length && !relativeImages.length && !localImages) {
+  if (!delivered.length && !attachmentLinks.length && !relativeImages.length && !localImages) {
     return {
       text: parsed.links.length ? parsed.text : text,
       attachments: [] as ChatUploadAttachment[],
@@ -271,7 +365,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       attachments: [] as ChatUploadAttachment[],
       ...handledImages,
       allowLocalImageImport: false,
-      unavailableFiles: attachmentLinks.length + relativeImages.length + invalidRelativeImages,
+      unavailableFiles: delivered.length + attachmentLinks.length + relativeImages.length + invalidRelativeImages,
     };
   }
   const readSession = async () => {
@@ -285,13 +379,13 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   const scope = await readSession();
   const root = scope?.workingDir ? await fs.realpath(scope.workingDir).catch(missingReplyFile) : null;
   assertCurrent();
-  if (!scope || !root) {
+  if (!scope || !root || (delivered.length && scope.workingDir !== originalWorkingDir)) {
     return {
       text: parsed.text,
       attachments: [] as ChatUploadAttachment[],
       ...handledImages,
       allowLocalImageImport: false,
-      unavailableFiles: attachmentLinks.length + relativeImages.length + invalidRelativeImages,
+      unavailableFiles: delivered.length + attachmentLinks.length + relativeImages.length + invalidRelativeImages,
     };
   }
   let unavailableFiles = invalidRelativeImages;
@@ -304,6 +398,17 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
 
   const attachments: ChatUploadAttachment[] = [];
   const seen = new Map<string, ChatUploadAttachment>();
+  const refKeyByLink = new Map<ParsedReplyFileLink, string>();
+  const attachmentLinkSet = new Set<ParsedReplyFileLink>(attachmentLinks);
+  const attachInlineRef = (candidate: ParsedReplyFileLink, target: ChatUploadAttachment) => {
+    if (candidate.inRichComponent || !candidate.label.trim() || /[\r\n]/.test(candidate.label)) return;
+    let refKey = target.inlineRefKeys?.[0];
+    if (!refKey) {
+      refKey = randomUUID();
+      target.inlineRefKeys = [refKey];
+    }
+    refKeyByLink.set(candidate, refKey);
+  };
   const imageSources = new Set<string>();
   if (attachmentLinks.length > BOT_GROUP_ATTACHMENTS_MAX) {
     const inspected = new Set<string>();
@@ -320,10 +425,10 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   let omittedFiles = 0;
   const imagesByUrl = new Map(activeRelativeImages.map(image => [image.url, image.mime]));
   const lexicalRoot = path.resolve(scope.workingDir!);
-  for (const link of [...activeRelativeImages, ...attachmentLinks]) {
+  for (const link of [...delivered, ...activeRelativeImages, ...attachmentLinks]) {
     const imageMime = imagesByUrl.get(link.url);
     const within = imageMime ? withinCanonicalRoot : isPathWithin;
-    const source = localPath(link.url, imageMime ? root : scope.workingDir!);
+    const source = resolveReplyLocalPath(link.url, imageMime ? root : scope.workingDir!);
     if (!source) {
       unavailableFiles++;
       continue;
@@ -394,9 +499,11 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       throw error;
     }
 
+    const inlineLink = attachmentLinkSet.has(link as ParsedReplyFileLink) ? link as ParsedReplyFileLink : undefined;
     const previous = seen.get(identity);
     if (previous) {
       previous.sourceOffset = Math.min(previous.sourceOffset!, link.outputStart);
+      if (inlineLink) attachInlineRef(inlineLink, previous);
       continue;
     }
     if (!realSource || !imageSources.has(realSource)) {
@@ -424,9 +531,11 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
         digest = next;
         return bytes;
       } };
+    if (inlineLink) attachInlineRef(inlineLink, attachment);
     attachments.push(attachment);
     seen.set(identity, attachment);
   }
-  return { text: parsed.text, attachments, ...handledImages,
+  const inlineLinkedText = refKeyByLink.size > 0 ? parsed.renderWithRefs(refKeyByLink) : undefined;
+  return { text: parsed.text, ...(inlineLinkedText ? { inlineLinkedText } : {}), attachments, ...handledImages,
     ...(omittedFiles ? { omittedFiles } : {}), ...(unavailableFiles ? { unavailableFiles } : {}) };
 }

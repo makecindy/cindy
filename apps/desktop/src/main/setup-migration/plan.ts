@@ -11,6 +11,7 @@ import {
   type SetupSnapshotProvider,
 } from '@cindy/device-link';
 
+import { AGENT_RESOURCE_LIMIT_KEYS, UNLIMITED_AGENT_RESOURCES } from '../../shared/agentResourcePresets.js';
 import type { GhostInstallConsentFacts } from '../../shared/ghostInstallConsent.js';
 import type {
   SetupMigrationAccessItem,
@@ -28,6 +29,8 @@ import type {
   SetupMigrationSshHostItem,
 } from '../../shared/setupMigration.js';
 import { SETUP_MIGRATION_SECRETS_KEY, isPortableRendererPrefKey } from '../../shared/setupMigration.js';
+import { completeSavedTogether } from '../maker-host/override-settings-file.js';
+import type { TargetSkillFact } from './setupLocalSkillPortsCore.js';
 
 export const SETUP_LOCAL_PERMISSION_TOOL_IDS: ReadonlySet<string> = new Set(['computer', 'android']);
 
@@ -62,7 +65,7 @@ export interface SetupPlanInputs {
   ghosts: TargetGhostFact[];
   catalog: ReadonlyMap<string, TargetCatalogFact>;
   marketNames: ReadonlySet<string>;
-  localSkills: ReadonlyMap<string, { enabled: boolean }>;
+  localSkills: ReadonlyMap<string, TargetSkillFact> | null;
   settings: TargetSettingsFact[];
   mcpIds: ReadonlySet<string>;
   providerIds: ReadonlySet<string>;
@@ -131,7 +134,7 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
         continue;
       }
       const catalog = plugin.pluginId ? input.catalog.get(plugin.pluginId) : undefined;
-      plugins.push({ ...base, state: 'ready', consent: catalog?.consent ?? null });
+      plugins.push({ ...base, state: 'ready', consent: catalog?.consent ?? null, version: catalog?.version ?? plugin.version });
       continue;
     }
     const catalog = plugin.pluginId ? input.catalog.get(plugin.pluginId) : undefined;
@@ -153,7 +156,9 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
       catalogScope: skill.catalogScope,
       enabledOnSource: skill.enabled,
     };
+    if (!input.localSkills) return { ...base, state: 'unavailable' as const, reason: 'invalid' as const };
     const local = input.localSkills.get(skill.name);
+    if (local?.conflict) return { ...base, state: 'kept' as const };
     if (local) return { ...base, state: local.enabled === skill.enabled ? ('present' as const) : ('ready' as const) };
     if (skill.origin !== 'installed' && skill.origin !== 'published') {
       if (skillsTransferable) {
@@ -171,7 +176,7 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     if (!target) continue;
     if (target.platforms && !target.platforms.includes(input.platform)) continue;
     if (target.samePlatformOnly && snapshot.platform !== input.platform) continue;
-    const { apply, kept } = splitSettingsValues(group.values, target.customized);
+    const { apply, kept } = splitSettingsValues(completePortableSettingsValues(group.id, group.values), target.customized);
     const changeCount = Object.keys(apply).length;
     const keptCount = kept.length;
     settings.push({
@@ -360,6 +365,12 @@ function secretsItem(
       .map((item) => ({ kind: 'plugin' as const, ref: item.key, name: item.name })),
   ];
   return refs.length > 0 ? { key: SETUP_MIGRATION_SECRETS_KEY, state: 'ready', items: refs } : null;
+}
+
+export function completePortableSettingsValues(id: string, values: Record<string, unknown>): Record<string, unknown> {
+  return id === 'agentResource'
+    ? completeSavedTogether(values, AGENT_RESOURCE_LIMIT_KEYS, UNLIMITED_AGENT_RESOURCES)
+    : values;
 }
 
 export function splitSettingsValues(

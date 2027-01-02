@@ -22,6 +22,7 @@ import type { PluginViewUsageActivation } from '../../../../../desktop/src/share
 import { createRequestDocumentRegistry } from '../../../assembly/request-document.js';
 import { createHostDocumentRegistry, getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
 import { createHostGhostManager } from '../../../plugins-installed.js';
+import type { HostPluginInvocationRuntimeCarrier, HostPluginRecordedUsage } from '../../../plugins/pluginInvocationLedgerCore.js';
 import { createHostPluginRuntime } from '../../../plugins/runtime.js';
 import { resolveHostRegion } from '../../../profile-path.mjs';
 import { hostRuntimeLayout } from '../../../runtime-layout.mjs';
@@ -73,6 +74,14 @@ async function fixture(t: TestContext) {
   const client = createDbClientForHandle({ db: raw, drizzle: db.drizzle });
   setCurrentDbClient(client, ownerId);
   cleanup.after(async () => { clearCurrentDbClient(client); await client.dispose(); raw.close(); });
+  const reports: HostPluginRecordedUsage[] = [];
+  const reporting = { invalidations: 0 };
+  const pluginInvocations: HostPluginInvocationRuntimeCarrier = {
+    prepareInvocation: () => assert.fail('prepareInvocation'), acceptInvocation: () => assert.fail('acceptInvocation'),
+    prepareTool: () => null, runtimeState() {}, dispose() {}, async close() {},
+    reportRecorded: usage => { reports.push(usage); },
+    invalidateReporting: () => { reporting.invalidations++; },
+  };
   const runtime = await createHostPluginRuntime({
     profileDir, ownerId, manager, log,
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
@@ -83,6 +92,7 @@ async function fixture(t: TestContext) {
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }), publish() {},
   });
   cleanup.after(() => runtime.close());
+  assert.equal(runtime.bindInvocations(pluginInvocations), true);
   async function archive(version: string) {
     return writeTestCindyPackage(path.join(base, version + '.cindy'), {
       schemaVersion: 3, minCindyVersion: '0.1.61', id: manifestId, name: 'Usage', kind: 'chip', version,
@@ -152,7 +162,10 @@ async function fixture(t: TestContext) {
   const { recordViewActivation: record } = createPluginUsageRuntime(deps);
   const event = (): PluginViewUsageActivation => ({ ...root, owner, kind: 'panel', source: 'user', eventId: randomUUID() });
   function hold() { state.held = true; state.holdGeneration++; }
-  return { raw, client, deps, install, upgrade, state, lease, first, second, record, count, subjects, refreshes, event, hold };
+  return {
+    raw, client, deps, runtime, install, upgrade, state, lease, first, second, record, count, subjects, refreshes, event, hold,
+    reports, reporting,
+  };
 }
 
 test('two approved instances of one manifest have distinct usage subjects and one refresh per activation', async t => {
@@ -173,6 +186,10 @@ test('two approved instances of one manifest have distinct usage subjects and on
     assert.deepEqual(f.raw.prepare('SELECT entry_kind,tool_name,version,session_id FROM plugin_usage_events WHERE call_id=?')
       .get(event.eventId), { entry_kind: 'panel', tool_name: 'panel', version: '1.0.0', session_id: null });
   }
+  assert.deepEqual(f.reports.map(({ pluginId, identity, subjectId, kind, source }) => ({ pluginId, ghostId: identity.ghostId, subjectId, kind, source })),
+    [a, b].map((event, index) => ({
+      pluginId: event.instanceId, ghostId: event.instanceId, subjectId: f.refreshes[index]!.subjectId, kind: 'panel', source: event.source,
+    })));
 });
 
 test('concurrent eventId replay and a fresh runtime do not even rebind the subject', async t => {
@@ -184,6 +201,7 @@ test('concurrent eventId replay and a fresh runtime do not even rebind the subje
   assert.equal(f.raw.prepare('SELECT total_changes()').pluck().get(), before);
   assert.equal(f.count(), 1);
   assert.equal(f.refreshes.length, 1);
+  assert.equal(f.reports.length, 1);
 });
 
 test('an old approval cannot activate an upgraded instance', async t => {
@@ -214,6 +232,7 @@ test('untrusted caller, wrong owner, invalid source and undeclared views fail be
   await assert.rejects(f.record(request.caller, good));
   assert.equal(f.subjects(), 0);
   assert.deepEqual(f.refreshes, []);
+  assert.deepEqual(f.reports, []);
 });
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -274,6 +293,18 @@ test('write admission before dispatch rejects hold without creating any subject'
   assert.equal(f.subjects(), 0);
   assert.equal(f.count(), 0);
   assert.deepEqual(f.refreshes, []);
+  assert.deepEqual(f.reports, []);
+});
+
+test('a desktop hold cuts the usage reporter at once and the paused runtime forwards no recorded usage', async t => {
+  const f = await fixture(t);
+  await f.record(f.first.request().caller, f.event());
+  assert.equal(f.reports.length, 1);
+  assert.equal(f.reporting.invalidations, 0);
+  f.runtime.pauseForDesktop('HOST_PROFILE_IN_USE_BY_DESKTOP: fixture profile in use');
+  assert.equal(f.reporting.invalidations, 1);
+  f.runtime.reportRecordedUsage(f.reports[0]!);
+  assert.equal(f.reports.length, 1);
 });
 
 for (const key of ['hold', 'generation', 'database', 'account', 'retirement', 'abort', 'runtime']) {
@@ -292,6 +323,7 @@ for (const key of ['hold', 'generation', 'database', 'account', 'retirement', 'a
     assert.equal(f.count(), 0);
     assert.equal(f.subjects(), 0);
     assert.deepEqual(f.refreshes, []);
+    assert.deepEqual(f.reports, []);
   });
 }
 
@@ -332,6 +364,7 @@ for (const key of ['account', 'ownerEpoch', 'database', 'lease', 'retirement', '
     assert.equal(f.count(), 1);
     assert.equal(request.deliver(), false);
     assert.deepEqual(f.refreshes, []);
+    assert.equal(f.reports.length, key === 'account' || key === 'ownerEpoch' ? 0 : 1, key);
   });
 }
 
@@ -344,4 +377,5 @@ test('a lost refresh receipt cannot replay a committed activation', async t => {
   await f.record(f.second.request().caller, event);
   assert.equal(f.count(), 1);
   assert.equal(f.refreshes.length, 1);
+  assert.equal(f.reports.length, 1);
 });

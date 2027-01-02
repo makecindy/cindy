@@ -1,10 +1,22 @@
+import { dispatchPluginTaskOrigin, type NativeTaskOrigin } from './pluginTaskOriginCore.js';
+import { createHostPluginPageViews } from './pluginPageTasksCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { Session, McpProvider } from '@cindy/maker-core';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import type { LiziMcpProvider } from '@cindy/mcps';
+import type { LiziMcpProvider, SessionPathAuthorizationRequest } from '@cindy/mcps';
 import { createCindyGhostsMcpServer } from 'cindy-tools';
-import { createGhostGateway, type CindyGhostsHostDeps } from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import {
+  createGhostGateway,
+  type CindyGhostsHostDeps,
+  type RemoteGhostCallRequest,
+  type RemoteGhostManualRequest,
+} from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import type { RemoteGhostCallTracker } from '../../../desktop/src/main/cindy-brain/remoteGhostCallBase.js';
+import type {
+  RemotePluginCallerGuard,
+  RemotePluginCallService,
+} from '../../../desktop/src/main/device-link/remotePluginCallService.js';
 import { createRemotePluginAgent } from '../../../desktop/src/main/mcp-integrations/remotePluginAgent.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
@@ -13,6 +25,13 @@ import { createPluginAppRegistry } from '../../../desktop/src/main/mcp-integrati
 import { createPluginAppPublisher, pluginAppResult, pluginModelResult } from '../../../desktop/src/main/mcp-apps/pluginCardsCore.js';
 import { createMcpAppsService, type McpAppsServicePorts } from '../../../desktop/src/main/mcp-apps/service.js';
 import { createNodeMcpAppInvoker } from '../../../desktop/src/main/mcp-apps/operations.js';
+import { createHostPluginWindowApps, type HostPluginWindowAppsPorts } from './pluginWindowAppsCore.js';
+import { createAppSettingsService } from '../../../desktop/src/main/app-settings/service.js';
+import { createPluginSettingsSections, pluginSettingsEntries } from '../../../desktop/src/main/app-settings/plugins.js';
+import { stagedAttachmentName } from '../../../desktop/src/main/cindy-media/attachmentFileName.js';
+import { chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.js';
+import { cleanupStagedAttachments, stagePinnedAttachment } from '../../../desktop/src/main/cindy-media/stagedAttachmentCore.js';
+import { mcpAppRetentionV2Enabled } from '../../../desktop/src/main/mcp-apps/retentionV2Flag.js';
 import { createAnswerPluginCall, type AnswerPluginCallPorts } from '../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -21,7 +40,10 @@ import { createMcpAppRevisionKeyStore } from '../../../desktop/src/main/secrets/
 import { MCP_APP_REVISION_KEY_STORAGE_KEY, customMcpSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 import { createCustomMcpStore } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
 import { createCustomMcpRegistry } from '../../../desktop/src/main/mcp-integrations/custom-mcp-registry.js';
+import { appServerRevision } from '../../../desktop/src/main/mcp-apps/host.js';
 import { createAppServerProxyFactory } from '../../../desktop/src/main/mcp-apps/serverProxy.js';
+import type { CustomMcpConfig, CustomMcpInitializeIssue } from '../../../desktop/src/shared/customMcp.js';
+import { createHostCustomMcpOAuth } from './custom-mcp-oauth.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
 import { getBotAuthorizationService } from '../../../desktop/src/main/maker-ipc/botAuthorizationService.js';
@@ -29,30 +51,62 @@ import { isBotAuthorizationSession } from '../../../desktop/src/main/maker-ipc/b
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
-import { hostBlobStore, hostChatAttachments } from '../media-store.js';
+import { hostBlobStore, hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
+import type { MaintenanceDrain } from '../maintenance-drain.js';
 import type { createHostPluginRuntime } from './runtime.js';
+import type { ContributionSessionPublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
+import { createContributionSessionGatewayPorts } from '../agent/wave4/plugin43/contributionSessionGatewayCore.js';
+import { liveSessionContribution } from '../assembly/wave4-contribution-live.js';
+import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
+import { hostEnterpriseMedia } from '../agent/byok-media.js';
+import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
+import { createHostEnterpriseMediaGate } from '../agent/wave4/hostEnterpriseMediaCore.js';
+import { createHostImageImport } from '../agent/mediaImportCore.js';
+import { unsupportedHostMediaNote, unsupportedHostMediaSource } from '../assembly/provider-media.js';
+import { createMediaDownloadContextWith } from '../../../desktop/src/main/cindy-media/mediaDownloadApprovalCore.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 
 interface GatewayOptions {
+  maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
   runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>;
   profileDir: string;
   ownerId: string;
   version: string;
-  credentials: { encrypt(value: string): string; decrypt(value: string): string; read(key: string): string | null };
+  credentials: {
+    encrypt(value: string): string;
+    decrypt(value: string): string;
+    read(key: string): string | null;
+    write?(key: string, value: string, assertCommit?: () => void): void;
+    remove?(key: string, assertCommit?: () => void): void;
+  };
+  openExternal?(url: string): Promise<void>;
+  onProfileHold?(listener: () => void): () => void;
+  onCustomMcpChanged?(): void;
   getSession(id: string): Session | undefined;
   restoreSession(id: string, assertCurrent: () => Promise<void>): Promise<Session>;
   fileConfirmation: GhostGrantConfirmBridge;
   requestHostPermission: CindyGhostsHostDeps['requestHostPermission'];
   pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
+  composerSnapshots?: HostPluginWindowAppsPorts['composerSnapshots'];
+  remotePluginUi?: HostPluginWindowAppsPorts['remote'];
   isProfileHeld?(): boolean;
+  profileHoldGeneration?(): number;
   assertWritable?(): void;
+  contribution?(): ContributionSessionPublication | null;
+  remotePlugins?: {
+    getService(): RemotePluginCallService | null;
+    captureCaller: RemotePluginCallerGuard;
+    tracker?: RemoteGhostCallTracker;
+  };
 }
 
 type AnswerSession = { remoteHostId?: string | null; workingDir?: string | null; clearedAt?: unknown };
 
 type AnswerGuard = ((confirmed?: AnswerSession) => void) & {
   receipt?: {
+    taskOrigin?: NativeTaskOrigin;
     committed: boolean;
     assertTarget(instance: string, revision: string): void;
     assertDeliveryCurrent?(session?: AnswerSession): void;
@@ -121,11 +175,14 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
         guard();
         if (guard.receipt && !guard.reserve) throw new Error('ANSWER_CALL_CHANGED');
         guard.reserve?.(request);
-        const pending = target.callGhostTool({ ...request, isCurrent: () => {
+        const receipt = guard.receipt;
+        const send = (call: typeof request) => target.callGhostTool({ ...call, isCurrent: () => {
           guard();
           return request.isCurrent?.() ?? true;
         } });
-        const receipt = guard.receipt;
+        const pending = receipt?.taskOrigin
+          ? dispatchPluginTaskOrigin(receipt.taskOrigin, target, request, send)
+          : send(request);
         if (!receipt) return pending;
         return pending.then(result => {
           if (result.ok && typeof receipt.assertDeliveryCurrent === 'function') receipt.committed = true;
@@ -138,6 +195,15 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
 
 export function createHostPluginGateway(options: GatewayOptions) {
   const { runtime } = options;
+  const imageCache = createImageCacheStore(() => options.profileDir);
+  let inFlight = 0;
+  let closed = false;
+  let closeSettled = false;
+  async function trackGatewayOp<T>(work: () => Promise<T>): Promise<T> {
+    inFlight += 1;
+    try { return await work(); }
+    finally { inFlight -= 1; }
+  }
   const answerScope = new AsyncLocalStorage<AnswerGuard>();
   const checkAnswer = () => answerScope.getStore()?.();
   const apps = createMcpAppsRuntime();
@@ -156,13 +222,59 @@ export function createHostPluginGateway(options: GatewayOptions) {
     runtime.assertCurrent();
     return options.credentials.read(`owner_${dataOwnerStorageKey(options.ownerId)}_${customMcpSecretStorageKey(id)}`);
   };
+  const assertWritable = () => {
+    runtime.assertCurrent();
+    options.assertWritable?.();
+  };
+  const assertOwnerDbCurrent = () => {
+    runtime.assertCurrent();
+    if (!database || database !== getCurrentDbClientSnapshot()) throw new Error('MCP_APP_OWNER_CHANGED');
+  };
+  const initializeIssues = new WeakMap<object, { owner: object; revision: string; issue: CustomMcpInitializeIssue }>();
+  const readInitializeIssue = (id: string): CustomMcpInitializeIssue | undefined => {
+    if (!runtime.current() || !database || database !== getCurrentDbClientSnapshot()) return undefined;
+    const registration = apps.appServerRegistration(id);
+    const entry = registration && initializeIssues.get(registration);
+    if (!entry || entry.owner !== database) return undefined;
+    const config = apps.readAppServer(id);
+    if (config && appServerRevision(config) === entry.revision) return entry.issue;
+    initializeIssues.delete(registration);
+    return undefined;
+  };
+  const customOAuth = createHostCustomMcpOAuth({
+    ownerId: options.ownerId,
+    credentials: options.credentials,
+    readCustomMcpToken,
+    getCustomMcpServer: (id) => customStore.getCustomMcpServer(id),
+    openExternal: options.openExternal,
+    isCurrent: () => runtime.current() && Boolean(database && database === getCurrentDbClientSnapshot()),
+    assertCurrent: assertOwnerDbCurrent,
+    isProfileHeld: () => options.isProfileHeld?.() === true,
+    profileHoldGeneration: () => options.profileHoldGeneration?.() ?? 0,
+    assertWritable,
+    onProfileHold: options.onProfileHold,
+    onRelogin: options.onCustomMcpChanged,
+  });
   const custom = createCustomMcpRegistry({
     ...apps,
     listCustomMcpServers: async () => {
       const configs = await customStore.listCustomMcpServers(); runtime.assertCurrent(); return configs;
     },
+    oauth: customOAuth.oauthFor,
     readCustomMcpToken,
-    createAppServerProxy: createAppServerProxyFactory(apps),
+    createAppServerProxy: createAppServerProxyFactory({
+      ...apps,
+      reportInitialize(owner, registration, id, revision, issue) {
+        if (!registration || apps.appServerRegistration(id) !== registration) return;
+        const previous = initializeIssues.get(registration);
+        if (issue) {
+          if (previous?.owner === owner && previous.revision === revision
+              && previous.issue.category === issue.category && previous.issue.httpStatus === issue.httpStatus) return;
+          initializeIssues.set(registration, { owner, revision, issue });
+        } else if (!initializeIssues.delete(registration)) return;
+        if (runtime.current()) options.onCustomMcpChanged?.();
+      },
+    }),
   });
   const registry = createPluginAppRegistry(apps.replacePluginAppServers);
   const key = `owner_${dataOwnerStorageKey(options.ownerId)}_${MCP_APP_REVISION_KEY_STORAGE_KEY}`;
@@ -172,15 +284,74 @@ export function createHostPluginGateway(options: GatewayOptions) {
     read: () => { runtime.assertCurrent(); return options.credentials.read(key); },
     encrypt: value => { runtime.assertCurrent(); return options.credentials.encrypt(value); },
   });
-  const { host, assertSession, authorizeCall } = createMcpAppsService({
+  const onPluginInteraction = (id: string) => runtime.recordPluginCall(id, 'interaction');
+  const currentOwner = () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined;
+  const readHostUi: HostPluginWindowAppsPorts['readHostUi'] = id => registry.readPluginHostUi(id) ?? undefined;
+  const windowApps = createHostPluginWindowApps({
+    onPluginInteraction,
+    service: () => service,
+    currentOwner,
+    readHostUi,
+    remote: options.remotePluginUi,
+    snapshot: (...args) => runtime.nativeUi.snapshot(...args),
+    composerSnapshots: options.composerSnapshots,
+    settings: (input, assertCurrent) => createAppSettingsService(createPluginSettingsSections(
+      pluginSettingsEntries(registry.listPluginHostUi(), readHostUi), {
+        readStrict: instance => runtime.kv.readStrict(instance),
+        write(instance, value) {
+          assertWritable();
+          runtime.kv.write(instance, value);
+          runtime.authorization.changes.emit(instance, { source: 'kv' });
+        },
+      }))(input, assertCurrent),
+    attachments: {
+      stage: (ownerId, name, bytes) => stagePinnedAttachment(options.profileDir, chatAttachmentOwnerCacheRoot(options.profileDir, ownerId),
+        stagedAttachmentName(name), { expectedSize: BigInt(bytes.byteLength), copyTo: file => file.writeFile(bytes), assertWritable }),
+      ingestImage: (owner, buffer, mimeType) => hostChatAttachments.ingestChatImageBuffer(
+        { buffer, mimeType, assertStillValid: assertWritable }, owner.client.drizzle),
+      cleanup: (ownerId, file) => cleanupStagedAttachments(options.profileDir, chatAttachmentOwnerCacheRoot(options.profileDir, ownerId),
+        [file], () => { assertWritable(); return true; }),
+    },
+    openSession: id => pageViews.bind(id),
+    assertCurrent: () => runtime.assertCurrent(),
+    assertAccepting: () => { options.maintenance?.assertAccepting(); },
+    hold: { held: () => options.isProfileHeld?.() === true, generation: () => options.profileHoldGeneration?.() ?? 0 },
+    track: trackGatewayOp,
+  });
+  const service: ReturnType<typeof createMcpAppsService> = createMcpAppsService({
+    onPluginInteraction,
     ...options.cards,
-    localPluginEnvironment: () => undefined,
-    currentOwner: () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined,
+    localPluginEnvironment: windowApps.environment,
+    downloadFile: windowApps.downloadFile,
+    composerDrag: windowApps.composerDrag,
+    composerCaller: windowApps.composerCaller,
+    hasComposerAttachment: windowApps.hasComposerAttachment,
+    sendComposerAttachment: windowApps.sendComposerAttachment,
+    retentionV2: mcpAppRetentionV2Enabled,
+    paused: () => options.isProfileHeld?.() === true,
+    currentOwner,
     readAppServer: apps.readAppServer,
     getMcpAppRevisionKey: revisionKey.get,
     pluginFiles: runtime.files,
   });
+  const { host, assertSession, authorizeCall } = service;
   apps.setMcpAppsHost(host);
+  const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
+    createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
+      (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
+  const captureMediaWriter = (assertMediaWritable?: () => void) =>
+    captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0, assertMediaWritable);
+  const enterpriseMedia = createHostEnterpriseMediaGate({
+    invoke: (request, context, sessionId, resolveOptions) =>
+      callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
+    readBinding: (invocationId, context) => readMediaInvocationBinding(invocationId, context),
+    enterprise: hostEnterpriseMedia,
+    unsupportedSource: unsupportedHostMediaSource,
+    unsupportedNote: unsupportedHostMediaNote,
+    captureWriter: () => captureMediaWriter(),
+    assertWritable,
+  });
+  const remoteGhostCallTracker = options.remotePlugins?.tracker;
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
@@ -189,31 +360,62 @@ export function createHostPluginGateway(options: GatewayOptions) {
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     createRemotePluginAgent,
     listInstalledGhostsAsync: runtime.list,
+    onManualRead: onPluginInteraction,
     getGhostPipeDispatcher: () => guardAnswerDispatcher(runtime.dispatcher, answerScope.getStore()),
     getGhostSetupAssessment: runtime.authorization.assess,
+    ...(remoteGhostCallTracker ? { getRemoteGhostCallTracker: () => remoteGhostCallTracker } : {}),
+    getRemotePluginCallService: () => options.remotePlugins?.getService() ?? null,
+    captureRemotePluginCaller: options.remotePlugins?.captureCaller,
     captureGhostMutationOwnerForMcp: runtime.captureMutationOwner,
     acquireGhostMutationLeaseForMcp: runtime.acquireMutationLease,
+    createTaskInstallConsentPrompt: (...args) => runtime.forgeInstall.createTaskInstallConsentPrompt(...args),
+    ghostForgeForbiddenRootDirs: () => runtime.forgeInstall.ghostForgeForbiddenRootDirs(),
+    installOrUpdateLocalGhostPackageFromForge: (...args) => runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(...args),
     isGhostAvailableForActiveSession: id => runtime.current() && runtime.getGhost(id) !== null,
     getGhostHandoffStore: () => runtime.handoff,
     blobStore: hostBlobStore,
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
-    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => options.profileDir)),
+    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
+    callCindyMedia: enterpriseMedia,
+    publishImage: createHostImageImport({
+      mimeForExt: hostBlobStore.mimeForExt,
+      ingestMedia: hostMediaIngest.ingestMedia,
+      captureMediaRefCompensationScope: hostMediaJournal.captureMediaRefCompensationScope,
+      isGuestTurn: isSharedGuestTurnActive,
+      captureWriter: () => captureMediaWriter(assertWritable),
+    }),
+    ...(runtime.evaluation ? {
+      callEvaluate: runtime.evaluation.callEvaluate,
+      readEvaluationImageFile: runtime.evaluation.readEvaluationImageFile,
+      resolveEvaluationImage: (url: string) => imageCache.resolveSafe(url),
+    } : {}),
     getGhostGrantConfirmBridge: () => options.fileConfirmation,
     getGhostSetupCoordinator: () => runtime.authorization.coordinator,
     readGithubConnection: (...args) => runtime.readGithubConnection(...args),
     startGithubDeviceFlow: (...args) => runtime.startGithubDeviceFlow(...args),
     setupFollowsToolCancellation: true,
     t: runtime.authorization.i18n.t,
+    contributionSource, contributionOwnerKey, assertContributionOwner,
   });
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,
     requestHostPermission: options.requestHostPermission,
     pluginDevices: options.pluginDevices,
+    createMediaDownloadContext(id, instanceId) {
+      const session = options.getSession(id);
+      if (!session || session.instanceId !== instanceId) return undefined;
+      return createMediaDownloadContextWith({
+        t: runtime.authorization.i18n.t,
+        requestHostInteraction: async (_session, request, signal) =>
+          (request.kind === 'permission' && await options.requestHostPermission?.(id, instanceId, request, signal)) || { kind: 'permission', behavior: 'deny' },
+      }, session, () => runtime.current() && options.getSession(id) === session);
+    },
     getLiveSessionGrantState(id, instanceId) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;
       return { ...snapshot, permissionMode: permissionModeOrAsk(snapshot.permissionMode), isCurrent: () => runtime.current() && !snapshot.planModeEnabled
-        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true };
+        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true,
+      contributionAccountAllowed: contributionAccountAllowed(id, instanceId) };
     },
   };
   registry.setPluginPageToolRunner(async (grant, args, signal) => {
@@ -227,11 +429,14 @@ export function createHostPluginGateway(options: GatewayOptions) {
       checkHost(); signal.throwIfAborted();
     };
     await assertCurrent();
-    const session = grant.sessionId === null ? undefined : await options.restoreSession(grant.sessionId, assertCurrent);
+    const page = grant.sessionId !== null && (grant.pluginSession === true || Boolean(grant.deviceId));
+    const session = grant.sessionId === null || page ? undefined : await options.restoreSession(grant.sessionId, assertCurrent);
     await assertCurrent();
     if (session?.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
-    const deps = gateway.getCindyGhostsMcpDeps(session ? { sessionId: session.id, sessionInstanceId: session.instanceId,
-      agentKind: session.agentKind, workingDir: session.workDir } : undefined, hostDeps, grant);
+    const context = session ? { sessionId: session.id, sessionInstanceId: session.instanceId,
+      agentKind: session.agentKind, workingDir: session.workDir }
+      : page ? { sessionId: grant.sessionId!, ...(grant.deviceId ? { deviceId: grant.deviceId } : {}), agentKind: '', workingDir: '' } : undefined;
+    const deps = gateway.getCindyGhostsMcpDeps(context, grant.deviceId ? {} : hostDeps, grant);
     const result = await deps.callGhostTool({ ghostId: grant.instance, tool: grant.tool, args, signal });
     await assertCurrent(!result.ok && result.errorCode === 'PLUGIN_DELIVERY_UNKNOWN');
     return result.ok ? pluginAppResult(result.result) : { isError: true,
@@ -249,6 +454,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       return { type: 'sdk', name: 'cindy', instance: createCindyGhostsMcpServer({
         ...deps,
         callGhostTool: async input => runtime.pluginPauseFailure() ?? deps.callGhostTool(input),
+        progressiveDisclosure: context.agentKind === 'codex',
       }) };
     },
   };
@@ -260,8 +466,25 @@ export function createHostPluginGateway(options: GatewayOptions) {
     run: registry.runPluginSurfaceTool,
     log: (message, fields) => answerLog.debug(message, fields),
   }, answerScope);
+  const pageViews = createHostPluginPageViews({
+    getGhost: id => runtime.getGhost(id),
+    ledgerPath: runtime.root('plugin-market', 'ledger.v1.json'),
+    readHostUi: id => registry.readPluginHostUi(id),
+    currentOwner: () => (runtime.current() && database && database === getCurrentDbClientSnapshot() ? database : undefined),
+    revision: config => host.serverRevision(config),
+  });
+  const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve, apps.hasActivePluginAppInstance);
+  const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(),
+    () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
+    authorizeSessionPath: (request: SessionPathAuthorizationRequest) =>
+      gateway.authorizeDesktopSessionPath(request, hostDeps.getLiveSessionGrantState),
+    remoteGhostCallTracker,
+    listLocalReadyPluginSnapshots: () => gateway.listLocalReadyPluginSnapshots(),
+    readRemoteGhostManual: (request: RemoteGhostManualRequest) => gateway.readRemoteGhostManual(request),
+    executeRemoteGhostCall: (request: RemoteGhostCallRequest) => gateway.executeRemoteGhostCall(request),
+    maintenanceActiveCount: () => (closed ? (closeSettled && inFlight === 0 ? 0 : null) : inFlight),
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
     managedSkills: () => runtime.listManagedSkills(),
     installedPlugins: () => runtime.availableGhosts().map(ghost => ({ id: ghost.manifest.id, enabled: ghost.enabled })),
@@ -269,44 +492,89 @@ export function createHostPluginGateway(options: GatewayOptions) {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
-      listCustomMcpServers: () => customStore.listCustomMcpServers(),
+      listCustomMcpServers: async () => {
+        const configs = await customStore.listCustomMcpServers();
+        runtime.assertCurrent();
+        return configs;
+      },
       customMcpServerExists: (id: string) => customStore.customMcpServerExists(id),
-      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) =>
-        customStore.createCustomMcpServer(config),
-      updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) =>
-        customStore.updateCustomMcpServer(id, config),
-      deleteCustomMcpServer: (id: string) => customStore.deleteCustomMcpServer(id),
-      refreshCustomMcpProviders: () => custom.refreshCustomMcpProviders(),
+      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0], admit?: () => void) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customStore.createCustomMcpServer(config, undefined, admit));
+      },
+      updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customStore.updateCustomMcpServer(id, config));
+      },
+      deleteCustomMcpServer: (id: string) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customStore.deleteCustomMcpServer(id));
+      },
+      refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
+      oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),
+      readInitializeIssue,
+      authorizeMcp: (request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customOAuth.authorizeMcp(request, signal));
+      },
+      forgetMcpOAuth: (id: string, next?: CustomMcpConfig) => {
+        options.maintenance?.assertAccepting();
+        customOAuth.forgetMcpOAuth(id, next);
+      },
     },
     async prepareMcpProviders(providers: McpProvider[]) {
-      runtime.assertCurrent();
-      custom.registerCustomMcpArrays(providers);
-      await custom.refreshCustomMcpProviders();
-      runtime.assertCurrent();
-      return providers;
+      return trackGatewayOp(async () => {
+        runtime.assertCurrent();
+        custom.registerCustomMcpArrays(providers);
+        await custom.refreshCustomMcpProviders();
+        runtime.assertCurrent();
+        return providers;
+      });
     },
     async refresh(settled?: Awaited<ReturnType<typeof runtime.list>>) {
-      const ghosts = settled ?? await runtime.list(); runtime.assertCurrent();
-      registry.refreshPluginApps(ghosts, { find: runtime.getGhost, available: runtime.current,
-        evidence: id => runtime.manager.approvedInstallEvidence(id),
-        ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });
+      return trackGatewayOp(async () => {
+        const ghosts = settled ?? await runtime.list(); runtime.assertCurrent();
+        registry.refreshPluginApps(ghosts, { find: runtime.getGhost, available: runtime.current,
+          evidence: id => runtime.manager.approvedInstallEvidence(id),
+          ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });
+      });
     },
-    invoke: createNodeMcpAppInvoker(host, () => runtime.assertCurrent(), () => readDeviceLinkModelSelectionOrigin() === 'owner'),
+    invoke: (caller: string, sessionId: string, input: unknown) => {
+      options.maintenance?.assertAccepting();
+      return trackGatewayOp(() => invokeMcpApp(caller, sessionId, input));
+    },
     async answerPluginCall(caller: string, sessionId: string, raw: unknown, guard?: AnswerGuard) {
-      guard?.();
-      runtime.assertCurrent();
-      try {
-        return await answer(caller, sessionId, raw, guard);
-      } catch (error) {
-        const message = error instanceof Error ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
-        throwIpcError('PRECONDITION_FAILED', /^(?:ANSWER_CALL_[A-Z_]+|MCP_APP_SESSION_UNAVAILABLE)$/.test(message) ? message : 'ANSWER_CALL_FAILED');
-      } finally {
-        checkAnswerResult(guard);
+      options.maintenance?.assertAccepting();
+      return trackGatewayOp(async () => {
+        guard?.();
         runtime.assertCurrent();
-      }
+        try {
+          return await answer(caller, sessionId, raw, guard);
+        } catch (error) {
+          const message = error instanceof Error ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
+          throwIpcError('PRECONDITION_FAILED', /^(?:ANSWER_CALL_[A-Z_]+|MCP_APP_SESSION_UNAVAILABLE)$/.test(message) ? message : 'ANSWER_CALL_FAILED');
+        } finally {
+          checkAnswerResult(guard);
+          runtime.assertCurrent();
+        }
+      });
     },
     releaseCaller: (caller: string) => host.releaseCaller(caller),
-    async close() { await host.reset(); custom.resetCustomMcpRegistry(); revisionKey.clear(); },
+    windowApps: { invoke: windowApps.invoke },
+    async close() {
+      closed = true;
+      unbindPageViews();
+      let ok = false;
+      try {
+        customOAuth.close();
+        await host.reset();
+        custom.resetCustomMcpRegistry();
+        revisionKey.clear();
+        ok = true;
+      } finally {
+        closeSettled = ok;
+      }
+    },
   };
 }

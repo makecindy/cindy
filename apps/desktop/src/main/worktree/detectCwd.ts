@@ -9,27 +9,28 @@ import {
 } from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
 import { currentPathEnv, isPathEnvCwdIndependent } from './existingDirectory.js';
-import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
+import { gitExec, GitExecError, isDubiousOwnershipError, type GitExecOpts } from './gitExec.js';
+import { MacGitProbeUncertainError } from './macGitProbe.js';
 import { readOnlyGitExec } from './readOnlyGit.js';
 import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import type { DetectCwdResp } from './types.js';
+import type { DetectCwdResp, DetectCwdResult } from './types.js';
 
 export { isPathEnvCwdIndependent };
 
-const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, signal }));
 type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory' | 'signal' | 'timeoutMs' | 'deadlineAtMs'>;
-const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }));
-const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }, false));
 
-export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promise<DetectCwdResp> {
+export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promise<DetectCwdResult> {
   return scheduledHostDetectCwd(cwd, opts.signal, opts);
 }
 
-export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
+export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResult> {
   if (currentOperationBudget()) return operationWait(detectCwdOnce(cwd, opts));
   const scheduled = opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd : scheduledDetectCwd;
   return scheduled(cwd, opts?.signal, opts);
@@ -58,6 +59,10 @@ function makeGitUnavailableResp(): DetectCwdResp {
     supportsRecoveryKeyDiscard: true,
     supportsCheckout: true,
   };
+}
+
+function isUncertainGitProbe(err: unknown): boolean {
+  return err instanceof MacGitProbeUncertainError || (err instanceof GitExecError && err.timedOut);
 }
 
 function isGitSpawnEnoent(err: unknown): err is GitExecError {
@@ -292,6 +297,17 @@ async function allDotGitAbsent(dirs: readonly string[]): Promise<boolean> {
   return true;
 }
 
+export async function isRepositorySubdirectory(directory: string, repoRoot: string): Promise<boolean> {
+  if (!path.isAbsolute(directory) || !path.isAbsolute(repoRoot) || directory.split(/[\\/]/).includes('..')) return false;
+  if (!listIntermediateDirsToRepoRoot(directory, repoRoot)?.length) return false;
+  return runBoundedValidation(directory, async () => {
+    const [physicalDir, physicalRoot] = await Promise.all([fs.realpath(directory), fs.realpath(repoRoot)]);
+    const dirs = listIntermediateDirsToRepoRoot(physicalDir, physicalRoot);
+    if (!dirs?.length || dirs.some(dir => path.basename(dir).toLowerCase() === '.git')) return false;
+    return (await fs.lstat(physicalDir, { bigint: true })).isDirectory() && allDotGitAbsent(dirs);
+  }, performance.now() + DETECT_CWD_VALIDATION_TIMEOUT_MS, false);
+}
+
 function headContentMatchesResp(headContent: string, resp: DetectCwdResp): boolean {
   const line = headContent.split(/\r?\n/, 1)[0]?.trim() ?? '';
   const refMatch = line.match(/^ref:\s*refs\/heads\/(.+)$/);
@@ -302,6 +318,24 @@ function headContentMatchesResp(headContent: string, resp: DetectCwdResp): boole
     return resp.currentBranch === undefined;
   }
   return false;
+}
+
+async function readCanonicalBranchName(
+  branch: string,
+  cwd: string,
+  probeGit: (args: readonly string[], dir?: string) => Promise<{ stdout: string }>,
+): Promise<string | undefined> {
+  const short = branch.trim();
+  if (!short || short === 'HEAD') return undefined;
+  if (!short.startsWith('heads/')) return short;
+  try {
+    const { stdout } = await probeGit(['symbolic-ref', '--quiet', 'HEAD'], cwd);
+    const ref = gitPathOutput(stdout).trim();
+    if (ref.startsWith('refs/heads/')) return ref.slice('refs/heads/'.length) || short;
+  } catch (err) {
+    if (isUncertainGitProbe(err)) throw err;
+  }
+  return short;
 }
 
 async function captureRepoValidation(
@@ -469,10 +503,6 @@ function isMustBeRunInWorkTreeStderr(stderr: string): boolean {
   return /must be run in a work tree/i.test(stderr);
 }
 
-function isDubiousOwnershipStderr(stderr: string): boolean {
-  return /dubious ownership/i.test(stderr);
-}
-
 function isUnbornHeadStderr(stderr: string): boolean {
   return /ambiguous argument ['`"]?HEAD['`"]?/i.test(stderr);
 }
@@ -499,7 +529,7 @@ async function confirmExistingDirectory(
   }
 }
 
-async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult = true): Promise<DetectCwdResp> {
+async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult = true): Promise<DetectCwdResult> {
   currentOperationBudget()?.check();
   const pathSnapshot = currentPathEnv();
   const gitEnvKey = currentGitDiscoveryEnvKey();
@@ -523,8 +553,8 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
     }
     const budget = { ...opts, timeoutMs, deadlineAtMs: deadline };
     return repairSafeDirectory
-      ? gitExec(args, dir, { ...budget, extraEnv: { LC_ALL: 'C' }, spawnEnoentDiagnosticLevel })
-      : readOnlyGitExec(args, dir, budget, { spawnEnoentDiagnosticLevel });
+      ? gitExec(args, dir, { ...budget, extraEnv: { LC_ALL: 'C' }, spawnEnoentDiagnosticLevel, avoidMacGitInstallPrompt: true })
+      : readOnlyGitExec(args, dir, budget, { spawnEnoentDiagnosticLevel, avoidMacGitInstallPrompt: true });
   };
   let physicalCwd = await realpathWorkingDirectory(cwd).catch((err) => {
     if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
@@ -561,7 +591,14 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       recordGitAvailable();
       const lines = gitPathOutput(stdout).split(process.platform === 'win32' ? /\r?\n/ : /\n/);
       if (lines.length === 4 && lines.every((line) => line.trim().length > 0)) {
-        const [root, branch, gitDir, commonDir] = lines;
+        const [root, rawBranch, gitDir, commonDir] = lines;
+        const shortBranch = rawBranch.trim();
+        let currentBranch: string | undefined;
+        if (shortBranch !== 'HEAD') {
+          currentBranch = shortBranch.startsWith('heads/')
+            ? await readCanonicalBranchName(shortBranch, cwd, probeGit)
+            : shortBranch;
+        }
         const repoRoot = path.resolve(root);
         const resolvedGitDir = path.resolve(cwd, gitDir);
         const resp: DetectCwdResp = {
@@ -571,7 +608,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           supportsRecoveryKeyDiscard: true,
           supportsCheckout: true,
           repoRoot,
-          ...(branch !== 'HEAD' ? { currentBranch: branch.trim() } : {}),
+          ...(currentBranch ? { currentBranch } : {}),
         };
         if (cacheResult && gitEnvKey === EMPTY_GIT_DISCOVERY_ENV_KEY) {
           const validation = await captureRepoValidation(cwd, repoRoot, resolvedGitDir, resp, deadline);
@@ -588,13 +625,13 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
         return resp;
       }
     } catch (err) {
-      if (err instanceof GitExecError && err.timedOut) throw err;
+      if (isUncertainGitProbe(err)) throw err;
       if (isGitSpawnEnoent(err)) {
         currentOperationBudget()?.check();
         const cwdStatus = await confirmExistingDirectory(cwd);
         currentOperationBudget()?.check();
         if (cwdStatus === 'directory') {
-          recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+          if (!err.developerToolsUnavailable) recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
           return makeGitUnavailableResp();
         }
         if (cwdStatus === 'missing-or-not-directory') {
@@ -618,11 +655,8 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           }
           return out;
         }
-        if (
-          err.exitCode === 128 &&
-          (isMustBeRunInWorkTreeStderr(err.stderr) ||
-            (!repairSafeDirectory && isDubiousOwnershipStderr(err.stderr)))
-        ) {
+        if (isDubiousOwnershipError(err)) return { ...out, dubiousOwnership: true };
+        if (err.exitCode === 128 && isMustBeRunInWorkTreeStderr(err.stderr)) {
           return out;
         }
         if (err.exitCode === 128 && isUnbornHeadStderr(err.stderr)) {
@@ -644,7 +678,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
               };
             }
           } catch (unbornErr) {
-            if (unbornErr instanceof GitExecError && unbornErr.timedOut) throw unbornErr;
+            if (isUncertainGitProbe(unbornErr)) throw unbornErr;
           }
         }
       }
@@ -655,9 +689,9 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       await probeGit(['--version']);
       recordGitAvailable();
     } catch (err) {
-      if (err instanceof GitExecError && err.timedOut) throw err;
+      if (isUncertainGitProbe(err)) throw err;
       if (isGitSpawnEnoent(err)) {
-        recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+        if (!err.developerToolsUnavailable) recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
         return makeGitUnavailableResp();
       }
       out.gitInstalled = false;
@@ -675,7 +709,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       out.repoRoot = path.resolve(toplevel);
     }
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     out.isGitRepo = false;
   }
 
@@ -684,9 +718,14 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
   try {
     const { stdout } = await probeGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
     const branch = stdout.trim();
-    if (branch && branch !== 'HEAD') out.currentBranch = branch;
+    if (branch.startsWith('heads/')) {
+      const currentBranch = await readCanonicalBranchName(branch, cwd, probeGit);
+      if (currentBranch) out.currentBranch = currentBranch;
+    } else if (branch && branch !== 'HEAD') {
+      out.currentBranch = branch;
+    }
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
   }
 
   try {
@@ -695,7 +734,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       probeGit(['rev-parse', '--git-common-dir'], cwd),
     ]);
     for (const result of results) {
-      if (result.status === 'rejected' && result.reason instanceof GitExecError && result.reason.timedOut) {
+      if (result.status === 'rejected' && isUncertainGitProbe(result.reason)) {
         throw result.reason;
       }
     }
@@ -710,7 +749,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       out.isInsideWorktree = true;
     }
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     const normalizedRepoRoot = out.repoRoot?.replace(/\\/g, '/');
     if (normalizedRepoRoot && getManagedWorktreeBasePath(normalizedRepoRoot) != null) {
       out.isInsideWorktree = true;

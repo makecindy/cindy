@@ -18,10 +18,13 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupTraceEntry,
   type ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
 import {
   candidateReservePercent,
+  isBelowReserveInTrace,
+  isLimitedInTrace,
   modelGroupCandidateHasQuota,
   modelGroupHeadroom,
   pickModelGroupCandidate,
@@ -33,7 +36,9 @@ import {
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
+import { carryCooldownSource } from './sourceCooldown.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
@@ -42,10 +47,17 @@ export type ModelGroupTurnSwitchCause =
   | 'cache-expired'
   | 'alignment';
 
+export type ModelGroupTurnSwitchCooldown = Pick<
+  ModelGroupTraceEntry,
+  'modelName' | 'cooldownKind' | 'cooldownScope' | 'cooldownRemainingSeconds'
+>;
+
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
+  cooldown?: ModelGroupTurnSwitchCooldown;
   destination?: string;
   usesCredits?: true;
+  disabledModel?: true;
 }
 
 export interface ModelGroupTurnCurrentRoute {
@@ -64,13 +76,23 @@ export interface ModelGroupTurnCurrentRoute {
   contextWindow?: number | null;
 }
 
+export interface ScheduledOfflineRecovery {
+  failedDeviceId: string;
+  unavailableDeviceIds: ReadonlySet<string>;
+  expectedGroupId?: string;
+  assertCurrent(): void;
+  recordCandidates(groupId: string, skipped: readonly string[]): void;
+}
+
 export interface ModelGroupTurnContext {
+  scheduledOffline?: ScheduledOfflineRecovery;
   hasImages?: boolean;
   autoResume?: boolean;
   scheduled?: boolean;
   overrideSelection?: ModelGroupSelection | null;
   excludedCandidateKeys?: ReadonlySet<string>;
   forceCurrentUnavailable?: boolean;
+  hardDisabledOnly?: boolean;
 }
 
 export interface ModelGroupTurnDecisionKeep {
@@ -89,6 +111,9 @@ export interface ModelGroupTurnDecisionSwitch {
   fromSource?: string;
   toSource?: string;
   usesCredits?: true;
+  disabledModel?: true;
+  cooldown?: ModelGroupTurnSwitchCooldown;
+  cooldownUntilMs?: number;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -137,7 +162,9 @@ export interface ModelGroupTurnRoutingDeps {
   clearAlignment?(sessionId: string, expected: ModelGroupPendingAlignment): void;
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
-  config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
+  sourceStatus?: ModelGroupSourceStatusQuery;
+  config(boundSource?: ModelGroupTurnCurrentRoute): ModelGroupsConfig | Promise<ModelGroupsConfig>;
+  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): import('./sourceRoutes.js').SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -145,15 +172,6 @@ export interface ModelGroupTurnRoutingDeps {
   ): Promise<ModelGroupCandidateFacts[]>;
   pickWithRouteState?(input: ModelGroupStatefulPickInput): Promise<ModelGroupStatefulPick>;
   now(): number;
-}
-
-function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
-  if (!traceEntry) return false;
-  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
-}
-
-function isBelowReserveInTrace(traceEntry: { state: string; why: string } | undefined): boolean {
-  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
 }
 
 export async function evaluateModelGroupBeforeSend(
@@ -195,8 +213,12 @@ export async function evaluateModelGroupBeforeSend(
     return { action: 'keep', reason: 'unbound' };
   }
 
+  const offline = turn.scheduledOffline;
+  if (offline && (selection.deviceId || (offline.expectedGroupId && selection.id !== offline.expectedGroupId))) {
+    return { action: 'keep', reason: 'excluded-source' };
+  }
   const now = deps.now();
-  const config = await deps.config();
+  const config = await deps.config(bindingActive && !current.remoteHostId && !current.readOnlyLocal ? current : undefined);
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
     if (bindingActive && storedBinding.alignment) deps.clearAlignment?.(sessionId, storedBinding.alignment);
@@ -204,13 +226,25 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   const autoSwitchOn = modelGroupAutoSwitchFor(config, selection);
+  if (offline && !autoSwitchOn) return { action: 'keep', reason: 'auto-switch-off' };
   const sshHostId = current.remoteHostId || undefined;
-  const route: ModelGroupRoute = sshHostId || current.readOnlyLocal
+  const sourceStatus = sshHostId || current.readOnlyLocal ? undefined : deps.sourceStatus;
+  const currentStatus = bindingActive ? sourceStatus?.(current) : undefined;
+  const hard = currentStatus?.kind === 'disabled';
+  if (turn.hardDisabledOnly && !hard) return { action: 'keep', reason: 'current-optimal' };
+  const augmented = !sshHostId && !current.readOnlyLocal && deps.augmentFailoverRoute
+    ? deps.augmentFailoverRoute(target.route, config)
+    : { route: target.route, failoverCovers: undefined };
+  const route: ModelGroupRoute = sshHostId || current.readOnlyLocal || offline
     ? {
-        ...target.route,
-        candidates: target.route.candidates.map((c) => (c.agentDeviceId || c.agentKind === 'acp' ? { ...c, off: true } : c)),
+        ...augmented.route,
+        candidates: augmented.route.candidates.map(candidate => {
+          const excludedDevice = candidate.agentDeviceId && (sshHostId || current.readOnlyLocal
+            || offline?.unavailableDeviceIds.has(candidate.agentDeviceId));
+          return excludedDevice || candidate.agentKind === 'acp' ? { ...candidate, off: true } : candidate;
+        }),
       }
-    : target.route;
+    : augmented.route;
 
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
@@ -220,7 +254,7 @@ export async function evaluateModelGroupBeforeSend(
   const boundCandidate = bindingActive && !currentLocation && !sshHostId && route.candidates.find((candidate) =>
     !candidate.accountId && modelGroupCandidateKey(candidate) === currentKey && candidateReservePercent(route, candidate) > 0);
   const boundQuotaAccount = boundCandidate ? deps.readTaskAccount?.(sessionId, current.providerId) : undefined;
-  const candidateFacts = await deps.candidateFacts(
+  const inspected = await deps.candidateFacts(
     route,
     context,
     {
@@ -228,9 +262,12 @@ export async function evaluateModelGroupBeforeSend(
       cachedQuota: true,
       continuingSourceKey,
       ...(boundQuotaAccount ? { boundQuotaSource: { key: currentKey, accountId: boundQuotaAccount } } : {}),
+      ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
     },
   );
 
+  const candidateFacts = inspected.map((fact, idx) =>
+    sourceStatus?.(route.candidates[idx]).kind === 'disabled' ? { ...fact, available: false } : fact);
   const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
   const currentFact = candidateFacts[currentIdx];
   const taskWindow = current.contextWindow;
@@ -259,6 +296,11 @@ export async function evaluateModelGroupBeforeSend(
     context,
   });
 
+  if (offline) {
+    const reasons = fullPick.trace.filter(entry => entry.state === 'skipped').map(entry =>
+      entry.agentDeviceId && offline.unavailableDeviceIds.has(entry.agentDeviceId) ? 'device-offline' : entry.why);
+    offline.recordCandidates(selection.id, [...new Set(reasons)]);
+  }
   const currentCandidate = currentIdx >= 0 ? route.candidates[currentIdx] : undefined;
   const currentTrace = currentIdx >= 0 ? fullPick.trace[currentIdx] : undefined;
 
@@ -270,10 +312,22 @@ export async function evaluateModelGroupBeforeSend(
     || quotaBelowReserve(currentFact?.windows, currentFact?.inner, currentReservePercent, now).hit
   );
   const nativeAccountMismatch = !!nativeSessionId && currentAccountId !== recordedAccountId;
+  const currentCooling = currentInRoute
+    && typeof currentFact?.coolingUntilMs === 'number'
+    && currentFact.coolingUntilMs > now;
+  const hasHealthyAlternative = currentCooling && route.candidates.some((c, idx) => {
+    if (idx === currentIdx || c.off) return false;
+    const key = modelGroupCandidateKey(c);
+    if (turn.excludedCandidateKeys?.has(key)) return false;
+    const fact = facts[idx];
+    if (!fact || fact.available !== true) return false;
+    if (typeof fact.coolingUntilMs === 'number' && fact.coolingUntilMs > now) return false;
+    return !isLimitedInTrace(fullPick.trace[idx]) && !isBelowReserveInTrace(fullPick.trace[idx]);
+  });
   const currentUnavailable = turn.forceCurrentUnavailable === true || nativeAccountMismatch
     ? true
     : currentInRoute
-      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve)
+      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve || hasHealthyAlternative)
       : !hoursRedirected;
 
   const triggerUnavailable = autoSwitchOn && currentUnavailable;
@@ -325,10 +379,21 @@ export async function evaluateModelGroupBeforeSend(
     ? `${currentTrace.modelName} · ${currentTrace.sourceName}`
     : `${current.model} · ${current.providerId}`;
 
+  const cooldownOnly = !turn.forceCurrentUnavailable && !nativeAccountMismatch && !currentBelowReserve
+    && currentTrace?.why === 'cooldown';
+  const skippedCooldown: ModelGroupTurnSwitchCooldown | undefined = cooldownOnly
+    ? {
+        modelName: currentTrace.modelName,
+        cooldownKind: currentTrace.cooldownKind,
+        cooldownScope: currentTrace.cooldownScope,
+        cooldownRemainingSeconds: currentTrace.cooldownRemainingSeconds,
+      }
+    : undefined;
+
   const switchTo = (
     cause: ModelGroupTurnSwitchCause,
     picked: ReturnType<typeof pickModelGroupCandidate>,
-    extra: Pick<ModelGroupTurnDecisionSwitch, 'fromSource' | 'decisionId'> = {},
+    extra: Pick<ModelGroupTurnDecisionSwitch, 'fromSource' | 'decisionId' | 'disabledModel'> = {},
   ): ModelGroupTurnDecision => {
     if (picked.index === null) return { action: 'keep', reason: 'no-alternative' };
     const chosen = route.candidates[picked.index];
@@ -350,6 +415,10 @@ export async function evaluateModelGroupBeforeSend(
       fromLabel,
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
       ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
+      ...(extra.disabledModel ? { disabledModel: true } : {}),
+      ...(cause === 'preflight-unavailable' && skippedCooldown
+        ? carryCooldownSource({ cooldown: skippedCooldown, cooldownUntilMs: currentTrace?.coolingUntilMs }, currentTrace)
+        : {}),
       ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {
@@ -413,15 +482,17 @@ export async function evaluateModelGroupBeforeSend(
   const isEnabledPeer = (candidate: ModelGroupCandidate) => !!mergedRow
     && candidate.via?.key === mergedRow && !candidate.off;
   const closedMemberWithPeers = closedSource && route.candidates.some(isEnabledPeer);
-  if (closedSource && !closedMemberWithPeers && !currentBelowReserve && !turn.forceCurrentUnavailable && !nativeAccountMismatch && !(turn.hasImages && currentFact?.acceptsImage === false)
+  if (!hard && closedSource && !closedMemberWithPeers && !currentBelowReserve && !turn.forceCurrentUnavailable && !nativeAccountMismatch && !(turn.hasImages && currentFact?.acceptsImage === false)
     && currentFact && (modelGroupCandidateHasQuota({ ...currentCandidate, off: false }, currentFact, now)
       || (currentFact.available && currentCandidate.allowCredits && currentFact.credits))) {
     return { action: 'keep', reason: 'current-optimal' };
   }
-  if (!nativeAccountMismatch && (disabledInAutoRoute || (closedSource && autoSwitchOn))) {
+  if (hard || (!nativeAccountMismatch && (disabledInAutoRoute || (closedSource && autoSwitchOn)))) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
       const key = modelGroupCandidateKey(route.candidates[idx]);
-      const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
+      const candidate = route.candidates[idx];
+      const unsupportedRemoteWindow = hard && !!candidate.agentDeviceId && isSameEngine(candidate, current) && !fitsContext(idx);
+      const eligible = key !== currentKey && !excludedCandidateKeys?.has(key) && !unsupportedRemoteWindow;
       return eligible ? fact : { ...fact, available: false };
     });
     const isUsable = (fact: ModelGroupCandidateFacts, idx: number) => {
@@ -433,10 +504,11 @@ export async function evaluateModelGroupBeforeSend(
         && (!isLimitedInTrace(fullPick.trace[idx]) || (fact.credits === true && candidate.allowCredits === true));
     };
     const needsImage = turn.hasImages === true && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && fact.acceptsImage);
-    const preferFitting = route.strategy === 'expiring' && contextTokens > 0
+    const preferFitting = (hard || route.strategy === 'expiring') && contextTokens > 0
       && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && (!needsImage || fact.acceptsImage) && fitsContext(idx));
     const preferMergedPeer = closedMemberWithPeers && eligibleFacts.some((fact, idx) =>
-      isEnabledPeer(route.candidates[idx]) && isUsable(fact, idx) && (!needsImage || fact.acceptsImage));
+      isEnabledPeer(route.candidates[idx]) && isUsable(fact, idx) && (!needsImage || fact.acceptsImage)
+      && (!preferFitting || fitsContext(idx)));
     const compatibleFacts = eligibleFacts.map((fact, idx) =>
       (preferFitting && !fitsContext(idx)) || (preferMergedPeer && !isEnabledPeer(route.candidates[idx]))
         ? { ...fact, available: false } : fact);
@@ -460,7 +532,9 @@ export async function evaluateModelGroupBeforeSend(
     }
     const traceSourceName = currentTrace?.sourceName;
     return switchTo('source-disabled', stateful.pick, {
-      fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
+      ...(hard && currentStatus.reason === 'model-disabled' ? { disabledModel: true } : {}),
+      fromSource: hard ? (currentStatus.reason === 'model-disabled' ? `${currentStatus.modelName ?? current.model} · ${currentStatus.sourceName}` : currentStatus.sourceName)
+        : traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
       ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
     });
   }
@@ -480,7 +554,8 @@ export async function evaluateModelGroupBeforeSend(
       : 'cache-expired';
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause !== 'cache-expired') {
-    const sameExhaustedSource = cause === 'preflight-unavailable' && (isLimitedInTrace(currentTrace) || nativeAccountMismatch)
+    const sameExhaustedSource = cause === 'preflight-unavailable'
+      && ((currentFact?.available === true && isLimitedInTrace(currentTrace)) || nativeAccountMismatch)
       ? (c: ModelGroupCandidate) => c.providerId === current.providerId
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
@@ -498,6 +573,7 @@ export async function evaluateModelGroupBeforeSend(
       current,
       contextTokens,
       context,
+      allowCreditsFallback: currentTrace?.why !== 'creditsFallback',
     });
   } else {
     const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)

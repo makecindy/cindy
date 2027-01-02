@@ -1,4 +1,5 @@
 import { isRetryableProbeTransportError } from './chatTransportRecovery.js';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
 
 export interface WorkActor { id: string; busy: boolean; ready: boolean; probeWhileBusy?: boolean }
 export interface WorkAvailability { botId: string; pending: boolean; enabled: boolean }
@@ -63,7 +64,7 @@ export function createChatWorkPolling<E>(deps: {
   const acting = new Set<string>();
   let probes = 0, closed = false;
   let transport = { failures: 0, retryAt: 0 };
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: (() => void) | undefined;
   let timerAt = Infinity;
   const current = () => !closed && deps.current();
   const state = (id: string) => {
@@ -77,9 +78,9 @@ export function createChatWorkPolling<E>(deps: {
   };
   function schedule(at = Date.now()) {
     if (!current() || (timer && timerAt <= at)) return;
-    clearTimeout(timer);
+    timer?.();
     timerAt = at;
-    timer = setTimeout(() => { timer = undefined; timerAt = Infinity; pump(); }, Math.max(0, at - Date.now()));
+    timer = scheduleUnrefDeadline(() => { timer = undefined; timerAt = Infinity; pump(); }, at);
   }
   function idle(id: string, revision: number, provenEmpty: boolean) {
     const value = state(id);
@@ -127,10 +128,12 @@ export function createChatWorkPolling<E>(deps: {
         transport.failures = 0;
         transport.retryAt = 0;
       }
+      const actorsById = new Map<string, WorkActor>();
+      for (const actor of deps.actors()) if (!actorsById.has(actor.id)) actorsById.set(actor.id, actor);
       for (const item of items) {
-        const actor = deps.actors().find(actor => actor.id === item.botId);
+        const actor = actorsById.get(item.botId);
         const value = state(item.botId);
-        if (!actor || !actor.ready || value.revision !== revisions.get(actor.id)) continue;
+        if (!actor || !actor.ready || value.revision !== revisions.get(item.botId)) continue;
         if (actor.busy) {
           value.probeFailures = 0; value.probeAfter = 0;
           if (actor.probeWhileBusy && item.enabled && item.pending) deps.unnoticed(actor.id);
@@ -205,9 +208,10 @@ export function createChatWorkPolling<E>(deps: {
       schedule(Date.now() + 250);
     },
     reset(connectionChanged = false) {
-      if (connectionChanged) transport = { failures: 0, retryAt: 0 };
+      if (connectionChanged) transport = { failures: transport.failures, retryAt: 0 };
       for (const value of states.values()) {
-        value.revision++; value.misses = 0; value.available = false;
+        value.revision++; value.available = false;
+        if (!connectionChanged) value.misses = 0;
         value.next = deps.canProbe() ? 0 : Date.now() + 250;
       }
       if (deps.canProbe()) schedule();
@@ -215,6 +219,6 @@ export function createChatWorkPolling<E>(deps: {
     shortenIdle() {
       for (const value of states.values()) value.next = Math.min(value.next, Date.now() + 15_000);
     },
-    dispose() { closed = true; clearTimeout(timer); },
+    dispose() { closed = true; timer?.(); timer = undefined; },
   };
 }

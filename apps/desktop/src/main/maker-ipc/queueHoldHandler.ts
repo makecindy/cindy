@@ -10,9 +10,10 @@ export async function applyQueueHold(
   coordinator: HoldCapableCoordinator,
   sessionId: string,
   clientId: string | null,
+  releaseClientId?: string,
 ): Promise<AgentInputProjection> {
   await coordinator.ensureQueueRestored(sessionId);
   return clientId === null
-    ? coordinator.releaseHold(sessionId)
+    ? coordinator.releaseHold(sessionId, releaseClientId)
     : coordinator.hold(sessionId, clientId);
 }

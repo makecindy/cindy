@@ -4,6 +4,8 @@ import {
   isMachineSelected,
   type MachineSelection,
 } from '@/features/device-link/selectedMachineStore';
+import type { OrcaRemoteLead } from '../../../../shared/orcaRemoteWorker';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 
 import {
   aggregateSessionLamps,
@@ -42,11 +44,17 @@ export function deviceViewEntrySelection(
 export const DEVICE_VIEW_EXIT_SELECTION: MachineSelection = MACHINE_ALL;
 
 export function aggregateDeviceLamps(
-  sessions: Iterable<{ id: string; deviceLinkDeviceId?: string | null }>,
+  sessions: Iterable<{
+    id: string;
+    deviceLinkDeviceId?: string | null;
+    orcaRole?: 'lead' | 'worker' | null;
+    orcaRemoteLead?: OrcaRemoteLead | null;
+  }>,
   ctx: SessionLampContext,
 ): Map<string, SessionLampAggregate> {
   const byDevice = new Map<string, { id: string; deviceLinkDeviceId?: string | null }[]>();
   for (const session of sessions) {
+    if (!isTaskListSession(session)) continue;
     const key = session.deviceLinkDeviceId || MACHINE_LOCAL;
     const rows = byDevice.get(key);
     if (rows) rows.push(session);

@@ -7,12 +7,13 @@ export type LearnPluginEngineAdmission = (target: {
   model: string;
   effort: string | null;
   permissionMode: string;
-}) => { model: string; effort: string; permissionMode: string };
+}) => Promise<{ model: string; effort: string; permissionMode: string }>;
 
 export async function createPluginEngineLearnSession(
   deps: {
     maker: Pick<Maker, 'createSession'>;
     admitPluginEngine: LearnPluginEngineAdmission;
+    assertCurrent(): void;
     setSessionProvider: (sessionId: string, providerId: string) => void;
   },
   opts: { id: string; workingDir: string; title: string },
@@ -22,12 +23,13 @@ export async function createPluginEngineLearnSession(
   const engineDeviceId = origin.agentDeviceId?.trim() || undefined;
   const admitted = engineDeviceId
     ? { model: origin.model || 'default', effort: origin.effort ?? '', permissionMode: 'default' }
-    : deps.admitPluginEngine({
+    : await deps.admitPluginEngine({
         providerId,
         model: origin.model || 'default',
         effort: origin.effort ?? null,
         permissionMode: 'default',
       });
+  deps.assertCurrent();
   if (admitted.permissionMode === 'bypassPermissions') throw new PluginEngineUnsupportedError('Learn');
   deps.setSessionProvider(opts.id, providerId);
   return deps.maker.createSession({

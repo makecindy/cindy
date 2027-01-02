@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { bindLoginLeave, type LeaveCheck } from '../../../desktop/src/main/device-link/accountLeaveCore.js';
 import { createServer } from 'node:http';
 import {
   AuthApiError,
@@ -12,7 +13,6 @@ import {
   type AuthMembership,
   type AuthRegion,
   type AuthTokenPair,
-  type DesktopAuthorizationPoll,
   type LoginMethod,
   type LoginOutcome,
   type ProviderConfig,
@@ -27,11 +27,7 @@ import {
   type DesktopLoginState,
 } from '../../../desktop/src/shared/authIpc.ts';
 import { LOGIN_CAPTCHA_PAGE_PATH } from '../../../desktop/src/shared/webviewPartition.ts';
-import {
-  createDesktopPollCredentials,
-  runHostedCallbackPolling,
-} from '../../../desktop/src/main/authHostedCallback.ts';
-import { parseAuthLoopbackCallback } from '../../../desktop/src/main/authLoopbackCallback.ts';
+import { closeAuthLoopbackServer, handleAuthLoopbackRequest } from '../../../desktop/src/main/authLoopbackCallback.ts';
 import { assertHostSessionRegion } from './region-policy.ts';
 
 const DEFAULT_BROWSER_AUTH_TIMEOUT_MS = 5 * 60_000;
@@ -51,10 +47,6 @@ export interface HostLoginAuthClient {
     state: string;
   }): string;
   exchangeAuthorizationCode(code: string, codeVerifier: string): Promise<LoginOutcome>;
-  pollDesktopAuthorization?(
-    pollSecret: string,
-    options?: { signal?: AbortSignal },
-  ): Promise<DesktopAuthorizationPoll>;
   signup(signupTicket: string): Promise<LoginOutcome>;
   exchangeAccountMembership(accountToken: string, membershipId: string): Promise<AuthTokenPair>;
   selectAccount(loginTicket: string, accountId: string): Promise<LoginOutcome>;
@@ -71,18 +63,24 @@ export interface HostLoginFlowDeps {
   readonly createAuthClient: (realm: AuthRegion) => HostLoginAuthClient;
   readonly getEndpoints: (realm: AuthRegion) => {
     readonly authApiBaseUrl: string;
-    readonly authDesktopCallbackUrl?: string;
   };
   readonly openBrowser: (url: string) => Promise<void>;
   readonly completeLogin: (input: {
+    checkSharedExecution?: () => void;
     outcome: Extract<LoginOutcome, { status: 'ok' }>;
     realm: AuthRegion;
     accountRefreshToken: string | null;
     memberships: readonly (AuthMembership | AccountMembership)[];
   }) => Promise<void>;
+  readonly restoredNotice?: {
+    startLogin(): {
+      accept(outcome: LoginOutcome): void;
+      commit(outcome: Extract<LoginOutcome, { status: 'ok' }>, realm: AuthRegion): void;
+      cancel(): void;
+    };
+  };
   readonly generatePkce?: () => { codeVerifier: string; codeChallenge: string };
   readonly generateState?: () => string;
-  readonly generatePollCredentials?: () => { pollSecret: string; clientState: string };
   readonly browserAuthTimeoutMs?: number;
   readonly now?: () => number;
   readonly log?: (level: 'info' | 'warn', message: string, fields?: Record<string, string | number | boolean>) => void;
@@ -210,9 +208,12 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   const now = deps.now ?? Date.now;
   const genPkce = deps.generatePkce ?? defaultGeneratePkce;
   const genState = deps.generateState ?? (() => crypto.randomUUID());
-  const genPoll = deps.generatePollCredentials ?? createDesktopPollCredentials;
 
   let flowEpoch = 0;
+  let beginSequence = 0;
+  let boundVersion = 0;
+  let previewRevision = 0;
+  let leaveCheck: ReturnType<typeof bindLoginLeave> | undefined;
   let commitSealedEpoch: number | null = null;
   let activeActionEpoch: number | null = null;
   let lastActivityAt: number | null = null;
@@ -233,8 +234,27 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   let pendingSsoVerificationTicket: string | null = null;
   let pendingSignupTicket: string | null = null;
   let pendingPersonalLogin: { outcome: Extract<LoginOutcome, { status: 'ok' }>; realm: AuthRegion } | null = null;
+  let activeRestoredNotice: {
+    epoch: number;
+    attempt: ReturnType<NonNullable<HostLoginFlowDeps['restoredNotice']>['startLogin']>;
+  } | null = null;
 
   let activeBrowserCancel: (() => void) | null = null;
+
+  function clearRestoredNotice(): void {
+    const current = activeRestoredNotice;
+    activeRestoredNotice = null;
+    try { current?.attempt.cancel(); } catch { }
+  }
+
+  function ensureRestoredNotice(expectedEpoch: number) {
+    if (!deps.restoredNotice) return null;
+    if (activeRestoredNotice?.epoch === expectedEpoch) return activeRestoredNotice.attempt;
+    clearRestoredNotice();
+    const attempt = deps.restoredNotice.startLogin();
+    activeRestoredNotice = { epoch: expectedEpoch, attempt };
+    return attempt;
+  }
 
   function clearIdleTimer(): void {
     if (idleTimer !== null) {
@@ -256,6 +276,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   function clearSecrets(): void {
     clearIdleTimer();
+    clearRestoredNotice();
     pendingAccountToken = null;
     pendingAccountRefreshToken = null;
     pendingAccountMemberships = [];
@@ -279,8 +300,16 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     return commitSealedEpoch !== null;
   }
 
+  function flowCurrent(epoch: number) {
+    return flowEpoch === epoch && (!leaveCheck || leaveCheck.epoch !== epoch || leaveCheck.current());
+  }
+
+  function acceptsDocument(source?: AbortSignal) {
+    return !leaveCheck || leaveCheck.epoch !== flowEpoch || leaveCheck.accepts(source);
+  }
+
   function assertFlowCurrent(expectedEpoch: number): void {
-    if (flowEpoch !== expectedEpoch) {
+    if (!flowCurrent(expectedEpoch)) {
       throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Login flow was superseded');
     }
   }
@@ -288,6 +317,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   function expireIfIdle(): void {
     if (commitSealedEpoch !== null || activeBrowserCancel !== null) return;
     if (lastActivityAt !== null && now() - lastActivityAt > timeoutMs) {
+      if (leaveCheck) flowEpoch++;
+      leaveCheck = undefined;
       clearSecrets();
       loginFlowState = null;
       lastActivityAt = null;
@@ -314,6 +345,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     expectedEpoch: number,
     options?: { forceReplace?: boolean },
   ): Promise<DesktopLoginState> {
+    const revision = previewRevision;
     const forceReplace = options?.forceReplace === true;
     if (!forceReplace && providersFlight && providersFlight.epoch === expectedEpoch) {
       return providersFlight.promise;
@@ -322,6 +354,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       const client = deps.createAuthClient(deps.buildRegion);
       const providers = await client.getProviders();
       assertFlowCurrent(expectedEpoch);
+      if (revision !== previewRevision) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Login changed');
       if (!forceReplace && loginFlowState) {
         return loginFlowState;
       }
@@ -359,33 +392,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     params: { kind: 'social' | 'sso'; providerOrConnectionId: string; codeChallenge: string; state: string },
     signal: AbortSignal,
   ): Promise<{ code: string } | { error: string }> {
-    const endpoints = deps.getEndpoints(realm);
-    if (endpoints.authDesktopCallbackUrl && typeof client.pollDesktopAuthorization === 'function') {
-      const { pollSecret, clientState } = genPoll();
-      const authorizeUrl = client.buildAuthorizeUrl({
-        kind: params.kind,
-        providerOrConnectionId: params.providerOrConnectionId,
-        redirectUri: endpoints.authDesktopCallbackUrl,
-        codeChallenge: params.codeChallenge,
-        state: clientState,
-      });
-      await deps.openBrowser(authorizeUrl);
-      const pollDesktop = client.pollDesktopAuthorization.bind(client);
-      return runHostedCallbackPolling({
-        poll: () => pollDesktop(pollSecret, { signal }),
-        sleep: (ms) => new Promise<void>((resolve) => {
-          if (signal.aborted) { resolve(); return; }
-          const onAbort = () => { clearTimeout(t); resolve(); };
-          const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
-          t.unref?.();
-          signal.addEventListener('abort', onAbort, { once: true });
-        }),
-        now,
-        signal,
-        timeoutMs,
-      });
-    }
-
+    const { authApiBaseUrl } = deps.getEndpoints(realm);
     const server = createServer();
     const port = await listenOnLoopback(server);
     const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
@@ -404,8 +411,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         settled = true;
         clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
-        server.close();
-        server.closeAllConnections?.();
+        closeAuthLoopbackServer(server);
         resolve(outcome);
       };
       const onAbort = () => finish({ error: 'USER_CANCELLED' });
@@ -418,17 +424,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       signal.addEventListener('abort', onAbort, { once: true });
 
       server.on('request', (req, res) => {
-        const parsed = parseAuthLoopbackCallback(req.url ?? '', params.state);
-        if (!parsed) {
-          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' });
-          res.end('Not found');
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' });
-        res.end('<!doctype html><html><body><p>Sign-in received. You may close this tab.</p></body></html>', () => {
-          if ('code' in parsed) finish({ code: parsed.code });
-          else finish({ error: parsed.error || 'AUTH_CALLBACK_FAILED' });
-        });
+        const result = handleAuthLoopbackRequest(req, res, { state: params.state, authApiBaseUrl });
+        if (result) finish(result);
       });
 
       void deps.openBrowser(authorizeUrl).catch(() => {
@@ -443,7 +440,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     expectedEpoch: number,
   ): Promise<AuthFlowState> {
     const client = deps.createAuthClient(realm);
-    if (flowEpoch !== expectedEpoch) {
+    if (!flowCurrent(expectedEpoch)) {
       await endRefusedSession(client, outcome.accessToken);
       assertFlowCurrent(expectedEpoch);
     }
@@ -451,7 +448,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       await endRefusedSession(client, outcome.accessToken);
       throw new AuthApiError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409, 'Profile is in use by desktop');
     }
-    if (flowEpoch !== expectedEpoch) {
+    if (!flowCurrent(expectedEpoch)) {
       await endRefusedSession(client, outcome.accessToken);
       assertFlowCurrent(expectedEpoch);
     }
@@ -468,24 +465,32 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
     commitSealedEpoch = expectedEpoch;
     clearIdleTimer();
+    const restoredNoticeAttempt = ensureRestoredNotice(expectedEpoch);
     try {
       const accountRefreshToken = outcome.accountRefreshToken ?? pendingAccountRefreshToken;
       const memberships = pendingAccountMemberships.length > 0 ? pendingAccountMemberships : [outcome.membership];
+      const checkSharedExecution = leaveCheck?.epoch === expectedEpoch ? leaveCheck.check : undefined;
       await deps.completeLogin({
+        ...(checkSharedExecution && { checkSharedExecution }),
         outcome,
         realm,
         accountRefreshToken,
         memberships,
       });
+      leaveCheck = undefined;
+      activeRestoredNotice = null;
+      try { restoredNoticeAttempt?.commit(outcome, realm); } catch { }
       commitSealedEpoch = null;
       clearSecrets();
       loginFlowState = reduceAuthFlow(loginFlowState, { type: 'outcome', outcome });
       touchActivity();
       return loginFlowState;
     } catch (error) {
+      clearRestoredNotice();
       await endRefusedSession(client, outcome.accessToken);
       throw error;
     } finally {
+      if (leaveCheck?.epoch === expectedEpoch) leaveCheck.invalidate();
       commitSealedEpoch = null;
     }
   }
@@ -495,7 +500,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     expectedEpoch: number,
     outcomeRealm: AuthRegion,
   ): Promise<AuthFlowState> {
-    if (flowEpoch !== expectedEpoch) {
+    if (!flowCurrent(expectedEpoch)) {
       await endRefusedSession(deps.createAuthClient(outcomeRealm), outcome.accessToken);
       assertFlowCurrent(expectedEpoch);
     }
@@ -504,7 +509,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       handledEmail: handledLoginEmail,
       discoverOrganization: (domain) => discoverOrgRealm(domain, expectedEpoch, { allowPartialSuccess: true }),
     });
-    if (flowEpoch !== expectedEpoch) {
+    if (!flowCurrent(expectedEpoch)) {
       await endRefusedSession(deps.createAuthClient(realm), outcome.accessToken);
       assertFlowCurrent(expectedEpoch);
     }
@@ -529,7 +534,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     expectedEpoch: number,
     outcomeRealm: AuthRegion,
   ): Promise<AuthFlowState> {
-    if (flowEpoch !== expectedEpoch) {
+    if (!flowCurrent(expectedEpoch)) {
       if (outcome.status === 'ok') {
         await endRefusedSession(deps.createAuthClient(outcomeRealm), outcome.accessToken);
       }
@@ -546,6 +551,10 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         : outcome.status === 'ok'
           ? [outcome.membership]
           : [];
+
+    if (outcome.status === 'ok' || outcome.status === 'select_account') {
+      ensureRestoredNotice(expectedEpoch)?.accept(outcome);
+    }
 
     if (outcome.status === 'ok') {
       return finishFreshLogin(outcome, expectedEpoch, outcomeRealm);
@@ -575,37 +584,62 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     return loginFlowState;
   }
 
-  async function begin(): Promise<DesktopLoginActionResult> {
+  async function begin(checkSharedExecution?: LeaveCheck): Promise<DesktopLoginActionResult> {
+    if (leaveCheck?.current() && !acceptsDocument(checkSharedExecution?.source))
+      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+    const sequence = ++beginSequence;
+    const startingEpoch = flowEpoch;
+    const startingRevision = previewRevision;
     if (await deps.isProfileHeld()) {
       return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
-    if (commitSealedEpoch !== null) {
-      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
+    if (sequence !== beginSequence || startingEpoch !== flowEpoch || startingRevision !== previewRevision || commitSealedEpoch !== null) {
+      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     }
+    checkSharedExecution?.();
     flowEpoch += 1;
     const expectedEpoch = flowEpoch;
+    leaveCheck = checkSharedExecution && bindLoginLeave(expectedEpoch, checkSharedExecution);
+    if (checkSharedExecution?.source) boundVersion++;
     providersFlight = null;
     cancelActiveBrowser();
     clearSecrets();
     loginFlowState = null;
     try {
       const state = await loadProviders(expectedEpoch, { forceReplace: true });
+      assertFlowCurrent(expectedEpoch);
+      if (startingRevision !== previewRevision) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       return { success: true, state: sanitizeLoginState(state)! };
     } catch (error) {
-      if (flowEpoch !== expectedEpoch) {
-        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
+      if (startingRevision !== previewRevision || !flowCurrent(expectedEpoch)) {
+        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       }
       const { code, status, retryAt } = sanitizeCode(error);
+      previewRevision++;
+      leaveCheck?.invalidate();
       deps.log?.('warn', 'host login begin failed', { stage: 'begin', code, status });
       const errState = loginPreparingErrorState(code, retryAt, code === 'INVALID_RESPONSE' ? status : undefined);
-      loginFlowState = errState;
+      if (checkSharedExecution?.source) cancel();
+      else loginFlowState = errState;
       return { success: false, code, state: sanitizeLoginState(errState), ...(retryAt !== undefined ? { retryAt } : {}) };
     }
   }
 
-  async function getState(): Promise<DesktopLoginActionResult> {
+  async function getState(source?: AbortSignal): Promise<DesktopLoginActionResult> {
+    const ingress = flowEpoch;
+    const revision = previewRevision;
+    const legacy = boundVersion === 0 && !source;
+    const valid = () => flowEpoch === ingress && previewRevision === revision && acceptsDocument(source);
+    if (!valid()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     expireIfIdle();
-    if (await deps.isProfileHeld()) {
+    let held;
+    try { held = await deps.isProfileHeld(); }
+    catch (error) {
+      if (!valid()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      throw error;
+    }
+    if (!valid()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+    if (held) {
       return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
     if (loginFlowState) {
@@ -614,10 +648,11 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     const expectedEpoch = flowEpoch;
     try {
       const state = await loadProviders(expectedEpoch);
+      if (!valid()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       return { success: true, state: sanitizeLoginState(state)! };
     } catch (error) {
-      if (flowEpoch !== expectedEpoch) {
-        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
+      if (!valid()) {
+        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: legacy && !boundVersion ? sanitizeLoginState(loginFlowState) : null };
       }
       const { code, status, retryAt } = sanitizeCode(error);
       deps.log?.('warn', 'host login state load failed', { stage: 'state', code, status });
@@ -632,11 +667,18 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     return `${base}${LOGIN_CAPTCHA_PAGE_PATH}`;
   }
 
+  function cancelForDocument(source: AbortSignal | undefined, beforeCancel: () => void) {
+    if (!acceptsDocument(source)) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Login changed');
+    beforeCancel();
+    return cancel();
+  }
+
   function cancel(): { cancelled: boolean; sealed?: boolean } {
     if (commitSealedEpoch !== null) {
       deps.log?.('info', 'host login cancel ignored after commit sealed', { stage: 'cancel' });
       return { cancelled: false, sealed: true };
     }
+    leaveCheck = undefined;
     flowEpoch += 1;
     providersFlight = null;
     cancelActiveBrowser();
@@ -646,11 +688,17 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     return { cancelled: true };
   }
 
-  async function dispatchAction(rawAction: unknown): Promise<DesktopLoginActionResult> {
-    if (await deps.isProfileHeld()) {
+  async function dispatchAction(rawAction: unknown, source?: AbortSignal): Promise<DesktopLoginActionResult> {
+    const ingress = flowEpoch;
+    const revision = previewRevision;
+    if (!acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+    const held = await deps.isProfileHeld();
+    if (ingress !== flowEpoch || revision !== previewRevision || !acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+    if (held) {
       return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
     expireIfIdle();
+    if (ingress !== flowEpoch) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     const action = parseDesktopLoginAction(rawAction);
     if (!action) {
       return { success: false, code: 'INVALID_AUTH_ACTION', state: sanitizeLoginState(loginFlowState) };
@@ -661,6 +709,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     }
 
     if (action.type === 'cancel-browser') {
+      if (leaveCheck) clearSecrets();
+      leaveCheck = undefined;
       flowEpoch += 1;
       cancelActiveBrowser();
       if (providerConfig) {
@@ -671,6 +721,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     }
 
     if (action.type === 'back') {
+      leaveCheck = undefined;
       flowEpoch += 1;
       cancelActiveBrowser();
       if (providerConfig) {
@@ -699,6 +750,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
     try {
       if (action.type === 'reset') {
+        previewRevision++;
+        leaveCheck?.invalidate();
         providersFlight = null;
         const state = await loadProviders(actionEpoch, { forceReplace: true });
         return { success: true, state: sanitizeLoginState(state)! };
@@ -749,6 +802,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       }
 
       if (!providerConfig) await loadProviders(actionEpoch);
+      assertFlowCurrent(actionEpoch);
       if (startsBuildRealmFlow && action.type !== 'request-code') pendingAuthRealm = loginRealm;
       if (action.type === 'start-browser' && action.kind === 'social') handledLoginEmail = null;
 
@@ -866,7 +920,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
               codeChallenge,
               state,
             },
-            cancellation.signal,
+            leaveCheck?.source ? AbortSignal.any([cancellation.signal, leaveCheck.source]) : cancellation.signal,
           );
           assertFlowCurrent(actionEpoch);
           if ('error' in callback) {
@@ -900,7 +954,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         const accountToken = pendingAccountToken;
         if (accountToken) {
           const pair = await client.exchangeAccountMembership(accountToken, action.accountId);
-          if (flowEpoch !== actionEpoch) {
+          if (!flowCurrent(actionEpoch)) {
             await endRefusedSession(deps.createAuthClient(loginRealm), pair.accessToken);
             assertFlowCurrent(actionEpoch);
           }
@@ -966,10 +1020,12 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       );
       return { success: true, state: sanitizeLoginState(await acceptOutcome(outcome, actionEpoch, loginRealm))! };
     } catch (error) {
-      if (flowEpoch !== actionEpoch) {
-        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
+      if (!flowCurrent(actionEpoch)) {
+        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       }
       const { code, status, retryAt } = sanitizeCode(error);
+      previewRevision++;
+      leaveCheck?.invalidate();
       deps.log?.('warn', 'host login action failed', { action: action.type, code, status });
       if (FLOW_TERMINAL_ERROR_CODES.has(code)) {
         clearSecrets();
@@ -998,6 +1054,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   function dispose(): void {
     flowEpoch += 1;
+    leaveCheck = undefined;
     providersFlight = null;
     cancelActiveBrowser();
     clearSecrets();
@@ -1009,6 +1066,9 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   return {
     begin,
+    acceptsDocument,
+    cancelForDocument,
+    epoch: () => flowEpoch + previewRevision,
     getState,
     getCaptchaChallengeUrl,
     cancel,

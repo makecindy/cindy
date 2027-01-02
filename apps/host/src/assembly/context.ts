@@ -29,6 +29,7 @@ export interface HostAssemblyCore {
   readonly localDbAdmission: HostTaskWriteAdmissionDeps;
   readonly publish: (event: HostAssemblyEvent) => void;
   readonly profileHoldGeneration: () => number;
+  readonly onNativeOAuthCommitted?: (channel: string) => void;
 }
 
 export interface HostAssemblySources extends HostFamilySources {
@@ -41,6 +42,7 @@ export interface HostAssemblySources extends HostFamilySources {
   readonly localDbAdmission: HostTaskWriteAdmissionDeps;
   readonly profileHoldGeneration: () => number;
   readonly getGhostsIpcService: () => HostGhostsIpcService | null;
+  readonly onNativeOAuthCommitted?: (channel: string) => void;
 }
 
 const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts, cachedServerIconPorts] as const;
@@ -91,6 +93,9 @@ export function createHostAssemblyContext(
     publish: (event) => {
       sources.eventHub.publish(event);
     },
+    onNativeOAuthCommitted: (channel) => {
+      sources.onNativeOAuthCommitted?.(channel);
+    },
   };
   return assembleFamilyPorts(core, sources, [...families, ...inlinePortFamilies]);
 }
@@ -111,4 +116,5 @@ export type HostFamilyAssembly = HostFamilyReplyScope & FamilyPortRegistration &
   readonly nativeOwnerPushChannels?: readonly [NativeOwnerPushChannel, ...NativeOwnerPushChannel[]];
   readonly resultFields: HostIpcResultFields;
   readonly bind: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
+  readonly nativeInternal?: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
 };

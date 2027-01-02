@@ -10,17 +10,20 @@ import { writeRuntimePluginSettings } from '../../../desktop/src/main/maker-host
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/device-link/broadcast-tap.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { Logger } from '../../../desktop/src/main/logger.js';
+import type { HostPluginEvents } from '../plugins/pluginEventsCore.js';
+import type { createHostAssistantReplies } from '../plugins/assistantReplyCore.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 
-type PluginHost = ReturnType<typeof createRuntimePluginHost>;
+type PluginHost = ReturnType<typeof createRuntimePluginHost> & { replyFinished?: ReturnType<typeof createHostAssistantReplies> };
 type RuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 
 export function createHostTaskRuntimePlugins({
-  getMaker, pluginHost, selection, publish, log, readClaudeApiKey,
+  getMaker, pluginHost, events, selection, publish, log, readClaudeApiKey,
 }: {
   getMaker(): Pick<Maker, 'getSession' | 'createSession' | 'closeSession'>;
   pluginHost: PluginHost;
-  selection: Pick<RuntimeSelection, 'readSessionRuntimeProfiles' | 'applyPluginRoute'>;
+  events?: Pick<HostPluginEvents, 'observeSession'>;
+  selection: Pick<RuntimeSelection, 'readSessionRuntimeProfiles' | 'applyPluginRoute' | 'getPendingSwitchIntent'>;
   publish(event: Record<string, unknown>): void;
   log: Pick<Logger, 'info'>;
   readClaudeApiKey?(): string | null;
@@ -34,6 +37,7 @@ export function createHostTaskRuntimePlugins({
   const turnGuard = new AsyncLocalStorage<() => void>();
   const prepare = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles: selection.readSessionRuntimeProfiles,
+    readPendingSelection: sessionId => selection.getPendingSwitchIntent(sessionId),
     isPluginModelRouteAvailableNow: pluginHost.isPluginModelRouteAvailableNow, log, readClaudeApiKey,
     applyRoute(id, route, assertVerdict) {
       const assertTurn = turnGuard.getStore();
@@ -54,6 +58,8 @@ export function createHostTaskRuntimePlugins({
       broadcastGhostMessageRewritten: payload => publish({ type: 'plugin_push', channel: 'ghosts:user-message-rewritten', payload }),
     }),
     forgetSession: runtimePluginControl.forgetSession,
+    observeSession: events?.observeSession,
+    replyFinished: pluginHost.replyFinished,
     composeRuntimeContext: pluginHost.composeGhostRuntimeContext,
     prepareRuntimeTurn(id: string, message: unknown, signal: AbortSignal | undefined, assertTurn: () => void) {
       return turnGuard.run(assertTurn, () => prepare(id, message, signal));

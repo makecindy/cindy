@@ -18,7 +18,10 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
     expect(remove).toContain('if (unconfirmed) {');
     expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(latest)');
-    expect(remove).toContain("await mobileDurableOutbox.update(latest, { cancelRequested: true, state: 'confirming' })");
+    expect(remove).toContain("const cancellation = { cancelRequested: true, state: 'confirming', suspended: false, error: undefined } as const");
+    expect(remove).toContain('await mobileDurableOutbox.update(latest, cancellation)');
+    expect(remove).toContain("error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()");
+    expect(remove).toContain('await mobileDurableOutbox.update(current, cancellation)');
   });
 
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
@@ -53,7 +56,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     const stopButton = source.slice(stopButtonStart, stopButtonEnd);
 
     expect(source).toContain('const sessionSettingsLocked = isRemoteSessionMissing(currentSession);');
-    expect(source).toContain("const remoteRealtimeControlsUnavailable = status !== 'online'");
+    expect(source).toContain("const remoteTransportUnavailable = status !== 'online'");
     expect(source).toContain('const canUseRemoteSessionControls = canUseComposer\n    && !sessionSettingsLocked\n    && !remoteRealtimeControlsUnavailable;');
     expect(source).toContain('const [outboxTransportHold, setOutboxTransportHold] = useState<');
     expect(source).toContain(
@@ -69,7 +72,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(source).not.toContain('autoRecoveringError: isAutoRecoveringRemoteError(connectionError),');
     expect(queueGate).not.toContain('remoteUnavailableReason');
     expect(queueGate).not.toContain('outboxConnectionDispatchBlocked');
-    expect(source).toContain("const remoteRealtimeControlsUnavailable = status !== 'online'");
+    expect(source).toContain("const remoteTransportUnavailable = status !== 'online'");
     const dispatchPresenceStart = source.indexOf('const targetAvailableForDispatch =');
     const dispatchPresenceEnd = source.indexOf(';', dispatchPresenceStart);
     const dispatchPresence = source.slice(dispatchPresenceStart, dispatchPresenceEnd);
@@ -78,10 +81,13 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(dispatchPresence).not.toContain('targetAvailableRef');
     expect(source).toContain('canStop: canStopComposer,');
     expect(source).toContain(
-      'const composerStopDisabled = composerLayout.stop.disabled || !canUseRemoteSessionControls;',
+      'const composerStopDisabled = composerLayout.stop.disabled || remoteStopUnavailable;',
     );
+    expect(source).toContain('const remoteRealtimeControlsUnavailable = remoteTransportUnavailable || !companionEntry.ready;');
+    expect(source).toContain('const hostStopUnavailable = !canUseComposer || sessionSettingsLocked || remoteTransportUnavailable || !companionEntry.stopReady;');
+    expect(source).toContain('remoteStopUnavailable={remoteStopUnavailable}');
     expect(stopButton).toContain('disabled={composerStopDisabled}');
-    expect(stop).toContain('if (remoteStopUnavailable) {');
+    expect(stop).toContain('if (stopHost && hostStopUnavailable) {');
     expect(stop).toContain("'[DEVICE_OFFLINE]'");
     expect(stop).toContain("'[NOT_CONNECTED]'");
     expect(stop).not.toContain('target device unavailable');
@@ -120,11 +126,11 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('latches every connection recovery edge until authoritative sync succeeds', () => {
     const source = readSource(SCREEN);
     const latchStart = source.indexOf('const activeOutboxTransportError = connectionError === null');
-    const latchEnd = source.indexOf("const remoteRealtimeControlsUnavailable = status !== 'online'", latchStart);
+    const latchEnd = source.indexOf("const remoteTransportUnavailable = status !== 'online'", latchStart);
     expect(latchStart).toBeGreaterThan(-1);
     expect(latchEnd).toBeGreaterThan(latchStart);
     const latch = source.slice(latchStart, latchEnd);
-    const syncStart = source.indexOf('const syncSession = useCallback(async');
+    const syncStart = source.indexOf('const syncSession = async');
     const syncCatchStart = source.indexOf('    } catch (err) {', syncStart);
     const syncCatchEnd = source.indexOf('    } finally {', syncCatchStart);
     const syncCatch = source.slice(syncCatchStart, syncCatchEnd);
@@ -410,9 +416,9 @@ describe('mobile optimistic composer while session is not ready', () => {
       expect(deps).toContain(dep);
     }
     expect(screen).toContain('settlingBaseline.queue === inputProjection.pendingQueue');
-    expect(screen).toContain('const settlingRetired = useCallback(');
-    expect(screen).toContain('const next = current.filter((item) => !settlingRetired(item.clientId));');
-    expect(screen).toContain('settlingQueueItems.filter((item) => !settlingRetired(item.clientId)),');
+    expect(screen).toContain('() => new Set([...confirmedUserClientIds, ...inputsThatDidNotDispatch]),');
+    expect(screen).toContain('const next = current.filter((item) => !settledClientIds.has(item.clientId));');
+    expect(screen).toContain('settlingQueueItems.filter((item) => !settledClientIds.has(item.clientId)),');
   });
 
   it('never renders the previous session\'s settling bubbles after an in-place switch', () => {
@@ -429,14 +435,13 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('locks the agent-switch writer, not just the runControlAction callers', () => {
     const screen = readSource(SCREEN);
-    const fnStart = screen.indexOf('const writeSessionAgentSwitchIntent = useCallback(async (');
+    const fnStart = screen.indexOf('const writeSessionAgentSwitchIntent = async (');
     expect(fnStart).toBeGreaterThan(-1);
     const fnEnd = screen.indexOf('const prePlanPermissionModeRef = useRef<string | null>(null);', fnStart);
     expect(fnEnd).toBeGreaterThan(fnStart);
     const fn = screen.slice(fnStart, fnEnd);
     expect(fn).toContain('if (!canUseRemoteSessionControls) return false;');
-    expect(fn).toContain('outboxConnectionDispatchBlocked,');
-    expect(fn).toContain('canUseRemoteSessionControls,');
+    expect(fn).toContain('outboxConnectionDispatchBlocked');
   });
 
   it('binds sticky/locked derived state to the thing it belongs to', () => {
@@ -455,7 +460,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(source).toContain('function isRemoteSessionMissing(row: RemoteSession | null | undefined): boolean {');
     expect(source).toContain('return !row || row.pendingLocalCreation === true;');
     expect(source).toContain('const sessionSettingsLocked = isRemoteSessionMissing(currentSession);');
-    expect(source).toContain('disabled={controlBusy || !canUseRemoteSessionControls}');
+    expect(source).toContain('disabled={!canUseRemoteSessionControls}');
     expect(source).toContain('if (!canUseRemoteSessionControls) return false;\n    setControlBusy(true);');
     expect(source).toContain('outboxConnectionBlockedNow() || isRemoteSessionMissing(row)');
     expect(source).not.toContain('const sessionSettingsLocked = currentSession?.pendingLocalCreation === true;');

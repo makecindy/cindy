@@ -10,7 +10,8 @@ import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
-import type { AgentInputQueuedMessage, QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
+import { isOrcaPeerDeliveryItem, type AgentInputQueuedMessage, type QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
+import type { ControlSteerDetailOutcome } from './agent-input-coordinator.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
@@ -63,7 +64,7 @@ export type HandoffSteerOutcome =
   | { kind: 'steered' }
   | { kind: 'queued'; steerFallbackReason: 'STEER_UNCERTAIN' }
   | { kind: 'rejected'; message: string }
-  | { kind: 'fallback'; steerFallbackReason?: 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' };
+  | { kind: 'fallback'; steerFallbackReason?: 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY'; steerNotInserted?: true };
 
 export async function attemptHandoffSteer(params: {
   delivery?: SessionHandoffDelivery;
@@ -78,6 +79,10 @@ export async function attemptHandoffSteer(params: {
     item: AgentInputQueuedMessage,
     expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
   ) => Promise<'steered' | 'queued' | 'rejected' | 'not-attempted'>;
+  steerControlInputWithOutcome?: (
+    item: AgentInputQueuedMessage,
+    expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
+  ) => Promise<ControlSteerDetailOutcome>;
 }): Promise<HandoffSteerOutcome> {
   if (params.delivery !== 'steer') return { kind: 'fallback' };
   const live = params.getLiveSession();
@@ -103,6 +108,29 @@ export async function attemptHandoffSteer(params: {
   if (current !== live || current.getTurnGeneration?.() !== turnGeneration) {
     return { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' };
   }
+  if (isOrcaPeerDeliveryItem(item) && params.steerControlInputWithOutcome) {
+    const detail = await params.steerControlInputWithOutcome(item, {
+      session: live,
+      turnGeneration,
+      beforeMutation: params.beforeSteer,
+    });
+    if (detail.kind === 'steered') return { kind: 'steered' };
+    if (detail.kind === 'uncertain') return { kind: 'queued', steerFallbackReason: 'STEER_UNCERTAIN' };
+    if (detail.kind === 'rejected') return { kind: 'rejected', message: detail.message };
+    if (detail.kind === 'gone') {
+      return { kind: 'rejected', message: 'Steer target is no longer available.' };
+    }
+    if (detail.reason === 'NO_ACTIVE_TURN') return { kind: 'fallback' };
+    if (detail.reason === 'STEER_UNSUPPORTED') {
+      return { kind: 'fallback', steerFallbackReason: 'STEER_UNSUPPORTED' };
+    }
+    if (detail.reason === 'STEER_NOT_INSERTED') {
+      return { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY', steerNotInserted: true };
+    }
+    return params.getLiveSession()?.isTurnRunning?.() === true
+      ? { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
+      : { kind: 'fallback' };
+  }
   const outcome = await params.steerControlInput(item, {
     session: live,
     turnGeneration,
@@ -113,12 +141,17 @@ export async function attemptHandoffSteer(params: {
   if (outcome === 'rejected') {
     return { kind: 'rejected', message: 'Message was blocked by input screening.' };
   }
+  if (item.expiresAtMs !== undefined && Date.now() >= item.expiresAtMs) return { kind: 'fallback' };
   return params.getLiveSession()?.isTurnRunning?.() === true
     ? { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
     : { kind: 'fallback' };
 }
 
+export const AUTHORIZED_QUIET_SESSION_HANDOFF = Symbol('authorized-quiet-session-handoff');
+
 export interface SessionHandoffSendParams {
+  handoffFirstInput?: true;
+  [AUTHORIZED_QUIET_SESSION_HANDOFF]?: true;
   assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
@@ -170,6 +203,7 @@ export interface SessionHandoffControlDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
     patch: {
       harness?: EngineKind;
       agentDeviceId?: string | null;
@@ -192,7 +226,7 @@ export interface SessionHandoffControlDeps {
     beforeMutation?: () => Promise<void>;
     remotePluginCaller?: SessionControlRemotePluginCaller;
   }): Promise<{ ok: true; result: unknown } | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> }>;
-  listSessionQueue(sessionId: string): Promise<
+  listSessionQueue(sessionId: string, callerSessionId?: string): Promise<
     | { ok: true; messages: unknown[] }
     | { ok: false; errorCode: string; message: string }
   >;
@@ -314,7 +348,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   const senderBotId = plugin ? undefined : optionalBoundedId(sender.botId, 128);
   const senderBotName = senderBotId ? sanitizeSourceName(sender.botName) : undefined;
   const senderGroupId = plugin || senderBotId ? undefined : optionalBoundedId(sender.groupId, 128);
-  const senderGroupName = senderGroupId ? sanitizeSourceName(sender.groupName) : undefined;
+  const senderGroupName = senderGroupId || senderBotId ? sanitizeSourceName(sender.groupName) : undefined;
   return {
     plugin,
     senderPluginId,
@@ -327,6 +361,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
     senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
     senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
     senderReplyUnavailable: !plugin && typeof sender.replyUnavailable === 'boolean' ? sender.replyUnavailable : undefined,
+    senderGroupReplyUnavailable: !plugin && sender.groupReplyUnavailable === true ? true : undefined,
     actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
   };
 }
@@ -423,6 +458,7 @@ export function createSessionHandoffHandler(deps: {
       senderMessageClientId,
       senderPluginName,
       senderReplyUnavailable,
+      senderGroupReplyUnavailable,
       actor,
     } = parseHandoffSender(request.sender, request.requestSource !== undefined);
     const leaseMode = request.taskActionLease === TASK_ACTION_LEASE_VERSION;
@@ -521,11 +557,13 @@ export function createSessionHandoffHandler(deps: {
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
         ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
         ...(senderReplyUnavailable ? { replyUnavailable: true } : {}),
+        ...(senderGroupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
       ...(silent
         ? {
             silent: true,
+            ...(!plugin && !senderBotId && !senderGroupId ? { [AUTHORIZED_QUIET_SESSION_HANDOFF]: true } : {}),
             ...(creation
               ? {
                   quietArchiveOnSilentComplete: {
@@ -730,9 +768,6 @@ async function handleRemoteSessionControlAction(
       if (!parsedPatch.data.providerId?.trim().startsWith('acp-plugin:')) {
         throwIpcError('INVALID_PARAMS', 'harness "acp" requires a plugin engine providerId (acp-plugin:...)');
       }
-      if (parsedPatch.data.fastMode !== undefined && parsedPatch.data.fastMode !== false) {
-        throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-      }
     } else if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
       throwIpcError('INVALID_PARAMS', 'harness requires a target model');
     }
@@ -754,6 +789,7 @@ async function handleRemoteSessionControlAction(
         targetSessionId,
         ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
         beforeMutation,
+        reportUnsupportedPiPermissionMode: true,
         patch: normalizedPatch,
       });
     } catch (error) {
@@ -871,6 +907,7 @@ async function handleRemoteSessionControlAction(
           ...(parsed.senderSessionTitle ? { senderSessionTitle: parsed.senderSessionTitle } : {}),
           ...(parsed.senderMessageClientId ? { senderMessageClientId: parsed.senderMessageClientId } : {}),
           ...(parsed.senderReplyUnavailable ? { replyUnavailable: true } : {}),
+          ...(parsed.senderGroupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
           autoReviewUserText: { kind: 'agent-request', request: requestSource ?? { userText: null } },
         };
     try {
@@ -951,7 +988,7 @@ export function registerSessionHandoffHandlers(
     const request = requireObject(value, 'request');
     if (request.action === 'task-action-capability') return {
       ...SESSION_HANDOFF_CAPABILITY,
-      ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1 } : {}),
+      ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1, ordinaryCreateSparseProfile: 1 } : {}),
       ...(deps.create && deps.supportsPluginEngineCreate ? { ordinaryCreatePluginEngine: 1 } : {}),
       ...(deps.create && deps.supportsModelGroupCreate ? { ordinaryCreateModelGroup: 1 } : {}),
       ...(deps.create && deps.supportsAsyncWorktreeCreate ? { ordinaryCreateAsyncWorktree: 1 } : {}),

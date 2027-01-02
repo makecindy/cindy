@@ -7,6 +7,7 @@ import test from 'node:test';
 import { publishHostEndpoint, readHostEndpoint } from './control.mjs';
 import { createOwnerBoundaryStop } from './agent/owner-boundary.ts';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
+import { assembleHostStop } from './assembly/host-stop.ts';
 import { createHostServer } from './server.mjs';
 
 test('managed stop retains the original endpoint until accepted business work drains', { timeout: 5000 }, async t => {
@@ -20,16 +21,17 @@ test('managed stop retains the original endpoint until accepted business work dr
   const token = 'synthetic-stop-token';
   let withdrawals = 0;
   let completed = false;
+  const hostStop = assembleHostStop(() => {
+    stopped.resolve(finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
+      async handoff() {}, async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {},
+      releaseService() { withdrawals++; withdraw(); },
+    }));
+  }, { once() {} });
   const server = createHostServer({
     token, instanceId,
     async listSessions() { entered.resolve(); await release.promise; completed = true; return []; },
     cancelPendingAuth: waiting.resolve,
-    requestStop() {
-      stopped.resolve(finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
-        async handoff() {}, async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {},
-        releaseService() { withdrawals++; withdraw(); },
-      }));
-    },
+    claimStop: hostStop.claimStop,
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;

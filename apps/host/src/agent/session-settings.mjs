@@ -1,12 +1,20 @@
 import { setSessionEffort, setSessionFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 const appliedSettings = new WeakMap();
+const MODEL_SWITCH_REBUILD_ERROR_CODES = new Set([
+  'CODEX_MODEL_SWITCH_REQUIRES_REBUILD',
+  'CLAUDE_MODEL_SWITCH_REQUIRES_REBUILD',
+]);
+
+function isModelSwitchRebuildError(error) {
+  return Boolean(error && typeof error === 'object' && MODEL_SWITCH_REBUILD_ERROR_CODES.has(error.code));
+}
 
 export function rememberLiveSessionSettings(live, options) {
   appliedSettings.set(live, { ...options, providerId: options.providerId ?? null,
     planModeEnabled: options.planMode });
 }
 
-export async function applyQueuedSessionSettings(live, options, stored) {
+export async function applyQueuedSessionSettings(live, options, stored, control = undefined) {
   const previous = appliedSettings.get(live) ?? stored;
   const desired = { ...options, providerId: options.providerId ?? null };
   const current = { ...previous,
@@ -17,7 +25,24 @@ export async function applyQueuedSessionSettings(live, options, stored) {
   for (const key of ['model', 'providerId', 'permissionMode', 'effort', 'fastMode']) {
     if (desired[key] !== undefined && desired[key] !== current[key]) patch[key] = desired[key];
   }
-  await applyLiveSessionSettings(live, patch, stored);
+  const storedForApply = typeof desired.model === 'string' && desired.model !== stored?.model
+    ? { ...stored, model: desired.model }
+    : stored;
+  const allowRebuild = control?.allowRebuild === true;
+  if (allowRebuild && (typeof patch.model === 'string' || Object.hasOwn(patch, 'providerId'))) {
+    const nextModel = patch.model ?? storedForApply?.model;
+    const nextModelOptions = Object.hasOwn(patch, 'providerId') ? { providerId: patch.providerId } : undefined;
+    if (typeof nextModel === 'string' && await live.requiresModelSwitchRebuild?.(nextModel, nextModelOptions)) {
+      return 'rebuild-required';
+    }
+  }
+  try {
+    await applyLiveSessionSettings(live, patch, storedForApply);
+  } catch (error) {
+    if (allowRebuild && isModelSwitchRebuildError(error)) return 'rebuild-required';
+    throw error;
+  }
+  return 'applied';
 }
 
 export async function applyLiveSessionSettings(live, patch, stored) {

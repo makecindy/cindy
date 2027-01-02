@@ -1,4 +1,9 @@
-import type { ProviderShareMemberBudget, ProviderShareBudgetStatus } from '../../shared/providerShareBudget.js';
+import type {
+  ProviderShareBudgetStatus,
+  ProviderShareMemberBudget,
+  ProviderShareMemberTokenLimit,
+  ProviderShareMemberTokenLimitStatus,
+} from '../../shared/providerShareBudget.js';
 import { unifiedModelKeyId } from '@cindy/model-providers';
 
 export interface MemberTokenSnapshot {
@@ -30,4 +35,34 @@ export function memberBudgetStatus(snapshot: MemberTokenSnapshot, policy: Provid
     windowStart: snapshot.windowStart, windowEnd: snapshot.windowEnd, nextWindowAt: snapshot.nextWindowAt,
     totalTokens: total, modelUsage: valid ? [...models].map(([model, tokens]) => ({ model, tokens })) : [],
     rules, recommendedModel: policy.recommendedModel };
+}
+export function memberTokenLimitStatus(
+  snapshot: MemberTokenSnapshot,
+  policy: ProviderShareMemberTokenLimit | null,
+): ProviderShareMemberTokenLimitStatus {
+  let valid = snapshot.available;
+  let sum = 0;
+  for (const row of snapshot.models) {
+    if (!row.model || !Number.isSafeInteger(row.tokens) || row.tokens < 0) {
+      valid = false;
+      continue;
+    }
+    sum += row.tokens;
+    if (!Number.isSafeInteger(sum)) valid = false;
+  }
+  const usedTokens = valid ? sum : null;
+  const enabled = policy?.enabled === true;
+  const limitTokens = policy ? policy.maxTokens : null;
+  const wouldBlock = limitTokens !== null && (usedTokens === null || usedTokens >= limitTokens);
+  return {
+    state: usedTokens === null ? 'unavailable' : usedTokens === 0 ? 'empty' : 'recorded',
+    enabled,
+    windowStart: snapshot.windowStart,
+    windowEnd: snapshot.windowEnd,
+    nextWindowAt: snapshot.nextWindowAt,
+    usedTokens,
+    limitTokens,
+    wouldBlock,
+    blocked: enabled && wouldBlock,
+  };
 }

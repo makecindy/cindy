@@ -3,9 +3,9 @@ import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, companionRoom: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
+const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, companionRoom: vi.fn(), companionClearBoundary: vi.fn(), history: vi.fn(), media: vi.fn(), readGate: null as Promise<void> | null, disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
-  read: async (key: string) => h.disk.get(key) ?? null,
+  read: async (key: string) => { if (h.readGate) await h.readGate; return h.disk.get(key) ?? null; },
   write: async (key: string, value: string) => { h.disk.set(key, value); },
   remove: async (key: string) => { h.disk.delete(key); }, files: async () => [...h.disk.keys()],
 }) }));
@@ -22,11 +22,12 @@ vi.mock('expo-router', async () => {
 vi.mock('@/chat/useChatServer', async () => {
   const { useMemo } = await import('react');
   return { useChatClient: () => useMemo(() => ({ owner: h.owner, enabled: true, current: () => h.current,
-    client: { companionRoom: h.companionRoom, history: h.history, media: h.media } }), [h.owner]) };
+    client: { companionRoom: h.companionRoom, companionClearBoundary: h.companionClearBoundary, history: h.history, media: h.media } }), [h.owner]) };
 });
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { peekCloudConversation } from '@/chat/cloudConversationCache';
+import { MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES, cacheCloudConversation, peekCloudConversation, readCloudConversation } from '@/chat/cloudConversationCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { useCloudCompanionRoom } from '@/chat/useCloudCompanionRoom';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -40,7 +41,7 @@ const render = () => act(async () => root.render(createElement(Probe)));
 beforeEach(async () => {
   setMobileAuthOwner(null); peekCloudConversation('actor'); await clearHistoryDisk(); setMobileAuthOwner('owner');
   vi.resetAllMocks(); h.owner = 'owner:1:global'; h.current = true; h.appStateListeners.clear();
-  h.companionRoom.mockResolvedValue(ROOM); h.history.mockResolvedValue({ messages: [], before: null });
+  h.companionRoom.mockResolvedValue(ROOM); h.companionClearBoundary.mockResolvedValue(null); h.history.mockResolvedValue({ messages: [], before: null });
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
@@ -159,6 +160,31 @@ it.each(['success', 'failure'] as const)('releases stale pagination after a fail
   expect(result.before).toBeNull();
 });
 
+it.each(['offline', 'revoked', 'updated'])('handles a late disk read after cloud conversation eviction when %s', async outcome => {
+  const message = { id: 'saved', seq: '1', authorId: 'actor', author: { name: 'Writer', kind: 'bot' }, content: [{ type: 'text', text: 'Saved reply' }] };
+  h.history.mockResolvedValueOnce({ messages: [message], before: null });
+  await render();
+  await act(async () => root.unmount());
+  root = createRoot(document.createElement('div'));
+  for (let i = 0; i < MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES; i++) {
+    await cacheCloudConversation(`other-${i}`, { roomId: `room-${i}`, messages: [], before: null });
+  }
+  expect(peekCloudConversation('actor')).toBeNull();
+  const fresh = { ...message, id: 'fresh', seq: '2' };
+  if (outcome === 'updated') h.history.mockResolvedValueOnce({ messages: [fresh], before: null });
+  else h.companionRoom.mockRejectedValueOnce(outcome === 'revoked' ? { status: 403 } : new Error('NETWORK_ERROR'));
+  let release!: () => void;
+  h.readGate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await render();
+  } finally {
+    h.readGate = null;
+    await act(async () => { release(); });
+  }
+  expect(result.status).toBe(outcome === 'revoked' ? 'error' : 'ready');
+  expect(result.messages).toEqual(outcome === 'revoked' ? [] : [outcome === 'updated' ? fresh : message]);
+});
+
 it('restores a saved cloud transcript across remount and process-cache loss, then purges revoked access', async () => {
   const message = { id: 'message', seq: '1', authorId: 'actor', author: { name: 'Writer', kind: 'bot' }, content: [{ type: 'text', text: 'Saved reply' }] };
   h.history.mockResolvedValue({ messages: [message], before: null });
@@ -171,4 +197,93 @@ it('restores a saved cloud transcript across remount and process-cache loss, the
   h.history.mockRejectedValue({ status: 403 });
   await act(async () => result.reload());
   expect(result.messages).toEqual([]); expect(peekCloudConversation('actor')).toBeNull();
+});
+
+it('filters pre-clear cloud messages on reload and loadOlder, clamps before, and persists clearedAtMs', async () => {
+  const clearAt = Date.parse('2026-08-10T00:10:00Z');
+  const msg = (id: string, seq: string, createdAt: string) => ({
+    id,
+    seq,
+    createdAt,
+    authorId: 'actor',
+    content: [{ type: 'text', text: id }],
+  });
+  h.companionClearBoundary.mockResolvedValueOnce(clearAt);
+  h.history.mockResolvedValueOnce({
+    messages: [
+      msg('m3', '3', '2026-08-10T00:20:00Z'),
+      msg('m2', '2', '2026-08-10T00:15:00Z'),
+    ],
+    before: '2',
+    historyRevision: 'A',
+  });
+  await render();
+  expect(result.messages.map(m => m.id)).toEqual(['m3', 'm2']);
+  expect(result.before).toBe('2');
+  expect(peekCloudConversation('actor')?.clearedAtMs).toBe(clearAt);
+
+  h.history.mockResolvedValueOnce({
+    messages: [
+      msg('m1', '1', '2026-08-10T00:12:00Z'),
+      msg('m0', '0', '2026-08-10T00:10:00Z'),
+    ],
+    before: '0',
+    historyRevision: 'A',
+  });
+  await act(async () => { await result.loadOlder(); });
+  expect(result.messages.map(m => m.id)).toEqual(['m3', 'm2', 'm1']);
+  expect(result.before).toBeNull();
+
+  const laterClear = Date.parse('2026-08-10T00:16:00Z');
+  h.companionClearBoundary.mockResolvedValueOnce(laterClear);
+  h.history.mockResolvedValueOnce({
+    messages: [msg('m4', '4', '2026-08-10T00:25:00Z')],
+    before: '4',
+    historyRevision: 'A',
+  });
+  await act(async () => { await result.reload(); });
+  expect(result.messages.map(m => m.id)).toEqual(['m4', 'm3']);
+  expect(result.before).toBeNull();
+  expect(peekCloudConversation('actor')?.clearedAtMs).toBe(laterClear);
+});
+
+it('retains the mounted cloud companion cache under memory pressure while evicting idle companions and reloading from disk', async () => {
+  await cacheCloudConversation('idle-actor', {
+    roomId: '00000000-0000-4000-8000-0000000000cc',
+    before: null,
+    messages: [{
+      id: 'idle-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' } as never,
+      content: [{ type: 'text', text: 'idle message' } as never],
+      createdAt: '2026-08-10T00:00:00Z',
+    } as never],
+  });
+  h.history.mockResolvedValue({
+    messages: [{
+      id: 'active-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' },
+      content: [{ type: 'text', text: 'active message' }],
+      createdAt: '2026-08-10T00:01:00Z',
+    }],
+    before: null,
+  });
+
+  await render();
+  expect(result.status).toBe('ready');
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+
+  runMemoryPressureReleasers();
+
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')).toBeNull();
+  expect(result.messages.map(m => m.id)).toEqual(['active-1']);
+
+  const reloaded = await readCloudConversation('idle-actor');
+  expect(reloaded?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+  expect(reloaded?.messages.map(m => m.id)).toEqual(['idle-1']);
 });

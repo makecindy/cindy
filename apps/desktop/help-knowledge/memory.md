@@ -41,7 +41,8 @@ Memory lets the agents carry context across your conversations — facts about y
 - **Read N memories** — a collapsed grey line that appears under a reply when that turn read saved memories; click it to expand the titles and scopes.
 - Click a saved or read memory item to **open it right inside the conversation** — view the full content, edit it, or delete it without leaving the session (on local desktop sessions, you can also jump straight to **Saved Memories**).
 - This works on **this computer**, across **your own linked computers (remote control)**, and in the **mobile app**, reading and updating the memory stored on the computer running that session. If that computer runs an older version of Cindy, the panel prompts you to update it.
-- In a **shared session** (as a guest), memory notes are shown as plain text and cannot be opened; account-level "About you" memory titles are stripped from shared conversations, and guest turns require the account holder's confirmation before accessing memory tools.
+- In a **shared session**, guests see memory notes as plain text and cannot open them. Cindy hides the titles of account-level "About you" memories.
+- Guests use the permission mode the host selected for the task, including **Full access**. Cindy memory tools still require the host's confirmation. If the engine cannot request that confirmation in the selected mode, those tools are unavailable during the guest's turn.
 
 **Clearing memories:**
 

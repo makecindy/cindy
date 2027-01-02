@@ -286,14 +286,14 @@ describe('MCP Apps over the existing remote bridge', () => {
     for (const target of [f.base, url]) {
       const unbound = await fetch(target, { method: 'POST', headers: localHeaders, body: JSON.stringify(initialize) });
       expect(unbound.status).toBe(401);
-      expect(await unbound.text()).toBe('MCP App server requires a bound Session');
+      expect(await unbound.text()).toBe('Interactive view server requires a bound Session');
     }
     await vi.waitFor(() => {
       const records = readdirSync(logDir).filter(file => /^main-.*\.log$/.test(file))
         .flatMap(file => readFileSync(join(logDir, file), 'utf8').split('\n'))
         .filter(line => line.includes('[mcp-app-binding]'));
       expect(records.map(line => line.slice(line.indexOf('[WARN')))).toEqual([false, true].map(hasInstanceQuery =>
-        '[WARN ] [mcp-app-binding] rejected MCP App request without a bound Session ' +
+        '[WARN ] [mcp-app-binding] rejected Interactive view request without a bound Session ' +
         JSON.stringify({ reason: 'missing_session', hasSessionQuery: false, hasInstanceQuery })));
     });
     await bridge!.withDiscoveryContext(context, async () => {

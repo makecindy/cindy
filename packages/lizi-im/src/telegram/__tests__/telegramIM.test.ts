@@ -1,3 +1,4 @@
+import { movieFixture } from '../../__tests__/movieFixture.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IMCardActionEvent, IMHost, IMMessageEvent } from '../../types.js';
 import { TelegramApiError, type TelegramApiClient, type TgMessage, type TgUpdate } from '../api.js';
-import { encodeCallbackData, encodeMessageId } from '../codec.js';
+import { decodeMessageId, encodeCallbackData, encodeMessageId } from '../codec.js';
 import { TelegramIM, type TelegramBehaviorConfig, type TelegramGroupWindowEntry } from '../index.js';
+import { stripTelegramHtmlTags } from '../markdown.js';
 import { PROCESSING_REACTION_POOL } from '../reactionPool.js';
 import { setTransportTextResolver } from '../../transportText.js';
 
@@ -51,8 +53,13 @@ function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): 
       nextCallFailure = { method, err };
     },
     fileUrl: (p) => `https://files.local/${p}`,
-    async callForm(method) {
-      api.calls.push({ method, params: {} });
+    async callForm(method, form) {
+      api.calls.push({ method, params: Object.fromEntries(form.entries()) });
+      if (nextCallFailure?.method === method) {
+        const { err } = nextCallFailure;
+        nextCallFailure = null;
+        throw err;
+      }
       sentSeq += 1;
       return { message_id: sentSeq, chat: { id: -100, type: 'supergroup' }, date: 1 } as never;
     },
@@ -219,6 +226,108 @@ async function connect(): Promise<void> {
   const handler = ctx.handlers.get('telegramBot:set-config')!;
   await handler({ token: '999:secret-token-abcdefghijk', ownerUserId: OWNER_ID });
 }
+
+describe('Telegram media acknowledgement', () => {
+  function media(id: number, forwarded = false): TgUpdate {
+    const update = privateMessage('', 111, id);
+    const message = update.message!;
+    delete message.text;
+    message.photo = [{ file_id: 'f' + id, file_unique_id: 'u' + id, width: 10, height: 10 }];
+    if (forwarded) {
+      message.forward_origin = {
+        type: 'channel', date: nowSec(), chat: { id: -100888, type: 'channel', title: 'Daily' }, message_id: id,
+      };
+    } else message.media_group_id = 'series';
+    return update;
+  }
+
+  function server(client: FakeApi, pending: TgUpdate[], botId = BOT.id) {
+    const offsets: number[] = [];
+    const call = client.call.bind(client);
+    client.call = (async (method, params = {}, signal) => {
+      if (method === 'getMe') return { ...BOT, id: botId };
+      if (method !== 'getUpdates') return call(method, params, signal);
+      const offset = Number(params.offset);
+      offsets.push(offset);
+      while (pending.length && pending[0]!.update_id < offset) pending.shift();
+      if (pending.length && offsets.length <= 40) return pending.slice(0, 100);
+      return call(method, params, signal);
+    }) as typeof client.call;
+    return offsets;
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['online', 'restart', 'forward'])('retains media until flush and acknowledges it once: %s', async kind => {
+    const pending = [media(51, kind === 'forward')];
+    const offsets = server(api, pending);
+    const events: IMMessageEvent[] = [];
+    im.onMessage(e => events.push(e));
+    await connect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(pending).toHaveLength(1);
+    expect(offsets.length).toBeLessThanOrEqual(5);
+    pending.push(media(52, kind === 'forward'));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(pending).toHaveLength(2);
+    expect(events).toHaveLength(0);
+    if (kind !== 'online') {
+      await im.dispose();
+      api = createFakeApi();
+      server(api, pending);
+      im = new TelegramIM(ctx.host, { apiFactory: () => api });
+      im.onMessage(e => events.push(e));
+      await im.init();
+    }
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.attachments.length + events[0]!.unsupported.length).toBe(2);
+    expect(pending).toHaveLength(0);
+    expect(ctx.secrets.get('telegram-updates-offset')).toBe('999:53');
+    await im.dispose();
+    api = createFakeApi();
+    const resumed = server(api, pending);
+    im = new TelegramIM(ctx.host, { apiFactory: () => api });
+    await im.init();
+    expect(resumed[0]).toBe(53);
+  });
+
+  it('dispatches another chat while an album is pending and isolates the next bot', async () => {
+    const pending = [media(61)];
+    server(api, pending);
+    stubImageStore(ctx.host);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const call = api.call.bind(api);
+    const downloading = vi.fn();
+    api.call = (async (method, params, signal) => {
+      if (method === 'getFile') {
+        downloading();
+        await gate;
+      }
+      return call(method, params, signal);
+    }) as typeof api.call;
+    const events: IMMessageEvent[] = [];
+    im.onMessage(e => events.push(e));
+    await connect();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(downloading).toHaveBeenCalledOnce();
+    pending.push(groupMessage({ text: 'other', fromId: 111, mentionBot: true, messageId: 62 }));
+    await vi.advanceTimersByTimeAsync(350);
+    expect(events.map(e => e.text)).toEqual(['other']);
+    expect(pending).toHaveLength(2);
+    api = createFakeApi();
+    const offsets = server(api, [privateMessage('new', 111, 3)], 888);
+    await im.setConfig({ token: '888:another-token-abcdefghijk', ownerUserId: OWNER_ID });
+    release();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(offsets[0]).toBe(0);
+    expect(ctx.secrets.get('telegram-updates-offset')).toBe('888:4');
+    expect(events.map(e => e.text)).toEqual(['other', 'new']);
+    expect(pending).toHaveLength(2);
+  });
+});
 
 describe('TelegramIM', () => {
   it('rejects a bot with an existing webhook instead of polling forever', async () => {
@@ -685,6 +794,129 @@ describe('TelegramIM', () => {
     expect(sent.params.message_thread_id).toBe(77);
   });
 
+  describe('同群并发轮次的引用归属', () => {
+    type QuoteMode = TelegramBehaviorConfig['replyQuoteGroup'];
+    const LONG_ANSWER = 'Q'.repeat(4_500);
+
+    async function twoAskers(
+      opts: { quote?: QuoteMode; rich?: boolean; threadId?: number } = {},
+    ): Promise<string> {
+      await im.dispose();
+      im = new TelegramIM(ctx.host, {
+        apiFactory: () => api,
+        behavior: () => ({
+          emojiReactions: 'off',
+          replyQuoteGroup: opts.quote ?? 'first',
+          replyQuoteDm: 'off',
+        }),
+      });
+      im.registerIpc();
+      const events: IMMessageEvent[] = [];
+      im.onMessage((e) => events.push(e));
+      if (opts.rich !== true) {
+        const originalCall = api.call.bind(api);
+        api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+          if (method === 'sendRichMessage') throw new TelegramApiError(method, 404, 'Not Found');
+          return originalCall(method, params, signal);
+        }) as FakeApi['call'];
+      }
+      await connect();
+      const thread = opts.threadId === undefined ? {} : { threadId: opts.threadId };
+      api.pushUpdates([
+        groupMessage({ text: 'A 问', fromId: 111, messageId: 60, mentionBot: true, ...thread }),
+        groupMessage({ text: 'B 问', fromId: 222, messageId: 61, mentionBot: true, ...thread }),
+      ]);
+      await vi.waitFor(() => expect(events).toHaveLength(2));
+      expect(events[1].senderId).toBe(events[0].senderId);
+      return events[0].senderId;
+    }
+
+    it.each([
+      { quote: 'first' as const, threadId: undefined, expected: [60, 60, undefined, 61] },
+      { quote: 'first' as const, threadId: 77, expected: [60, 60, undefined, 61] },
+      { quote: 'all' as const, threadId: undefined, expected: [60, 60, 60, 61] },
+      { quote: 'off' as const, threadId: undefined, expected: [undefined, undefined, undefined, undefined] },
+    ])(
+      '有进度的多段 HTML 终稿只用本轮引用($quote 档, 话题 $threadId)',
+      async ({ quote, threadId, expected }) => {
+        const lane = await twoAskers({ quote, ...(threadId === undefined ? {} : { threadId }) });
+        const mark = api.calls.length;
+        const turnA = im.beginOutboundTurn(lane);
+        const a = await im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+        const turnB = im.beginOutboundTurn(lane);
+        await a.finalize(LONG_ANSWER);
+        const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+        expect(groupQuotedSince(mark)).toEqual(expected);
+        b.close();
+      },
+    );
+
+    it.each([
+      { quote: 'first' as const, expected: [60, undefined, 61] },
+      { quote: 'all' as const, expected: [60, 60, 61] },
+    ])('没有进度的多段 HTML 终稿同样挂回本轮($quote 档)', async ({ quote, expected }) => {
+      const lane = await twoAskers({ quote });
+      const mark = api.calls.length;
+      const a = await im.startStreamingText(lane, undefined, { turn: im.beginOutboundTurn(lane) });
+      const turnB = im.beginOutboundTurn(lane);
+      await a.finalize(LONG_ANSWER);
+      const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+      expect(groupQuotedSince(mark)).toEqual(expected);
+      b.close();
+    });
+
+    it.each(['first', 'all'] as const)(
+      '无归属的独立流式与主动消息不借用活动轮次的引用(%s 档)',
+      async (quote) => {
+        const lane = await twoAskers({ quote });
+        const mark = api.calls.length;
+        const turnA = im.beginOutboundTurn(lane);
+        const stray = await im.startStreamingText(lane);
+        await stray.finalize(LONG_ANSWER);
+        await im.sendOutboundMarkdown(lane, '主动消息');
+        const a = await im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+        expect(groupQuotedSince(mark)).toEqual([undefined, undefined, undefined, 60]);
+        a.close();
+      },
+    );
+
+    it('另一轮先开始时, 迟到的首条进度仍挂回本轮', async () => {
+      const lane = await twoAskers();
+      const mark = api.calls.length;
+      const turnA = im.beginOutboundTurn(lane);
+      const turnB = im.beginOutboundTurn(lane);
+      const a = await im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+      const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+      expect(groupQuotedSince(mark)).toEqual([60, 61]);
+      a.close();
+      b.close();
+    });
+
+    it.each([true, false])('不带轮次令牌的流式终稿也不借用后来的轮次(Rich 可用=%s)', async (rich) => {
+      const lane = await twoAskers({ rich });
+      const mark = api.calls.length;
+      const a = await im.startStreamingText(lane);
+      const turnB = im.beginOutboundTurn(lane);
+      await a.finalize('A 的答案');
+      const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+      expect(groupQuotedSince(mark)).toEqual([60, 61]);
+      b.close();
+    });
+
+    it('本轮引用已用掉时, HTML 终稿既不重挂也不借用另一轮', async () => {
+      const lane = await twoAskers();
+      const turnA = im.beginOutboundTurn(lane);
+      await im.sendText(lane, 'A 的提示');
+      const mark = api.calls.length;
+      const turnB = im.beginOutboundTurn(lane);
+      const a = await im.startStreamingText(lane, undefined, { turn: turnA });
+      await a.finalize('A 的答案');
+      const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+      expect(groupQuotedSince(mark)).toEqual([undefined, 61]);
+      b.close();
+    });
+  });
+
   it('群触发后的首条出站回挂触发消息(reply), 后续不重复回挂', async () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
@@ -762,6 +994,135 @@ describe('TelegramIM', () => {
     expect(answer.params.reply_parameters).toEqual({
       message_id: 70,
       allow_sending_without_reply: true,
+    });
+  });
+
+  describe('授权卡片完整、原样显示命令', () => {
+    const cardSpec = (full: string) => {
+      const text = `${full.slice(0, 800)}…`;
+      return {
+        title: 'Approve',
+        body: `**Params**\n\`\`\`\n${text}\n\`\`\``,
+        buttons: [{ id: 'allow', label: 'Allow' }],
+        verbatim: { text, full },
+      };
+    };
+    const sends = () => api.calls.filter((c) => /^send(Message|Document)$/.test(c.method));
+    const connectQuietly = async () => {
+      await connect();
+      api.calls.length = 0;
+    };
+
+    it.each([
+      ['g/-100200/77', { deliverToOwnerDm: true, ownerDmNote: 'From group' }, { chat_id: OWNER_ID }],
+      ['g/-100200/77', undefined, { chat_id: '-100200', message_thread_id: 77 }],
+      [OWNER_ID, undefined, { chat_id: OWNER_ID }],
+    ])('先把完整命令发给卡片的收件人 %#', async (lane, opts, target) => {
+      await connectQuietly();
+      const full = `echo "\`\`\`" **a** ${'x'.repeat(1500)} <end>`;
+      const { messageId } = await im.sendInteractiveCard(lane, cardSpec(full), opts);
+      expect(sends()).toHaveLength(2);
+      const [complete, card] = sends();
+      expect(complete.params).toMatchObject(target);
+      expect(complete.params.reply_markup).toBeUndefined();
+      expect(stripTelegramHtmlTags(String(complete.params.text)).endsWith(`Params\n${full}`)).toBe(true);
+      expect(card.params).toMatchObject({ ...target, reply_markup: { inline_keyboard: [[{ text: 'Allow' }]] } });
+      expect(card.params.text).toContain('…');
+      expect(decodeMessageId(messageId).chatId).toBe(target.chat_id);
+    });
+
+    it('一条消息放不下时发文件', async () => {
+      await connectQuietly();
+      const full = `cat <<E\n${'**a** `b`\n'.repeat(900)}\`\`\`\nE`;
+      await im.sendInteractiveCard('g/-100200/77', cardSpec(full), { deliverToOwnerDm: true });
+      expect(sends().map((c) => [c.method, c.params.chat_id])).toEqual([
+        ['sendDocument', OWNER_ID], ['sendMessage', OWNER_ID],
+      ]);
+      expect(await (sends()[0].params.document as File).text()).toBe(full);
+    });
+
+    it.each([
+      ['call', 1500],
+      ['callForm', 9000],
+    ] as const)('两个超长授权交错发送时, 每张卡片都回复自己的完整命令 %s', async (method, length) => {
+      await connectQuietly();
+      const posted = new Map<number, Record<string, unknown>>();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      for (const name of ['call', 'callForm'] as const) {
+        const post = api[name].bind(api) as (...args: unknown[]) => Promise<TgMessage>;
+        vi.spyOn(api, name).mockImplementation((async (...args: unknown[]) => {
+          const sent = await post(...args);
+          if (!/^send(Message|Document)$/.test(String(args[0]))) return sent;
+          posted.set(sent.message_id, args[1] instanceof FormData ? Object.fromEntries(args[1].entries()) : args[1] as Record<string, unknown>);
+          if (name === method && posted.size === 1) await held;
+          return sent;
+        }) as never);
+      }
+      const send = (name: string) => im.sendInteractiveCard('g/-100200/77', {
+        ...cardSpec('x'.repeat(length) + name), title: name,
+      }, { deliverToOwnerDm: true });
+      const first = send('A');
+      await send('B');
+      release();
+      await first;
+      const cards = [...posted.values()].filter((params) => params.reply_markup);
+      expect(cards.map((params) => String(params.text).slice(0, 8))).toEqual(['<b>B</b>', '<b>A</b>']);
+      for (const [card, name] of [[cards[0], 'B'], [cards[1], 'A']] as const) {
+        const { message_id: id } = card.reply_parameters as { message_id: number };
+        const complete = posted.get(id)!;
+        const text = complete.document ? await (complete.document as File).text() : stripTelegramHtmlTags(String(complete.text));
+        expect(text.endsWith(`x${name}`)).toBe(true);
+      }
+    });
+
+    it('拿不到完整命令的消息编号时不发卡片', async () => {
+      await connectQuietly();
+      vi.spyOn(api, 'callForm').mockResolvedValueOnce({ chat: { id: 111 } } as never);
+      await expect(im.sendInteractiveCard(OWNER_ID, cardSpec('x'.repeat(9000)))).rejects.toThrow();
+      expect(sends()).toEqual([]);
+    });
+
+    it.each([
+      ['sendMessage', 1500],
+      ['sendDocument', 9000],
+    ])('%s 没发出去时不发卡片', async (method, length) => {
+      await connectQuietly();
+      api.failNextCall(method, new Error('send failed'));
+      await expect(im.sendInteractiveCard(OWNER_ID, cardSpec('x'.repeat(length)))).rejects.toThrow('send failed');
+      expect(sends()).toHaveLength(1);
+    });
+
+    it.each([
+      ['g/-100200/77', { deliverToOwnerDm: true }],
+      [OWNER_ID, undefined],
+    ])('准备发卡片时所属用户换了, 就不再发给原来的用户 %#', async (lane, opts) => {
+      await connectQuietly();
+      const sending = im.sendInteractiveCard(lane, {
+        ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+      }, opts);
+      const rebound = im.setConfig({ ownerUserId: '200' });
+      await expect(sending).rejects.toMatchObject({ code: 'CALLER_CHANGED' });
+      await rebound;
+      expect(sends().filter((c) => c.params.reply_markup)).toEqual([]);
+    });
+
+    it('字符转义后卡片放不下时也发完整命令', async () => {
+      await connectQuietly();
+      const command = '&'.repeat(800);
+      await im.sendInteractiveCard(OWNER_ID, {
+        ...cardSpec(command), body: `\`\`\`\n${command}\n\`\`\``, verbatim: { text: command, full: command },
+      });
+      expect(await (sends()[0].params.document as File).text()).toBe(command);
+      expect(sends()).toHaveLength(2);
+    });
+
+    it('命令能完整显示时只发卡片', async () => {
+      await connectQuietly();
+      await im.sendInteractiveCard(OWNER_ID, {
+        ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+      });
+      expect(sends()).toHaveLength(1);
     });
   });
 
@@ -1569,6 +1930,64 @@ describe('TelegramIM', () => {
     expect((richFinal?.params.rich_message as { markdown?: string }).markdown).toContain('完整的最终答案');
   });
 
+  it('进度编辑被限流: 冷却期不重发、只补最新帧, 终稿不等进度冷却', async () => {
+    await connect();
+    const originalCall = api.call.bind(api);
+    const edits: string[] = [];
+    let limited = true;
+    api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+      if (method === 'editMessageText') {
+        edits.push(String(params?.text));
+        if (limited) throw new TelegramApiError(method, 429, 'Too Many Requests: retry after 22', 22);
+      }
+      return originalCall(method, params, signal);
+    }) as FakeApi['call'];
+    const finals = (): number => api.calls.filter((c) => c.method === 'sendRichMessage').length;
+
+    const handle = await im.startStreamingText(OWNER_ID, '首帧');
+    vi.useFakeTimers();
+    try {
+      handle.replace('第 1 帧');
+      await vi.advanceTimersByTimeAsync(1_500);
+      handle.replace('第 2 帧');
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(edits).toEqual(['第 1 帧']);
+      handle.replace('第 3 帧');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(edits).toEqual(['第 1 帧', '第 3 帧']);
+
+      limited = false;
+      await handle.finalize('最终答案');
+      expect(finals()).toBe(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(edits).toHaveLength(2);
+      expect(finals()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('首条进度发送被限流: 流式句柄照常可用, 冷却后以最新帧新发一条', async () => {
+    await connect();
+    api.failNextCall('sendMessage', new TelegramApiError('sendMessage', 429, 'Too Many Requests', 22));
+    const before = api.calls.length;
+    const texts = (): unknown[] =>
+      api.calls.slice(before).filter((c) => c.method === 'sendMessage').map((c) => c.params.text);
+    vi.useFakeTimers();
+    try {
+      const handle = await im.startStreamingText(OWNER_ID, '首帧');
+      handle.replace('最新帧');
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(texts()).toEqual(['首帧']);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(texts()).toEqual(['首帧', '最新帧']);
+      expect(handle.messageId).not.toBe('');
+      handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('Rich 不可用时, HTML 新消息承载终稿并撤掉过程消息', async () => {
     await connect();
     const originalCall = api.call.bind(api);
@@ -1949,6 +2368,212 @@ describe('TelegramIM', () => {
     expect(answer).toBeDefined();
     expect((answer!.params.reply_parameters as { message_id: number } | undefined)?.message_id)
       .toBe(80);
+  });
+
+  describe('首帧被限流后的引用归属', () => {
+    const flood = () => new TelegramApiError('sendMessage', 429, 'Too Many Requests', 22);
+
+    async function twoAskers(): Promise<string> {
+      await im.dispose();
+      im = new TelegramIM(ctx.host, {
+        apiFactory: () => api,
+        behavior: () => ({ emojiReactions: 'off', replyQuoteGroup: 'first', replyQuoteDm: 'off' }),
+      });
+      im.registerIpc();
+      const events: IMMessageEvent[] = [];
+      im.onMessage((e) => events.push(e));
+      await connect();
+      api.pushUpdates([
+        groupMessage({ text: 'A 问', fromId: 222, messageId: 60, mentionBot: true }),
+        groupMessage({ text: 'B 问', fromId: 333, messageId: 61, mentionBot: true }),
+      ]);
+      await vi.waitFor(() => expect(events).toHaveLength(2));
+      expect(events[1].senderId).toBe(events[0].senderId);
+      return events[0].senderId;
+    }
+
+    const quotedSince = (from: number): Array<[string, number | undefined]> =>
+      api.calls
+        .slice(from)
+        .filter((c) => c.method === 'sendMessage' || c.method === 'sendRichMessage')
+        .map((c) => [
+          c.method,
+          (c.params.reply_parameters as { message_id?: number } | undefined)?.message_id,
+        ]);
+
+    it('另一轮已开始: 重发仍引用原轮, 也不消耗另一轮的引用', async () => {
+      const lane = await twoAskers();
+      const mark = api.calls.length;
+      vi.useFakeTimers();
+      try {
+        const turnA = im.beginOutboundTurn(lane);
+        api.failNextCall('sendMessage', flood());
+        const startingA = im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+        await vi.advanceTimersByTimeAsync(0);
+        const turnB = im.beginOutboundTurn(lane);
+        await vi.advanceTimersByTimeAsync(22_000);
+        const a = await startingA;
+        const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+        expect(quotedSince(mark).map(([, id]) => id)).toEqual([60, 60, 61]);
+        a.close();
+        b.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([true, false])(
+      '冷却期直接发终稿(Rich 可用=%s): 引用原轮, 另一轮照常领到自己的引用',
+      async (richAvailable) => {
+        const lane = await twoAskers();
+        if (!richAvailable) {
+          const originalCall = api.call.bind(api);
+          api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+            if (method === 'sendRichMessage') throw new TelegramApiError(method, 404, 'Not Found');
+            return originalCall(method, params, signal);
+          }) as FakeApi['call'];
+        }
+        const finalMethod = richAvailable ? 'sendRichMessage' : 'sendMessage';
+        const mark = api.calls.length;
+        const turnA = im.beginOutboundTurn(lane);
+        api.failNextCall('sendMessage', flood());
+        const a = await im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+        const turnB = im.beginOutboundTurn(lane);
+        await a.finalize('A 的答案');
+        const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+        expect(quotedSince(mark)).toEqual([
+          ['sendMessage', 60],
+          [finalMethod, 60],
+          ['sendMessage', 61],
+        ]);
+        b.close();
+      },
+    );
+
+    it('冷却期终稿送达后, 原轮的引用视为已用掉', async () => {
+      const lane = await twoAskers();
+      const turnA = im.beginOutboundTurn(lane);
+      api.failNextCall('sendMessage', flood());
+      const a = await im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+      await a.finalize('A 的答案');
+      const mark = api.calls.length;
+      await im.sendText(lane, '同轮后续');
+      expect(quotedSince(mark)).toEqual([['sendMessage', undefined]]);
+    });
+
+    it('没有归属的独立流式: 重发和终稿都不借用活动轮次的引用', async () => {
+      const lane = await twoAskers();
+      const originalCall = api.call.bind(api);
+      api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+        if (method === 'sendRichMessage') throw new TelegramApiError(method, 404, 'Not Found');
+        return originalCall(method, params, signal);
+      }) as FakeApi['call'];
+      const turnA = im.beginOutboundTurn(lane);
+      const mark = api.calls.length;
+      api.failNextCall('sendMessage', flood());
+      const stray = await im.startStreamingText(lane, '转播首帧');
+      await stray.finalize('转播内容');
+      const a = await im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+      expect(quotedSince(mark).map(([, id]) => id)).toEqual([undefined, undefined, 60]);
+      a.close();
+    });
+
+    it.each([
+      { scope: '无归属令牌', turnScoped: false, richAvailable: true },
+      { scope: '无归属令牌', turnScoped: false, richAvailable: false },
+      { scope: '带归属令牌', turnScoped: true, richAvailable: false },
+    ])(
+      '引用已被同轮用掉($scope, Rich 可用=$richAvailable): 冷却期终稿不重新挂回旧引用',
+      async ({ turnScoped, richAvailable }) => {
+        const lane = await twoAskers();
+        if (!richAvailable) {
+          const originalCall = api.call.bind(api);
+          api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+            if (method === 'sendRichMessage') throw new TelegramApiError(method, 404, 'Not Found');
+            return originalCall(method, params, signal);
+          }) as FakeApi['call'];
+        }
+        const turn = im.beginOutboundTurn(lane);
+        if (!turnScoped) im.endOutboundTurn(turn);
+        const a = await im.startStreamingText(lane, undefined, turnScoped ? { turn } : undefined);
+        await im.sendText(lane, 'A 的提示');
+        const mark = api.calls.length;
+        api.failNextCall('sendMessage', flood());
+        a.replace('A 首帧');
+        await vi.waitFor(() => expect(quotedSince(mark)).toHaveLength(1), { timeout: 4_000 });
+        await a.finalize('A 的答案');
+        expect(quotedSince(mark)).toEqual([
+          ['sendMessage', undefined],
+          [richAvailable ? 'sendRichMessage' : 'sendMessage', undefined],
+        ]);
+      },
+    );
+
+    it.each([true, false])(
+      '首帧被限流后引用被同群另一条消息用掉(Rich 可用=%s): 终稿不再引用同一条',
+      async (richAvailable) => {
+        const lane = await twoAskers();
+        if (!richAvailable) {
+          const originalCall = api.call.bind(api);
+          api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+            if (method === 'sendRichMessage') throw new TelegramApiError(method, 404, 'Not Found');
+            return originalCall(method, params, signal);
+          }) as FakeApi['call'];
+        }
+        const turnA = richAvailable ? undefined : im.beginOutboundTurn(lane);
+        const mark = api.calls.length;
+        api.failNextCall('sendMessage', flood());
+        const a = await im.startStreamingText(lane, 'A 首帧', turnA ? { turn: turnA } : undefined);
+        await im.sendText(lane, 'A 的提示');
+        await a.finalize('A 的答案');
+        expect(quotedSince(mark)).toEqual([
+          ['sendMessage', 60],
+          ['sendMessage', 60],
+          [richAvailable ? 'sendRichMessage' : 'sendMessage', undefined],
+        ]);
+      },
+    );
+
+    it('首帧被限流后引用被同群另一条消息用掉: 首帧重发也不再引用同一条', async () => {
+      const lane = await twoAskers();
+      const turnA = im.beginOutboundTurn(lane);
+      const mark = api.calls.length;
+      vi.useFakeTimers();
+      try {
+        api.failNextCall('sendMessage', flood());
+        const startingA = im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+        await vi.advanceTimersByTimeAsync(0);
+        await im.sendText(lane, 'A 的提示');
+        await vi.advanceTimersByTimeAsync(22_000);
+        const a = await startingA;
+        expect(quotedSince(mark).map(([, id]) => id)).toEqual([60, 60, undefined]);
+        a.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('引用已被同轮用掉: 重发不再引用, 也不借用另一轮', async () => {
+      const lane = await twoAskers();
+      const turnA = im.beginOutboundTurn(lane);
+      await im.sendText(lane, 'A 的提示');
+      const mark = api.calls.length;
+      vi.useFakeTimers();
+      try {
+        api.failNextCall('sendMessage', flood());
+        const startingA = im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+        await vi.advanceTimersByTimeAsync(0);
+        const turnB = im.beginOutboundTurn(lane);
+        await vi.advanceTimersByTimeAsync(22_000);
+        const a = await startingA;
+        const b = await im.startStreamingText(lane, 'B 首帧', { turn: turnB });
+        expect(quotedSince(mark).map(([, id]) => id)).toEqual([undefined, undefined, 61]);
+        a.close();
+        b.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("回挂档位 off 时, HTML 终稿不带 reply_parameters", async () => {
@@ -3654,6 +4279,136 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     });
   });
 
+  it('sends the rotated default track and duration even with a custom display name', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'merged.mp4');
+    fs.writeFileSync(file, movieFixture());
+    expect(await im.sendFile(OWNER_ID, file, '年度回顾')).toMatchObject({ ok: true });
+    const [method, form] = upload.mock.calls[0]!;
+    expect(method).toBe('sendVideo');
+    expect([form.get('width'), form.get('height'), form.get('duration')]).toEqual(['144', '256', '52']);
+    await im.sendMedia(OWNER_ID, { kind: 'document', absPath: file });
+    const [document, raw] = upload.mock.calls[1]!;
+    expect(document).toBe('sendDocument');
+    expect(['width', 'height', 'duration'].some(key => raw.has(key))).toBe(false);
+  });
+
+  it('keeps duration but omits ambiguous dimensions for scaled, perspective or non-unique tracks', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'uncertain.mp4');
+    for (const variant of ['scale', 'perspective', 'disabled', 'multiple']) {
+      const bytes = movieFixture();
+      const header = bytes.lastIndexOf('tkhd') + 4;
+      if (variant === 'scale') {
+        bytes.writeInt32BE(32768, header + 44);
+        bytes.writeInt32BE(-32768, header + 52);
+      } else if (variant === 'perspective') {
+        bytes.writeInt32BE(1, header + 48);
+      } else if (variant === 'disabled') {
+        bytes[header + 3] = 0;
+      } else {
+        bytes[bytes.indexOf('tkhd') + 7] = 1;
+      }
+      fs.writeFileSync(file, bytes);
+      expect(await im.sendFile(OWNER_ID, file)).toMatchObject({ ok: true });
+      const [method, form] = upload.mock.calls.at(-1)!;
+      expect(method).toBe('sendVideo');
+      expect([form.get('width'), form.get('height'), form.get('duration')]).toEqual([null, null, '52']);
+    }
+  });
+
+  it('includes MP3 duration and falls back only on a definite animation rejection', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const track = path.join(tmpDir, 'music.mp3');
+    const frame = Buffer.alloc(417);
+    frame.writeUInt32BE(0xfffb9000);
+    fs.writeFileSync(track, Buffer.concat(Array(77).fill(frame)));
+    await im.sendFile(OWNER_ID, track);
+    expect(upload.mock.calls[0]?.[0]).toBe('sendAudio');
+    expect(upload.mock.calls[0]?.[1].get('duration')).toBe('2');
+    const gif = path.join(tmpDir, 'motion.gif');
+    fs.writeFileSync(gif, Buffer.from('47494638396178005600', 'hex'));
+    upload.mockRejectedValueOnce(new TelegramApiError('sendAnimation', 400, 'ANIMATION_INVALID'));
+    await im.sendFile(OWNER_ID, gif);
+    expect(upload.mock.calls.slice(1).map(([method]) => method)).toEqual(['sendAnimation', 'sendDocument']);
+    expect(upload.mock.calls[2]?.[1].has('width')).toBe(false);
+    upload.mockRejectedValueOnce(new Error('timeout'));
+    expect(await im.sendFile(OWNER_ID, gif)).toMatchObject({ ok: false });
+    expect(upload).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps GIFs animated between photo groups without changing their order', async () => {
+    await connect();
+    const handle = await im.startStreamingText(OWNER_ID);
+    for (const name of ['a.png', 'b.png', 'moving.GIF', 'c.png']) {
+      const file = path.join(tmpDir, name);
+      fs.writeFileSync(file, 'image');
+      handle.addExtraImageAbsPath?.(file);
+    }
+    await handle.finalize('图片');
+    expect(api.calls.map(c => c.method).filter(method => ['sendMediaGroup', 'sendAnimation', 'sendPhoto'].includes(method)))
+      .toEqual(['sendMediaGroup', 'sendAnimation', 'sendPhoto']);
+  });
+
+  it('sendFile prefers a playable MP4 in the original topic and keeps other files as documents', async () => {
+    await connect();
+    const apiForm = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'clip.MP4');
+    fs.writeFileSync(file, 'video-bytes');
+    expect(await im.sendFile('g/-100200/9', file, 'demo.mp4')).toMatchObject({ ok: true });
+    const [method, form] = apiForm.mock.calls[0]!;
+    expect(method).toBe('sendVideo');
+    expect(form.get('chat_id')).toBe('-100200');
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('video')).toMatchObject({ name: 'demo.mp4', type: 'video/mp4' });
+    const other = path.join(tmpDir, 'note.txt');
+    fs.writeFileSync(other, 'text');
+    await im.sendFile(OWNER_ID, other);
+    expect(apiForm.mock.calls[1]?.[0]).toBe('sendDocument');
+  });
+
+  it('keeps oversized photos intact and rechecks the destination before format fallback', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'image.png');
+    fs.writeFileSync(file, 'photo');
+    fs.truncateSync(file, 10 * 1024 * 1024 + 1);
+    const upload = vi.spyOn(api, 'callForm');
+    await im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file });
+    expect(upload.mock.calls[0]?.[0]).toBe('sendDocument');
+    expect(upload.mock.calls[0]?.[1].get('document')).toMatchObject({ size: 10 * 1024 * 1024 + 1 });
+    fs.writeFileSync(file, 'photo');
+    upload.mockClear().mockRejectedValueOnce(new TelegramApiError('sendPhoto', 400, 'PHOTO_INVALID_DIMENSIONS'));
+    const assertCurrent = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('changed'); });
+    await expect(im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file, assertCurrent })).rejects.toThrow('changed');
+    expect(upload).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to a document only after explicit MP4 format rejection', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'clip.mp4');
+    fs.writeFileSync(file, 'video-bytes');
+    const apiForm = vi.spyOn(api, 'callForm')
+      .mockRejectedValueOnce(new TelegramApiError('sendVideo', 400, 'VIDEO_CONTENT_TYPE_INVALID'));
+    const input = { kind: 'video' as const, absPath: file, caption: 'demo', disableNotification: true };
+    await im.sendMedia('g/-100200/9', input);
+    expect(apiForm.mock.calls.map(([method]) => method)).toEqual(['sendVideo', 'sendDocument']);
+    const form = apiForm.mock.calls[1]![1];
+    expect(form.get('document')).toMatchObject({ name: 'clip.mp4' });
+    expect(form.has('video')).toBe(false);
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('caption')).toBe('demo');
+    expect(form.get('disable_notification')).toBe('true');
+    for (const err of [new Error('timeout'), new TelegramApiError('sendVideo', 400, 'chat not found'),
+      new TelegramApiError('sendVideo', 429, 'Too Many Requests')]) {
+      apiForm.mockClear().mockRejectedValueOnce(err);
+      await expect(im.sendMedia(OWNER_ID, input)).rejects.toBe(err);
+      expect(apiForm).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('sendMedia: 本地文件走 multipart, 贴纸不带说明, 缺来源直接报错', async () => {
     await connect();
     const file = path.join(tmpDir, 'clip.mp4');
@@ -3668,6 +4423,53 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     await expect(
       im.sendMedia('111', { kind: 'document', absPath: path.join(tmpDir, 'missing.bin') }),
     ).rejects.toThrow('NOT_FOUND');
+
+    const postSendFile = path.join(tmpDir, 'post-send.png');
+    fs.writeFileSync(postSendFile, 'png-bytes');
+    const callsBeforePostHold = api.calls.length;
+    const assertAfterSend = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+      throw new Error('HOST_HOLD');
+    });
+    const delivered = await im.sendMedia('111', {
+      kind: 'photo',
+      absPath: postSendFile,
+      assertCurrent: assertAfterSend,
+    });
+    expect(delivered.messageId).toBeTruthy();
+    expect(api.calls.length).toBe(callsBeforePostHold + 1);
+
+    let revokedDuringBackoff = false;
+    let photoRetryAttempts = 0;
+    const originalCall = api.call.bind(api);
+    api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+      if (method === 'sendPhoto') {
+        photoRetryAttempts += 1;
+        if (photoRetryAttempts === 1) {
+          throw new TelegramApiError('sendPhoto', 429, 'Too Many Requests: retry after 5', 5);
+        }
+      }
+      return originalCall(method, params, signal);
+    }) as FakeApi['call'];
+    vi.useFakeTimers();
+    try {
+      const pending = im.sendMedia('111', {
+        kind: 'photo',
+        url: 'https://example.com/pic.png',
+        assertCurrent: () => {
+          if (revokedDuringBackoff) throw new Error('HOST_HOLD');
+        },
+      });
+      const rejected = expect(pending).rejects.toThrow('HOST_HOLD');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(photoRetryAttempts).toBe(1);
+      revokedDuringBackoff = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejected;
+      expect(photoRetryAttempts).toBe(1);
+    } finally {
+      api.call = originalCall;
+      vi.useRealTimers();
+    }
   });
 
   it('downloadFile: getFile + 直链下载落盘, 同名自动加序号, 超限拒绝', async () => {
@@ -3695,6 +4497,57 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       expect(path.dirname(named.absPath)).toBe(dest);
       expect(named.fileName).toBe('x.txt');
       await expect(im.downloadFile('big', dest)).rejects.toThrow('TOO_LARGE');
+
+      const workRoot = path.join(tmpDir, 'work-root');
+      const outside = path.join(tmpDir, 'outside-escape');
+      fs.mkdirSync(workRoot, { recursive: true });
+      fs.mkdirSync(outside, { recursive: true });
+      const racedDest = path.join(workRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => {
+        fs.symlinkSync(outside, racedDest, process.platform === 'win32' ? 'junction' : 'dir');
+        return new Response(Buffer.from('escaped-bytes'));
+      });
+      await expect(
+        im.downloadFile('f1', racedDest, 'escape.txt', { allowedRootDir: workRoot }),
+      ).rejects.toThrow('PERMISSION_DENIED');
+      expect(fs.readdirSync(outside)).toEqual([]);
+
+      const swapRoot = path.join(tmpDir, 'swap-root');
+      const swapOutside = path.join(tmpDir, 'swap-outside');
+      const swapBackup = path.join(tmpDir, 'swap-backup');
+      fs.mkdirSync(swapRoot, { recursive: true });
+      fs.mkdirSync(swapOutside, { recursive: true });
+      const victimFile = path.join(swapOutside, 'victim.txt');
+      fs.writeFileSync(victimFile, 'keep-me');
+      const swapDest = path.join(swapRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => new Response(Buffer.from('payload')));
+      let guardCalls = 0;
+      let winRenameErrorCode: string | undefined;
+      await expect(
+        im.downloadFile('f1', swapDest, 'victim.txt', {
+          allowedRootDir: swapRoot,
+          assertCurrent: () => {
+            guardCalls += 1;
+            if (guardCalls === 5) {
+              if (process.platform === 'win32') {
+                try {
+                  fs.renameSync(swapDest, swapBackup);
+                } catch (err) {
+                  winRenameErrorCode = (err as NodeJS.ErrnoException).code;
+                }
+                throw new Error('HOST_HOLD');
+              }
+              fs.renameSync(swapDest, swapBackup);
+              fs.symlinkSync(swapOutside, swapDest, 'dir');
+              throw new Error('HOST_HOLD');
+            }
+          },
+        }),
+      ).rejects.toThrow('HOST_HOLD');
+      if (process.platform === 'win32') {
+        expect(['EPERM', 'EACCES', 'EBUSY']).toContain(winRenameErrorCode);
+      }
+      expect(fs.readFileSync(victimFile, 'utf8')).toBe('keep-me');
     } finally {
       vi.unstubAllGlobals();
     }

@@ -1,7 +1,58 @@
 import type { JSONContent } from '@tiptap/core';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
+import { base64ToUint8Array } from '@/lib/fileTypeInference';
+import { createLogger } from '@/lib/logger';
 import { serializeAttachedFiles } from '@/lib/messageAttachmentPayload';
 import { categorizeFile, extractExt, type AttachedFile } from '@/lib/fileTypes';
 import type { BotGroupAttachment, BotGroupAttachmentInput, BotGroupMessageView } from '../../../shared/botGroupChat';
+
+const log = createLogger('BotGroupAttachments');
+
+export class BotGroupAttachmentPrepareError extends Error {
+  constructor(readonly retryable: boolean) {
+    super('Clipboard image unavailable');
+  }
+}
+
+export function isVirtualClipboardPath(pathValue: string | null | undefined): boolean {
+  return Boolean(pathValue && pathValue.startsWith('clipboard://'));
+}
+
+export async function prepareBotGroupAttachmentsForSend(
+  files: readonly AttachedFile[],
+  attachmentScope: string,
+): Promise<AttachedFile[]> {
+  const owner = getDataOwnerGeneration();
+  const prepared = (await materializeAnnotatedAttachmentsForSend(files, attachmentScope, {
+    burnFailure: 'abort',
+  })) ?? [];
+  for (const [index, file] of prepared.entries()) {
+    if (file.category !== 'image' || file.url || !isVirtualClipboardPath(file.path)) continue;
+    let buffer: Uint8Array;
+    try {
+      buffer = base64ToUint8Array(file.base64 ?? '');
+    } catch {
+      throw new BotGroupAttachmentPrepareError(false);
+    }
+    if (!buffer.byteLength) throw new BotGroupAttachmentPrepareError(false);
+    if (!isDataOwnerGenerationCurrent(owner)) throw new BotGroupAttachmentPrepareError(false);
+    try {
+      const cached = await window.electronAPI.cacheImageFromBuffer({
+        sessionId: attachmentScope,
+        buffer,
+        mimeType: file.mimeType || 'image/png',
+        suggestedName: file.originalName ?? file.name,
+      });
+      if (!cached?.url) throw new Error('Missing cached image URL');
+      prepared[index] = { ...file, url: cached.url, base64: undefined, size: buffer.byteLength };
+    } catch {
+      log.warn('stage=prepare-clipboard-image code=CACHE_FAILED');
+      throw new BotGroupAttachmentPrepareError(true);
+    }
+  }
+  return prepared;
+}
 
 export function botGroupAttachmentScope(groupId: string): string {
   return `bot-group:${groupId}`;
@@ -33,7 +84,7 @@ export function botGroupAttachmentPreview(file: AttachedFile): BotGroupAttachmen
     mimeType: file.mimeType,
     size: file.size,
     url: file.url ?? null,
-    path: file.path || null,
+    path: file.path && !isVirtualClipboardPath(file.path) ? file.path : null,
   };
 }
 
@@ -76,10 +127,11 @@ export function botGroupAttachmentRows(attachments: readonly BotGroupAttachment[
   const rows: BotGroupAttachmentRow[] = [];
   for (const attachment of attachments) {
     const { url, path } = attachment;
+    const realPath = path && !isVirtualClipboardPath(path) ? path : null;
     const slot: BotGroupAttachmentSlot = !attachment.state && attachment.category === 'image' && url
       ? { kind: 'image', attachment, url }
-      : !attachment.state && path
-        ? { kind: 'file', attachment, path }
+      : !attachment.state && realPath
+        ? { kind: 'file', attachment, path: realPath }
         : { kind: 'pending', attachment, state: attachment.state ?? 'unavailable',
             image: attachment.category === 'image' || categorizeFile(extractExt(attachment.name)) === 'image' };
     const picture = slot.kind === 'image' || (slot.kind === 'pending' && slot.image);

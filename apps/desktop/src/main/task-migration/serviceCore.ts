@@ -1,4 +1,9 @@
-import { createWaitingDeviceMoves, currentDeviceOperation, routeTaskCopy, withDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
+import { continuationPrompt } from './continuationPromptCore.js';
+import { migrationErrorCode } from './windowCore.js';
+import { createTaskReceiver, type IncomingRequest } from './receiverCore';
+import { createTaskSourceInspection, estimateTaskSource, persistedQueuedInputState, type SourceSession } from './sourceInspectionCore';
+import { createWaitingMoveSettlement } from './waitingMoveCore.js';
+import { currentDeviceOperation, routeTaskCopy, withDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import type { DeviceLinkSettings } from '../device-link/settings-store';
 import type { MediaRefCompensationScope } from '../cindy-media/refCompensationJournal';
@@ -6,9 +11,7 @@ import type { ShareImportDraftPrefs } from '../session-share/sessionShareImport'
 import path from 'node:path';
 import {
   TASK_MIGRATION_CHANNEL,
-  TASK_MIGRATION_MAX_FILES,
   TASK_MIGRATION_MAX_TRANSCRIPTS,
-  TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   DeviceLinkError,
   parseTaskMigrationRequest,
   buildAttachmentOssRef,
@@ -26,12 +29,11 @@ import {
 import { fastModeFromStorage } from '@cindy/maker-shared';
 import { getDbClient, tryGetDbClient } from '../localDb/client/current';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport';
-import { isOrcaReportStopSnapshotMarker } from '../localDb/agentInputQueueSnapshots';
 import { dialogueWorkspaceDayKey } from '../localDb/dialogueWorkspace';
 import { readDialogueWorkspaceSettings } from '../dialogue-workspace-settings';
 import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { withSessionRouteLocks } from '../localDb/sessionRouteLock';
 import { getActiveTeamByLead } from '../localDb/orcaTeamStore';
+import { withSessionRouteLocks } from '../localDb/sessionRouteLock';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { withAgentNetMediaTarget } from '../device-link/agentNetMediaRouting';
@@ -41,7 +43,7 @@ import type { XdtshareAgentKind, XdtshareFidelity } from '../session-share/xdtsh
 import type { moveSessionProjectFromHost } from '../mcp-integrations/moveSession';
 import { physicalWorktreeKey, withWorktreeResourceLocks } from '../worktree/resourceLock';
 import { GitExecError } from '../worktree/gitExec';
-import { pickEnabledFallbackModel, resolveLenientRoute } from '../maker-host/model-route-guard';
+import { pickEnabledFallbackModel } from '../maker-host/model-route-guard';
 import { acpHarnessKeyFromProviderId, acpProviderIdForHarness } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses';
 import { advanceHandoff, canCancelHandoff, type MigrationHandoff } from './handoff';
@@ -51,17 +53,22 @@ import {
   type IncomingMigration,
   type IncomingMove,
 } from './journal';
-import { createMoveScope, isWaitingMoveRecord } from './moveScopeCore';
+import { resolveMovedMember, transferredFidelity, type DeviceModelRoute, type MovedModelNote, type MovedPrefs } from './moveRouteCore';
+import {
+  MOVE_RETRY_DELAYS_MS, RESUME_INTERRUPTED_AFTER_MS, nextMoveCheck, packingMayRecover, sendingMayRecover, TargetAnswerError,
+  targetFinishedTrying, withMoveRetries, type MoveCheck, type MoveChecks,
+} from './moveRetryCore';
+import { createMoveScope } from './moveScopeCore';
 import {
   readTaskMoveBindings,
   type MovedBindingTarget,
   type RestoredBindings,
   type TaskMoveBindingsBundle,
 } from './moveBindingsBundle';
+import type { TaskMoveBindingBasis } from './moveBindingsBasisCore';
 import {
   snapshotWorkspace,
   restoreWorkspace,
-  estimateWorkspace,
   isExcludedFromWorkspace,
   managedWorktreeExclusions,
   MigrationPathError,
@@ -76,6 +83,7 @@ import {
   estimateGitMove,
   snapshotGitMove,
 } from './gitMove';
+import { captureExistingProject, verifyActiveProject } from './existingProjectCore.js';
 import {
   memoryBudget,
   memoryBudgetDetail,
@@ -90,13 +98,7 @@ const log = createLogger('task-migration');
 const EXTERNAL_TRANSCRIPT_MIN_BYTES = 32 * 1024 * 1024;
 const MAX_REPORTED_SKIPPED = 100;
 
-export const migrationErrorCode = (error: unknown): string => {
-  if ((error as NodeJS.ErrnoException)?.code === 'ENOSPC') return 'MIGRATION_NO_SPACE';
-  if (error instanceof DeviceLinkError && error.code === 'DEVICE_OFFLINE') return 'DEVICE_OFFLINE';
-  const message = error instanceof Error ? error.message : '';
-  if (/\bDEVICE_LINK_DEVICE_OFFLINE\b/.test(message)) return 'DEVICE_LINK_DEVICE_OFFLINE';
-  return /\bMIGRATION_[A-Z_]+\b/.exec(message)?.[0] ?? 'MIGRATION_FAILED';
-};
+export { migrationErrorCode };
 
 type MoveProject = (
   sessionId: string,
@@ -108,6 +110,8 @@ export interface TaskMoveDivider {
   from: string;
   to: string;
   model?: { from: string; to: string };
+  modelHost?: string;
+  needsModel?: true;
 }
 export interface TaskMoveHost {
   onIdle(listener: (sessionId: string) => void): () => void;
@@ -117,7 +121,10 @@ export interface TaskMoveHost {
   writeDivider(sessionId: string, clientId: string, divider: TaskMoveDivider): Promise<void>;
   bindings: {
     list(sessionIds: string[]): Promise<TaskMoveBinding[]>;
-    pack(sessionIds: string[], moveId: string): Promise<TaskMoveBindingsBundle>;
+    pack(
+      sessionIds: string[],
+      moveId: string,
+    ): Promise<{ bundle: TaskMoveBindingsBundle; basis: TaskMoveBindingBasis }>;
     restore(
       bundle: TaskMoveBindingsBundle,
       members: ReadonlyMap<string, MovedBindingTarget>,
@@ -125,6 +132,7 @@ export interface TaskMoveHost {
     settle(
       sessionIds: string[],
       restored: RestoredBindings | undefined,
+      basis: TaskMoveBindingBasis | undefined,
     ): Promise<{ moved: TaskMoveBinding[]; paused: TaskMoveBinding[] }>;
     resumeGoals(sessionIds: string[]): Promise<void>;
   };
@@ -145,6 +153,7 @@ export interface TaskMigrationPorts {
   remoteInvoke: typeof import('../device-link').remoteInvoke;
   readDeviceLinkSettings: () => Pick<DeviceLinkSettings, 'remoteControlEnabled' | 'revokedControllers'>;
   tryUploadPeerAttachment: typeof import('../device-link/filePeer').tryUploadPeerAttachment;
+  taskCopyPeerPartLimit?: typeof import('../device-link/filePeer').taskCopyPeerPartLimit;
   uploadLocalFile: MediaTransfer['uploadLocalFile'];
   removeRemote: MediaTransfer['removeRemote'];
   readonly maxMediaBytes: number;
@@ -157,6 +166,7 @@ export interface TaskMigrationPorts {
   cancelShareDraft: typeof import('../session-share/sessionShareImport').cancelShareDraft;
   getMakerIfReady: typeof import('../maker-host').getMakerIfReady;
   getProviderService: () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService').getDesktopProviderService>, 'listProviders'>;
+  deviceOffersModel(deviceId: string, route: DeviceModelRoute, preSend: () => void): Promise<boolean>;
   createWorktree: typeof import('../worktree/WorktreeManager').createWorktree;
   getWorktreeForSession: typeof import('../worktree/WorktreeManager').getForSession;
   removeWorktreeForSession: typeof import('../worktree/WorktreeManager').removeWorktreeForSession;
@@ -178,11 +188,18 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     cancelShareDraft, getMakerIfReady, getProviderService,
     createWorktree, getWorktreeForSession, removeWorktreeForSession,
   } = ports;
+  const { projects, checkTargetResources, incomingRecord, withIncomingLock, committedImport,
+    mayHavePendingImport, saveCancellation } = createTaskReceiver({ fs, getPath });
   let moveProjectOnHost: MoveProject | undefined;
   let sourceBoundary: { isBusy(sessionId: string): boolean; drain(): Promise<void> } | undefined;
   interface RunningCopy {
+    recordId: string;
+    db: Scope['db'];
     progress?: TaskMigrationView['progress'];
     committing?: boolean;
+    delivered: boolean;
+    answered?: boolean;
+    check?: MoveCheck;
     cancelRequested?: boolean;
     abort: AbortController;
   }
@@ -194,14 +211,25 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   }
 
   let moveHost: TaskMoveHost | undefined;
-  type WaitingMove = { recordId: string; sessionId: string; scope: Scope };
-  const waitingMoves = createWaitingDeviceMoves<Scope>();
-  const settling = new Set<string>();
+  const waitingMoves = createWaitingMoveSettlement<Scope>({
+    host: () => moveHost,
+    boundary: () => sourceBoundary,
+    running: (scope, id) => running.has(`${scope.root}:${id}`),
+    busy: isMemberBusy,
+    members: record => moveMembers(record),
+    inspect: async (scope, id) => {
+      await assertDirectoriesFree(scope, await sourceGroup(scope, id, false, false, true));
+    },
+    publish: saveOutgoing,
+    launch,
+    failed: (sessionId, code) => log.warn('task move could not settle its wait', { sessionId, code }),
+  });
   function setTaskMoveHost(host: TaskMoveHost): void {
     moveHost = host;
     host.onIdle((sessionId) => {
-      const lead = waitingMoves.get(sessionId);
-      if (lead) setImmediate(() => void settleWaitingMove(lead));
+      const own = waitingMoves.get(sessionId);
+      for (const pending of new Set([...(own ? [own] : []), ...waitingMoves.all()]))
+        setImmediate(() => void waitingMoves.settle(pending));
     });
   }
   const moveMembers = (record: MigrationHandoff) => [
@@ -263,25 +291,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     };
   }
   type Scope = ReturnType<ReturnType<typeof captureScope>['forBackground']>;
-  async function projects(scope: Scope): Promise<string[]> {
-    const rows = await scope.db.query<{ path: string }>(
-      'SELECT path FROM recent_workdirs ORDER BY last_used_at DESC LIMIT 100',
-      [],
-    );
-    scope.assertCurrent();
-    const available: string[] = [];
-    for (const row of rows) {
-      if (
-        await fs.stat(row.path).then(
-          (stat) => stat.isDirectory(),
-          () => false,
-        )
-      )
-        available.push(row.path);
-    }
-    scope.assertCurrent();
-    return available;
-  }
   async function invoke(
     device: string,
     request: TaskMigrationRequest,
@@ -300,7 +309,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     }
     scope.assertCurrent();
     if (!response.ok)
-      throw new Error(
+      throw new TargetAnswerError(
         response.error.code === 'CHANNEL_NOT_ALLOWED'
           ? 'MIGRATION_UNSUPPORTED'
           : migrationErrorCode(new Error(response.error.message)),
@@ -311,7 +320,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     return result;
   }
   function view(scope: Scope, record: MigrationRecord | null): TaskMigrationView {
-    const live = record ? running.get(`${scope.root}:${record.sessionId}`) : undefined;
+    const writer = record?.kind === 'outgoing' ? running.get(`${scope.root}:${record.sessionId}`) : undefined;
+    const live = writer && writer.recordId === record?.id && writer.db === scope.db ? writer : undefined;
     return {
       supported: true,
       deviceId: selfId(),
@@ -333,6 +343,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                     ? {
                         moving: true as const,
                         ...(record.waitingForTurn ? { waitingForTurn: true as const } : {}),
+                        ...(record.waitingForTurn && record.waitingFor ? { waitingFor: record.waitingFor } : {}),
                         ...(record.confirming ? { confirming: true as const } : {}),
                         ...(record.targetDeviceName
                           ? { targetDeviceName: record.targetDeviceName }
@@ -380,95 +391,46 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     ];
   }
 
-  interface SourceSession {
-    id: string;
-    workingDir: string;
-    projectDir: string | null;
-    workspaceKind: string;
-    remoteHostId: string | null;
-    agentDeviceId: string | null;
-    orcaRemoteLead: string | null;
-    status: string;
-    source: string;
-    orcaRole: string | null;
-    agentKind: XdtshareAgentKind;
-    providerId: string | null;
-    updatedAt: number;
-  }
-  async function assertSource(
-    scope: Scope,
-    sessionId: string,
-    worker = false,
-    allowRunning = false,
-  ): Promise<SourceSession> {
-    const row = await scope.db.queryOne<SourceSession>(
-      'SELECT id, working_dir AS workingDir, project_dir AS projectDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, agent_device_id AS agentDeviceId, orca_remote_lead AS orcaRemoteLead, status, source, orca_role AS orcaRole, agent_kind AS agentKind, provider_id AS providerId, updated_at AS updatedAt FROM sessions WHERE id = ?',
-      [sessionId],
-    );
-    scope.assertCurrent();
-    if (
-      !row ||
-      !(row.status === 'active' || (worker && row.status === 'archived')) ||
-      !row.workingDir ||
-      row.remoteHostId ||
-      row.orcaRemoteLead ||
-      (worker ? row.orcaRole !== 'worker' : row.orcaRole === 'worker') ||
-      !['desktop', 'shared', 'feishu'].includes(row.source)
-    )
-      throw new Error('MIGRATION_TASK_UNSUPPORTED');
-    if (row.agentDeviceId) throw new Error('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
-    const queued = await scope.db.queryOne<{ payload: string }>(
-      'SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?',
-      [sessionId],
-    );
-    scope.assertCurrent();
-    if (queued?.payload) {
-      let messages: unknown;
-      try {
-        messages = JSON.parse(queued.payload);
-      } catch {
-        throw new Error('MIGRATION_TASK_QUEUED');
-      }
-      if (!Array.isArray(messages) || messages.some(item => !isOrcaReportStopSnapshotMarker(item)))
-        throw new Error('MIGRATION_TASK_QUEUED');
-    }
+  const sourceGroup = createTaskSourceInspection((sessionId, allowRunning) => {
     const live = getMakerIfReady()?.getSession(sessionId);
     if (!sourceBoundary) throw new Error('MIGRATION_HOST_NOT_READY');
     if (!allowRunning && (live?.isTurnRunning() || sourceBoundary.isBusy(sessionId)))
       throw new Error('MIGRATION_TASK_RUNNING');
-    return row;
+  }, getActiveTeamByLead);
+  async function moveWait(
+    scope: Scope,
+    members: SourceSession[],
+  ): Promise<Pick<MigrationHandoff, 'waitingForTurn' | 'waitingFor'>> {
+    const since = { waitingForTurn: Date.now() };
+    const busy = members.some((member) => isMemberBusy(member.id));
+    if (await hasQueuedInput(scope, members)) {
+      if (!busy) throw new Error('MIGRATION_TASK_QUEUED');
+      return { ...since, waitingFor: 'queue' };
+    }
+    if (busy) return since;
+    try {
+      await assertDirectoriesFree(scope, members);
+      return {};
+    } catch (error) {
+      return migrationErrorCode(error) === 'MIGRATION_SHARED_DIRECTORY_BUSY'
+        ? { ...since, waitingFor: 'directory' }
+        : {};
+    }
+  }
+  async function hasQueuedInput(scope: Scope, members: SourceSession[]): Promise<boolean> {
+    let queued = false;
+    for (const member of members) {
+      const input = await persistedQueuedInputState(scope, member.id);
+      if (input === 'corrupt') throw new Error('MIGRATION_TASK_QUEUED');
+      queued ||= input === 'queued';
+    }
+    return queued;
   }
   function isMemberBusy(sessionId: string): boolean {
     return (
       !!getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() ||
       !!sourceBoundary?.isBusy(sessionId)
     );
-  }
-
-  async function sourceGroup(
-    scope: Scope,
-    sessionId: string,
-    allowRunning = false,
-  ): Promise<SourceSession[]> {
-    const lead = await assertSource(scope, sessionId, false, allowRunning);
-    if (lead.orcaRole !== 'lead') return [lead];
-    const team = await getActiveTeamByLead(sessionId);
-    scope.assertCurrent();
-    if (!team) throw new Error('MIGRATION_TEAM_CHANGED');
-    const reservations = await scope.db.queryOne<{ n: number }>(
-      'SELECT count(*) AS n FROM orca_worker_creation_reservations WHERE team_id = ? AND expires_at > ?',
-      [team.id, Date.now()],
-    );
-    if (reservations?.n) throw new Error('MIGRATION_TASK_BUSY');
-    const rows = await scope.db.query<{ sessionId: string }>(
-      'SELECT session_id AS sessionId FROM orca_workers WHERE team_id = ? ORDER BY created_at ASC, id ASC',
-      [team.id],
-    );
-    const members = [lead];
-    for (const row of rows)
-      members.push(await assertSource(scope, row.sessionId, true, allowRunning));
-    scope.assertCurrent();
-    return members;
   }
 
   interface WorkspaceBundle extends PortableWorkspace {
@@ -483,15 +445,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       prefs: Record<string, MovedPrefs>;
       bindings?: TaskMoveBindingsBundle;
     };
-  }
-  interface MovedPrefs {
-    agentKind: XdtshareAgentKind;
-    model: string | null;
-    effort: string | null;
-    permissionMode: string | null;
-    planMode: boolean;
-    fastMode: boolean | 'ultrafast';
-    providerId: string | null;
   }
   async function readMovedPrefs(
     scope: Scope,
@@ -520,6 +473,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         planMode: row.planMode === 1,
         fastMode: fastModeFromStorage(row.fastMode),
         providerId: row.providerId || null,
+        ...(member.agentDeviceId ? { agentDeviceId: member.agentDeviceId } : {}),
       };
     }
     return prefs;
@@ -599,7 +553,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       fallback,
     ];
   }
-  async function createWorkingDir(places: Placement[]): Promise<{ dir: string; place: Placement }> {
+  async function createWorkingDir(places: Placement[], selected?: ReturnType<typeof captureExistingProject>): Promise<{ dir: string; place: Placement }> {
     let failure: unknown = new Error('MIGRATION_TARGET_UNKNOWN');
     for (const place of places) {
       try {
@@ -607,7 +561,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         for (let n = 1; ; n++) {
           const dir = path.join(place.parent, n === 1 ? place.name : `${place.name} ${n}`);
           try {
-            await fs.mkdir(dir);
+            if (selected) selected.create(dir);
+            else await fs.mkdir(dir);
             return { dir, place };
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -637,8 +592,41 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     ...(files.transcripts ?? []),
   ];
 
+  async function assertDirectoriesFree(scope: Scope, members: SourceSession[]): Promise<string[]> {
+    const sourceKeys = [
+      ...new Set(
+        await Promise.all(members.map((member) => physicalWorktreeKey(member.workingDir))),
+      ),
+    ];
+    const excluded = await Promise.all(sourceKeys.map(managedWorktreeExclusions));
+    for (const session of getMakerIfReady()?.listActiveSessions() ?? []) {
+      if (!session.isTurnRunning() && !sourceBoundary!.isBusy(session.id)) continue;
+      const row = await scope.db.queryOne<{
+        workingDir: string | null;
+        remoteHostId: string | null;
+      }>(
+        'SELECT working_dir AS workingDir, remote_host_id AS remoteHostId FROM sessions WHERE id = ?',
+        [session.id],
+      );
+      if (row?.workingDir && !row.remoteHostId) {
+        const key = await physicalWorktreeKey(row.workingDir);
+        if (
+          sourceKeys.some(
+            (sourceKey, index) =>
+              key === sourceKey ||
+              (key.startsWith(sourceKey + path.sep) &&
+                !isExcludedFromWorkspace(sourceKey, key, excluded[index])) ||
+              sourceKey.startsWith(key + path.sep),
+          )
+        )
+          throw new Error('MIGRATION_SHARED_DIRECTORY_BUSY');
+      }
+    }
+    return sourceKeys;
+  }
+
   async function prepare(scope: Scope, record: MigrationHandoff) {
-    const members = await sourceGroup(scope, record.sessionId);
+    const members = await sourceGroup(scope, record.sessionId, false, false, !!record.move);
     const sourceRevision = JSON.stringify(members);
     const expected = [
       { sessionId: record.sessionId, workingDir: record.workingDir },
@@ -660,41 +648,15 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       members.map((member) => member.workingDir),
       async () => {
         scope.assertCurrent();
-        const sourceKeys = [
-          ...new Set(
-            await Promise.all(members.map((member) => physicalWorktreeKey(member.workingDir))),
-          ),
-        ];
-        const excluded = await Promise.all(sourceKeys.map(managedWorktreeExclusions));
-        for (const session of getMakerIfReady()?.listActiveSessions() ?? []) {
-          if (!session.isTurnRunning() && !sourceBoundary!.isBusy(session.id)) continue;
-          const row = await scope.db.queryOne<{
-            workingDir: string | null;
-            remoteHostId: string | null;
-          }>(
-            'SELECT working_dir AS workingDir, remote_host_id AS remoteHostId FROM sessions WHERE id = ?',
-            [session.id],
-          );
-          if (row?.workingDir && !row.remoteHostId) {
-            const key = await physicalWorktreeKey(row.workingDir);
-            if (
-              sourceKeys.some(
-                (sourceKey, index) =>
-                  key === sourceKey ||
-                  (key.startsWith(sourceKey + path.sep) &&
-                    !isExcludedFromWorkspace(sourceKey, key, excluded[index])) ||
-                  sourceKey.startsWith(key + path.sep),
-              )
-            )
-              throw new Error('MIGRATION_SHARED_DIRECTORY_BUSY');
-          }
-        }
+        const sourceKeys = await assertDirectoriesFree(scope, members);
         scope.assertCurrent();
         await sourceBoundary!.drain();
         scope.assertCurrent();
         if (members.some((member) => sourceBoundary!.isBusy(member.id)))
           throw new Error('MIGRATION_TASK_RUNNING');
         const caps = await invoke(record.targetDeviceId, { action: 'caps' }, scope);
+        if (caps.anyModel !== true && members.some((member) => member.agentDeviceId))
+          throw new Error('MIGRATION_UNSUPPORTED');
         const external = caps.externalTranscripts === true;
         const changesOnly =
           !!record.move &&
@@ -729,16 +691,9 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             throw new Error('MIGRATION_UNSUPPORTED');
           throw new MigrationSizeError('MIGRATION_NO_MEMORY', result.totalBytes, result.limitBytes);
         }
-        const hasAcpMember = members.some((member) => member.agentKind === 'acp');
-        const hasBuiltinMember = members.some((member) => member.agentKind !== 'acp');
-        const expectedFidelity: XdtshareFidelity = !hasAcpMember
-          ? 'full'
-          : hasBuiltinMember
-            ? 'partial'
-            : 'db-only';
         if (
           result.status !== 'ok' ||
-          result.fidelity !== expectedFidelity ||
+          result.fidelity !== transferredFidelity(members) ||
           (result.missingTranscripts?.length ?? 0) > 0 ||
           result.mediaDropped
         )
@@ -765,8 +720,16 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           ? { total: skipped.length, entries: skipped.slice(0, MAX_REPORTED_SKIPPED) }
           : undefined;
         await sourceBoundary!.drain();
-        if (JSON.stringify(await sourceGroup(scope, record.sessionId)) !== sourceRevision)
+        if (JSON.stringify(await sourceGroup(scope, record.sessionId, false, false, !!record.move)) !== sourceRevision)
           throw new Error('MIGRATION_SOURCE_CHANGED');
+        const packed =
+          record.move && moveHost
+            ? await moveHost.bindings.pack(
+                members.map((member) => member.id),
+                record.id,
+              )
+            : null;
+        record.bindingBasis = packed?.basis;
         const workspace: WorkspaceBundle = {
           ...snapshots[0],
           destination: copyDestination(members[0]),
@@ -777,14 +740,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                   ...(moveHost ? { sourceDeviceName: moveHost.selfName() } : {}),
                   sourceWorkingDir: members[0].workingDir,
                   prefs: await readMovedPrefs(scope, members),
-                  ...(moveHost
-                    ? {
-                        bindings: await moveHost.bindings.pack(
-                          members.map((member) => member.id),
-                          record.id,
-                        ),
-                      }
-                    : {}),
+                  ...(packed ? { bindings: packed.bundle } : {}),
                 },
               }
             : {}),
@@ -829,8 +785,11 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     signal?: AbortSignal,
   ): Promise<MigrationFile> {
     const space = await fs.statfs(path.dirname(file));
+    const peerLimit = await ports.taskCopyPeerPartLimit?.(device, (deviceId, channel, args) =>
+      remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent }), signal);
+    scope.assertCurrent();
     const partBytes = Math.floor(
-      Math.min(FILE_PEER_MAX_BYTES, ports.maxMediaBytes, (space.bavail * space.bsize) / 4),
+      Math.min(FILE_PEER_MAX_BYTES, ports.maxMediaBytes, (space.bavail * space.bsize) / 4, peerLimit ?? Infinity),
     );
     let completed = 0;
     return sendParts(
@@ -869,6 +828,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent }),
       onProgress,
       signal,
+      'task-copy',
     );
     scope.assertCurrent();
     if (peer) {
@@ -942,37 +902,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     );
     return resources;
   }
-  async function checkTargetResources(
-    scope: Scope,
-    targetProject: string | null,
-    destination: string | null,
-    resources: MigrationResources,
-  ) {
-    if (targetProject && !(await projects(scope)).includes(targetProject))
-      throw new Error('MIGRATION_TARGET_UNKNOWN');
-    assertMemoryCapacity(resources.contextBytes + resources.manifestBytes);
-    await fs.mkdir(scope.root, { recursive: true });
-    await assertDiskCapacity([
-      { path: scope.root, bytes: resources.transferBytes * 2 + resources.contextBytes * 2 },
-      ...(destination
-        ? [
-            {
-              path: destination,
-              bytes:
-                resources.unpackedBytes + resources.repositoryBytes * 3 + resources.entries * 4096,
-            },
-          ]
-        : []),
-      {
-        path: getPath('temp'),
-        bytes: Math.min(resources.transferBytes, FILE_PEER_MAX_BYTES) * 2,
-      },
-      ...(resources.transcriptBytes
-        ? [{ path: getPath('home'), bytes: resources.transcriptBytes }]
-        : []),
-    ]);
-    scope.assertCurrent();
-  }
   async function transfer(scope: Scope, record: MigrationHandoff) {
     const live = running.get(`${scope.root}:${record.sessionId}`)!;
     live.committing = true;
@@ -985,8 +914,12 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       if (existing.restoredBindings) record.restoredBindings = existing.restoredBindings;
       return;
     }
-    if (!existing.stage) live.committing = false;
     if (existing.stage === 'cancelled') throw new Error('MIGRATION_CANNOT_CANCEL');
+    if (live.check === 'receipt') throw new Error(record.error ?? 'MIGRATION_TIMEOUT');
+    if (!existing.stage && !live.check) {
+      live.committing = false;
+      live.delivered = false;
+    }
     const directory = path.join(scope.root, 'outgoing', record.id);
     const workspace = JSON.parse(
       readAtomicFileSync(path.join(directory, 'workspace.json')) ?? 'null',
@@ -1061,6 +994,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     }
     live.progress = { ...live.progress!, phase: 'finishing', bytesPerSecond: 0 };
     live.committing = true;
+    live.delivered = true;
+    live.answered = false;
     const result = await invoke(
       record.targetDeviceId,
       {
@@ -1071,7 +1006,10 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         files,
       },
       scope,
-    );
+    ).catch((error: unknown) => {
+      live.answered = targetFinishedTrying(error);
+      throw error;
+    });
     if (result.stage !== 'active') throw new Error('MIGRATION_TARGET_NOT_READY');
     if (result.restoredBindings) record.restoredBindings = result.restoredBindings;
   }
@@ -1089,14 +1027,25 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     await fs.rm(directory, { recursive: true, force: true });
   }
 
-  function launch(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
+  const moveChecks = new Map<string, MoveChecks>();
+  const stalledSince = new Map<string, number>();
+  function launch(
+    scope: Scope,
+    record: MigrationHandoff & { kind: 'outgoing' },
+    check?: MoveCheck,
+  ) {
     const key = `${scope.root}:${record.sessionId}`;
     if (running.has(key)) return;
     const live: RunningCopy = {
+      recordId: record.id, db: scope.db,
       committing: record.stage !== 'preparing',
+      delivered: record.stage !== 'preparing',
+      check,
       abort: new AbortController(),
     };
     running.set(key, live);
+    let resumed: ReturnType<typeof watchWaitingMove> | undefined;
+    let attempted = false;
     notifyMove(record);
     const copyScope: Scope = {
       ...scope,
@@ -1113,14 +1062,33 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         copyScope.assertCurrent();
         const current = scope.read(record.sessionId);
         if (!current || current.kind !== 'outgoing' || current.id !== record.id) return;
+        attempted = true;
+        const persist = <T>(step: () => Promise<T>, mayRecover: (error: unknown) => boolean) =>
+          current.move && !check
+            ? withMoveRetries(step, {
+                delays: MOVE_RETRY_DELAYS_MS,
+                signal: live.abort.signal,
+                assertCurrent: copyScope.assertCurrent,
+                mayRecover: (error) => (!live.delivered || !!live.answered) && mayRecover(error),
+                retrying(error, attempt) {
+                  if (!live.delivered) live.committing = false;
+                  live.progress = undefined;
+                  log.info('task move tries again', {
+                    moveId: record.id,
+                    attempt,
+                    code: migrationErrorCode(error),
+                  });
+                },
+              })
+            : step();
         try {
           await advanceHandoff(current, {
             assertCurrent: copyScope.assertCurrent,
             save: async (next) => saveOutgoing(scope, { ...next, kind: 'outgoing' }),
-            prepare: (r) => prepare(copyScope, r),
+            prepare: (r) => persist(() => prepare(copyScope, r), packingMayRecover),
             import: async (r) => {
               try {
-                await transfer(copyScope, r);
+                await persist(() => transfer(copyScope, r), sendingMayRecover);
               } catch (error) {
                 if (r.wholeFolder || migrationErrorCode(error) !== 'MIGRATION_REPOSITORY_UNAVAILABLE')
                   throw error;
@@ -1130,10 +1098,10 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                 await cleanupOutgoing(copyScope, r);
                 Object.assign(r, { stage: 'preparing', wholeFolder: true });
                 saveOutgoing(scope, { ...r, kind: 'outgoing' });
-                await prepare(copyScope, r);
+                await persist(() => prepare(copyScope, r), packingMayRecover);
                 Object.assign(r, { stage: 'transferring' });
                 saveOutgoing(scope, { ...r, kind: 'outgoing' });
-                await transfer(copyScope, r);
+                await persist(() => transfer(copyScope, r), sendingMayRecover);
               }
             },
             cleanup: (r) => cleanupOutgoing(copyScope, r),
@@ -1153,6 +1121,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             errorPath: undefined,
             errorSize: undefined,
             waitingForTurn: undefined,
+            waitingFor: undefined,
             confirming: undefined,
           });
         }
@@ -1185,20 +1154,53 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             scope.save(failed);
             return;
           }
-          if (live.committing) {
+          if (live.committing && live.delivered) {
             saveOutgoing(scope, { ...failed, confirming: true });
             return;
           }
           await cleanupOutgoing(scope, latest).catch(() => undefined);
           scope.assertCurrent();
+          if (
+            latest.stage === 'preparing' &&
+            (failed.error === 'MIGRATION_TASK_RUNNING' || failed.error === 'MIGRATION_SHARED_DIRECTORY_BUSY')
+          ) {
+            const waiting = {
+              ...latest,
+              waitingForTurn: Date.now(),
+              ...(failed.error === 'MIGRATION_SHARED_DIRECTORY_BUSY' ? { waitingFor: 'directory' as const } : {}),
+            };
+            saveOutgoing(scope, waiting);
+            resumed = watchWaitingMove(waiting, scope);
+            return;
+          }
           saveOutgoing(scope, { ...failed, stage: 'cancelled', waitingForTurn: undefined });
         } catch {
         }
       })
       .finally(() => {
         running.delete(key);
+        const at = Date.now();
+        const earlier = moveChecks.get(key);
+        const checks = earlier?.moveId === record.id ? earlier.count : 0;
+        if (attempted) moveChecks.set(key, { moveId: record.id, at, count: check ? checks + 1 : 0 });
+        else if (check) moveChecks.set(key, { moveId: record.id, at, count: checks });
+        else stalledSince.set(`${scope.root}:${record.id}`, at);
         notifyMove(record);
+        if (resumed) void waitingMoves.settle(resumed);
       });
+  }
+  function interruptedBeforeSending(scope: Scope, record: MigrationHandoff): boolean {
+    if (record.stage !== 'preparing' || record.waitingForTurn) return false;
+    if (moveChecks.get(`${scope.root}:${record.sessionId}`)?.moveId === record.id) return false;
+    const key = `${scope.root}:${record.id}`;
+    const since = stalledSince.get(key) ?? Date.now();
+    stalledSince.set(key, since);
+    return Date.now() - since >= RESUME_INTERRUPTED_AFTER_MS;
+  }
+  function dueMoveCheck(scope: Scope, record: MigrationHandoff): MoveCheck | null {
+    if (record.stage !== 'transferring' || (record.error && !record.confirming)) return null;
+    const checks = moveChecks.get(`${scope.root}:${record.sessionId}`);
+    return nextMoveCheck(checks?.moveId === record.id ? checks : undefined, Date.now());
   }
 
   async function finalizeMove(scope: Scope, id: string, sessionId: string): Promise<void> {
@@ -1227,7 +1229,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     scope.assertCurrent();
     let settled: { moved: TaskMoveBinding[]; paused: TaskMoveBinding[] } = { moved: [], paused: [] };
     try {
-      settled = await withDeviceOperation(scope.assertCurrent, () => host.bindings.settle(members, record.restoredBindings));
+      settled = await withDeviceOperation(scope.assertCurrent, () => host.bindings.settle(members, record.restoredBindings, record.bindingBasis));
     } catch (error) {
       log.warn('task move could not settle bindings', { moveId: record.id, error });
     }
@@ -1252,76 +1254,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     return waitingMoves.watch(record, moveMembers(record), scope);
   }
 
-  async function settleWaitingMove(pending: WaitingMove): Promise<void> {
-    const { scope, sessionId: leadId } = pending;
-    if (settling.has(leadId)) return;
-    settling.add(leadId);
-    try {
-      if (!waitingMoves.resume(pending)) return;
-      const record = scope.read(leadId);
-      if (!isWaitingMoveRecord(record, pending.recordId)) {
-        waitingMoves.release(leadId, pending);
-        return;
-      }
-      const host = moveHost;
-      if (running.has(`${scope.root}:${leadId}`) || !sourceBoundary || !host) return;
-      const members = moveMembers(record);
-      let keep: string | null = null;
-      if (await host.hasInputSince(members, record.waitingForTurn)) keep = 'MIGRATION_KEPT_HERE';
-      else if (members.some(isMemberBusy)) return;
-      else {
-        await sourceBoundary.drain();
-        try {
-          await sourceGroup(scope, leadId);
-        } catch (error) {
-          const code = migrationErrorCode(error);
-          if (code === 'MIGRATION_TASK_RUNNING') return;
-          keep = code === 'MIGRATION_TASK_QUEUED' ? 'MIGRATION_KEPT_HERE' : code;
-        }
-      }
-      let next: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
-      await withSessionRouteLocks(members, () =>
-        withCrossProcessLock(
-          path.join(scope.root, `source-${leadId}.lock`),
-          { label: 'task-copy', waitMs: 0 },
-          async (lock) => {
-            if (!lock.held) return;
-            scope.assertCurrent();
-            const latest = scope.read(leadId);
-            if (
-              latest?.kind !== 'outgoing' ||
-              latest.id !== record.id ||
-              !latest.waitingForTurn ||
-              latest.stage !== 'preparing'
-            )
-              return;
-            if (!keep && await host.hasInputSince(members, latest.waitingForTurn))
-              keep = 'MIGRATION_KEPT_HERE';
-            scope.assertCurrent();
-            if (!keep && members.some(isMemberBusy)) return;
-            if (keep) {
-              saveOutgoing(scope, {
-                ...latest,
-                stage: 'cancelled',
-                error: keep,
-                waitingForTurn: undefined,
-              });
-              return;
-            }
-            next = { ...latest, waitingForTurn: undefined };
-            scope.save(next);
-          },
-        ),
-      );
-      if (next) launch(scope, next);
-      if (keep || next) waitingMoves.release(leadId, pending);
-    } catch (error) {
-      log.warn('task move could not settle its wait', { sessionId: leadId, code: migrationErrorCode(error) });
-    } finally {
-      settling.delete(leadId);
-    }
-  }
-
   async function receiveFile(scope: Scope, file: MigrationFile, destination: string) {
     await assertDiskCapacity([{ path: path.dirname(destination), bytes: file.size * 2 }]);
     return receiveParts(file, destination, (part, target) => receivePart(scope, part, target));
@@ -1334,47 +1266,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     await materializeRemoteAttachment(ref, destination, { size: file.size, sha256: file.sha256 });
     scope.assertCurrent();
   }
-  type IncomingRequest = { id: string; sourceSessionId: string };
-
-  function incomingRecord(scope: Scope, request: IncomingRequest, peer: string) {
-    const record = scope.readIncoming(request.id);
-    if (record && (record.sourceDeviceId !== peer || record.sourceSessionId !== request.sourceSessionId))
-      throw new Error('MIGRATION_ID_CONFLICT');
-    return record;
-  }
-
-  async function withIncomingLock<T>(scope: Scope, id: string, run: () => Promise<T>): Promise<T> {
-    await fs.mkdir(scope.root, { recursive: true, mode: 0o700 });
-    scope.assertCurrent();
-    return withCrossProcessLock(path.join(scope.root, id + '.lock'),
-      { label: 'task-migration', waitMs: 0 }, async (lock) => {
-        if (!lock.held) throw new Error('MIGRATION_TARGET_BUSY');
-        scope.assertCurrent();
-        return run();
-      });
-  }
-
-  async function committedImport(scope: Scope, id: string, record: IncomingMigration | null) {
-    const existing = await scope.db.queryOne<{ workingDir: string }>(
-      'SELECT working_dir AS workingDir FROM sessions WHERE id = ?', [id],
-    );
-    scope.assertCurrent();
-    if (!existing) return null;
-    if (!record || existing.workingDir !== record.workingDir) throw new Error('MIGRATION_ID_CONFLICT');
-    for (const worker of record.workers ?? []) {
-      const row = await scope.db.queryOne<{ workingDir: string }>(
-        'SELECT working_dir AS workingDir FROM sessions WHERE id = ?', [worker.sessionId],
-      );
-      scope.assertCurrent();
-      if (row?.workingDir !== worker.workingDir) throw new Error('MIGRATION_ID_CONFLICT');
-    }
-    return record;
-  }
-
-  function mayHavePendingImport(record: IncomingMigration | null): boolean {
-    return !!record && (record.commitPending ?? !record.receiveFailed);
-  }
-
   const importWriter = { pid: process.pid, nonce: randomUUID() };
 
   function importWriterStopped(writer: IncomingMigration['commitWriter']): boolean {
@@ -1390,7 +1281,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   }
 
   function settleStoppedImport(scope: Scope, record: IncomingMigration | null) {
-    if (record?.commitPending !== true || !importWriterStopped(record.commitWriter)) return record;
+    if (record?.selectedProject || record?.commitPending !== true || !importWriterStopped(record.commitWriter))
+      return record;
     const settled: IncomingMigration = { ...record, commitPending: false, commitWriter: undefined };
     scope.assertCurrent();
     scope.save(settled);
@@ -1401,25 +1293,12 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     return withIncomingLock(scope, request.id, async () => {
       let record = incomingRecord(scope, request, peer);
       if (record?.stage === 'active' || record?.stage === 'cancelled') {
-        scheduleArrival(record);
         return view(scope, record);
       }
       record = settleStoppedImport(scope, record);
       const committed = await committedImport(scope, request.id, record);
       if (committed) return activate(scope, committed);
-      if (mayHavePendingImport(record)) throw new Error('MIGRATION_CANNOT_CANCEL');
-      for (const worker of record?.workers ?? []) {
-        const existing = await scope.db.queryOne('SELECT id FROM sessions WHERE id = ?', [worker.sessionId]);
-        if (existing) throw new Error('MIGRATION_CANNOT_CANCEL');
-      }
-      const cancelled: IncomingMigration = {
-        kind: 'incoming', id: request.id, sessionId: request.id,
-        sourceDeviceId: peer, sourceSessionId: request.sourceSessionId,
-        stage: 'cancelled', workingDir: record?.workingDir ?? scope.root,
-      };
-      scope.assertCurrent();
-      scope.save(cancelled);
-      return view(scope, cancelled);
+      return view(scope, await saveCancellation(scope, request, peer, record));
     });
   }
 
@@ -1432,22 +1311,29 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       async () => {
         let record = incomingRecord(scope, request, peer);
         if (record?.stage === 'cancelled') return view(scope, record);
+        if (record?.selectedProject && record.selectedProject.project !== request.targetProject)
+          throw new Error('MIGRATION_ID_CONFLICT');
+        if (record?.stage === 'active') return view(scope, record);
         const directory = path.join(scope.root, 'incoming', request.id);
         await fs.rm(directory, { recursive: true, force: true });
         scope.assertCurrent();
-        if (record?.stage === 'active') {
-          scheduleArrival(record);
-          return view(scope, record);
-        }
         record = settleStoppedImport(scope, record);
         const committed = await committedImport(scope, request.id, record);
         if (committed) return activate(scope, committed);
         if (record?.commitPending === true) throw new Error('MIGRATION_CANNOT_CANCEL');
+        const selected = request.targetProject
+          ? captureExistingProject(scope, request.targetProject, record?.selectedProject)
+          : undefined;
+        if (selected) {
+          const target = selfId();
+          if (record?.selectedProject && record.selectedProject.targetDeviceId !== target)
+            throw new Error('MIGRATION_ACCESS_REVOKED');
+          selected.proof.targetDeviceId = target;
+        }
         const knownProjects = await projects(scope);
         if (request.targetProject && !knownProjects.includes(request.targetProject))
           throw new Error('MIGRATION_TARGET_UNKNOWN');
-        if (request.targetProject && !(await fs.stat(request.targetProject)).isDirectory())
-          throw new Error('MIGRATION_TARGET_UNKNOWN');
+        selected?.check();
         scope.assertCurrent();
         const previous = record;
         const placed = { worktree: null as { path: string; branch: string } | null };
@@ -1456,6 +1342,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           await fs.mkdir(directory, { recursive: true, mode: 0o700 });
           assertMemoryCapacity(request.files.manifest.size);
           await receiveFile(scope, request.files.manifest, path.join(directory, 'workspace.json'));
+          selected?.check();
           const workspace = JSON.parse(
             await fs.readFile(path.join(directory, 'workspace.json'), 'utf8'),
           ) as WorkspaceBundle;
@@ -1568,16 +1455,19 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             await fs.mkdir(dir, { recursive: true });
             await receiveFile(scope, request.files.workspace, path.join(dir, workspace.archive.file));
             await receiveFile(scope, request.files.repository!, path.join(dir, 'repository.bundle'));
+            selected?.check();
             await discardUnusedWorktree(scope, request.id);
+            selected?.check();
             scope.assertCurrent();
             await restoreIntoRepository(
               workspace,
               dir,
               repository,
               async (baseRepo, name, head) => {
+                selected?.check();
                 const created = await createWorktree(
                   { sessionId: request.id, baseRepo, name, sourceBranch: head },
-                  { awaitFullCheckout: true, assertCurrent: scope.assertCurrent },
+                  { awaitFullCheckout: true, assertCurrent: selected?.check ?? scope.assertCurrent },
                 );
                 if (!created.ok) {
                   log.warn('task move could not create a worktree', {
@@ -1594,22 +1484,25 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             scope.assertCurrent();
           }
           const worktree = placed.worktree;
+          if (worktree) selected?.trackWorktree(worktree.path);
+          selected?.check();
           const places = placements(scope, request, workspace.destination);
           const own = previous
             ? places.find((place) => place.parent === path.dirname(previous.workingDir))
             : undefined;
           const reused =
-            own &&
+            !worktree && own &&
             previous &&
             (await fs.readdir(previous.workingDir).then(
               (entries) => entries.length === 0,
               () => false,
-            ))
+            )) && (!selected || selected.reuse(previous.workingDir))
               ? { dir: previous.workingDir, place: own }
               : null;
           const { dir: workingDir, place } = worktree
             ? { dir: worktree.path, place: null }
-            : (reused ?? (await createWorkingDir(places)));
+            : (reused ?? (await createWorkingDir(places, selected)));
+          selected?.check();
           scope.assertCurrent();
           const retainedWorkingDirs = previous
             ? [
@@ -1629,6 +1522,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             stage: 'receiving',
             commitPending: mayHavePendingImport(previous),
             workingDir,
+            ...(selected && { selectedProject: selected.proof }),
             ...(place?.project ? { newProject: true } : {}),
             ...(retainedWorkingDirs.length ? { retainedWorkingDirs } : {}),
             ...(move
@@ -1655,7 +1549,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             );
           const targetDirs = [workingDir];
           const workerParent = request.targetProject ?? path.join(scope.root, 'projects');
-          if (snapshots.length > 1) await fs.mkdir(workerParent, { recursive: true, mode: 0o700 });
+          if (!selected && snapshots.length > 1) await fs.mkdir(workerParent, { recursive: true, mode: 0o700 });
           for (let index = 1; index < snapshots.length; index++) {
             const dir = path.join(workerParent, `cindy-${request.id.slice(0, 8)}-${randomUUID()}`);
             record = {
@@ -1663,7 +1557,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               retainedWorkingDirs: [...(record.retainedWorkingDirs ?? []), dir],
             };
             scope.save(record);
-            await fs.mkdir(dir);
+            if (selected) selected.create(dir);
+            else await fs.mkdir(dir);
             targetDirs.push(dir);
           }
           record = {
@@ -1689,8 +1584,11 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               if (!files.repository) throw new Error('MIGRATION_INVALID_MANIFEST');
               await receiveFile(scope, files.repository, path.join(dir, 'repository.bundle'));
             }
-            if (workspace.gitMove) await restoreByCloning(entry, dir, targetDirs[index]);
-            else await restoreWorkspace(entry, dir, targetDirs[index]);
+            const restore = (target: string) => workspace.gitMove
+              ? restoreByCloning(entry, dir, target, selected ? { projectDirectory: targetDirs[index] } : undefined)
+              : restoreWorkspace(entry, dir, target);
+            if (selected) await selected.restore(targetDirs[index], restore);
+            else await restore(targetDirs[index]);
           }
           await receiveFile(scope, request.files.session, path.join(directory, 'session.cshare'));
           const externalTranscripts = new Map<string, string>();
@@ -1707,16 +1605,19 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             if (inspected.encrypted) throw new Error('MIGRATION_INCOMPLETE_CONTEXT');
             const preview = inspected.preview;
             const leadIsAcp = preview.agentKind === 'acp';
-            const expectedFidelity: XdtshareFidelity = leadIsAcp
-              ? 'db-only'
-              : preview.hasAcpWorker
-                ? 'partial'
-                : 'full';
-            const previewFidelityOk = leadIsAcp
-              ? preview.fidelity === 'db-only' ||
-                (preview.orcaWorkerCount > 0 && preview.fidelity === 'partial')
-              : preview.fidelity === expectedFidelity;
-            if (!previewFidelityOk || preview.orcaWorkerCount !== (record.workers?.length ?? 0))
+            const movedMembers = move ? Object.values(move.prefs) : [];
+            const withoutTranscript = movedMembers.some((member) => member.agentDeviceId);
+            const expectedFidelity: XdtshareFidelity = withoutTranscript
+              ? transferredFidelity(movedMembers)
+              : leadIsAcp
+                ? 'db-only'
+                : preview.hasAcpWorker
+                  ? 'partial'
+                  : 'full';
+            const fidelityOk = (fidelity: XdtshareFidelity) =>
+              fidelity === expectedFidelity ||
+              (!withoutTranscript && leadIsAcp && preview.orcaWorkerCount > 0 && fidelity === 'partial');
+            if (!fidelityOk(preview.fidelity) || preview.orcaWorkerCount !== (record.workers?.length ?? 0))
               throw new Error('MIGRATION_INCOMPLETE_CONTEXT');
             const providers = await getProviderService().listProviders({
               allowSideEffects: true,
@@ -1726,7 +1627,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             let leadDraftPrefs: ShareImportDraftPrefs;
             if (preview.agentKind === 'acp') {
               const requiredLeadAcpProvider = canonicalAcpProviderId(preview.providerId);
-              if (!requiredLeadAcpProvider || !availableAcpProviders.has(requiredLeadAcpProvider)) {
+              if (!move && (!requiredLeadAcpProvider || !availableAcpProviders.has(requiredLeadAcpProvider))) {
                 throw new Error('MIGRATION_TARGET_MODEL_UNAVAILABLE');
               }
               leadDraftPrefs = {
@@ -1737,20 +1638,19 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             } else {
               const agentKind = preview.agentKind === 'cc' ? 'claude-code' : preview.agentKind;
               const route = pickEnabledFallbackModel(providers, agentKind);
-              if (!route) throw new Error('MIGRATION_TARGET_MODEL_UNAVAILABLE');
-              const effort =
-                getMakerIfReady()
-                  ?.getCapabilities(agentKind)
-                  .availableModels.find((m) => m.id === route.model)?.defaultEffort ?? 'high';
+              if (!route && !move) throw new Error('MIGRATION_TARGET_MODEL_UNAVAILABLE');
               leadDraftPrefs = {
                 ...route,
-                effort,
+                effort:
+                  getMakerIfReady()
+                    ?.getCapabilities(agentKind)
+                    .availableModels.find((m) => m.id === route?.model)?.defaultEffort ?? 'high',
                 permissionMode: agentKind === 'claude-code' ? 'default' : 'ask',
                 planMode: false,
                 fastMode: false,
               };
             }
-            if (preview.hasAcpWorker) {
+            if (preview.hasAcpWorker && !move) {
               const workerProviders = preview.acpWorkerProviderIds ?? [];
               if (
                 workerProviders.length === 0 ||
@@ -1790,25 +1690,45 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             }
             let memberPrefs: Map<string, ShareImportDraftPrefs> | undefined;
             if (move) {
-              const lead = keptPrefs(
-                providers,
-                move.prefs[request.sourceSessionId],
-                agentPrefs[preview.agentKind] ?? leadDraftPrefs,
-              );
+              const arrive = (sourceSessionId: string) => {
+                const kept = move.prefs[sourceSessionId];
+                const acpProvider = kept?.agentKind === 'acp' ? canonicalAcpProviderId(kept.providerId) : null;
+                return kept && resolveMovedMember({
+                  kept,
+                  providers,
+                  fallback: agentPrefs[kept.agentKind],
+                  engines: agentPrefs,
+                  hasLocalEngine: !!acpProvider && availableAcpProviders.has(acpProvider),
+                  selfId: selfId(),
+                  sourceDeviceId: peer,
+                  offersModel: (deviceId, route) => offersModel(scope, deviceId, route),
+                });
+              };
+              const lead = await arrive(request.sourceSessionId);
               if (lead) {
                 leadDraftPrefs = lead.prefs;
-                if (lead.model) {
-                  record = { ...record, move: { ...record.move!, model: lead.model } };
-                  scope.save(record);
-                }
+                record = {
+                  ...record,
+                  move: {
+                    ...record.move!,
+                    ...lead.note,
+                    ...(lead.note?.needsModel ? { autoContinue: false } : {}),
+                  },
+                };
               }
               memberPrefs = new Map();
+              const workers: NonNullable<IncomingMigration['workers']> = [];
               for (const worker of record.workers ?? []) {
-                const kept = move.prefs[worker.sourceSessionId];
-                const resolved = kept && keptPrefs(providers, kept, agentPrefs[kept.agentKind]);
-                if (resolved) memberPrefs.set(worker.sessionId, resolved.prefs);
+                const arrived = await arrive(worker.sourceSessionId);
+                if (arrived) memberPrefs.set(worker.sessionId, arrived.prefs);
+                workers.push({ ...worker, ...(arrived?.note ? { note: arrived.note } : {}) });
               }
+              if (record.workers) record = { ...record, workers };
+              if (workers.some((worker) => worker.note?.needsModel) && record.move?.autoContinue)
+                record = { ...record, move: { ...record.move, autoContinue: false } };
+              scope.save(record);
             }
+            selected?.check();
             const result = await commitShareImport(
               {
                 draftId: inspected.draftId,
@@ -1830,6 +1750,9 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                   externalTranscripts,
                   beforeCommit: () => {
                     scope.assertCurrent();
+                    selected?.check();
+                    if (selected && selected.proof.targetDeviceId !== selfId())
+                      throw new Error('MIGRATION_ACCESS_REVOKED');
                     record = { ...record!, commitPending: true, commitWriter: importWriter };
                     scope.save(record);
                     importing = true;
@@ -1837,16 +1760,22 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                 },
               },
             );
-            const resultFidelityOk = leadIsAcp
-              ? result.fidelity === 'db-only' ||
-                (preview.orcaWorkerCount > 0 && result.fidelity === 'partial')
-              : result.fidelity === expectedFidelity;
+            const resultFidelityOk =
+              [leadDraftPrefs, ...(memberPrefs?.values() ?? [])].some((prefs) => prefs.handoffOnly) ||
+              fidelityOk(result.fidelity);
             if (!resultFidelityOk) throw new Error('MIGRATION_INCOMPLETE_CONTEXT');
           } finally {
             cancelShareDraft(inspected.draftId);
           }
         } catch (error) {
           const outcomeUnknown = importing && isDbTransportOutcomeUnknown(error);
+          if (selected && !importing) {
+            try {
+              selected.rollbackEmpty();
+            } catch {
+              log.warn('task move preserved an unverified project directory', { moveId: request.id });
+            }
+          }
           if (placed.worktree && !outcomeUnknown)
             await discardUnusedWorktree(scope, request.id).catch((cleanup: unknown) =>
               log.warn('task move left an unused worktree', {
@@ -1892,7 +1821,21 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     };
   }
 
+  function checkTarget(scope: Scope, record: IncomingMigration) {
+    scope.assertCurrent();
+    if (!record.selectedProject) return;
+    const settings = readDeviceLinkSettings();
+    if (record.selectedProject.targetDeviceId !== selfId() || !settings.remoteControlEnabled ||
+        settings.revokedControllers.includes(record.sourceDeviceId) || isSharedTaskPeer(record.sourceDeviceId))
+      throw new Error('MIGRATION_ACCESS_REVOKED');
+    verifyActiveProject(scope, record);
+  }
+
   async function activate(scope: Scope, record: IncomingMigration) {
+    if (record.selectedProject && (!record.commitWriter || record.id !== record.sessionId))
+      throw new Error('MIGRATION_ID_CONFLICT');
+    const check = () => checkTarget(scope, record);
+    check();
     if (record.newProject)
       await upsertRecentWorkdir(record.workingDir, Date.now(), undefined, scope.db);
     scope.assertCurrent();
@@ -1912,15 +1855,14 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       }
       const { bindings } = moveHost;
       const bundle = active.move.bindings;
-      const restored = await withDeviceOperation(scope.assertCurrent, () => bindings.restore(bundle, members));
-      scope.assertCurrent();
+      const restored = await withDeviceOperation(check, () => bindings.restore(bundle, members));
+      check();
       active = { ...active, move: { ...active.move, restored } };
     }
     scope.save(active);
     emitSessionCreated(active.sessionId);
     for (const worker of active.workers ?? [])
       emitSessionCreated(worker.sessionId, { includeArchived: true });
-    scheduleArrival(active);
     return view(scope, active);
   }
 
@@ -1957,6 +1899,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         !optional(entry.effort) ||
         !optional(entry.permissionMode) ||
         !optional(entry.providerId) ||
+        (entry.agentDeviceId !== undefined && !text(entry.agentDeviceId, 256)) ||
         typeof entry.planMode !== 'boolean' ||
         !(typeof entry.fastMode === 'boolean' || entry.fastMode === 'ultrafast')
       )
@@ -1973,67 +1916,17 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     };
   }
 
-  type ProviderViews = Awaited<
-    ReturnType<ReturnType<typeof getProviderService>['listProviders']>
-  >;
-  function keptPrefs(
-    providers: ProviderViews,
-    kept: MovedPrefs | undefined,
-    fallback: ShareImportDraftPrefs | undefined,
-  ): { prefs: ShareImportDraftPrefs; model?: { from: string; to: string } } | null {
-    if (!kept) return null;
-    const permissionMode = kept.permissionMode ?? undefined;
-    if (kept.agentKind === 'acp')
-      return { prefs: { ...fallback, permissionMode: permissionMode ?? 'ask' } };
-    const agent = kept.agentKind === 'cc' ? 'claude-code' : kept.agentKind;
-    const options = kept.effort ? { desiredEffort: kept.effort } : {};
-    let route = kept.model
-      ? resolveLenientRoute(providers, agent, kept.model, kept.providerId, options)
-      : null;
-    if (kept.model && !route?.model && kept.providerId)
-      route = resolveLenientRoute(providers, agent, kept.model, null, options);
-    const model = route?.model ?? fallback?.model;
-    if (!model) return null;
-    const sameModel = model === kept.model;
-    return {
-      prefs: {
-        model,
-        providerId: route?.model ? route.providerId : (fallback?.providerId ?? null),
-        effort: route?.model ? (route.effort ?? kept.effort ?? undefined) : fallback?.effort,
-        ...(permissionMode ? { permissionMode } : {}),
-        planMode: kept.planMode,
-        fastMode: sameModel ? kept.fastMode : false,
-      },
-      ...(kept.model && !sameModel ? { model: { from: kept.model, to: model } } : {}),
-    };
-  }
-
-  function continuationPrompt(move: IncomingMove, to: string, workingDir: string): string {
-    const from = move.sourceDeviceName ? `"${move.sourceDeviceName}"` : 'another computer';
-    const moved =
-      move.sourceWorkingDir && move.sourceWorkingDir !== workingDir
-        ? ` The working directory is now ${workingDir} (it was ${move.sourceWorkingDir}).`
-        : ` The working directory is ${workingDir}.`;
-    const outside =
-      'other folders, running processes or servers, installed tools, environment variables and credentials';
-    const changes = move.changesOnly;
-    const project = changes
-      ? [
-          `The conversation came along, and the project came as its Git changes: commits, staged and unstaged edits and new files are all here${changes.branch ? `, on branch ${changes.branch}` : ''}. Ignored files did not come along (dependencies, build output, caches), except those listed in .worktreeinclude; install or rebuild what the work needs. Nothing outside the project folder came either: ${outside}.`,
-          ...(changes.push
-            ? [
-                `On the other computer this branch was pushed to ${changes.push.branch} on ${changes.push.remote}; push there with \`git push ${changes.push.remote} HEAD:${changes.push.branch}\`.`,
-              ]
-            : []),
-        ]
-      : [
-          `The conversation and the project folder came along. Anything outside the project folder did not: ${outside}.`,
-        ];
-    return [
-      `This task was just moved from ${from} to this computer ("${to}"), and continues here.${moved}`,
-      ...project,
-      'Continue where the task left off. If the previous work was already done, check that the project is in place here, say so in a sentence or two, and wait for the next message.',
-    ].join('\n\n');
+  async function offersModel(scope: Scope, deviceId: string, route: DeviceModelRoute): Promise<boolean> {
+    try {
+      return await runOutsideDeviceLinkInvokeContext(() =>
+        ports.deviceOffersModel(deviceId, route, scope.assertCurrent));
+    } catch (error) {
+      scope.assertCurrent();
+      log.warn('moved task could not check the model on its previous computer', {
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+      return false;
+    }
   }
 
   function arrivalPending(record: IncomingMigration | null): boolean {
@@ -2084,32 +1977,47 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           if (!lock.held) return;
           const current = scope.readIncoming(sessionId);
           if (!current?.move || !arrivalPending(current)) return;
+          let expected = current.selectedProject && JSON.stringify(current);
+          const check = () => {
+            if (current.selectedProject && JSON.stringify(scope.readIncoming(sessionId)) !== expected)
+              throw new Error('MIGRATION_ID_CONFLICT');
+            checkTarget(scope, current);
+          };
+          check();
           const move = { ...current.move };
           if (!move.divided) {
-            const divider: TaskMoveDivider = {
+            const divider = (note: MovedModelNote | undefined): TaskMoveDivider => ({
               direction: 'in',
               from: move.sourceDeviceName ?? '',
               to: host.selfName(),
-            };
-            await withDeviceOperation(scope.assertCurrent, () => host.writeDivider(current.sessionId, `task-move:${current.id}:in`, {
-              ...divider,
-              ...(move.model ? { model: move.model } : {}),
-            }));
-            for (const worker of current.workers ?? []) {
-              scope.assertCurrent();
-              await withDeviceOperation(scope.assertCurrent, () => host.writeDivider(worker.sessionId, `task-move:${current.id}:in`, divider));
+              ...(note?.model ? { model: note.model } : {}),
+              ...(note?.modelHost
+                ? {
+                    modelHost:
+                      (note.modelHost === current.sourceDeviceId ? move.sourceDeviceName : undefined) ??
+                      host.deviceName(note.modelHost) ?? '',
+                  }
+                : {}),
+              ...(note?.needsModel ? { needsModel: true as const } : {}),
+            });
+            for (const member of [{ sessionId: current.sessionId, note: move }, ...(current.workers ?? [])]) {
+              await withDeviceOperation(check, () =>
+                host.writeDivider(member.sessionId, `task-move:${current.id}:in`, divider(member.note)));
             }
-            scope.assertCurrent();
+            check();
             move.divided = true;
             scope.save({ ...current, move });
+            if (expected) expected = JSON.stringify({ ...current, move });
           }
           if (!move.autoContinue || move.continued) return;
-          await host.continueTask(
+          const resume = () => host.continueTask(
             current.sessionId,
             `task-move-continue:${current.id}`,
             continuationPrompt(move, host.selfName(), current.workingDir),
           );
-          scope.assertCurrent();
+          if (current.selectedProject) await withDeviceOperation(check, resume);
+          else await resume();
+          check();
           const members = new Map([
             [current.sourceSessionId, current.sessionId],
             ...(current.workers ?? []).map((worker) => [worker.sourceSessionId, worker.sessionId] as const),
@@ -2122,8 +2030,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             )
             .map((goal) => members.get(goal.sessionId))
             .filter((id): id is string => !!id);
-          if (runningGoals.length) await withDeviceOperation(scope.assertCurrent, () => host.bindings.resumeGoals(runningGoals));
-          scope.assertCurrent();
+          if (runningGoals.length) await withDeviceOperation(check, () => host.bindings.resumeGoals(runningGoals));
+          check();
           scope.save({ ...current, move: { ...move, continued: true } });
         },
       );
@@ -2138,9 +2046,13 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   async function moveInfo(scope: Scope, sessionId: string): Promise<TaskMigrationView> {
     const record = scope.read(sessionId);
     let blocked: string | undefined;
+    let queued = false;
     let members: SourceSession[] = [];
     try {
-      members = await sourceGroup(scope, sessionId, true);
+      members = await sourceGroup(scope, sessionId, true, true, true);
+      queued = await hasQueuedInput(scope, members);
+      if (queued && !members.some((member) => isMemberBusy(member.id)))
+        throw new Error('MIGRATION_TASK_QUEUED');
     } catch (error) {
       blocked = migrationErrorCode(error);
     }
@@ -2156,6 +2068,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       moveInfo: {
         running: members.some((member) => isMemberBusy(member.id)),
         bindings,
+        anyModel: true,
+        ...(queued ? { queued: true as const } : {}),
         ...(blocked ? { blocked } : {}),
       },
     };
@@ -2166,9 +2080,17 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   ): Promise<TaskMigrationView> {
     const request = parseTaskMigrationRequest(raw);
     const scope = captureScope(check, admission);
-    if (!admission) return execute(request, scope);
     const result = await execute(request, scope);
-    scope.assertDelivery();
+    if (admission) scope.assertDelivery();
+    if (result.stage === 'active' &&
+        (request.action === 'receive' || request.action === 'receipt' || request.action === 'cancel-receive')) {
+      const peer = getDeviceLinkInvokeContext()?.controllerDeviceId;
+      if (!peer) throw new Error('MIGRATION_ACCESS_REVOKED');
+      const record = incomingRecord(scope, request, peer);
+      if (record?.stage !== 'active') throw new Error('MIGRATION_ID_CONFLICT');
+      if (record.selectedProject) checkTarget({ ...scope, assertCurrent: scope.assertDelivery }, record);
+      scheduleArrival(record);
+    }
     return result;
   }
 
@@ -2193,38 +2115,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       };
     }
     if (request.action === 'estimate') {
-      const members = await sourceGroup(scope, request.sessionId);
-      const roots = new Set(
-        await Promise.all(members.map((member) => physicalWorktreeKey(member.workingDir))),
-      );
-      const estimate = { fileCount: 0, bytes: 0 };
-      const deadline = Date.now() + TASK_MIGRATION_ESTIMATE_TIMEOUT_MS;
-      const check = () => {
-        scope.assertCurrent();
-        if (Date.now() > deadline) throw new Error('MIGRATION_TIMEOUT');
-      };
-      if (request.changesOnly && roots.size === 1 && members[0].workspaceKind !== 'dialogue') {
-        const changes = await estimateGitMove([...roots][0], check);
-        scope.assertCurrent();
-        if (changes)
-          return {
-            ...view(scope, null),
-            estimate: {
-              fileCount: changes.fileCount,
-              bytes: changes.bytes,
-              changesOnly: { commits: changes.commits },
-            },
-          };
-      }
-      for (const root of roots) {
-        const next = await estimateWorkspace(
-          root,
-          check,
-          TASK_MIGRATION_MAX_FILES - estimate.fileCount,
-        );
-        estimate.fileCount += next.fileCount;
-        estimate.bytes += next.bytes;
-      }
+      const members = await sourceGroup(scope, request.sessionId, false, false, true);
+      const estimate = await estimateTaskSource(scope, members, request.changesOnly ? estimateGitMove : undefined);
       scope.assertCurrent();
       return { ...view(scope, null), estimate };
     }
@@ -2247,6 +2139,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         teamMigration: true,
         externalTranscripts: true,
         gitMove: true,
+        anyModel: true,
         copyEstimate: true,
         ...(moveHost ? { taskMove: true as const } : {}),
         agents: [
@@ -2265,7 +2158,17 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         return receive(scope, request, peer).catch(logTargetFailure('receive', request.id));
       if (request.action === 'cancel-receive') return cancelReceive(scope, request, peer);
       const record = incomingRecord(scope, request, peer);
-      scheduleArrival(record);
+      if (record?.stage === 'receiving' && record.selectedProject && record.commitWriter) {
+        return withIncomingLock(scope, request.id, async () => {
+          const current = incomingRecord(scope, request, peer);
+          if (current?.stage !== 'receiving' || !current.selectedProject || !current.commitWriter)
+            return view(scope, current);
+          const committed = await committedImport(scope, request.id, current);
+          if (committed) return activate(scope, committed);
+          if (current.commitPending) throw new Error('MIGRATION_CANNOT_CANCEL');
+          return view(scope, current);
+        });
+      }
       return view(scope, record);
     }
     if (request.action === 'move-info') return moveInfo(scope, request.sessionId);
@@ -2278,22 +2181,29 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         !running.has(`${scope.root}:${record.sessionId}`)
       ) {
         if (record.waitingForTurn && record.stage === 'preparing') {
-          void settleWaitingMove(watchWaitingMove(record, scope.forBackground()));
+          void waitingMoves.settle(watchWaitingMove(record, scope.forBackground()));
         }
+        const check = dueMoveCheck(scope, record);
+        if (check) launch(scope.forBackground(), record, check);
+        else if (interruptedBeforeSending(scope, record)) launch(scope.forBackground(), record);
         if (record.stage === 'complete' && !record.finalized)
           void finalizeMove(scope.forBackground(), record.id, record.sessionId).catch((error) =>
             log.warn('task move could not finish', { moveId: record.id, code: migrationErrorCode(error) }),
           );
       }
-      return view(scope, record);
+      const status = view(scope, record);
+      if (record && waitingMoves.closing(scope, record)) status.running = true;
+      return status;
     }
+    const observed = request.action === 'start' ? null : scope.read(request.sessionId);
     if (request.action === 'cancel') {
       const live = running.get(`${scope.root}:${request.sessionId}`);
       if (live) {
-        if (live.committing) throw new Error('MIGRATION_CANNOT_CANCEL');
+        if (live.committing || live.db !== scope.db || observed?.kind !== 'outgoing' || live.recordId !== observed.id)
+          throw new Error('MIGRATION_CANNOT_CANCEL');
         live.cancelRequested = true;
         live.abort.abort();
-        return view(scope, scope.read(request.sessionId));
+        return view(scope, observed);
       }
     }
     await fs.mkdir(scope.root, { recursive: true, mode: 0o700 });
@@ -2305,10 +2215,11 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         throw new Error('MIGRATION_TASK_MOVED');
     }
     const initialMembers =
-      request.action === 'start' ? await sourceGroup(scope, request.sessionId, !!move) : [];
+      request.action === 'start' ? await sourceGroup(scope, request.sessionId, !!move, !!move, !!move) : [];
     let nextCopy: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
     let waiting: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
     let finishedMove: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
+    let finishCancellation: (() => void) | undefined;
     const result = await withSessionRouteLocks(
       [request.sessionId, ...initialMembers.map((member) => member.id)],
       () =>
@@ -2319,6 +2230,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             if (!lock.held) throw new Error('MIGRATION_TASK_BUSY');
             scope.assertCurrent();
             let record = scope.read(request.sessionId);
+            if (request.action !== 'start' && (observed?.kind !== record?.kind || observed?.id !== record?.id))
+              throw new Error('MIGRATION_TASK_BUSY');
             if (request.action === 'cancel') {
               if (
                 !record ||
@@ -2369,8 +2282,9 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               };
               await cleanupOutgoing(scope, record);
               scope.assertCurrent();
+              if (record.move) finishCancellation = waitingMoves.beginCancellation(scope, cancelled);
               saveOutgoing(scope, cancelled);
-              if (record.move) waitingMoves.release(record.sessionId);
+              if (record.move) waitingMoves.release(scope, record);
               return view(scope, cancelled);
             }
 
@@ -2390,7 +2304,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               if (request.targetProject && !target.projects?.includes(request.targetProject))
                 throw new Error('MIGRATION_TARGET_UNKNOWN');
               if (move && target.taskMove !== true) throw new Error('MIGRATION_UNSUPPORTED');
-              const members = await sourceGroup(scope, request.sessionId, !!move);
+              const members = await sourceGroup(scope, request.sessionId, !!move, !!move, !!move);
               if (
                 members.length !== initialMembers.length ||
                 members.some((member, index) => member.id !== initialMembers[index].id)
@@ -2400,10 +2314,14 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               if (source.orcaRole === 'lead' && target.teamMigration !== true)
                 throw new Error('MIGRATION_UNSUPPORTED');
               if (move && source.source === 'feishu') throw new Error('MIGRATION_FEISHU_TASK');
+              const anyModel = !!move && target.anyModel === true;
+              if (!anyModel && members.some((member) => member.agentDeviceId))
+                throw new Error('MIGRATION_UNSUPPORTED');
               const targetAcpProviders = new Set(
                 Array.isArray(target.acpProviders) ? target.acpProviders : [],
               );
               if (
+                !anyModel &&
                 members.some((member) => {
                   if (!target.agents?.includes(member.agentKind)) return true;
                   if (member.agentKind !== 'acp') return false;
@@ -2439,9 +2357,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                       ...(moveHost!.deviceName(request.targetDeviceId)
                         ? { targetDeviceName: moveHost!.deviceName(request.targetDeviceId) }
                         : {}),
-                      ...(members.some((member) => isMemberBusy(member.id))
-                        ? { waitingForTurn: Date.now() }
-                        : {}),
+                      ...(await moveWait(scope, members)),
                     }
                   : {}),
               };
@@ -2460,7 +2376,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             return view(scope, record);
           },
         ),
-    );
+    ).finally(() => finishCancellation?.());
     if (finishedMove) {
       const done = finishedMove;
       const settlement = scope.forBackground();
@@ -2471,7 +2387,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     if (waiting) {
       scope.assertCurrent();
       const pending = watchWaitingMove(waiting, scope.forBackground());
-      if (move?.whenRunning === 'stop' && moveHost) {
+      if (move?.whenRunning === 'stop' && waiting.waitingFor !== 'queue' && moveHost) {
         const host = moveHost;
         const moveId = waiting.id;
         await Promise.all(
@@ -2483,7 +2399,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             ),
         );
       }
-      setImmediate(() => void settleWaitingMove(pending));
+      setImmediate(() => void waitingMoves.settle(pending));
       return view(scope, scope.read(waiting.sessionId));
     }
     if (nextCopy) {

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { REMOTE_DESKTOP_MAX_FRAME_BYTES } from '@cindy/device-link';
 import type {
   DesktopIceServer,
   DesktopInput,
@@ -36,7 +37,7 @@ export interface NativeMediaReadyInfo {
 }
 
 export interface NativeMediaCallbacks {
-  onInput?: (lease: string, sequence: number, events: DesktopInput[]) => void;
+  onInput?: (lease: string, sequence: number, events: DesktopInput[], unordered: boolean) => void;
   onChannelRequest?: (lease: string, id: string, request: unknown) => void;
   onViewHeartbeat?: (lease: string) => void;
   onKeyframeNeeded?: (lease: string) => void;
@@ -225,11 +226,16 @@ export class NativeMediaClient {
           }
           return;
         }
-        if (type === 'input' && typeof msg.lease === 'string' && typeof msg.sequence === 'number') {
+        if (
+          (type === 'input' || type === 'pointer-move') &&
+          typeof msg.lease === 'string' &&
+          typeof msg.sequence === 'number'
+        ) {
           this.callbacks.onInput?.(
             msg.lease,
             msg.sequence,
             Array.isArray(msg.events) ? (msg.events as DesktopInput[]) : [],
+            type === 'pointer-move',
           );
           return;
         }
@@ -335,6 +341,27 @@ export class NativeMediaClient {
     return this.request<string>({ op: 'ping' }, 5_000);
   }
 
+  async startupPreview(lease: string, attemptId: string): Promise<string | null> {
+    const child = this.child;
+    if (!child || !this.isRunning || !this.readyInfo?.features.includes('startupPreview')) return null;
+    const jpeg = await this.request<unknown>({ op: 'startup-preview', lease, attemptId }, 250);
+    return this.child === child && typeof jpeg === 'string' && jpeg.startsWith('/9j/') &&
+      jpeg.length <= Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4 ? jpeg : null;
+  }
+
+  async videoStats(lease: string) {
+    const child = this.child;
+    if (!child || !this.isRunning || !this.readyInfo) return null;
+    const sample = await this.request<Record<string, unknown> | null>({ op: 'video-stats', lease }, 2_000);
+    if (!sample || this.child !== child || !child.pid || sample.pid !== child.pid ||
+        typeof sample.stream !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(sample.stream) ||
+        typeof sample.hd60 !== 'boolean' || !Number.isSafeInteger(sample.directUhdFrames) ||
+        !Number.isSafeInteger(sample.otherFrames) || Number(sample.directUhdFrames) < 0 ||
+        Number(sample.otherFrames) < 0) return null;
+    const { stream, pid, hd60, directUhdFrames, otherFrames } = sample;
+    return { stream, pid, hd60, directUhdFrames, otherFrames };
+  }
+
   async offer(params: NativeOfferParams, beforeSend?: () => void): Promise<string> {
     return this.request<string>(
       {
@@ -418,6 +445,11 @@ export class NativeMediaClient {
   sendChannelReply(lease: string, reply: Record<string, unknown>): void {
     if (!this.isRunning) return;
     this.sendLine({ op: 'channel-reply', lease, reply });
+  }
+
+  async retire(lease: string, beforeSend: () => void): Promise<void> {
+    if (!this.isRunning || await this.request<boolean>({ op: 'stop', lease }, 5_000, beforeSend) !== true)
+      throw new Error('DESKTOP_VIDEO_STOPPED');
   }
 
   async stop(lease?: string): Promise<void> {

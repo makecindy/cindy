@@ -3,6 +3,7 @@ import {
   MOBILE_LOCAL_SYSTEM_COMMANDS,
   buildMobileSystemCardData,
   commandNeedsRemoteSession,
+  formatMobilePluginModelRouteCard,
   formatMobileSystemCard,
   mergeMobileLocalSlashCommands,
   parseMobileLocalSystemCommand,
@@ -53,6 +54,43 @@ describe('systemCard', () => {
       modelName: 'GPT',
       reason,
     }).body).toBe(reason);
+  });
+
+  it('builds a compact single-line summary for mobile route notices without repeating the route name', () => {
+    expect(formatMobilePluginModelRouteCard({
+      pluginName: 'Google Gemini',
+      outcome: 'routed',
+      source: 'model-group',
+      modelName: 'Gemini 4 Neon · Google Gemini · Workstation',
+      reason: 'Primary sources unavailable, using backup',
+    })).toEqual({
+      kind: 'model-group',
+      summaryPrefix: '',
+      summaryHighlight: 'Gemini 4 Neon · Google Gemini · Workstation',
+      fullTitle: expect.stringContaining('Gemini 4 Neon · Google Gemini · Workstation'),
+      reason: 'Primary sources unavailable, using backup',
+    });
+
+    expect(formatMobilePluginModelRouteCard({
+      pluginName: 'Coding',
+      outcome: 'routed',
+      source: 'model-group',
+      modelName: 'Claude Opus · Anthropic · Workstation',
+    })).toMatchObject({
+      kind: 'model-group',
+      summaryPrefix: 'Coding · ',
+      summaryHighlight: 'Claude Opus · Anthropic · Workstation',
+    });
+
+    expect(formatMobilePluginModelRouteCard({
+      pluginName: 'Coding',
+      outcome: 'kept',
+      why: 'failed',
+      modelName: 'Claude Opus',
+    })).toMatchObject({
+      kind: 'kept',
+      summaryPrefix: '',
+    });
   });
 
   it('detects only mobile-local system slash commands', () => {
@@ -223,6 +261,12 @@ describe('formatMobileSystemCard — task moved between computers', () => {
       handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: 'opus', to: 'sonnet' }),
     });
     expect(formatMobileSystemCard('task-move', { model: { from: 'opus' } }).handoffNotice).toBeUndefined();
+    expect(formatMobileSystemCard('task-move', { modelHost: 'Laptop' }).handoffNotice)
+      .toBe(i18n.t('message.systemCard.taskMove.modelHost', { host: 'Laptop' }));
+    expect(formatMobileSystemCard('task-move', { modelHost: ' ' }).handoffNotice)
+      .toBe(i18n.t('message.systemCard.taskMove.modelHost', { host: other }));
+    expect(formatMobileSystemCard('task-move', { needsModel: true }).handoffNotice)
+      .toBe(i18n.t('message.systemCard.taskMove.needsModel'));
   });
 });
 

@@ -282,6 +282,27 @@ describe('SystemCard 自动续跑行按中断原因写', () => {
   });
 
   it.each([
+    'OpenAI Responses stream ended before a terminal response event',
+    'API Error: upstream stream error: terminated',
+    'upstream stream error: socket reset',
+    'upstream SSE stream ended before a terminal marker',
+    'API Error: [upstream_stream_error] upstream SSE stream ended before a terminal marker',
+    'stream disconnected before completion: upstream SSE stream ended before a terminal marker',
+    'stream disconnected before completion: upstream stream error: terminated',
+  ])('无原因码的断流报错并入续跑行后仍显示回复中途中断：%s', (content) => {
+    const [row] = foldAutoResumedErrors([
+      { clientId: 'error', role: 'error', content, isStreaming: false },
+      { clientId: 'resume', role: 'user', content: '', isStreaming: false,
+        systemCardType: 'auto-resume', systemCardData: recovered({}) },
+    ]);
+    render(<SystemCard cardType="auto-resume" data={row?.systemCardData} />);
+    const button = screen.getByRole('button', { expanded: false });
+    expect(button.textContent).toBe(labelWithAttempt('chat.systemCard.autoResume.labelStreamInterrupted'));
+    fireEvent.click(button);
+    expect(screen.getByText(content)).toBeTruthy();
+  });
+
+  it.each([
     { cardType: 'auto-resume-pending', role: 'assistant', reason: 'upstream-stream-interrupted',
       label: 'chat.systemCard.autoResumePending.labelWithProgress({"attempt":1,"total":3})' },
     { cardType: 'auto-resume', role: 'user', reason: undefined,
@@ -457,5 +478,25 @@ describe('成功切机后的来源错误展示', () => {
       details: sourceError,
       reason: undefined,
     });
+  });
+
+  it('uses the source-unavailable switch copy instead of the auth copy', () => {
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={{
+          agentSwitch: { from: 'local', to: 'remote', cause: 'source-unavailable' },
+          attempt: 1,
+          maxAttempts: 3,
+          sessionTotal: 1,
+          outcome: 'succeeded',
+        }}
+      />,
+    );
+
+    const status = screen.getByRole('button');
+    expect(status.textContent).toContain('chat.systemCard.autoResume.agentSwitch.source-unavailable');
+    expect(status.textContent).toContain('{"from":"local","to":"remote"}');
+    expect(status.textContent).not.toContain('chat.systemCard.autoResume.agentSwitch.auth');
   });
 });

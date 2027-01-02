@@ -16,6 +16,10 @@ const capabilityMockState = vi.hoisted(() => ({
     supported: { supported: true };
     unsupportedPermissionModes: string[];
   } | null,
+  claudeTurnPermissionPolicy: null as {
+    supported: { supported: true };
+    unsupportedPermissionModes: string[];
+  } | null,
 }));
 
 vi.mock('react-i18next', () => {
@@ -42,6 +46,16 @@ vi.mock('@/hooks/useAgentCapabilities', () => {
       }
       if (capabilityMockState.errorAgent === agentKind) {
         return { capabilities: null, loading: false, error: 'capabilities unavailable' };
+      }
+      if (agentKind === 'claude-code' && capabilityMockState.claudeTurnPermissionPolicy) {
+        return {
+          capabilities: {
+            availableModels: [],
+            turnPermissionPolicy: capabilityMockState.claudeTurnPermissionPolicy,
+          },
+          loading: false,
+          error: null,
+        };
       }
       return agentKind === 'pi'
         ? {
@@ -243,6 +257,7 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
     capabilityMockState.loadingAgent = null;
     capabilityMockState.errorAgent = null;
     capabilityMockState.piTurnPermissionPolicy = null;
+    capabilityMockState.claudeTurnPermissionPolicy = null;
     window.electronAPI = {
       maker: {
         imDefaultSettingsGet: vi.fn(async () => defaults('pi')),
@@ -269,7 +284,7 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
   it('appends the permission-mode hint when the channel default mode is incompatible with the replacement agents', async () => {
     window.electronAPI = {
       maker: {
-        imDefaultSettingsGet: vi.fn(async () => ({ ...defaults('pi'), permissionMode: 'bypassPermissions' })),
+        imDefaultSettingsGet: vi.fn(async () => ({ ...defaults('pi'), permissionMode: 'acceptEdits' })),
       },
     } as unknown as typeof window.electronAPI;
     render(<ImDefaultSettingsSection channel="wechat" />);
@@ -303,7 +318,25 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('warns to change permission mode when Pi supports turn policy but not Full Access', async () => {
+  it('does not warn on wechat Full Access (bypassPermissions) because owner bypass skips turn policy', async () => {
+    capabilityMockState.claudeTurnPermissionPolicy = {
+      supported: { supported: true },
+      unsupportedPermissionModes: ['acceptEdits', 'bypassPermissions'],
+    };
+    window.electronAPI = {
+      maker: {
+        imDefaultSettingsGet: vi.fn(async () => ({
+          ...defaults('claude-code'),
+          permissionMode: 'bypassPermissions',
+        })),
+      },
+    } as unknown as typeof window.electronAPI;
+    render(<ImDefaultSettingsSection channel="wechat" />);
+
+    await screen.findByText('settings.imBot.defaults.modelLabel');
+    expect(screen.queryByRole('status')).toBeNull();
+    cleanup();
+
     capabilityMockState.piTurnPermissionPolicy = {
       supported: { supported: true },
       unsupportedPermissionModes: ['bypassPermissions'],
@@ -313,6 +346,40 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
         imDefaultSettingsGet: vi.fn(async () => ({
           ...defaults('pi'),
           permissionMode: 'bypassPermissions',
+        })),
+      },
+    } as unknown as typeof window.electronAPI;
+    render(<ImDefaultSettingsSection channel="wechat" />);
+
+    await screen.findByText('settings.imBot.defaults.modelLabel');
+    expect(screen.queryByRole('status')).toBeNull();
+    cleanup();
+
+    capabilityMockState.piTurnPermissionPolicy = null;
+    window.electronAPI = {
+      maker: {
+        imDefaultSettingsGet: vi.fn(async () => ({
+          ...defaults('pi'),
+          permissionMode: 'bypassPermissions',
+        })),
+      },
+    } as unknown as typeof window.electronAPI;
+    render(<ImDefaultSettingsSection channel="wechat" />);
+
+    await screen.findByText('settings.imBot.defaults.modelLabel');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('still warns to change permission mode on wechat when Claude Code uses acceptEdits', async () => {
+    capabilityMockState.claudeTurnPermissionPolicy = {
+      supported: { supported: true },
+      unsupportedPermissionModes: ['acceptEdits', 'bypassPermissions'],
+    };
+    window.electronAPI = {
+      maker: {
+        imDefaultSettingsGet: vi.fn(async () => ({
+          ...defaults('claude-code'),
+          permissionMode: 'acceptEdits',
         })),
       },
     } as unknown as typeof window.electronAPI;
@@ -478,6 +545,27 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
       render(<ImDefaultSettingsSection channel="wechat" />);
       const status = await screen.findByRole('status');
       expect(status.textContent).toContain('settings.imBot.defaults.agentUnsupportedOnChannelHint');
+      cleanup();
+
+      window.electronAPI = {
+        maker: {
+          imDefaultSettingsGet: vi.fn(async () => ({
+            ...defaults('acp'),
+            permissionMode: 'bypassPermissions',
+            agents: {
+              ...defaults('acp').agents,
+              acp: {
+                providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+                model: 'gemini-4-neon',
+                effort: 'high',
+              },
+            },
+          })),
+        },
+      } as unknown as typeof window.electronAPI;
+      render(<ImDefaultSettingsSection channel="wechat" />);
+      await screen.findByText('settings.imBot.defaults.modelLabel');
+      expect(screen.queryByRole('status')).toBeNull();
     } finally {
       capabilityMockState.pluginEngines = [];
     }

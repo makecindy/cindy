@@ -53,6 +53,17 @@ describe('IM service credential storage', () => {
       appSecret: 'legacy-secret',
       service: 'feishu',
     });
+    expect(storage.readAppIdentity()).toEqual({
+      appId: 'cli_legacy',
+      service: 'feishu',
+    });
+  });
+
+  it('returns undefined from readAppIdentity for an unrecognized stored service', () => {
+    values.set('feishu_bot_app_id', 'cli_unknown');
+    values.set('feishu_bot_service', 'unknown');
+
+    expect(storage.readAppIdentity()).toBeUndefined();
   });
 
   it('persists Lark as part of the credential set', () => {

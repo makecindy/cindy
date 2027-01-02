@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:cross-agent:convert",
+  "row": "| `maker:cross-agent:convert` | invoke | contract | — | 0 | `cross-agent-convert/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

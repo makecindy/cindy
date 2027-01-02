@@ -1183,6 +1183,151 @@ describe('managed config writers', () => {
     }
   });
 
+  describe('replacing the config while Windows briefly holds it open', () => {
+    const lockedByReader = () => Object.assign(new Error('EPERM: operation not permitted, rename'), {
+      code: 'EPERM', syscall: 'rename',
+    });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const asPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { ...platform, value });
+    const leftovers = async () => (await fs.readdir(path.dirname(mainConfig))).filter((name) => name.includes('.cindy-'));
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platform);
+    });
+
+    it('publishes once the reader lets go, keeping mode and leaving no staged file', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original, { mode: 0o640 });
+      await fs.chmod(mainConfig, 0o640);
+      const modeBefore = (await fs.stat(mainConfig)).mode & 0o777;
+      const rename = fs.rename.bind(fs);
+      let refused = 0;
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to === mainConfig && refused < 2) {
+          refused += 1;
+          throw lockedByReader();
+        }
+        return rename(from, to);
+      });
+      asPlatform('win32');
+      try {
+        await ensureManagedConfigInclude(mainConfig, managedConfig);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(refused).toBe(2);
+      expect(parsedIncludeEntries(await fs.readFile(mainConfig, 'utf8'))).toEqual([
+        { value: path.normalize(managedConfig), before: '' },
+      ]);
+      expect((await fs.stat(mainConfig)).mode & 0o777).toBe(modeBefore);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('gives up with the original error after a bounded number of attempts and leaves the config untouched', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValue(lockedByReader());
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig)).rejects.toMatchObject({ code: 'EPERM' });
+        expect(renameSpy).toHaveBeenCalledTimes(7);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('stops retrying and keeps an edit made by someone else while the config was locked', async () => {
+      const original = '# original\nHost existing\n';
+      const concurrent = '# edited externally\nHost existing\n  User external\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async () => {
+        await fs.writeFile(mainConfig, concurrent);
+        throw lockedByReader();
+      });
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig))
+          .rejects.toMatchObject({ code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(concurrent);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('stops retrying once the caller loses write authority', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      let authority = true;
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async () => {
+        authority = false;
+        throw lockedByReader();
+      });
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig, () => {
+          if (!authority) throw Object.assign(new Error('writer lost'), { code: 'WRITER_LOST' });
+        })).rejects.toMatchObject({ code: 'WRITER_LOST' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('does not publish when write authority is lost while the retry rereads the config', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      let authority = true;
+      let retrying = false;
+      const rename = fs.rename.bind(fs);
+      const readFile = fs.readFile.bind(fs);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (!retrying) {
+          retrying = true;
+          throw lockedByReader();
+        }
+        return rename(from, to);
+      });
+      const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
+        const content = await readFile(file, options);
+        if (retrying && file === mainConfig) authority = false;
+        return content;
+      }) as typeof fs.readFile);
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig, () => {
+          if (!authority) throw Object.assign(new Error('writer lost'), { code: 'WRITER_LOST' });
+        })).rejects.toMatchObject({ code: 'WRITER_LOST' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        readSpy.mockRestore();
+        renameSpy.mockRestore();
+      }
+      expect(authority).toBe(false);
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('does not retry a refused rename outside Windows', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValue(lockedByReader());
+      asPlatform('linux');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig)).rejects.toMatchObject({ code: 'EPERM' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+  });
+
   it('writes through an existing symlink without replacing the link', async ({ skip }) => {
     const target = path.join(scratchDir, 'real-config');
     await fs.writeFile(target, 'Host foo\n');
@@ -1537,6 +1682,7 @@ describe('managed config writers', () => {
     const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
     expect(hosts.find((entry) => entry.id === 'cindy-studio')).toMatchObject({
       managedByCindy: true, authMethod: 'key', identityFile, hostKeyAlias: 'cindy-device-abc123', strictHostKeyChecking: true,
+      userKnownHostsFile: '~/.ssh/cindy_known_hosts',
     });
     for (const id of ['mine', 'plain']) {
       const entry = hosts.find((candidate) => candidate.id === id)!;
@@ -1592,6 +1738,325 @@ describe('managed config writers', () => {
     await expect(renameManagedHost('cindy-gone', { ...pinned, id: 'cindy-new' }, managedConfig, await managedWriteToken()))
       .rejects.toThrow('not found');
     await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(raw);
+  });
+
+  it('keeps appended Port and auth marker on separate lines when updating the last host without a trailing newline', async () => {
+    await fs.writeFile(managedConfig, [
+      MANAGED_CONFIG_MARKER,
+      'Host first',
+      '  HostName 192.0.2.1',
+      '  User alice',
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+    ].join('\n'));
+
+    await updateManagedHostFields(
+      host({ id: 'box', hostname: '192.0.2.10', user: 'bob', port: 2200, authMethod: 'agent' }),
+      managedConfig,
+      await managedWriteToken(),
+    );
+
+    const raw = await fs.readFile(managedConfig, 'utf8');
+    const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
+    expect(lines).toEqual([
+      MANAGED_CONFIG_MARKER,
+      'Host first',
+      'HostName 192.0.2.1',
+      'User alice',
+      'Host box',
+      'HostName 192.0.2.10',
+      'User bob',
+      'ServerAliveInterval 30',
+      'Port 2200',
+      '# xdt-maker:auth=agent',
+    ]);
+    const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    const box = hosts.find((entry) => entry.id === 'box');
+    expect(box).toMatchObject({
+      id: 'box',
+      hostname: '192.0.2.10',
+      user: 'bob',
+      port: 2200,
+      authMethod: 'agent',
+      sshAuthentication: { marker: 'agent' },
+    });
+  });
+
+  it('writes the key auth marker and identity directives on separate lines when updating the last host without a trailing newline', async () => {
+    await fs.writeFile(managedConfig, [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+    ].join('\n'));
+
+    await updateManagedHostFields(
+      host({
+        id: 'box',
+        hostname: '192.0.2.10',
+        user: 'bob',
+        port: 22,
+        authMethod: 'key',
+        identityFile: '/tmp/box_ed25519',
+      }),
+      managedConfig,
+      await managedWriteToken(),
+    );
+
+    const raw = await fs.readFile(managedConfig, 'utf8');
+    const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
+    expect(lines).toEqual([
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      'HostName 192.0.2.10',
+      'User bob',
+      'ServerAliveInterval 30',
+      '# xdt-maker:auth=key',
+      'IdentityFile /tmp/box_ed25519',
+      'IdentitiesOnly yes',
+    ]);
+    const [box] = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    expect(box).toMatchObject({
+      id: 'box',
+      authMethod: 'key',
+      identityFile: '/tmp/box_ed25519',
+      sshAuthentication: { marker: 'key', identitiesOnly: true },
+    });
+  });
+
+  it('keeps appended directives and auth marker on separate lines when renaming the last host without a trailing newline', async () => {
+    await fs.writeFile(managedConfig, [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+    ].join('\n'));
+
+    await renameManagedHost(
+      'box',
+      host({
+        id: 'box-renamed',
+        hostname: '192.0.2.10',
+        user: 'bob',
+        port: 2200,
+        authMethod: 'key',
+        identityFile: '/tmp/box_ed25519',
+      }),
+      managedConfig,
+      await managedWriteToken(),
+    );
+
+    const raw = await fs.readFile(managedConfig, 'utf8');
+    const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
+    expect(lines).toEqual([
+      MANAGED_CONFIG_MARKER,
+      'Host box-renamed',
+      'HostName 192.0.2.10',
+      'User bob',
+      'ServerAliveInterval 30',
+      'Port 2200',
+      '# xdt-maker:auth=key',
+      'IdentityFile /tmp/box_ed25519',
+      'IdentitiesOnly yes',
+    ]);
+    const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    expect(hosts.map((entry) => entry.id)).toEqual(['box-renamed']);
+    expect(hosts[0]).toMatchObject({
+      id: 'box-renamed',
+      port: 2200,
+      authMethod: 'key',
+      identityFile: '/tmp/box_ed25519',
+      sshAuthentication: { marker: 'key', identitiesOnly: true },
+    });
+  });
+
+  it('keeps behavior unchanged when a trailing newline is already present and preserves CRLF without trailing CRLF', async () => {
+    await fs.writeFile(managedConfig, [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+      '',
+    ].join('\n'));
+    await updateManagedHostFields(
+      host({ id: 'box', hostname: '192.0.2.10', user: 'bob', port: 2200, authMethod: 'agent' }),
+      managedConfig,
+      await managedWriteToken(),
+    );
+    const withNewlineRaw = await fs.readFile(managedConfig, 'utf8');
+    expect(withNewlineRaw).toBe([
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+      '  Port 2200',
+      '  # xdt-maker:auth=agent',
+      '',
+    ].join('\n'));
+
+    await fs.writeFile(managedConfig, [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+    ].join('\r\n'));
+    await updateManagedHostFields(
+      host({
+        id: 'box',
+        hostname: '192.0.2.10',
+        user: 'bob',
+        port: 2200,
+        authMethod: 'key',
+        identityFile: '/tmp/box_ed25519',
+      }),
+      managedConfig,
+      await managedWriteToken(),
+    );
+    const crlfUpdated = await fs.readFile(managedConfig, 'utf8');
+    expect(crlfUpdated.replace(/\r\n/g, '')).not.toContain('\n');
+    expect(crlfUpdated).toBe([
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+      '  Port 2200',
+      '  # xdt-maker:auth=key',
+      '  IdentityFile /tmp/box_ed25519',
+      '  IdentitiesOnly yes',
+      '',
+    ].join('\r\n'));
+
+    await fs.writeFile(managedConfig, [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+    ].join('\r\n'));
+    await renameManagedHost(
+      'box',
+      host({ id: 'box-crlf', hostname: '192.0.2.10', user: 'bob', port: 2200, authMethod: 'agent' }),
+      managedConfig,
+      await managedWriteToken(),
+    );
+    const crlfRenamed = await fs.readFile(managedConfig, 'utf8');
+    expect(crlfRenamed.replace(/\r\n/g, '')).not.toContain('\n');
+    expect(crlfRenamed).toBe([
+      MANAGED_CONFIG_MARKER,
+      'Host box-crlf',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+      '  Port 2200',
+      '  # xdt-maker:auth=agent',
+      '',
+    ].join('\r\n'));
+  });
+
+  it('keeps directives on separate lines when updating a bare Host header with no trailing newline', async () => {
+    await fs.writeFile(managedConfig, `${MANAGED_CONFIG_MARKER}\nHost box`);
+
+    await updateManagedHostFields(
+      host({ id: 'box', hostname: '192.0.2.10', user: 'bob', port: 2200, authMethod: 'agent' }),
+      managedConfig,
+      await managedWriteToken(),
+    );
+
+    const [box] = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    expect(box).toMatchObject({
+      id: 'box',
+      hostname: '192.0.2.10',
+      user: 'bob',
+      port: 2200,
+      authMethod: 'agent',
+      sshAuthentication: { marker: 'agent' },
+    });
+  });
+
+  it('refuses to write when re-parsing the serialized output does not match the intended managed fields or auth marker', async () => {
+    const initial = [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30',
+      '',
+    ].join('\n');
+    await fs.writeFile(managedConfig, initial);
+
+    const gluedDirective = [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30  Port 2200',
+      '  # xdt-maker:auth=agent',
+      '',
+    ].join('\n');
+    const gluedMarker = [
+      MANAGED_CONFIG_MARKER,
+      'Host box',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30  # xdt-maker:auth=key',
+      '  IdentityFile /tmp/box_ed25519',
+      '  IdentitiesOnly yes',
+      '',
+    ].join('\n');
+    const renamedGluedDirective = [
+      MANAGED_CONFIG_MARKER,
+      'Host box-renamed',
+      '  HostName 192.0.2.10',
+      '  User bob',
+      '  ServerAliveInterval 30  Port 2200',
+      '  # xdt-maker:auth=agent',
+      '',
+    ].join('\n');
+
+    const stringifySpy = vi.spyOn(SSHConfig.prototype, 'toString');
+    try {
+      stringifySpy.mockReturnValueOnce(gluedDirective);
+      await expect(updateManagedHostFields(
+        host({ id: 'box', hostname: '192.0.2.10', user: 'bob', port: 2200, authMethod: 'agent' }),
+        managedConfig,
+        await managedWriteToken(),
+      )).rejects.toThrow('round-trip');
+      await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(initial);
+
+      stringifySpy.mockReturnValueOnce(gluedMarker);
+      await expect(updateManagedHostFields(
+        host({
+          id: 'box',
+          hostname: '192.0.2.10',
+          user: 'bob',
+          port: 22,
+          authMethod: 'key',
+          identityFile: '/tmp/box_ed25519',
+        }),
+        managedConfig,
+        await managedWriteToken(),
+      )).rejects.toThrow('round-trip');
+      await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(initial);
+
+      stringifySpy.mockReturnValueOnce(renamedGluedDirective);
+      await expect(renameManagedHost(
+        'box',
+        host({ id: 'box-renamed', hostname: '192.0.2.10', user: 'bob', port: 2200, authMethod: 'agent' }),
+        managedConfig,
+        await managedWriteToken(),
+      )).rejects.toThrow('round-trip');
+      await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(initial);
+    } finally {
+      stringifySpy.mockRestore();
+    }
   });
 
   it('treats a missing managed write token as an internal package contract error', async () => {

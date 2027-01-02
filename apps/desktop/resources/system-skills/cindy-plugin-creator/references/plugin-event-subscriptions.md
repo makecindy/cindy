@@ -206,6 +206,13 @@ cindy.onHostMessage(function (msg) {
     // 典型用法:面板按"用户正在看的会话"聚焦展示该会话的数据。
     return;
   }
+  if (msg.name === 'did-session-updated') {
+    // 任务标题在本机落库后变化(用户重命名、首轮自动起名、AI 改名都算)。
+    // 自动起名若直接取自首条消息或附件名,不会投递。
+    // msg.data = { sessionId, workdir?, changes: { title } }。改名成同名也会投递。
+    // 典型用法:刷新统计面板里的任务名缓存,不必等下一轮对话再重查。
+    return;
+  }
 
   // ── will-user-message 钩子:3 秒内必须回裁决,否则主机按放行处理 ──
   // 语义 = "主机停下来交给你做,做完继续":你可以在这窗口里做任何事(记账、
@@ -242,8 +249,9 @@ cindy.onHostMessage(function (msg) {
 硬规则(主机代码强制):
 
 - **旁听 topic**:`turn`(回合开始、结束及独立子代理用量)、
-  `session`(会话创建 / 归档 / 切换——切换 = 用户把哪个会话切到台前,连续停留
-  同一会话不重发)、`activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
+  `session`(会话创建 / 归档 / 切换 / 更新——切换 = 用户把哪个会话切到台前,连续停留
+  同一会话不重发;更新 = 任务标题变化,`data.changes.title` 给新标题)、
+  `activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
   activity 只带 `sessionId` + `blockId` 或 `requestId`;**不会给 reasoning、工具
   input、命令、文件内容、计划正文、问题内容或答案**。旧插件不声明 activity 时行为
   完全不变;没声明的 topic 主机不投;
@@ -301,7 +309,7 @@ cindy.onHostMessage(function (msg) {
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude Code | `PreCompact`、`PostCompact` 带 `trigger`，`Stop` 带 `stop_hook_active`，`StopFailure` 带错误分类 `error`。使用当前 SDK 提供的事件。      |
 | Codex       | `contextCompaction`，当前轮的 `turn/completed` 带 `status`，原生 `error` 带 `willRetry`。                                                |
-| Pi          | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 和 `agent_settled` 带 `aborted`。 |
+| Pi          | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 带 `aborted`，本仓宿主另附 `success`（旧宿主缺少 `success` 时压缩成败未知），`agent_settled` 带 `aborted`。 |
 
 此主题用于观察。消息、压缩摘要、转录路径、原生错误详情和模型凭据不进入事件。
 主动重试任务或手动压缩可调用 [`control_session`](plugin-queue-control.md)。

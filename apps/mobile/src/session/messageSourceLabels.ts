@@ -1,4 +1,5 @@
 import {
+  isPeerSourcePluginId,
   messageSourceIdEntries,
   sanitizeSourceName,
   type MessageSourceDevice,
@@ -36,6 +37,7 @@ export const MOBILE_IM_PLATFORMS = [
   "wechat",
   "wecom",
   "dingtalk",
+  "taptap",
   "imessage",
 ] as const;
 
@@ -109,6 +111,11 @@ export function isSourceDeviceRemoved(
 }
 
 export function sourcePluginLabel(plugin: MessageSourcePlugin): string {
+  if (isPeerSourcePluginId(plugin.pluginId)) {
+    return plugin.name
+      ? i18n.t('message.renderer.sourcePeer', { name: plugin.name })
+      : i18n.t('message.renderer.sourcePeerUnnamed');
+  }
   if (plugin.pluginId.startsWith('local-app:')) {
     return i18n.t('message.renderer.sourceLocalApp', { name: plugin.name ?? plugin.pluginId.slice(10) });
   }

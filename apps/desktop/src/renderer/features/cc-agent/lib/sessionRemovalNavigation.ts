@@ -144,15 +144,21 @@ function isRenderedVisible(
 function hasVisibleStyleChain(node: HTMLElement, cache: Map<HTMLElement, boolean>): boolean {
   const cached = cache.get(node);
   if (cached !== undefined) return cached;
+  if (node.hasAttribute?.('hidden')) {
+    cache.set(node, false);
+    return false;
+  }
+  if (node.parentElement && !hasVisibleStyleChain(node.parentElement, cache)) {
+    cache.set(node, false);
+    return false;
+  }
   const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
   const visible =
-    !node.hasAttribute?.('hidden') &&
-    (!style ||
-      (style.display !== 'none' &&
-        style.visibility !== 'hidden' &&
-        style.visibility !== 'collapse' &&
-        (style.opacity === '' || Number(style.opacity) !== 0))) &&
-    (!node.parentElement || hasVisibleStyleChain(node.parentElement, cache));
+    !style ||
+    (style.display !== 'none' &&
+      style.visibility !== 'hidden' &&
+      style.visibility !== 'collapse' &&
+      (style.opacity === '' || Number(style.opacity) !== 0));
   cache.set(node, visible);
   return visible;
 }

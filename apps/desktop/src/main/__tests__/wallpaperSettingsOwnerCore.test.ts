@@ -66,6 +66,25 @@ it.each([true, false])('removes the custom setting without stopping an active pl
   if (active) expect(owner.references()).toContain(url('2'));
 });
 
+it('persists none on remove even when appearance.read normalizes missing custom media to none', async () => {
+  const { store, blobs } = setup();
+  await store.writePatchAtomic({ wallpaperId: 'custom', uiSize: 15 });
+  const owner = createWallpaperSettingsOwner(dir, {
+    read: () => {
+      const value = store.readStrict();
+      const hasMedia = fs.existsSync(file('custom-wallpaper'));
+      return { ...value, wallpaperId: value.wallpaperId === 'custom' && !hasMedia ? 'none' : value.wallpaperId };
+    },
+    updateAtomic: store.updateAtomic,
+    referencedWallpapers: () => [],
+  }, blobs.blobUrl);
+  const next = await owner.remove(check, check);
+  expect(next.wallpaperId).toBe('none');
+  expect(next.uiSize).toBe(15);
+  expect(store.readStrict().wallpaperId).toBe('none');
+  expect(store.readStrict().uiSize).toBe(15);
+});
+
 it('preserves unrelated entries when concurrent writers acquire the same profile lock', async () => {
   const { owner } = setup();
   const other = createCompanionWallpaperStore(() => dir, createProfileWallpaperLock(() => dir));

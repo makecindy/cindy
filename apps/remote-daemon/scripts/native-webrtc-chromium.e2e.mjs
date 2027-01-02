@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { WebSocketServer } from 'ws';
 import { RemoteDaemonEdgeManager } from '../src/edge/edgeManager.ts';
@@ -17,6 +18,7 @@ import { remoteDesktopViewerHtml } from '../../../packages/maker-shared/src/remo
 import { RemoteDaemonServer } from '../src/edge/daemonServer.ts';
 import { RemoteDaemonBridgeClient } from '../src/bridgeClient.ts';
 import { createDefaultPlatformAdapter } from '../src/platform/defaultAdapter.ts';
+import { interactionProbe } from './interaction-latency.mjs';
 import { computeDirectorySha256 } from '../src/upgrade/versionedStore.ts';
 
 process.env.CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE = '1';
@@ -107,22 +109,31 @@ const receivedInputs = [];
 const daemonRestarts = [];
 let clock = Date.now();
 
-const forceTurn = process.env.CINDY_TEST_LOCAL_TURN === '1';
+const forceTurnMode =
+  process.env.CINDY_TEST_LOCAL_TURN_TLS === '1'
+    ? 'tls'
+    : process.env.CINDY_TEST_LOCAL_TURN === '1'
+      ? 'udp'
+      : null;
+const forceTurn = forceTurnMode !== null;
 let turn;
 let turnServer;
 let iceRequests = 0;
 let relay;
+let chromiumExtraArgs = [];
+const synthetic = createDefaultPlatformAdapter({
+  synthetic: true,
+  iceServers: [],
+  onInput: (events) => receivedInputs.push(...events),
+});
+const probe = process.env.CINDY_TEST_INTERACTION === '1' ? interactionProbe(synthetic) : null;
 const daemon = new RemoteDaemonServer({
   rootDir: daemonRoot,
   version: '0.1.0',
   initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
   disconnectGraceMs: 250,
   now: () => clock,
-  adapter: { ...createDefaultPlatformAdapter({
-    synthetic: true,
-    iceServers: [],
-    onInput: (events) => receivedInputs.push(...events),
-  }), ...(forceTurn ? { loadIceServers: undefined } : {}) },
+  adapter: { ...(probe?.adapter ?? synthetic), ...(forceTurn ? { loadIceServers: undefined } : {}) },
   onRequestRestart: (targetVersion) => {
     daemonRestarts.push(targetVersion);
   },
@@ -151,16 +162,30 @@ let desktopV2;
 
 try {
   await daemon.start();
-  await daemon.remoteDesktop.warmMedia();
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const viewerUrl = `http://127.0.0.1:${httpServer.address().port}/viewer`;
 
   if (forceTurn) {
     const executable = path.resolve('native-media/target/release/examples/local_turn' + (process.platform === 'win32' ? '.exe' : ''));
     await fs.access(executable);
-    turn = spawn(executable, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const turnArgs = [];
+    let turnCaPath;
+    if (forceTurnMode === 'tls') {
+      turnCaPath = path.join(tmpRoot, 'local-turn-ca.pem');
+      const turnCertPath = path.join(tmpRoot, 'local-turn-cert.pem');
+      turnArgs.push('--tls', '--ca-out', turnCaPath, '--cert-out', turnCertPath);
+      process.env.CINDY_REMOTE_MEDIA_TURN_TLS_CA_PEM = turnCaPath;
+    }
+    turn = spawn(executable, turnArgs, { stdio: ['pipe', 'pipe', 'inherit'] });
     const lines = createInterface({ input: turn.stdout });
     turnServer = JSON.parse((await lines[Symbol.asyncIterator]().next()).value);
+    if (forceTurnMode === 'tls') {
+      const certPem = await fs.readFile(path.join(tmpRoot, 'local-turn-cert.pem'), 'utf8');
+      const spki = crypto.createHash('sha256')
+        .update(new crypto.X509Certificate(certPem).publicKey.export({ type: 'spki', format: 'der' }))
+        .digest('base64');
+      chromiumExtraArgs = [`--ignore-certificate-errors-spki-list=${spki}`];
+    }
     relay = new WebSocketServer({ server: httpServer, path: '/api/device-link/ws' });
     relay.on('connection', socket => socket.on('message', raw => {
       const frame = JSON.parse(raw.toString());
@@ -173,6 +198,7 @@ try {
     await edge.applyConfig({ mode: 'delegated-relay', deviceName: 'local', accessToken: 'test-token',
       wsUrl: 'ws://127.0.0.1:' + httpServer.address().port + '/api/device-link/ws' });
   }
+  await daemon.remoteDesktop.warmMedia();
   desktopV1 = new RemoteDaemonBridgeClient({
     rootDir: daemonRoot,
     kind: 'desktop', desktopStandby: true,
@@ -185,7 +211,7 @@ try {
   browser = await chromium.launch({
     headless: true,
     ...(executablePath ? { executablePath } : {}),
-    args: ['--disable-features=WebRtcHideLocalIpsWithMdns'],
+    args: ['--disable-features=WebRtcHideLocalIpsWithMdns', ...chromiumExtraArgs],
   });
   const context = await browser.newContext({ viewport: { width: 800, height: 500 } });
   const page = await context.newPage();
@@ -212,6 +238,7 @@ try {
 
   let streamingEvents = 0;
   let iceExchanges = 0;
+  const offerErrors = [];
 
   await page.exposeFunction('bridgeToDaemon', async (raw) => {
     const msg = JSON.parse(raw);
@@ -237,15 +264,21 @@ try {
       return;
     }
     if (msg.type === 'offer') {
-      const reply = await request([
-        {
-          op: 'offer',
-          lease,
-          attemptId: msg.attemptId,
-          sdp: msg.sdp,
-          settings: { fps: 30, quality: 'saver', audio: false },
-        },
-      ]);
+      let reply;
+      try {
+        reply = await request([
+          {
+            op: 'offer',
+            lease,
+            attemptId: msg.attemptId,
+            sdp: msg.sdp,
+            settings: { fps: 30, quality: 'saver', audio: false },
+          },
+        ]);
+      } catch (error) {
+        offerErrors.push(String(error?.message ?? error));
+        throw error;
+      }
       await postToViewer({
         type: 'answer',
         epoch: lease,
@@ -299,6 +332,7 @@ try {
       createDataChannel(...args) {
         const dc = super.createDataChannel(...args);
         if (args[0] === 'input-v1') window.__cindyDc = dc;
+        if (args[0] === 'input-move-v1') window.__cindyMove = dc;
         return dc;
       }
     };
@@ -330,8 +364,11 @@ try {
           bytesReceived = s.bytesReceived ?? 0;
         }
       }
+      const localCandidates = [...stats.values()].filter(s => s.type === 'local-candidate');
+      const localCandidate = localCandidates.find(s => s.candidateType === 'relay') ?? localCandidates[0];
       return {
-        localCandidate: [...stats.values()].find(s => s.type === 'local-candidate')?.candidateType,
+        localCandidate: localCandidate?.candidateType,
+        localRelayProtocol: localCandidate?.relayProtocol ?? null,
         connectionState: pc.connectionState,
         dcState: dc?.readyState ?? 'missing',
         videoWidth: video?.videoWidth ?? 0,
@@ -354,7 +391,7 @@ try {
       if (predicate(last)) return last;
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error(`Timed out waiting for ${label}; last stats=${JSON.stringify(last)} pageErrors=${JSON.stringify(pageErrors)}`);
+    throw new Error(`Timed out waiting for ${label}; last stats=${JSON.stringify(last)} offerErrors=${JSON.stringify(offerErrors)} pageErrors=${JSON.stringify(pageErrors)}`);
   };
 
   const beforeUpgrade = await waitUntil(
@@ -412,6 +449,13 @@ try {
   assert.equal(mediaHbReply.ok, true);
   assert.equal(mediaHbReply.result.controlling, true);
 
+  await page.evaluate(() => {
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 700, after: 10, events: [{ kind: 'move', x: 0.35, y: 0.65 }],
+    }));
+  });
+  await waitUntil(() => receivedInputs.some(e => e.kind === 'move' && e.x === 0.35), 'fast pointer movement');
+
   desktopV1.prepareForAppUpgrade('1.1.0');
   await new Promise((r) => setTimeout(r, 30));
   desktopV1.disconnect();
@@ -450,8 +494,20 @@ try {
     'input sent during Cindy upgrade must arrive at daemon',
   );
 
+  await page.evaluate(() => {
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 701, after: 10, events: [{ kind: 'move', x: 0.45, y: 0.55 }],
+    }));
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 702, after: 11, events: [{ kind: 'move', x: 0.55, y: 0.45 }],
+    }));
+  });
+  await waitUntil(() => receivedInputs.some(e => e.x === 0.55), 'movement after reliable input');
+  assert.ok(!receivedInputs.some(e => e.x === 0.45), 'stale pointer movement must be ignored');
+
   await request([{ op: 'stop', lease }]);
   await page.goto('about:blank');
+  await probe?.prepare(page);
   const fresh = await request([
     { op: 'start', displayId: 'synthetic-1', control: true },
   ]);
@@ -461,6 +517,10 @@ try {
   const resumed = await waitUntil(s => s.framesDecoded >= 8 && s.dcState === 'open', 'fresh connection without desktop');
   if (forceTurn) {
     assert.equal(resumed.localCandidate, 'relay');
+    if (forceTurnMode === 'tls') {
+      assert.equal(resumed.localRelayProtocol, 'tls');
+      assert.deepEqual(offerErrors, []);
+    }
     assert.ok(iceRequests >= 2);
   }
   await page.evaluate(() => window.__cindyDc.send(JSON.stringify({
@@ -468,6 +528,7 @@ try {
       { kind: 'key', code: 'KeyB', down: true }, { kind: 'key', code: 'KeyB', down: false }],
   })));
   await waitUntil(() => receivedInputs.some(e => e.x === 0.7) && receivedInputs.some(e => e.code === 'KeyB' && !e.down), 'input on fresh connection');
+  const responseMs = await probe?.measure(page);
   desktopV2 = new RemoteDaemonBridgeClient({
     rootDir: daemonRoot,
     kind: 'desktop', desktopStandby: true,
@@ -506,7 +567,9 @@ try {
   console.log(
     JSON.stringify({
       ok: true,
+      responseMs,
       framesAfterReconnect: resumed.framesDecoded, iceRequests, candidate: resumed.localCandidate,
+      relayProtocol: resumed.localRelayProtocol,
       framesBeforeUpgrade: beforeUpgrade.framesDecoded,
       framesDuringUpgrade: duringUpgrade.framesDecoded,
       bytesReceived: duringUpgrade.bytesReceived,

@@ -15,6 +15,8 @@ export default {
     }`,
   },
   cases: {
+    'copy-single': { about: 'Select option text without answering', data: { question: '确认发送吗？', preview: true } },
+    'copy-multi': { about: 'Select option text without toggling', data: { question: '选择操作', preview: true, multi: true } },
     'input-free': { about: 'Free answer starts as one line beside voice and send, then wraps to full width', viewport: { width: 320, height: 620 }, data: { question: '请补充你看到的现象。', free: true } },
     'input-custom': { about: 'Custom choice starts as one line, then wraps to full width with inset controls', viewport: { width: 320, height: 620 }, data: { question: '你希望怎样处理？' } },
     'input-multi': { about: 'Multi-select custom answer uses one inset submit', viewport: { width: 320, height: 700 }, data: { question: '你希望保留哪些选项？', multi: true } },
@@ -38,6 +40,8 @@ export default {
     'option-preview-narrow': { about: 'Option preview remains readable and scrollable at 320 px', viewport: { width: 320, height: 640 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
     'async-image-compose': { about: 'Async question supports single-select option, note, image thumbnails, and removal', viewport: { width: 800, height: 700 }, data: { question: '你希望按哪一版调整？', asyncImages: true } },
     'async-remote-compose': { about: 'Remote async question submits a single-select option and note together without image controls', data: { question: '你希望按哪一版调整？', asyncRemote: true } },
+    'blocking-multi-compose': { about: 'Blocking multi-step single-select keeps typed supplement when clicking an option and preserves 1-click fast advance on unexpanded steps', viewport: { width: 800, height: 620 }, data: { question: '' } },
+    'blocking-back-supplement': { about: 'Returning to a fast-selected blocking single-select step and opening custom input keeps the selected option checked for supplementing', viewport: { width: 800, height: 620 }, data: { question: '' } },
     'answered-images': { about: 'Answered bubbles show pure-image answers without Skipped and combined option + note + image', viewport: { width: 800, height: 640 }, data: { question: '' } },
     'multi-step-unlabeled': { about: 'Multi-question unlabeled step pills share the header row as uniform 28px circles flush with options and input', viewport: { width: 840, height: 560 }, data: { question: '' } },
     'async-queue-multi': { about: 'Multi-card async queue overview and labeled step pills stay pinned above scroll without duplicate headers', viewport: { width: 820, height: 640 }, data: { question: '' } },
@@ -48,6 +52,47 @@ export default {
     await page.locator('main').waitFor();
   },
   async check(page, ui) {
+    if (ui.case.startsWith('copy-')) {
+      const minimizeLabel = await ui.t('chat.askUserQuestion.minimizeAriaLabel');
+      const minimize = page.getByRole('button', { name: minimizeLabel });
+      await minimize.hover();
+      await page.getByRole('tooltip', { name: minimizeLabel }).waitFor();
+      await minimize.click();
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.restoreAriaLabel') }).click();
+      const title = page.getByText('发送', { exact: true });
+      const description = page.getByText('按预览原文发到群里。', { exact: true });
+      const from = await title.boundingBox();
+      const to = await description.boundingBox();
+      await page.mouse.move(from.x + 1, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width - 2, to.y + to.height / 2, { steps: 12 });
+      await page.mouse.up();
+      const selection = await page.evaluate(() => window.getSelection().toString());
+      assert.match(selection, /发送[\s\S]*按预览原文发到群里。/);
+      assert.equal(await page.getByTestId('mcp-form-receipt').count(), 0);
+      if (ui.case === 'copy-multi') {
+        const checkbox = page.getByRole('checkbox', { name: /发送/ });
+        assert.equal(await checkbox.isChecked(), false);
+        const box = await checkbox.boundingBox();
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 1, y);
+        await page.mouse.up();
+        assert.equal(await checkbox.isChecked(), true);
+        await checkbox.click();
+        assert.equal(await checkbox.isChecked(), false);
+        await description.click();
+        assert.equal(await checkbox.isChecked(), true);
+        await checkbox.press('Space');
+        assert.equal(await checkbox.isChecked(), false);
+      } else {
+        await title.click();
+        await page.getByTestId('mcp-form-receipt').waitFor();
+      }
+      return;
+    }
     const checkSingleLine = async () => {
       const frame = page.getByTestId('interaction-answer-composer');
       const fieldBox = await frame.locator('textarea').boundingBox();
@@ -154,6 +199,63 @@ export default {
       radius: parseFloat(getComputedStyle(node).borderTopLeftRadius),
       width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height,
     }));
+    if (ui.case === 'blocking-multi-compose') {
+      const q1Label = '同时发送：先发评论再私聊通知';
+      const q1RawLabel = `${q1Label} (Recommended)`;
+      const q2Label = '顺手现在就修';
+      const q2RawLabel = `${q2Label} (Recommended)`;
+      const note = '私聊里顺带附一下评论链接';
+      const addImage = page.getByTestId('ask-user-add-image');
+      const receipt = page.getByTestId('mcp-form-receipt');
+      assert.equal(await addImage.count(), 0);
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.customAnswer') }).click();
+      assert.equal(await addImage.count(), 0);
+      const input = page.getByPlaceholder(await ui.t('chat.askUserQuestion.answerPlaceholder'));
+      await input.fill(note);
+      const q1Option = page.getByRole('button', { name: new RegExp(q1Label) });
+      await q1Option.click();
+      await page.waitForTimeout(350);
+      await ui.capture('after-option-click');
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await q1Option.getAttribute('aria-pressed'), 'true');
+      assert.equal(await input.inputValue(), note);
+      await page.getByTestId('ask-user-custom-next').click();
+      await page.getByText('过期状态判断这块，要不要顺手一起修？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: new RegExp(q2Label) }).click();
+      await receipt.waitFor({ state: 'attached' });
+      assert.deepEqual(JSON.parse(await receipt.textContent()), {
+        send: JSON.stringify([q1RawLabel, note]),
+        quota: q2RawLabel,
+      });
+      return;
+    }
+    if (ui.case === 'blocking-back-supplement') {
+      const q1Label = '同时发送：先发评论再私聊通知';
+      const q1RawLabel = `${q1Label} (Recommended)`;
+      const q2Label = '顺手现在就修';
+      const q2RawLabel = `${q2Label} (Recommended)`;
+      const note = '发完把链接发我确认';
+      const receipt = page.getByTestId('mcp-form-receipt');
+      await page.getByRole('button', { name: new RegExp(q1Label) }).click();
+      await page.getByText('过期状态判断这块，要不要顺手一起修？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: new RegExp(await ui.t('chat.askUserQuestion.back')) }).click();
+      await page.getByText('是否按调整后的草稿发送评论和消息？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.customAnswer') }).click();
+      await ui.capture('back-open-supplement');
+      const q1Option = page.getByRole('button', { name: new RegExp(q1Label) });
+      assert.equal(await q1Option.getAttribute('aria-pressed'), 'true');
+      const input = page.getByPlaceholder(await ui.t('chat.askUserQuestion.answerPlaceholder'));
+      await input.fill(note);
+      await page.getByTestId('ask-user-custom-next').click();
+      await page.getByText('过期状态判断这块，要不要顺手一起修？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: new RegExp(q2Label) }).click();
+      await receipt.waitFor({ state: 'attached' });
+      assert.deepEqual(JSON.parse(await receipt.textContent()), {
+        send: JSON.stringify([q1RawLabel, note]),
+        quota: q2RawLabel,
+      });
+      return;
+    }
     if (ui.case === 'async-remote-compose') {
       const label = '可以，按这版实现';
       const note = '按钮保留在右下角';

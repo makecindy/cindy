@@ -241,6 +241,10 @@
       "value": "Parar"
     },
     {
+      "name": "stopping",
+      "value": "Parando…"
+    },
+    {
       "name": "resume",
       "value": "Retomar a fila"
     },
@@ -458,7 +462,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "Notificações de sessão"
+      "value": "Notificações de tarefas e conversas"
     },
     {
       "name": "last_input",
@@ -1421,6 +1425,14 @@
       "value": "Enter"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "Backspace"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "Alternar método de entrada remoto"
+    },
+    {
       "name": "task_desktop_text",
       "value": "Escrever no computador"
     },
@@ -2336,13 +2348,24 @@
       "name": "feedback_duplicate_picture",
       "value": "O rascunho já contém esta imagem"
     },
+    {"name": "feedback_resume_neutral", "value": "Reconectar"},
+    {"name": "feedback_resume_succeeded", "value": "Reconectado"},
+    {"name": "feedback_resume_failed", "value": "Falha ao reconectar"},
     {
       "name": "feedback_action_unavailable",
       "value": "Ação indisponível para este computador ou tarefa"
     },
     {
       "name": "feedback_push_enabled",
-      "value": "As notificações de tarefas estão ativadas"
+      "value": "Notificações de tarefas e conversas ativadas"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "Notificações de tarefas ativadas. As de conversas estão indisponíveis."
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "Notificações de conversas ativadas. As de tarefas estão indisponíveis."
     },
     {
       "name": "feedback_push_signature",
@@ -2487,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "A aguardar confirmação de entrega"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "Não foi possível enviar a parada para o computador. A tarefa ainda pode estar em execução."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Esta solicitação expirou ou foi tratada em outro dispositivo"
     },
     {
       "name": "feedback_send_not_received",
@@ -3275,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "Parar compartilhamento"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "Ao abrir outra tarefa, você perderá o rascunho e os anexos. Continuar?"
     },
     {
       "name": "guest_leave_confirm",

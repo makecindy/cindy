@@ -1,3 +1,4 @@
+import { movieFixture } from '../../__tests__/movieFixture.js';
 import fsSync from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as childProcess from 'node:child_process';
@@ -7,7 +8,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -146,6 +152,17 @@ describe('Feishu parent-chat file reuse', () => {
     );
   });
 
+  it('routes only images within the file limit to attachment fallback when too large for a preview', async () => {
+    const image = await fileFixture('large.png', '');
+    await fs.truncate(image, 10 * 1024 * 1024 + 1);
+    await expect(outbound.uploadImage(image)).resolves.toEqual({ asFile: true });
+    await fs.truncate(image, 30 * 1024 * 1024);
+    await expect(outbound.uploadImage(image)).resolves.toEqual({ asFile: true });
+    await fs.truncate(image, 30 * 1024 * 1024 + 1);
+    await expect(outbound.uploadImage(image)).resolves.toBeNull();
+    expect(mocks.createImage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['report.txt', undefined],
     ['image.png', undefined],
@@ -282,7 +299,7 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
-  it.each(['report.txt', 'image.png'])('reconciles a pre-upgrade per-content receipt for %s', async (filename) => {
+  it.each(['report.txt', 'image.png', 'clip.mp4'])('reconciles a pre-upgrade per-content receipt for %s', async (filename) => {
     const stored = new Map<string, string>();
     const host = { secrets: {
       readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
@@ -601,7 +618,7 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
-  it.each(['response', 'throw', 'ambiguous', 'receipt'].flatMap(outcome => ['md', 'png'].map(ext => ({ outcome, ext }))))('preserves definitive topic rejection without replaying unknown sends (%j)', async ({ outcome, ext }) => {
+  it.each(['response', 'throw', 'ambiguous', 'receipt'].flatMap(outcome => ['md', 'png', 'mp4'].map(ext => ({ outcome, ext }))))('preserves definitive topic rejection without replaying unknown sends (%j)', async ({ outcome, ext }) => {
     const secrets = new Map<string, string>();
     const host = { secrets: {
       readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
@@ -622,7 +639,7 @@ describe('Feishu parent-chat file reuse', () => {
         expect(await send()).toMatchObject({ ok: false, reason: definitive ? 'SEND_REJECTED:230072' : 'DELIVERY_UNKNOWN' });
         const raw = [...secrets.entries()].find(([key]) => key.endsWith('feishu_reply_file_deliveries_v1'))![1];
         expect(JSON.parse(raw).entries[0].state).toBe(definitive ? 'pending' : 'uncertain');
-        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : 'file' }] } });
+        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : ext === 'mp4' ? 'media' : 'file' }] } });
         if (definitive) {
           expect(await send()).toMatchObject({ ok: true });
           expect(mocks.replyMessage).toHaveBeenCalledTimes(2);
@@ -633,6 +650,67 @@ describe('Feishu parent-chat file reuse', () => {
       } finally { outbound.unbindClient(); }
     });
   }, 15_000);
+
+  it('allows resending the same topic message after a 5xx rejection with another business code', async () => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    mocks.replyMessage
+      .mockReset()
+      .mockRejectedValueOnce({ response: { status: 503, data: { code: 230050 } } })
+      .mockResolvedValue({ code: 0, data: { message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic' } });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_topic_5xx', appSecret: 'test', service: 'feishu' });
+      try {
+        await expect(
+          outbound.sendText('feishu-topic:om_root:omt_topic:oc_original', 'same topic message'),
+        ).rejects.toMatchObject({ response: { status: 503, data: { code: 230050 } } });
+        await expect(
+          outbound.sendText('feishu-topic:om_root:omt_topic:oc_original', 'same topic message'),
+        ).resolves.toEqual({ messageId: 'om_sent' });
+        expect(mocks.replyMessage).toHaveBeenCalledTimes(2);
+      } finally {
+        mocks.replyMessage.mockReset();
+        outbound.unbindClient();
+      }
+    });
+  });
+
+  it('returns SEND_REJECTED for sendFile and keeps ledger pending after a 5xx rejection with another business code', async () => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('rejected-5xx.md', 'attachment');
+    mocks.createFile.mockResolvedValue({ file_key: 'file-key' });
+    mocks.replyMessage
+      .mockReset()
+      .mockRejectedValueOnce({ response: { status: 503, data: { code: 230050 } } })
+      .mockRejectedValueOnce({ response: { status: 503, data: { code: 230050 } } })
+      .mockResolvedValue({ code: 0, data: { message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic' } });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_file_5xx', appSecret: 'test', service: 'feishu' });
+      try {
+        const direct = await outbound.sendFile('g/oc_original', file, 'rejected-5xx.md', {
+          replyTo: { messageId: 'om_q1', replyInThread: false },
+        });
+        expect(direct).toMatchObject({ ok: false, reason: 'SEND_REJECTED:230050' });
+
+        const sendReply = () => outbound.sendReplyFile('feishu-topic:om_root:omt_topic:oc_original', file, path.dirname(file), 'task', undefined, () => true);
+        expect(await sendReply()).toMatchObject({ ok: false, reason: 'SEND_REJECTED:230050' });
+        const raw = [...secrets.entries()].find(([key]) => key.endsWith('feishu_reply_file_deliveries_v1'))![1];
+        expect(JSON.parse(raw).entries[0].state).toBe('pending');
+        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: 'file' }] } });
+        expect(await sendReply()).toMatchObject({ ok: true, messageId: 'om_sent' });
+      } finally {
+        mocks.replyMessage.mockReset();
+        outbound.unbindClient();
+      }
+    });
+  });
 
   it.each(['prepare', 'put', 'remove'].flatMap(failure => ['md', 'png'].map(ext => ({ failure, ext }))))('reconciles known attachment receipt after topic bookkeeping failure (%j)', async ({ failure, ext }) => {
     const secrets = new Map<string, string>();
@@ -1014,6 +1092,26 @@ describe('Feishu parent-chat file reuse', () => {
     }
   });
 
+  it.each([false, true])('reuses the video file key and respects asDocument=%s', async asDocument => {
+    const absPath = await fileFixture('clip.mp4', '');
+    const bytes = movieFixture(512 * 1024);
+    await fs.writeFile(absPath, bytes);
+    stubWindowsPathHelper(absPath);
+    const primary = await outbound.sendFile('ou_owner', absPath, '年度回顾', { asDocument });
+    expect(primary.reusableMessage).toEqual({
+      msgType: asDocument ? 'file' : 'media', content: JSON.stringify({ file_key: 'file-key' }),
+    });
+    const data = mocks.createFile.mock.calls[0]![0].data;
+    expect(data.duration).toBe(asDocument ? undefined : 51750);
+    expect(data.file.bytesRead).toBe(bytes.length);
+    await expect(outbound.sendFileToChat('oc_group', primary.reusableMessage!, 'video-id'))
+      .resolves.toEqual({ ok: true, messageId: 'om_sent' });
+    expect(mocks.createFile).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ msg_type: asDocument ? 'file' : 'media' }),
+    }));
+  });
+
   it('uploads an image once and reuses its image_key for the parent chat', async () => {
     const absPath = await fileFixture('preview.png', 'trusted image');
     stubWindowsPathHelper(absPath);
@@ -1045,6 +1143,24 @@ describe('Feishu parent-chat file reuse', () => {
 
     expect(mocks.createFile).toHaveBeenCalledOnce();
     expect(mocks.createImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a file that was replaced after the sender was allowed to send it', async () => {
+    const absPath = await fileFixture('report.txt', 'trusted report');
+    const stat = await fs.stat(absPath, { bigint: true });
+    const expectedFileIdentity = { realPath: await fs.realpath(absPath), dev: stat.dev, ino: stat.ino };
+    const replacement = await fileFixture('secret.txt', 'LEAKED SECRET');
+    stubWindowsPathHelper(absPath);
+    await expect(outbound.sendFile('ou_owner', absPath, undefined, { expectedFileIdentity }))
+      .resolves.toMatchObject({ ok: true });
+    await fs.rename(replacement, absPath);
+    stubWindowsPathHelper(absPath);
+
+    await expect(outbound.sendFile('ou_owner', absPath, undefined, { expectedFileIdentity }))
+      .resolves.toEqual({ ok: false, reason: 'FILE_ACCESS_DENIED' });
+
+    expect(mocks.createFile).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
   });
 
   it('uploads the inode opened for identity when the path is replaced before the stream starts', async () => {

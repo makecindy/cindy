@@ -1,3 +1,4 @@
+import { rateLimitDeadline } from '../../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { ChatServerApi } from '@cindy/maker-shared/botGroupChat';
@@ -17,7 +18,7 @@ type Projection = ReturnType<typeof createChatGroupProjection>;
 type ThreadInput = Parameters<ChatServerApi['thread']>[0];
 
 export type ChatServerReadsQueries = Pick<ChatRoomPorts, 'reactorMembers' | 'reactorPage' | 'markThread' | 'resolveToken' | 'preview'> & {
-  projections: Pick<ChatRoomPorts['projections'], 'thread' | 'listThreads' | 'readers'>;
+  projections: Pick<ChatRoomPorts['projections'], 'thread' | 'listThreads' | 'readers' | 'reactorsPage'>;
 };
 
 export interface ChatReadsLease {
@@ -34,7 +35,7 @@ export interface ChatReadsSession {
 
 export interface ChatReadsIdentity {
   self: string;
-  projection: Pick<Projection, 'memberName' | 'messageView' | 'messageViews' | 'shownMessages'>;
+  projection: Pick<Projection, 'isAssistant' | 'memberName' | 'messageView' | 'messageViews' | 'shownMessages'>;
   capabilities: { supportsGroupThreadIndex?: boolean; supportsMessageReaders?: boolean };
   localBotId?(actorId: string): string | undefined;
 }
@@ -42,6 +43,7 @@ export interface ChatReadsIdentity {
 export interface ChatServerReadsPorts {
   session(): ChatReadsSession | null;
   identity(): ChatReadsIdentity | null;
+  reactorSnapshot(room: string): Snapshot;
   request: HostGroupEntryPorts['request'];
   shares: { resolveChatInviteShare(id: string, access: InviteShareAccess): Promise<string> };
   untitledAttachment?(): string;
@@ -193,20 +195,22 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
     const i = threadInput.parse(input);
     if (i.cacheOnly) throw Error('NOT_FOUND');
     const room = i.groupId;
-    const state = await snapshot(room);
     const query = new URLSearchParams({ threadRootId: i.rootId, limit: String(THREAD_PAGE_SIZE) });
     if (i.before) query.set('before', String(i.before));
-    const [root, page] = await Promise.all([
+    const [state, root, page] = await Promise.all([
+      snapshot(room),
       get<Message>(`/conversations/${room}/messages/${i.rootId}`),
       get<Message[]>(`/conversations/${room}/messages?${query}`),
     ]);
     const { projection } = s.identity;
     const members = state.members;
+    const ownerMembers = state.room.assistant === false ? members.filter(member => !projection.isAssistant(member)) : members;
     const device = state.room.assistant_device_id ?? null;
-    const [rootView] = projection.messageViews(room, [root], members, members, device);
+    const [rootView] = projection.messageViews(room, [root], members, ownerMembers, device,
+      undefined, undefined, undefined, state.room.chat_mode);
     if (!rootView) throw Error('CHAT_RESPONSE_INVALID');
     const shown = projection.shownMessages([...page].reverse(), members, device);
-    const replies = projection.messageViews(room, shown, members, members, device);
+    const replies = projection.messageViews(room, shown, members, ownerMembers, device);
     const sequences = page.map(message => Number(message.seq));
     const position = state.reads?.find(read => read.thread_key === root.id);
     const following = i.before || !state.reads ? undefined : position?.following === true;
@@ -251,6 +255,19 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
       thread: (input, e) => run(e, () => threadPage(input)),
       listThreads: (input, e) => run(e, s => s.state.threadList(input)),
       readers: (input, e) => run(e, s => s.state.readers.read(input)),
+      reactorsPage: (input, e) => run(e, async s => {
+        try {
+          return await reactors.collectPage(input, {
+            check: s.read, snapshot: ports.reactorSnapshot,
+            readMembers: room => get(`/conversations/${room}/members`),
+          });
+        } catch (error) {
+          s.read();
+          const retryAt = rateLimitDeadline(error, 15_000);
+          if (retryAt !== undefined) throw new ChatReadDeferred(retryAt);
+          throw error;
+        }
+      }),
     },
     reactorMembers: (input, e) => run(e, async s => {
       const project = await reactors.members(input);

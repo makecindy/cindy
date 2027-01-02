@@ -6,9 +6,11 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { stopBackgroundTask } from '@/lib/backgroundTaskStop';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { openUrlInSidebarBrowser } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import type { BackgroundTaskOutputTailResult } from '../../../shared/backgroundTaskOutput';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const ICON_BUTTON_CLASS =
   'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:opacity-50';
@@ -55,17 +57,15 @@ export function BackgroundCommandStopButton({
   withText?: boolean;
 }) {
   const { t } = useTranslation();
-  const [stopping, setStopping] = useState(false);
+  const stopKey = backgroundTaskStopKey(sessionId, taskId);
+  const stopping = useStopPending(stopKey, true);
   const handleStop = useCallback(
     (event: MouseEvent) => {
       event.stopPropagation();
-      if (stopping) return;
-      setStopping(true);
-      void stopBackgroundTask(sessionId, taskId)
-        .catch((error: unknown) => reportBackgroundTaskStopFailure(error, t))
-        .finally(() => setStopping(false));
+      void trackStop(stopKey, () => stopBackgroundTask(sessionId, taskId))
+        .catch((error: unknown) => reportBackgroundTaskStopFailure(error, t));
     },
-    [sessionId, taskId, stopping, t],
+    [sessionId, stopKey, taskId, t],
   );
   if (withText) {
     return (
@@ -131,7 +131,7 @@ export function ServiceUrlChip({
         aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
-          void openUrlInSidebarBrowser(sessionId, url);
+          void settleUserSidebarOpen(openUrlInSidebarBrowser(sessionId, url));
         }}
         className="inline-flex h-5 min-w-0 shrink items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 font-mono text-11 text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >

@@ -11,10 +11,16 @@ interface HistoryRow {
   rewindAt: number | null;
 }
 
+interface SubagentRoundWindow {
+  startedAtInclusive: number;
+  startedAtExclusive?: number;
+}
+
 interface MessageDeletePlan {
   target: { role: 'user' | 'assistant'; deletedClientIds: string[] };
   evidence: Map<string, string>;
   allowedTools: Set<string>;
+  roundWindow?: SubagentRoundWindow;
 }
 
 export function planMessageDelete(
@@ -56,14 +62,17 @@ export function planMessageDelete(
     AND role IN ('user','assistant','tool_use','tool_result','ask_user','plan_review','thinking','error','message_tombstone')
     ORDER BY created_at, rowid`);
   const parentRounds = new Map<string, string | null>();
+  const roundStarts = new Map<string, number>();
+  const roundEnds = new Map<string, number>();
   const allowedTools = new Set<string>();
   const evidence = new Map<string, string>();
-  let completeParentHistory = true;
+  let roundComplete = true;
   let round: string | null = null;
   let visibleRound: string | null = null;
   let current: HistoryRow[] = [];
   let selected: HistoryRow[] | undefined;
   let selectedRound: string | null = null;
+  let selectedComplete = false;
   let selectedHead = false;
   let unknownBoundary = false;
   const parse = (raw: string | null): unknown => {
@@ -84,7 +93,7 @@ export function planMessageDelete(
         && (!meta.head || meta.round === row.id)
         && (meta.tool === null || (typeof meta.tool === 'string' && /^[a-f0-9]{64}$/.test(meta.tool)));
       if (!valid) {
-        completeParentHistory = false;
+        roundComplete = false;
         round = null;
         if (visible) {
           if (selected === current) unknownBoundary = true;
@@ -95,7 +104,13 @@ export function planMessageDelete(
         if (requested && typeof meta.tool === 'string') addParent(meta.tool, meta.round as string | null);
         if (meta.head) {
           round = row.id;
-          if (visible) { visibleRound = round; current = []; }
+          roundComplete = true;
+          if (visible) {
+            if (visibleRound !== null && visibleRound !== round) roundEnds.set(visibleRound, row.createdAt);
+            visibleRound = round;
+            roundStarts.set(round, row.createdAt);
+            current = [];
+          }
         }
       }
       continue;
@@ -105,9 +120,12 @@ export function planMessageDelete(
     const head = row.role === 'user' && meta?.autoResume !== true && !(typeof text === 'string' && text.startsWith(triggerPrefix));
     if (head) {
       round = row.rewindAt === null ? row.id : null;
+      roundComplete = true;
       if (visible) {
         if (row.rewindAt !== null && selected === current) unknownBoundary = true;
+        if (round !== null && visibleRound !== null && visibleRound !== round) roundEnds.set(visibleRound, row.createdAt);
         visibleRound = round;
+        if (round !== null) roundStarts.set(round, row.createdAt);
         current = [];
       }
     }
@@ -124,17 +142,34 @@ export function planMessageDelete(
     if (requested && row.clientId === selection) {
       selected = requested.role === 'user' ? [row] : current;
       selectedRound = visibleRound;
+      selectedComplete = roundComplete;
       selectedHead = head;
     }
   }
   if (evidenceTargets) return evidence;
   if (!requested || !selected || (requested.role === 'assistant' && (!selectedRound || unknownBoundary)))
     throw Object.assign(new Error('Cannot establish deletion round'), { code: 'PRECONDITION_FAILED' });
+  const targetRoundProven = selectedRound !== null && selectedComplete;
   for (const row of selected) {
     const tool = row.tool && hash(row.tool);
-    if (tool && completeParentHistory && selectedRound && parentRounds.get(tool) === selectedRound)
+    if (tool && targetRoundProven && parentRounds.get(tool) === selectedRound)
       allowedTools.add(row.tool!);
     recordEvidence(row, selectedHead, selectedRound, tool);
   }
-  return { target: { role: requested.role, deletedClientIds: selected.map(row => row.clientId) }, evidence, allowedTools };
+  let roundWindow: SubagentRoundWindow | undefined;
+  if (requested.role === 'assistant' && targetRoundProven && selectedRound !== null) {
+    const startedAtInclusive = roundStarts.get(selectedRound);
+    if (startedAtInclusive !== undefined) {
+      const startedAtExclusive = roundEnds.get(selectedRound);
+      roundWindow = startedAtExclusive === undefined
+        ? { startedAtInclusive }
+        : { startedAtInclusive, startedAtExclusive };
+    }
+  }
+  return {
+    target: { role: requested.role, deletedClientIds: selected.map(row => row.clientId) },
+    evidence,
+    allowedTools,
+    ...(roundWindow ? { roundWindow } : {}),
+  };
 }

@@ -127,7 +127,9 @@ export function pinHookDirectory(directory: string) {
         return new Promise<string | null>((resolve, reject) => {
           const child = execFile('/usr/bin/perl', ['-e', darwinScript, '--', mode, anchor, String(depth), ...segments],
             { encoding: 'utf8', timeout: 10000, env: { PATH: '/usr/bin:/bin' } }, (error, stdout, stderr) => {
-              if (error?.code === 20 || error?.code === 21) resolve(null);
+              const missing = mode === 'read' && error?.code === 20;
+              const occupied = mode === 'create' && error?.code === 21;
+              if ((missing || occupied) && !stderr) resolve(null);
               else if (error) reject(Error('Unsafe or unavailable hook script: ' + stderr.trim()));
               else resolve(stdout);
             });

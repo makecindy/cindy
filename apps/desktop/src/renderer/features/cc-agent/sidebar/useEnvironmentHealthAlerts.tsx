@@ -313,11 +313,11 @@ export function useEnvironmentHealthAlerts({
       }
     }
     previousAlertFingerprints.current = current;
+    const resolved = new Set([...previous.keys()].filter((fingerprint) => !current.has(fingerprint)));
+    if (resolved.size === 0) return;
     setDismissedFingerprints((dismissed) => {
-      if (![...dismissed].some((fingerprint) => previous.has(fingerprint) && !current.has(fingerprint))) {
-        return dismissed;
-      }
-      return new Set([...dismissed].filter((fingerprint) => !previous.has(fingerprint) || current.has(fingerprint)));
+      const next = new Set([...dismissed].filter((fingerprint) => !resolved.has(fingerprint)));
+      return next.size === dismissed.size ? dismissed : next;
     });
   }, [rawAlerts, enabled, worktreeRecycles]);
 

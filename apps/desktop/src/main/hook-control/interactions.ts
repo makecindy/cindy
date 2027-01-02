@@ -1,10 +1,17 @@
 import type { InteractionButton, InteractionRequestPayload } from '@cindy/slack-hook-protocol';
+import { layoutTelegramCard } from '@cindy/im';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import type { SharedPermission } from '../maker-ipc/sharedPermission';
-import { describePermissionAction } from '@cindy/maker-shared/interaction';
+import {
+  describePermissionAction,
+  isPluginInstallAlwaysAllowForge,
+  permissionPreviewText,
+  type PermissionPreviewSource,
+} from '@cindy/maker-shared/interaction';
 import { permissionOutcomeText } from '../im/shared/permissionPresentation';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../im/shared/autoReviewUnavailablePrompt';
 import { imText } from '../im/shared/imText';
+import { permissionPreviewLocalizer } from '../im/shared/permissionPreviewLocalizer';
 
 import {
   composeInteractionModel,
@@ -17,15 +24,68 @@ import {
 
 const TITLE_MAX = 60;
 const TIMEOUT_REASON = 'hook_interaction_timeout';
+const PERMISSION_CARD_TEXT_MAX = 3500;
+const FENCE = '```';
+const SLACK_RULE_OR_TABLE_GROWTH = 8;
 
-function summarizeInput(input: Record<string, unknown>): string {
+function previewPermission(source: PermissionPreviewSource, maxLength: number): string {
+  return permissionPreviewText(source, { maxLength, localizer: permissionPreviewLocalizer });
+}
+
+function serializeInput(input: Record<string, unknown>): string {
   try {
     const json = JSON.stringify(input);
-    if (!json || json === '{}') return '';
-    return truncate(json, HOOK_PERMISSION_INPUT_SUMMARY_MAX);
+    return !json || json === '{}' ? '' : json;
   } catch {
     return '';
   }
+}
+
+function escapeFences(text: string): string {
+  return text.replaceAll(FENCE, '\\u0060'.repeat(FENCE.length));
+}
+
+function fenced(text: string): string {
+  return `${FENCE}\n${text}\n${FENCE}`;
+}
+
+function isRuleOrTableLine(line: string): boolean {
+  return /^[\s|:*_-]+$/.test(line) && /-{3}|\*{3}|_{3}/.test(line);
+}
+
+function maxSlackLength(title: string, body: string, operation: string): number {
+  const escaped = `*${title}*\n${body}`.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+  const lead = body.slice(0, -fenced(operation).length);
+  return escaped.length + lead.split('\n').filter(isRuleOrTableLine).length * SLACK_RULE_OR_TABLE_GROWTH;
+}
+
+function showsWholeOperation(title: string, body: string, operation: string): boolean {
+  if (operation.includes(FENCE)) return false;
+  const { html } = layoutTelegramCard({ title, body, buttons: [] });
+  const block = layoutTelegramCard({ body: fenced(operation), buttons: [] }).html;
+  const length = Math.max(html.length, maxSlackLength(title, body, operation));
+  return length <= PERMISSION_CARD_TEXT_MAX && html.endsWith(block);
+}
+
+function composePermissionBody(
+  title: string,
+  intro: string,
+  source: PermissionPreviewSource,
+): { body: string; complete: boolean } {
+  const lead = escapeFences(intro);
+  const operation = previewPermission(source, Number.POSITIVE_INFINITY);
+  if (!operation) return { body: lead, complete: true };
+  const body = `${lead}\n${fenced(operation)}`;
+  if (showsWholeOperation(title, body, operation)) return { body, complete: true };
+  const preview = escapeFences(previewPermission(source, HOOK_PERMISSION_INPUT_SUMMARY_MAX));
+  const notice = imText('imBot.text.hook.interaction.permissionIncomplete');
+  const composeIncomplete = (leadMax: number): string =>
+    [notice, truncate(lead, leadMax), fenced(preview)].join('\n');
+  let leadMax = Math.min(lead.length, PERMISSION_CARD_TEXT_MAX);
+  while (leadMax > 0 && !showsWholeOperation(title, composeIncomplete(leadMax), preview)) {
+    leadMax = Math.floor(leadMax / 2);
+  }
+  return { body: composeIncomplete(leadMax), complete: false };
 }
 
 export const HOOK_INTERACTION_TIMEOUT_MS = 30 * 60_000;
@@ -84,34 +144,49 @@ export function composeInteractionCard(req: InteractionRequest): ComposedInterac
 
   const [allowOnce, allowAlways, deny] = model.choices;
   const action = describePermissionAction(model.toolName, model.input);
-  const inputSummary = action.kind === 'tool'
-    ? summarizeInput(model.input)
-    : truncate(action.preview, HOOK_PERMISSION_INPUT_SUMMARY_MAX);
+  const forgeAlwaysAllow = allowAlways.decision.kind === 'permission'
+    && isPluginInstallAlwaysAllowForge(allowAlways.decision.permissionUpdates);
   const handoff = autoReviewUnavailablePromptLine(req) !== null
     || (req.kind === 'permission' && isOneTimePermission(req))
     || (req.kind === 'permission' && !!req.metadata?.mcpApp && (req.metadata.mcpApp as { scope?: string }).scope !== 'session');
-  const body = [
+  const title = imText('imBot.text.hook.interaction.permissionTitle', { title: truncate(model.displayTitle, TITLE_MAX) });
+  const intro = [
     permissionPromptDescription(req) ?? '',
     autoReviewUnavailablePromptLine(req) ?? '',
+    forgeAlwaysAllow ? imText('newChat.permissionPrompt.alwaysAllowForgePluginHint') : '',
     imText('imBot.text.hook.interaction.permissionTool', { tool: model.toolName }),
-    inputSummary ? `\`\`\`${inputSummary}\`\`\`` : '',
   ]
     .filter((s) => s.length > 0)
     .join('\n');
+  const { body, complete } = composePermissionBody(
+    title,
+    intro,
+    action.kind === 'tool' ? { preview: serializeInput(model.input) } : action,
+  );
   return {
     card: {
       kind: 'permission',
-      title: imText('imBot.text.hook.interaction.permissionTitle', { title: truncate(model.displayTitle, TITLE_MAX) }),
+      title,
       body,
       buttons: [
-        { id: 'perm:allow', label: imText('imBot.text.hook.interaction.allowOnce'), style: allowOnce.style },
-        ...(handoff ? [] : [{ id: 'perm:always', label: imText('imBot.text.hook.interaction.alwaysAllowForSession'), style: allowAlways.style }]),
+        ...(complete ? [{
+          id: 'perm:allow',
+          label: imText('imBot.text.hook.interaction.allowOnce'),
+          style: allowOnce.style,
+        }] : []),
+        ...(handoff || !complete ? [] : [{
+          id: 'perm:always',
+          label: imText(forgeAlwaysAllow
+            ? 'newChat.permissionPrompt.alwaysAllowForgePlugin'
+            : 'imBot.text.hook.interaction.alwaysAllowForSession'),
+          style: allowAlways.style,
+        }]),
         { id: 'perm:deny', label: imText('imBot.text.hook.interaction.deny'), style: deny.style },
       ],
     },
     decisions: new Map<string, InteractionDecision>([
-      ['perm:allow', allowOnce.decision],
-      ...(handoff ? [] : [['perm:always', allowAlways.decision] as [string, InteractionDecision]]),
+      ...(complete ? [['perm:allow', allowOnce.decision] as [string, InteractionDecision]] : []),
+      ...(handoff || !complete ? [] : [['perm:always', allowAlways.decision] as [string, InteractionDecision]]),
       ['perm:deny', deny.decision],
     ]),
     defaultDecision: model.buildDefaultDecision(TIMEOUT_REASON),

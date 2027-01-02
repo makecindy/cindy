@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "Neu beginnen";
 "watch.dispatch.sent" = "Gesendet";
 "watch.dispatch.sentDetail" = "Du kannst das Handgelenk senken.";
+"watch.dispatch.unconfirmed" = "Versand unbestätigt. Aufgaben prüfen oder erneut versuchen.";
 "watch.dispatch.failed" = "Nicht gesendet. Erneut versuchen.";
 "watch.dispatch.messageFailed" = "Aufgabe erstellt, Nachricht nicht gesendet.";
 "watch.dispatch.needsPhone" = "Nicht verbunden. Näher ans iPhone gehen oder Netzwerk prüfen.";

@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import type { ComputerMcpCallContext, ComputerMcpDeps, ComputerMcpToolName } from '../types.js';
+import { RUN_STEPS_MAX_STEPS } from './steps.js';
+
+export { RUN_STEPS_ALLOWED_TOOLS } from './steps.js';
 
 export interface ComputerToolDef {
   name: ComputerMcpToolName;
@@ -12,7 +15,7 @@ const SNAPSHOT_ID_ARG = z
   .string()
   .optional()
   .describe(
-    'snapshot_id returned by the get_window_state call this element_index comes from. Recommended whenever element_index is used: if the window has been observed again since, the action is rejected with STALE_SNAPSHOT so you can re-observe instead of acting on the wrong element.',
+    'Top-level snapshot_id returned by the get_window_state call this element_index comes from. Pass it with element_index and window_id: once the session has observed a window, an element_index action without window_id and snapshot_id is rejected with STALE_SNAPSHOT, and an action whose snapshot is no longer the latest observation of the window is rejected so you can re-observe instead of acting on the wrong element.',
   );
 
 const ELEMENT_TOKEN_ARG = z.string().min(1).optional().describe(
@@ -107,20 +110,21 @@ export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "set_window_frame",
 ]);
 
-export const RUN_STEPS_ALLOWED_TOOLS = [
-  'click',
-  'double_click',
-  'right_click',
-  'drag',
-  'type_text',
-  'set_value',
-  'press_key',
-  'hotkey',
-  'scroll',
-  'invoke_menu',
-  'bring_to_front',
-  'set_window_frame',
-] as const satisfies readonly ComputerMcpToolName[];
+export const RUN_STEPS_LOCATOR_INPUT_SHAPE = {
+  role: z.string().min(1).optional().describe(
+    'Role of the element to locate, for example AXButton. Use with name and optional nth instead of element_index/element_token.',
+  ),
+  name: z.string().min(1).optional().describe(
+    'Label, name or title text of the element to locate. Use with role and optional nth instead of element_index/element_token.',
+  ),
+  nth: z.number().int().min(0).optional().describe(
+    'Zero-based index among elements matching role/name. Omit when exactly one element matches.',
+  ),
+};
+
+const POST_ACTION_WAIT_ARG = z.enum(['none']).optional().describe(
+  'Optional wait override after the action. "none" skips the driver default post-action wait; omit to keep the default.',
+);
 
 const CLICK_ACTION_VALUES = [
   'press',
@@ -145,6 +149,13 @@ export const WINDOW_READ_SCOPE = {
   query: z.string().optional(),
   max_elements: z.number().int().positive().max(2000).optional().describe('Maximum AX nodes to walk (host default 200). Keep this and query/max_depth stable across rereads; increase only when truncated.'),
   max_depth: z.number().int().positive().optional().describe('Maximum AX tree depth (host default 15).'),
+};
+
+const WINDOW_CAPTURE_OPTIONS = {
+  include_screenshot: z.boolean().optional(),
+  include_accessibility_tree: z.boolean().optional().describe(
+    'Set false for screenshot-only window reads on supported drivers. This implies include_screenshot:true and invalidates previous element references. Omit for normal element inspection.',
+  ),
 };
 
 const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
@@ -213,13 +224,13 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'get_window_state',
     description:
-      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. When the driver supplies them, data.ui_tree_revision identifies the observed tree and data.links pairs a Markdown row index with its destination URL. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Omit screenshot_out_file for a host-managed temporary image.',
+      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. When the driver supplies them, data.ui_tree_revision identifies the observed tree and data.links pairs a Markdown row index with its destination URL. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Use include_screenshot:true without screenshot_out_file for an inline PNG when available (up to 140000 bytes), otherwise use the returned path.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
       capture_mode: z.enum(['som', 'vision', 'ax']).optional(),
-      include_screenshot: z.boolean().optional(),
+      ...WINDOW_CAPTURE_OPTIONS,
       ...WINDOW_READ_SCOPE,
       screenshot_out_file: z.string().optional(),
       session: z.string().optional(),
@@ -277,6 +288,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       from_zoom: z.boolean().optional(),
       debug_image_out: z.string().optional(),
       snapshot_id: SNAPSHOT_ID_ARG,
+      post_action_wait: POST_ACTION_WAIT_ARG,
       session: z.string().optional(),
     },
   },
@@ -293,6 +305,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       x: z.number().optional(),
       y: z.number().optional(),
       snapshot_id: SNAPSHOT_ID_ARG,
+      post_action_wait: POST_ACTION_WAIT_ARG,
       session: z.string().optional(),
     },
   },
@@ -310,13 +323,14 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       y: z.number().optional(),
       modifier: z.array(z.string()).optional(),
       snapshot_id: SNAPSHOT_ID_ARG,
+      post_action_wait: POST_ACTION_WAIT_ARG,
       session: z.string().optional(),
     },
   },
   {
     name: "drag",
     description:
-      'Drag within a window after get_window_state/zoom (pid required). For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
+      'Drag within a window after get_window_state/zoom (pid required). For visual loops use observe:{include_accessibility_tree:false} and locate the next target in observation.data.screenshot_file_path. Read again only if that frame is missing, stale, unreadable or inconclusive. For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
@@ -355,7 +369,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'set_value',
     description:
-      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Replaces the whole value; confirm with observe:{}.',
+      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Reuse exact option text from the observation or a previous mismatch instead of probing with invented values. Replaces the whole value; confirm with observe:{}.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -453,23 +467,22 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'run_steps',
     description:
-      'Execute 1 to 8 sequential window-scoped actions against one exact window through Cindy\'s normal per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, user-input yield), with one optional final observe read. A step delivered without confirmed effect (most background keys and clicks) does not stop the batch; it is listed in unverified_steps and the batch outcome is unknown until the final read shows the result. Stops immediately on the first refusal, error, partial or suspected no-op input. Cannot target the whole desktop or nest run_steps/replay_trajectory.',
+      'Execute 1 to 16 sequential window-scoped actions against one exact window through Cindy\'s normal per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, user-input yield), with one optional final observe read. Locate the window with pid and window_id, or with app (case-insensitive exact process_name/app_name match) and an optional window title substring. Element actions in steps can use role, name and optional nth instead of element_index/element_token; they are resolved against a fresh window read before dispatch. Steps accept {tool,args}, flattened {tool,...args} and single-key {click:{...}} forms. A step delivered without confirmed effect (most background keys and clicks) does not stop the batch; it is listed in unverified_steps and the batch outcome is unknown until the final read shows the result. Stops immediately on the first refusal, error, partial or suspected no-op input. Cannot target the whole desktop or nest run_steps/replay_trajectory. Example call_tool arguments (replace IDs and tokens with fresh ones): {"name":"run_steps","args":{"pid":42,"window_id":7,"steps":[{"tool":"click","args":{"element_token":"calc1:0"}},{"tool":"click","args":{"element_token":"calc1:1"}}],"observe":{"include_screenshot":true}}}.',
     inputShape: {
-      pid: z.number().int().positive(),
-      window_id: z.number().int().nonnegative(),
+      pid: z.number().int().positive().optional(),
+      window_id: z.number().int().nonnegative().optional(),
+      app: z.string().min(1).optional().describe(
+        'Running application process_name or app_name to locate the target window when pid/window_id are unknown. Matches the full app name case-insensitively; use with optional window title substring. The match must be unique or nothing is dispatched.',
+      ),
+      window: z.string().min(1).optional().describe(
+        'Optional case-insensitive window title substring used with app to select one window.',
+      ),
       steps: z
-        .array(
-          z
-            .object({
-              tool: z.enum(RUN_STEPS_ALLOWED_TOOLS),
-              args: z.record(z.string(), z.unknown()).default({}),
-            })
-            .strict(),
-        )
+        .array(z.unknown())
         .min(1)
-        .max(8)
+        .max(RUN_STEPS_MAX_STEPS)
         .describe(
-          'Ordered window-scoped actions (max 8). Each step inherits the top-level pid and window_id when omitted. Do not pass per-step observe, postcondition, or desktop target.',
+          'Ordered window-scoped actions (max 16). Each step uses {tool,args}, flattened {tool,...args}, or single-key {click:{...}}; each inherits the top-level pid and window_id when omitted. Element actions accept role/name/nth instead of element_index/element_token. Do not pass per-step observe, postcondition, or desktop target.',
         ),
       delay_ms: z
         .number()
@@ -481,7 +494,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       observe: z
         .object({
           ...WINDOW_READ_SCOPE,
-          include_screenshot: z.boolean().optional(),
+          ...WINDOW_CAPTURE_OPTIONS,
         })
         .strict()
         .optional()
@@ -494,7 +507,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'zoom',
     description:
-      'Capture a zoomed region from a window screenshot for pixel-level targeting. Use screenshot pixel bounds x1,y1,x2,y2.',
+      'First call get_window_state with include_screenshot:true on this window. Zoom a region of that screenshot using pixel bounds x1,y1,x2,y2; the enlarged image comes back inline with 20% padding on each side. To act on a point in it, pass that image\'s pixels with from_zoom:true to click or drag. Refresh the screenshot if the window or session changes.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive().optional(),
@@ -503,6 +516,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       y1: z.number(),
       x2: z.number(),
       y2: z.number(),
+      session: z.string().optional(),
     },
   },
   {
@@ -520,7 +534,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'move_cursor',
     description:
-      'Move the visible agent cursor overlay to screen coordinates without moving the real mouse pointer.',
+      'Move the managed cursor overlay to screen coordinates without moving the real pointer. Omit cursor_id.',
     inputShape: {
       x: z.number(),
       y: z.number(),
@@ -530,7 +544,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'get_agent_cursor_state',
-    description: 'Return the current agent cursor overlay state for this session or cursor id.',
+    description: 'Return the cursor overlay state for this managed session. Omit cursor_id.',
     readOnly: true,
     inputShape: {
       cursor_id: z.string().optional(),
@@ -580,7 +594,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
                 ),
                 observe: z.object({
                   ...WINDOW_READ_SCOPE,
-                  include_screenshot: z.boolean().optional(),
+                  ...WINDOW_CAPTURE_OPTIONS,
                 }).strict().optional().describe(
                   'Read the same window once after delivery, returning observation with a fresh usable snapshot. Use {} for text; include_screenshot:true for visual evidence. Omitted query/max_elements/max_depth inherit the last explicit read. Mutually exclusive with postcondition. Does not replay actions or prove the goal succeeded.',
                 ),
@@ -593,7 +607,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
             .max(80)
             .optional()
             .describe(
-              'On your FIRST computer-use call, provide a short English name for the overall goal of this run (e.g. "Submit expense report" or "Configure notifications"), not the current click or typing step. Use English because the native cursor font does not support CJK text. The host sets the driver session name once and keeps it for the run; omit this field on later calls. Never include credentials or internal IDs.',
+              'After status and check_permissions, give the overall goal on the first call that accepts session_goal. Use English for the cursor label, up to 80 characters (e.g. "Submit expense report"). Omit on later calls. Never include credentials or internal IDs.',
             ),
         }
       : tool.inputShape,

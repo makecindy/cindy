@@ -126,6 +126,7 @@ function fixture(t: TestContext) {
   const calls = new Set<string>();
   const runtime = {
     profileDir: profile, ownerId, dispatcher: pipe, getGhost, getHostToolGhost: getGhost,
+    root: (...parts: string[]) => join(profile, ...parts), bindPluginPageViews: () => () => {},
     current: () => !state.boundary,
     assertCurrent: () => assert.equal(state.boundary, false),
     assertPluginAvailable: () => lease.assertCurrent(),
@@ -289,7 +290,7 @@ function register(t: TestContext, port: DeviceAnswerPort) {
     current: () => state.connected, assertCurrent: () => assert.ok(state.connected, 'offline'),
     refuseWhileHeld: () => { if (state.held) throw new Error('held'); },
     isProfileHeld: () => state.held, isControllerAuthorized: () => true, emitScoped: unexpected,
-    defaultCatalogLocations: unexpected, defaultCatalogInvoke: unexpected,
+    computerLocations: unexpected, readComputer: unexpected,
     setRemoteSubscriptionUsageReaders() {},
   });
   t.after(route.dispose);

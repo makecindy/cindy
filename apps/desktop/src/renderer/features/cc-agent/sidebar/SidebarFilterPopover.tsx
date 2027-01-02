@@ -17,6 +17,7 @@ import {
   ListOrdered,
   MessageCircle,
   MessageSquare,
+  MessagesSquare,
   Monitor,
   MonitorSmartphone,
   Puzzle,
@@ -32,6 +33,7 @@ import {
   Filter,
   Folder,
   Folders,
+  GitBranch,
   GitPullRequest,
   Globe,
   Info,
@@ -65,6 +67,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuCheckboxItem,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -178,6 +181,7 @@ const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
 ];
 
 const TASK_META_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
+  { value: 'unmerged', labelKey: 'ccAgent.sidebar.unmergedChanges.label', Icon: GitBranch },
   { value: 'time', labelKey: 'ccAgent.sidebar.taskInfo.time', Icon: Clock },
   { value: 'pr', labelKey: 'ccAgent.sidebar.taskInfo.pr', Icon: GitPullRequest },
   { value: 'worktree', labelKey: 'ccAgent.sidebar.taskInfo.worktree', Icon: Folders },
@@ -323,6 +327,8 @@ function SelectMenuItem({
   return (
     <Tip text={tip} side="right">
       <DropdownMenuItem
+        role="menuitemradio"
+        aria-checked={selected}
         onSelect={(event) => {
           event.preventDefault();
           onSelect();
@@ -556,6 +562,7 @@ export function SidebarFilterPopover({
     hideAutomations,
     hideIm = false,
     hideTaskCreated,
+    hideGroupChat = false,
     hideEmptyProjects = false,
     setStatus,
     toggleProject,
@@ -574,6 +581,7 @@ export function SidebarFilterPopover({
     setHideAutomations,
     setHideIm,
     setHideTaskCreated,
+    setHideGroupChat,
     setHideEmptyProjects,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
@@ -592,9 +600,14 @@ export function SidebarFilterPopover({
         }]
       : []),
     {
-      key: 'project', Icon: Folder, checked: groupBy === 'project',
-      onToggle: () => setGroupBy(groupBy === 'project' ? 'flat' : 'project'),
+      key: 'project', Icon: Folder, checked: groupBy !== 'flat',
+      onToggle: () => setGroupBy(groupBy !== 'flat' ? 'flat' : 'project'),
       hintKey: undefined,
+    },
+    {
+      key: 'worktree', Icon: GitBranch, checked: groupBy === 'worktree',
+      onToggle: () => setGroupBy(groupBy === 'worktree' ? 'project' : 'worktree'),
+      hintKey: 'ccAgent.sidebar.filterGroupByHint.worktree',
     },
     {
       key: 'dialogue', Icon: MessageSquare, checked: groupDialogue, onToggle: () => setGroupDialogue(!groupDialogue),
@@ -640,7 +653,7 @@ export function SidebarFilterPopover({
   const setProjectOrder = (next: FilterProjectOrder) => {
     if (
       projectOrderScope.kind === 'viewer' ||
-      groupBy !== 'project' ||
+      groupBy === 'flat' ||
       projectOrderWriteLedger(projectOrderScope, hostSnapshotForWrite) === 'viewer'
     ) {
       setViewerProjectOrder(next);
@@ -671,14 +684,9 @@ export function SidebarFilterPopover({
           });
         return;
       }
-      const current =
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? hostKeys;
       void remoteHostProjectOrders
         .apply(projectOrderScope.deviceId, {
-          manualProjectOrder: current,
+          initialManualProjectOrder: hostKeys,
           projectOrder: 'custom',
         })
         .then((result) => {
@@ -694,11 +702,6 @@ export function SidebarFilterPopover({
       return;
     }
     void remoteHostProjectOrders.apply(projectOrderScope.deviceId, {
-      manualProjectOrder:
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? [],
       projectOrder: 'activity',
     });
   };
@@ -742,6 +745,12 @@ export function SidebarFilterPopover({
       key: 'teammates', Icon: Users, checked: creators === 'none',
       onToggle: () => (creators === 'none' ? setCreatorsAll() : setCreatorsNone()),
     },
+    ...(setHideGroupChat
+      ? [{
+          key: 'groupChat', Icon: MessagesSquare, checked: hideGroupChat,
+          onToggle: () => setHideGroupChat(!hideGroupChat),
+        }]
+      : []),
     ...(canHideEmptyProjects(filter, taskListMode) && setHideEmptyProjects
       ? [{
           key: 'emptyProjects', Icon: Folder, checked: hideEmptyProjects,
@@ -892,33 +901,37 @@ export function SidebarFilterPopover({
                   Icon={ArrowDownWideNarrow}
                   contentClassName="w-max min-w-[220px] max-w-[340px]"
                 >
-                  <DropdownMenuLabel>{t('ccAgent.sidebar.filterTaskSortHeading')}</DropdownMenuLabel>
-                  {SORT_BY_OPTIONS.map((option) => (
-                    <SelectMenuItem
-                      key={option.value}
-                      label={t(option.menuLabelKey ?? option.labelKey)}
-                      selected={sortBy === option.value}
-                      Icon={option.Icon}
-                      onSelect={() => setSortBy(option.value)}
-                      hint={option.hintKey ? t(option.hintKey) : undefined}
-                      tip={option.tipKey ? t(option.tipKey) : undefined}
-                    />
-                  ))}
-                  {groupBy === 'project' && (
+                  <DropdownMenuGroup aria-label={t('ccAgent.sidebar.filterTaskSortHeading')}>
+                    <DropdownMenuLabel>{t('ccAgent.sidebar.filterTaskSortHeading')}</DropdownMenuLabel>
+                    {SORT_BY_OPTIONS.map((option) => (
+                      <SelectMenuItem
+                        key={option.value}
+                        label={t(option.menuLabelKey ?? option.labelKey)}
+                        selected={sortBy === option.value}
+                        Icon={option.Icon}
+                        onSelect={() => setSortBy(option.value)}
+                        hint={option.hintKey ? t(option.hintKey) : undefined}
+                        tip={option.tipKey ? t(option.tipKey) : undefined}
+                      />
+                    ))}
+                  </DropdownMenuGroup>
+                  {groupBy !== 'flat' && (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>
-                      {PROJECT_ORDER_OPTIONS.map((option) => (
-                        <SelectMenuItem
-                          key={option.value}
-                          label={t(option.labelKey)}
-                          selected={scopedProjectOrder === option.value}
-                          Icon={option.Icon}
-                          onSelect={() => setProjectOrder(option.value)}
-                          hint={option.hintKey ? t(option.hintKey) : undefined}
-                          tip={option.tipKey ? t(option.tipKey) : undefined}
-                        />
-                      ))}
+                      <DropdownMenuGroup aria-label={t('ccAgent.sidebar.filterProjectOrderHeading')}>
+                        <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>
+                        {PROJECT_ORDER_OPTIONS.map((option) => (
+                          <SelectMenuItem
+                            key={option.value}
+                            label={t(option.labelKey)}
+                            selected={scopedProjectOrder === option.value}
+                            Icon={option.Icon}
+                            onSelect={() => setProjectOrder(option.value)}
+                            hint={option.hintKey ? t(option.hintKey) : undefined}
+                            tip={option.tipKey ? t(option.tipKey) : undefined}
+                          />
+                        ))}
+                      </DropdownMenuGroup>
                     </>
                   )}
                 </MenuSubRow>

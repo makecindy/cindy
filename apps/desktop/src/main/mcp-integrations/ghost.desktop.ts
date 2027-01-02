@@ -9,9 +9,10 @@ import { getBotAuthorizationService } from '../maker-ipc/botAuthorizationService
 import { isBotAuthorizationSession } from '../maker-ipc/botAuthorizationHost.js';
 import { publishImage } from '../cindy-media/publishImage.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
-import { getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, ghostForgeForbiddenRootDirs, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, installOrUpdateLocalGhostPackageFromForge, isGhostAvailableForActiveSession, getGhostHandoffStore } from '../cindy-brain/index.js';
+import { recordPluginFunction, getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, getRemoteGhostCallTracker, ghostForgeForbiddenRootDirs, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, installOrUpdateLocalGhostPackageFromForge, isGhostAvailableForActiveSession, getGhostHandoffStore } from '../cindy-brain/index.js';
 import { writeForgeScaffoldWithStableParent } from '../cindy-brain/forgeScaffoldCapability.js';
-import { currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
+import { createPluginAuthorApi, pluginAuthorOrganizationScope } from '../plugin-author/host.js';
+import { confirmVisibilityChange, currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
@@ -25,7 +26,10 @@ import { createGhostGateway } from './ghost.js';
 import { executeAgentPluginOperation, observeLoadedPluginVersion, prepareAgentPluginUninstall } from '../cindy-brain/index.js';
 import { createRemotePluginAgent } from './remotePluginAgent.js';
 import { readPluginRosterOptions } from '../plugin-usage/current.js';
-export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
+import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
+import { captureRemotePluginCallerGuard, getActiveRemotePluginCallService } from '../device-link/remotePluginCallService.js';
+export type { GhostGrantLiveSessionState, CindyGhostsHostDeps, RemoteGhostCallRequest, RemoteGhostCallResponse, RemoteGhostManualRequest } from './ghost.js';
+export { appendPluginMarketDiscoveryPolicy, PLUGIN_MARKET_DISCOVERY_POLICY } from './ghost.js';
 
 const gateway = createGhostGateway({
   readRosterOptions: () => readPluginRosterOptions(),
@@ -42,6 +46,7 @@ const gateway = createGhostGateway({
   createTaskInstallConsentPrompt: (...args) => createTaskInstallConsentPrompt(...args),
   getBotAuthorizationService: (...args) => getBotAuthorizationService(...args),
   isBotAuthorizationSession: (...args) => isBotAuthorizationSession(...args),
+  statRemoteDelivery: (host, workdir, relPath) => getRemoteFileBrowser().request(host, 'stat', { workdir, relPath }),
   publishImage: (...args) => publishImage(...args),
   getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
   getGhostCardService: (...args) => getGhostCardService(...args),
@@ -52,8 +57,12 @@ const gateway = createGhostGateway({
   prepareAgentPluginUninstall: (...args) => prepareAgentPluginUninstall(...args),
   createRemotePluginAgent,
   listInstalledGhostsAsync: (...args) => listInstalledGhostsAsync(...args),
+  onManualRead: id => recordPluginFunction(id),
   getGhostPipeDispatcher: (...args) => getGhostPipeDispatcher(...args),
   getGhostSetupAssessment: (...args) => getGhostSetupAssessment(...args),
+  getRemoteGhostCallTracker: () => getRemoteGhostCallTracker(),
+  getRemotePluginCallService: () => getActiveRemotePluginCallService(),
+  captureRemotePluginCaller: (context) => captureRemotePluginCallerGuard(context),
   ghostForgeForbiddenRootDirs: (...args) => ghostForgeForbiddenRootDirs(...args),
   captureGhostMutationOwnerForMcp: (...args) => captureGhostMutationOwnerForMcp(...args),
   acquireGhostMutationLeaseForMcp: (...args) => acquireGhostMutationLeaseForMcp(...args),
@@ -61,13 +70,21 @@ const gateway = createGhostGateway({
   isGhostAvailableForActiveSession: (...args) => isGhostAvailableForActiveSession(...args),
   getGhostHandoffStore: (...args) => getGhostHandoffStore(...args),
   writeForgeScaffoldWithStableParent: (...args) => writeForgeScaffoldWithStableParent(...args),
+  forgeAudienceAccess: () => {
+    const scope = pluginAuthorOrganizationScope();
+    return scope && {
+      lease: scope.lease, current: () => pluginAuthorOrganizationScope()?.lease === scope.lease,
+      api: createPluginAuthorApi(), confirm: confirmVisibilityChange,
+    };
+  },
   currentPublisherIdentity: (...args) => currentPublisherIdentity(...args),
   currentPublishTargets: (...args) => currentPublishTargets(...args),
   getPluginPublisherOrchestrator: (...args) => getPluginPublisherOrchestrator(...args),
   startPluginPublish: (...args) => startPluginPublish(...args),
   blobStore,
   commitMessageMediaRefs: (...args) => commitMessageMediaRefs(...args),
-  callCindyMedia: (request, context, sessionId, observeResponse) => callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver()),
+  callCindyMedia: (request, context, sessionId, observeResponse, _settlementObserver, resolveOptions) =>
+    callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver(), resolveOptions),
   resolveGhostAttachmentUrl: (...args) => resolveGhostAttachmentUrl(...args),
   forkForgeIconConversionHost: (...args) => forkForgeIconConversionHost(...args),
   t: (...args) => t(...args),
@@ -75,4 +92,17 @@ const gateway = createGhostGateway({
   readGithubConnection: (...args) => readGithubConnection(...args),
   startGithubDeviceFlow: (...args) => startGithubDeviceFlow(...args),
 });
-export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance } = gateway;
+export const {
+  authorizeDesktopSessionPath,
+  setPageControlGhostProvider,
+  setSessionGoalActiveProvider,
+  getGhostRosterPrompt,
+  getGhostRosterSnapshot,
+  getCindyGhostsMcpDeps,
+  resolveAgentPluginTool,
+  isAgentPluginToolAvailableByInstance,
+  executeRemoteGhostCall,
+  readRemoteGhostManual,
+  getRemoteGhostApprovalSnapshot,
+  listLocalReadyPluginSnapshots,
+} = gateway;

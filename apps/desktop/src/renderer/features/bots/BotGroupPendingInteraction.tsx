@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -9,8 +9,10 @@ import { AskUserQuestionPrompt } from '@/components/new-chat/AskUserQuestionProm
 import { PermissionPrompt } from '@/components/new-chat/PermissionPrompt';
 import { InputHandoffCard } from '@/features/input-handoff/InputHandoffCard';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { useQuestionDecisionInFlight } from '@/lib/questionDecisionsInFlight';
 import * as sessionService from '@/lib/sessionService';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 
 export function BotGroupPendingInteraction({
@@ -22,6 +24,7 @@ export function BotGroupPendingInteraction({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const subscribe = useCallback(
     (listener: () => void) => makerChatStore.subscribeLight(sessionId, listener),
     [sessionId],
@@ -29,6 +32,7 @@ export function BotGroupPendingInteraction({
   const getSnapshot = useCallback(() => makerChatStore.getLightSnapshot(sessionId), [sessionId]);
   const light = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const questionRequestId = light.pendingAskUser?.requestId;
+  const answeringQuestion = useQuestionDecisionInFlight(sessionId, questionRequestId);
   const [questionFiles, setQuestionFiles] = useState<{
     sessionId: string; requestId: string; workingDir: string; remoteHostId: string | null;
   } | null>(null);
@@ -57,18 +61,24 @@ export function BotGroupPendingInteraction({
     makerChatStore.ensureInitialMessages(sessionId);
   }, [missedCard, sessionId]);
 
-  if (light.pendingPermission) {
+  const permission = light.pendingPermission;
+  if (permission ? permission.submitting : answeringQuestion) return null;
+  if (permission) {
     return (
       <PermissionPrompt
-        permission={light.pendingPermission}
+        permission={permission}
         companion={bot}
-        onRespond={(result) => makerChatStore.respondToPermission(sessionId, result)}
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
+        onRespond={(result) => makerChatStore.respondToPermission(sessionId, result, { requestId: permission.requestId })}
       />
     );
   }
   if (light.pendingAskUser) {
     return (
       <AskUserQuestionPrompt
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
         sessionId={sessionId}
         workingDir={currentQuestionFiles?.workingDir ?? ''}
         remoteHostId={currentQuestionFiles?.remoteHostId}
@@ -112,7 +122,7 @@ export function BotGroupPendingInteraction({
           variant="secondary"
           size="sm"
           compact
-          onClick={() => navigate(standardSessionRoute(sessionId))}
+          onClick={() => viewSession ? viewSession(sessionId, 'local') : navigate(standardSessionRoute(sessionId))}
         >
           {t('bots.groupChat.progress.viewProcess')}
         </Button>

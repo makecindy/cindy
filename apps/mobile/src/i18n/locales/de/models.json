@@ -52,6 +52,15 @@
       "max": "Maximal",
       "ultra": "Ultra",
       "persistent": "Dauerhaft"
+    },
+    "codexEffortDescriptions": {
+      "low": "Schnelle Antworten mit leichter Argumentation",
+      "medium": "Ausgewogene Geschwindigkeit und Tiefe",
+      "high": "Tiefere Argumentation für anspruchsvollere Aufgaben",
+      "xhigh": "Erweiterte Argumentation für komplexe Probleme",
+      "max": "Tiefste Einzel-Agent-Argumentation; startet keine Subagents automatisch",
+      "ultra": "Startet automatisch parallele Subagents für komplexe mehrstufige Aufgaben",
+      "persistent": "Langlaufende autonome Arbeit; startet keine Subagents automatisch"
     }
   },
   "contextWindowSwitch": {
@@ -95,7 +104,7 @@
     "favoriteChanged": "Dieser Favorit wurde geändert oder entfernt. Brich die Bearbeitung ab und öffne ihn erneut, um es noch einmal zu versuchen.",
     "favoriteExists": "Diese Konfiguration ist bereits in den Favoriten. Brich die Bearbeitung ab, um sie zu verwenden.",
     "favorites": "Favoriten",
-    "favoritesEmpty": "Noch keine Favoriten. Öffne bei einem Modell „Weitere Einstellungen“ und speichere die Konfiguration, die du am häufigsten nutzt. Sie erscheint dann hier.",
+    "favoritesEmpty": "Noch keine Favoriten. Tippe auf die Schaltfläche rechts neben einem Modell und füge die Konfiguration hinzu, die du am häufigsten nutzt. Sie erscheint dann hier.",
     "all": "Alle Modelle",
     "recommended": "Empfohlen",
     "source": "Quelle",
@@ -107,6 +116,7 @@
     "harness": "Harness",
     "restoreRecommended": "Empfohlene wiederherstellen",
     "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
+    "computerUnresponsive": "„{{device}}“ hat nicht geantwortet, daher wurde nichts geändert. Prüfe, ob das Gerät online ist, und versuche es erneut.",
     "configure": "Konfigurieren",
     "syncFailed": "Favoriten konnten nicht synchronisiert werden. Öffne die Auswahl erneut, um es noch einmal zu versuchen; der entfernte Computer benötigt möglicherweise ein Update.",
     "timeUnit": {
@@ -175,8 +185,10 @@
       "off": "In dieser Route deaktiviert",
       "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
       "limited": "Kontingent aufgebraucht",
+      "limitedUntil": "Kontingent aufgebraucht bis {{reset}}",
       "belowReserve": "Mindest-Kontingentreserve erreicht",
       "belowReservePercent": "Mindest-Kontingentreserve von {{percent}}% erreicht",
+      "quotaUnreadable": "Kontingent derzeit nicht lesbar; zum Schutz der Mindest-Kontingentreserve wird nicht gesendet. Bitte später erneut versuchen",
       "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
       "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

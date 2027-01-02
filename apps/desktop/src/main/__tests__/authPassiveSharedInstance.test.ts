@@ -87,7 +87,7 @@ describe('passive shared-userData instance auth isolation', () => {
   it('续期节奏不设闸门:passive 照常排 timer,否则 access token 过期后无自愈路径', () => {
     const scheduleBody = sliceBody('function scheduleRefresh(token: string): void {', '\n}\n');
     expect(scheduleBody).not.toContain('if (isPassiveSharedUserDataInstance()) {');
-    expect(scheduleBody).toContain('refreshTimer = setTimeout(');
+    expect(scheduleBody).toContain('refreshTimer = scheduleUnrefTimeout(');
 
     const retryBody = sliceBody(
       'function scheduleRefreshRetryAfterTransientFailure(',
@@ -97,7 +97,7 @@ describe('passive shared-userData instance auth isolation', () => {
     expect(retryBody).toContain('scheduleRefreshRetry(epoch);');
     const armBody = sliceBody('function scheduleRefreshRetry(epoch: number): void {', '\n}\n');
     expect(armBody).not.toContain('isPassiveSharedUserDataInstance');
-    expect(armBody).toContain('refreshTimer = setTimeout(');
+    expect(armBody).toContain('refreshTimer = scheduleUnrefTimeout(');
   });
 
   it('refresh 本身不被 passive 拦:冷启动仍能换 access token,凭证缺席仍走过期出口', () => {
@@ -156,7 +156,7 @@ describe('passive shared-userData instance auth isolation', () => {
     expect(migrationHelper).toContain('if (isPassiveSharedUserDataInstance()) return;');
 
     const beforeEnsureReadyStart = bootstrapSource.indexOf(
-      'beforeEnsureReady: async (userId, recovery) => {',
+      'beforeEnsureReady: async (userId, recovery, request) => {',
     );
     const beforeEnsureReadyEnd = bootstrapSource.indexOf(
       '\n    },\n    onReady:',
@@ -189,9 +189,15 @@ describe('passive shared-userData instance auth isolation', () => {
       dbPassiveGuard,
     );
     expect(beforeEnsureReady.indexOf('adoptLocalProfileDatabase(')).toBeGreaterThan(dbPassiveGuard);
-    expect(exclusiveAdoptionGate).toBeGreaterThan(
-      beforeEnsureReady.indexOf('adoptLocalProfileDatabase('),
+    const adoptionDeps = beforeEnsureReady.indexOf(
+      'const localProfileMigrationDeps = createProductionLocalProfileDataMigrationDeps(',
     );
+    expect(adoptionDeps).toBeGreaterThan(dbPassiveGuard);
+    expect(exclusiveAdoptionGate).toBeGreaterThan(adoptionDeps);
+    expect(beforeEnsureReady.indexOf('resolveGuestAdoptionBeforeEnsure(')).toBeGreaterThan(exclusiveAdoptionGate);
+    expect(
+      beforeEnsureReady.indexOf('adoptLocalProfileDatabase(user.id, localProfileMigrationDeps)'),
+    ).toBeGreaterThan(beforeEnsureReady.indexOf('resolveGuestAdoptionBeforeEnsure('));
     const adoptionFailure = beforeEnsureReady.indexOf(
       "if (localProfileMigration.status === 'failed') {",
     );
@@ -421,7 +427,7 @@ describe('passive shared-userData instance auth isolation', () => {
     const injectionIdx = indexSource.indexOf(injection);
     expect(injectionIdx).toBeGreaterThan(-1);
     expect(indexSource.indexOf(injection, injectionIdx + 1)).toBe(-1);
-    const pinIdx = indexSource.indexOf("configureUserDataDir(app.getPath('userData'));");
+    const pinIdx = indexSource.indexOf('configureUserDataDir(businessUserDataDir);');
     expect(pinIdx).toBeGreaterThan(-1);
     expect(injectionIdx).toBeGreaterThan(pinIdx);
     expect(injectionIdx).toBeLessThan(indexSource.indexOf('async function dispatch(): Promise<void> {'));

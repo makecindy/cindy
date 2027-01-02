@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  appNotRunningTarget,
   DEVICE_LINK_MEDIA_FETCH_CHANNEL,
   DEVICE_LINK_VOICE_CREDENTIAL_SYNC_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
+  PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE,
   connectionIssueHint,
   connectionIssueTitle,
@@ -77,6 +79,7 @@ describe('device-link shared contract', () => {
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain(DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL);
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('text-file:read-preview');
     expect(isMobileRemoteInvokeChannel('maker:send')).toBe(true);
+    expect(isMobileRemoteInvokeChannel('local-db:messages:nav-index')).toBe(true);
     expect(isMobileRemoteInvokeChannel('auth:logout')).toBe(false);
   });
 
@@ -252,6 +255,41 @@ describe('device-link shared contract', () => {
     expect(gatedNotConnected).toHaveBeenCalledTimes(1);
   });
 
+  it.each(PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS)(
+    'treats the keepalive service refusal %s like an offline peer on desktop and mobile',
+    (marker) => {
+      const rendererForm = new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`);
+      const mobileForm = new Error(marker);
+      const envelopeForm = Object.assign(new Error(marker), { code: 'IPC_ERROR' });
+      for (const error of [rendererForm, mobileForm, envelopeForm]) {
+        expect(isTransientRemoteError(error)).toBe(true);
+        expect(humanizeRemoteError(error)).toBe('网络或被控端暂时不可用，可以稍后重新同步。');
+      }
+      expect(isTransientRemoteError(`[REMOTE_DISABLED] ${marker}`)).toBe(false);
+    },
+  );
+
+  it.each([
+    { windowMs: 3_000, attempts: 5, outcome: 'ok' },
+    { windowMs: 6_000, attempts: 6, outcome: 'ok' },
+    { windowMs: 25_000, attempts: 6, outcome: 'CINDY_APP_UPGRADING' },
+  ])('bounds retries against a peer upgrading for $windowMs ms', async ({ windowMs, attempts, outcome }) => {
+    let nowMs = 0;
+    const sleeps: number[] = [];
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+      nowMs += ms;
+    };
+    const op = vi.fn(async () => {
+      if (nowMs < windowMs) throw new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING");
+      return 'ok';
+    });
+    const settled = await withTransientRemoteRetry(op, { sleep }).catch((error: Error) => error.message);
+    expect(settled === 'ok' ? 'ok' : settled.replace(/^.*Error: /, '')).toBe(outcome);
+    expect(op).toHaveBeenCalledTimes(attempts);
+    expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(6_750);
+  });
+
   it('recognizes device-unresponsive breaker fast-fails and maps them to readable copy', () => {
     expect(isDeviceUnresponsiveRemoteError(
       Object.assign(new Error('target device dev-1 is unresponsive (circuit open)'), { code: 'DEVICE_UNRESPONSIVE' }),
@@ -262,5 +300,26 @@ describe('device-link shared contract', () => {
     expect(isDeviceUnresponsiveRemoteError(Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }))).toBe(false);
     expect(describeRemoteError('[DEVICE_UNRESPONSIVE] target device dev-1 is unresponsive'))
       .toBe('电脑端未响应，正在自动重试，请稍后再试。');
+  });
+});
+
+describe('appNotRunningTarget', () => {
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', 'peer'],
+    ['[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED', 'peer'],
+    ['同步失败：CINDY_UPSTREAM_DISCONNECTED', 'peer'],
+    [new Error("Error invoking remote method 'x': Error: CINDY_UPSTREAM_DISCONNECTED"), 'peer'],
+    [{ code: 'IPC_ERROR', message: 'CINDY_UPSTREAM_DISCONNECTED' }, 'peer'],
+    [{ code: 'CINDY_UPSTREAM_DISCONNECTED' }, 'peer'],
+    ['[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=abc', 'agent'],
+    ['[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_unknown] [SHARED_TASK_CODE_APP_NOT_RUNNING] failed', 'agent'],
+    ['CINDY_UPSTREAM_DISCONNECTED_EXTRA', null],
+    ['OLD_CINDY_UPSTREAM_DISCONNECTED', null],
+    ['ENOENT: /tmp/CINDY_UPSTREAM_DISCONNECTED', null],
+    ['Cannot open CINDY_UPSTREAM_DISCONNECTED.txt', null],
+    ['[IPC_ERROR] CINDY_APP_UPGRADING', null],
+    [null, null],
+  ] as const)('classifies %s as %s', (error, target) => {
+    expect(appNotRunningTarget(error)).toBe(target);
   });
 });

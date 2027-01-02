@@ -87,6 +87,7 @@ export function createCloudLoginChatOperations(ports: ChatLoginAssemblyPorts) {
       'maker:chat-server:listThreads': result(room?.listThreads),
       'maker:chat-server:readers': result(room?.readers),
       'maker:chat-server:reactors': result(room?.reactors),
+      'maker:chat-server:reactors-page': result(room?.reactorsPage),
       'maker:chat-server:createInvite': result(room?.createInvite),
       'maker:chat-server:previewInvite': result(room?.previewInvite),
       'maker:chat-server:revokeInvite': result(room?.revokeInvite),

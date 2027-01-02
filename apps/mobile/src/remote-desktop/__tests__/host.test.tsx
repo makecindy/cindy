@@ -11,6 +11,7 @@ const fixture = vi.hoisted(() => ({
   state: {} as any,
   navigationState: () => ({}) as any,
   mounted: vi.fn(),
+  focused: vi.fn(),
   stopped: vi.fn(),
   push: vi.fn(),
   replace: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock("../NativeRemoteDesktopView", () => ({
 vi.mock("../RemoteDesktopScreen", () => ({
   RemoteDesktopSession: (props: any) => {
     fixture.props = props;
+    if (props.focused) fixture.focused(props.handoff, props.screen);
     useEffect(() => {
       fixture.mounted();
       return () => {
@@ -134,6 +136,19 @@ describe.each([false, true])(
       expect(fixture.props.focused).toBe(true);
       expect(host.querySelector('[data-pointer-events="auto"]')).not.toBeNull();
       expect(fixture.reset).not.toHaveBeenCalled();
+    });
+    it("never refocuses the background desktop when opening a handoff on the same Mac", () => {
+      fixture.state = stack(home, task);
+      render();
+      expect(fixture.props.focused).toBe(false);
+      fixture.focused.mockClear();
+      fixture.state = stack(home, task, {
+        ...desktop("window"),
+        params: { ...desktop().params, handoff: "req1" },
+      });
+      render();
+      expect(fixture.focused).not.toHaveBeenCalledWith(undefined, undefined);
+      expect(fixture.focused).toHaveBeenCalledWith("req1", undefined);
     });
     it("opens a 代输入 window view as its own viewer and restores it as the same view", () => {
       const windowView = {

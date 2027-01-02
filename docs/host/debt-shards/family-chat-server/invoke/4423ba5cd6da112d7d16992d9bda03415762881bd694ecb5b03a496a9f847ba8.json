@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:chat-server:createInvite",
+  "row": "| `maker:chat-server:createInvite` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

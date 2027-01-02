@@ -1,8 +1,8 @@
-import { PROVIDER_SHARE_MEMBERSHIPS_FEATURE, SHARING_ACCOUNT_SCHEME, providerShareMembershipsValid, requestPayload,
-  sharingAccountPayload, stripTrailingSlashes, type ProviderShareMembership } from '@cindy/agent-net-protocol';
+import { AgentNetClockOffsetStore, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, SHARING_ACCOUNT_SCHEME, extractDateHeader, providerShareMembershipsValid, requestPayload,
+  sharedAgentNetClockOffsets, sharingAccountPayload, stripTrailingSlashes, type ProviderShareMembership } from '@cindy/agent-net-protocol';
 import { toBase64Url, utf8 } from './portableBytes.js';
 import type { AgentNetSigner } from './portableClient.js';
-import { AgentNetSharingError, readBoundedSharingText, sharingCardLifetimeMs, sharingRetryDeadline } from './sharingClient.js';
+import { AgentNetSharingError, readSharingJson, sharingCardLifetimeMs, sharingRetryDeadline } from './sharingClient.js';
 
 export const PROVIDER_SHARE_MEMBERSHIPS_PATH = '/api/agent-net/sharing/provider-shares/memberships';
 export const PROVIDER_SHARE_MEMBERSHIPS_SUPPORTED_RECHECK_MS = 6 * 60 * 60_000;
@@ -14,6 +14,7 @@ export interface ProviderShareMembershipReaderOptions {
   getIdentityCard(nonce: string): Promise<{ card: string; expiresAt: string }>;
   assertCurrent(): void;
   fetch?: typeof fetch;
+  clockOffsets?: AgentNetClockOffsetStore;
 }
 export interface ProviderShareMembershipReader {
   read(server: string, signal?: AbortSignal): Promise<ProviderShareMembership[] | null>;
@@ -24,13 +25,6 @@ function secureBase(server: string): string {
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:'
     && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new Error('SECURE_AGENT_NET_URL_REQUIRED');
   return stripTrailingSlashes(server);
-}
-async function readBody(response: Response): Promise<unknown> {
-  const text = await readBoundedSharingText(response);
-  try { return JSON.parse(text); } catch {
-    if (response.ok) throw new Error('INVALID_SHARING_RESPONSE');
-    return undefined;
-  }
 }
 function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -44,6 +38,7 @@ function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 
 export function createProviderShareMembershipReader(options: ProviderShareMembershipReaderOptions): ProviderShareMembershipReader {
   const fetcher = options.fetch ?? fetch;
+  const clockOffsets = options.clockOffsets ?? sharedAgentNetClockOffsets;
   const support = new Map<string, { supported: boolean; until: number }>();
   let cached: { card: string; expiresAt: number } | null = null;
   let cardRequest: Promise<string> | null = null;
@@ -69,7 +64,8 @@ export function createProviderShareMembershipReader(options: ProviderShareMember
     if (known && known.until > Date.now()) return known.supported;
     const response = await fetcher(base + '/api/agent-net/info', { method: 'GET', redirect: 'error', signal });
     options.assertCurrent();
-    const info = await readBody(response); options.assertCurrent();
+    if (!response.redirected) clockOffsets.syncFromDateHeader(base, extractDateHeader(response.headers));
+    const info = await readSharingJson(response, 'directory'); options.assertCurrent();
     if (!response.ok) throw new AgentNetSharingError(response.status, 'AGENT_NET_INFO_UNAVAILABLE',
       response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
     const features = (info as { features?: unknown } | null)?.features;
@@ -84,25 +80,34 @@ export function createProviderShareMembershipReader(options: ProviderShareMember
       if (!await supports(base, signal)) return null;
       const identityCard = await abortable(card(), signal); options.assertCurrent();
       const { signer } = options;
-      const entropy = await signer.random(); options.assertCurrent();
-      const proof = { at: Date.now(), nonce: entropy.slice(0, 24) };
-      if (!/^[A-Za-z0-9_-]{24}$/.test(proof.nonce)) throw new Error('INVALID_NATIVE_RANDOM');
-      const signature = await signer.sign(requestPayload('GET', PROVIDER_SHARE_MEMBERSHIPS_PATH, toBase64Url(options.hash(utf8(''))), proof));
-      options.assertCurrent();
-      const authorization = SHARING_ACCOUNT_SCHEME + ' ' + toBase64Url(utf8(JSON.stringify({ deviceId: signer.identity.deviceId,
-        signingKey: signer.identity.signingKey, card: identityCard, proof: { ...proof, signature } })));
-      const response = await fetcher(base + PROVIDER_SHARE_MEMBERSHIPS_PATH, { method: 'GET', headers: { authorization }, redirect: 'error', signal });
-      options.assertCurrent();
-      const value = await readBody(response); options.assertCurrent();
-      if (!response.ok) {
-        if (response.status === 401) cached = null;
-        if (response.status === 404) remember(base, false);
-        const code = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
-        throw new AgentNetSharingError(response.status, typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'AGENT_NET_SHARING_FAILED',
-          response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const entropy = await signer.random(); options.assertCurrent();
+        const signedOffset = clockOffsets.offsetMs(base);
+        const proof = { at: Date.now() + signedOffset, nonce: entropy.slice(0, 24) };
+        if (!/^[A-Za-z0-9_-]{24}$/.test(proof.nonce)) throw new Error('INVALID_NATIVE_RANDOM');
+        const signature = await signer.sign(requestPayload('GET', PROVIDER_SHARE_MEMBERSHIPS_PATH, toBase64Url(options.hash(utf8(''))), proof));
+        options.assertCurrent();
+        const authorization = SHARING_ACCOUNT_SCHEME + ' ' + toBase64Url(utf8(JSON.stringify({ deviceId: signer.identity.deviceId,
+          signingKey: signer.identity.signingKey, card: identityCard, proof: { ...proof, signature } })));
+        const response = await fetcher(base + PROVIDER_SHARE_MEMBERSHIPS_PATH, { method: 'GET', headers: { authorization }, redirect: 'error', signal });
+        options.assertCurrent();
+        const clockAdjusted = response.redirected
+          ? clockOffsets.hasDiverged(base, signedOffset)
+          : clockOffsets.syncFromDateHeader(base, extractDateHeader(response.headers), signedOffset);
+        const value = await readSharingJson(response, 'directory'); options.assertCurrent();
+        if (!response.ok) {
+          const code = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
+          const errorCode = typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'AGENT_NET_SHARING_FAILED';
+          if (attempt === 0 && response.status === 401 && errorCode === 'ACCOUNT_AUTH_INVALID' && clockAdjusted) continue;
+          if (response.status === 401) cached = null;
+          if (response.status === 404) remember(base, false);
+          throw new AgentNetSharingError(response.status, errorCode,
+            response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
+        }
+        if (!providerShareMembershipsValid(value)) throw new Error('INVALID_PROVIDER_SHARE_MEMBERSHIPS');
+        return value.memberships;
       }
-      if (!providerShareMembershipsValid(value)) throw new Error('INVALID_PROVIDER_SHARE_MEMBERSHIPS');
-      return value.memberships;
+      throw new AgentNetSharingError(401, 'AGENT_NET_SHARING_FAILED');
     },
   };
 }

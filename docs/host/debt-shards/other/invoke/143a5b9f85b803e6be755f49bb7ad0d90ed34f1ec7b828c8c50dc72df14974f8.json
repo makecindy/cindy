@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "safe-storage-store",
+  "row": "| `safe-storage-store` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

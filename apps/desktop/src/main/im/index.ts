@@ -4,10 +4,7 @@ import * as bots from './host';
 import { createBotImTransport, removeWechatCompanionBinding, DINGTALK_CONFIG, WECOM_CONFIG } from './shared/botImTransportFactoryCore.js';
 import { configureCloudWechatManagement } from '../host-settings/managementBots.js';
 
-import path from 'node:path';
-
 import { ipcMain, BrowserWindow, dialog, shell, type IpcMainEvent } from 'electron';
-import { and, eq, ne } from 'drizzle-orm';
 
 import { isHostClientMode } from '../host-client-mode.js';
 import { readClientImBindings, routePersonalImCall } from './clientImControl.js';
@@ -16,7 +13,6 @@ import {
   captureSessionRuntimeControlOwnerEpoch,
   sessionRuntimeControlOwnerEpochMatches,
 } from '../maker-ipc/sessionRuntimeControl.js';
-import { sessions } from '../localDb/schema';
 import { getGhostManager, isGhostAvailableForActiveSession } from '../cindy-brain/index.js';
 import { hasPluginTargetApproval } from '../cindy-brain/taskCapability.js';
 import { sendToCurrentGhostLogic } from '../cindy-brain/runtime/electronSandboxAdapter.js';
@@ -38,8 +34,10 @@ import { wireFeishuOrchestrator } from './feishu';
 import { FEISHU_ORCHESTRATOR_CONFIG } from './shared/feishuOrchestratorConfig';
 import { desktopFeishuAdapterPorts } from './feishu/adapter';
 import { backfillPersonalFeishuSessions } from './feishu/legacySessionBackfill';
-import { setControlProjectCatalogSource } from './shared/controlProjects';
-import { loadImProjectCatalog } from '../hook-control/projectCatalog';
+import {
+  backfillDiscordDialogueWorkspaceKinds,
+  reconcileOwnerScopedImWorkingDirsCore,
+} from './startupSessionReconcileCore';
 import { wireDiscordOrchestrator } from './discord/index.desktop';
 import { DISCORD_ORCHESTRATOR_CONFIG } from './discord';
 import { wireTelegramOrchestrator } from './telegram/index.desktop.js';
@@ -78,7 +76,10 @@ import {
   registerBotImPersonalAdoptionIpc,
 } from './shared/botImPersonalAdoption';
 import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
-import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
+import {
+  cancelLocalWecomTeammateRegistration,
+  registerBotImWecomRegistrationIpc,
+} from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { assertOwnerScopeSettledForWrite, ownerScopedImSecrets } from './ownerScopedStorage';
@@ -116,6 +117,7 @@ import { createDomesticWechatOperations } from './wechat/WechatIM.js';
 import { captureDomesticImOwnership } from './domesticImOwnershipCore.js';
 import { runDomesticImOperation, type DomesticImChannel, type DomesticImPorts } from './domesticImOperationsCore.js';
 import { CLOUD_WECHAT_WORKING_DIR_SET } from '../../shared/cloudImSettings';
+import { legacyWechatChannelSettings } from '../savedSettingsProjections';
 import {
   readWechatChannelSettings,
   writeWechatWorkingDir,
@@ -148,8 +150,10 @@ export interface WechatSettingsApi {
   getState(): unknown;
   getChannelSettings(): unknown;
   setCompanion(botId: string | null): Promise<unknown>;
+  setSyncDesktopReplies(enabled: boolean): Promise<unknown>;
+  setLongTaskProcessingNotice(enabled: boolean): Promise<unknown>;
   unbind(): Promise<unknown>;
-  cancelAuthorization(): void;
+  cancelAuthorization(): Promise<unknown>;
 }
 let wechatSettingsApi: WechatSettingsApi | null = null;
 export function getWechatSettingsApi(): WechatSettingsApi | null {
@@ -187,7 +191,6 @@ export function startImOrchestrators(): void {
   wechatCompatibilityPolicy.start();
   if (wired) return;
   wired = true;
-  setControlProjectCatalogSource(loadImProjectCatalog);
   deactivateImAccountBoundary();
 
   ipcMain.on('desktop:cc-prefs-changed', (_e: IpcMainEvent, prefs: unknown) => {
@@ -345,10 +348,14 @@ export function startImOrchestrators(): void {
     regionalClientGate.run(channel, () => runWechatLocal(channel, ...args));
   const runWechatLocal = (channel: WechatChannel, ...args: unknown[]) => {
     const openUrl = (url: string) => openManagementAuthorization(url, target => shell.openExternal(target));
-    if (channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion') {
+    const snapshot = channel === 'wechatBot:get-state';
+    const requestedGeneration = captureImAccountGeneration();
+    if (
+      channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion'
+      || (!snapshot && requestedGeneration === null)
+    ) {
       const requestedOwner = activeOwnerScopeKey();
       const requestedSignal = desktopWechatLifetime.signal;
-      const requestedGeneration = captureImAccountGeneration();
       return connectionLifecycle.runWhileStarted(() => {
         if (!requestedOwner) throw new Error('[PRECONDITION_FAILED] Domestic IM identity unavailable');
         if (
@@ -367,7 +374,7 @@ export function startImOrchestrators(): void {
     }
     return runDomesticImOperation(
       ports,
-      captureDesktopWechatScope(channel === 'wechatBot:get-state'),
+      captureDesktopWechatScope(snapshot),
       channel,
       args,
       openUrl,
@@ -388,10 +395,10 @@ export function startImOrchestrators(): void {
     getState: () => regionalClientGate.run('wechat', () => wechatIm.getState()),
     getChannelSettings: () => regionalClientGate.run('wechat', () => readWechatChannelSettings()),
     setCompanion: setWechatCompanion,
+    setSyncDesktopReplies: enabled => runWechat('wechatBot:set-sync-desktop-replies', enabled),
+    setLongTaskProcessingNotice: enabled => runWechat('wechatBot:set-long-task-processing-notice', enabled),
     unbind: () => runWechat('wechatBot:unbind'),
-    cancelAuthorization: () => {
-      regionalClientGate.run('wechat', () => { wechatIm.cancelAuthorization(captureDesktopWechatScope()); });
-    },
+    cancelAuthorization: () => regionalClientGate.run('wechat', () => runWechatLocal('wechatBot:cancel-authorization')),
   };
 
   ipcMain.handle('wechatBot:get-state', (event) => {
@@ -412,11 +419,25 @@ export function startImOrchestrators(): void {
   });
   ipcMain.handle('wechatBot:get-channel-settings', (event) => {
     assertTrustedAppRendererEvent(event);
+    return regionalClientGate.run('wechat', () => legacyWechatChannelSettings(readWechatChannelSettings()));
+  });
+  ipcMain.handle('wechatBot:get-channel-settings:v2', (event) => {
+    assertTrustedAppRendererEvent(event);
     return regionalClientGate.run('wechat', () => readWechatChannelSettings());
   });
-  ipcMain.handle('wechatBot:set-companion', (event, botId: unknown, options?: unknown) => {
+  ipcMain.handle('wechatBot:set-companion', async (event, botId: unknown, options?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return setWechatCompanion(botId, options);
+    return legacyWechatChannelSettings(await setWechatCompanion(botId, options) as ReturnType<typeof readWechatChannelSettings>);
+  });
+  ipcMain.handle('wechatBot:set-sync-desktop-replies', (event, enabled: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_ARGUMENT', 'WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
+    return runWechat('wechatBot:set-sync-desktop-replies', enabled);
+  });
+  ipcMain.handle('wechatBot:set-long-task-processing-notice', (event, enabled: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_ARGUMENT', 'WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
+    return runWechat('wechatBot:set-long-task-processing-notice', enabled);
   });
   ipcMain.handle('wechatBot:choose-working-directory', async (event) => {
     assertTrustedAppRendererEvent(event);
@@ -434,12 +455,12 @@ export function startImOrchestrators(): void {
     const selected = await pick();
     check();
     if (selected === null) {
-      return { canceled: true as const, state: readWechatChannelSettings() };
+      return { canceled: true as const, state: legacyWechatChannelSettings(readWechatChannelSettings()) };
     }
     try {
       return {
         canceled: false as const,
-        state: writeWechatWorkingDir(selected),
+        state: legacyWechatChannelSettings(writeWechatWorkingDir(selected)),
       };
     } catch (error) {
       log.warn('failed to save user-picked personal WeChat working directory', {
@@ -458,15 +479,20 @@ export function startImOrchestrators(): void {
   ipcMain.handle('wechatBot:reset-working-directory', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      return await runWechat('wechatBot:reset-working-directory');
+      return legacyWechatChannelSettings(
+        await runWechat('wechatBot:reset-working-directory') as ReturnType<typeof readWechatChannelSettings>,
+      );
     } catch {
       throw new Error('WECHAT_WORKING_DIR_UPDATE_FAILED');
     }
   });
-  registerCloudDomainCall('wechatBot:get-channel-settings', () => regionalClientGate.run('wechat', () => readWechatChannelSettings()));
+  registerCloudDomainCall('wechatBot:get-channel-settings', () =>
+    regionalClientGate.run('wechat', () => legacyWechatChannelSettings(readWechatChannelSettings())));
   registerCloudDomainCall('wechatBot:reset-working-directory', async () => {
     try {
-      return await runWechat('wechatBot:reset-working-directory');
+      return legacyWechatChannelSettings(
+        await runWechat('wechatBot:reset-working-directory') as ReturnType<typeof readWechatChannelSettings>,
+      );
     } catch {
       throwIpcError('INTERNAL', 'WECHAT_WORKING_DIR_UPDATE_FAILED');
     }
@@ -476,7 +502,7 @@ export function startImOrchestrators(): void {
       throwIpcError('INVALID_PARAMS', 'a directory path is required');
     return regionalClientGate.run('wechat', () => {
       try {
-        return writeWechatWorkingDir(selected as string);
+        return legacyWechatChannelSettings(writeWechatWorkingDir(selected as string));
       } catch {
         throwIpcError('INVALID_PARAMS', 'WECHAT_WORKING_DIR_INVALID');
       }
@@ -570,25 +596,23 @@ async function initializeImConnection(): Promise<void> {
     log.error(`bindingStore.preload failed (non-fatal): ${msg}`);
   }
   await backfillPersonalFeishuSessions(getDbClient().drizzle, log);
-  try {
-    await getDbClient()
-      .drizzle.update(sessions)
-      .set({ workspaceKind: 'dialogue' })
-      .where(and(eq(sessions.source, 'discord'), ne(sessions.workspaceKind, 'dialogue')));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`discord sessions workspaceKind backfill failed (non-fatal): ${msg}`);
-  }
+  await backfillDiscordDialogueWorkspaceKinds(getDbClient().drizzle, log);
   activateImAccountBoundary();
   await Promise.all([localIm()?.init(), regionalClientGate.startLocal(), startLocalTeammates()]);
 }
 
+export async function startRegionalLocal(): Promise<void> {
+  if (regionalClientGate.phase() !== 'local' || !connectionLifecycle.isStarted()) return;
+  await Promise.all([regionalClientGate.startLocal(), startLocalTeammates()]);
+}
+
 function startLocalTeammates() {
+  if (regionalClientGate.isAttachedArmed() && regionalClientGate.phase() !== 'local') return;
   if (!regionalClientGate.enabled() || regionalClientGate.phase() === 'local') return startBotImConnections();
 }
 
 function localIm() {
-  if (regionalClientGate.enabled()) return isHostClientMode() ? null : nonRegionalIm;
+  if (regionalClientGate.enabled() || regionalClientGate.isAttachedArmed()) return isHostClientMode() ? null : nonRegionalIm;
   return isHostClientMode() ? clientModeIm : im;
 }
 
@@ -596,7 +620,7 @@ export function enableRegionalClientHandoff(
   ports: Pick<RegionalClientPorts, 'identity' | 'lifetime' | 'control' | 'proxy'>,
 ): void {
   const secret = (name: string) => () => ownerScopedImSecrets.read(name)?.trim() || null;
-  regionalClientGate.enable({
+  const fullPorts: RegionalClientPorts = {
     ...ports,
     teammates: { ...regionalTeammates, start: startBotImConnections },
     personal: [
@@ -608,106 +632,31 @@ export function enableRegionalClientHandoff(
     serialize: operation => connectionLifecycle.exclusive(operation),
     quiesce: async () => {
       wechatIm.cancelAuthorization();
+      cancelLocalWecomTeammateRegistration();
       await quiesceRegionalSessions(listImOrchestrators());
     },
-  });
+  };
+  if (regionalClientGate.enabled()) regionalClientGate.rebind(fullPorts);
+  else regionalClientGate.enable(fullPorts);
 }
 
 async function reconcileOwnerScopedImWorkingDirs(): Promise<void> {
-  const db = getDbClient().drizzle;
   const feishuAdapter = getImOrchestrator('feishu')?.adapter;
   const discordAdapter = getImOrchestrator('discord')?.adapter;
   const telegramAdapter = getImOrchestrator('telegram')?.adapter;
   const wechatAdapter = getImOrchestrator('wechat')?.adapter;
-
-  try {
-    if (feishuAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.feishuBotAppId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'feishu'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        if (
-          row.workingDir &&
-          !row.workingDir.replace(/\\/g, '/').endsWith(`/im-working-dir/${row.botContextId}`)
-        ) {
-          continue;
-        }
-        const scoped = feishuAdapter.sessions.ensureWorkingDir(row.botContextId);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-
-    if (discordAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.imBotContextId,
-          imUserId: sessions.imUserId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'discord'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        const scoped = discordAdapter.sessions.ensureWorkingDir(row.botContextId, row.imUserId ?? undefined);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-
-    if (telegramAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.imBotContextId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'telegram'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        const managedTail = path.join('im-working-dir', `telegram-${row.botContextId}`);
-        if (
-          row.workingDir &&
-          !row.workingDir.endsWith(`${path.sep}${managedTail}`) &&
-          !row.workingDir.endsWith(`/${managedTail}`)
-        ) {
-          continue;
-        }
-        const scoped = telegramAdapter.sessions.ensureWorkingDir(row.botContextId);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-
-    if (wechatAdapter) {
-      const rows = await db
-        .select({
-          id: sessions.id,
-          workingDir: sessions.workingDir,
-          botContextId: sessions.imBotContextId,
-        })
-        .from(sessions)
-        .where(eq(sessions.source, 'wechat'));
-      for (const row of rows) {
-        if (!row.botContextId) continue;
-        const scoped = wechatAdapter.sessions.ensureWorkingDir(row.botContextId);
-        if (row.workingDir === scoped) continue;
-        await db.update(sessions).set({ workingDir: scoped }).where(eq(sessions.id, row.id));
-      }
-    }
-  } catch (err) {
-    log.warn('IM owner-scoped working-dir reconciliation failed (non-fatal)', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  await reconcileOwnerScopedImWorkingDirsCore(
+    getDbClient().drizzle,
+    {
+      ...(feishuAdapter ? { feishu: (botId) => feishuAdapter.sessions.ensureWorkingDir(botId) } : {}),
+      ...(discordAdapter
+        ? { discord: (botId, userId) => discordAdapter.sessions.ensureWorkingDir(botId, userId) }
+        : {}),
+      ...(telegramAdapter ? { telegram: (botId) => telegramAdapter.sessions.ensureWorkingDir(botId) } : {}),
+      ...(wechatAdapter ? { wechat: (botId) => wechatAdapter.sessions.ensureWorkingDir(botId) } : {}),
+    },
+    log,
+  );
 }
 
 let desktopWechatLifetime = new AbortController();
@@ -749,7 +698,12 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
       try {
         await stopBotImConnections(requireClosed);
       } finally {
-        await Promise.all([localIm()?.dispose(requireClosed), regionalClientGate.closeLocal()]);
+        await Promise.all([
+          localIm()?.dispose(requireClosed),
+          regionalClientGate.phase() === 'local'
+            ? regionalClientGate.retireLocal()
+            : regionalClientGate.closeLocal(),
+        ]);
       }
       transportsClosed = true;
     } finally {

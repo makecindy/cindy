@@ -1,9 +1,13 @@
 import path from 'node:path';
-import type { Scheduler } from '@cindy/maker-scheduler';
+import { isGithubPrTriggerUrl, schedulePrTriggers, type Schedule, type Scheduler } from '@cindy/maker-scheduler';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ScheduleWebhookCore, type ScheduleWebhookHostOptions, type WebhookLogger } from '../../../../desktop/src/main/scheduler-host/webhook/scheduleWebhookCore.js';
 import { createWebhookManagementCore } from '../../../../desktop/src/main/maker-ipc/webhookManagementCore.js';
 import { admittedOperation, type AdmissionLease, type DomainAdmission } from './admissionCore.js';
+
+export const needsCloudEvents = (schedule: Schedule): boolean =>
+  schedule.status !== 'expired' && ((!!schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin')
+  || schedulePrTriggers(schedule).some(rule => isGithubPrTriggerUrl(rule.url)));
 
 export function createScheduleWebhooksCore(admission: DomainAdmission | undefined, resources: {
   scheduler: Scheduler;
@@ -12,6 +16,7 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
   logger: WebhookLogger;
   options: ScheduleWebhookHostOptions;
   lifetime: AdmissionLease;
+  remoteActive?(): boolean;
 }) {
   const active = new AsyncLocalStorage<AdmissionLease>();
   const assertLifetimeAndOperation = (operation: AdmissionLease | null = active.getStore() ?? null) => {
@@ -63,6 +68,7 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
         ...resources.options,
         remote: remote && {
           ...remote, isAdmitted,
+          isSignedIn: () => (resources.remoteActive?.() ?? true) && remote.isSignedIn(),
           runInReceiverContext: work => active.exit(work),
           getAccessToken: () => { assertCurrent(); return remote.getAccessToken(); },
           refreshAccessToken: () => { assertCurrent(); return remote.refreshAccessToken(); },
@@ -86,6 +92,9 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
         throw error;
       }
     }),
+    remoteChanged: () => receiver?.authChanged(false),
+    githubEventsHealthy: (url: string) => receiver?.githubEventsHealthy(url) === true,
+    status: (schedule: Schedule) => receiver?.status(schedule) ?? null,
     stop: () => serialize(async () => {
       const current = receiver;
       receiver = null;

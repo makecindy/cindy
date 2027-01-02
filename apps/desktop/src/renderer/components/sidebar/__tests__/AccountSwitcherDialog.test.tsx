@@ -2,18 +2,20 @@
 
 import { createRef, useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { confirm, listAccounts, runningSnapshot, syncAccounts, switchAccount, toastError, translate } =
+const { confirm, listAccounts, runningSnapshot, schedules, syncAccounts, switchAccount, toastError, translate } =
   vi.hoisted(() => ({
     confirm: vi.fn(),
     listAccounts: vi.fn(),
     runningSnapshot: new Map<string, { isRunning: boolean }>(),
+    schedules: [] as Array<{ status: string; source?: string }>,
     syncAccounts: vi.fn(),
     switchAccount: vi.fn(),
     toastError: vi.fn(),
-    translate: (key: string, values?: { name?: string }) =>
-      values?.name ? `${key}:${values.name}` : key,
+    translate: (key: string, values?: { name?: string; count?: number }) =>
+      values?.name ? `${key}:${values.name}` : values?.count !== undefined ? `${key}:${values.count}` : key,
   }));
 
 vi.mock('react-i18next', () => ({
@@ -31,6 +33,9 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { getRunningSnapshot: () => runningSnapshot },
+}));
+vi.mock('@/features/scheduler/lib/schedulerTransport', () => ({
+  listSchedulesOnDevice: async () => schedules,
 }));
 
 import { AccountSwitcherDialog } from '../AccountSwitcherDialog';
@@ -65,6 +70,7 @@ beforeEach(() => {
   confirm.mockReset().mockResolvedValue(true);
   listAccounts.mockReset().mockResolvedValue(snapshot);
   runningSnapshot.clear();
+  schedules.length = 0;
   syncAccounts.mockReset().mockResolvedValue(snapshot);
   switchAccount.mockReset().mockResolvedValue(undefined);
   toastError.mockReset();
@@ -115,6 +121,74 @@ describe('AccountSwitcherDialog', () => {
     await waitFor(() => expect(switchAccount).toHaveBeenCalledWith('org-key'));
     expect(confirm).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('announces the only current account and keeps it reachable without switching', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const accounts = [...snapshot.accounts, { ...snapshot.accounts[1], accountKey: 'other-key', orgName: 'Other Corp' }];
+    listAccounts.mockResolvedValue({ ...snapshot, accounts });
+    syncAccounts.mockResolvedValue({ ...snapshot, accounts });
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={onOpenChange}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    const current = await screen.findByRole('button', { name: /^Personal Cindy/ });
+    await screen.findByRole('button', { name: /^Other Corp/ });
+    await waitFor(() => expect(screen.queryByText('sidebar.accountSwitcher.syncing')).toBeNull());
+    expect(screen.getAllByRole('button', { current: true })).toEqual([current]);
+    expect(current.getAttribute('aria-disabled')).toBe('true');
+    expect(document.querySelectorAll('[aria-disabled]')).toHaveLength(1);
+
+    screen.getByRole('button', { name: 'sidebar.accountSwitcher.close' }).focus();
+    await user.tab();
+    expect(document.activeElement).toBe(current);
+    await user.keyboard('{Enter} ');
+    await user.click(current);
+    expect(switchAccount).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Example Corp/ }));
+  });
+
+  it('keeps the current account announced while syncing and while another account is switching', async () => {
+    let finishSync = (_value: typeof snapshot) => {};
+    let finishSwitch = () => {};
+    syncAccounts.mockReturnValue(new Promise((resolve) => { finishSync = resolve; }));
+    switchAccount.mockReturnValue(new Promise<void>((resolve) => { finishSwitch = resolve; }));
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={vi.fn()}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    const current = await screen.findByRole('button', { name: /^Personal Cindy/ });
+    const other = screen.getByRole('button', { name: /^Example Corp/ }) as HTMLButtonElement;
+    expect(screen.getByText('sidebar.accountSwitcher.syncing')).toBeTruthy();
+    expect(screen.getAllByRole('button', { current: true })).toEqual([current]);
+    expect(other.disabled).toBe(false);
+
+    fireEvent.click(other);
+    await waitFor(() => expect(switchAccount).toHaveBeenCalledWith('org-key'));
+    expect(other.disabled).toBe(true);
+    expect(other.getAttribute('aria-current')).toBeNull();
+    expect(screen.getAllByRole('button', { current: true })).toEqual([current]);
+    expect((current as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(current);
+
+    finishSync(snapshot);
+    finishSwitch();
+    await waitFor(() => expect(other.disabled).toBe(false));
+    expect(switchAccount.mock.calls).toEqual([['org-key']]);
   });
 
   it('starts the full sign-in flow from the add-account action', async () => {
@@ -248,6 +322,77 @@ describe('AccountSwitcherDialog', () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await waitFor(() => expect(switchAccount).toHaveBeenCalledWith('org-key'));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('warns that active schedules pause before switching and stays put on cancel', async () => {
+    const onOpenChange = vi.fn();
+    schedules.push({ status: 'active' }, { status: 'active' }, { status: 'paused' }, { status: 'active', source: 'bot' });
+    confirm.mockResolvedValue(false);
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={onOpenChange}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Example CorpOrganization Cindy/ }));
+
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith({
+        title: 'sidebar.accountSwitcher.scheduleTitle',
+        description: 'sidebar.accountSwitcher.scheduleDescription:2',
+        confirmText: 'sidebar.accountSwitcher.scheduleConfirm',
+        cancelText: 'logic.confirm.cancel',
+      }),
+    );
+    expect(switchAccount).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it('folds the schedule pause into the running-task warning and asks only once', async () => {
+    runningSnapshot.set('running-session', { isRunning: true });
+    schedules.push({ status: 'active' });
+    switchAccount
+      .mockRejectedValueOnce(Object.assign(new Error('[RUNNING_TURNS_CONFIRMATION_REQUIRED] busy'), { code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }))
+      .mockResolvedValueOnce(undefined);
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={vi.fn()}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Example CorpOrganization Cindy/ }));
+
+    await waitFor(() => expect(switchAccount).toHaveBeenCalledWith('org-key', { interruptConfirmed: true }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls[0]![0]).toMatchObject({
+      title: 'sidebar.accountSwitcher.runningTaskTitle',
+      description: 'sidebar.accountSwitcher.runningTaskWithSchedulesDescription:1',
+      confirmVariant: 'destructive',
+    });
+  });
+
+  it('uses a continue button for the schedule notice before adding an account', async () => {
+    const onAddAccount = vi.fn();
+    schedules.push({ status: 'active' });
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={vi.fn()}
+        onAddAccount={onAddAccount}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'sidebar.accountSwitcher.addAccount' }));
+
+    await waitFor(() => expect(onAddAccount).toHaveBeenCalledOnce());
+    expect(confirm.mock.calls[0]![0]).toMatchObject({ confirmText: 'sidebar.accountSwitcher.scheduleContinue' });
   });
 
   it('releases the switching state after success so the dialog can be used again', async () => {

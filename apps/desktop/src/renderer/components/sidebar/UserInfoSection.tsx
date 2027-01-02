@@ -28,8 +28,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  runAccountLeave,
+} from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
-import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
+import { hostProfileHoldI18nKey } from '@/utils/ipcError';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { shouldLabelRegion } from '../../../shared/regionCode';
@@ -74,7 +77,7 @@ function AccountMenuAvatar({ account }: { account: DesktopSavedAccount }) {
 }
 
 export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSectionProps) {
-  const { user, mode, dataOwnerId, isCanary, listAccounts, syncAccounts, switchAccount } =
+  const { user, mode, dataOwnerId, isCanary, listAccounts, syncAccounts, switchAccount, prepareAddAccount } =
     useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const navigate = useNavigate();
@@ -94,11 +97,20 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const accountsReadyForOwner = savedAccountsOwnerKey === accountsOwnerKey;
   const remoteDeviceSummary = useRemoteDeviceSummary();
 
-  const { status } = useUpdateStatus();
-  const { dismissed, restore } = useUpdateBannerDismiss();
+  const { status, version, downloadingVersion } = useUpdateStatus();
+  const { dismissed, restore, reason, dismissedStatus, dismissedVersion } =
+    useUpdateBannerDismiss();
   const { state: betaChannelState } = useBetaChannelSettings();
+  const isDownloading = status === 'downloading';
+  const downloadingTarget = isDownloading ? (downloadingVersion ?? version ?? null) : null;
+  const isDownloadingBannerDismissed =
+    isDownloading
+    && dismissed
+    && reason === 'user'
+    && dismissedStatus === 'downloading'
+    && dismissedVersion === downloadingTarget;
   const hasPendingUpdate = status === 'ready' || status === 'superseding';
-  const isFlameReopen = hasPendingUpdate && dismissed;
+  const isFlameReopen = isDownloadingBannerDismissed || (hasPendingUpdate && dismissed);
   const showBetaLabel = !betaChannelState.loading && betaChannelState.enableBeta;
 
   const isLocal = mode === 'local';
@@ -147,7 +159,10 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     if (addingAccount) return;
     setAddingAccount(true);
     try {
-      if (!(await confirmRunningTaskInterruption())) return;
+      if (!await runAccountLeave({
+        action: { leaveAction: 'add-account' }, confirm: confirmDialog?.confirm, t,
+        commit: async options => { if (options) await prepareAddAccount(options); },
+      })) return;
       await navigate('/add-account', {
         state: { returnTo: `${location.pathname}${location.search}` },
       });
@@ -186,28 +201,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     }
   };
 
-  const promptRunningTaskInterruption = async (): Promise<boolean> => {
-    if (!confirmDialog) return false;
-    return confirmDialog.confirm({
-      title: t('sidebar.accountSwitcher.runningTaskTitle'),
-      description: t('sidebar.accountSwitcher.runningTaskDescription'),
-      confirmText: t('sidebar.accountSwitcher.runningTaskConfirm'),
-      cancelText: t('logic.confirm.cancel'),
-      confirmVariant: 'destructive',
-    });
-  };
-
-  const checkLocalRunningTaskInterruption = async (): Promise<'none' | 'confirmed' | 'cancelled'> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return 'none';
-    return (await promptRunningTaskInterruption()) ? 'confirmed' : 'cancelled';
-  };
-
-  const confirmRunningTaskInterruption = async (): Promise<boolean> =>
-    (await checkLocalRunningTaskInterruption()) !== 'cancelled';
 
   const switchSavedAccount = async (account: DesktopSavedAccount) => {
     if (
@@ -218,29 +211,23 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     )
       return;
     setSwitchingAccountKey(account.accountKey);
-    let progressToast: string | undefined;
     try {
-      const localCheck = await checkLocalRunningTaskInterruption();
-      if (localCheck === 'cancelled') return;
-      progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
-      try {
-        await switchAccount(account.accountKey);
-      } catch (error) {
-        if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
-        if (progressToast) {
-          toast.dismiss(progressToast);
-          progressToast = undefined;
-        }
-        const confirmed = localCheck === 'confirmed' || (await promptRunningTaskInterruption());
-        if (!confirmed) return;
-        progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
-        await switchAccount(account.accountKey, { interruptConfirmed: true });
-      }
+      if (!await runAccountLeave({
+        action: { leaveAction: 'switch', accountKey: account.accountKey }, confirm: confirmDialog?.confirm, t,
+        commit: async options => {
+          const progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
+          try {
+            if (options) await switchAccount(account.accountKey, options);
+            else await switchAccount(account.accountKey);
+          } finally {
+            if (progressToast) toast.dismiss(progressToast);
+          }
+        },
+      })) return;
     } catch (error) {
       const holdKey = hostProfileHoldI18nKey(error);
       toast.error(t(holdKey ?? 'sidebar.accountSwitcher.switchFailed'));
     } finally {
-      if (progressToast) toast.dismiss(progressToast);
       setSwitchingAccountKey(null);
     }
   };
@@ -553,7 +540,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           <Tip
             text={
               isFlameReopen
-                ? t('sidebar.user.reopenUpdateBanner')
+                ? t(
+                    isDownloadingBannerDismissed
+                      ? 'sidebar.user.reopenDownloadingBanner'
+                      : 'sidebar.user.reopenUpdateBanner',
+                  )
                 : t('sidebar.user.viewReleaseNotes')
             }
             side="right"
@@ -569,7 +560,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               }}
               aria-label={
                 isFlameReopen
-                  ? t('sidebar.user.reopenUpdateBanner')
+                  ? t(
+                      isDownloadingBannerDismissed
+                        ? 'sidebar.user.reopenDownloadingBanner'
+                        : 'sidebar.user.reopenUpdateBanner',
+                    )
                   : t('sidebar.user.viewReleaseNotes')
               }
               className={cn(

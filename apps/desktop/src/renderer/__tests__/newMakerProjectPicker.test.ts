@@ -14,6 +14,7 @@ const worktreeChipsSource = readSource('components', 'new-chat', 'WorktreeChipsR
 
 const folderPickerPopoverSource = readSource('components', 'new-chat', 'FolderPickerPopover.tsx');
 const mainLayoutSource = readSource('components', 'layout', 'MainLayout.tsx');
+const sidebarShellSource = readSource('components', 'sidebar', 'Sidebar.tsx');
 
 const addRemoteProjectDialogSource = readSource(
   'components',
@@ -178,10 +179,12 @@ describe('Shared create project picker', () => {
     );
   });
 
-  it('keeps the sidebar restore owner mounted on the new-task route', () => {
-    expect(mainLayoutSource).toContain(
+  it('mounts the sidebar restore owner on demand instead of keeping collapsed new-task content mounted', () => {
+    expect(mainLayoutSource).not.toContain(
       "forceMountFeatureContent={location.pathname === '/cc-agent/new'}",
     );
+    expect(sidebarShellSource).toContain('usePendingSidebarProjectRestore()');
+    expect(sidebarShellSource).toContain('settleUnfulfilledSidebarProjectRestoreRequests()');
   });
 
   it('invalidates an in-flight folder restore before applying a same-route dialogue target', () => {
@@ -486,12 +489,12 @@ describe('Shared create project picker', () => {
     expect(newMakerDraftRouteSource).not.toContain("t('ccAgent.draft.piRemoteUnsupported')");
   });
 
-  it('wires the device switcher pill and keeps it invisible without paired devices', () => {
+  it('wires the device switcher pill and hides it when no paired or shared device is available', () => {
     expect(newMakerDraftRouteSource).toContain(
       'const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();',
     );
     expect(newMakerDraftRouteSource).toContain('<DeviceSwitcherPill');
-    expect(deviceSwitcherPillSource).toContain('if (devices.length === 0) return null');
+    expect(deviceSwitcherPillSource).toContain('if (devices.length === 0 && !shared.length && !selectedShare) return null');
     expect(deviceSwitcherPillSource).toContain('disabled={!device.online}');
     expect(newMakerDraftRouteSource).toContain('const handleDeviceChange = useCallback(');
     expect(newMakerDraftRouteSource).toContain('resolveDeviceSwitchWorkspace(');
@@ -638,7 +641,7 @@ describe('Shared create project picker', () => {
 
   it('announces the selected device in the switcher aria-label', () => {
     expect(deviceSwitcherPillSource).toContain(
-      "const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${label}`;",
+      "const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;",
     );
     expect(deviceSwitcherPillSource).toContain('aria-label={triggerLabel}');
   });
@@ -738,9 +741,7 @@ describe('Shared create project picker', () => {
   });
 
   it('blocks send and goal creation until remote models/defaults are ready, including terminal errors', () => {
-    expect(newMakerDraftRouteSource).toContain(
-      'capabilitiesError || (deviceProvidersError && !deviceProvidersUnsupported)',
-    );
+    expect(newMakerDraftRouteSource).toContain('resolveRemoteModelListStatus({');
     expect(newMakerDraftRouteSource.match(/remoteModelListStatus !== 'ready'/g)).toHaveLength(3);
     expect(newMakerDraftRouteSource).toContain(
       "toast.error(t('newChat.modelSelector.remoteLoadFailed'))",
@@ -866,7 +867,12 @@ describe('Shared create project picker', () => {
   it('sizes the device popover to its content with an upper bound, truncating long names', () => {
     expect(deviceSwitcherPillSource).toContain('w-auto min-w-[200px] max-w-[320px]');
     expect(deviceSwitcherPillSource).toContain('flex min-w-0 flex-1 flex-col items-start');
-    expect(deviceSwitcherPillSource).toContain('min-w-0 truncate text-sm font-medium');
+    expect({
+      rendersDeviceLabel: deviceSwitcherPillSource.includes('<DeviceInstanceLabel name={name}'),
+      truncatesDeviceName: readSource('features', 'remote-device', 'DeviceInstanceLabel.tsx').includes(
+        '<span className="truncate">{name}</span>',
+      ),
+    }).toEqual({ rendersDeviceLabel: true, truncatesDeviceName: true });
   });
 
   it('routes post-create mirror refresh through the non-throwing shared helper', () => {
@@ -967,7 +973,7 @@ describe('Shared create project picker', () => {
 
   it('routes every draft-target transition through the single action', () => {
     const calls = newMakerDraftRouteSource.match(/applyDraftTarget\(\{/g) ?? [];
-    expect(calls.length).toBe(11);
+    expect(calls.length).toBe(12);
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: target.deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: null,');
@@ -1097,7 +1103,7 @@ describe('Shared create project picker', () => {
 
   it('hides the reference-directory picker on remote drafts', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'onExtraDirsChange={isDeviceLinkDraft ? undefined : handleExtraDirsChange}',
+      'onExtraDirsChange={sharedDraft || isDeviceLinkDraft ? undefined : handleExtraDirsChange}',
     );
     expect(chatInputSource).toMatch(
       /onWritableDirsChange\s*&&\s*writableGrantScope\s*&&\s*!remoteHostId\s*&&\s*deviceLinkDeviceId === null/,
@@ -1124,7 +1130,7 @@ describe('Shared create project picker', () => {
 
   it('hides remote add while preserving capability-gated writable grant revocation', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'isDeviceLinkDraft || isRemoteProjectDraft\n                        ? undefined\n                        : handleWritableDirsChange',
+      'sharedDraft || isDeviceLinkDraft || isRemoteProjectDraft\n                        ? undefined\n                        : handleWritableDirsChange',
     );
     expect(agentCapabilitiesHookSource).toContain('writableDirs?: CapabilityStatus;');
     expect(ccAgentSessionViewSource).toContain(
@@ -1282,16 +1288,18 @@ describe('Shared create project picker', () => {
       newMakerDraftRouteSource.indexOf('const handleUnifiedDraftSelect = useCallback('),
       newMakerDraftRouteSource.indexOf('const projectInfo = useProjectInfo('),
     );
-    expect(unified).toContain(
-      'dlSeedKeyRef.current = `${catalogDeviceId}:${dbToMakerAgentKind(',
-    );
-    expect(unified).toContain('normalizeDbAgentKind(selection.vendor),');
-    expect(unified.indexOf('dlSeedKeyRef.current =')).toBeLessThan(
-      unified.indexOf('setDlSel((prev) => {'),
-    );
-    expect(unified.indexOf('dlRuntimeTouchedRef.current = true;')).toBeLessThan(
-      unified.indexOf('dlSeedKeyRef.current ='),
-    );
+    const branch = unified.indexOf('if (usesDeviceCatalog && !switchesAgentDevice) {');
+    const touched = unified.indexOf('dlRuntimeTouchedRef.current = true;', branch);
+    const seedKey = unified.indexOf('dlSeedKeyRef.current = `${catalogDeviceId}:${dbToMakerAgentKind(', branch);
+    const edit = unified.indexOf('editDlSelection((prev) => {', branch);
+    expect(branch).toBeGreaterThan(-1);
+    expect(touched).toBeGreaterThan(branch);
+    expect(seedKey).toBeGreaterThan(touched);
+    expect(edit).toBeGreaterThan(seedKey);
+    expect(unified.slice(seedKey, edit)).toContain('normalizeDbAgentKind(selection.vendor),');
+    const wrapper = newMakerDraftRouteSource.indexOf('const editDlSelection = useCallback(');
+    expect(wrapper).toBeGreaterThan(-1);
+    expect(newMakerDraftRouteSource.slice(wrapper, newMakerDraftRouteSource.indexOf('}, [', wrapper))).toContain('setDlSel(update);');
   });
 
   it('shows a token-backed focus ring on device menu rows', () => {
@@ -1369,8 +1377,10 @@ describe('New Maker 草稿的 wire model id 口径', () => {
     const carryCalls =
       newMakerDraftRouteSource.match(/carryDraftFavoriteAnchorToSession\(/g) ?? [];
     expect(carryCalls.length).toBe(6);
+    expect(newMakerDraftRouteSource).toContain('const sshVendor = normalizeDbAgentKind(sshPreference.agentKind)');
+    expect(newMakerDraftRouteSource).toMatch(/createSession\(\{\s*agentKind: sshVendor,\s*workingDir: target.path,/);
     expect(newMakerDraftRouteSource).toContain(
-      'carryDraftFavoriteAnchorToSession(newSession.id, draftVendor, sshModel, sshProviderId)',
+      'carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId)',
     );
     expect(
       (newMakerDraftRouteSource.match(

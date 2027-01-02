@@ -1,3 +1,4 @@
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { Button } from '@/components/ui/button';
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
@@ -32,6 +33,7 @@ export function SessionShareImportWizard({
   onOpenChange,
 }: SessionShareImportWizardProps) {
   const { t } = useTranslation();
+  const replaceUnavailable = window.electronAPI?.hostClientMode === true;
   const navigate = useNavigate();
   const [step, setStep] = useState<WizardStep>('picking');
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -162,10 +164,13 @@ export function SessionShareImportWizard({
     }
   }, [draftId, password, closeAndReset, handleError]);
 
+  const askTrust = useAskRepositoryTrust();
   const handlePickWorkdir = useCallback(async () => {
-    const res = await window.electronAPI.dialog.showOpenDirectory();
-    if (res.success && res.path) setWorkingDir(res.path);
-  }, []);
+    const res = await window.electronAPI.dialog.showOpenDirectory(draftId && replaceUnavailable ? { sessionShareDraftId: draftId } : undefined);
+    if (!res.success || !res.path) return;
+    if (!(await askTrust(res.path)) || draftIdRef.current !== draftId) return;
+    setWorkingDir(res.path);
+  }, [askTrust, draftId, replaceUnavailable]);
 
   const handleCommit = useCallback(
     async (overwrite = false) => {
@@ -394,7 +399,7 @@ export function SessionShareImportWizard({
                 {t('sessionShare.import.conflictTitle')}
               </p>
               <AlertDialog.Description className="text-sm text-[var(--confirm-desc)]">
-                {t('sessionShare.import.conflictBody')}
+                {t(replaceUnavailable ? 'sessionShare.import.conflictBodyReplaceUnavailable' : 'sessionShare.import.conflictBody')}
               </AlertDialog.Description>
             </div>
           )}
@@ -464,16 +469,18 @@ export function SessionShareImportWizard({
                 >
                   {t('sessionShare.import.conflictCancel')}
                 </Button>
-                <Button
-                  variant="cta"
-                  size="md"
-                  compact
-                  palette="confirmation"
-                  type="button"
-                  onClick={() => void handleCommit(true)}
-                >
-                  {t('sessionShare.import.conflictOverwrite')}
-                </Button>
+                {!replaceUnavailable && (
+                  <Button
+                    variant="cta"
+                    size="md"
+                    compact
+                    palette="confirmation"
+                    type="button"
+                    onClick={() => void handleCommit(true)}
+                  >
+                    {t('sessionShare.import.conflictOverwrite')}
+                  </Button>
+                )}
               </>
             )}
 

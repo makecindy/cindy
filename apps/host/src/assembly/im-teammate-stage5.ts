@@ -16,7 +16,9 @@ import {
   type WecomRegistrationPorts,
 } from '../../../desktop/src/main/im/shared/botImWecomRegistrationCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { BotImConnectionGroupsPayload } from '../../../desktop/src/shared/botImConnection.js';
 import type { NeutralHookProvider } from '../../../desktop/src/shared/hookControlIpc.js';
+import { readGroupActivationInput, type GroupActivationInput } from '../agent/im-teammate-sources.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import { assertImDeliveryCurrent } from './im-personal.js';
 import type { ImWriterAdmission } from '../official-settings-file.js';
@@ -26,6 +28,7 @@ export const IM_TEAMMATE_STAGE5_CHANNELS = [
   'botImConnection:get-imessage-config',
   'botImConnection:update-imessage-config',
   'botImConnection:list-groups',
+  'botImConnection:set-group-activation',
   'botImConnection:list-discord-channels',
   'botImConnection:list-adoptable',
   'botImConnection:adopt',
@@ -38,6 +41,7 @@ export const IM_TEAMMATE_STAGE5_CHANNELS = [
   'feishuBot:registration-cancel',
   'maker:hook-control:provider-bind-start',
   'maker:hook-control:provider-bind-cancel',
+  'maker:hook-control:provider-bind-confirm',
   'maker:hook-control:provider-bind-select',
   'maker:hook-control:provider-open-action',
   'maker:hook-control:cancel-pending-bind',
@@ -60,6 +64,7 @@ export interface ImTeammateStage5Ports {
   admission(): ImWriterAdmission | null;
   holder(): ImTeammateHolder | null;
   connections(): BotImConnectionAddPorts | null;
+  groupActivation(): ((input: GroupActivationInput, guard: () => void) => Promise<BotImConnectionGroupsPayload>) | null;
   adoption(): ImTeammateAdoption | null;
   wecom(): WecomRegistrationPorts | null;
   sessionAuth(): (Omit<ImSessionAuthPorts, 'assertCurrent'> & { config(channel: 'telegram' | 'discord'): ImOrchestratorConfig }) | null;
@@ -199,6 +204,12 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
       const guard = enter();
       return pinned().listGroups(requireConnectionId(payload), guard);
     },
+    'botImConnection:set-group-activation': ([payload]) => {
+      const guard = enter();
+      const input = readGroupActivationInput(payload);
+      const commit = available(ports.groupActivation());
+      return serialConnections(() => commit(input, guard));
+    },
     'botImConnection:list-discord-channels': ([payload]) => {
       const guard = enter();
       const view = pinned().listDiscordChannels(requireConnectionId(payload));
@@ -235,6 +246,7 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
     'feishuBot:registration-cancel': feishu('feishuBot:registration-cancel'),
     'maker:hook-control:provider-bind-start': ([payload]) => binding().bindStart(payload),
     'maker:hook-control:provider-bind-cancel': ([payload]) => binding().bindCancel(payload),
+    'maker:hook-control:provider-bind-confirm': ([payload]) => binding().bindConfirm(payload),
     'maker:hook-control:provider-bind-select': ([payload]) => binding().bindSelect(payload),
     'maker:hook-control:provider-open-action': ([payload]) => binding().openAction(payload),
     'maker:hook-control:cancel-pending-bind': () => binding().cancelPendingBind(),

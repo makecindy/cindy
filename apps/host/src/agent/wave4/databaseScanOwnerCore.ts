@@ -79,7 +79,8 @@ export function createDatabaseScanOwnerCore(source: () => DatabaseScanExecutor |
   let releasing: Promise<void> | undefined;
   let busy = false;
   let cancelled = false;
-  let accepted = false;
+  let accepted: symbol | undefined;
+  let withdrawn: symbol | undefined;
   let published: string | undefined;
   let intended: DbSlimmingRequestRecord | undefined;
   let pending: { registration: Scope['registration']; input: DbSlimmingScheduleInput; epoch: number;
@@ -128,7 +129,7 @@ export function createDatabaseScanOwnerCore(source: () => DatabaseScanExecutor |
       cancelled = reply.cancelled;
       scope.deliver();
       return { cancelled };
-    } finally { open = busy = false; }
+    } finally { open = busy = false; settleWithdrawal(); }
   }
 
   async function prepare(scope: RequestDocumentScope) {
@@ -202,10 +203,16 @@ export function createDatabaseScanOwnerCore(source: () => DatabaseScanExecutor |
           if (!admitted || reply.status !== 'accepted') stale();
         } finally { open = false; }
       } else if (status.status !== 'accepted') stale();
-      accepted = true;
+      const acceptance = Symbol('database-maintenance-acceptance');
+      accepted = acceptance;
       scope.deliver();
-      return { scheduled: true };
-    } finally { published = intended = undefined; busy = false; }
+      return { scheduled: true, acceptance };
+    } finally { published = intended = undefined; busy = false; settleWithdrawal(); }
+  }
+
+  function settleWithdrawal() {
+    if (withdrawn && accepted === withdrawn) accepted = undefined;
+    withdrawn = undefined;
   }
 
   async function release() {
@@ -222,6 +229,11 @@ export function createDatabaseScanOwnerCore(source: () => DatabaseScanExecutor |
   profiles.add(root);
   leases.add(lease);
   return { current, prepare, select, cancel, schedule, beforeSchedule,
+    withdraw(acceptance: symbol) {
+      if (accepted !== acceptance) return;
+      if (busy) withdrawn = acceptance;
+      else accepted = undefined;
+    },
     published(id: string) {
       if (!intended || intended.id !== id || published) stale();
       published = markerIdentity(path);

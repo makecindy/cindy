@@ -1,6 +1,6 @@
-import { app } from 'electron';
 import path from 'node:path';
 
+import { getUserDataDir } from '../userDataPath.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   createOverrideSettingsFile,
@@ -14,7 +14,7 @@ export type { GoalSettings } from '../goal-host/settings.js';
 const log = desktopMakerLogger.child('goal-settings-store');
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'goal-settings.json');
+  return path.join(getUserDataDir(), 'goal-settings.json');
 }
 
 const store = createOverrideSettingsFile<GoalSettings>({
@@ -23,17 +23,21 @@ const store = createOverrideSettingsFile<GoalSettings>({
   normalize: normalizeGoalSettings,
   log,
   label: 'goal',
+  preserveUnreadableFile: true,
 });
 
 export function readGoalSettings(): GoalSettings {
+  store.invalidateIfChanged();
   return store.read();
 }
 
 export function readGoalSettingsState(): OverrideSettingsState<GoalSettings> {
+  store.invalidateIfChanged();
   return store.readState();
 }
 
 export function writeGoalSettings(patch: Partial<GoalSettings>): void {
+  store.invalidateIfChanged();
   store.writePatch(patch);
   log.info('goal settings written', { ...patch });
 }

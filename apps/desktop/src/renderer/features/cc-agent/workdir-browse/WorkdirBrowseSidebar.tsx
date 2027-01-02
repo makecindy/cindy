@@ -1,6 +1,6 @@
 import { openHtmlFileByPreference } from '@/components/chat/messageLinkActions';
 import { resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -20,6 +20,7 @@ import { createLogger } from '@/lib/logger';
 import { useFileTree, type DirEntry } from './hooks/useFileTree';
 import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
+import { allowDocModeNavigation } from './lib/activeFileBodyHandle';
 import { useProjectFileList } from './hooks/useProjectFileList';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { FileTreeView, type FileTreeViewHandle, type PendingCreate } from './FileTreeView';
@@ -36,6 +37,7 @@ import {
   removeTab as storeRemoveTab,
   renameTabPrefix as storeRenameTabPrefix,
 } from './lib/openTabsStore';
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import {
   hasSwitchableDocModeProject,
   shouldIgnoreDocModeProjectSwitch,
@@ -72,6 +74,7 @@ export interface WorkdirBrowseSidebarProps {
   displayName: string;
   projectKey: string | null;
   switchProjects: readonly DocModeSwitchProject[];
+  projectKeyScope?: ProjectKeyComparisonScope;
 }
 
 export function WorkdirBrowseSidebar({
@@ -82,6 +85,7 @@ export function WorkdirBrowseSidebar({
   displayName,
   projectKey,
   switchProjects,
+  projectKeyScope = '',
 }: WorkdirBrowseSidebarProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -178,29 +182,36 @@ export function WorkdirBrowseSidebar({
     switchProjects,
     projectKey,
     sessionId,
+    projectKeyScope,
   );
 
   const handleBack = useCallback(async () => {
     if (!(await confirmSwitchAway(currentSelectedFile, null))) return;
-    navigate('/cc-agent');
+    allowDocModeNavigation(() => {
+      navigate('/cc-agent');
+    });
   }, [navigate, confirmSwitchAway, currentSelectedFile]);
 
   const handleSwitchProject = useCallback(
     async (project: DocModeSwitchProject) => {
-      if (shouldIgnoreDocModeProjectSwitch(project, projectKey, sessionId)) return;
+      if (shouldIgnoreDocModeProjectSwitch(project, projectKey, sessionId, projectKeyScope)) return;
       if (!(await confirmSwitchAway(currentSelectedFile, null))) return;
-      navigate(`/cc-agent/files/${project.sessionId}`, { replace: true });
+      allowDocModeNavigation(() => {
+        navigate(`/cc-agent/files/${project.sessionId}`, { replace: true });
+      });
     },
-    [confirmSwitchAway, currentSelectedFile, navigate, projectKey, sessionId],
+    [confirmSwitchAway, currentSelectedFile, navigate, projectKey, projectKeyScope, sessionId],
   );
 
   const handleSelectFile = useCallback(
     async (relPath: string) => {
       if (!(await confirmSwitchAway(currentSelectedFile, relPath))) return;
-      setSearchParams(
-        (prev) => buildNormalFileSelectionParams(prev, relPath),
-        { replace: true },
-      );
+      allowDocModeNavigation(() => {
+        setSearchParams(
+          (prev) => buildNormalFileSelectionParams(prev, relPath),
+          { replace: true },
+        );
+      });
       saveSelectedFile(workdir, relPath);
       const openedNow = storeAddTab(workdir, relPath);
       if (openedNow) clearFileScroll(workdir, relPath);
@@ -211,16 +222,18 @@ export function WorkdirBrowseSidebar({
   const handleOpenMatch = useCallback(
     async (relPath: string, lineNumber: number) => {
       if (!(await confirmSwitchAway(currentSelectedFile, relPath))) return;
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set('file', relPath);
-          next.set('search', searchQuery);
-          next.set('line', String(lineNumber));
-          return next;
-        },
-        { replace: true },
-      );
+      allowDocModeNavigation(() => {
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            next.set('file', relPath);
+            next.set('search', searchQuery);
+            next.set('line', String(lineNumber));
+            return next;
+          },
+          { replace: true },
+        );
+      });
       saveSelectedFile(workdir, relPath);
       storeAddTab(workdir, relPath);
     },
@@ -247,10 +260,12 @@ export function WorkdirBrowseSidebar({
     async (relPath: string) => {
       const ok = await confirmSwitchAway(currentSelectedFile, relPath);
       if (!ok) return;
-      setSearchParams(
-        (prev) => buildNormalFileSelectionParams(prev, relPath),
-        { replace: true },
-      );
+      allowDocModeNavigation(() => {
+        setSearchParams(
+          (prev) => buildNormalFileSelectionParams(prev, relPath),
+          { replace: true },
+        );
+      });
       saveSelectedFile(workdir, relPath);
       const openedNow = storeAddTab(workdir, relPath);
       if (openedNow) clearFileScroll(workdir, relPath);
@@ -309,6 +324,7 @@ export function WorkdirBrowseSidebar({
     setPendingCreate(null);
   }, []);
 
+  const { onFileDeleted } = tree;
   const handleDeleteFile = useCallback(
     async (entry: DirEntry) => {
       const ok = await confirmDialog({
@@ -329,20 +345,23 @@ export function WorkdirBrowseSidebar({
         toast.error(t('ccAgent.workdirBrowse.deleteFailed', { message: res.message }));
         return;
       }
+      onFileDeleted(entry.relPath);
       storeRemoveTab(workdir, entry.relPath);
       if (selectedPath === entry.relPath) {
         saveSelectedFile(workdir, null);
-        setSearchParams(
-          (prev) => {
-            const next = new URLSearchParams(prev);
-            next.delete('file');
-            return next;
-          },
-          { replace: true },
-        );
+        allowDocModeNavigation(() => {
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev);
+              next.delete('file');
+              return next;
+            },
+            { replace: true },
+          );
+        });
       }
     },
-    [confirmDialog, selectedPath, setSearchParams, workdir, t],
+    [confirmDialog, deviceId, onFileDeleted, remoteHostId, selectedPath, setSearchParams, workdir, t],
   );
 
   const handleRevealInFolder = useCallback(
@@ -398,6 +417,12 @@ export function WorkdirBrowseSidebar({
     setRenamingPath(null);
   }, []);
 
+  const renameScopeRef = useRef({ workdir, deviceId, remoteHostId, selectedPath, mounted: false });
+  useLayoutEffect(() => {
+    renameScopeRef.current = { workdir, deviceId, remoteHostId, selectedPath, mounted: true };
+    return () => { renameScopeRef.current.mounted = false; };
+  }, [workdir, deviceId, remoteHostId, selectedPath]);
+
   const handleRenameSubmit = useCallback(
     async (newName: string) => {
       const entry = renamingPath
@@ -422,6 +447,16 @@ export function WorkdirBrowseSidebar({
       }
       setRenamingPath(null);
 
+      const renamePrefix = (path: string): string | null =>
+        path === oldRel ? newRel : path.startsWith(`${oldRel}/`) ? `${newRel}/${path.slice(oldRel.length + 1)}` : null;
+      const newSelected = selectedPath !== null ? renamePrefix(selectedPath) : null;
+      const scopeMatches = () => {
+        const cur = renameScopeRef.current;
+        return cur.mounted && cur.workdir === workdir && cur.deviceId === deviceId
+          && cur.remoteHostId === remoteHostId && cur.selectedPath === selectedPath;
+      };
+      if (newSelected !== null && (!(await confirmSwitchAway(selectedPath, newSelected)) || !scopeMatches())) return;
+
       const res = await fileBrowserApiFor(deviceId).renameEntry({
         workdir,
         remoteHostId,
@@ -435,24 +470,22 @@ export function WorkdirBrowseSidebar({
       }
 
       storeRenameTabPrefix(workdir, oldRel, newRel);
+      const rememberedSelected = loadSelectedFile(workdir);
+      const migratedRemembered = rememberedSelected !== null ? renamePrefix(rememberedSelected) : null;
+      if (migratedRemembered !== null) saveSelectedFile(workdir, migratedRemembered);
 
-      const isActiveHit =
-        selectedPath !== null &&
-        (selectedPath === oldRel || selectedPath.startsWith(`${oldRel}/`));
-      if (isActiveHit) {
-        const newSelected =
-          selectedPath === oldRel
-            ? newRel
-            : `${newRel}/${selectedPath.slice(oldRel.length + 1)}`;
+      if (newSelected !== null && scopeMatches()) {
         saveSelectedFile(workdir, newSelected);
-        setSearchParams(
-          (prev) => {
-            const next = new URLSearchParams(prev);
-            next.set('file', newSelected);
-            return next;
-          },
-          { replace: true },
-        );
+        allowDocModeNavigation(() => {
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev);
+              next.set('file', newSelected);
+              return next;
+            },
+            { replace: true },
+          );
+        });
       }
 
       if (entry.type === 'directory') {
@@ -475,6 +508,9 @@ export function WorkdirBrowseSidebar({
       }
     },
     [
+      confirmSwitchAway,
+      deviceId,
+      remoteHostId,
       renamingPath,
       tree.entries,
       tree.showIgnoredDirsSupported,
@@ -551,10 +587,12 @@ export function WorkdirBrowseSidebar({
               className="min-w-[180px] max-w-[260px]"
             >
               {switchProjects.map((project) => {
-                const active = project.projectKey === projectKey;
+                const active = shouldIgnoreDocModeProjectSwitch(project, projectKey, '', projectKeyScope);
                 return (
                   <DropdownMenuItem
                     key={project.projectKey}
+                    role="menuitemradio"
+                    aria-checked={active}
                     onSelect={() => handleSwitchProject(project)}
                   >
                     <span className="min-w-0 flex-1 truncate">{project.displayName}</span>
@@ -606,6 +644,7 @@ export function WorkdirBrowseSidebar({
               scrollScope="doc"
               selectedPath={selectedPath}
               onSelectFile={handleSelectFile}
+              onRetry={handleRefresh}
               onNewFile={handleNewFile}
               onNewFolder={handleNewFolder}
               onDeleteFile={handleDeleteFile}
@@ -635,7 +674,6 @@ export function WorkdirBrowseSidebar({
             status={search.status}
             errorMessage={search.errorMessage}
             errorCode={search.errorCode}
-            maxMatches={SEARCH_MAX_MATCHES}
             onOpenMatch={handleOpenMatch}
           />
         </div>

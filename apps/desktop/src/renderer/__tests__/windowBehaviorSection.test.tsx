@@ -9,6 +9,7 @@ import { awayFromComputerSettings } from '@/components/settings/AwayFromComputer
 import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { WindowBehaviorSection } from '@/components/settings/WindowBehaviorSection';
 import { windowBehaviorSettings } from '@/components/settings/WindowBehaviorSection.settings-search';
+import type { AwayGuardFailure } from '../../shared/awayGuard';
 import type { LoginItemState } from '../../shared/loginItem';
 
 vi.mock('react-i18next', () => ({
@@ -30,17 +31,21 @@ vi.mock('@/hooks/useKeepAwakeSetting', () => ({
 const awayGuard = vi.hoisted(() => ({
   available: true,
   readFailed: false,
-  state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
+  state: { available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' } as {
     available: boolean;
     enabled: boolean;
     delaySeconds: null;
+    appearance: 'default' | 'black';
     permission: string;
+    backgroundFailure?: AwayGuardFailure;
   },
   busy: false,
-  preview: null,
+  preview: null as string | null,
   setEnabled: async (enabled: boolean) => { writes.push(`privacy:${enabled}`); },
   setDelay: () => {},
+  setAppearance: () => {},
   startPreview: () => {},
+  refresh: vi.fn(),
 }));
 vi.mock('@/hooks/useAwayGuardSetting', () => ({ useAwayGuardSetting: () => awayGuard }));
 
@@ -354,7 +359,7 @@ describe('AwayFromComputerSection', () => {
     keepAwakeState.succeeds = true;
     awayGuard.available = true;
     awayGuard.readFailed = false;
-    awayGuard.state = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+    awayGuard.state = { available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' };
   });
 
   it.each([
@@ -429,6 +434,25 @@ describe('AwayFromComputerSection', () => {
     expect(option(awayFromComputerSettings.devicesKeepAwake.targetId)?.querySelector('[role="switch"]')).not.toBeNull();
     expect(screen.getAllByRole('switch')).toHaveLength(1);
   });
+
+  it('shows the screen locker unavailable notice when backgroundFailure is lockerUnavailable', () => {
+    const previousPreview = awayGuard.preview;
+    awayGuard.preview = 'idle';
+    awayGuard.state = {
+      available: true,
+      enabled: true,
+      delaySeconds: null,
+      appearance: 'default',
+      permission: 'granted',
+      backgroundFailure: 'lockerUnavailable',
+    };
+    try {
+      render(<AwayFromComputerSection />);
+      expect(screen.getByRole('alert').textContent).toContain('settings.windowBehavior.awayGuard.lockerUnavailable');
+    } finally {
+      awayGuard.preview = previousPreview;
+    }
+  });
 });
 
 describe('AwayFromComputerSection privacy screen shortcut', () => {
@@ -458,7 +482,7 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     awayGuard.available = true;
     awayGuard.readFailed = false;
     awayGuard.preview = null;
-    awayGuard.state = { available: true, enabled: true, delaySeconds: null, permission: 'granted' };
+    awayGuard.state = { available: true, enabled: true, delaySeconds: null, appearance: 'default', permission: 'granted' };
   });
 
   it('shows no privacy screen settings until it is chosen', () => {
@@ -507,6 +531,20 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     expect(screen.getAllByText('settings.windowBehavior.awayGuard.permissionMissing')).toHaveLength(1);
     expect(row()?.textContent).not.toContain('settings.windowBehavior.awayGuard.permissionMissing');
     expect(screen.queryByRole('button', { name: 'settings.windowBehavior.awayGuard.preview' })).toBeNull();
+  });
+
+  it('opens privacy screen settings without requesting remote daemon access', async () => {
+    installMac('24.0.0');
+    const openExternal = vi.fn().mockResolvedValue({ success: true });
+    const openPermission = vi.fn();
+    awayGuard.preview = 'idle' as never;
+    Object.assign(window.electronAPI, { openExternal, remoteDesktop: { openPermission } });
+    awayGuard.state = { ...awayGuard.state, permission: 'missing' };
+    renderSection();
+    fireEvent.click(screen.getByRole('button', { name: /regionScreenshot.permission.openSettings/ }));
+    await waitFor(() => expect(awayGuard.refresh).toHaveBeenCalled());
+    expect(openExternal).toHaveBeenCalledWith('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+    expect(openPermission).not.toHaveBeenCalled();
   });
 
   it('hides the shortcut row before macOS 14', () => {

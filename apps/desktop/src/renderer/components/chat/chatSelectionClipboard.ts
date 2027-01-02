@@ -23,7 +23,7 @@ function isEditable(node: Node): boolean {
   return Boolean(element?.closest(EDITABLE_SELECTOR));
 }
 
-export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
+export function copyChatSelection(event: ClipboardEvent<HTMLElement>, options?: { stopBefore?: Element }): void {
   if (event.defaultPrevented || !event.clipboardData) return;
 
   const container = event.currentTarget;
@@ -219,6 +219,13 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
     if (node.nodeType === Node.TEXT_NODE) {
       const parent = node.parentElement!;
       if (['hidden', 'collapse'].includes(inheritedStyle(parent, 'visibility')) || unselectable(parent)) return null;
+      if (
+        node.textContent === '\n' &&
+        node.previousSibling?.nodeName === 'BR' &&
+        !preservesWhitespace(whitespaceOf(parent))
+      ) {
+        return null;
+      }
       const start = node === range.startContainer ? range.startOffset : 0;
       const end = node === range.endContainer ? range.endOffset : node.textContent!.length;
       return doc.createTextNode(node.textContent!.slice(start, end));
@@ -398,7 +405,7 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
     ? range.commonAncestorContainer as Element
     : range.commonAncestorContainer.parentElement;
   if (commonIsAtomic) ancestor = common.parentElement;
-  while (ancestor && ancestor !== container) {
+  while (ancestor && ancestor !== container && ancestor !== options?.stopBefore) {
     if (ancestor.matches(SEMANTIC_CONTAINER_SELECTOR) || preservesWhitespace(whitespaceOf(ancestor))) {
       const wrapper = shell(ancestor);
       wrapper.appendChild(fragment);
@@ -418,7 +425,13 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
     staging.appendChild(content);
     try {
       doc.body.appendChild(staging);
-      plainText = content.innerText ?? content.textContent ?? '';
+      if (typeof content.innerText === 'string') {
+        plainText = content.innerText;
+      } else {
+        const plainClone = content.cloneNode(true) as HTMLElement;
+        plainClone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+        plainText = plainClone.textContent ?? '';
+      }
     } finally {
       staging.remove();
     }

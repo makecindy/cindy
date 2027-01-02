@@ -4,9 +4,9 @@ export default {
   name: 'official-wecom-card',
   entry: './fixture.tsx',
   viewport: { width: 720, height: 760 },
-  real: 'HookConnectionsSection official WeCom (organization) card, ImChannelSettingsCard, Button, Switch and translated status text',
+  real: 'HookConnectionsSection official WeCom (organization) card, its WeCom plugin row, ImChannelSettingsCard, Button, Switch and translated status text',
   notCovered:
-    'Workspace preference editor (stubbed), live hook IPC, binding requests and clipboard; bind-code-only binding, link-action stripping and dispatch checks have main-process unit tests',
+    'Workspace preference editor (stubbed), live hook IPC, binding requests, clipboard and the plugin row navigation (renderer unit tests); bind-code-only binding, link-action stripping and dispatch checks have main-process unit tests',
   stubs: {
     'src/renderer/components/settings/HookWorkspacePrefsEditor': `
       export const useHookWorkspacePrefs = () => ({
@@ -35,6 +35,8 @@ export default {
     const button = async (key) =>
       card.getByRole('button', { name: await ui.t(`settings.remoteControl.hook.wecom.${key}`), exact: true });
     assert.equal(await card.getByRole('button', { name: await ui.t('settings.remoteControl.hook.binding.copyLink'), exact: true }).count(), 0);
+    assert.ok(await card.getByText(await ui.t('settings.remoteControl.hook.wecom.pluginLabel'), { exact: true }).isVisible());
+    assert.ok(await (await button('pluginOpen')).isVisible());
     if (ui.data.kind === 'pending') {
       assert.ok(await card.getByText('K7Q4-M2XD', { exact: true }).isVisible());
       assert.ok(await (await button('bindCode.copy')).isVisible());

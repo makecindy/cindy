@@ -7,7 +7,7 @@ class FakeWorker extends EventEmitter {
   terminate = vi.fn(async () => 0);
   unref = vi.fn();
   postMessage = vi.fn((request: { id: number; op: string }) => { this.sent.push(request); });
-  constructor() { super(); workers.push(this); }
+  constructor(_file: string, readonly options?: { name?: string }) { super(); workers.push(this); }
   reply() { this.emit('message', { id: this.sent.at(-1)!.id, ok: true }); }
 }
 vi.mock('node:worker_threads', () => ({ Worker: FakeWorker }));
@@ -26,6 +26,7 @@ describe('speaker worker request lifecycle', () => {
     expect(workers[0].terminate).toHaveBeenCalledOnce();
     const retry = host.warm();
     expect(workers).toHaveLength(2);
+    expect(workers.map((worker) => worker.options?.name)).toEqual(['cindy-speaker', 'cindy-speaker']);
     workers[1].reply();
     await retry;
     host.shutdown();

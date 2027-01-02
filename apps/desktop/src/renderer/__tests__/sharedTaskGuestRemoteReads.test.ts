@@ -5,7 +5,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
-import { makerApiForSticky, prewarmSessionFor } from '@/lib/makerTransport';
+import { makerApiForSticky, orcaWorkflowsFor, orcaWorkflowsForDevice, prewarmSessionFor } from '@/lib/makerTransport';
 import { learnApiFor, subscribeLearnEvents } from '@/features/learn/learnTransport';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { readSessionProviderGroup } from '@/features/provider-group/sessionProviderGroup';
@@ -141,5 +141,21 @@ describe('shared-task guest reads stay off the host for channels the host never 
 
     await readRemoteLeadWorkersOnce(ordinary, 'ordinary-session', 'self');
     expect(invoke).toHaveBeenCalledWith(ordinary, 'local-db:orca-workflows:list-workers-by-lead', ['ordinary-session']);
+  });
+
+  it('skips collaboration settings reads for shared-task peers without invoking the host or local IPC', async () => {
+    const { invoke } = stubElectron();
+    const localGetCollaborationSettings = vi.fn().mockResolvedValue({ workerHardLimit: 8 });
+    Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+      localDb: { orcaWorkflows: { getCollaborationSettings: localGetCollaborationSettings } },
+    });
+
+    await expect(orcaWorkflowsFor('shared-session').getCollaborationSettings()).resolves.toBeNull();
+    await expect(orcaWorkflowsForDevice(sharedTask).getCollaborationSettings()).resolves.toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(localGetCollaborationSettings).not.toHaveBeenCalled();
+
+    await orcaWorkflowsFor('ordinary-session').getCollaborationSettings();
+    expect(invoke).toHaveBeenCalledWith(ordinary, 'maker:collaboration-settings:get', []);
   });
 });

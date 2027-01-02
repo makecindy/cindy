@@ -11,6 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip } from '@/components/ui/tooltip';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 import { useHeldWhileBlockingPrompt } from '@/components/ui/blocking-prompt-hold';
+import { takeConfirmationMenuTrigger } from './confirm-dialog-focus';
 
 const CONFIRM_ACTION_CLASS =
   'h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5';
@@ -45,6 +46,7 @@ export interface ConfirmDialogProps {
   dontShowAgainLabel?: string;
   checkboxDefaultChecked?: boolean;
   autoFocusConfirm?: boolean;
+  autoFocusDialog?: boolean;
   restoreFocusTarget?: () => HTMLElement | null;
   confirmDisabled?: boolean;
   requireTypedConfirmation?: {
@@ -55,6 +57,8 @@ export interface ConfirmDialogProps {
   contentSelectable?: boolean;
   zIndex?: number;
   confirmVariant?: 'default' | 'destructive';
+  cancelVariant?: 'default' | 'destructive';
+  cancelAlign?: 'end' | 'start';
   checkedOverrides?: ConfirmDialogOverrides;
   checkboxes?: readonly ConfirmDialogCheckboxItem[];
   resolveCheckedOverrides?: (checkedIds: ReadonlySet<string>) => ConfirmDialogOverrides | undefined;
@@ -84,11 +88,14 @@ export function ConfirmDialog({
   dontShowAgainLabel,
   checkboxDefaultChecked = false,
   autoFocusConfirm,
+  autoFocusDialog = false,
   restoreFocusTarget,
   confirmDisabled = false,
   requireTypedConfirmation,
   contentSelectable = false,
   confirmVariant: defaultConfirmVariant = 'default',
+  cancelVariant = 'default',
+  cancelAlign = 'end',
   checkedOverrides,
   checkboxes,
   resolveCheckedOverrides,
@@ -129,8 +136,10 @@ export function ConfirmDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, checkboxResetKey]);
   const [typedConfirmation, setTypedConfirmation] = useState('');
+  const typedConfirmationComposingRef = useRef(false);
   useEffect(() => {
     if (open) setTypedConfirmation('');
+    typedConfirmationComposingRef.current = false;
   }, [open]);
   const typedConfirmationSatisfied =
     !requireTypedConfirmation || typedConfirmation === requireTypedConfirmation.expected;
@@ -154,6 +163,7 @@ export function ConfirmDialog({
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay
+          data-confirm-dialog-overlay=""
           className={cn(
             'modal-scrim fixed inset-0 z-modal',
           )}
@@ -164,6 +174,7 @@ export function ConfirmDialog({
               'modal-panel fixed inset-0 z-modal m-auto h-fit',
               'flex max-h-[85vh] flex-col',
               'w-full p-4',
+              autoFocusDialog && 'outline-none',
               contentSelectable ? 'select-text' : 'select-none',
             )}
             style={{ ...WINDOW_NO_DRAG_STYLE, maxWidth: maxWidth ?? 400, zIndex }}
@@ -174,24 +185,37 @@ export function ConfirmDialog({
                 ? { 'aria-describedby': undefined }
                 : {})}
             onEscapeKeyDown={(e) => {
-              if (loading) e.preventDefault();
+              if (
+                loading ||
+                typedConfirmationComposingRef.current ||
+                e.isComposing ||
+                e.keyCode === 229
+              ) {
+                e.preventDefault();
+              }
             }}
             onCloseAutoFocus={(event) => {
-              const target = restoreFocusTarget?.();
+              const trigger = takeConfirmationMenuTrigger(event.target);
+              const preferred = restoreFocusTarget?.();
+              const target = preferred?.isConnected ? preferred : trigger;
               if (target?.isConnected) {
                 event.preventDefault();
-                target.focus();
+                target.focus({ preventScroll: true });
               }
             }}
             onOpenAutoFocus={
-              requireTypedConfirmation || autoFocusConfirm
+              requireTypedConfirmation || autoFocusConfirm || autoFocusDialog
                 ? (e) => {
                     e.preventDefault();
                     if (requireTypedConfirmation) {
-                      typedConfirmationRef.current?.focus();
+                      typedConfirmationRef.current?.focus({ preventScroll: true });
                       return;
                     }
-                    confirmBtnRef.current?.focus();
+                    if (autoFocusDialog) {
+                      (e.currentTarget as HTMLElement).focus({ preventScroll: true });
+                      return;
+                    }
+                    confirmBtnRef.current?.focus({ preventScroll: true });
                   }
                 : undefined
             }
@@ -314,8 +338,24 @@ export function ConfirmDialog({
                   value={typedConfirmation}
                   disabled={loading}
                   onChange={(e) => setTypedConfirmation(e.target.value)}
+                  onCompositionStart={() => {
+                    typedConfirmationComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    typedConfirmationComposingRef.current = false;
+                  }}
+                  onBlur={() => {
+                    typedConfirmationComposingRef.current = false;
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !confirmBlocked) {
+                    if (
+                      e.key === 'Enter' &&
+                      !confirmBlocked &&
+                      !e.repeat &&
+                      !typedConfirmationComposingRef.current &&
+                      !e.nativeEvent.isComposing &&
+                      e.nativeEvent.keyCode !== 229
+                    ) {
                       e.preventDefault();
                       onConfirm?.(buildConfirmOpts());
                     }
@@ -341,7 +381,8 @@ export function ConfirmDialog({
                     disabled={loading}
                     onClick={() => onCancel?.()}
                     palette="confirmation"
-                    className={CONFIRM_ACTION_CLASS}
+                    tone={cancelVariant === 'destructive' ? 'danger-surface' : 'default'}
+                    className={cn(CONFIRM_ACTION_CLASS, cancelAlign === 'start' && 'mr-auto')}
                   >
                     {resolvedCancelText}
                   </Button>

@@ -7,11 +7,14 @@ import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPa
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
+import { notePersistedOrcaWorkerSession } from '../localDb/sessionFlagRegistry.js';
 import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFlight.js';
+import { forgetKnownOrcaWorkerSession } from './orcaManualInterrupt.js';
 import { parseOrcaRemoteLead, serializeOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import { cancelPrecreatedWorktree, createWorktree } from '../worktree/WorktreeManager.js';
+import { formatWorktreeError } from '../worktree/errorClassifier.js';
 import { getForRead } from '../worktree/worktreeStore.js';
 import { gitExec, withWorktreeGitAdmission } from '../worktree/gitExec.js';
 import { readOnlyGitExec } from '../worktree/readOnlyGit.js';
@@ -165,7 +168,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
   stop(sessionId: string, guard: () => void): Promise<void>;
   runtimeIdentity(sessionId: string): object | undefined;
   isRuntimeAlive(sessionId: string): boolean;
-  publishArchive(sessionId: string): void;
+  publishArchive(sessionId: string, patch: { status: 'archived'; orcaRemoteLead?: null }): void;
 }) {
   return async (raw: unknown) => {
     const context = ports.caller();
@@ -382,7 +385,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
           onRollbackConfirmed: () => { rollbackConfirmed = true; } });
         write();
         if (!result.ok) {
-          const failure = [result.error.message, result.error.hint].filter(Boolean).join('。');
+          const failure = formatWorktreeError(result.error);
           if (rollbackConfirmed) {
             const row = await read(entry.sessionId);
             write();
@@ -458,7 +461,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
                 });
                 cleanupSessionRuntimeForTerminalStatus(entry.sessionId, 'archived');
                 invalidateSessionGetFlight(entry.sessionId);
-                ports.publishArchive(entry.sessionId);
+                ports.publishArchive(entry.sessionId, { status: 'archived' });
               }
               const canRemove = async () => {
                 const latest = await read(entry.sessionId);
@@ -479,14 +482,18 @@ export function createOwnedWorkerReceiverHandler(ports: {
             const archived = await read(entry.sessionId);
             access();
             if (!archived || archived.status !== 'archived' || !linked(entry, archived)) return 'pending';
+            let remainingWorker = false;
             persist(db => {
-              const result = db.update(sessions).set({ orcaRemoteLead: null }).where(and(
+              const [remaining] = db.update(sessions).set({ orcaRemoteLead: null }).where(and(
                 eq(sessions.id, entry.sessionId), eq(sessions.status, 'archived'), eq(sessions.orcaRemoteLead, archived.remoteLead!),
-              )).run();
-              if (!result.changes) throw new Error('[PRECONDITION_FAILED] Archived Worker session changed');
+              )).returning({ orcaRole: sessions.orcaRole }).all();
+              if (!remaining) throw new Error('[PRECONDITION_FAILED] Archived Worker session changed');
+              remainingWorker = remaining.orcaRole === 'worker';
             });
+            notePersistedOrcaWorkerSession(entry.sessionId, remainingWorker, account.client);
+            if (!remainingWorker) forgetKnownOrcaWorkerSession(entry.sessionId);
             invalidateSessionGetFlight(entry.sessionId);
-            ports.publishArchive(entry.sessionId);
+            ports.publishArchive(entry.sessionId, { status: 'archived', orcaRemoteLead: null });
             return 'settled';
           });
         } catch (error) {

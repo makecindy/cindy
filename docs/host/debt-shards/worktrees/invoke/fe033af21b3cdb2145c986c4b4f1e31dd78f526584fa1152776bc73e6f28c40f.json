@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "git-review:remote-op",
+  "row": "| `git-review:remote-op` | invoke | C-设备互联（两半已接通）（受控设备按原连接、会话可见性及本地或 SSH 工作区提交只读审阅结果（apps/host/src/assembly/device-git-review.ts:91）） | — | 0 | `git-review/device-op.ts` |",
+  "retiredDebt": true
+}

@@ -3,7 +3,13 @@ import {
   APP_EXIT_INTERRUPTED_REASON,
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
+} from '@cindy/maker-shared/context-overflow-error';
 import { i18n } from '@/i18n';
+import { localizeAgentError, remoteActionErrorI18nKey } from '@/session/agentErrorI18n';
 import { ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
@@ -47,6 +53,15 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  it('keeps a reserved workspace conflict actionable when restoring a task', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'worktree-reservation-conflict', message: 'Unable to continue in an isolated checkout.',
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail', text: expect.stringMatching(/已全部保留.*仍未检出.*隐藏.*保留 \.git.*移出.*重试/), retryable: true,
+    });
+  });
+
   it.each(['', '[IPC_ERROR] '])('guides a buddy without a usable model to settings on its main computer (%s)', (prefix) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       message: `${prefix}[PRECONDITION_FAILED] 请先选择已开启的伙伴模型`,
@@ -198,6 +213,27 @@ describe('resolveSessionTailBanner — error-tail', () => {
     }));
     expect(encrypted).toMatchObject({ kind: 'error-tail', retryable: false });
     expect((encrypted as { text: string }).text).toContain('加密');
+  });
+
+  it.each([
+    ['Pi preflight from older history', CONTEXT_OVERFLOW_REASON, PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE, true],
+    ['Pi preflight with a budget', CONTEXT_OVERFLOW_REASON,
+      PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE + ' Estimated input: 270000 tokens. Available input: 265000 tokens (272000 window, 7000 reserved for output).', true],
+    ['provider rejection', PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, '400 context_length_exceeded: maximum context length exceeded', false],
+    ['provider reason with Pi wording', PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE, false],
+    ['generic overflow with a similar message', CONTEXT_OVERFLOW_REASON, PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE + ' Contact support.', false],
+  ])('localizes %s in the live error and restored tail', (_label, reason, rawError, preflight) => {
+    const text = preflight
+      ? '本地预估，加入工具结果后可能超过模型的上下文上限，因此未向模型发送这次请求。可以先压缩上下文再试，或新建任务并精简输入。'
+      : i18n.t('session.tail.contextOverflow');
+    const live = localizeAgentError(reason, null, rawError);
+    const tail = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('overflow', '2026-01-01T00:00:02.000Z', { reason, message: rawError })],
+    }));
+    expect({ live, tail }).toEqual({
+      live: text,
+      tail: expect.objectContaining({ kind: 'error-tail', reason, rawError, text, retryable: false }),
+    });
   });
 
   it.each(['context-overflow', 'context_length_exceeded'])('keeps concrete overflow guidance for %s', reason => {
@@ -353,42 +389,91 @@ describe('findRetryableDismissedErrorTailClientId', () => {
       retryable: false,
     });
   });
+
+  it('marks acp-policy-refusal tail errors non-retryable and keeps the sanitized explanation', () => {
+    const rows = [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'acp-policy-refusal',
+      message: 'Policy declined guest turn: unauthorized quota rule.',
+    })];
+    const state = resolveSessionTailBanner(baseInput({ messages: rows }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: 'Policy declined guest turn: unauthorized quota rule.',
+      retryable: false,
+    });
+    expect(findRetryableDismissedErrorTailClientId(rows, new Set(['e1']))).toBeNull();
+  });
 });
 
-describe('resolveSessionTailBanner — interrupted(session 双时间戳)', () => {
+describe('resolveSessionTailBanner — interrupted', () => {
+  const interrupted = {
+    status: 'active' as const,
+    activeTurnStartedAt: 2000,
+    interruptedTurnStartedAt: 2000,
+    lastTurnEndedAt: 1000,
+    clearedAt: null,
+  };
+
+  it('does not offer to resume a stale open turn without matching host evidence', () => {
+    for (const marker of [null, undefined, 1500]) {
+      const session = { ...interrupted, interruptedTurnStartedAt: marker };
+      expect(resolveSessionTailBanner(baseInput({ session }))).toBeNull();
+    }
+  });
+
   it('stays quiet until metadata is synced for the current connection', () => {
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       sessionMetadataSyncedForConnection: false,
     }))).toBeNull();
   });
 
-  it('fires when the active turn started after it last ended and nothing acked it', () => {
+  it('offers to resume an unacknowledged interruption confirmed for this turn', () => {
     const state = resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
     }));
     expect(state).toEqual({ kind: 'interrupted' });
   });
 
+  it('keeps the unanswered card instead of offering generic continuation, without hiding errors', () => {
+    const session = { ...interrupted, interruptedAwaitingAnswerAt: 2000 };
+    expect(resolveSessionTailBanner(baseInput({ session }))).toBeNull();
+    expect(resolveSessionTailBanner(baseInput({
+      session: { ...session, interruptedAwaitingAnswerAt: 1000 },
+    }))).toEqual({ kind: 'interrupted' });
+    expect(resolveSessionTailBanner(baseInput({
+      session, messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' })],
+    }))).toMatchObject({ kind: 'error-tail', clientId: 'e1' });
+  });
+
   it('stays quiet when acked, ended, cleared past, or an error tail exists', () => {
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       interruptAcked: true,
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 1000, lastTurnEndedAt: 2000, clearedAt: null },
+      session: { ...interrupted, lastTurnEndedAt: 3000 },
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
       session: {
-        activeTurnStartedAt: 2000,
-        lastTurnEndedAt: 1000,
+        ...interrupted,
         clearedAt: new Date(3000).toISOString(),
       },
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
       messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' })],
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       hiddenErrorClientIds: new Set(['e1']),
     }))).toBeNull();
   });
+});
+
+it.each([
+  ['[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=abc', '运行 Agent 的电脑上的 Cindy 没有运行，请在那台电脑上打开。'],
+  ['[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_CODE_APP_NOT_RUNNING] failed', '运行 Agent 的电脑上的 Cindy 没有运行，请在那台电脑上打开。'],
+  ['[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED', '这台电脑上的 Cindy 没有运行，请在那台电脑上打开。'],
+])('explains at the end of a task that the app is not running: %s', (raw, text) => {
+  expect(resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: raw })] })))
+    .toMatchObject({ kind: 'error-tail', text, retryable: true });
+  expect(i18n.t(remoteActionErrorI18nKey(raw)!)).toBe(text);
 });
