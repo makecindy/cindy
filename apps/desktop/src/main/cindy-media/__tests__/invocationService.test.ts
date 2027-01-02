@@ -588,6 +588,12 @@ describe('Cindy Core media invocation state and security boundary', () => {
       expect(result.hint).toContain('不要在回复中嵌入 svg_urls');
     });
 
+    it('accepts a declared SVG whose root sits beyond the first 4 KiB of a downloaded file', async () => {
+      const padded = Buffer.from(`<!--${' '.repeat(5000)}-->${SVG.toString()}`);
+      const result = await generate(new Response(new Uint8Array(padded), { headers: { 'Content-Type': 'image/svg+xml' } }));
+      expect(result).toMatchObject({ ok: true, status: 'complete', svg_urls: [original] });
+    });
+
     it('shows the raster the provider returned next to the SVG and stores no second picture', async () => {
       expect(await generate(SVG, PNG)).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: true, xdt_image_urls: [raster] });
       expect(mocks.ingestMedia).toHaveBeenCalledTimes(2);
