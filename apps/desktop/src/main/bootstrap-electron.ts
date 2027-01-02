@@ -1248,6 +1248,7 @@ import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelayCore.js';
 import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
+import { setViewerHostConnected } from './remote-desktop-viewer/credentials.js';
 import { createHostStandbyView } from './remote-desktop/hostStandbyCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
@@ -3447,6 +3448,7 @@ function installHostClientMode(): boolean {
       }
       hostConnectionState = { ...state, instanceId: connectedInstance, capabilities: hostUiCapabilities };
       sendToAllWindows('host-client:connection', hostConnectionState);
+      setViewerHostConnected(state.status === 'connected');
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
       }
