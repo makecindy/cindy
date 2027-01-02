@@ -6,9 +6,11 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
+  captureSidebarSelection,
   defaultGroupForGhost,
   effectivePluginView,
   getActiveGlobalTabId,
+  isGlobalSelectionUnscoped,
   setActiveSidebarSessionId,
   getGlobalTabs,
   getGlobalTabsSnapshot,
@@ -385,5 +387,32 @@ describe('globalTabs', () => {
     expect(hydrate({ instanceId: 'a', view: 'bogus' })).toEqual({
       instanceId: 'a',
     });
+  });
+
+  it('refreshes unscoped ownership when re-selecting the same global tab after leaving a session', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    expect(isGlobalSelectionUnscoped()).toBe(false);
+
+    setActiveSidebarSessionId(null, { restoreSelection: false });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+    expect(isGlobalSelectionUnscoped()).toBe(false);
+
+    const beforeReselect = captureSidebarSelection();
+    setActiveGlobalTabId(tab.id);
+    expect(beforeReselect()).toBe(false);
+    expect(isGlobalSelectionUnscoped()).toBe(true);
+
+    const afterReselect = captureSidebarSelection();
+    setActiveGlobalTabId(tab.id);
+    expect(afterReselect()).toBe(true);
+
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    expect(isGlobalSelectionUnscoped()).toBe(false);
   });
 });

@@ -275,6 +275,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
+import * as rightSidebarStore from '@/features/right-sidebar/store';
 import { _resetStore, addOrFocusSingletonTab, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
 import { toast } from '@/lib/toast';
 import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
@@ -396,6 +397,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
       getState: vi.fn(async () => ({})),
       onStateChanged: vi.fn(noopUnsubscribe),
       onCommand: vi.fn(noopUnsubscribe),
+      onTabReturned: vi.fn((_listener: (payload: { sessionId: string | null; tabId: string; snapshot: unknown; reason: string }) => void) => noopUnsubscribe()),
     },
     ghosts: {
       listSync: () => ({ ghosts: emptyArray }),
@@ -1382,6 +1384,61 @@ it('preserves a newer global selection made while waiting for the attached toggl
     expect(revealed).not.toHaveBeenCalled();
     expect(getBucket(sessionId).tabs.some((tab) => tab.id === reviewTab.id)).toBe(true);
     expect(getActiveGlobalTabId()).toBe(secondPinnedId);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('reveals a merged-back session tab over a restored same-group global plugin tab and skips stale reveals', async () => {
+  const { api, shortcut, sessionId } = await mountTerminalShortcut();
+  const returnListener = api.sidebarTabWindow.onTabReturned.mock.calls.at(-1)?.[0] as
+    | ((payload: { sessionId: string | null; tabId: string; snapshot: unknown; reason: string }) => void)
+    | undefined;
+  expect(returnListener).toBeTypeOf('function');
+  await act(async () => { shortcut(); });
+  await waitFor(() => expect(getBucket(sessionId).tabs.some((tab) => tab.kind === 'terminal')).toBe(true));
+  const terminalId = getBucket(sessionId).tabs.find((tab) => tab.kind === 'terminal')!.id;
+  await coverTerminalWithPinnedTab();
+  const revealed = vi.fn();
+  const unsubscribe = subscribeRevealSessionTab(revealed);
+  try {
+    await act(async () => {
+      returnListener?.({ sessionId, tabId: terminalId, snapshot: null, reason: 'merge' });
+    });
+    await waitFor(() => expect(revealed).toHaveBeenCalledExactlyOnceWith(sessionId, terminalId));
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', sessionId)).toBe(terminalId);
+
+    revealed.mockClear();
+    const secondGhost: InstalledGhost = {
+      dir: '/fixture/pinned-merge-2', enabled: true, approval: { state: 'legacy-unapproved' },
+      manifest: { schemaVersion: 2, id: 'terminal-pinned-merge-2', name: 'Pinned merge 2', version: '1.0.0', kind: 'chip', entry: 'index.js', mainView: { html: 'index.html' } },
+    };
+    terminalHarness.ghosts = [...terminalHarness.ghosts, secondGhost];
+    let secondPinnedId = '';
+    await act(async () => {
+      secondPinnedId = addGlobalPluginTab(installedGhostStoragePart(secondGhost), { groupId: 'right', ghost: secondGhost })!.id;
+      setActiveGlobalTabId(secondPinnedId);
+    });
+    const refreshDeferred = Promise.withResolvers<void>();
+    const refreshSpy = vi.spyOn(rightSidebarStore, 'refreshSessionFromDb').mockReturnValueOnce(refreshDeferred.promise);
+    await act(async () => {
+      returnListener?.({ sessionId, tabId: terminalId, snapshot: null, reason: 'merge' });
+    });
+    await act(async () => {
+      setActiveGlobalTabId(secondPinnedId);
+      setGroupActiveTabId('left', sessionId, 'other-left');
+    });
+    await act(async () => {
+      setActiveGlobalTabId(null);
+      setActiveGlobalTabId(secondPinnedId);
+      refreshDeferred.resolve();
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(refreshSpy).toHaveBeenCalledWith(sessionId, { forceTabIds: [terminalId] });
+    expect(revealed).not.toHaveBeenCalled();
+    expect(getActiveGlobalTabId()).toBe(secondPinnedId);
+    refreshSpy.mockRestore();
   } finally {
     unsubscribe();
   }

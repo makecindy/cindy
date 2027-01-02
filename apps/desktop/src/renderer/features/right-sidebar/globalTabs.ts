@@ -527,7 +527,8 @@ function applyGlobalSelection(next: string | null, unscoped = false): void {
 
 export function setActiveGlobalTabId(tabId: string | null): void {
   const next = tabId && isGlobalTabId(tabId) ? tabId : null;
-  if (next === activeGlobalTabId && !unscopedSelectionOwner) return;
+  const nextUnscopedOwner = next && !activeSidebarSessionId ? getDataOwnerGeneration() : null;
+  if (next === activeGlobalTabId && unscopedSelectionOwner === nextUnscopedOwner) return;
   if (activeSidebarSessionId) persistGlobalSelection(activeSidebarSessionId, next);
   applyGlobalSelection(next, !activeSidebarSessionId);
 }

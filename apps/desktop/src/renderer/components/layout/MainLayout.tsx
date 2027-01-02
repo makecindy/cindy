@@ -1649,6 +1649,7 @@ function MainLayoutContent() {
       }
       markPtyDetached(tabId);
       const owner = getDataOwnerGeneration();
+      const selectionCurrent = captureSidebarSelection();
       const refreshed = trackTabHandoff(tabId, async () => {
         if (!isDataOwnerGenerationCurrent(owner)) return;
         if (snapshot) {
@@ -1676,6 +1677,7 @@ function MainLayoutContent() {
               err,
             });
           });
+          if (selectionCurrent()) requestRevealSessionTab(sessionId, tabId);
           if (isRightSidebarCollapsedRef.current && !rsbDetachedRef.current) {
             writeCollapsedFor(sessionId, false);
             setIsRightSidebarCollapsed(false);
