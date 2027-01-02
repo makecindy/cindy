@@ -6,8 +6,22 @@ import { i18n } from '@/i18n';
 import { TextLightbox } from '../TextLightbox';
 import { ChatSessionFileProvider, type ChatSessionFileContextValue } from '../ChatSessionFileContext';
 import { AttachmentCollectionContext, AttachmentCollectionPreview } from '../AttachmentCollection';
+import { toast } from '@/lib/toast';
+import {
+  _resetMediaPreviewOpenPreferenceForTests,
+  MEDIA_PREVIEW_OPEN_STORAGE_KEY,
+} from '@/hooks/useMediaPreviewOpenPreference';
 
-const state = vi.hoisted(() => ({ line: vi.fn(), parse: vi.fn(), pendingFile: null as Promise<void> | null }));
+const state = vi.hoisted(() => ({
+  line: vi.fn(),
+  parse: vi.fn(),
+  pendingFile: null as Promise<void> | null,
+  openInSidebar: vi.fn(),
+}));
+vi.mock('@/features/right-sidebar/lib/openInSidebarFileBrowser', () => ({
+  openFileInSidebarFileBrowser: state.openInSidebar,
+  openExternalFileInSidebarFileBrowser: state.openInSidebar,
+}));
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: state.parse } }));
 vi.mock('@/features/right-sidebar/plugins/review/DiffViewer/PlainUnifiedDiff', () => ({
   PlainUnifiedDiff: ({ diff }: { diff: { hunks: { header: string }[] } }) => <pre>{diff.hunks[0]?.header}</pre>,
@@ -42,6 +56,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   state.pendingFile = null;
+  state.openInSidebar.mockReset();
+  localStorage.clear();
+  _resetMediaPreviewOpenPreferenceForTests();
   Reflect.deleteProperty(document, 'fullscreenElement');
 });
 
@@ -543,4 +560,18 @@ it.each([
   render(renderDocument(filePath, context));
   fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.textLightbox.openInSystem') }));
   await vi.waitFor(() => expect(openPath).toHaveBeenCalledExactlyOnceWith(target));
+});
+
+it('tries the sidebar once and reports the failure once before staying in the modal', async () => {
+  localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, 'sidebar');
+  _resetMediaPreviewOpenPreferenceForTests();
+  state.openInSidebar.mockResolvedValue(false);
+  const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+  mockFile('sidebar fallback body');
+  render(renderDocument('/alias/file.txt'));
+  await screen.findByText('sidebar fallback body');
+  for (let flush = 0; flush < 5; flush++) await act(async () => {});
+  expect(state.openInSidebar).toHaveBeenCalledOnce();
+  expect(error).toHaveBeenCalledExactlyOnceWith(i18n.t('chat.markdownRenderer.openInSidebarFileBrowserFailed'));
+  expect(screen.getByText('sidebar fallback body')).toBeTruthy();
 });
