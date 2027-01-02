@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
 import { _resetStore, getBucket } from '@/features/right-sidebar/store';
@@ -11,6 +11,7 @@ import { MediaPreviewTabBody } from '@/features/right-sidebar/plugins/media-prev
 import type { TabKindHostContext } from '@/features/right-sidebar/types';
 import { i18n } from '@/i18n';
 import { toast } from '@/lib/toast';
+import { buildRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 import { ChatImageView } from '../ChatImageView';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { ImageLightbox } from '../ImageLightbox';
@@ -19,6 +20,7 @@ import { FileSidebarAction, isDirectSidebarFileCandidate } from '../FileSidebarA
 import { isDroppedFilePreviewSupported } from '@/features/right-sidebar/plugins/file-browser/dropExternalFile';
 import { DisableAutoSidebarPreviewProvider } from '../SidebarPreviewAction';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
+import { FileLightbox } from '../FileLightbox';
 import { ModelLightbox } from '../ModelLightbox';
 import { TextLightbox } from '../TextLightbox';
 import {
@@ -398,4 +400,92 @@ it('shows a one-time actionable toast to open preview settings on first manual s
   fireEvent.click(screen.getByRole('button', { name: sidebarLabel() }));
   await waitFor(() => expect(getBucket('s').tabs).toHaveLength(2));
   expect(info).toHaveBeenCalledOnce();
+});
+
+const remoteClip = (name: string, scheme = 'xdt-file') => buildRemoteMediaUrl(
+  { kind: 'device', deviceId: 'studio' }, `${scheme}://local/?path=${encodeURIComponent('/work/' + name)}`,
+);
+
+function stubRemoteFiles() {
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const fileBrowser = {
+    chatFetch: vi.fn(async (): Promise<unknown> => ({ ok: true, cachePath: '/cache/copy', stale: false, size: 1 })),
+    chatCancel: vi.fn(async () => {}),
+    onTransferProgress: () => () => {},
+    onEvent: () => () => {},
+  };
+  vi.stubGlobal('electronAPI', { platform: 'darwin', fileBrowser });
+  return fileBrowser;
+}
+
+it.each([
+  ['video', 'clip.mp4', 'xdt-file'],
+  ['audio', 'beat.wav', 'xdt-audio'],
+])('streams a %s file from another computer straight into the sidebar', async (kind, name, scheme) => {
+  localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, 'sidebar');
+  _resetMediaPreviewOpenPreferenceForTests();
+  const files = stubRemoteFiles();
+  const close = vi.fn();
+  render(
+    <ChatSessionFileProvider value={{ sessionId: 's', workingDir: '/work', origin: { kind: 'device', deviceId: 'studio' } }}>
+      <FileLightbox filePath={'/work/' + name} onClose={close} />
+    </ChatSessionFileProvider>,
+    { wrapper: Tooltip.Provider },
+  );
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(getBucket('s').tabs).toMatchObject([{ kind: 'media-preview', state: { kind, name, src: remoteClip(name, scheme) } }]);
+  expect(files.chatFetch).not.toHaveBeenCalled();
+});
+
+it.each(['error', 'timeout'])('downloads a sidebar video only after playback fails to start (%s)', async (reason) => {
+  vi.useFakeTimers();
+  try {
+    const files = stubRemoteFiles();
+    let finish: (value: unknown) => void = () => {};
+    files.chatFetch.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const state = { kind: 'video' as const, src: remoteClip('clip.mp4'), name: 'clip.mp4' };
+    const ctx = { workdir: '/work' } as TabKindHostContext;
+    const tab = render(<MediaPreviewTabBody state={state} ctx={ctx} shellVisible={false} />);
+    const player = () => tab.container.querySelector('video');
+    expect(player()?.getAttribute('src')).toBe(state.src);
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(files.chatFetch).not.toHaveBeenCalled();
+    tab.rerender(<MediaPreviewTabBody state={state} ctx={ctx} />);
+    if (reason === 'error') fireEvent.error(player()!);
+    else act(() => void vi.advanceTimersByTime(8_000));
+    expect(files.chatFetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      origin: { kind: 'device', deviceId: 'studio' }, workdir: '/work', absPath: '/work/clip.mp4',
+    }));
+    expect(player()).toBeNull();
+    expect(tab.container.querySelector('[data-remote-file-waiting]')).not.toBeNull();
+    await act(async () => finish({ ok: true, cachePath: '/cache/clip.mp4', stale: false, size: 1 }));
+    expect(player()?.getAttribute('src')).toContain(encodeURIComponent('/cache/clip.mp4'));
+    expect(files.chatCancel).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps a started sidebar video streaming, and cancels an unfinished download when the tab closes', () => {
+  vi.useFakeTimers();
+  try {
+    const files = stubRemoteFiles();
+    files.chatFetch.mockReturnValue(new Promise(() => {}));
+    const state = { kind: 'video' as const, src: remoteClip('clip.mp4'), name: 'clip.mp4' };
+    const ctx = { workdir: '/work' } as TabKindHostContext;
+    const started = render(<MediaPreviewTabBody state={state} ctx={ctx} />);
+    fireEvent.loadedData(started.container.querySelector('video')!);
+    act(() => void vi.advanceTimersByTime(60_000));
+    fireEvent.error(started.container.querySelector('video')!);
+    expect(screen.getByRole('status').textContent).toContain(i18n.t('chat.media.videoUnavailable'));
+    expect(files.chatFetch).not.toHaveBeenCalled();
+    started.unmount();
+    const blocked = render(<MediaPreviewTabBody state={state} ctx={ctx} />);
+    fireEvent.error(blocked.container.querySelector('video')!);
+    blocked.unmount();
+    expect(files.chatCancel).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

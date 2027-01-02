@@ -33,9 +33,8 @@ import { RemoteFileWaiting } from './RemoteFileWaiting';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 import { freshMediaUrl } from '../../../shared/mediaReload';
+import { FIRST_FRAME_TIMEOUT_MS, releaseMediaElement } from '@/lib/remoteVideoPlayback';
 import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
-
-const FIRST_FRAME_TIMEOUT_MS = 8_000;
 
 interface VideoLightboxProps {
   trackPresence?: boolean;
@@ -88,17 +87,6 @@ export function VideoLightbox(props: VideoLightboxProps) {
   ) : (
     <VideoLightboxContent {...props} />
   );
-}
-
-function releaseMediaElement(el: HTMLMediaElement | null): void {
-  if (!el || (!el.hasAttribute('src') && !el.srcObject)) return;
-  try {
-    el.pause();
-  } catch {
-  }
-  if (el.srcObject) el.srcObject = null;
-  el.removeAttribute('src');
-  el.load();
 }
 
 function VideoLightboxContent({

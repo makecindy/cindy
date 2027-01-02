@@ -182,8 +182,7 @@ export function FileLightbox({
     deviceUrl &&
     (kind === 'video' || kind === 'audio') &&
     refreshToken === 0 &&
-    unplayable !== deviceUrl &&
-    !(opensInSidebar && sidebarTarget)
+    unplayable !== deviceUrl
       ? deviceUrl
       : null;
   const coverUrl = deviceUrl
