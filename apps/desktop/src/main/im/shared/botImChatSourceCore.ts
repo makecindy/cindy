@@ -155,6 +155,14 @@ export function buildBotImConnectionChatSource(
             ?? record?.botId
             ?? null;
         },
+        recordedCompanions: (chatId) => {
+          const record = currentRecord();
+          const route = record?.iMessageGroupRoutes?.[chatId];
+          return {
+            botIds: [record?.botId, route?.botId].filter((id): id is string => Boolean(id)),
+            revision: route?.revision ?? null,
+          };
+        },
         known: async (id) => {
           const transport = currentTransport();
           if (transport?.kind === 'imessage') {

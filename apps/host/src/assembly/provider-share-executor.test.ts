@@ -447,9 +447,9 @@ test('waiting for a different generation can be cancelled', async t => {
 });
 
 function keepAlive(t: TestContext) {
-  // real-wait: 生产轮询计时器使用 unref，保活到证明事件完成，测试结束立即清除
-  const timer = setTimeout(() => {}, 3000);
-  t.after(() => clearTimeout(timer));
+  // real-wait: 生产轮询计时器使用 unref，等待期间持续保活事件循环，测试结束立即清除
+  const timer = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(timer));
 }
 
 test('a later matching proof completes the wait without network requests', async t => {

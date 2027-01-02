@@ -29,6 +29,7 @@ export function loadHostConnectivity(overrides: Record<string, unknown> = {}) {
     classifyNetworkRecoveryReason,
     hostHardOfflineMemory: createHardOfflineMemory({ now: () => Date.now() }),
     activeStartupAutoResumeRunner: null,
+    retryUnreachableSubscriptionAccounts: vi.fn(),
     networkRecoveryAutoResume: {
       notifyConnectivityConfirmed: vi.fn(), notifyOutboundOffline: vi.fn(), notifyOutboundProbeSucceeded: vi.fn(),
       notifyNetworkChanged: vi.fn(),
@@ -37,7 +38,7 @@ export function loadHostConnectivity(overrides: Record<string, unknown> = {}) {
   };
   const host = new Function(...Object.keys(ports), body)(...Object.values(ports)) as {
     check(): Promise<boolean>;
-    networkChanged(): void;
+    networkChanged(source?: 'network-change' | 'system-resume' | 'device-link-connected'): void;
     noteFailure(signals?: { message?: string; code?: string }): void;
     isOffline(): boolean;
     confirm(): void;

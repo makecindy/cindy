@@ -117,7 +117,7 @@ test('authenticated instance registration stays separate while a write to the or
   writeFileSync(join(profile, 'host-endpoint.json'), JSON.stringify(endpoint));
   const revoked = Promise.withResolvers<void>();
   const close = await listenForCutoverClient({ profile, assertCurrent: monitor.assertCurrent, release() {} }, endpoint, token,
-    async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} }), revoked.resolve);
+    async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} }), () => revoked.resolve());
   t.after(close);
   const env: NodeJS.ProcessEnv = {};
   await attachAdoptedDesktop(profile, env);

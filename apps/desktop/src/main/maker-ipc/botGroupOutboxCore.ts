@@ -554,7 +554,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const rateLimitRetryAt = result.ok || result.errorCode === 'AUTH_REQUIRED' || result.errorCode === 'SLOWMODE_LIMITED' ? undefined : result.retryAt;
       if (result.ok) {
         settled = { ...row, status: 'sent', messageId: result.messageId, baseline: undefined, retryAt: undefined, postRateLimited: undefined };
-      } else if (rateLimitRetryAt !== undefined && (row.retryAt === undefined || result.postRateLimited && !row.postRateLimited)) {
+      } else if (rateLimitRetryAt !== undefined && !row.postRateLimited && (row.retryAt === undefined || result.postRateLimited)) {
         settled = { ...row, status: 'sending', retryAt: rateLimitRetryAt, postRateLimited: result.postRateLimited,
           baseline: undefined, errorKey: undefined };
       } else {
@@ -685,7 +685,11 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
           if (row.prepared && canonical(row.prepared) !== canonical(request.prepared)) fail('PREPARED_CONFLICT');
           await save(state, { ...row, prepared: clone(request.prepared), attachments: clone(request.attachments) }, assertCurrent);
         } else {
-          await save(state, { ...row, status: 'failed', errorKey: request.errorKey, retryable: request.retryable }, assertCurrent);
+          const expiredEditCooldown = request.retryable && row.postRateLimited && row.retryAt !== undefined
+            && row.retryAt <= Date.now() && row.prepared === undefined && (row.files as unknown[]).length > 0
+            && row.enqueueSource?.groupId === row.input.groupId && row.enqueueSource.clientId === row.input.clientId;
+          await save(state, { ...row, status: 'failed', errorKey: request.errorKey, retryable: request.retryable,
+            ...(expiredEditCooldown ? { retryAt: undefined } : {}) }, assertCurrent);
           if (preserveLegacy) state.claims.delete(key);
         }
         return result(state, owner, state.rows.get(key), request.execution);

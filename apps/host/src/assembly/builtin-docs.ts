@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fork } from 'node:child_process';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
   createLiziMcpProviders,
@@ -9,6 +10,7 @@ import {
   type DocsPdfRenderOutput,
   type LiziMcpProvider,
   type LiziMcpSessionContext,
+  type ReadXlsxSheetFn,
   type ToolCallAuthorizer,
   type WriteDocsOutputFn,
 } from '@cindy/mcps';
@@ -16,6 +18,10 @@ import {
   createDocsOutputWriter,
   type DocsOutputWriterChildLike,
 } from '../../../desktop/src/main/doc-tools/docsOutputWriterCore.js';
+import {
+  createReadXlsxSheetExecutor,
+  type ReadSheetProcessChildLike,
+} from '../../../desktop/src/main/doc-tools/readSheetProcessCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createPluginRegistry, type PluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
@@ -66,6 +72,47 @@ function forkHostDocsOutputWriter(rootDir: string): DocsOutputWriterChildLike {
   };
 }
 
+const readSheetWorkerEntry = new URL(
+  import.meta.url.endsWith('.ts')
+    ? '../../../desktop/src/main/doc-tools/readSheetUtilityProcess.ts'
+    : './read-sheet.mjs',
+  import.meta.url,
+);
+
+function forkHostReadSheetProcess(): ReadSheetProcessChildLike {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL'] as const) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  env.CINDY_READ_SHEET_NODE_IPC = '1';
+  const scriptPath = fileURLToPath(readSheetWorkerEntry);
+  const execArgv = [
+    '--max-old-space-size=128',
+    '--max-semi-space-size=8',
+    ...(scriptPath.endsWith('.ts') ? ['--import', import.meta.resolve('tsx')] : []),
+  ];
+  const child = fork(scriptPath, [], {
+    cwd: os.tmpdir(),
+    env,
+    execArgv,
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    serialization: 'advanced',
+  });
+  return {
+    postMessage(message: unknown) {
+      if (child.connected) child.send(message as Parameters<typeof child.send>[0]);
+    },
+    on(event: 'message' | 'exit' | 'error', listener: (...args: any[]) => void) {
+      if (event === 'exit') child.on('exit', (code, signal) => listener(code ?? (signal ? 1 : 0)));
+      else child.on(event, listener);
+    },
+    kill() {
+      return child.kill();
+    },
+    stderr: child.stderr,
+  };
+}
+
 export interface HostBuiltinDocsPorts {
   current(): boolean;
   profileHold(): ProfileHold | null;
@@ -76,6 +123,7 @@ export interface HostBuiltinDocsPorts {
   platformClient(): Pick<ReturnType<typeof createPlatformClientBridge>, 'renderDocsPdf'> | null;
   reviewPdf?: Pick<ReturnType<typeof createHostReviewPdf>, 'inspector'>;
   writeDocsOutput?: WriteDocsOutputFn;
+  readXlsxSheet?: ReadXlsxSheetFn;
   getPluginRegistry?: () => PluginRegistry;
 }
 
@@ -90,6 +138,7 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
   const isBlockedCaller = (sessionId: string | undefined) =>
     Boolean(sessionId && (ports.isSharedGuest(sessionId) || ports.isCallerBlocked?.(sessionId)));
   const baseWriteDocsOutput = ports.writeDocsOutput ?? createDocsOutputWriter(forkHostDocsOutputWriter);
+  const readXlsxSheet = ports.readXlsxSheet ?? createReadXlsxSheetExecutor(forkHostReadSheetProcess);
   const getPluginRegistry = ports.getPluginRegistry ?? createPluginRegistry;
   const ownedPdfRuntime = ports.reviewPdf ? null : createHostReviewPdf();
   const pdfRuntime = ports.reviewPdf ?? ownedPdfRuntime!;
@@ -240,6 +289,7 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
       writeDocsOutput,
       renderHtmlToPdf,
       inspectPdf,
+      readXlsxSheet,
       authorizeCall,
     },
   });

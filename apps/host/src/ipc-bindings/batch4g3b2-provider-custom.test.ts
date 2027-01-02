@@ -279,10 +279,6 @@ test('9. connections the Host does not change yet answer UNSUPPORTED_CAPABILITY 
   for (const [label, channel, args] of [
     ['managed local model', 'maker:provider:custom:create', [connection({ id: 'cindy-local-ollama' }), { codex: KEY_2 }]],
     ['native claude', 'maker:provider:custom:create', [{ ...subscription, id: 'fixture-claude' }]],
-    ['native xai', 'maker:provider:custom:create', [{
-      id: 'fixture-xai', name: 'Fixture xAI', auth: { method: 'oauth', native: 'xai' },
-      runtimes: { codex: { baseUrl: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: [] } },
-    }]],
     ['subscription update', 'maker:provider:custom:update', [{ ...subscription, name: 'Renamed' }]],
     ['subscription delete', 'maker:provider:custom:delete', ['fixture-sub']],
     ['subscription disconnect', 'maker:provider:custom:disconnect', ['fixture-sub']],
@@ -297,6 +293,36 @@ test('9. connections the Host does not change yet answer UNSUPPORTED_CAPABILITY 
   assert.equal(f.state.broadcasts, 0);
   assert.deepEqual(f.state.codexCalls, []);
   f.assertNoSecretIn(errors);
+});
+
+test('an extra Grok account can be added, renamed and deleted, and a failed delete keeps it signed in', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await createFixture(t);
+  const id = 'fixture-xai';
+  const grok = (name: string) => ({
+    id, name, auth: { method: 'oauth', native: 'xai' },
+    runtimes: { codex: { baseUrl: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: [] } },
+  });
+  const names = () => JSON.parse(f.rows()).map((row: { name: string }) => row.name);
+  await f.invoke('maker:provider:custom:create', grok('Second Grok'));
+  assert.ok(f.config.recipeSecretIo.write(id, JSON.stringify({ access_token: KEY_1, refresh_token: KEY_2, expires_at: 4_000_000_000 })));
+  assert.equal(f.config.grok.hasGrokOAuthLogin(id), true);
+
+  await f.invoke('maker:provider:custom:update', grok('Work Grok'));
+  assert.deepEqual(names(), ['Work Grok']);
+  assert.equal(f.config.grok.hasGrokOAuthLogin(id), true, 'renaming keeps the login');
+
+  const allow = f.failNext('DELETE');
+  await captureErrors(f.invoke('maker:provider:custom:delete', id));
+  allow();
+  assert.deepEqual(names(), ['Work Grok']);
+  assert.equal(f.config.grok.hasGrokOAuthLogin(id), true, 'a delete that fails restores the login');
+
+  const stopped = t.mock.method(f.config.grok, 'cancelGrokOAuthLogin');
+  await f.invoke('maker:provider:custom:delete', id);
+  assert.deepEqual(stopped.mock.calls.map(call => call.arguments), [[id]], 'a sign-in still open for it is stopped');
+  assert.equal(f.rows(), '[]');
+  assert.equal(f.config.readStoredXaiLogin(id), null, 'the saved login is gone');
+  assert.equal(f.config.grok.hasGrokOAuthLogin(id), false);
 });
 
 test('10. a hold at any write of an update leaves the old or the new row without a mismatched credential, fails the call, and nothing follows', { timeout: TEST_TIMEOUT_MS }, async t => {

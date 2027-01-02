@@ -325,6 +325,24 @@ it('shows subscription-reference estimates with reminder tooltip on coding plan 
   expect(rendered.container.querySelector('[data-model-fact="output-price"]')).toBeNull();
 });
 
+it('renders the free badge without paid tier marks or ¥0 cells for zero-cost BYOK models', () => {
+  const freeProvider: ProviderView = {
+    ...provider,
+    id: 'iflytek-maas',
+    source: 'user',
+    access: { kind: 'api' },
+    agents: ['codex'],
+    models: { codex: [{ ...models[0], id: 'spark-x2.6-4b', name: 'Spark-X2.6-4B', contextWindow: 1_000_000 }], pi: [] },
+  };
+  resolveModelPricePresentation.mockReturnValue({ kind: 'free' });
+  const rendered = render(<UnifiedModelList provider={freeProvider} />);
+  expect(screen.getByText('newChat.modelSelector.pricing.free')).toBeTruthy();
+  expect(rendered.container.querySelector('[data-price-tier]')).toBeNull();
+  expect(rendered.container.querySelector('[data-model-fact="context"]')?.textContent).toBe('1,000,000');
+  expect(rendered.container.querySelector('[data-model-fact="input-price"]')?.textContent).toBe('');
+  expect(rendered.container.querySelector('[data-model-fact="output-price"]')?.textContent).toBe('');
+});
+
 it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable switch that writes access', async mode => {
   const entry = { id: `example-${mode}`, name: 'Standalone model', mode,
     availability: 'available' as const, modalities: { input: [], output: [] } };

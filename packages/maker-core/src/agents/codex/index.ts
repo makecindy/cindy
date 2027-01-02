@@ -601,6 +601,7 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
 const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60_000;
+const MAX_ACCOUNT_HOST_STARTS = 3;
 
 export interface CodexAgentOptions {
   idleHostTtlMs?: number;
@@ -2084,6 +2085,7 @@ export class CodexAgent extends BaseAgent {
 
   private hosts = new Map<string, AppServerHost>();
   private readonly hostBinaryPaths = new WeakMap<AppServerHost, string>();
+  private readonly controlPlaneAccountKeys = new WeakMap<AppServerHost, string>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
   private inFlightMemoryPreps = new Set<Promise<unknown>>();
@@ -3231,16 +3233,33 @@ assertRouteCurrent();
   private async withStartedAccountHost<T>(providerId: string | undefined, operation: (host: AppServerHost) => Promise<T>, startupTimeoutMs?: number): Promise<T> {
     const credentialMode = 'oauth-bearer';
     const key = providerId ? `local-account:${providerId}:control-plane` : localControlPlaneHostKey(credentialMode);
-    return this.withHostOperation(async () => ({
-      key,
-      host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
-    }), async (host) => {
-      const init = startupTimeoutMs
-        ? await host.ensureStartedWithTimeout(startupTimeoutMs, 'account token refresh')
-        : await host.ensureStarted();
-      if (init.codexHome && !providerId) this.codexHome = init.codexHome;
-      return operation(host);
-    });
+    let accountBeforeStart: string | undefined;
+    for (let attempt = 0; attempt < MAX_ACCOUNT_HOST_STARTS; attempt += 1) {
+      const outcome = await this.withHostOperation(async () => ({
+        key,
+        host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
+      }), async (host): Promise<{ result: T } | { previousAccountHost: AppServerHost; accountKey: string }> => {
+        const init = startupTimeoutMs
+          ? await host.ensureStartedWithTimeout(startupTimeoutMs, 'account token refresh')
+          : await host.ensureStarted();
+        const accountKey = await this.deps.auth.getSignedInAccountKey?.({ credentialMode, ...(providerId ? { providerId } : {}) });
+        if (accountKey !== undefined) {
+          const startedFor = this.controlPlaneAccountKeys.get(host) ?? accountBeforeStart;
+          if (accountKey !== startedFor) return { previousAccountHost: host, accountKey };
+          this.controlPlaneAccountKeys.set(host, accountKey);
+        }
+        if (init.codexHome && !providerId) this.codexHome = init.codexHome;
+        return { result: await operation(host) };
+      });
+      if ('result' in outcome) return outcome.result;
+      accountBeforeStart = outcome.accountKey;
+      await this.retireHostKey(key, 'Codex signed-in account changed', {
+        failIfActive: false,
+        logPrefix: 'codex account host cleanup',
+        expectedHost: outcome.previousAccountHost,
+      });
+    }
+    throw new Error('Codex signed-in account kept changing');
   }
 
   async listRemoteModels(remoteHostId: string): Promise<CodexModelListResponse['data']> {
@@ -3454,6 +3473,7 @@ assertRouteCurrent();
       ? ['--disable', 'plugins', '--disable', 'remote_plugin']
       : [];
     let effectiveMode: AgentCredentialMode | undefined;
+    let signedInAccountKey: string | undefined;
     let env: Record<string, string> = {};
     let extraArgs = [...baseExtraArgs];
     let codexProxyActive = false;
@@ -3494,6 +3514,8 @@ assertRouteCurrent();
       }
       effectiveMode =
         spawnCredentialMode ?? resolveEffectiveCredentialModeFromAuthSource(undefined, state.authSource);
+      signedInAccountKey = !remoteHostId && hostPurpose === 'control-plane' && spawnCredentialMode === 'oauth-bearer' && !nativeSubscriptionAccount
+        ? await this.deps.auth.getSignedInAccountKey?.(authOptions) : undefined;
       env = await buildCodexEnv(this.deps.auth, this.deps.runtimeConfig, authOptions);
       assertCurrentGeneration('env');
       runtimeCodexHome = linkedSessions && sqliteHome && historyHome && env.CODEX_HOME
@@ -3819,6 +3841,7 @@ assertRouteCurrent();
     if (localBinaryPath !== undefined) {
       this.hostBinaryPaths.set(host, localBinaryPath);
     }
+    if (signedInAccountKey !== undefined) this.controlPlaneAccountKeys.set(host, signedInAccountKey);
     try {
       assertCurrentGeneration('registration');
     } catch (error) {
@@ -12460,12 +12483,16 @@ assertRouteCurrent();
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
         settlePlanCycleForTerminalTurn(turn.id, wasCurrentTurn);
+        let rawTurn = turn;
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
             turn.status === 'failed', wasCompacting,
             turn.status === 'failed' ? observedLocalRequestBodyLimit(params.threadId, turn.id, turn.error) : undefined);
+          if (turn.status === 'failed' && classified.reason === CONTEXT_OVERFLOW_REASON && turn.error.additionalDetails) {
+            rawTurn = { ...turn, error: { ...turn.error, additionalDetails: null } };
+          }
           eventQueue.push({
             type: 'error',
             data: {
@@ -12499,7 +12526,7 @@ assertRouteCurrent();
             ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
             usage: codexDoneUsage,
             requestUsage: usageTracker.getRequestMetering(),
-            raw: turn,
+            raw: rawTurn,
           },
           source: 'codex',
         });
@@ -16934,6 +16961,11 @@ assertRouteCurrent();
     const keys = new Set([...this.hosts.keys(), ...this.hostPromises.keys()]);
     await Promise.all([...keys].filter((key) => key.startsWith(prefix)).map((key) =>
       this.retireHostKey(key, 'Codex account credentials changed', { failIfActive: false, logPrefix: 'codex account', throwOnShutdownFailure: true })));
+  }
+
+  async disposeAccountUsageHost(providerId: string): Promise<void> {
+    await this.retireHostKey(`local-account:${providerId}:control-plane`, 'Codex account credentials changed',
+      { failIfActive: false, logPrefix: 'codex account usage' });
   }
 
   async disposeRemoteHostAfterRestart(remoteHostId: string): Promise<void> {

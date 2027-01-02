@@ -293,6 +293,7 @@ import { textComposerDocument, composerDocumentProjectedText } from '@/session/c
 import { OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
 import { useOrcaWorkerForm, type OrcaWorkerLeadModelDefault } from '@/session/useSessionOrcaCollab';
+import { tryBuildCreationOrcaEnable } from '@/session/orcaEnableOptions';
 import {
   buildOrcaEnableOptions,
   describeOrcaError,
@@ -521,6 +522,7 @@ import {
   isFastRestorable,
   isSelectedSourceDisconnected,
   resolveRowSelection,
+  unavailableSelectionMessageKey,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
@@ -1782,7 +1784,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       loading: deviceProviders.loading,
       error: deviceProviders.error,
     })) {
-      return t('models.unified.draftSourceUnavailable');
+      return t(unavailableSelectionMessageKey({
+        providers: deviceProviders.providers,
+        providerId: draft.providerId,
+        modelId: draft.model,
+        agentKind: draft.agentKind,
+        visibility: deviceProviders.modelVisibilityOverrides,
+      }));
     }
     if (modelNeedsReselection(
       deviceProviders.modelVisibilityOverrides,
@@ -5568,6 +5576,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         planModeCapability,
         planModeDraftOn,
         collabDraft,
+        orcaEnable: collabDraft
+          ? tryBuildCreationOrcaEnable(
+              narrowOrcaWorkerProvider(
+                collabDraft,
+                collabDraft.executionDeviceId
+                  ? collabDraft.executionDeviceId === collabWorkerDeviceId && collabDeviceProviders.ready
+                    ? collabDeviceProviders.providers
+                    : null
+                  : deviceProviders.ready
+                    ? deviceProviders.providers
+                    : null,
+              ),
+              effectiveDraft.firstMessage,
+            )
+          : undefined,
         sendAttachments,
         attachmentPreviews,
         getUploadedSource,
@@ -6002,7 +6025,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 current,
                 isUploadCurrent,
                 discard: (r, files) => discardOutboxUploads(r, authOwnerAtCreate, auth.getAccessToken, files),
-                upload: (r, source, isCurrent) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal),
+                upload: (r, source, isCurrent, at) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal, undefined, at),
                 update: async (r, patch) => {
                   const updated = await mobileDurableOutbox.update(r, patch);
                   outboxRecoveryRef.current = updated;
@@ -8168,12 +8191,11 @@ function NewSessionComposerPalette({
     }
     pendingGoalSkillRef.current = null;
     const isPluginSlash = activePluginEngine !== null;
-    const pluginSlashRemote = isPluginSlash && !!(activePluginEngine.engine as { deviceId?: string }).deviceId;
     const agentKind = isPluginSlash ? ('acp' as const) : draftAgentKind;
     const trimmedWorkingDir = workspaceKind === 'project' ? workingDir.trim() : '';
     const paletteCacheKey = buildComposerPaletteCacheKey(
       selectedDeviceId,
-      pluginSlashRemote ? 'acp:remote' : agentKind,
+      agentKind,
       trimmedWorkingDir,
     );
     return startSlashPaletteLoad({
@@ -8182,7 +8204,7 @@ function NewSessionComposerPalette({
       connect: () => openLink(selectedDeviceId),
       sources: {
         commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind),
-        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+        skills: () => maker.listAgentSkills(agentKind, {
           ...(trimmedWorkingDir ? { workingDir: trimmedWorkingDir } : {}),
           forceReload: false,
         }),
@@ -8451,6 +8473,7 @@ function NewSessionComposerInput({
       voiceStartPending,
       sending: creating,
     }),
+    focused: isShareTargetFocused,
     tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
     inputFocused: firstMessageInputFocused,
     onHoldStart: () => {

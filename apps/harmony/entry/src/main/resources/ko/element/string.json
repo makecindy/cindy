@@ -241,6 +241,10 @@
       "value": "중지"
     },
     {
+      "name": "stopping",
+      "value": "중지 중…"
+    },
+    {
       "name": "resume",
       "value": "대기열 재개"
     },
@@ -2506,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "전송 확인 대기 중"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "컴퓨터에 중지 요청을 전달하지 못했습니다. 작업이 아직 실행 중일 수 있습니다."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "이 요청은 만료되었거나 다른 기기에서 처리되었습니다"
     },
     {
       "name": "feedback_send_not_received",

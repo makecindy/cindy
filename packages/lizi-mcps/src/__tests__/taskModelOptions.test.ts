@@ -222,11 +222,17 @@ it('prioritizes the caller active ACP plugin engine first without duplicating it
     },
   ];
   const prioritized = taskModelOptions(snapshot, 'local', 'local', 'acp-plugin:second:engine').create_options;
-  expect(prioritized?.choices[0]).toEqual({
-    select: { provider_device_id: 'local', agent_kind: 'acp', provider_id: 'acp-plugin:second:engine', model: 'default' },
-    source: 'Second',
-  });
-  expect(prioritized?.choices[1]).toMatchObject({ select: { model_group: 'pool-local' } });
+  expect(prioritized?.choices.slice(0, 2)).toEqual([
+    {
+      select: { provider_device_id: 'local', agent_kind: 'acp', provider_id: 'acp-plugin:second:engine', model: 'default' },
+      source: 'Second',
+    },
+    {
+      select: { provider_device_id: 'local', agent_kind: 'acp', provider_id: 'acp-plugin:second:engine', model: 'second-pro' },
+      source: 'Second',
+    },
+  ]);
+  expect(prioritized?.choices[2]).toMatchObject({ select: { model_group: 'pool-local' } });
   const secondChoices = prioritized?.choices.filter(choice => choice.select.provider_id === 'acp-plugin:second:engine') ?? [];
   expect(secondChoices.map(choice => choice.select.model)).toEqual(['default', 'second-pro']);
   expect(prioritized?.choices.some(choice => choice.select.provider_id === 'acp-plugin:first:engine')).toBe(true);
@@ -319,4 +325,122 @@ it('forwards active ACP providerId from session context and snapshot fallback an
     await client.close();
     await server.close();
   }
+});
+
+it('reserves top quota for a multi-model preferred ACP engine while keeping groups and built-ins visible', () => {
+  const snapshot = {
+    ...catalog('local'),
+    claude_code: [{ id: 'claude-sonnet', label: 'Sonnet', providers: [{ id: 'anthropic', name: 'Anthropic' }] }],
+    pi: [{ id: 'pi-fast', label: 'Pi Fast', providers: [{ id: 'pi-direct', name: 'Pi' }] }],
+    codex: Array.from({ length: 15 }, (_, i) => ({
+      id: `codex-${i}`,
+      label: `Codex ${i}`,
+      providers: [{ id: `provider-${i}`, name: `Provider ${i}` }],
+    })),
+    pluginEngines: [
+      {
+        providerId: 'acp-plugin:other:engine',
+        name: 'Other',
+        available: true,
+        models: [{ id: 'other-main', label: 'Other Main' }],
+      },
+      {
+        providerId: 'acp-plugin:multi:engine',
+        name: 'Multi ACP',
+        available: true,
+        models: [
+          { id: 'default', label: 'Default' },
+          ...Array.from({ length: 18 }, (_, i) => ({ id: `flagship-${i}`, label: `Flagship ${i}` })),
+        ],
+      },
+    ],
+  };
+  const output = taskModelOptions(snapshot, 'local', 'local', 'acp-plugin:multi:engine');
+  const options = output.create_options;
+  expect(options).toBeDefined();
+  expect(Buffer.byteLength(JSON.stringify(output))).toBeLessThan(3400);
+  expect(options?.more).toBe(true);
+  const leadingPreferred = options!.choices.findIndex(choice => choice.select.provider_id !== 'acp-plugin:multi:engine');
+  expect(leadingPreferred).toBeGreaterThanOrEqual(6);
+  expect(leadingPreferred).toBeLessThanOrEqual(8);
+  expect(options!.choices.slice(0, leadingPreferred).map(choice => choice.select.model)).toEqual(
+    ['default', ...Array.from({ length: leadingPreferred - 1 }, (_, i) => `flagship-${i}`)],
+  );
+  expect(options!.choices.some(choice => choice.select.model_group === 'pool-local')).toBe(true);
+  expect(options!.choices.some(choice => choice.select.model_group === 'mixed')).toBe(true);
+  expect(options!.choices.some(choice => choice.select.agent_kind === 'codex')).toBe(true);
+  expect(options!.choices.some(choice => choice.select.agent_kind === 'claude-code')).toBe(true);
+  expect(options!.choices.some(choice => choice.select.agent_kind === 'pi')).toBe(true);
+  expect(options!.choices.some(choice => choice.select.provider_id === 'acp-plugin:other:engine')).toBe(true);
+});
+
+it('matches cross-machine preferred ACP engine by exact providerId first then unambiguous logical key', () => {
+  const remoteSnapshot = catalog('studio');
+  remoteSnapshot.pluginEngines = [
+    {
+      providerId: 'acp-plugin:other:engine',
+      name: 'Other',
+      available: true,
+      models: [{ id: 'other-m1', label: 'Other M1' }],
+    },
+    {
+      providerId: 'acp-plugin:_root__alpha:main',
+      name: 'Alpha Market',
+      available: true,
+      models: [{ id: 'default', label: 'Default' }, { id: 'alpha-pro', label: 'Alpha Pro' }],
+    },
+  ];
+  const crossNamespace = taskModelOptions(remoteSnapshot, 'studio', 'local', 'acp-plugin:_ns__local__alpha:main').create_options;
+  expect(crossNamespace?.choices.slice(0, 2).map(choice => choice.select)).toEqual([
+    { device: 'studio', provider_device_id: 'local', agent_kind: 'acp', provider_id: 'acp-plugin:_root__alpha:main', model: 'default' },
+    { device: 'studio', provider_device_id: 'local', agent_kind: 'acp', provider_id: 'acp-plugin:_root__alpha:main', model: 'alpha-pro' },
+  ]);
+
+  const localNoCrossNamespace = taskModelOptions(remoteSnapshot, 'local', 'local', 'acp-plugin:_ns__local__alpha:main').create_options;
+  expect(localNoCrossNamespace?.choices[0]?.select).toEqual({ model_group: 'pool-studio' });
+
+  const hostRoutedNoFalseMatch = taskModelOptions(remoteSnapshot, 'studio', 'local', 'acp-plugin:_ns__local__alpha:main@xai').create_options;
+  expect(hostRoutedNoFalseMatch?.choices[0]?.select).toEqual({ device: 'studio', model_group: 'pool-studio' });
+
+  const separateAccountNoCrossAccount = taskModelOptions(remoteSnapshot, 'studio', 'local', 'acp-plugin:_ns__local__alpha:main~1a2b3c4d').create_options;
+  expect(separateAccountNoCrossAccount?.choices[0]?.select).toEqual({ device: 'studio', model_group: 'pool-studio' });
+
+  const orgNeverCrossesPublic = taskModelOptions(remoteSnapshot, 'studio', 'local', 'acp-plugin:_ns__acme__alpha:main').create_options;
+  expect(orgNeverCrossesPublic?.choices[0]?.select).toEqual({ device: 'studio', model_group: 'pool-studio' });
+
+  const orgSnapshot = {
+    ...remoteSnapshot,
+    pluginEngines: [
+      { providerId: 'acp-plugin:_ns__other__alpha:main', name: 'Other Org', available: true, models: [{ id: 'other-org', label: 'Other Org' }] },
+    ],
+  };
+  const orgNeverCrossesOrg = taskModelOptions(orgSnapshot, 'studio', 'local', 'acp-plugin:_ns__acme__alpha:main').create_options;
+  expect(orgNeverCrossesOrg?.choices[0]?.select).toEqual({ device: 'studio', model_group: 'pool-studio' });
+
+  const orgNeverCrossesLocal = taskModelOptions(orgSnapshot, 'studio', 'local', 'acp-plugin:_ns__local__alpha:main').create_options;
+  expect(orgNeverCrossesLocal?.choices[0]?.select).toEqual({ device: 'studio', model_group: 'pool-studio' });
+
+  const ambiguousSnapshot = {
+    ...remoteSnapshot,
+    pluginEngines: [
+      ...remoteSnapshot.pluginEngines,
+      {
+        providerId: 'acp-plugin:_ns__local__alpha:main',
+        name: 'Alpha Local',
+        available: true,
+        models: [{ id: 'alpha-local', label: 'Alpha Local' }],
+      },
+    ],
+  };
+  const exactWins = taskModelOptions(ambiguousSnapshot, 'studio', 'local', 'acp-plugin:_ns__local__alpha:main').create_options;
+  expect(exactWins?.choices[0]?.select).toEqual({
+    device: 'studio',
+    provider_device_id: 'local',
+    agent_kind: 'acp',
+    provider_id: 'acp-plugin:_ns__local__alpha:main',
+    model: 'alpha-local',
+  });
+
+  const ambiguousIgnored = taskModelOptions(ambiguousSnapshot, 'studio', 'local', 'acp-plugin:_ns__org__alpha:main').create_options;
+  expect(ambiguousIgnored?.choices[0]?.select).toEqual({ device: 'studio', model_group: 'pool-studio' });
 });
