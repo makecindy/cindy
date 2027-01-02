@@ -163,9 +163,30 @@ function deepDeleteEncryptedContent(node: unknown): number {
   return removed;
 }
 
-function isReasoningItemWithoutEncryptedContent(item: unknown): boolean {
-  if (!isPlainObject(item) || item.type !== 'reasoning') return false;
-  return typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0;
+export function omitReplayReasoning(
+  input: unknown[],
+  shouldOmit: (item: Record<string, unknown>) => boolean,
+): unknown[] {
+  const omit = (item: unknown): item is Record<string, unknown> =>
+    isPlainObject(item) && item.type === 'reasoning' && shouldOmit(item);
+  if (!input.some(omit)) return input;
+
+  const removedIds = new Set<string>();
+  const kept = input.filter(item => {
+    if (!omit(item)) return true;
+    if (typeof item.id === 'string') removedIds.add(item.id);
+    return false;
+  });
+  if (!removedIds.size) return kept;
+  for (const item of kept) {
+    if (isPlainObject(item) && item.type !== 'item_reference' && typeof item.id === 'string') {
+      removedIds.delete(item.id);
+    }
+  }
+  return kept.filter(item => !(
+    isPlainObject(item) && item.type === 'item_reference' && typeof item.id === 'string'
+    && removedIds.has(item.id)
+  ));
 }
 
 function isCompactionShellWithoutBlob(item: unknown): boolean {
@@ -176,20 +197,16 @@ function isCompactionShellWithoutBlob(item: unknown): boolean {
 function dropEncryptedShellInputItems(body: unknown, dropReasoningShells: boolean): number {
   if (!isPlainObject(body) || !Array.isArray(body.input)) return 0;
 
-  let removed = 0;
-  const kept: unknown[] = [];
-  for (const item of body.input) {
-    if (
-      isCompactionShellWithoutBlob(item) ||
-      (dropReasoningShells && isReasoningItemWithoutEncryptedContent(item))
-    ) {
-      removed += 1;
-      continue;
-    }
-    kept.push(item);
+  const input = body.input;
+  let kept = input.filter(item => !isCompactionShellWithoutBlob(item));
+  if (dropReasoningShells) {
+    const fullReplay = body.store === false && body.previous_response_id == null && body.conversation == null;
+    kept = fullReplay
+      ? omitReplayReasoning(kept, () => true)
+      : kept.filter(item => !isPlainObject(item) || item.type !== 'reasoning');
   }
-  if (removed > 0) body.input = kept;
-  return removed;
+  if (kept.length !== input.length) body.input = kept;
+  return input.length - kept.length;
 }
 
 export function stripEncryptedContentFromBody(rawBody: Buffer): Buffer | null {
