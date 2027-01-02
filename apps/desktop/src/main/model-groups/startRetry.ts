@@ -22,14 +22,20 @@ export function recordModelGroupStartFailure(
   target: ModelGroupStartRoute,
   failure: ModelGroupStartFailure = {},
 ): void {
+  const diagnostic = {
+    origin: 'start-retry' as const,
+    trigger: failure.unavailableDeviceId ? 'device-unavailable'
+      : failure.connectionUnreachable ? 'connection-unreachable'
+        : failure.accountUnavailable ? 'account-unavailable' : undefined,
+  };
   if (failure.unavailableDeviceId) {
-    recordRouteSourceFailure(scope, { agentDeviceId: failure.unavailableDeviceId }, 'device');
+    recordRouteSourceFailure(scope, { agentDeviceId: failure.unavailableDeviceId }, 'device', { diagnostic });
   } else if (failure.connectionUnreachable) {
-    recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
+    recordRouteSourceFailure(scope, target, 'connection', { providerWide: true, diagnostic });
   } else if (failure.accountUnavailable) {
-    recordRouteSourceFailure(scope, target, 'connection');
+    recordRouteSourceFailure(scope, target, 'connection', { diagnostic });
   } else {
-    recordRouteSourceFailure(scope, target, 'model');
+    recordRouteSourceFailure(scope, target, 'model', { diagnostic });
   }
 }
 

@@ -241,6 +241,10 @@
       "value": "Arrêter"
     },
     {
+      "name": "stopping",
+      "value": "Arrêt en cours…"
+    },
+    {
       "name": "resume",
       "value": "Reprendre la file"
     },
@@ -2508,6 +2512,14 @@
       "value": "En attente de confirmation de réception"
     },
     {
+      "name": "feedback_stop_not_delivered",
+      "value": "Impossible d’envoyer l’arrêt à l’ordinateur. La tâche est peut-être encore en cours d’exécution."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Cette demande a expiré ou a été traitée sur un autre appareil"
+    },
+    {
       "name": "feedback_send_not_received",
       "value": "L’ordinateur n’a pas encore reçu le message d’origine"
     },
@@ -3294,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "Arrêter le partage"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "Ouvrir une autre tâche supprimera le brouillon et les pièces jointes. Continuer ?"
     },
     {
       "name": "guest_leave_confirm",

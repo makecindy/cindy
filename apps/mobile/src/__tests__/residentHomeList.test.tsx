@@ -6,6 +6,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { homeRowPropsEqual } from '../session/homeRowPropsEqual';
 import { LocalHomeList, ResidentHomeList, ResidentHomeListProvider, useResidentHomeList, useSessionPaneLayout, useSessionSidebarWidthPreference } from '../session/ResidentHomeList';
+import { HomeDrawerPreview } from '../session/HomeDrawerPreview';
 import { SessionRightSpinner } from '../session/SessionRightSpinner';
 import { CompanionPresenceRing } from '../session/CompanionPresenceRing';
 import { AnimationVisibilityProvider } from '../hooks/useLoopingAnimation';
@@ -161,6 +162,26 @@ afterEach(() => {
   state.appState = 'active';
   expect(state.loops.size).toBe(0);
   expect(state.appListeners.size).toBe(0);
+});
+
+it('hosts the Android preview above the resident list and hides it when leaving home', () => {
+  state.width = state.anchorWidth = 390;
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const render = () => act(() => root.render(<ResidentHomeListProvider>
+    <div data-route>
+      <ResidentHomeList focused top={80} left={0} right={0}><span data-row /></ResidentHomeList>
+      <HomeDrawerPreview><div data-preview /></HomeDrawerPreview>
+    </div>
+  </ResidentHomeListProvider>));
+  render();
+  const list = host.querySelector('[data-host]');
+  expect(list?.querySelector('[data-row]')).not.toBeNull();
+  const preview = host.querySelector('[data-preview]');
+  expect(preview?.parentElement).toBe(list?.parentElement);
+  expect(list!.compareDocumentPosition(preview!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  state.segments = ['sessions', '[sessionId]'];
+  render();
+  expect(host.querySelector('[data-preview]')).toBeNull();
 });
 
 it.each(['ios', 'android'])('keeps the sidebar active through new task → created task on %s', platform => {

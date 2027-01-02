@@ -112,6 +112,17 @@ export function buildAskAnswerDecision(
   return { kind: 'ask_user_question', answers: { [questionText]: answerText } };
 }
 
+export function resolveQuestionTextAnswer(
+  question: Pick<AskUserQuestionItem, 'options'>,
+  rawText: string,
+): string {
+  const text = rawText.trim();
+  if (!/^\d+$/.test(text)) return text;
+  const index = Number(text);
+  const option = Number.isSafeInteger(index) && index >= 1 ? question.options?.[index - 1] : undefined;
+  return option?.label ?? text;
+}
+
 type ImQuestionDecision = Extract<InteractionDecision, { kind: 'ask_user_question' }>;
 
 export function attributeImQuestion(decision: ImQuestionDecision, isOwner?: boolean): ImQuestionDecision;
@@ -156,6 +167,21 @@ export function buildPermissionAllowAlwaysDecision(request: SessionPermissionReq
   if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential'
     && hasProviderShareCredentialSessionApproval(request.suggestions)) {
     return { kind: 'permission', behavior: 'allow', permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL] };
+  }
+  const acpSessionSuggestion = request.suggestions?.find(
+    (entry): entry is Record<string, unknown> =>
+      !!entry
+      && typeof entry === 'object'
+      && !Array.isArray(entry)
+      && (entry as Record<string, unknown>).type === 'acpSessionApproval'
+      && (entry as Record<string, unknown>).destination === 'session',
+  );
+  if (acpSessionSuggestion) {
+    return {
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }],
+    };
   }
   return {
     kind: 'permission',

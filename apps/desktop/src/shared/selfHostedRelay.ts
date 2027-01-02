@@ -201,9 +201,10 @@ export interface SelfHostedRelayState {
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
   agentNetRemoved?: boolean;
   agentNetIdentityRefused?: boolean;
-  agentNetIdentityRefusedReason?: 'reenrollment-approval' | 'identity-unreadable' | 'refused';
+  agentNetIdentityRefusedReason?: 'reenrollment-approval' | 'identity-unreadable' | 'enrollment-untrusted' | 'refused';
   agentNetLocalCredentialsUnreadable?: { identity: boolean; sharingVault: boolean } | null;
   available: boolean;
+  unsupported?: true;
   mode: 'official' | 'self-hosted';
   relay: {
     name: string;

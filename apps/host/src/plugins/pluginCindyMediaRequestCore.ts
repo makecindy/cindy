@@ -22,9 +22,17 @@ export function createHostPluginMediaRequests(
 ): { deps: Required<Pick<CindySlotDeps, 'dispatchMediaRequest'>> } {
   const dispatchMediaRequest: DispatchMediaRequest = async (request, context) => {
     const call = scope.call();
-    if (!(call?.isLive() ?? false)) return { ok: false, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE };
-    if (!await waitForMediaCatalog(() => ports.prepare(), call?.prepareSignal) || call?.prepareSignal?.aborted) {
-      return { ok: false, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE };
+    const isCallLive = () =>
+      (call?.isLive() ?? false)
+      && !(call?.signal?.aborted ?? false)
+      && !(call?.prepareSignal?.aborted ?? false);
+    const pageUnavailable = () => ({ ok: false as const, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE });
+    if (!isCallLive()) return pageUnavailable();
+    const waitSignal = call?.prepareSignal && call.signal
+      ? AbortSignal.any([call.prepareSignal, call.signal])
+      : (call?.prepareSignal ?? call?.signal);
+    if (!await waitForMediaCatalog(() => ports.prepare(), waitSignal) || !isCallLive()) {
+      return pageUnavailable();
     }
     let writer: () => void;
     try {
@@ -44,6 +52,7 @@ export function createHostPluginMediaRequests(
           return false;
         }
       },
+      beforeDispatch: () => (isCallLive() ? null : pageUnavailable()),
       writeFence: writer,
     };
     return ports.dispatch(request, hostContext);

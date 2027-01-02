@@ -8,7 +8,9 @@ import {
   type AcpAgentDeps,
   type AgentDeps,
   type AgentSessionHandle,
+  type AttachNativeSessionInput,
   type AuthAdapter,
+  type ListNativeSessionsInput,
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
@@ -272,9 +274,28 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
   return opts.onActivity ? withPluginHarnessActivityTracking(tracked, opts.onActivity) : tracked;
 }
 
+async function whileEngineBusy<T>(providerId: string, work: () => Promise<T>): Promise<T> {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref) return work();
+  const untrack = trackPluginEngineSession(ref.ghostId, { isTurnRunning: () => true });
+  notifyPluginEngineTurnActivity(ref.ghostId);
+  try {
+    return await work();
+  } finally {
+    untrack();
+    notifyPluginEngineTurnActivity(ref.ghostId);
+  }
+}
+
 function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
   return new Proxy(agent, {
     get(target, property) {
+      if (property === 'listNativeSessions') {
+        return (input: ListNativeSessionsInput) => whileEngineBusy(input.providerId, () => target.listNativeSessions(input));
+      }
+      if (property === 'attachNativeSession') {
+        return (input: AttachNativeSessionInput) => whileEngineBusy(input.providerId, () => target.attachNativeSession(input));
+      }
       if (property === 'startSession') {
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);
@@ -292,6 +313,14 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
               || handle?.isTurnRunning?.() === true
               || handle?.hasActiveBackgroundWork?.() === true,
           });
+          let tracking = true;
+          let closing = false;
+          const stopTracking = () => {
+            if (!tracking) return;
+            tracking = false;
+            untrack();
+            if (!closing) notifyPluginEngineTurnActivity(ref.ghostId);
+          };
           try {
             handle = await target.startSession(options);
           } catch (error) {
@@ -324,20 +353,27 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
               }
               if (sessionProperty === 'events') {
                 return async function* () {
-                  for await (const event of session.events()) {
-                    yield event;
-                    if (isTerminalTurnEvent(event)) {
-                      notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                  try {
+                    for await (const event of session.events()) {
+                      yield event;
+                      if (isTerminalTurnEvent(event)) {
+                        notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                      }
                     }
+                  } catch (error) {
+                    stopTracking();
+                    throw error;
                   }
+                  stopTracking();
                 };
               }
               if (sessionProperty === 'close') {
                 return async () => {
+                  closing = true;
                   try {
                     return await session.close();
                   } finally {
-                    untrack();
+                    stopTracking();
                   }
                 };
               }

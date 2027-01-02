@@ -6,6 +6,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { ChatVideoView } from '../ChatVideoView';
 import { VideoLightbox } from '../VideoLightbox';
 import { registerMedia, __resetMediaBusForTests } from '@/lib/mediaPlaybackBus';
+import { stripMediaReloadMark } from '../../../../shared/mediaReload';
 import {
   buildRemoteMediaUrl,
   parseRemoteMediaManualRetry,
@@ -144,7 +145,9 @@ it('retries a failed source when the network returns', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   fireEvent.error(view.container.querySelector('video')!);
   fireEvent(window, new Event('online'));
-  expect(view.container.querySelector('video')?.src).toBe(props.src);
+  const src = view.container.querySelector('video')!.src;
+  expect(src).not.toBe(props.src);
+  expect(stripMediaReloadMark(src)).toBe(props.src);
 });
 it('reports a playback failure without claiming the file is missing and lets the user retry', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
@@ -152,7 +155,9 @@ it('reports a playback failure without claiming the file is missing and lets the
   expect(view.getByText('chat.media.videoUnavailable')).toBeTruthy();
   expect(view.queryByText('chat.media.videoMissing')).toBeNull();
   fireEvent.click(view.getByRole('button', { name: 'chat.errorBanner.retry' }));
-  expect(view.container.querySelector('video')?.src).toBe(props.src);
+  const src = view.container.querySelector('video')!.src;
+  expect(src).not.toBe(props.src);
+  expect(stripMediaReloadMark(src)).toBe(props.src);
 });
 it('offers reveal-in-folder on the failure placeholder for local media', async () => {
   const reveal = vi.fn().mockResolvedValue({ success: true });
@@ -377,4 +382,13 @@ it('appends a fresh manual retry token in VideoLightbox for remote media while k
   fireEvent.click(view.getByRole('button', { name: 'chat.media.saveAs' }));
   await vi.waitFor(() => expect(saveMediaAs).toHaveBeenCalledWith({ url: remoteSrc }));
   view.unmount();
+});
+
+it.each([
+  ['a cover for a video on another computer', buildRemoteMediaUrl({ kind: 'device', deviceId: 'studio' }, props.src), true],
+  ['no cover over SSH', buildRemoteMediaUrl({ kind: 'ssh', remoteHostId: 'host', workdir: '/' }, props.src), false],
+  ['no cover for a video on this computer', props.src, false],
+])('requests %s', (_case, src, covered) => {
+  const { container } = render(<ChatVideoView {...props} src={src} />, { wrapper: Tooltip.Provider });
+  expect(container.querySelector('video')!.getAttribute('poster')).toBe(covered ? `${src}?video-cover=1` : null);
 });

@@ -21,6 +21,7 @@ export type MobileMarkdownInlineMark = 'strong' | 'emphasis' | 'strikethrough';
 
 export type MobileMarkdownInline = (
   | { type: 'text'; text: string }
+  | { type: 'break'; text: '\n' }
   | { type: 'link'; text: string; url: string; bare?: true; managedMediaKind?: 'video' }
   | { type: 'strong'; text: string }
   | { type: 'emphasis'; text: string }
@@ -448,7 +449,7 @@ export function parseMobileMarkdownDocument(
       const parseCellsWithCommentState = (cells: readonly string[], rowState: boolean) => {
         let cellState = rowState;
         return cells.map((cell) => {
-          const parsed = parseMobileMarkdownInlines(cell, cellState, allowLocalHtmlImages);
+          const parsed = parseInlines(cell, cellState, false, allowLocalHtmlImages, true);
           cellState = advanceHtmlCommentState(cell, cellState);
           return parsed;
         });
@@ -953,7 +954,7 @@ function splitOversizedTextRunBlock(
   };
 
   for (const inline of block.inlines) {
-    if (inline.type === 'image') {
+    if (inline.type === 'image' || inline.type === 'break') {
       const inlineLength = mobileMarkdownInlineTextLength(inline);
       if (
         current.length > 0
@@ -1242,9 +1243,17 @@ function parseInlines(
   startsInsideHtmlComment: boolean,
   imagesAsText: boolean,
   allowLocalHtmlImages = false,
+  tableCellBreaks = false,
+  inheritedHtmlTags?: InheritedHtmlTagContext,
 ): MobileMarkdownInline[] {
   const out: MobileMarkdownInline[] = [];
-  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages);
+  const context = createInlineParseContext(
+    input,
+    startsInsideHtmlComment,
+    allowLocalHtmlImages,
+    tableCellBreaks,
+    inheritedHtmlTags,
+  );
   let cursor = 0;
   while (cursor < input.length) {
     const token = findNextInlineToken(input, cursor, context);
@@ -1254,7 +1263,7 @@ function parseInlines(
     }
     if (token.index > cursor) pushText(out, input.slice(cursor, token.index));
     if (isMarkedInline(token.inline)) {
-      out.push(...parseMarkedInlines(token.inline.type, token.inline.text, token.index, context));
+      out.push(...parseMarkedInlines(token.inline.type, token.inline.text, token.index, token.end, context));
     } else if (imagesAsText && token.inline.type === 'image') {
       pushText(out, input.slice(token.index, token.end));
     } else {
@@ -1275,18 +1284,37 @@ function isMarkedInline(
   return inline.type === 'strong' || inline.type === 'emphasis' || inline.type === 'strikethrough';
 }
 
+type HtmlTagSpan = readonly [start: number, end: number];
+interface InheritedHtmlTagContext {
+  spans: readonly HtmlTagSpan[];
+  offset: number;
+}
+
 function parseMarkedInlines(
   mark: MobileMarkdownInlineMark,
   text: string,
   index: number,
+  end: number,
   context: InlineParseContext,
 ): MobileMarkdownInline[] {
-  const innerStartsInsideHtmlComment = context.needsCommentCheck
-    && isInsideHtmlComment(context.commentProbe(), index, context.startsInsideHtmlComment);
-  return parseInlines(text, innerStartsInsideHtmlComment, true).map((inline) => (
-    inline.type === 'text'
-      ? { type: mark, text: inline.text }
-      : { ...inline, marks: [mark, ...(inline.marks ?? [])] }
+  const innerStartsInsideHtmlComment = context.isInsideHtmlComment(index);
+  const markerWidth = Math.max(0, Math.floor((end - index - text.length) / 2));
+  const innerHtmlTags = context.hasTableLineBreak
+    ? { spans: context.htmlTagSpans(), offset: context.htmlTagOffset + index + markerWidth }
+    : undefined;
+  return parseInlines(
+    text,
+    innerStartsInsideHtmlComment,
+    true,
+    false,
+    context.tableCellBreaks,
+    innerHtmlTags,
+  ).map((inline) => (
+    inline.type === 'break'
+      ? inline
+      : inline.type === 'text'
+        ? { type: mark, text: inline.text }
+        : { ...inline, marks: [mark, ...(inline.marks ?? [])] }
   ));
 }
 
@@ -1295,23 +1323,43 @@ function mobileMarkdownWrapMarker(prefix: string): string | null {
   return marker === '~' ? null : marker;
 }
 
-function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false) {
+function createInlineParseContext(
+  input: string,
+  startsInsideHtmlComment: boolean,
+  allowLocalHtmlImages = false,
+  tableCellBreaks = false,
+  inheritedHtmlTags?: InheritedHtmlTagContext,
+) {
   let probe: string | undefined;
+  let commentSpans: HtmlTagSpan[] | undefined;
+  let tagSpans: readonly HtmlTagSpan[] | undefined = inheritedHtmlTags?.spans;
+  const htmlTagOffset = inheritedHtmlTags?.offset ?? 0;
   let imagesAllowed: boolean | undefined;
   let bareUrl: ReturnType<typeof matchBareUrl> | undefined;
   let markdownLink: ReturnType<typeof matchMarkdownLink> | undefined;
   let localPathLink: ReturnType<typeof matchLocalPathLink> | undefined;
   let linkLabelStarts: Map<number, number> | undefined;
+  const findLocalDestinationEnd = createLocalDestinationSearch(input);
+  const needsCommentCheck = startsInsideHtmlComment || input.includes('<!--');
   const commentProbe = () => (probe ??= blankEscapedAngles(blankCodeSpans(input)));
+  const getCommentSpans = () => (commentSpans ??= collectHtmlCommentSpans(commentProbe(), startsInsideHtmlComment));
+  const getHtmlTagSpans = () => (tagSpans ??= collectHtmlTagSpans(
+    needsCommentCheck ? blankHtmlComments(commentProbe(), startsInsideHtmlComment) : commentProbe(),
+  ));
   const getLinkLabelStarts = () => (linkLabelStarts ??= buildMarkdownLinkLabelStarts(input));
   return {
     startsInsideHtmlComment,
     allowLocalHtmlImages,
+    tableCellBreaks,
+    htmlTagOffset,
     search: createMarkdownRegexSearch<{ index: number; end: number; inline: MobileMarkdownInline } | null>(input),
-    needsCommentCheck: startsInsideHtmlComment || input.includes('<!--'),
+    needsCommentCheck,
     hasMarkdownImage: input.includes('!['),
     hasHtmlImage: HTML_IMG_HINT_RE.test(input),
+    hasTableLineBreak: tableCellBreaks && TABLE_LINE_BREAK_HINT_RE.test(input),
     commentProbe,
+    isInsideHtmlComment: (index: number) => needsCommentCheck && isIndexInSpans(getCommentSpans(), index),
+    htmlTagSpans: getHtmlTagSpans,
     nextLink: (from: number) => {
       if (markdownLink === undefined || (markdownLink !== null && markdownLink.index < from)) {
         markdownLink = matchMarkdownLink(input, from, getLinkLabelStarts);
@@ -1320,7 +1368,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
     },
     nextLocalPathLink: (from: number) => {
       if (localPathLink === undefined || (localPathLink !== null && localPathLink.index < from)) {
-        localPathLink = matchLocalPathLink(input, from, getLinkLabelStarts);
+        localPathLink = matchLocalPathLink(input, from, getLinkLabelStarts, findLocalDestinationEnd);
       }
       return localPathLink;
     },
@@ -1350,6 +1398,7 @@ function findNextInlineToken(
   const candidates = [
     context.search.next('MarkdownImage', from, () => matchMarkdownImage(input, from, context)),
     context.search.next('HtmlImage', from, () => matchHtmlImage(input, from, context)),
+    context.search.next('TableLineBreak', from, () => matchTableLineBreak(input, from, context)),
     context.nextLink(from),
     context.nextLocalPathLink(from),
     context.search.next('BareFilePathLink', from, () => matchBareFilePathLink(input, from, context)),
@@ -1365,11 +1414,11 @@ function findNextInlineToken(
     matchRegex(input, from, /\*\*([^*\n]+)\*\*/g, (match) => ({ type: 'strong' as const, text: match[1] }), undefined, context.search.exec),
     matchRegex(input, from, /__([^_\n]+)__/g, (match) => ({ type: 'strong' as const, text: match[1] }), undefined, context.search.exec),
     matchRegex(input, from, /~~([^~\n]+)~~/g, (match) => ({ type: 'strikethrough' as const, text: match[1] }), undefined, context.search.exec),
-    matchRegex(input, from, /(^|[^\w*])\*([^*\n]+)\*/g, (match) => ({
+    matchRegex(input, from, /(^|[^\w*])\*([^*\n\s](?:[^*\n]*[^*\n\s])?)\*/g, (match) => ({
       type: 'emphasis' as const,
       text: match[2],
     }), 1, context.search.exec),
-    matchRegex(input, from, /(^|[^\w_])_([^_\n]+)_/g, (match) => ({
+    matchRegex(input, from, /(^|[^\w_])_([^_\n\s](?:[^_\n]*[^_\n\s])?)_(?!\w)/g, (match) => ({
       type: 'emphasis' as const,
       text: match[2],
     }), 1, context.search.exec),
@@ -1503,7 +1552,7 @@ function matchMarkdownLink(
     const labelStart = labelStarts.get(closeIdx);
     if (labelStart === undefined || labelStart < from || closeIdx <= labelStart + 1) continue;
     const rawUrl = match[1];
-    const url = rawUrl.includes('(') ? rawUrl.replace(/[.,;:!?]+$/g, '') : trimUrlPunctuation(rawUrl);
+    const url = trimUrlPunctuation(rawUrl, rawUrl.includes('('));
     return {
       index: labelStart,
       end: closeIdx + match[0].length,
@@ -1518,26 +1567,51 @@ function matchMarkdownLink(
   return null;
 }
 
+function createLocalDestinationSearch(input: string) {
+  const angleBoundary = /[>\n]/g;
+  const plain = /(?:[^()\n]|\([^()\n]*\))+\)/y;
+  let angleStart = -1;
+  let angleEnd = -1;
+  return (start: number): number => {
+    if (input[start] === '<') {
+      if (start < angleStart || start > angleEnd) {
+        angleStart = start;
+        angleBoundary.lastIndex = start + 1;
+        angleEnd = angleBoundary.exec(input)?.index ?? input.length;
+      }
+      if (angleEnd > start + 1 && input[angleEnd] === '>' && input[angleEnd + 1] === ')') {
+        return angleEnd + 2;
+      }
+    }
+    plain.lastIndex = start;
+    return plain.test(input) ? plain.lastIndex : -1;
+  };
+}
+
 function matchLocalPathLink(
   input: string,
   from: number,
   getLabelStarts: () => Map<number, number>,
+  findDestinationEnd: (start: number) => number,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   if (input.indexOf('](', from) === -1 || input.indexOf('[', from) === -1) return null;
-  const closeRe = /\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
-  closeRe.lastIndex = from;
+  const opener = /\]\(/g;
+  opener.lastIndex = from;
   let labelStarts: Map<number, number> | null = null;
   let match: RegExpExecArray | null;
-  while ((match = closeRe.exec(input)) !== null) {
-    const url = parseLocalMarkdownDestination(match[1]);
-    if (!url || !classifyChatPathLinkTarget(url)) continue;
+  while ((match = opener.exec(input)) !== null) {
     const closeIdx = match.index;
+    const end = findDestinationEnd(opener.lastIndex);
+    if (end === -1) continue;
+    opener.lastIndex = end;
     const labelStart = (labelStarts ??= getLabelStarts()).get(closeIdx);
     if (labelStart === undefined || labelStart < from || closeIdx <= labelStart + 1) continue;
     if (labelStart > 0 && input[labelStart - 1] === '!') continue;
+    const url = parseLocalMarkdownDestination(input.slice(closeIdx + 2, end - 1));
+    if (!url || !classifyChatPathLinkTarget(url)) continue;
     return {
       index: labelStart,
-      end: closeIdx + match[0].length,
+      end,
       inline: {
         type: 'link',
         text: unescapeMarkdownLabelBrackets(input.slice(labelStart + 1, closeIdx)),
@@ -1600,6 +1674,8 @@ const HTML_IMG_ATTR_RE = /([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']
 const SAFE_IMAGE_DIMENSION_RE = /^\d{1,4}$/;
 const NON_IMG_HTML_TAG_RE = /<\/?(?!img[\s/>])[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s[^<>]*)?\/?>/i;
 const HTML_IMG_HINT_RE = /<img/i;
+const TABLE_LINE_BREAK_HINT_RE = /<br/i;
+const TABLE_LINE_BREAK_TAG_RE = /<br\s*\/?>/gi;
 
 function advanceHtmlCommentState(line: string, inComment: boolean): boolean {
   const scan = blankCodeSpans(line);
@@ -1669,6 +1745,23 @@ function blankHtmlComments(input: string, startsInsideHtmlComment = false): stri
 }
 
 const NON_COMMENT_MARKUP_RE = /<!(?!--)|<\?/;
+
+function matchTableLineBreak(
+  input: string,
+  from: number,
+  context: InlineParseContext,
+): { index: number; end: number; inline: MobileMarkdownInline } | null {
+  if (!context.hasTableLineBreak) return null;
+  TABLE_LINE_BREAK_TAG_RE.lastIndex = from;
+  let match: RegExpExecArray | null;
+  while ((match = context.search.exec(TABLE_LINE_BREAK_TAG_RE)) !== null) {
+    if (context.isInsideHtmlComment(match.index)) continue;
+    if (isBackslashEscaped(input, match.index)) continue;
+    if (isIndexNestedInHtmlTagSpans(context.htmlTagSpans(), context.htmlTagOffset + match.index)) continue;
+    return { index: match.index, end: match.index + match[0].length, inline: { type: 'break', text: '\n' } };
+  }
+  return null;
+}
 
 function matchHtmlImage(
   input: string,
@@ -1748,11 +1841,18 @@ function parseHtmlImgTag(tag: string, allowLocalHtmlImages = false): MobileMarkd
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(((?:https?|xdt-image|xdt-file|cindy-media):\/\/(?:[^()\s]|\([^()\s]*\))+)\)/gi;
 const LOCAL_MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
 
+function stripLocalMarkdownTitle(destination: string): string {
+  const last = destination.at(-1);
+  if (last === ')') return destination.match(/^(.*\S)[ \t]+\([^()\n]*\)$/)?.[1] ?? destination;
+  if (last !== '"' && last !== "'") return destination;
+  const beforeClose = destination.slice(0, -1);
+  const opening = beforeClose.match(last === '"' ? /^(.*\S)[ \t]+"/ : /^(.*\S)[ \t]+'/);
+  if (!opening || !/^(?:[^\n\\]|\\.)*$/.test(beforeClose.slice(opening[0].length))) return destination;
+  return opening[1];
+}
+
 function parseLocalMarkdownDestination(raw: string): string {
-  let destination = raw.trim();
-  const quotedTitle = destination.match(/^(.*\S)[ \t]+(["'])(?:[^\n\\]|\\.)*\2$/);
-  const parenthesizedTitle = destination.match(/^(.*\S)[ \t]+\([^()\n]*\)$/);
-  destination = (quotedTitle?.[1] ?? parenthesizedTitle?.[1] ?? destination).trim();
+  const destination = stripLocalMarkdownTitle(raw.trim());
   if (destination.startsWith('<') && destination.endsWith('>')) {
     return destination.slice(1, -1).trim();
   }
@@ -1761,6 +1861,63 @@ function parseLocalMarkdownDestination(raw: string): string {
 
 const HTML_TAG_SPAN_RE =
   /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
+
+function collectHtmlTagSpans(input: string): HtmlTagSpan[] {
+  if (!input.includes('<')) return [];
+  const spans: HtmlTagSpan[] = [];
+  HTML_TAG_SPAN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = HTML_TAG_SPAN_RE.exec(input)) !== null) {
+    spans.push([m.index, m.index + m[0].length]);
+  }
+  return spans;
+}
+
+function isIndexNestedInHtmlTagSpans(spans: readonly HtmlTagSpan[], index: number): boolean {
+  let low = 0;
+  let high = spans.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const [start, end] = spans[mid];
+    if (index <= start) high = mid - 1;
+    else if (index >= end) low = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+function collectHtmlCommentSpans(input: string, startsInsideHtmlComment = false): HtmlTagSpan[] {
+  const spans: HtmlTagSpan[] = [];
+  let cursor = 0;
+  if (startsInsideHtmlComment) {
+    const close = input.indexOf('-->');
+    const end = close === -1 ? input.length : close + 3;
+    spans.push([0, end]);
+    cursor = end;
+  }
+  while (cursor < input.length) {
+    const open = input.indexOf('<!--', cursor);
+    if (open === -1) break;
+    const close = input.indexOf('-->', open + 4);
+    const end = close === -1 ? input.length : close + 3;
+    spans.push([open, end]);
+    cursor = end;
+  }
+  return spans;
+}
+
+function isIndexInSpans(spans: readonly HtmlTagSpan[], index: number): boolean {
+  let low = 0;
+  let high = spans.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const [start, end] = spans[mid];
+    if (index < start) high = mid - 1;
+    else if (index >= end) low = mid + 1;
+    else return true;
+  }
+  return false;
+}
 
 function isInsideHtmlTagMarkup(input: string, index: number): boolean {
   if (!input.includes('<')) return false;
@@ -1863,8 +2020,11 @@ function pushText(out: MobileMarkdownInline[], text: string): void {
   }
 }
 
-function trimUrlPunctuation(url: string): string {
-  return url.replace(/[),.;:!?]+$/g, '');
+function trimUrlPunctuation(url: string, preserveClosingParen = false): string {
+  const punctuation = preserveClosingParen ? '.,;:!?' : '),.;:!?';
+  let end = url.length;
+  while (end > 0 && punctuation.includes(url[end - 1])) end -= 1;
+  return url.slice(0, end);
 }
 
 function parseTableBlock(lines: readonly string[], index: number): ParsedTableBlock | null {

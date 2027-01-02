@@ -14,6 +14,7 @@ import {
   getRemoteSessionPreviewCollapse,
   inboxAutoRuns,
   isAutomationHiddenSidebarSession,
+  isGroupChatSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
@@ -1342,6 +1343,7 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
     ['official discord-hook', { source: 'discord-hook' }, 'discord'],
     ['official wecom-hook', { source: 'wecom-hook' }, 'wecom'],
     ['official dingtalk-hook', { source: 'dingtalk-hook' }, 'dingtalk'],
+    ['official taptap-hook', { source: 'taptap-hook' }, 'taptap'],
     ['personal wecom', { source: 'wecom' }, 'wecom'],
     ['official slack projected via imChannel', { source: 'desktop', imChannel: 'slack' }, 'slack'],
     ['IM plugin projected via imChannel', { source: 'plugin', imChannel: 'wechat' }, 'wechat'],
@@ -1368,6 +1370,33 @@ describe('isAutomationHiddenSidebarSession', () => {
     expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717' })).toBe(false);
     expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' })).toBe(false);
     expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } })).toBe(false);
+  });
+});
+
+describe('isGroupChatSidebarSession', () => {
+  it.each([
+    ['group bot lane', { source: 'bot', companion: { id: 'b1', role: 'group' } }, true],
+    ['task created by group bot with groupName', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'lane-1', botId: 'b1', groupName: 'Product' },
+    }, true],
+    ['task created by group Cindy with groupId', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'assistant-1', groupId: 'group-1' },
+    }, true],
+    ['task created by private buddy without group', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'dm-1', botId: 'b1', botName: 'Mimi' },
+    }, false],
+    ['task created by ordinary task', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'task-1' },
+    }, false],
+    ['companion IM channel', { source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'feishu' } }, false],
+    ['companion routine', { source: 'bot', companion: { id: 'b1', role: 'routine' } }, false],
+    ['ordinary desktop task', { source: 'desktop' }, false],
+  ] as const)('classifies %s', (_label, input, expected) => {
+    expect(isGroupChatSidebarSession(input)).toBe(expected);
   });
 });
 

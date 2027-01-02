@@ -14,7 +14,7 @@ import { captureChannelAccount } from '../im/shared/openChannelSession.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
 
@@ -36,6 +36,9 @@ import { getMaker, getMakerIfReady } from '../maker-host/index.js';
 import { invalidatePiEnvironment } from '../mcp-integrations/piEnvironment.desktop.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { WorktreeManager } from '../worktree/index.js';
+import { workingDirEquals } from '../../shared/workingDir.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { prepareHandoffWorktree } from '../maker-ipc/handoffWorktree.js';
 import {
@@ -57,9 +60,7 @@ import {
   setWorkspaceProviderSource,
 } from './workspaceProviderSourceStore.js';
 import {
-  applyIncomingServerWorkspacePrefs,
   clearWorkspacePrefsFor,
-  listWorkspacePrefs,
   markWorkspacePrefsMigrated,
   isSharedPrefsAdopted,
   moveWorkspacePrefsToRenamed,
@@ -178,6 +179,13 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { setLifecycleAnnouncementFromIpc } from './lifecycleAnnouncementIpc.js';
 import { setSlackCommunicationsFromIpc } from './slackCommunicationsIpc.js';
 import { inspectOfficialHookSettings } from './store.js';
+import { officialAccountFingerprint } from './accountFingerprint.js';
+import {
+  applyPushedWorkspacePrefs,
+  prefsBindingKey,
+  prefsProjectionTeams,
+  prefsTeamIsCurrent,
+} from './prefsChannelBinding.js';
 
 const log = createLogger('hook-control');
 
@@ -221,6 +229,7 @@ export function readConfiguredOfficialImChannelsForSetup(): string[] {
   if (cfg.discordEnabled) channels.push('discord');
   if (cfg.wecomEnabled) channels.push('wecom');
   if (cfg.dingtalkEnabled) channels.push('dingtalk');
+  if (cfg.taptapEnabled) channels.push('taptap');
   if (cfg.xEnabled) channels.push('x');
   return channels;
 }
@@ -308,6 +317,16 @@ function disabledHookView(): SlackHookView {
     dingtalk: {
       enabled: false,
       url: getClientEndpoint('dingtalkHookWsUrl'),
+      status: 'disabled',
+      lastError: null,
+      available: false,
+      capabilityPending: false,
+      binding: null,
+      defaultWorkspace: null,
+    },
+    taptap: {
+      enabled: false,
+      url: getClientEndpoint('taptapHookWsUrl'),
       status: 'disabled',
       lastError: null,
       available: false,
@@ -410,11 +429,7 @@ function broadcastSharedPrefs(): void {
 }
 
 function channelProjectionTeams(channel: HookPrefsChannel): Array<string | null> {
-  if (channel !== 'slack') return [null];
-  const snap = ensureInstances().manager.snapshot();
-  if (!snap.serverMultiTeam) return [null];
-  const teamIds = snap.bindings.filter((binding) => !binding.displaced).map((binding) => binding.teamId);
-  return teamIds.length > 0 ? teamIds : [null];
+  return prefsProjectionTeams(ensureInstances().manager.snapshot(), channel);
 }
 
 function syncSharedProjectPrefs(): void {
@@ -453,8 +468,7 @@ function settleChannelIntoShared(
 function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWorkspacePrefs[]): void {
   try {
     const sourcesBefore = snapshotWorkspaceProviderSources();
-    const rowsBefore = listWorkspacePrefs(channel);
-    applyIncomingServerWorkspacePrefs(channel, prefs);
+    const applied = applyPushedWorkspacePrefs(ensureInstances().manager.snapshot(), channel, prefs);
     applyRetiredProjectNames();
     rebroadcastWorkspaceProviderSources(sourcesBefore);
     remotePrefsSnapshotGenerations.set(
@@ -462,7 +476,7 @@ function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWor
       (remotePrefsSnapshotGenerations.get(channel) ?? 0) + 1,
     );
     markWorkspacePrefsMigrated(channel);
-    settleChannelIntoShared(channel, { before: rowsBefore, server: prefs });
+    settleChannelIntoShared(channel, applied);
   } catch (err) {
     log.warn(
       `local workspace prefs replace (${channel}) failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -471,37 +485,12 @@ function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWor
 }
 
 function channelLiveBindingKey(channel: HookPrefsChannel): string | null {
-  if (!hookControlAvailable()) return null;
-  const snap = ensureInstances().manager.snapshot();
-  if (channel === 'slack') {
-    if (snap.serverMultiTeam) {
-      const teamIds = snap.bindings
-        .filter((binding) => !binding.displaced)
-        .map((binding) => binding.teamId)
-        .sort();
-      return teamIds.length > 0 ? `slack:multi:${teamIds.join(',')}` : null;
-    }
-    const binding = snap.binding;
-    return binding?.state === 'confirmed'
-      ? `slack:single:${binding.slackUserId ?? ''}:${binding.teamName ?? ''}`
-      : null;
-  }
-  if (channel === 'feishu' && snap.feishu.multiBindAvailable) {
-    const ids = (snap.feishu.bindings ?? []).map((row) => row.bindingId).sort();
-    return ids.length > 0 ? `feishu:multi:${ids.join(',')}` : null;
-  }
-  const binding = snap[channel].binding;
-  return binding?.state === 'confirmed'
-    ? `${channel}:${binding.bindingId}:${binding.scopeId ?? ''}`
-    : null;
+  return hookControlAvailable() ? prefsBindingKey(ensureInstances().manager.snapshot(), channel) : null;
 }
 
 function channelMirrorTargetCurrent(channel: HookPrefsChannel, teamId: string | null): boolean {
-  if (channelLiveBindingKey(channel) === null) return false;
-  if (channel !== 'slack' || teamId === null) return true;
-  const snap = ensureInstances().manager.snapshot();
-  if (!snap.serverMultiTeam) return true;
-  return snap.bindings.some((binding) => binding.teamId === teamId && !binding.displaced);
+  return channelLiveBindingKey(channel) !== null
+    && prefsTeamIsCurrent(ensureInstances().manager.snapshot(), channel, teamId);
 }
 
 const mirrorWorkspacePrefs = createWorkspacePrefsMirror({
@@ -628,8 +617,7 @@ function broadcastTelegramBehavior(view: TelegramHookBehaviorState): void {
 function currentAccountFingerprint(): string | null {
   const userId = authManager.getCurrentUserId();
   if (!userId) return null;
-  const fingerprintSource = `${CURRENT_CINDY_REGION}\0${userId}`;
-  return createHash('sha256').update(fingerprintSource).digest('base64url').slice(0, 22);
+  return officialAccountFingerprint(CURRENT_CINDY_REGION, userId);
 }
 
 const officialBinding = createOfficialBindingControl({
@@ -707,6 +695,11 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             url: getClientEndpoint('dingtalkHookWsUrl'),
             enabled: config.dingtalkEnabled,
           },
+          taptap: {
+            name: `${BRAND_NAME} TapTap`,
+            url: getClientEndpoint('taptapHookWsUrl'),
+            enabled: config.taptapEnabled,
+          },
           slack: {
             name: `${BRAND_NAME} Slack`,
             url: store!.effectiveUrl(),
@@ -764,6 +757,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
                   ...(options.onProgress ? { onProgress: options.onProgress } : {}),
                 }
               : undefined;
+          const owner = getCurrentDbClientSnapshot();
           const prep = await prepareHandoffWorktree(
             {
               getForSession: WorktreeManager.getForSession,
@@ -781,11 +775,33 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             prepOptions,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
+          const assertOwnerCurrent = () => {
+            if (owner && getCurrentDbClientSnapshot() !== owner) {
+              throw new Error('Project account changed');
+            }
+          };
           return {
             ok: true,
             sessionId: prep.sessionId,
             path: prep.meta.path,
-            cleanup: () => WorktreeManager.removeWorktreeForSession(prep.sessionId),
+            cleanup: async () => {
+              await WorktreeManager.discardPrecreatedWorktree(prep.sessionId, prep.meta.path, {
+                assertWriteAllowed: assertOwnerCurrent,
+                canRemove: async () => {
+                  assertOwnerCurrent();
+                  const current = await getSessionRowSnapshotStrict(prep.sessionId);
+                  assertOwnerCurrent();
+                  const isInsidePrepared = (dir: string | null | undefined): boolean => {
+                    if (!dir) return false;
+                    if (workingDirEquals(dir, prep.meta.path)) return true;
+                    const rel = path.relative(path.resolve(prep.meta.path), path.resolve(dir));
+                    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+                  };
+                  return ![current?.worktreePath, current?.workingDir, getMakerIfReady()?.getSession(prep.sessionId)?.workDir]
+                    .some(isInsidePrepared);
+                },
+              });
+            },
           };
         } catch (err) {
           return { ok: false, message: err instanceof Error ? err.message : String(err) };
@@ -812,7 +828,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         }
         await session.abort();
       },
-      stopSessionExplicitly: (sessionId) => stopSessionTurnExplicitly(sessionId),
+      stopSessionExplicitly: (sessionId) => stopSessionTurnExplicitly(sessionId, { trigger: 'chat-command' }),
       archiveSessionRow: async (sessionId) => {
         await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
           isBusyForArchive: isTaskBusyForArchive,
@@ -857,6 +873,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       getDiscordUrl: () => getClientEndpoint('discordHookWsUrl'),
       getWecomUrl: () => getClientEndpoint('wecomHookWsUrl'),
       getDingtalkUrl: () => getClientEndpoint('dingtalkHookWsUrl'),
+      getTaptapUrl: () => getClientEndpoint('taptapHookWsUrl'),
       getAuthToken: async () => {
         if (!hookControlAvailable()) return null;
         const token = authManager.getAccessToken();
@@ -882,12 +899,12 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       notifyProviderPrefs: (view) => {
         if (
           view.provider === 'slack' || view.provider === 'discord' || view.provider === 'wecom' ||
-          view.provider === 'dingtalk'
+          view.provider === 'dingtalk' || view.provider === 'taptap'
         ) return;
         persistUnsolicitedServerPrefs(view.provider, view.prefs);
       },
       onHookReadyForPrefsMirror: (provider) => {
-        if (provider === 'discord' || provider === 'wecom' || provider === 'dingtalk') return;
+        if (provider === 'discord' || provider === 'wecom' || provider === 'dingtalk' || provider === 'taptap') return;
         void mirrorWorkspacePrefs(provider);
       },
       notifyTelegramBehavior: broadcastTelegramBehavior,
@@ -1051,7 +1068,7 @@ export function clearOfficialCompanionAssignments(botId: string): void {
     const current = store.get().companionBotIds;
     if (!current) return;
     let changed = false;
-    for (const provider of ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk'] as const) {
+    for (const provider of ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk', 'taptap'] as const) {
       if (current[provider] === botId) {
         store.setCompanionBotId(provider, null);
         changed = true;
@@ -1133,6 +1150,7 @@ export function registerHookControlIpc(): void {
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_START, (_e, payload) => officialBinding.bindStart(payload));
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_CANCEL, (_e, payload) => officialBinding.bindCancel(payload));
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_CONFIRM, (_e, payload) => officialBinding.bindConfirm(payload));
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_SELECT, (_e, payload) => officialBinding.bindSelect(payload));
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_REVOKE, (_e, payload) => {

@@ -1,7 +1,14 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
+import { REMOTE_DESKTOP_CHANNEL, REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
+import type { AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import type { DeviceLinkIpcDeps } from './ipc';
-import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
+import { modelCatalogReadKind } from './modelCatalogReadKind.js';
+import {
+  classifyLocalSyncFailure,
+  isDeviceLinkDiagnosticCode,
+  recordSyncDiagnostic,
+  type LocalSyncFailure,
+} from '../log-upload/diagnosticSink';
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -27,6 +34,14 @@ export type DeviceLinkIpcDiagnosticsLevel = 'info' | 'debug';
 
 const MAX_OK_CHANNELS = 8;
 
+const REMOTE_DESKTOP_OPERATIONS = new Set(['capabilities', 'screens', 'sessions', 'forceStop', 'lockScreen']);
+
+function remoteDesktopKind(channel: string, args: readonly unknown[]): string | undefined {
+  if (channel !== REMOTE_DESKTOP_CHANNEL) return undefined;
+  const op = (args[0] as { op?: unknown } | null | undefined)?.op;
+  return typeof op === 'string' && REMOTE_DESKTOP_OPERATIONS.has(op) ? op : 'other';
+}
+
 export interface DeviceLinkIpcFailure {
   operation: Operation;
   channel: string;
@@ -34,6 +49,8 @@ export interface DeviceLinkIpcFailure {
   code: string;
   peer: string;
   rawError?: string;
+  dial?: AgentNetDialEvidence | null;
+  local?: LocalSyncFailure;
 }
 
 function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
@@ -44,6 +61,8 @@ function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
     code: failure.code,
     rawError: failure.rawError,
     peerId: failure.peer,
+    dial: failure.dial,
+    local: failure.local,
   });
 }
 
@@ -58,6 +77,7 @@ function rawErrorText(error: unknown): string | undefined {
 export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
   onFailure: ((failure: DeviceLinkIpcFailure) => void) | null = recordStructuredSyncFailure,
+  readDialEvidence?: (deviceId: string) => AgentNetDialEvidence | null,
 ) {
   const salt = randomBytes(32);
   const buckets = new Map<string, Bucket>();
@@ -121,6 +141,7 @@ export function createDeviceLinkIpcDiagnostics(
     code: string,
     rawError?: string,
     args?: unknown[],
+    local?: LocalSyncFailure,
   ): void {
     if (!timer) {
       startedAt = Date.now();
@@ -135,7 +156,9 @@ export function createDeviceLinkIpcDiagnostics(
           : 'UNKNOWN'
         : operation;
     const kind = code !== 'OK' && operation === 'invoke' && args
-      ? diagnosticResourceCollection({ channel: safeChannel, args }) : undefined;
+      ? diagnosticResourceCollection({ channel: safeChannel, args }) ?? modelCatalogReadKind(safeChannel, args)
+        ?? remoteDesktopKind(safeChannel, args)
+      : undefined;
     const key = JSON.stringify([windowId, peer, operation, safeChannel, kind, code]);
     const existing = buckets.get(key);
     if (existing) {
@@ -151,7 +174,17 @@ export function createDeviceLinkIpcDiagnostics(
     buckets.set(key, bucket);
     if (code !== 'OK') {
       safeEmit('transport first failure', { ...bucket });
-      notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError });
+      notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError, ...dialEvidence(deviceId, code), ...(local ? { local } : {}) });
+    }
+  }
+
+  function dialEvidence(deviceId: string, code: string): { dial?: AgentNetDialEvidence | null } {
+    if (!readDialEvidence || (code !== 'NOT_CONNECTED' && code !== 'MAPPED_NOT_CONNECTED')) return {};
+    try {
+      return { dial: readDialEvidence(deviceId) };
+    } catch {
+      safeEmit('dial evidence unavailable', { code });
+      return {};
     }
   }
 
@@ -173,21 +206,24 @@ export function createDeviceLinkIpcDiagnostics(
   ): Promise<T> {
     let code = 'OK';
     let rawError: string | undefined;
+    let local: LocalSyncFailure | undefined;
     try {
       const result = await call();
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
         const failure = 'error' in result ? result.error : undefined;
         code = errorCode(failure);
         rawError = rawErrorText(failure);
+        if (code === 'UNKNOWN') local = classifyLocalSyncFailure(failure);
       }
       return result;
     } catch (error) {
       code = errorCode(error);
       rawError = rawErrorText(error);
+      if (code === 'UNKNOWN') local = classifyLocalSyncFailure(error);
       throw error;
     } finally {
       try {
-        record(windowId, deviceId, operation, channel, code, rawError, args);
+        record(windowId, deviceId, operation, channel, code, rawError, args, local);
       } catch {
       }
     }

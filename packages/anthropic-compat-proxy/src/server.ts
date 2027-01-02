@@ -708,6 +708,8 @@ function respondRequestTooLarge(opts: {
   limitBytes: number;
   declaredBytes: number | null;
   receivedBytes: number;
+  measurement?: 'exact' | 'lower-bound';
+  attest?: ProxyOptions['attestLocalRequestBodyLimit'];
   anthropicRequestErrors?: boolean;
   reason?: 'request_body_too_large' | 'attachment_recovery_storage_exhausted'
     | 'attachment_recovery_unavailable' | 'recovered_body_too_large';
@@ -715,6 +717,11 @@ function respondRequestTooLarge(opts: {
 }): void {
   const { req, res, logger } = opts;
   const storageExhausted = opts.reason === 'attachment_recovery_storage_exhausted';
+  const receipt = !storageExhausted && opts.measurement && opts.receivedBytes > opts.limitBytes
+    ? opts.attest?.({ method: opts.method, url: opts.url, headers: opts.headers }, {
+      observedBytes: opts.receivedBytes, limitBytes: opts.limitBytes, measurement: opts.measurement,
+    })
+    : undefined;
   logger.warn?.(storageExhausted ? 'attachment recovery has insufficient temporary disk space → 507' : '✖ request body exceeds proxy limit → 413', {
     reqId: opts.reqId,
     method: opts.method,
@@ -737,6 +744,7 @@ function respondRequestTooLarge(opts: {
     'content-type': 'application/json',
     'content-length': String(payload.length),
     connection: 'close',
+    ...(receipt ? { 'x-request-id': receipt } : {}),
   });
   res.write(payload);
 
@@ -3088,6 +3096,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               ? recoveryReason : 'request_body_too_large',
           declaredBytes: null,
           receivedBytes: (err as { receivedBytes?: number }).receivedBytes ?? 0,
+          measurement: 'lower-bound',
+          attest: opts.attestLocalRequestBodyLimit,
           diagnostics,
         });
         return null;
@@ -3238,6 +3248,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           limitBytes: maxBodyBytes,
           declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
           receivedBytes: localRawBody.length,
+          measurement: 'exact',
+          attest: opts.attestLocalRequestBodyLimit,
         });
         return null;
       }
@@ -3375,6 +3387,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         limitBytes: maxBodyBytes,
         declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
         receivedBytes: outBody.length,
+        measurement: 'exact',
+        attest: opts.attestLocalRequestBodyLimit,
       });
       return null;
     }
@@ -3789,6 +3803,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return;
     }
 
+    const webSocketCtx = { url, headers, upstreamBase: formatUpstreamBase(target) };
     liveWebSockets += 1;
 
     let established = false;
@@ -3910,7 +3925,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         if (settled || clientSocket.destroyed) return;
         let outboundHeaders = headers;
         if (opts.prepareWebSocketRequest) {
-          const prepared = await opts.prepareWebSocketRequest({ url, headers });
+          const prepared = await opts.prepareWebSocketRequest(webSocketCtx);
           if (settled || clientSocket.destroyed) return;
           const revoke = (): void => {
             settle('host-authorization-revoked', 'cancelled');
@@ -4040,7 +4055,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         upstreamSocket.on('error', abort('upstream-error'));
 
         let guarded: ReturnType<NonNullable<ProxyOptions['webSocketTransforms']>> | undefined;
-        try { guarded = preparedTransforms?.() ?? opts.webSocketTransforms?.({ url, headers }); }
+        try { guarded = preparedTransforms?.() ?? opts.webSocketTransforms?.(webSocketCtx); }
         catch { abort('websocket-guard-failed')(); return; }
         if (guarded) {
           guarded.outbound.on('error', abort('websocket-outbound-rejected'));

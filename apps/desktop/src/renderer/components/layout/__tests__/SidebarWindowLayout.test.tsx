@@ -3,13 +3,16 @@ import { useEffect } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
+  created: undefined as ((id: string) => void) | undefined,
   selection: undefined as ((id: string | null) => void) | undefined,
   visibility: undefined as ((value: { visible: boolean }) => void) | undefined,
   onShellUnmount: undefined as (() => void) | undefined,
+  syncActiveTurnsFromMain: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: (props: { onActiveTabChange?: typeof h.selection }) => {
+vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: (props: { onActiveTabChange?: typeof h.selection; onTabCreated?: typeof h.created }) => {
   h.selection = props.onActiveTabChange;
+  h.created = props.onTabCreated;
   useEffect(() => () => { h.onShellUnmount?.(); }, []);
   return <div>Plugin page</div>;
 } }));
@@ -30,7 +33,12 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({
 }));
 vi.mock('@/features/device-link/useDeviceLinkRemoteProjects', () => ({ useDeviceLinkRemoteProjects() {} }));
 vi.mock('@/cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered() {}, useGhostPanelsSync() {} }));
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { initGlobalListeners() {} } }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    initGlobalListeners() {},
+    syncActiveTurnsFromMain: h.syncActiveTurnsFromMain,
+  },
+}));
 vi.mock('@/hooks/useAppShortcut', () => ({ useAppShortcut() {} }));
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner() {} }));
 vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ setDisplayLocale() {} }) }));
@@ -40,7 +48,7 @@ vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost:
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
-import { ensureHydrated, getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
+import { addTab, ensureHydrated, getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   clearAllBrowserTabNavigations, consumeBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation,
@@ -244,6 +252,94 @@ it('applies a preview assignment to the hosted browser tab and queues a same-URL
   }
 });
 
+it('keeps live edits across a sibling transfer and repeated focus', async () => {
+  const sessionId = 'live-transfer-session';
+  const tabId = 'live-transfer-tab';
+  const otherId = 'live-transfer-sibling';
+  const original = 'http://localhost:8792/original';
+  const latest = 'http://localhost:8792/latest';
+  const tabs = [{ sessionId, tabId }, { sessionId, tabId: otherId }];
+  const assignment = {
+    windowId: 'popup', sessionId, tabs,
+    context: { workdir: null, remoteHostId: null },
+    handoff: { sessionId, activeTabId: otherId, persistable: false, tabs: [
+      { id: tabId, kind: 'web-browser', state: { url: original } },
+      { id: otherId, kind: 'web-browser', state: { url: original } },
+    ] },
+  } satisfies SidebarTabWindowAssignmentPayload;
+  let assign!: (payload: SidebarTabWindowAssignmentPayload) => void;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getAssignment: async () => ({
+        ...assignment,
+        tabs: [tabs[0]],
+        handoff: { ...assignment.handoff, tabs: assignment.handoff.tabs.slice(0, 1) },
+      }),
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  await act(async () => { await patchTabState(sessionId, tabId, () => ({ url: latest })); });
+  await act(async () => { assign(assignment); });
+  await act(async () => { assign({ ...assignment, revealTabId: otherId }); });
+  expect(getBucket(sessionId).tabs).toMatchObject([
+    { id: tabId, state: { url: latest } },
+    { id: otherId, state: { url: original } },
+  ]);
+});
+
+it('keeps the live edit before adoption echoes and imports a later external transfer of the same id', async () => {
+  const sessionId = 'adopt-session';
+  const original = { url: 'http://localhost:8792/original' };
+  const latest = { url: 'http://localhost:8792/latest' };
+  const external = { url: 'http://localhost:8792/external' };
+  const first = { id: 'a', kind: 'web-browser', state: original };
+  const created = { id: 'c', kind: 'web-browser', state: original };
+  const payload = (items: typeof first[]): SidebarTabWindowAssignmentPayload => ({
+    windowId: 'popup', sessionId, context: { workdir: null, remoteHostId: null },
+    tabs: items.map(item => ({ sessionId, tabId: item.id })),
+    handoff: { sessionId, activeTabId: items[0].id, persistable: false, tabs: items },
+  });
+  let assign!: (payload: SidebarTabWindowAssignmentPayload) => void;
+  const adoptTab = vi.fn(async () => true);
+  const subscribe = () => () => {};
+  let initial = payload([first]);
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getAssignment: async () => initial, adoptTab,
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+  const state = () => getBucket(sessionId).tabs.find(item => item.id === created.id)?.state;
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  await act(async () => {
+    await addTab(sessionId, 'web-browser', original, { memoryOnlyTabId: created.id });
+    h.created!(created.id);
+    await patchTabState(sessionId, created.id, () => latest);
+  });
+  expect(adoptTab).toHaveBeenCalledWith(expect.objectContaining({ snapshot: { sessionId, tab: created } }));
+  expect(state()).toEqual(latest);
+  initial = payload([first, created]);
+  await act(async () => { assign(initial); });
+  expect(state()).toEqual(latest);
+  await act(async () => { assign(payload([first])); });
+  await act(async () => { assign(payload([first, { ...created, state: external }])); });
+  expect(state()).toEqual(external);
+  cleanup();
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  expect(state()).toEqual(original);
+});
+
 it('drops work from the old host when a preview leaves and rejoins a multi-tab popout', async () => {
   const sessionId = 'preview-transfer-session';
   const tabId = 'preview-transfer-tab';
@@ -362,6 +458,182 @@ it('applies a forwarded preview after the moved-in tab has read its newer saved 
     expect(getBucket(sessionId).tabs.find((tab) => tab.id === tabId)?.state).toMatchObject({ url: cached });
   } finally {
     clearAllBrowserTabNavigations();
+    setDataOwnerGeneration(null, 0);
+  }
+});
+
+it('syncs active turns on mount and hide-to-show transitions in SidebarWindowLayout without double-syncing initial show', async () => {
+  h.syncActiveTurnsFromMain.mockClear();
+  let onVisibility: ((payload: { visible: boolean }) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    rightSidebarWindow: {
+      getContext: async () => null,
+      onContextChanged: subscribe,
+      onTabHandoff: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      onCommand: subscribe,
+      onVisibilityChanged: (listener: typeof onVisibility) => {
+        onVisibility = listener;
+        return () => {};
+      },
+    },
+  } as unknown as Window['electronAPI'];
+
+  await act(async () => { render(<SidebarWindowLayout />); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: false }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+});
+
+it('syncs active turns when SidebarTabWindowLayout receives an assignment or returns from hidden, not while idle as a spare', async () => {
+  h.syncActiveTurnsFromMain.mockClear();
+  let assign: ((payload: SidebarTabWindowAssignmentPayload) => void) | undefined;
+  let onVisibility: ((payload: { visible: boolean }) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getState: async () => ({}),
+      onStateChanged: subscribe,
+      focus: async () => {},
+      closeForTab: async () => {},
+      getAssignment: async () => null,
+      onAssigned: (listener: typeof assign) => {
+        assign = listener;
+        return () => {};
+      },
+      onVisibilityChanged: (listener: typeof onVisibility) => {
+        onVisibility = listener;
+        return () => {};
+      },
+      onLocaleChanged: subscribe,
+      onCloseRequested: subscribe,
+      onTeardown: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  expect(h.syncActiveTurnsFromMain).not.toHaveBeenCalled();
+
+  await act(async () => {
+    assign?.({
+      windowId: 'w-spare',
+      sessionId: null,
+      tabs: [{ tabId: 'legacy-panel', sessionId: null }],
+      context: { workdir: null, remoteHostId: null },
+      handoff: null,
+    });
+  });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: false }); });
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+});
+
+it('re-syncs active turns after initial data owner hydration in SidebarWindowLayout', async () => {
+  setDataOwnerGeneration(null, 0);
+  h.syncActiveTurnsFromMain.mockClear();
+  let onVisibility: ((payload: { visible: boolean }) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    rightSidebarWindow: {
+      getContext: async () => null,
+      onContextChanged: subscribe,
+      onTabHandoff: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      onCommand: subscribe,
+      onVisibilityChanged: (listener: typeof onVisibility) => {
+        onVisibility = listener;
+        return () => {};
+      },
+    },
+  } as unknown as Window['electronAPI'];
+
+  try {
+    await act(async () => { render(<SidebarWindowLayout />); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setDataOwnerGeneration('acct-1', 1); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: true }); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: false }); });
+    await act(async () => { setDataOwnerGeneration('acct-2', 2); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: true }); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(3);
+  } finally {
+    setDataOwnerGeneration(null, 0);
+  }
+});
+
+it('re-syncs active turns on data owner hydration only after SidebarTabWindowLayout is assigned', async () => {
+  setDataOwnerGeneration(null, 0);
+  h.syncActiveTurnsFromMain.mockClear();
+  let assign: ((payload: SidebarTabWindowAssignmentPayload) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getState: async () => ({}),
+      onStateChanged: subscribe,
+      focus: async () => {},
+      closeForTab: async () => {},
+      getAssignment: async () => null,
+      onAssigned: (listener: typeof assign) => {
+        assign = listener;
+        return () => {};
+      },
+      onVisibilityChanged: subscribe,
+      onLocaleChanged: subscribe,
+      onCloseRequested: subscribe,
+      onTeardown: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+
+  try {
+    await act(async () => { render(<SidebarTabWindowLayout />); });
+    await act(async () => { setDataOwnerGeneration('acct-spare', 1); });
+    expect(h.syncActiveTurnsFromMain).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration(null, 0);
+    await act(async () => {
+      assign?.({
+        windowId: 'w-assigned',
+        sessionId: null,
+        tabs: [{ tabId: 'legacy-panel', sessionId: null }],
+        context: { workdir: null, remoteHostId: null },
+        handoff: null,
+      });
+    });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setDataOwnerGeneration('acct-hydrated', 2); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+  } finally {
     setDataOwnerGeneration(null, 0);
   }
 });

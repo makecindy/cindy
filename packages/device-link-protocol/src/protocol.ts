@@ -2,6 +2,8 @@ export const PROTOCOL_VERSION = 1;
 
 export * from './sharedTask.js';
 export * from './providerShare.js';
+export const DEVICE_SHARE_RELAY_CAPABILITY = 'device-share-v1';
+export const DEVICE_SHARE_CHANNEL = 'device-share:request:v1';
 
 export const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 
@@ -31,6 +33,7 @@ export interface Envelope {
   dst?: string;
   sharedTask?: import('./sharedTask.js').SharedTaskScope;
   providerShare?: import('./providerShare.js').ProviderShareScope;
+  deviceShare?: import('./providerShare.js').ProviderShareScope;
   payload?: unknown;
 }
 
@@ -97,6 +100,7 @@ export const NOTIFY_AVATAR_JPEG_MAX_LENGTH = 2048;
 
 export interface NotifySender {
   id: string;
+  avatarKey?: string;
   avatar?: { kind: 'jpeg' | 'symbol' | 'preset'; value: string };
 }
 

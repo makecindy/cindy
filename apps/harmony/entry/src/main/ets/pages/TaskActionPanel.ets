@@ -20,6 +20,7 @@ export struct TaskActionPanel {
   @Prop running:boolean = false;
   @State private queueId:string = '';
   @State private queueText:string = '';
+  @State private queueFiles:TaskOption[] = [];
   @Prop directory: string = '';
   openFiles: () => void = () => {};
   @State private reset?: ResetOffer = undefined;
@@ -29,6 +30,7 @@ export struct TaskActionPanel {
   @State private manageTags: boolean = false;
   openUrl: (url:string) => Promise<void> = async () => {};
   close: () => void = () => {};
+  failed: (message:string) => void = () => {};
   @State private busy: boolean = false;
   @State private failure: string = '';
   @State private loadFailed: boolean = false;
@@ -129,15 +131,26 @@ export struct TaskActionPanel {
     try { await action(); } catch (err) { if (generation === this.generation) this.failure = (err as Error).message; }
     finally { if (generation === this.generation) this.busy = false; }
   }
+  private respond(action: () => Promise<void>): void {
+    const generation = this.generation, session = this.session;
+    this.failure = '';
+    action().catch((error: Error) => {
+      if (generation === this.generation) this.failure = error.message;
+      else if (session?.active()) this.failed(error.message);
+    });
+  }
   private async finish(action: () => Promise<void>): Promise<void> {
     const generation = this.generation;
     await action();
     if (generation === this.generation) this.close();
   }
-  private confirm(message: Resource, action: () => Promise<void>): void {
+  private confirm(message: Resource, action: () => Promise<void>, immediate: boolean = false): void {
     const generation = this.generation;
     this.getUIContext().showAlertDialog({ message, primaryButton:{ value:$r('app.string.cancel'), action:() => {} },
-      secondaryButton:{ value:$r('app.string.session_review_action'), action:() => { if (generation === this.generation) this.run(action); } } });
+      secondaryButton:{ value:$r('app.string.session_review_action'), action:() => {
+        if (generation !== this.generation) return;
+        if (immediate) this.respond(action); else this.run(action);
+      } } });
   }
   private move(path: string): void {
     this.confirm($r('app.string.session_move_confirm'),async () => { await this.session!.move(path); this.close(); });
@@ -271,11 +284,22 @@ export struct TaskActionPanel {
       this.valueRow($r('app.string.goal_tokens'),this.goal!.tokens.toLocaleString() + (this.goal!.budgetTokens ? ' / '+this.goal!.budgetTokens.toLocaleString() : ''))
       if (this.goal!.reason && this.goal!.reason !== 'model service at capacity') { Text(this.goal!.reason === 'tool_use_loop_detected' ? $r('app.string.goal_tool_loop') : this.goal!.reason).fontColor($r('app.color.muted')) }
       if (['active','paused','blocked','usageLimited'].includes(this.goal!.state)) {
-        PillAction({label:this.goal!.state === 'active' ? $r('app.string.pause') : $r('app.string.goal_resume'),onTap:() => this.run(async () => {
-          this.goal = await this.session!.goal(this.goal!.state === 'active' ? 'pause':'resume','');
-        })})
+        PillAction({label:this.goal!.state === 'active' ? $r('app.string.pause') : $r('app.string.goal_resume'),onTap:() => this.changeGoal(this.goal!.state === 'active' ? 'pause':'resume')})
       }
-      PillAction({label:$r('app.string.session_clear_goal'),onTap:() => this.confirm($r('app.string.session_clear_goal'),async () => { this.goal = await this.session!.goal('clear',''); this.name = ''; })})
+      PillAction({label:$r('app.string.session_clear_goal'),onTap:() => this.confirm($r('app.string.session_clear_goal'),async () => this.applyGoal('clear'))})
+    }
+  }
+  private changeGoal(action:string):void { this.run(() => this.applyGoal(action)); }
+  private async applyGoal(action:string):Promise<void> {
+    const before = this.goal!, generation = this.generation;
+    this.goal = this.session!.goalAfter(before,action);
+    if (action === 'clear') this.name = '';
+    try {
+      const goal = await this.session!.goal(action,'');
+      if (generation === this.generation) this.goal = goal;
+    } catch (error) {
+      if (generation === this.generation) this.goal = before;
+      throw error as Error;
     }
   }
   private async managePr(action:string,value:string = ''):Promise<void> {
@@ -319,9 +343,23 @@ export struct TaskActionPanel {
     ForEach(this.queued,(row:QueuedRow,i:number) => {
       Column({space:4}) {
         if (this.queueId === row.id) {
+          ForEach(this.queueFiles, (file: TaskOption, index: number) => {
+            Row({ space: 8 }) {
+              Text(file.title).fontSize(14*this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+                .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+              IconAction({ icon:$r('sys.symbol.xmark'), label:$r('app.string.remove'), controlId:'remove-queue-file-'+index,
+                available:!this.busy, onTap:()=>this.run(async()=>{ this.queueFiles=this.session!.changeQueueFile(index); }) })
+            }.width('100%')
+          }, (file:TaskOption)=>file.id+file.title)
+          Row({space:8}) {
+            PillAction({ label:$r('app.string.album'), available:!this.busy && this.queueFiles.length<20,
+              onTap:()=>this.run(async()=>{ this.queueFiles=await this.session!.addQueueFiles('image'); }) })
+            PillAction({ label:$r('app.string.add_file'), available:!this.busy && this.queueFiles.length<20,
+              onTap:()=>this.run(async()=>{ this.queueFiles=await this.session!.addQueueFiles('file'); }) })
+          }
           TextArea({text:this.queueText}).id('queue-editor').onChange((v:string) => { this.queueText = v; })
           Row({space:8}) {
-            PillAction({label:$r('app.string.save'),prominent:true,onTap:() => this.run(async () => {
+            PillAction({label:$r('app.string.save'),prominent:true,available:!this.busy && (!!this.queueText.trim() || !!this.queueFiles.length),onTap:() => this.run(async () => {
               await this.session!.saveQueue(row.id,this.queueText); this.queueId = '';
             })}).id('queue-save')
             PillAction({label:$r('app.string.cancel'),onTap:() => this.run(async () => { await this.session!.endQueueEdit(); this.queueId = ''; })})
@@ -332,11 +370,11 @@ export struct TaskActionPanel {
           if (!this.queueId) {
             Flex({wrap:FlexWrap.Wrap}) {
               IconAction({icon:$r('sys.symbol.square_and_pencil'),label:$r('app.string.message_edit'),available:row.edit,controlId:'queue-edit-'+i,onTap:() => this.run(async () => {
-                const text = await this.session!.editQueue(row.id); this.queueId = row.id; this.queueText = text;
+                const text = await this.session!.editQueue(row.id); this.queueId = row.id; this.queueText = text; this.queueFiles = this.session!.queueFiles();
               })})
               IconAction({icon:$r('sys.symbol.arrow_up'),label:$r('app.string.move_up'),available:row.up,controlId:'queue-up-'+i,onTap:() => this.queueAction(row.id,'up')})
               IconAction({icon:$r('sys.symbol.arrow_down'),label:$r('app.string.move_down'),available:row.down,controlId:'queue-down-'+i,onTap:() => this.queueAction(row.id,'down')})
-              IconAction({icon:$r('sys.symbol.xmark'),label:$r('app.string.queue_remove'),available:row.remove,controlId:'queue-remove-'+i,onTap:() => this.confirm($r('app.string.queue_remove'),async () => { await this.session!.moveQueue(row.id,'remove'); })})
+              IconAction({icon:$r('sys.symbol.xmark'),label:$r('app.string.queue_remove'),available:row.remove,controlId:'queue-remove-'+i,onTap:() => this.confirm($r('app.string.queue_remove'),async () => { await this.session!.moveQueue(row.id,'remove'); },true)})
               if (this.running) { PillAction({label:$r('app.string.queue_steer'),available:row.steer,onTap:() => this.queueAction(row.id,'steer')}).id('queue-steer-'+i) }
             }
           }
@@ -350,9 +388,10 @@ export struct TaskActionPanel {
     }
   }
   private queueAction(id:string,action:string):void {
-    this.run(async () => {
+    const generation = this.generation;
+    this.respond(async () => {
       const pending = await this.session!.moveQueue(id,action);
-      if (pending && action === 'steer') this.getUIContext().getPromptAction().showToast({message:$r('app.string.queue_kept')});
+      if (pending && generation === this.generation && action === 'steer') this.getUIContext().getPromptAction().showToast({message:$r('app.string.queue_kept')});
     });
   }
   private async chooseWorkerDevice(device:string):Promise<void> {

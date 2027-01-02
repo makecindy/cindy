@@ -15,7 +15,8 @@ import {
 } from "./peerFileRegistry";
 import { videoPreviewForRoute, videoPreviewForStalledStart } from './peerVideoQuality';
 import { exportAbsoluteMediaFile } from './absoluteMediaExport';
-import { isTransientRemoteError, withTransientRemoteRetry } from "./remoteRetry";
+import { isPeerAppNotRunningError } from "@cindy/maker-shared/device-link-contract";
+import { APP_NOT_RUNNING_MAX_RETRIES, isTransientRemoteError, withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
 import {
@@ -35,7 +36,14 @@ import {
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
 import type { QueueMoveAnchor } from "@cindy/maker-shared/queue";
 import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
-import { cancelSessionStart, goalStartId, isInputHeldByHost, trackSessionStart } from "@/session/sessionStarting";
+import {
+  cancelSessionStart,
+  goalStartId,
+  isInputHeldByHost,
+  trackSessionStart,
+  type GoalStartMeta,
+  type SessionStartMeta,
+} from "@/session/sessionStarting";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -115,6 +123,7 @@ import {
 import type { RewindPreviewPayload } from "@/session/rewindPreview";
 import { mobileProviderPickerListArgs } from "./deviceProvidersCache";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
+import { VideoPrefetchDeferred } from "@/session/videoPrefetch";
 import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
 import type {
   MobileRemoteMediaFetchOptions,
@@ -573,7 +582,7 @@ export interface MobileMakerTransport {
     model: string,
     providerId?: string,
     selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
-  ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
+  ): Promise<{ deferred?: boolean; superseded?: boolean; effectiveEffort?: string } | undefined>;
   switchSessionAgent(
     sessionId: string,
     targetAgentKind: MobileAgentKind | "acp",
@@ -654,7 +663,7 @@ export interface MobileMakerTransport {
   };
   listAgentCommands(
     agentKind: MobileAgentKind,
-    opts?: { sessionId?: string },
+    opts?: { sessionId?: string; forceReload?: boolean },
   ): Promise<MobileAgentCommandListResult>;
   listDesktopCommands(): Promise<MobileDesktopCommandListResult>;
   learnStart(req: MobileLearnStartRequest): Promise<{ runId: string }>;
@@ -1118,14 +1127,16 @@ export function createMobileMakerTransport({
         return false;
       }
     };
+    let requestedVideoStart = false;
     const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail, cacheValidation = false) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       const mediaStart = prepareOnly && metadataOnly && !cacheValidation && !peerPreview && !thumbnail && !isScopedPeer(deviceId)
         && peerStreamTransport(deviceId)
-        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache && !opts.revalidate ? 'image' : undefined
+        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache && (!opts.revalidate || opts.originalCacheMiss) ? 'image' : undefined
         : undefined;
+      if (mediaStart === 'video') requestedVideoStart = true;
       const inlineOriginal = mediaStart === 'image' && !isSharedTaskPeer(deviceId) && peerStreamPath(deviceId) === 'relay';
       const playbackPreview = mediaStart === 'video' ? resolvePlaybackPreview() : undefined;
       return call<DeviceFileResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
@@ -1188,6 +1199,7 @@ export function createMobileMakerTransport({
           return value;
         },
         (error: unknown) => {
+          if (error instanceof VideoPrefetchDeferred) throw error;
           mobileDebugLog("warn", "files", `remote read ${name} failed`, {
             trace,
             ms: Date.now() - startedAt,
@@ -1236,7 +1248,10 @@ export function createMobileMakerTransport({
         if (!copy) throw error;
         if (!linkMayReturn()) return copy;
         try {
-          const prepared = await withTransientRemoteRetry(prepare, { maxAttempts: 3, shouldRetry: linkMayReturn });
+          const prepared = await withTransientRemoteRetry(prepare, {
+            maxAttempts: isPeerAppNotRunningError(error) ? APP_NOT_RUNNING_MAX_RETRIES : 3,
+            shouldRetry: linkMayReturn,
+          });
           discard(copy);
           return prepared;
         } catch (retryError) {
@@ -1324,8 +1339,11 @@ export function createMobileMakerTransport({
                 ? fetch(true, true, false, validate)
                 : fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, validate), describeResult);
             const metadata = await prepare(cacheValidation || !!hit);
-            if (hit && metadata.transferRequired && (metadata.version !== hit.version || metadata.size !== hit.size) &&
-              peerStreamTransport(deviceId)) return prepare(false);
+            const staleVideo = hit && (metadata.version !== hit.version || metadata.size !== hit.size);
+            const lateStream = !hit && !cacheValidation && opts?.playback && !requestedVideoStart
+              && !peerPreview && !isScopedPeer(deviceId) && metadata.mimeType.startsWith('video/')
+              && metadata.playbackBase64 === undefined;
+            if (metadata.transferRequired && (staleVideo || lateStream) && peerStreamTransport(deviceId)) return prepare(false);
             return metadata;
           }),
           peer: (metadata) =>
@@ -1355,6 +1373,7 @@ export function createMobileMakerTransport({
                       () => fileIsCurrent() && !opts?.signal?.aborted) ?? null)
                     .catch(() => null),
           fallback: (prepared) => {
+            if (opts?.playback && opts.videoUploadRequested?.() === false) throw new VideoPrefetchDeferred();
             if (!fallback || isSharedTaskPeer(deviceId)) {
               try { opts?.onProgress?.(0, 0); } catch { }
             }
@@ -1523,7 +1542,7 @@ export function createMobileMakerTransport({
           ? [sessionId, model, providerId]
           : [sessionId, model];
       const result = await call<
-        { deferred?: boolean; superseded?: boolean } | undefined
+        { deferred?: boolean; superseded?: boolean; effectiveEffort?: string } | undefined
       >("maker:set-model", wireArgs);
       if (
         result !== null &&
@@ -1762,8 +1781,17 @@ export function createMobileMakerTransport({
     markSessionUnread: (sessionId) =>
       call("notification:mark-session-unread", [sessionId]),
     goal: {
-      set: (input) => trackSessionStart(input.sessionId, goalStartId(input.sessionId),
-        () => call("maker:goal:set", [input]), () => false),
+      set: (input) => {
+        const goal: GoalStartMeta = { objective: input.objective.trim() };
+        if (input.limits) {
+          if (input.limits.maxTurns !== undefined) goal.maxTurns = input.limits.maxTurns;
+          if (input.limits.noProgressLimit !== undefined) goal.noProgressLimit = input.limits.noProgressLimit;
+          if (input.limits.budgetTokens !== undefined) goal.budgetTokens = input.limits.budgetTokens;
+        }
+        const meta: SessionStartMeta = { deviceId, goal };
+        return trackSessionStart(input.sessionId, goalStartId(input.sessionId),
+          () => call("maker:goal:set", [input]), () => false, meta);
+      },
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),
       getStatus: (sessionId) => call("maker:goal:get-status", [sessionId]),
       pause: (sessionId) => call("maker:goal:pause", [sessionId]),

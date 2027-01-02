@@ -684,6 +684,21 @@ describe('mobile file open-with native boundary contracts', () => {
     expect(swift).toContain('app.endBackgroundTask(activeTaskId)');
     expect(swift).toContain('CindyIncomingShareUpdateBridge.shared.notifyUpdated()');
     expect(swift).toContain('IncomingShareOpenFileIntake.importFile(');
+    expect(swift).toContain('Function("cancelPendingImports")');
+    expect(swift).toContain('IncomingShareOpenFileGate.shared.invalidatePending()');
+    expect(swift).toContain('IncomingShareOpenFileGate.shared.begin');
+    expect(swift).toContain('try checkImportCancellation()');
+    expect(swift).toContain('_ = try? storage.clear(snapshot)');
+    const beginIndex = swift.indexOf('IncomingShareOpenFileGate.shared.begin');
+    expect(beginIndex).toBeGreaterThan(-1);
+    expect(beginIndex).toBeLessThan(swift.indexOf('containerURL(forSecurityApplicationGroupIdentifier: group)', beginIndex));
+    expect(beginIndex).toBeLessThan(swift.indexOf('url.startAccessingSecurityScopedResource()', beginIndex));
+
+    const lifecycle = readFileSync(
+      resolve(process.cwd(), 'src/session/mobileColdStartLifecycle.ts'),
+      'utf8',
+    );
+    expect(lifecycle).toContain('installIncomingShareStartupAccountGuard()');
 
     const activity = readFileSync(
       resolve(
@@ -694,6 +709,30 @@ describe('mobile file open-with native boundary contracts', () => {
     );
     expect(activity).toContain('IncomingShareIntake.isOwnContentAuthority(');
     expect(activity).toContain('!fileTarget.isFile');
+  });
+});
+
+describe('android save-as native boundary contracts', () => {
+  it('passes the resolved MIME type and sanitized title from the native save entry to the document picker', () => {
+    const module = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-incoming-share/android/src/main/java/app/cindy/incomingshare/CindyIncomingShareModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const saveStart = module.indexOf('AsyncFunction("saveFileAs")');
+    const resultStart = module.indexOf('OnActivityResult', saveStart);
+    expect(saveStart).toBeGreaterThan(-1);
+    expect(resultStart).toBeGreaterThan(saveStart);
+    const saveEntry = module.slice(saveStart, resultStart);
+    expect(saveEntry).toMatch(
+      /FileSaveSupport\.resolveSaveRequest\(mimeType, fileName\)\s*\{\s*extension\s*->\s*MimeTypeMap\.getSingleton\(\)\.getMimeTypeFromExtension\(extension\)\s*\}/,
+    );
+    expect(saveEntry).toMatch(/type\s*=\s*request\.mimeType/);
+    expect(saveEntry).toMatch(/putExtra\(Intent\.EXTRA_TITLE,\s*request\.title\)/);
+    expect(saveEntry).not.toMatch(/type\s*=\s*FileSaveSupport\.normalizeMimeType\(/);
+    expect(saveEntry).not.toMatch(/putExtra\(Intent\.EXTRA_TITLE,\s*FileSaveSupport\.normalizeFileName\(/);
   });
 });
 

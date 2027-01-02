@@ -358,13 +358,21 @@ export function GroupThreadTabBody({
     }
   }, [ctx, group?.members, group?.threads, resolvedRoot, rootSummary, state.rootId, state.title, t]);
 
-  const focus = useMemo(
-    () =>
-      state.focusMessageId && state.focusNonce
-        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce }
-        : null,
-    [state.focusMessageId, state.focusNonce, state.focusMentionNonce],
-  );
+  const [locatedInPanel, setLocatedInPanel] = useState<number>();
+  const { focusMessageId, focusNonce, focusMentionNonce, consumedFocusNonce } = state;
+  const focus = useMemo(() => {
+    if (!focusMessageId || !focusNonce) return null;
+    if (consumedFocusNonce === focusNonce && locatedInPanel !== focusNonce) return null;
+    return {
+      messageId: focusMessageId,
+      nonce: focusNonce,
+      personalMention: focusMentionNonce === focusNonce,
+      onLocated: () => {
+        setLocatedInPanel(focusNonce);
+        ctx.patchState({ consumedFocusNonce: focusNonce });
+      },
+    };
+  }, [ctx, locatedInPanel, focusMessageId, focusNonce, focusMentionNonce, consumedFocusNonce]);
 
   if (!groupId || !state.rootId) {
     return (
