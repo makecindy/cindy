@@ -254,6 +254,28 @@ describe('push notification realm routing', () => {
 
     controller.dispose();
     forcedController.dispose();
+
+    const retryWritten: number[] = [];
+    let releaseFailed!: () => void;
+    const retryController = createTaskBadgeSync(
+      () => 4,
+      () => true,
+      async (next) => {
+        retryWritten.push(next);
+        if (retryWritten.length === 1) {
+          await new Promise<void>(resolve => { releaseFailed = resolve; });
+          return false;
+        }
+        return true;
+      },
+    );
+    const firstAttempt = retryController.sync();
+    await vi.waitFor(() => expect(releaseFailed).toBeTypeOf('function'), { interval: 1 });
+    const coalescedRetry = retryController.sync();
+    releaseFailed();
+    await Promise.all([firstAttempt, coalescedRetry]);
+    expect(retryWritten).toEqual([4, 4]);
+    retryController.dispose();
   });
 
   it('does not restore an old account count after sign-out during a native write', async () => {
