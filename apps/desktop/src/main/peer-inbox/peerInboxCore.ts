@@ -520,6 +520,12 @@ export function createPeerInbox(ports: PeerInboxPorts) {
                 scheduleImmediateRetryAt(retryAt);
               }
             }
+          } else if (!isScheduledCandidate && !claimAttempt.invalidated) {
+            immediateClaimAttempts.set(message.id, {
+              attempts: MAX_CLAIM_RETRY_ATTEMPTS + 1,
+              requestedAt,
+              retryAt: Number.POSITIVE_INFINITY,
+            });
           }
           return false;
         })

@@ -1036,4 +1036,38 @@ describe('Cindy message inbox', () => {
     expect(retryable.posted('/claim')).toHaveLength(2);
     retryable.inbox.dispose();
   });
+
+  it('does not re-claim a non-retryable immediate message while another immediate message retries', async () => {
+    let allowB = false;
+    const h = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path === `/inbox/messages/${msgA.id}/claim`) throw new PeerInboxError('UPSTREAM', 503);
+        if (path === `/inbox/messages/${msgB.id}/claim` && !allowB) throw new PeerInboxError('INBOX_UNAVAILABLE', 403);
+      },
+    });
+    const msgA = h.add(LIN, 'transient 503');
+    const msgB = h.add(LIN, 'non-retryable 403');
+    h.inbox.start();
+    await vi.waitFor(() => {
+      expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(1);
+      expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(1);
+    });
+
+    for (const [index, delay] of [60_000, 120_000, 240_000, 480_000].entries()) {
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(index + 2));
+      await h.inbox.sync();
+    }
+
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+    expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(1);
+
+    allowB = true;
+    await h.inbox.act({ kind: 'handle', messageId: msgB.id });
+    expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(2);
+    expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: msgB.id }));
+    h.inbox.dispose();
+  });
 });
