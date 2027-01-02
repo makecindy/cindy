@@ -15,7 +15,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { runEmbeddedMemberLoopback } from './embeddedMemberLoopback.js';
 
-const profile = vi.hoisted(() => ({ dir: '', prompt: vi.fn() }));
+const profile = vi.hoisted(() => ({ dir: '', prompt: vi.fn(), lanControlOn: vi.fn(), lanControlOff: vi.fn() }));
 vi.mock('electron', () => ({
   app: { getPath: () => profile.dir, getAppPath: () => profile.dir, getVersion: () => 'test' },
   dialog: { showErrorBox: profile.prompt },
@@ -24,7 +24,8 @@ vi.mock('electron', () => ({
   powerSaveBlocker: { start: () => 0, stop: () => {}, isStarted: () => false },
 }));
 vi.mock('../../local-network/index.js', () => ({
-  noteLocalNetworkControlEnabled: vi.fn(), noteLocalNetworkRelayOnlyPeers: vi.fn(), onLocalNetworkGranted: () => () => {},
+  noteLocalNetworkControlEnabled: profile.lanControlOn, noteLocalNetworkControlDisabled: profile.lanControlOff,
+  noteLocalNetworkRelayOnlyPeers: vi.fn(), onLocalNetworkGranted: () => () => {},
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), trace: vi.fn() }) }));
 
@@ -383,3 +384,15 @@ it('serializes overlapping policy saves so a newer revoke never reuses an older 
     rmSync(profile.dir, { recursive: true, force: true });
   }
 }, 20000);
+
+it('tells the local network reminder when remote control is switched off', async () => {
+  profile.dir = mkdtempSync(path.join(tmpdir(), 'member-lan-'));
+  try {
+    const { setRemoteControlEnabled } = await import('../index.js');
+    profile.lanControlOn.mockClear();
+    profile.lanControlOff.mockClear();
+    await setRemoteControlEnabled(false);
+    expect(profile.lanControlOff).toHaveBeenCalledTimes(1);
+    expect(profile.lanControlOn).not.toHaveBeenCalled();
+  } finally { rmSync(profile.dir, { recursive: true, force: true }); }
+}, 30000);

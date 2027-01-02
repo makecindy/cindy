@@ -367,7 +367,7 @@ import {
   requiresSessionLink,
   type AcceptedRemoteHandshake,
 } from './linkRecovery';
-import { noteLocalNetworkControlEnabled, noteLocalNetworkRelayOnlyPeers, onLocalNetworkGranted } from '../local-network/index.js';
+import { noteLocalNetworkControlDisabled, noteLocalNetworkControlEnabled, noteLocalNetworkRelayOnlyPeers, onLocalNetworkGranted } from '../local-network/index.js';
 import { invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import {
   createResponsivenessTracker,
@@ -3397,6 +3397,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
       taskActivityShareChanged?.();
       log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
       if (enabled) noteLocalNetworkControlEnabled();
+      else noteLocalNetworkControlDisabled();
     },
   );
 }
