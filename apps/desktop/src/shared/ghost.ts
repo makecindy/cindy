@@ -1117,6 +1117,7 @@ export interface InstalledGhost {
   approvedComposerPet?: string;
   approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
+  approvedSelfUpdate?: string;
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
   dir: string;
@@ -2129,6 +2130,12 @@ function withoutUnapprovedAutoTools(installed: InstalledGhost): GhostManifest['t
   });
 }
 
+export function approvedGhostSelfUpdateRepository(installed: InstalledGhost): string | undefined {
+  const repository = getGhostSelfUpdateRepository(installed.manifest);
+  return repository !== undefined && installed.approval.state === 'approved' && installed.approvedSelfUpdate === repository
+    ? repository : undefined;
+}
+
 export function diffInstalledGhostPermissionItems(
   installed: InstalledGhost,
   next: GhostManifest,
@@ -2149,6 +2156,7 @@ export function diffInstalledGhostPermissionItems(
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
         ? { extensions: installed.approvedFileOpenerExtensions } : undefined,
+      selfUpdate: approvedGhostSelfUpdateRepository(installed) ? installed.manifest.selfUpdate : undefined,
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };

@@ -10,7 +10,7 @@ import {
   readBoundedFileNoFollowSyncWithStat,
   type BoundedFileRead,
 } from '../utils/readBoundedFile.js';
-import { composerPetApproval, getPluginHostUi, isValidPluginNamespace, isValidPluginResourceId, messageActionApproval } from '@cindy/plugin-protocol';
+import { composerPetApproval, getGhostSelfUpdateRepository, getPluginHostUi, isValidPluginNamespace, isValidPluginResourceId, messageActionApproval } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 
 import {
@@ -215,6 +215,7 @@ export interface GhostInstallReceipt {
   approvedComposerPet?: string;
   approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
+  approvedSelfUpdate?: string;
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
   id: string;
@@ -1317,6 +1318,10 @@ function approvedComposerPetField(raw: unknown, manifest: GhostManifest) {
   return typeof raw === 'string' && raw === composerPetApproval(getPluginHostUi(manifest)) ? { approvedComposerPet: raw } : {};
 }
 
+function approvedSelfUpdateField(raw: unknown, manifest: GhostManifest) {
+  return typeof raw === 'string' && raw === getGhostSelfUpdateRepository(manifest) ? { approvedSelfUpdate: raw } : {};
+}
+
 export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostManifest): {
   approvedFileOpenerExtensions?: string[];
 } {
@@ -1344,6 +1349,7 @@ export function createGhostInstallReceipt(input: {
   approvedComposerPet?: string;
   approvedMessageActions?: string;
   approvedFileOpenerExtensions?: readonly string[];
+  approvedSelfUpdate?: string;
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -1403,6 +1409,7 @@ export function createGhostInstallReceipt(input: {
     ...approvedComposerPetField(input.approvedComposerPet, input.manifest),
     ...approvedMessageActionsField(input.approvedMessageActions, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
+    ...approvedSelfUpdateField(input.approvedSelfUpdate, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
     ...(input.iconDataUrl ? { iconDataUrl: input.iconDataUrl } : {}),
@@ -1629,6 +1636,7 @@ function validateReceipt(
       ...approvedComposerPetField(value.approvedComposerPet, manifestResult.manifest),
       ...approvedMessageActionsField(value.approvedMessageActions, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
+      ...approvedSelfUpdateField(value.approvedSelfUpdate, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),
       ...(typeof value.iconDataUrl === 'string' ? { iconDataUrl: value.iconDataUrl } : {}),

@@ -112,7 +112,7 @@ const installedGhostFields = {
   observeCapabilityApproved: 'optional', companionsCapabilityApproved: 'optional',
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
-  approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
+  approvedFileOpenerExtensions: 'optional', approvedSelfUpdate: 'optional', checksCapabilityApproved: 'optional',
 } as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions' | 'oauthReauthorizationSuggested'>>;
 const marketInstallResultFields = {
   'plugin-market:install': {

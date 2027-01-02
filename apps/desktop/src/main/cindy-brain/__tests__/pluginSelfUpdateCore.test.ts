@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GithubPluginRelease, GithubPluginReleaseCheck } from '../../../shared/githubPluginRelease';
 import { currentPluginInteractionGuard, leavePluginInteraction, runPluginInteraction } from '../pluginInteractionCommandsCore';
-import { PLUGIN_SELF_UPDATE_INTERVAL_MS, createPluginSelfUpdate, type PluginSelfUpdatePorts } from '../pluginSelfUpdateCore';
+import type { InstalledGhost } from '../../../shared/ghost';
+import { PLUGIN_SELF_UPDATE_INTERVAL_MS, createPluginSelfUpdate, pluginSelfUpdateTarget, type PluginSelfUpdatePorts } from '../pluginSelfUpdateCore';
 
 const release: GithubPluginRelease = { version: '1.1.0', assetId: 7, sha256: 'a'.repeat(64), size: 10, prerelease: false };
 const available: GithubPluginReleaseCheck = { status: 'available', release };
@@ -23,6 +24,25 @@ function setup(overrides: Partial<Ports> = {}) {
   };
   return { ports, update: createPluginSelfUpdate(ports) };
 }
+
+describe('plugin self-update eligibility', () => {
+  const ghost: InstalledGhost = {
+    manifest: { schemaVersion: 3, id: 'one', name: 'One', version: '1.0.0', kind: 'chip', entry: 'main.js', minCindyVersion: '0.1.180',
+      settingsHtml: 'settings.html', githubRelease: 'Example/Plugin', selfUpdate: true },
+    dir: '/plugins/_ns/local/one', enabled: true, namespace: 'local', namespaceState: 'confirmed',
+    approval: { state: 'approved', revision: 'r1' }, approvedSelfUpdate: 'example/plugin',
+  };
+
+  it('needs the approved repository on a confirmed local installation', () => {
+    expect(pluginSelfUpdateTarget(ghost)).toMatchObject({ repository: 'example/plugin', version: '1.0.0' });
+    const { approvedSelfUpdate: _grant, ...withoutGrant } = ghost;
+    for (const other of [null, withoutGrant, { ...ghost, approvedSelfUpdate: 'other/plugin' }, { ...ghost, enabled: false },
+      { ...ghost, namespace: 'acme' }, { ...ghost, namespaceState: 'pending' as const },
+      { ...ghost, approval: { state: 'legacy-unapproved' as const } }]) {
+      expect(pluginSelfUpdateTarget(other)).toBeNull();
+    }
+  });
+});
 
 describe('plugin self-update', () => {
   it('answers before the installation replaces the plugin that asked', async () => {

@@ -62,7 +62,7 @@ if (!organizationId) {
 
 ### Self-update
 
-A locally installed plugin that declares `githubRelease` and `"selfUpdate": true` can ask Cindy to update it, for example after finishing its own work. The declaration is listed with the other permissions, so adding it to an installed plugin asks the user once. Cindy uses the same release check, asset digest and installation steps as the update button in the plugin settings.
+A locally installed plugin that declares `githubRelease` and `"selfUpdate": true` can ask Cindy to update it, for example after finishing its own work. The declaration is listed with the other permissions. `plugin.selfUpdate` stays `false` until the user has seen and confirmed it on that computer; approvals made from another device, and packages approved by an older Cindy that did not show it, do not count. The next update the user starts in the plugin settings asks for it, and everything else keeps working meanwhile. Cindy uses the same release check, asset digest and installation steps as the update button in the plugin settings.
 
 ```js
 const { features } = await cindy.host.capabilities();
