@@ -24,8 +24,14 @@ function setup(seed: HomeDisplayOrder | null = null) {
   let result: HomeSection[] = [];
   let input = { collapsedGroups: [] as string[], sections: projects('a', 'b'), scope: 'all', revision: 0, ready: true, settled: false, visible: true,
     session: new HomeViewSession(), seed, onCommit: vi.fn() };
-  function View() { result = useStableHomeSections(input); return null; }
-  const render = (patch: Partial<typeof input> = {}) => { input = { ...input, ...patch }; act(() => root.render(<View />)); };
+  function View({ paneWidth }: { paneWidth: number }) {
+    result = useStableHomeSections(input);
+    return <output data-pane-width={paneWidth} />;
+  }
+  const render = (patch: Partial<typeof input> = {}, paneWidth = 360) => {
+    input = { ...input, ...patch };
+    act(() => root.render(<View paneWidth={paneWidth} />));
+  };
   const remount = () => {
     act(() => root.unmount());
     root = createRoot(node);
@@ -138,6 +144,44 @@ describe('Home display order during incremental loading', () => {
     expect(displayed()).toEqual([pinned.key, mac.key, laptop.key]);
     app.render({ revision: 1 });
     expect(displayed()).toEqual([pinned.key, laptop.key, mac.key]);
+  });
+
+  it('does not visit every task key again when only the sidebar width changes', () => {
+    const app = setup();
+    const original = projects('a', 'b')[0];
+    let reads = 0;
+    const data = Array.from({ length: 500 }, (_, index) => ({
+      ...original.data[0], get key() { reads++; return `row:${index}`; },
+    }));
+    const sections = [{ ...original, data }];
+    app.render({ sections }, 360);
+    app.render({}, 360);
+    const persisted = app.input().session.read<HomeDisplayOrder | null>('displayOrder', null);
+    const result = app.result();
+    const commits = app.input().onCommit.mock.calls.length;
+    reads = 0;
+    for (const width of [240, 320, 400, 700, 320, 240]) app.render({}, width);
+    expect(reads).toBe(0);
+    expect(app.result()).toBe(result);
+    expect(app.input().session.read('displayOrder', null)).toBe(persisted);
+    expect(app.input().onCommit).toHaveBeenCalledTimes(commits);
+  });
+
+  it('repairs external order changes even when the same sections stay mounted across a resize', () => {
+    const app = setup();
+    const session = app.input().session;
+    const contentKeys = app.keys();
+    app.input().onCommit.mockClear();
+    session.write('displayOrder', { scope: 'all', keys: ['old-project'] });
+    app.render({}, 290);
+    expect(session.read('displayOrder', null)).toEqual({ scope: 'all', keys: contentKeys });
+    expect(app.input().onCommit).toHaveBeenCalledOnce();
+
+    const persisted = session.read<HomeDisplayOrder>('displayOrder', { scope: '', keys: [] });
+    persisted.keys.reverse();
+    app.render({}, 540);
+    expect(session.read('displayOrder', null)).toEqual({ scope: 'all', keys: contentKeys });
+    expect(app.input().onCommit).toHaveBeenCalledTimes(2);
   });
 
   it('keeps pinned sections independent and does not persist again on content-only updates', () => {
