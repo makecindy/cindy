@@ -77,7 +77,7 @@ const SIDE_CHAT_FETCH_CONCURRENCY = 4;
 let activeFetches = 0;
 const fetchWaiters: Array<() => void> = [];
 type InFlightFetch = { revocation: object | undefined; promise: Promise<RemoteSession | null> };
-const fetchesInFlight = new WeakMap<Pick<MobileMakerTransport, 'getSession'>, Map<string, InFlightFetch>>();
+const fetchesInFlight = new WeakMap<MobileMakerTransport['getSession'], Map<string, InFlightFetch>>();
 
 async function runInSlot<T>(task: () => Promise<T>): Promise<T> {
   try {
@@ -105,10 +105,11 @@ function fetchSideChatRow(
   id: string,
   maker: Pick<MobileMakerTransport, 'getSession'>,
 ): Promise<RemoteSession | null> {
-  let byMaker = fetchesInFlight.get(maker);
+  const getSession = maker.getSession;
+  let byMaker = fetchesInFlight.get(getSession);
   if (!byMaker) {
     byMaker = new Map();
-    fetchesInFlight.set(maker, byMaker);
+    fetchesInFlight.set(getSession, byMaker);
   }
   const key = JSON.stringify([
     scope.owner.accountKey, scope.owner.generation, scope.relayKey, scope.relayGeneration,
@@ -159,17 +160,20 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
   if (parent.status !== 'active' || !scope) return { kind: 'list' };
   const cachedEntry = getCachedSideChats(deviceId, parent.id);
   const cachedHostIds = cachedEntry?.confirmedHostIds;
-  const cachedRevision = cachedEntry?.revision;
+  const cachedConfirmedRevision = cachedEntry?.confirmedHostIdsRevision;
   let hostIds: readonly string[] | undefined = cachedHostIds?.length || !remoteAvailable ? cachedHostIds : undefined;
   if (!hostIds && remoteAvailable) {
     try {
       const listedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
       const latestEntry = getCachedSideChats(deviceId, parent.id);
-      if (latestEntry?.revision !== cachedRevision) {
-        hostIds = latestEntry?.confirmedHostIds !== undefined ? latestEntry.confirmedHostIds : listedIds;
+      if (
+        latestEntry?.confirmedHostIds?.length
+        && latestEntry.confirmedHostIdsRevision !== cachedConfirmedRevision
+      ) {
+        hostIds = latestEntry.confirmedHostIds;
       } else {
         hostIds = listedIds;
-        if (cachedHostIds) {
+        if (cachedHostIds || latestEntry?.confirmedHostIds) {
           putCachedSideChats(scope, deviceId, parent.id, {
             confirmedHostIds: hostIds,
             count: Math.max(hostIds.length, latestEntry?.count ?? 0),

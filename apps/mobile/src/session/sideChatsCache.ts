@@ -29,13 +29,28 @@ export interface CachedSideChatsEntry {
   count?: number;
   updatedAt: number;
   revision?: number;
+  confirmedHostIdsRevision?: number;
 }
 
 const MAX_SIDE_CHAT_ENTRIES = 64;
 
-type StoredEntry = CachedSideChatsEntry & { deviceId: string; revision: number };
+type StoredEntry = CachedSideChatsEntry & {
+  deviceId: string;
+  revision: number;
+  confirmedHostIdsRevision: number;
+};
 const cache = new Map<string, StoredEntry>();
 let nextCacheRevision = 0;
+let nextConfirmedHostIdsRevision = 0;
+
+function sameHostIds(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
+}
 
 let lastOwnerKey = '';
 let lastOwnerGen = -1;
@@ -191,6 +206,7 @@ export function getCachedSideChats(
       count: found.entry.count,
       updatedAt: found.entry.updatedAt,
       revision: found.entry.revision,
+      confirmedHostIdsRevision: found.entry.confirmedHostIdsRevision,
     };
   }
   if (!deviceId?.trim() || !captureSideChatsCacheScope(deviceId.trim())) return null;
@@ -231,12 +247,17 @@ export function putCachedSideChats(
   const confirmedHostIds = patch.confirmedHostIds !== undefined
     ? [...patch.confirmedHostIds]
     : existing?.confirmedHostIds;
+  const confirmedHostIdsRevision = patch.confirmedHostIds !== undefined
+    && !sameHostIds(existing?.confirmedHostIds, confirmedHostIds)
+    ? ++nextConfirmedHostIdsRevision
+    : (existing?.confirmedHostIdsRevision ?? 0);
   const count = patch.count !== undefined ? patch.count : existing?.count;
   setBounded(key, {
     deviceId: normalizedDevice,
     rows,
     parent,
     confirmedHostIds,
+    confirmedHostIdsRevision,
     count,
     updatedAt: now,
   });
@@ -261,11 +282,17 @@ export function upsertCachedSideChatRow(
     : [...prevRows, row];
   const nextIds = new Set(existing?.confirmedHostIds ?? []);
   if (!row.pendingLocalCreation) nextIds.add(row.id);
+  const nextConfirmed = existing?.confirmedHostIds ? [...nextIds] : undefined;
+  const confirmedHostIdsRevision = existing?.confirmedHostIds
+    && !sameHostIds(existing.confirmedHostIds, nextConfirmed)
+    ? ++nextConfirmedHostIdsRevision
+    : (existing?.confirmedHostIdsRevision ?? 0);
   setBounded(key, {
     deviceId: normalizedDevice,
     rows: nextRows,
     parent: existing?.parent ?? seed?.parent ?? null,
-    confirmedHostIds: existing?.confirmedHostIds ? [...nextIds] : undefined,
+    confirmedHostIds: nextConfirmed,
+    confirmedHostIdsRevision,
     count: Math.max(nextRows.length, existing?.confirmedHostIds ? nextIds.size : 0, existing?.count ?? 0),
     updatedAt: Date.now(),
   });
@@ -286,11 +313,16 @@ export function removeCachedSideChatRow(
   if (!existing) return;
   const nextRows = existing.rows.filter((item) => item.id !== rowId);
   const nextConfirmed = existing.confirmedHostIds?.filter((id) => id !== rowId);
+  const confirmedHostIdsRevision = existing.confirmedHostIds
+    && !sameHostIds(existing.confirmedHostIds, nextConfirmed)
+    ? ++nextConfirmedHostIdsRevision
+    : existing.confirmedHostIdsRevision;
   setBounded(key, {
     deviceId: normalizedDevice,
     rows: nextRows,
     parent: existing.parent,
     confirmedHostIds: nextConfirmed,
+    confirmedHostIdsRevision,
     count: existing.count !== undefined ? Math.max(0, nextRows.length) : undefined,
     updatedAt: Date.now(),
   });

@@ -14,6 +14,7 @@ import {
   getCachedSideChats,
   putCachedSideChats,
   removeCachedSideChatRow,
+  upsertCachedSideChatRow,
 } from '@/session/sideChatsCache';
 import type { RemoteSession } from '@/session/types';
 
@@ -407,5 +408,45 @@ describe('loading side chat rows from the computer', () => {
     const entry = await pending;
     expect(entry).toEqual({ kind: 'open', row: expect.objectContaining({ id: 'newer' }) });
     expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual(['newer']);
+  });
+
+  it('shares one in-flight read across wrapper objects wrapping the same getSession transport', async () => {
+    cacheHostIds('one');
+    const maker = holdingMaker();
+    const first = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ['one'], maker });
+    const second = loadSideChatRows({
+      deviceId,
+      parentId: parent.id,
+      hostIds: ['one'],
+      maker: { getSession: maker.getSession },
+    });
+    await flush();
+    expect(maker.getSession).toHaveBeenCalledTimes(1);
+    maker.pending.splice(0).forEach(item => item.finish());
+    expect((await first).map(row => row.id)).toEqual(['one']);
+    expect((await second).map(row => row.id)).toEqual(['one']);
+    expect(maker.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a fresh non-empty host list even when unrelated cache writes advance revision during listSideChats', async () => {
+    cacheHostIds();
+    let resolveList!: (rows: Array<{ id: string }>) => void;
+    const maker = {
+      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; })),
+      getSession: vi.fn(async (id: string) => chat(id, 6)),
+    };
+    const pending = resolveSideChatEntry({
+      parent,
+      deviceId,
+      maker,
+      remoteAvailable: true,
+      readPending: async () => [],
+    });
+    putCachedSideChats(captureSideChatsCacheScope(deviceId), deviceId, parent.id, { parent });
+    upsertCachedSideChatRow(deviceId, parent.id, chat('local-draft', 1, { pendingLocalCreation: true }));
+    resolveList([{ id: 'made-on-desktop' }]);
+    const entry = await pending;
+    expect(entry).toEqual({ kind: 'open', row: expect.objectContaining({ id: 'made-on-desktop' }) });
+    expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual(['made-on-desktop']);
   });
 });

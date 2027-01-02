@@ -11,6 +11,12 @@ import {
   putCachedSideChats,
 } from './sideChatsCache';
 
+function hasGetSession(
+  maker: Pick<MobileMakerTransport, 'listSideChats'> & Partial<Pick<MobileMakerTransport, 'getSession'>>,
+): maker is Pick<MobileMakerTransport, 'listSideChats' | 'getSession'> {
+  return typeof maker.getSession === 'function';
+}
+
 export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending }: {
   deviceId: string;
   sessionId: string;
@@ -90,8 +96,8 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
-          if (hostIds?.size && maker.getSession) {
-            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
+          if (hostIds?.size && hasGetSession(maker)) {
+            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker });
           }
         }
       });
