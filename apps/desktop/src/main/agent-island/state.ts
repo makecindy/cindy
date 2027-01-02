@@ -152,7 +152,7 @@ const DEFAULT_RETRY_STRINGS: AgentIslandRetryStrings = {
 
 type AgentIslandIdleSnapshot = Pick<
   AgentIslandSessionState,
-  | 'phase' | 'unread' | 'completedAt' | 'errorOccurredAt' | 'lastActivityAt' | 'detail' | 'detailSource'
+  | 'phase' | 'unread' | 'startedAt' | 'completedAt' | 'errorOccurredAt' | 'lastActivityAt' | 'detail' | 'detailSource'
   | 'completionNotification' | 'manualCompletionToken' | 'activityGeneration'
 >;
 
@@ -941,14 +941,18 @@ export function applyAgentIslandInteractionRequest(
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
   session.reconnectStatus = null;
+  const hadPendingInteraction = session.pendingInteractionIds.size > 0;
+  const alreadyWaitingOutsideTurn = !session.running && (hadPendingInteraction || session.phase === 'needs-interaction');
   session.pendingInteractionIds.add(request.requestId);
   session.pendingInteractionKinds.set(request.requestId, request.kind);
   session.pendingInteractionDetails.set(request.requestId, detailForInteraction(request, state.toolWording));
-  const idleBeforeInteraction = session.running
-    ? session.idleBeforeInteraction
-    : opensOutsideTurn ? captureIdleSnapshot(session) : undefined;
-  markSessionRunning(state, session, now);
-  session.idleBeforeInteraction = idleBeforeInteraction;
+  if (!alreadyWaitingOutsideTurn) {
+    const idleBeforeInteraction = session.running
+      ? session.idleBeforeInteraction
+      : opensOutsideTurn ? captureIdleSnapshot(session) : undefined;
+    markSessionRunning(state, session, now);
+    session.idleBeforeInteraction = idleBeforeInteraction;
+  }
   session.completionAllowedAfterTerminalError = false;
   const activateRequest = request.kind !== 'permission' || session.permissionRequestId === null;
   if (request.kind === 'permission') {
@@ -1064,8 +1068,10 @@ function dismissPendingInteraction(
     return;
   }
   if (preserveErrorUnread) return;
-  if (options.pruneIfIdle === false) return;
-  if (session.backgroundWorkSignal) return;
+  if (options.pruneIfIdle === false || session.backgroundWorkSignal) {
+    if (session.phase === 'needs-interaction') session.phase = 'completed';
+    return;
+  }
   state.sessions.delete(session.sessionId);
 }
 
@@ -2204,6 +2210,7 @@ function captureIdleSnapshot(session: AgentIslandSessionState): AgentIslandIdleS
   return {
     phase: session.phase,
     unread: session.unread,
+    startedAt: session.startedAt,
     completedAt: session.completedAt,
     errorOccurredAt: session.errorOccurredAt,
     lastActivityAt: session.lastActivityAt,
