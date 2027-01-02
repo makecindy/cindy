@@ -361,6 +361,140 @@ describe('process monitor IPC authorization', () => {
     expect(sender.removeListener).toHaveBeenNthCalledWith(2, 'destroyed', expect.any(Function));
   });
 
+  it('drops subscription, stops polling, and ignores in-flight sample on render-process-gone', async () => {
+    vi.useFakeTimers();
+    let resolveInFlight!: (value: { capturedAtMs: number; entries: [] }) => void;
+    const inFlight = new Promise<{ capturedAtMs: number; entries: [] }>((resolve) => {
+      resolveInFlight = resolve;
+    });
+    const sample = vi
+      .fn()
+      .mockImplementationOnce(() => inFlight)
+      .mockResolvedValue({ capturedAtMs: 2, entries: [] });
+    const sender = Object.assign(new EventEmitter(), {
+      id: 77,
+      isDestroyed: () => false,
+      send: vi.fn(),
+    });
+    register({ sampler: { sample }, sampleIntervalMs: 50 });
+    const subscribe = handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL);
+    try {
+      await subscribe({ sender });
+      expect(sample).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      sender.emit('render-process-gone');
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sender.eventNames()).toEqual([]);
+
+      resolveInFlight({ capturedAtMs: 1, entries: [] });
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(sender.send).not.toHaveBeenCalled();
+      expect(sample).toHaveBeenCalledTimes(1);
+
+      await subscribe({ sender });
+      await Promise.resolve();
+      expect(sample).toHaveBeenCalledTimes(2);
+      expect(sender.send).toHaveBeenCalledWith(PROCESS_MONITOR_SAMPLE_CHANNEL, {
+        capturedAtMs: 2,
+        entries: [],
+      });
+    } finally {
+      resolveInFlight({ capturedAtMs: 1, entries: [] });
+      _resetProcessMonitorIpcForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops subscription on committed main-frame navigation or load failure while retaining cancelled, same-document, and subframe navigations', async () => {
+    vi.useFakeTimers();
+    const sample = vi.fn().mockResolvedValue({ capturedAtMs: 1, entries: [] });
+    const sender = Object.assign(new EventEmitter(), {
+      id: 78,
+      isDestroyed: () => false,
+      send: vi.fn(),
+    });
+    register({ sampler: { sample }, sampleIntervalMs: 50 });
+    const subscribe = handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL);
+    try {
+      await subscribe({ sender });
+      await Promise.resolve();
+      expect(sample).toHaveBeenCalledTimes(1);
+
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      sender.emit('did-start-navigation', {}, 'https://example.invalid', false, true);
+      sender.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://example.invalid', true);
+      sender.emit('did-fail-load', {}, -2, 'ERR_FAILED', 'https://example.invalid/frame', false);
+      sender.emit('did-navigate-in-page', {}, 'https://app.invalid/#next', true);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(sample).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(1);
+
+      sender.emit('did-navigate', {}, 'https://app.invalid/reloaded');
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sender.eventNames()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sample).toHaveBeenCalledTimes(2);
+
+      await subscribe({ sender });
+      await Promise.resolve();
+      expect(sample).toHaveBeenCalledTimes(3);
+
+      sender.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'https://app.invalid', true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sender.eventNames()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sample).toHaveBeenCalledTimes(3);
+    } finally {
+      _resetProcessMonitorIpcForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores subscribe from an already-destroyed WebContents without arming timers or listeners', async () => {
+    vi.useFakeTimers();
+    let resolveInFlight!: (value: { capturedAtMs: number; entries: [] }) => void;
+    const inFlight = new Promise<{ capturedAtMs: number; entries: [] }>((resolve) => {
+      resolveInFlight = resolve;
+    });
+    const sample = vi.fn().mockImplementationOnce(() => inFlight);
+    const liveSender = Object.assign(new EventEmitter(), {
+      id: 790,
+      isDestroyed: () => false,
+      send: vi.fn(),
+    });
+    const destroyedSender = Object.assign(new EventEmitter(), {
+      id: 79,
+      isDestroyed: () => true,
+      send: vi.fn(),
+    });
+    const destroyedOnSpy = vi.spyOn(destroyedSender, 'on');
+    register({ sampler: { sample }, sampleIntervalMs: 50 });
+    const subscribe = handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL);
+    const unsubscribe = handlerFor(PROCESS_MONITOR_UNSUBSCRIBE_CHANNEL);
+    try {
+      await subscribe({ sender: liveSender });
+      await subscribe({ sender: destroyedSender });
+
+      expect(destroyedOnSpy).not.toHaveBeenCalled();
+      expect(destroyedSender.eventNames()).toEqual([]);
+
+      await unsubscribe({ sender: liveSender });
+      expect(vi.getTimerCount()).toBe(0);
+
+      resolveInFlight({ capturedAtMs: 1, entries: [] });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(destroyedSender.send).not.toHaveBeenCalled();
+      expect(sample).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveInFlight({ capturedAtMs: 1, entries: [] });
+      _resetProcessMonitorIpcForTests();
+      vi.useRealTimers();
+    }
+  });
+
   it('生产装配把 resolveSessionLabel 传入采样器,后续帧的 agent 条目带归属标题', async () => {
     const sender = fakeSender();
     register({
