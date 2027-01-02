@@ -86,7 +86,7 @@ export const wave4SessionRecords = {
   ports: { captureSessionRecord: 'lazy' },
   resultFields: {
     'maker:composer-draft:list': {
-      result: { drafts: 'required', revision: 'required', clearedBySessionKey: 'optional' } satisfies ResultFields<ComposerDraftListResult>,
+      result: { drafts: 'required', revision: 'required', clearedBySessionKey: 'optional', localClearRequestedAtBySessionKey: 'optional' } satisfies ResultFields<ComposerDraftListResult>,
       'result.drafts[]': draftFields,
       'result.drafts[].attachments[]': attachmentFields,
       'result.drafts[].attachments[].annotationStrokes[]': annotationMarkFields,

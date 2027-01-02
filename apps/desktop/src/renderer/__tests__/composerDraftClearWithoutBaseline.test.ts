@@ -189,16 +189,33 @@ describe.each(['manual', 'sent'] as const)('a %s clear of a remote draft that wa
     expect(sentOps()).toEqual(['clear', 'setText']);
   });
 
-  it('keeps text typed after the offline clear when the peer also has a newer draft', async () => {
+  it('keeps the peer draft typed later than text queued after the offline clear, without resending', async () => {
     await clearWhileOffline();
     saveDraft(localKey, { text: plainTextToComposerDocument('next message'), attachments: [] });
     await settle();
     await typeOnPeer('newer on the peer');
     await reconnect();
+    expect(await peerText()).toBe('newer on the peer');
+    expect(shownText()).toBe('newer on the peer');
+    const ops = sentOps();
+    await reconnect();
+    expect(sentOps()).toEqual(ops);
+    expect(await peerText()).toBe('newer on the peer');
+    expect(shownText()).toBe('newer on the peer');
+  });
+
+  it('keeps text typed after the offline clear when it is newer than the peer draft', async () => {
+    await clearWhileOffline();
+    await typeOnPeer('newer on the peer');
+    saveDraft(localKey, { text: plainTextToComposerDocument('next message'), attachments: [] });
+    await settle();
+    await reconnect();
+    expect(await peerText()).toBe('next message');
     expect(shownText()).toBe('next message');
     const ops = sentOps();
     await reconnect();
     expect(sentOps()).toEqual(ops);
+    expect(await peerText()).toBe('next message');
     expect(shownText()).toBe('next message');
   });
 

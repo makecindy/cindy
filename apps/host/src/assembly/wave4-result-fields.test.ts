@@ -146,6 +146,8 @@ test('draft results preserve arbitrary document nodes but reject malformed attac
   const record = { sessionKey: 's', text: '', attachments: [attachment], revision: 2, updatedAt: 1,
     richDoc: { content: [{ type: 'paragraph', attrs: { custom: true } }] } };
   const list = { drafts: [record], revision: 2 };
+  contract('maker:composer-draft:list', { ...list, localClearRequestedAtBySessionKey: { s: 1 } },
+    { ...list, localClearRequestedAtBySessionKey: { s: '1' } });
   contract('maker:composer-draft:list', list, { ...list, clearedBySessionKey: { s: null } },
     { ...list, drafts: [{ ...record, attachments: [{ ...attachment, extra: true }] }] });
   contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, attachments: [sharedAttachment] }] },

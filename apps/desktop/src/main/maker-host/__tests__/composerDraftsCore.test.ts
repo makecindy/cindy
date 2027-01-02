@@ -1594,6 +1594,472 @@ describe('composerDraftsCore', () => {
     expect(clearAfterAtt.draft).toBeNull();
   });
 
+  it.each([
+    'first-attachment', 'untouched', 'deleted', 'cleared', 'newer-than-deletion', 'legacy-deletion',
+  ] as const)(
+    'orders deferred text against text changes across attachment-only restarts: %s',
+    async mode => {
+      const sessionKey = 'deferred';
+      const local = { caller: 'local' } as const;
+      const store = makeStore();
+      const savedAt = clock;
+      clock += 100;
+      if (mode !== 'untouched' && mode !== 'first-attachment') {
+        await store.mutate({ op: 'setText', sessionKey, text: 'other' }, local);
+      }
+      if (mode === 'cleared') {
+        await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+      }
+      const attachment = {
+        id: 'first', name: 'a.png', mimeType: 'image/png', size: 128,
+        ext: '.png', category: 'image', mediaUrl: BLOB_A,
+      } as const;
+      clock += 100;
+      await store.mutate({ op: 'addAttachment', sessionKey, attachment }, local);
+      if (mode === 'deleted' || mode === 'newer-than-deletion' || mode === 'legacy-deletion') {
+        await store.mutate({ op: 'setText', sessionKey, text: '' }, local);
+      }
+      const afterDeletion = clock + 1;
+      if (mode !== 'first-attachment' && mode !== 'legacy-deletion') {
+        clock += 100;
+        await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment: { ...attachment, id: 'second' } }, local);
+        clock += 100;
+        await makeStore().mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'first' }, local);
+      }
+
+      const restarted = makeStore();
+      const listed = await restarted.get(sessionKey);
+      expect(listed.draft).not.toHaveProperty('textCursor');
+      expect(listed.draft?.text).toBe('');
+      const result = await restarted.mutate({
+        op: 'setText', sessionKey, baseRevision: 0, text: 'deferred body',
+        updatedAt: mode === 'newer-than-deletion' ? afterDeletion : savedAt,
+      }, local);
+      const recover = mode === 'first-attachment' || mode === 'untouched' || mode === 'newer-than-deletion';
+      expect(result.applied).toBe(recover);
+      expect(result.draft?.text).toBe(recover ? 'deferred body' : '');
+      expect(result.draft?.attachments.map(item => item.id)).toEqual([
+        mode === 'first-attachment' || mode === 'legacy-deletion' ? 'first' : 'second',
+      ]);
+    },
+  );
+
+  it.each([
+    ['untouched', true],
+    ['restarted', true],
+    ['deleted', false],
+    ['same-time-as-deletion', false],
+    ['newer-than-deletion', true],
+    ['cleared', false],
+  ] as const)('imports legacy text after removing the sole attachment: %s', async (mode, recover) => {
+    const store = makeStore();
+    const local = { caller: 'local' } as const;
+    const sessionKey = 'removed-only-attachment';
+    const savedAt = clock;
+    clock += 100;
+    await store.mutate({
+      op: 'addAttachment', sessionKey,
+      attachment: {
+        id: 'first', name: 'a.png', mimeType: 'image/png', size: 128,
+        ext: '.png', category: 'image', mediaUrl: BLOB_A,
+      },
+    }, local);
+    let textClearedAt = 0;
+    if (mode === 'deleted' || mode === 'same-time-as-deletion' || mode === 'newer-than-deletion') {
+      textClearedAt = clock;
+      await store.mutate({ op: 'setText', sessionKey, text: 'other' }, local);
+      await store.mutate({ op: 'setText', sessionKey, text: '' }, local);
+    }
+    let updatedAt = savedAt;
+    if (mode === 'same-time-as-deletion') updatedAt = clock;
+    if (mode === 'newer-than-deletion') updatedAt = clock + 1;
+    clock += 100;
+    await store.mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'first' }, local);
+    if (mode === 'cleared') {
+      const clear = await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+      textClearedAt = clear.clearedAt!;
+    }
+    const host = mode === 'untouched' ? store : makeStore();
+    const beforeImport = await host.list();
+    expect(beforeImport.drafts).toEqual([]);
+    expect(beforeImport.clearedBySessionKey?.[sessionKey]).toBe(textClearedAt);
+    const beforeGet = await host.get(sessionKey);
+    expect(beforeGet.draft).toBeNull();
+    expect(beforeGet.clearedAt).toBe(textClearedAt);
+    const beforeGetReadOnly = await host.get(sessionKey, true);
+    expect(beforeGetReadOnly.draft).toBeNull();
+    expect(beforeGetReadOnly.clearedAt).toBe(textClearedAt);
+    const result = await host.mutate({
+      op: 'importLegacy', entries: [{ sessionKey, text: 'deferred body', updatedAt }],
+    }, local);
+    expect(result.applied).toBe(recover);
+    const listed = await makeStore().list();
+    if (recover) {
+      expect(listed.drafts).toEqual([expect.objectContaining({ sessionKey, text: 'deferred body', attachments: [] })]);
+      expect(listed.clearedBySessionKey?.[sessionKey]).toBeUndefined();
+    } else {
+      expect(listed.drafts).toEqual([]);
+      expect(listed.clearedBySessionKey?.[sessionKey]).toBeDefined();
+    }
+  });
+
+  it.each([
+    ['clear-newer-than-import', 175, true],
+    ['clear-older-than-import', 100, false],
+  ] as const)(
+    'invalidates cached any-write cursor after legacy import following sole-attachment removal: %s',
+    async (mode, clearOffset, expectedApplied) => {
+      const sessionKey = `import-invalidates-any-write-${mode}`;
+      const local = { caller: 'local' } as const;
+      const store = makeStore();
+      const baseTime = clock;
+      const recoveredAt = baseTime + 150;
+      const removalAt = baseTime + 200;
+      const clearAt = baseTime + clearOffset;
+
+      clock = baseTime + 100;
+      await store.mutate({
+        op: 'addAttachment',
+        sessionKey,
+        attachment: {
+          id: 'only-att',
+          name: 'a.png',
+          mimeType: 'image/png',
+          size: 128,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+        },
+      }, local);
+
+      clock = removalAt;
+      await store.mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'only-att', updatedAt: removalAt }, local);
+
+      const imported = await store.mutate(
+        { op: 'importLegacy', entries: [{ sessionKey, text: 'recovered body', updatedAt: recoveredAt }] },
+        local,
+      );
+      expect(imported.applied).toBe(true);
+
+      const cleared = await store.mutate(
+        { op: 'clear', sessionKey, reason: 'manual', baseRevision: 0, updatedAt: clearAt },
+        local,
+      );
+      expect(cleared.applied).toBe(expectedApplied);
+      if (expectedApplied) {
+        expect(cleared.draft).toBeNull();
+        expect((await store.get(sessionKey)).draft).toBeNull();
+      } else {
+        expect(cleared.draft?.text).toBe('recovered body');
+        expect((await store.get(sessionKey)).draft?.text).toBe('recovered body');
+      }
+    },
+  );
+
+  it.each([
+    ['untouched', true],
+    ['deleted', false],
+    ['newer-than-deletion', true],
+    ['cleared', false],
+  ] as const)('preserves text ordering across removal and replacement of the sole attachment: %s', async (mode, recover) => {
+    const sessionKey = 'replace-only-attachment';
+    const local = { caller: 'local' } as const;
+    const store = makeStore();
+    const savedAt = clock;
+    const attachment = {
+      id: 'first', name: 'a.png', mimeType: 'image/png', size: 128,
+      ext: '.png', category: 'image', mediaUrl: BLOB_A,
+    } as const;
+    clock += 100;
+    if (mode !== 'untouched') {
+      await store.mutate({ op: 'setText', sessionKey, text: 'other' }, local);
+    }
+    let textClearedAt = 0;
+    if (mode === 'cleared') {
+      const clear = await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+      textClearedAt = clear.clearedAt!;
+    }
+    await store.mutate({ op: 'addAttachment', sessionKey, attachment }, local);
+    if (mode === 'deleted' || mode === 'newer-than-deletion') {
+      textClearedAt = clock;
+      await store.mutate({ op: 'setText', sessionKey, text: '' }, local);
+    }
+    const updatedAt = mode === 'newer-than-deletion' ? clock + 1 : savedAt;
+    clock += 100;
+    const removed = await makeStore().mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'first' }, local);
+    expect(removed.draft).toBeNull();
+    if (!recover) {
+      const stale = await makeStore().mutate({
+        op: 'setText', sessionKey, baseRevision: 0, text: 'stale body', updatedAt,
+      }, local);
+      expect(stale.applied).toBe(false);
+      expect(stale.draft).toBeNull();
+      expect(stale.clearedAt).toBe(textClearedAt);
+    }
+    clock += 100;
+    await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment: { ...attachment, id: 'second' } }, local);
+    const result = await makeStore().mutate({
+      op: 'setText', sessionKey, baseRevision: 0, text: 'deferred body', updatedAt,
+    }, local);
+    expect(result.applied).toBe(recover);
+    expect(result.draft?.text).toBe(recover ? 'deferred body' : '');
+    expect(result.draft?.attachments.map(item => item.id)).toEqual(['second']);
+  });
+
+  it.each([
+    'deleted-with-attachment',
+    'deleted-with-attachment-restarted',
+    'cleared-then-attachment-restarted',
+    'deleted-empty-no-attachment',
+    'newer-than-deletion',
+  ] as const)(
+    'rejects timestamp-equal recovery writes against text deletions while allowing live current-revision writes: %s',
+    async (mode) => {
+      const sessionKey = `equal-ts-${mode}`;
+      const local = { caller: 'local' } as const;
+      const store = makeStore();
+      const attachment = {
+        id: 'kept-att',
+        name: 'a.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: BLOB_A,
+      } as const;
+
+      clock = 5000;
+      await store.mutate({ op: 'setText', sessionKey, text: 'discarded body', updatedAt: 5000 }, local);
+      let currentRevision = 1;
+      let deletionAt = 5000;
+      if (mode === 'cleared-then-attachment-restarted') {
+        const cleared = await store.mutate(
+          { op: 'clear', sessionKey, reason: 'manual', baseRevision: 1, updatedAt: 5000 },
+          local,
+        );
+        deletionAt = cleared.clearedAt!;
+        clock = deletionAt + 5;
+        const added = await store.mutate({ op: 'addAttachment', sessionKey, attachment, updatedAt: clock }, local);
+        currentRevision = added.revision;
+      } else if (mode === 'deleted-empty-no-attachment') {
+        const deleted = await store.mutate(
+          { op: 'setText', sessionKey, text: '', baseRevision: 1, updatedAt: 5000 },
+          local,
+        );
+        deletionAt = deleted.clearedAt!;
+        currentRevision = deleted.revision;
+      } else {
+        const added = await store.mutate({ op: 'addAttachment', sessionKey, attachment, updatedAt: 5000 }, local);
+        const deleted = await store.mutate(
+          { op: 'setText', sessionKey, text: '', baseRevision: added.revision, updatedAt: 5000 },
+          local,
+        );
+        deletionAt = deleted.draft!.updatedAt;
+        currentRevision = deleted.revision;
+      }
+
+      const targetStore =
+        mode === 'deleted-with-attachment-restarted' || mode === 'cleared-then-attachment-restarted'
+          ? makeStore()
+          : store;
+
+      const recoveryUpdatedAt = mode === 'newer-than-deletion' ? deletionAt + 1 : deletionAt;
+      const recovery = await targetStore.mutate(
+        {
+          op: 'setText',
+          sessionKey,
+          baseRevision: 0,
+          text: 'discarded body',
+          updatedAt: recoveryUpdatedAt,
+        },
+        local,
+      );
+
+      if (mode === 'newer-than-deletion') {
+        expect(recovery.applied).toBe(true);
+        expect(recovery.draft?.text).toBe('discarded body');
+        expect(recovery.draft?.attachments.map((item) => item.id)).toEqual(['kept-att']);
+        return;
+      }
+
+      expect(recovery.applied).toBe(false);
+      if (mode === 'deleted-empty-no-attachment') {
+        expect(recovery.draft).toBeNull();
+        expect(recovery.clearedAt).toBe(deletionAt);
+      } else {
+        expect(recovery.draft?.text).toBe('');
+        expect(recovery.draft?.attachments.map((item) => item.id)).toEqual(['kept-att']);
+      }
+
+      const liveWrite = await targetStore.mutate(
+        {
+          op: 'setText',
+          sessionKey,
+          baseRevision: currentRevision,
+          text: 'live rewrite at same ms',
+          updatedAt: deletionAt,
+        },
+        local,
+      );
+      expect(liveWrite.applied).toBe(true);
+      expect(liveWrite.draft?.text).toBe('live rewrite at same ms');
+      if (mode !== 'deleted-empty-no-attachment') {
+        expect(liveWrite.draft?.attachments.map((item) => item.id)).toEqual(['kept-att']);
+      }
+    },
+  );
+
+  it.each(['', 'delayed text'])('orders queued text after a delayed write by the same client across Host restart: %s', async previous => {
+    const sessionKey = 'delayed-erase';
+    const client = { caller: 'remote', sourceDeviceId: 'peer-a' } as const;
+    const store = makeStore();
+    clock = 1000;
+    const created = await store.mutate({ op: 'setText', sessionKey, text: 'old', updatedAt: clock }, client);
+    clock = 4000;
+    const write = (text: string, updatedAt: number) =>
+      ({ op: 'setText', sessionKey, text, updatedAt, baseRevision: created.revision } as const);
+    expect((await store.mutate(write(previous, 2000), client)).applied).toBe(true);
+    const restarted = makeStore();
+    expect((await restarted.mutate(write('older', 1500), client)).applied).toBe(false);
+    if (!previous) expect((await restarted.mutate(write('equal', 2000), client)).applied).toBe(false);
+    expect((await restarted.mutate(write('peer', 3000), { ...client, sourceDeviceId: 'peer-b' })).applied).toBe(false);
+    expect((await restarted.mutate(write('next', 3000), client)).draft?.text).toBe('next');
+  });
+
+  it.each(['local', 'remote'] as const)('attributes only local empty text after Host restart: %s', async caller => {
+    const store = makeStore();
+    const sessionKey = 'deleted-text';
+    const context = caller === 'local' ? { caller } : { caller, sourceDeviceId: 'peer' };
+    clock = 1000;
+    await store.mutate({ op: 'setText', sessionKey, text: 'A', updatedAt: clock }, context);
+    clock = 4000;
+    await store.mutate({ op: 'setText', sessionKey, text: '', updatedAt: 2000 }, context);
+    const listed = await makeStore().listSnapshot();
+    expect(listed.clearedBySessionKey?.[sessionKey]).toBe(4000);
+    expect(listed.localClearRequestedAtBySessionKey?.[sessionKey]).toBe(caller === 'local' ? 2000 : undefined);
+  });
+
+  it.each([0, 1, 2])('keeps local clear attribution after adding two attachments and removing %i', async removed => {
+    const sessionKey = 'sent';
+    const local = { caller: 'local' } as const;
+    clock = 4000;
+    const cleared = await makeStore().mutate({ op: 'clear', sessionKey, reason: 'sent', updatedAt: 2000 }, local);
+    for (const id of ['first', 'second']) {
+      clock += 100;
+      const attachment = { id, name: 'a.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image', mediaUrl: BLOB_A } as const;
+      expect((await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment, updatedAt: clock }, local)).applied).toBe(true);
+    }
+    for (const attachmentId of ['first', 'second'].slice(0, removed)) {
+      clock += 100;
+      expect((await makeStore().mutate({ op: 'removeAttachment', sessionKey, attachmentId, updatedAt: clock }, local)).applied).toBe(true);
+    }
+    const listed = await makeStore().listSnapshot();
+    expect(listed.localClearRequestedAtBySessionKey?.sent).toBe(2000);
+    expect(listed.clearedBySessionKey?.sent).toBe(cleared.clearedAt);
+    const replay = await makeStore().mutate({
+      op: 'setText', sessionKey, text: 'successor', baseRevision: cleared.revision, updatedAt: 3000,
+    }, local);
+    expect(replay.draft?.text).toBe('successor');
+    expect(replay.draft?.attachments).toHaveLength(2 - removed);
+    expect((await makeStore().listSnapshot()).localClearRequestedAtBySessionKey?.sent).toBeUndefined();
+  });
+
+  it('keeps the text clear time when re-adding the last attachment across Host restarts', async () => {
+    const sessionKey = 're-add';
+    const local = { caller: 'local' } as const;
+    const attachment = { id: 'a', name: 'a.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image', mediaUrl: BLOB_A } as const;
+    clock = 4000;
+    const cleared = await makeStore().mutate({ op: 'clear', sessionKey, reason: 'sent', updatedAt: 2000 }, local);
+    for (const change of [
+      { op: 'addAttachment', attachment },
+      { op: 'removeAttachment', attachmentId: attachment.id },
+      { op: 'addAttachment', attachment },
+    ] as const) {
+      clock += 100;
+      expect((await makeStore().mutate({ ...change, sessionKey, updatedAt: clock }, local)).applied).toBe(true);
+    }
+    const restarted = makeStore();
+    const listed = await restarted.list();
+    expect(listed.localClearRequestedAtBySessionKey?.[sessionKey]).toBe(2000);
+    expect(listed.clearedBySessionKey?.[sessionKey]).toBe(cleared.clearedAt);
+    expect((await restarted.get(sessionKey)).clearedAt).toBe(cleared.clearedAt);
+  });
+
+  it('only identifies the current local clear across Host restart', async () => {
+    clock = 4000;
+    const clear = { op: 'clear', sessionKey: 'sent', updatedAt: 2000 } as const;
+    await makeStore().mutate(clear, { caller: 'local' });
+    const restarted = makeStore();
+    expect((await restarted.listSnapshot()).localClearRequestedAtBySessionKey?.sent).toBe(2000);
+    await restarted.mutate(clear, { caller: 'remote', sourceDeviceId: 'peer' });
+    expect((await makeStore().list()).localClearRequestedAtBySessionKey?.sent).toBeUndefined();
+  });
+
+  it('includes accepted client updatedAt in no-attachment text deletion watermark across Host restart', async () => {
+    const sessionKey = 'clock-skew-empty-delete';
+    const local = { caller: 'local' } as const;
+    const store = makeStore();
+
+    clock = 1000;
+    const created = await store.mutate(
+      { op: 'setText', sessionKey, text: 'skewed body', updatedAt: 4990 },
+      local,
+    );
+    expect(created.applied).toBe(true);
+
+    const deleted = await store.mutate(
+      { op: 'setText', sessionKey, text: '', baseRevision: created.revision, updatedAt: 5000 },
+      local,
+    );
+    expect(deleted.applied).toBe(true);
+    expect(deleted.draft).toBeNull();
+    expect(deleted.clearedAt).toBe(5000);
+    expect(events.at(-1)).toMatchObject({
+      sessionKey,
+      op: 'setText',
+      draft: null,
+      revision: deleted.revision,
+      updatedAt: 5000,
+      clearedAt: 5000,
+    });
+    expect((await store.list()).clearedBySessionKey?.[sessionKey]).toBe(5000);
+    expect((await store.get(sessionKey)).clearedAt).toBe(5000);
+
+    const restarted = makeStore();
+    expect((await restarted.list()).clearedBySessionKey?.[sessionKey]).toBe(5000);
+    expect((await restarted.get(sessionKey)).clearedAt).toBe(5000);
+
+    const earlierReplay = await restarted.mutate(
+      { op: 'setText', sessionKey, baseRevision: 0, text: 'earlier skewed replay', updatedAt: 4990 },
+      local,
+    );
+    expect(earlierReplay.applied).toBe(false);
+    expect(earlierReplay.draft).toBeNull();
+    expect(earlierReplay.clearedAt).toBe(5000);
+
+    const equalReplay = await restarted.mutate(
+      { op: 'setText', sessionKey, baseRevision: 0, text: 'same-ms skewed replay', updatedAt: 5000 },
+      local,
+    );
+    expect(equalReplay.applied).toBe(false);
+    expect(equalReplay.draft).toBeNull();
+    expect(equalReplay.clearedAt).toBe(5000);
+
+    const imported = await restarted.mutate(
+      { op: 'importLegacy', entries: [{ sessionKey, text: 'legacy replay', updatedAt: 4990 }] },
+      local,
+    );
+    expect(imported.applied).toBe(false);
+    expect((await restarted.get(sessionKey)).draft).toBeNull();
+
+    const newerRecovery = await restarted.mutate(
+      { op: 'setText', sessionKey, baseRevision: 0, text: 'newer skewed recovery', updatedAt: 5001 },
+      local,
+    );
+    expect(newerRecovery.applied).toBe(true);
+    expect(newerRecovery.draft?.text).toBe('newer skewed recovery');
+  });
+
   it('keeps attachment timestamps separate from text conflict ordering while still protecting attachments from older clears', async () => {
     const store = makeStore({
       materializeAttachment: async ({ attachment }) => ({
@@ -1721,6 +2187,111 @@ describe('composerDraftsCore', () => {
     expect(textAfterForeignAtt.draft?.attachments.map((item) => item.id)).toEqual([
       'att-after-restart',
     ]);
+  });
+
+  it('reloads textCursor on attachment-free non-empty records across Host restart', async () => {
+    const sessionKey = 'sess-att-removed-restart';
+    const local = { caller: 'local' } as const;
+    const remote = { caller: 'remote', sourceDeviceId: 'phone-2' } as const;
+    const makeRef = (name: string) =>
+      buildAttachmentOssRef({
+        ossKey: `cindy/device-link/att/${name}`,
+        mimeType: 'application/pdf',
+        originalName: name,
+        size: 128,
+        sha256: '2'.repeat(64),
+      });
+    const materializeAttachment = async ({ attachment }: { attachment: { id: string } }) => ({
+      stagedPath: `/tmp/drafts/${attachment.id}.pdf`,
+      mimeType: 'application/pdf',
+    });
+    const store = makeStore({ materializeAttachment });
+
+    clock = 1000;
+    const created = await store.mutate(
+      { op: 'setText', sessionKey, text: 'older host text', updatedAt: 1000 },
+      local,
+    );
+    expect(created.applied).toBe(true);
+
+    clock = 2000;
+    const added = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey,
+        baseRevision: created.revision,
+        updatedAt: 2000,
+        attachment: {
+          id: 'sole-att',
+          name: 'sole.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makeRef('sole.pdf'),
+        },
+      },
+      remote,
+    );
+    expect(added.applied).toBe(true);
+
+    clock = 3000;
+    const removed = await store.mutate(
+      {
+        op: 'removeAttachment',
+        sessionKey,
+        baseRevision: added.revision,
+        updatedAt: 3000,
+        attachmentId: 'sole-att',
+      },
+      remote,
+    );
+    expect(removed.applied).toBe(true);
+    expect(removed.draft?.text).toBe('older host text');
+    expect(removed.draft?.attachments).toEqual([]);
+    expect(removed.draft?.updatedAt).toBe(3000);
+
+    const restarted = makeStore({ materializeAttachment });
+
+    const staleClear = await restarted.mutate(
+      {
+        op: 'clear',
+        sessionKey,
+        reason: 'manual',
+        baseRevision: 0,
+        updatedAt: 2500,
+      },
+      local,
+    );
+    expect(staleClear.applied).toBe(false);
+    expect(staleClear.draft?.text).toBe('older host text');
+
+    const staleReplay = await restarted.mutate(
+      {
+        op: 'setText',
+        sessionKey,
+        baseRevision: 0,
+        text: 'stale replay text',
+        updatedAt: 900,
+      },
+      local,
+    );
+    expect(staleReplay.applied).toBe(false);
+    expect(staleReplay.draft?.text).toBe('older host text');
+
+    const newerReplay = await restarted.mutate(
+      {
+        op: 'setText',
+        sessionKey,
+        baseRevision: 0,
+        text: 'newer missing-handler replay',
+        updatedAt: 1500,
+      },
+      local,
+    );
+    expect(newerReplay.applied).toBe(true);
+    expect(newerReplay.draft?.text).toBe('newer missing-handler replay');
+    expect(newerReplay.draft?.attachments).toEqual([]);
   });
 
   it('persists and reads drafts when the configured userData root or its ancestor is a startup-approved link while rejecting post-startup swaps', async () => {
@@ -2107,41 +2678,64 @@ describe('composerDraftsCore', () => {
     expect((await makeStore().get('sess-rc')).draft).toBeNull();
   });
 
+  const makeComment = (id: string, text: string) => ({
+    id,
+    markerNumber: 1,
+    pageUrl: 'https://example.com/app',
+    target: {
+      kind: 'element' as const,
+      point: { x: 10, y: 20 },
+      viewport: { width: 1280, height: 720 },
+      region: null,
+      selectedText: null,
+      immediate: false,
+      targetTag: 'button',
+      targetLabel: 'Save',
+      targetRole: 'button',
+      targetSelector: '#save',
+      targetPath: 'html > body > button',
+      nearbyText: null,
+      themeVariant: 'light' as const,
+      designBaseline: null,
+      markerNumber: 1,
+    },
+    comment: text,
+    screenshot: {
+      id: `shot-${id}`,
+      name: `${id}.png`,
+      mimeType: 'image/png',
+      size: 1024,
+      ext: '.png',
+      category: 'image' as const,
+      mediaUrl: BLOB_A,
+      addedAt: 1000,
+    },
+  });
+
+  it.each([false, true])('keeps local clear attribution across Host restart after comment removal (re-add: %s)', async (readd) => {
+    const sessionKey = 'sent';
+    const local = { caller: 'local' } as const;
+    clock = 4000;
+    const cleared = await makeStore().mutate({ op: 'clear', sessionKey, reason: 'sent', updatedAt: 2000 }, local);
+    const comments = [makeComment('new', 'after clear')];
+    for (const browserComments of readd ? [comments, [], comments] : [comments, []]) {
+      clock += 100;
+      expect((await makeStore().mutate({ op: 'setBrowserComments', sessionKey, browserComments, updatedAt: clock }, local)).applied).toBe(true);
+    }
+    const restarted = makeStore();
+    const listed = await restarted.listSnapshot();
+    if (readd) expect(listed.drafts[0]?.browserComments).toEqual(comments);
+    else expect(listed.drafts).toEqual([]);
+    expect(listed.localClearRequestedAtBySessionKey?.sent).toBe(2000);
+    expect(listed.clearedBySessionKey?.sent).toBe(cleared.clearedAt);
+    const replay = await restarted.mutate({
+      op: 'setText', sessionKey, text: 'successor', baseRevision: cleared.revision, updatedAt: 3000,
+    }, local);
+    expect(replay.draft?.text).toBe('successor');
+  });
+
   it('rejects stale pre-clear setBrowserComments after clear plus setText while allowing post-clear comments, concurrent text edits, and remote-clear-preserved comment writes', async () => {
     const store = makeStore();
-    const makeComment = (id: string, text: string) => ({
-      id,
-      markerNumber: 1,
-      pageUrl: 'https://example.com/app',
-      target: {
-        kind: 'element' as const,
-        point: { x: 10, y: 20 },
-        viewport: { width: 1280, height: 720 },
-        region: null,
-        selectedText: null,
-        immediate: false,
-        targetTag: 'button',
-        targetLabel: 'Save',
-        targetRole: 'button',
-        targetSelector: '#save',
-        targetPath: 'html > body > button',
-        nearbyText: null,
-        themeVariant: 'light' as const,
-        designBaseline: null,
-        markerNumber: 1,
-      },
-      comment: text,
-      screenshot: {
-        id: `shot-${id}`,
-        name: `${id}.png`,
-        mimeType: 'image/png',
-        size: 1024,
-        ext: '.png',
-        category: 'image' as const,
-        mediaUrl: BLOB_A,
-        addedAt: 1000,
-      },
-    });
     const oldComment = makeComment('bc-old', 'already sent');
     const freshComment = makeComment('bc-fresh', 'new comment after clear');
 
@@ -2257,4 +2851,112 @@ describe('composerDraftsCore', () => {
       'bc-third',
     ]);
   });
+
+  it.each(['manual', 'sent', 'never-cleared'] as const)(
+    'exposes preserved text-clear clearedAt on attachment-only get and stale clear across Host restart: %s',
+    async (mode) => {
+      const sessionKey = `att-only-cleared-at-${mode}`;
+      const remote = { caller: 'remote', sourceDeviceId: 'mac-client' } as const;
+      const store = makeStore();
+      const attachment = {
+        id: 'att-1',
+        name: 'a.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: BLOB_A,
+      } as const;
+
+      clock = 1000;
+      let expectedClearedAt: number | undefined;
+      if (mode !== 'never-cleared') {
+        const created = await store.mutate(
+          { op: 'setText', sessionKey, text: 'old text', updatedAt: 1000 },
+          remote,
+        );
+        clock = 4000;
+        const cleared = await store.mutate(
+          { op: 'clear', sessionKey, reason: mode, baseRevision: created.revision, updatedAt: 2000 },
+          remote,
+        );
+        expectedClearedAt = cleared.clearedAt;
+      }
+
+      clock = 5000;
+      await store.mutate(
+        { op: 'addAttachment', sessionKey, attachment, updatedAt: 5000 },
+        { caller: 'local' },
+      );
+
+      const restarted = makeStore();
+      const fetched = await restarted.get(sessionKey);
+      expect(fetched.draft?.text).toBe('');
+      expect(fetched.draft?.attachments.map((item) => item.id)).toEqual(['att-1']);
+      expect(fetched.clearedAt).toBe(expectedClearedAt);
+
+      const staleClear = await restarted.mutate(
+        { op: 'clear', sessionKey, reason: 'manual', baseRevision: 0, updatedAt: 2000 },
+        remote,
+      );
+      expect(staleClear.applied).toBe(false);
+      expect(staleClear.draft?.attachments.map((item) => item.id)).toEqual(['att-1']);
+      expect(staleClear.clearedAt).toBe(expectedClearedAt);
+    },
+  );
+
+  it.each(['peer-clear', 'peer-empty-text', 'peer-clear-with-comments'] as const)(
+    'preserves existing tombstone timestamp on stale remote manual clear against already-cleared drafts: %s',
+    async (mode) => {
+      const sessionKey = `stale-remote-manual-clear-${mode}`;
+      const events: ComposerDraftChangedEvent[] = [];
+      const store = makeStore({ onChanged: (event) => events.push(event) });
+      const clientA = { caller: 'remote', sourceDeviceId: 'client-a' } as const;
+      const peer = { caller: 'remote', sourceDeviceId: 'peer-b' } as const;
+
+      clock = 1000;
+      const initial = await store.mutate(
+        { op: 'setText', sessionKey, text: 'synced draft', updatedAt: 1000 },
+        clientA,
+      );
+      if (mode === 'peer-clear-with-comments') {
+        await store.mutate(
+          { op: 'setBrowserComments', sessionKey, browserComments: [makeComment('bc-keep', 'keep')], updatedAt: 1100 },
+          { caller: 'local' },
+        );
+      }
+
+      clock = 1500;
+      const peerCleared =
+        mode === 'peer-empty-text'
+          ? await store.mutate({ op: 'setText', sessionKey, text: '', updatedAt: 1500 }, peer)
+          : await store.mutate({ op: 'clear', sessionKey, reason: 'manual', updatedAt: 1500 }, peer);
+      const eventsAfterPeer = events.length;
+
+      clock = 4000;
+      const staleManual = await store.mutate(
+        { op: 'clear', sessionKey, reason: 'manual', baseRevision: initial.revision, updatedAt: 2000 },
+        clientA,
+      );
+      expect(staleManual).toEqual({
+        applied: false,
+        draft: null,
+        revision: peerCleared.revision,
+        clearedAt: 1500,
+      });
+      expect(events).toHaveLength(eventsAfterPeer);
+
+      const successor = await store.mutate(
+        { op: 'setText', sessionKey, text: 'successor B', baseRevision: staleManual.revision, updatedAt: 3000 },
+        clientA,
+      );
+      expect(successor.applied).toBe(true);
+      expect(successor.draft?.text).toBe('successor B');
+      const reloaded = await makeStore().get(sessionKey);
+      expect(reloaded.draft?.text).toBe('successor B');
+      if (mode === 'peer-clear-with-comments') {
+        expect(reloaded.draft?.browserComments?.map((item) => item.id)).toEqual(['bc-keep']);
+      }
+    },
+  );
 });

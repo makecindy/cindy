@@ -219,6 +219,7 @@ export interface ComposerDraftListResult {
   drafts: ComposerDraftRecord[];
   revision: number;
   clearedBySessionKey?: Record<string, number>;
+  localClearRequestedAtBySessionKey?: Record<string, number>;
 }
 
 export type ComposerDraftClearReason = 'sent' | 'manual' | 'deleted';
