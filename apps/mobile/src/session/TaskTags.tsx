@@ -423,6 +423,8 @@ export function TaskTagsPanel({
   const [color, setColor] = useState<TaskTagColor>('blue');
   const [pendingAttach, setPendingAttach] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const editorRef = useRef<{ submitting: boolean } | null>(null);
+  const editor = editorRef.current;
   const [supportedColors, setSupportedColors] = useState<readonly TaskTagColor[]>(
     cached?.supportedColors ?? TASK_TAG_COLORS.slice(0, 7),
   );
@@ -552,6 +554,7 @@ export function TaskTagsPanel({
     }
   }, [session.tags]);
   function closeEditor() {
+    editorRef.current = null;
     setPendingAttach(null);
     setFormOpen(false);
     setEditing(null);
@@ -561,6 +564,7 @@ export function TaskTagsPanel({
     if (!expanded) closeEditor();
   }, [expanded]);
   function edit(tag: TaskTag | null) {
+    editorRef.current = { submitting: false };
     cancelDrag();
     setFormOpen(true);
     setEditing(tag);
@@ -740,6 +744,8 @@ export function TaskTagsPanel({
     Boolean(name.trim()) &&
     (supportedColors.includes(color) || (editing?.color === 'none' && color === 'white'));
   function submit() {
+    if (!editor || editorRef.current !== editor || editor.submitting || busy || blocked || !canSubmit) return;
+    editor.submitting = true;
     void (async () => {
       if (pendingAttach) {
         const attached = await run({
@@ -781,7 +787,7 @@ export function TaskTagsPanel({
         }
         closeEditor();
       }
-    })();
+    })().finally(() => { editor.submitting = false; });
   }
   function previewDelete() {
     if (!editing) return;
