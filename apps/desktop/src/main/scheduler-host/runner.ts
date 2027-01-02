@@ -1500,14 +1500,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
   }
 
   private withRemoteEngineNoticeSource(error: unknown): unknown {
-    if (!(error instanceof ScheduledRemoteEngineNoticeError)) return error;
+    const notice = error instanceof QueuedRouteDisabledError ? error.cause : error;
+    if (!(notice instanceof ScheduledRemoteEngineNoticeError)) return error;
     let name: string | undefined;
     try {
-      name = this.deps.remoteSourceName?.(error.agentDeviceId)?.trim();
+      name = this.deps.remoteSourceName?.(notice.agentDeviceId)?.trim();
     } catch {
       return error;
     }
-    return name ? new ScheduleRemoteSourceError(error.message, name, { cause: error }) : error;
+    return name ? new ScheduleRemoteSourceError(notice.message, name, { cause: error }) : error;
   }
 
   private async acquireBoundSelection(
@@ -4639,7 +4640,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 });
               } catch (error) {
                 if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
-                throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
+                throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error), { cause: error });
               }
             }
           } else {
@@ -5026,7 +5027,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (err instanceof RemoteCatalogBeforeDispatchTimeout) {
           await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, sessionId);
         } else if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
-          await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
+          const named = this.withRemoteEngineNoticeSource(err);
+          await this.notifyFailureSilent(
+            schedule, ctx, named instanceof Error ? named.message : err.message, holder.preRunHookResult, sessionId,
+          );
         }
         throw err;
       }
@@ -5283,7 +5287,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         });
       } catch (error) {
         if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
-        throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
+        throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error), { cause: error });
       }
       return;
     }
