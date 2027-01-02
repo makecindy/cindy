@@ -16750,6 +16750,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               }
             }
             const clientId = createId();
+            let firstMessageCommitted = false;
             try {
               if (!inheritedAgentDeviceId && params.beforeLocalTaskDispatch) {
                 await params.beforeLocalTaskDispatch(provisionedSessionId);
@@ -16784,6 +16785,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                     ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
                     : {}),
                 });
+                firstMessageCommitted = true;
                 await awaitAgentInputQueueSnapshotPersistence(provisionedSessionId).catch(() => undefined);
                 if (params.silent === true) {
                   notifyAgentIslandUserPrompt(
@@ -16849,6 +16851,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
                   : {}),
               });
+              firstMessageCommitted = true;
               if (params.silent === true) {
                 notifyAgentIslandUserPrompt(
                   { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
@@ -16899,11 +16902,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ...(preparedModelGroup ? { modelGroup: preparedModelGroup.groupId } : {}),
               };
             } catch (provErr) {
-              if (provOutcome.state === 'provisioning' && getCurrentDbClientSnapshot() === creationOwner) {
-                handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
+              if (!firstMessageCommitted) {
+                if (provOutcome.state === 'provisioning' && getCurrentDbClientSnapshot() === creationOwner) {
+                  handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
+                }
+                await rollbackNewTask(provisionedSessionId);
+                await removeOwnedWorktree(provisionedSessionId);
               }
-              await rollbackNewTask(provisionedSessionId);
-              await removeOwnedWorktree(provisionedSessionId);
               throw provErr;
             }
           }
