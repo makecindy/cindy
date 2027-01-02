@@ -967,6 +967,9 @@ export async function closeTab(
     let previousGlobalGroup: TabGroupId | null = null;
     let previousClosingGroupActiveId: string | null = null;
     let updatedClosingGroupActiveId: string | null | undefined;
+    let previousOtherSessionGroup: TabGroupId | null = null;
+    let previousOtherSessionGroupActiveId: string | null = null;
+    let updatedOtherSessionGroupActiveId: string | null | undefined;
     const group = getTabGroup(tabId);
     const displayed = getDisplayedSessionTabs(sessionId, prev.tabs, group);
     const displayedGlobals = getDisplayedGlobalTabs(group);
@@ -1006,7 +1009,11 @@ export async function closeTab(
         updatedClosingGroupActiveId = neighborId;
         if (otherGroupHasLiveMarker && prev.activeTabId) {
           const otherSessionGroup = getTabGroup(prev.activeTabId);
-          if (getGroupActiveTabId(otherSessionGroup, sessionId) === null) {
+          const rememberedOther = getGroupActiveTabId(otherSessionGroup, sessionId);
+          if (rememberedOther !== prev.activeTabId) {
+            previousOtherSessionGroup = otherSessionGroup;
+            previousOtherSessionGroupActiveId = rememberedOther;
+            updatedOtherSessionGroupActiveId = prev.activeTabId;
             setGroupActiveTabId(otherSessionGroup, sessionId, prev.activeTabId);
           }
         }
@@ -1119,6 +1126,13 @@ export async function closeTab(
         getGroupActiveTabId(group, sessionId) === updatedClosingGroupActiveId
       ) {
         setGroupActiveTabId(group, sessionId, previousClosingGroupActiveId);
+      }
+      if (
+        previousOtherSessionGroup !== null &&
+        updatedOtherSessionGroupActiveId !== undefined &&
+        getGroupActiveTabId(previousOtherSessionGroup, sessionId) === updatedOtherSessionGroupActiveId
+      ) {
+        setGroupActiveTabId(previousOtherSessionGroup, sessionId, previousOtherSessionGroupActiveId);
       }
       if (chosenGlobalSuccessor && getActiveGlobalTabId() === chosenGlobalSuccessor) {
         const switched = previousGlobalGroup !== null &&
