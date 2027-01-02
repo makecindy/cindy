@@ -1,16 +1,16 @@
 import { projectRemoteSessionResult } from '../../device-link/remoteBotSessionBoundary.js';
 import { isProvisionalSession } from '../provisionalSessions.js';
-import { flattenSessionReadRow, projectSessionReadResult, type SessionListRow } from '../sessionQueries.js';
+import { projectSessionListRows, type SessionListRow } from '../sessionQueries.js';
 
 type TaskCursor = { id: string; updatedAt: number };
-type Task = ReturnType<typeof projectSessionReadResult>;
+type Task = ReturnType<typeof projectSessionListRows>[number];
 
 export async function readRemoteTaskPage(input: {
   limit: number;
   before?: TaskCursor;
   includePinned: boolean;
   read(cap: number, before: TaskCursor | undefined, includePinned: boolean): Promise<SessionListRow[]>;
-  resolveContextWindow?: Parameters<typeof projectSessionReadResult>[1];
+  resolveContextWindow?: Parameters<typeof projectSessionListRows>[1];
   assertCurrent(): void;
 }) {
   const pinned: Task[] = [];
@@ -20,8 +20,10 @@ export async function readRemoteTaskPage(input: {
     const cap = input.limit + 1;
     const rows = await input.read(cap, before, !before && input.includePinned);
     const ordinary = rows.filter(row => row.session.pinnedAt == null);
-    const projected = rows.filter(row => !isProvisionalSession(row.session.id))
-      .map(row => projectSessionReadResult(flattenSessionReadRow(row), input.resolveContextWindow));
+    const projected = projectSessionListRows(
+      rows.filter(row => !isProvisionalSession(row.session.id)),
+      input.resolveContextWindow,
+    );
     const visible = await projectRemoteSessionResult('local-db:sessions:list', projected) as Task[];
     input.assertCurrent();
     for (const task of visible) {
