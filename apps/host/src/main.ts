@@ -7802,6 +7802,7 @@ function startDeviceLink(): void {
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
     hasQueuedItems: id => inputQueue.hasQueuedItems(id),
+    withTaskInputSuspended: (ids, work, admit) => inputQueue.withTaskInputSuspended(ids, work, admit),
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
     isBusyForProjectArchive: isHostTaskBusyForArchive,

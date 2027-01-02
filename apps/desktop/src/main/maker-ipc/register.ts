@@ -13480,7 +13480,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deleteUnsentSession: (sessionId) => {
           assertOwnerCurrent();
           if (!ownerDb) return Promise.resolve(false);
-          return deleteUnsentSessionRow(sessionId, ownerDb.drizzle).then((deleted) => Boolean(deleted));
+          const hasLiveInput = () =>
+            isSessionInTurn(sessionId) ||
+            maker.getSession(sessionId)?.isTurnRunning() === true ||
+            agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) === true ||
+            agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }) === true;
+          return deleteUnsentSessionRow(sessionId, ownerDb.drizzle, assertOwnerCurrent, () => !hasLiveInput())
+            .then((deleted) => Boolean(deleted));
         },
         prepareDeferredSession: async (rawOpts) => {
           assertOwnerCurrent();

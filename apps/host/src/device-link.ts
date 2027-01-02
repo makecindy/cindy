@@ -443,6 +443,7 @@ export interface HostDeviceLinkPorts {
   isBusyForProjectArchive(sessionId: string): boolean;
   hasPendingQueuedWork?(sessionId: string): boolean;
   hasQueuedItems?(sessionId: string): boolean;
+  withTaskInputSuspended?<T>(sessionIds: string[], work: () => Promise<T>, admit?: () => boolean): Promise<T | undefined>;
   readSessionActivityMeta?(sessionId: string): Promise<{ title: string | null; workingDir: string | null; agentKind: string | null } | null>;
   getHistoryToolName?(sessionId: string, toolUseId: string): string;
   sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
@@ -1980,31 +1981,45 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           };
         },
         deleteUnsentSession: async (sessionId) => {
-          assertCurrent();
-          scope.assertWriteAllowed();
-          if (
+          const hasLiveInput = () =>
             deps.sessionInTurn(sessionId) ||
             deps.hasPendingQueuedWork?.(sessionId) === true ||
-            deps.hasQueuedItems?.(sessionId) === true
-          ) {
-            return false;
-          }
-          const deleted = Boolean(await deleteUnsentSessionRow(sessionId, undefined, () => {
-            assertCurrent();
-            scope.assertWriteAllowed();
-          }));
-          if (deleted && closeCreatedRuntime) {
-            const close = closeCreatedRuntime;
-            closeCreatedRuntime = undefined;
-            try {
+            deps.hasQueuedItems?.(sessionId) === true;
+          return withSendToSessionLock(sessionId, async () => {
+            const canRollback = () => {
               assertCurrent();
               scope.assertWriteAllowed();
-              await close();
-            } catch (error) {
-              log.warn('Failed to close rolled-back runtime session', { sessionId, error });
+              return !hasLiveInput();
+            };
+            if (!canRollback()) return false;
+            const executeDelete = async () => {
+              const deleted = Boolean(await deleteUnsentSessionRow(
+                sessionId,
+                undefined,
+                () => {
+                  assertCurrent();
+                  scope.assertWriteAllowed();
+                },
+                () => !hasLiveInput(),
+              ));
+              if (deleted && closeCreatedRuntime) {
+                const close = closeCreatedRuntime;
+                closeCreatedRuntime = undefined;
+                try {
+                  assertCurrent();
+                  scope.assertWriteAllowed();
+                  await close();
+                } catch (error) {
+                  log.warn('Failed to close rolled-back runtime session', { sessionId, error });
+                }
+              }
+              return deleted;
+            };
+            if (deps.withTaskInputSuspended) {
+              return (await deps.withTaskInputSuspended([sessionId], executeDelete, canRollback)) === true;
             }
-          }
-          return deleted;
+            return executeDelete();
+          });
         },
       }),
     );
