@@ -3,6 +3,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { performMessageDeletion } from '../../../desktop/src/main/maker-ipc/messageDeleteHandler.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readLastUserMessageOrigin } from '../../../desktop/src/main/localDb/sessionLastUserMessageOrigin.js';
 import { readReplayHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
@@ -94,12 +95,19 @@ export function createHostMessageTurn(ports: MessageTurnPorts) {
           return { sessionId, deletedClientIds: committed.messages.map(row => row.clientId),
             subagentRunIds: committed.subagentRunIds, updatedAt, preview: null };
         },
-        onCommitted: payload => {
+        onCommitted: async payload => {
+          if (!sameAccount()) return;
+          const origin = await readLastUserMessageOrigin(owner.client, sessionId).catch(() => {
+            ports.log.warn('Failed to refresh user message origin after deletion');
+            return undefined;
+          });
           if (!sameAccount()) return;
           try {
             ports.publish({ type: 'message_deleted', sessionId, clientId, clientIds: payload.deletedClientIds });
             for (const runId of payload.subagentRunIds) ports.publish({ type: 'subagent_runs_changed', sessionId, runId, created: false, firstForSession: false });
-            ports.publish({ type: 'session_changed', sessionId, patch: { sdkSessionId: null, updatedAt: new Date(payload.updatedAt).toISOString() } });
+            ports.publish({ type: 'session_changed', sessionId, patch: {
+              sdkSessionId: null, updatedAt: new Date(payload.updatedAt).toISOString(), ...origin,
+            } });
           } catch { ports.log.warn('Committed message deletion notification deferred'); }
         },
         log: ports.log,

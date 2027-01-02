@@ -90,6 +90,17 @@ test('deletion commits one durable handoff and refuses a second request for the 
   } finally { await queue.dispose(); }
 });
 
+test('deleting a manual scheduler follow-up publishes the remaining user origin to other controllers', async t => {
+  const r = await fixture(t);
+  await r.db.exec("UPDATE sessions SET source='scheduler' WHERE id=?", [r.sid]);
+  await r.db.exec("UPDATE messages SET agent_meta=? WHERE id='keep'", [JSON.stringify({ origin: { kind: 'scheduler' } })]);
+  await r.db.exec("UPDATE messages SET role='user', created_at=2, agent_meta=? WHERE id='remove'",
+    [JSON.stringify({ origin: { kind: 'desktop' } })]);
+  await r.erase(r.sid, 'remove');
+  assert.ok(r.events.some(event => event.type === 'session_changed' && event.sessionId === r.sid
+    && (event.patch as Record<string, unknown>).lastUserMessageOrigin === 'scheduler'));
+});
+
 test('while delete waits on the send lock, an owner, hold or device authorization change blocks close and commit', async t => {
   const r = await fixture(t);
   let authEpoch = 0;

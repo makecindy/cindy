@@ -814,6 +814,7 @@ import {
   commitMessageDeletion,
   createMessage as createDbMessage,
   findLatestContextRebuildMeta,
+  refreshLastUserMessageOriginInDb,
   rewindPersistedUserMessageAfterClear,
   findParkedEngineSession,
   getMessageDeletionTarget,
@@ -1228,7 +1229,9 @@ import {
 } from './piIdleReleaseWatcher.js';
 import {
   ackSessionTurnEndedDurable,
+  clearSessionTurnInboxPolicyForPendingTurn,
   clearSilentContinuationMarkers,
+  commitSessionTurnInboxPolicyReset,
   hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
   listInterruptedPendingRows,
@@ -1236,6 +1239,7 @@ import {
   markSessionTurnEndedDurable,
   recordSessionTurnDeliveredElsewhere,
   recordSessionTurnInboxPolicy,
+  rollbackSessionTurnInboxPolicyForPendingTurn,
 } from '../localDb/sessionActiveTurn.js';
 import {
   assertDesktopSendDispatched,
@@ -3634,6 +3638,7 @@ async function resumeStartupScheduledContinuation(
     }
     const continuation = markManualSchedulerContinuation({
       ...queued,
+      autoResume: undefined,
       origin: request.origin,
       createOpts: {
         ...queued.createOpts,
@@ -14971,6 +14976,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clientId: requestedClientId,
         clientIds: deletedClientIds,
       });
+      void refreshLastUserMessageOriginInDb(sessionId);
       for (const runId of subagentRunIds) {
         broadcastSubagentRunsChanged({ sessionId, runId, created: false, firstForSession: false });
       }
@@ -15885,7 +15891,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function noteDirectInputDispatched(sessionId: string, interruptedAckAt: number): Promise<void> {
     await Promise.all([
-      touchSessionActivityInDb(sessionId),
+      touchSessionActivityInDb(sessionId, undefined, false, 'automatic-input'),
       ackSessionTurnEndedDurable(sessionId, interruptedAckAt),
     ]);
   }
@@ -27389,9 +27395,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     createUserMessage: createUserMessageDurably,
     rewindPersistedUserMessageAfterClear: (sessionId, clientId, options) =>
-      enqueueDurableWrite(`user-rewind:${sessionId}:${clientId}`, () =>
-        rewindPersistedUserMessageAfterClear(sessionId, clientId, options),
-      ),
+      enqueueDurableWrite(`user-rewind:${sessionId}:${clientId}`, async () => {
+        await rewindPersistedUserMessageAfterClear(sessionId, clientId, options);
+        if (await rollbackSessionTurnInboxPolicyForPendingTurn(sessionId, clientId)) {
+          await refreshLastUserMessageOriginInDb(sessionId);
+        }
+      }),
     resolveSessionReferences,
     refreshAgentReferencesBeforeDispatch: async (item) => {
       const refreshed = await hydrateQueuedAgentReferences(item, {
@@ -27414,7 +27423,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
       if (!item.sharedTaskAuthor && !item.channelGuestInput) noteRestoredQuestionInputAccepted(sessionId, item.clientId);
-      if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
+      if (shouldTouchInputActivity(item, true)) {
+        void touchSessionActivityInDb(sessionId, undefined, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
       if (
@@ -27495,7 +27506,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         preserveExistingForAutoResume: item.autoResume === true,
         queuedInput: restoredFromSnapshot ? undefined : item,
       });
-      if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(sessionId, null);
       try {
         await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
           schedulerQueueBridgeHolder?.recoverySourceClientId(sessionId, item));
@@ -27511,6 +27521,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const pluginTaskSession = maker.getSession(sessionId);
       if (pluginTaskSession && pluginTaskServiceForCurrentOwner) {
         await pluginTaskServiceForCurrentOwner().accept(sessionId, item, { instanceId: pluginTaskSession.instanceId, generation: pluginTaskSession.getTurnGeneration() });
+      }
+      if (item.silent !== true && item.autoResume !== true) {
+        void clearSessionTurnInboxPolicyForPendingTurn(sessionId, item.clientId);
       }
     },
     onUserMessagePersisting: (sessionId, item) => {
@@ -27528,8 +27541,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
       if (!item.sharedTaskAuthor && !item.channelGuestInput) noteRestoredQuestionInputAccepted(sessionId, item.clientId);
+      commitSessionTurnInboxPolicyReset(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) {
-        void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
+        void touchSessionActivityInDb(sessionId, preVendorDispatchAt, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
       }
       void settleTaskActionInput(item).catch(() => undefined);
       if (
@@ -27686,6 +27700,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatchChildTaskUndispatchedFailure(sessionId, item.clientId, failureKind, db);
     },
     onAutoResumeDispatchFailed: (sessionId, item) => {
+      startupAutoContinuePending.release(sessionId);
       if (item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ||
         item.autoResumeInfo?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON) {
         settleTerminalChildTaskFailure(sessionId);
@@ -27857,6 +27872,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       gitSnapshotCoordinator?.onTurnAbort(sessionId);
     },
     onUndispatchedUserTurn: (sessionId, item, disposition) => {
+      if (disposition === 'cancelled') {
+        void rollbackSessionTurnInboxPolicyForPendingTurn(sessionId, item.clientId).then((restored) => {
+          if (restored) void refreshLastUserMessageOriginInDb(sessionId);
+        });
+      }
       welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       publishUiTurnUndispatched(sessionId, item.clientId);
       clearPendingTurnChangeSets(sessionId);
@@ -28854,7 +28874,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const clientId = queued.clientId;
             const stored = req.inheritTargetPlanMode ? await getSessionFsSnapshot(sid) : null;
             const continuation = markManualSchedulerContinuation({
-              ...queued, origin: req.origin,
+              ...queued, autoResume: undefined, origin: req.origin,
               createOpts: {
                 ...queued.createOpts,
                 ...(stored ? { planMode: stored.planModeEnabled === true } : {}),
@@ -30967,6 +30987,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           clientId: hiddenClientIds[0],
           clientIds: hiddenClientIds,
         });
+        void refreshLastUserMessageOriginInDb(sessionId);
       }
       const visibleRows = await owner.client
         .drizzle.select()

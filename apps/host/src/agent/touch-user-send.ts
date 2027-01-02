@@ -20,7 +20,8 @@ export function createHostTouchUserSend<Owner extends { client: DbClient }>(deps
     const [row] = updated;
     if (deps.getOwner() === owner) deps.publish({ type: 'session_changed', sessionId,
       patch: { userSendAt: new Date(row.userSendAt!).toISOString(),
-        lastActivityAt: new Date(row.lastActivityAt!).toISOString(), updatedAt: new Date(row.updatedAt).toISOString() } });
+        lastActivityAt: new Date(row.lastActivityAt!).toISOString(), updatedAt: new Date(row.updatedAt).toISOString(),
+        lastUserMessageOrigin: row.lastUserMessageOrigin ?? null } });
     await recordRecentWorkdirForSend({
       updated, ts, dbClient: owner.client, ownerScope: owner,
       touchRecentWorkdir: (path, at, platform, client) => {

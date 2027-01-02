@@ -90,13 +90,14 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
-    touchSessionActivityInDb, shouldTouchInputActivity, isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId,
+    touchSessionActivityInDb, shouldTouchInputActivity, isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId,
     orcaPeerCollabHubForEvents: null,
     orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
     noteRestoredQuestionInputAccepted: () => {},
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
+    commitSessionTurnInboxPolicyReset: () => {},
   };
   const body = [
     segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),

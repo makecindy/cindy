@@ -109,6 +109,14 @@ export function taskInboxWakeAt(
   return Math.min(...[taskSnoozeUntil(task), autoRunHoldUntil(task, autoRuns)].filter((at) => at > nowMs));
 }
 
+export interface TeammateInboxTaskSession {
+  source?: unknown;
+  companion?: { role?: unknown } | null;
+  projectDir?: string | null;
+  workingDir?: string | null;
+  lastUserMessageOrigin?: unknown;
+}
+
 export function isTeammateChannelTask(session: {
   source?: unknown;
   companion?: { role?: unknown } | null;
@@ -116,15 +124,24 @@ export function isTeammateChannelTask(session: {
   return session.source === 'bot' && session.companion?.role === 'channel';
 }
 
-export function isTeammateOwnInboxTask(session: {
-  source?: unknown;
-  companion?: { role?: unknown } | null;
-  projectDir?: string | null;
-  workingDir?: string | null;
-}): boolean {
+export function isAutomaticInputOriginKind(kind: unknown): boolean {
+  return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
+}
+
+export function isManualSchedulerContinuation(session: TeammateInboxTaskSession): boolean {
+  return session.source === 'scheduler'
+    && typeof session.lastUserMessageOrigin === 'string'
+    && !isAutomaticInputOriginKind(session.lastUserMessageOrigin);
+}
+
+export function isTeammateOwnInboxTask(session: TeammateInboxTaskSession): boolean {
   const role = session.companion?.role;
   return (session.source === 'bot' && (role === 'routine' || role === 'channel' || role === 'group'))
     || (session.source === 'scheduler' && isTeammateProjectPath(sessionProjectDirectory(session)));
+}
+
+export function isTeammateInboxTask(session: TeammateInboxTaskSession): boolean {
+  return isTeammateOwnInboxTask(session) && !isManualSchedulerContinuation(session);
 }
 
 export interface TaskInboxSignals extends Pick<LiveTaskPrioritySignals, 'waiting' | 'running'> {

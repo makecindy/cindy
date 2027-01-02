@@ -35,6 +35,8 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
+import { readLastUserMessageOrigin } from '../sessionLastUserMessageOrigin.js';
+import { isProvisionalSession } from '../provisionalSessions.js';
 import { latestVisiblePreviewRow } from '../latestMessageText';
 import { parseNavIndexPageOptions, readSessionNavIndex } from '../messageNavIndex';
 import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
@@ -888,6 +890,30 @@ export function commitContextRebuild(
   }, sessionId, handoff, meta);
 }
 
+const originRefreshes = new Map<string, symbol>();
+
+export async function refreshLastUserMessageOriginInDb(
+  sessionId: string,
+  ownerScope = captureOwnerBroadcastScope(),
+): Promise<void> {
+  const refresh = Symbol();
+  originRefreshes.set(sessionId, refresh);
+  invalidateSessionGetFlight(sessionId);
+  try {
+    const dbClient = getDbClient();
+    const row = await readLastUserMessageOrigin(dbClient, sessionId);
+    if (!row || originRefreshes.get(sessionId) !== refresh ||
+        !isOwnerBroadcastScopeCurrent(ownerScope) || getDbClient() !== dbClient) return;
+    broadcastOwnedPayload('local-db:sessions:patched', {
+      sessionId, patch: { lastUserMessageOrigin: row.lastUserMessageOrigin ?? null },
+    }, ownerScope, isProvisionalSession(sessionId));
+  } catch {
+    log.warn('Failed to refresh live user message origin', { sessionId });
+  } finally {
+    if (originRefreshes.get(sessionId) === refresh) originRefreshes.delete(sessionId);
+  }
+}
+
 export function broadcastMessageDeleted(
   payload: MessageDeletedPayload,
   ownerScope?: DataOwnerBroadcastScope | null,
@@ -925,7 +951,10 @@ export const rewindPersistedUserMessageAfterClear = createMessageClearRecovery({
   removeMediaRefs: params => removeMediaRefs(params),
   collectCindyMediaHashes: content => collectCindyMediaHashes(content),
   removeSessionAttachmentRefIfUnreferencedByLiveMessage: params => removeSessionAttachmentRefIfUnreferencedByLiveMessage(params),
-  broadcastMessageDeleted: (payload, scope) => broadcastMessageDeleted(payload, scope),
+  broadcastMessageDeleted: (payload, scope) => {
+    broadcastMessageDeleted(payload, scope);
+    void refreshLastUserMessageOriginInDb(payload.sessionId, scope);
+  },
   recomputePrRefsForSession: id => recomputePrRefsForSession(id),
   log,
 });
@@ -968,7 +997,12 @@ export async function supersedeRetriedUserTurn(
   invalidateSessionGetFlight(sessionId);
   try {
     return await supersedeRetriedUserTurnWithPorts(sessionId, args, {
-      captureOwnerBroadcastScope, isOwnerBroadcastScopeCurrent, broadcastMessageDeleted,
+      captureOwnerBroadcastScope,
+      isOwnerBroadcastScopeCurrent,
+      broadcastMessageDeleted: (payload, scope) => {
+        broadcastMessageDeleted(payload, scope);
+        void refreshLastUserMessageOriginInDb(payload.sessionId, scope);
+      },
     });
   } finally {
     invalidateSessionGetFlight(sessionId);
@@ -1251,6 +1285,7 @@ async function finishCreatedMessage(
     if (shouldAwaitMediaRefs) await mediaWrite;
   }
   if (opts?.shouldBroadcast?.() !== false && isOwnerBroadcastScopeCurrent(ownerScope)) {
+    if (body.role === 'user') void refreshLastUserMessageOriginInDb(sessionId, ownerScope);
     broadcastMessageRow(sessionId, msg, ownerScope);
     await publishMessagePreview(undefined, sessionId, restoredRow, messageEditEffects(ownerScope).preview, opts?.shouldBroadcast);
   }

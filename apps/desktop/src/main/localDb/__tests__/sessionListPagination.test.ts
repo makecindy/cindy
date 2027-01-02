@@ -7,6 +7,7 @@ import { createReadMessagesList } from '../ipc/localHistoryViewReader';
 import { expect, it, vi } from 'vitest';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../schema';
 import { selectSessionListRows, selectOrdinarySessionListRows, selectSessionsByIds, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
+import { queryVisibleTaskInboxRows } from '../taskInboxViewCore';
 import type { DbClient } from '../client/DbClient';
 
 it.each([
@@ -30,6 +31,147 @@ it.each([
     const [row] = await selectSessionListRows(db, eq(sessions.status, 'active'), 1);
     expect(row.latestMessageRole).toBe(role);
     expect(projectSessionReadResult(flattenSessionReadRow(row)).preview).toBe(preview);
+  } finally { sqlite.close(); }
+});
+
+it('projects the latest user message origin for inbox classification', async () => {
+  const sqlite = new Database(':memory:');
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec("INSERT INTO sessions (id,status,source,updated_at,created_at) VALUES ('scheduler','active','scheduler',2,1), ('scheduler-bg','active','scheduler',2,1)");
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('input', 'input', 'scheduler', 'user', 'continue', JSON.stringify({ origin: { kind: 'orca' } }), 2);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('auto-resume', 'auto-resume', 'scheduler', 'user', 'continue', JSON.stringify({ autoResume: true }), 3);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('sched-input', 'sched-input', 'scheduler-bg', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 2);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('bg-wake', 'remote-exec-bg:job-1', 'scheduler-bg', 'user', '[UI_ACTION_TRIGGER]Background command exited', null, 3);
+    sqlite.exec("INSERT INTO sessions (id,status,source,project_dir,updated_at,created_at) VALUES ('single-read','archived','scheduler','/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',4,1), ('malformed','archived','desktop',NULL,4,1)");
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('single-message', 'single-message', 'single-read', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 4);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('single-bg-wake', 'remote-exec-bg:job-2', 'single-read', 'user', '[UI_ACTION_TRIGGER]Background command exited', null, 5);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('malformed-message', 'malformed-message', 'malformed', 'user', 'continue', '{', 4);
+    const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
+    const activeRows = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
+    const activeOrigins = new Map(activeRows.map(row => {
+      const projected = projectSessionReadResult(flattenSessionReadRow(row));
+      return [projected.id, projected.lastUserMessageOrigin];
+    }));
+    expect(activeOrigins.get('scheduler')).toBe('orca');
+    expect(activeOrigins.get('scheduler-bg')).toBe('scheduler');
+    const taskRows = await queryVisibleTaskInboxRows(db, {
+      status: 'archived',
+      includeContent: false,
+      sessionIds: ['single-read', 'malformed'],
+    });
+    expect(taskRows.map(task => [task.id, task.lastUserMessageOrigin])).toEqual([
+      ['single-read', 'desktop'],
+      ['malformed', ''],
+    ]);
+  } finally { sqlite.close(); }
+});
+
+it('retains manual delivery provenance across silent turns and uses the authority partial index', async () => {
+  const sqlite = new Database(':memory:');
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec(`
+      CREATE INDEX idx_messages_session_created ON messages (session_id, created_at);
+      CREATE INDEX idx_messages_session_authority ON messages (session_id, created_at)
+        WHERE "messages"."role" IN ('user', 'ask_user', 'plan_review') AND "messages"."rewind_at" IS NULL;
+    `);
+    sqlite.exec(`
+      INSERT INTO sessions (id,status,source,user_send_at,last_activity_at,last_turn_inbox_policy,updated_at,created_at) VALUES
+        ('manual-then-silent','active','scheduler',1000,2000,'silent',4000,100),
+        ('manual-then-silent-reopened','active','scheduler',1000,2000,NULL,4000,100),
+        ('manual-then-silent-input','active','scheduler',1000,2000,NULL,4000,100),
+        ('manual-null-meta','active','scheduler',3000,3500,'silent',4000,100),
+        ('auto-then-silent','active','scheduler',2000,2000,'silent',4000,100),
+        ('manual-then-loud','active','scheduler',4000,4000,NULL,4000,100),
+        ('manual-then-long-silent-tail','active','scheduler',1000,2000,'silent',9000,100),
+        ('manual-after-long-silent-tail-then-more-silent','active','scheduler',4000,4500,'silent',9000,100),
+        ('undelivered-after-cutoff','active','scheduler',1000,2000,'silent',9000,100),
+        ('ordinary-desktop','active','desktop',1000,2000,NULL,4000,100);
+    `);
+    const insert = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)");
+    insert.run('m1', 'm1', 'manual-then-silent', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    for (let i = 0; i < 200; i++) {
+      insert.run(`t${i}`, `t${i}`, 'manual-then-silent', 'tool_use', '{}', null, 2001 + i);
+    }
+    insert.run('s1', 's1', 'manual-then-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('r1', 'r1', 'manual-then-silent-reopened', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('r2', 'r2', 'manual-then-silent-reopened', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('si1', 'si1', 'manual-then-silent-input', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('si2', 'si2', 'manual-then-silent-input', 'user', 'quiet dispatch', JSON.stringify({ origin: { kind: 'session' }, silentInput: true }), 3000);
+    insert.run('mn1', 'mn1', 'manual-null-meta', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('mn2', 'mn2', 'manual-null-meta', 'user', 'manual follow up', null, 3000);
+    insert.run('mn3', 'mn3', 'manual-null-meta', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 4000);
+    insert.run('a1', 'a1', 'auto-then-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('a2', 'a2', 'auto-then-silent', 'user', 'silent check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('l1', 'l1', 'manual-then-loud', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('l2', 'l2', 'manual-then-loud', 'user', 'scheduled report', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('lt0', 'lt0', 'manual-then-long-silent-tail', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('at0', 'at0', 'manual-after-long-silent-tail-then-more-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('uc0', 'uc0', 'undelivered-after-cutoff', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    for (let i = 0; i < 64; i++) {
+      insert.run(`lt-s${i}`, `lt-s${i}`, 'manual-then-long-silent-tail', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+      insert.run(`at-s${i}`, `at-s${i}`, 'manual-after-long-silent-tail-then-more-silent', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+      insert.run(`uc-s${i}`, `uc-s${i}`, 'undelivered-after-cutoff', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+    }
+    insert.run('at-m1', 'at-m1', 'manual-after-long-silent-tail-then-more-silent', 'user', 'manual tip', JSON.stringify({ origin: { kind: 'desktop' } }), 4000);
+    for (let i = 0; i < 64; i++) {
+      insert.run(`at-tail${i}`, `at-tail${i}`, 'manual-after-long-silent-tail-then-more-silent', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 5000 + i);
+    }
+    insert.run('uc-m1', 'uc-m1', 'undelivered-after-cutoff', 'user', 'undelivered manual', JSON.stringify({ origin: { kind: 'desktop' } }), 4000);
+    insert.run('od1', 'od1', 'ordinary-desktop', 'user', 'hello', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    sqlite.exec('ANALYZE');
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const prepare = sqlite.prepare.bind(sqlite);
+    vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      const stmt = prepare(query);
+      const wrap = <T extends (...args: unknown[]) => unknown>(fn: T) =>
+        ((...args: unknown[]) => {
+          captured.push({ sql: query, params: args });
+          return fn.apply(stmt, args);
+        }) as T;
+      stmt.all = wrap(stmt.all);
+      stmt.get = wrap(stmt.get);
+      return stmt;
+    }) as typeof sqlite.prepare);
+    const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
+    const rows = await selectOrdinarySessionListRows(db, { cap: 20, statusFilter: 'active' });
+    const origins = new Map(rows.map(row => {
+      const projected = projectSessionReadResult(flattenSessionReadRow(row));
+      return [projected.id, projected.lastUserMessageOrigin];
+    }));
+    expect(origins.get('manual-then-silent')).toBe('desktop');
+    expect(origins.get('manual-then-silent-reopened')).toBe('desktop');
+    expect(origins.get('manual-then-silent-input')).toBe('desktop');
+    expect(origins.get('manual-null-meta')).toBe('');
+    expect(origins.get('auto-then-silent')).toBe('scheduler');
+    expect(origins.get('manual-then-loud')).toBe('scheduler');
+    expect(origins.get('manual-then-long-silent-tail')).toBe('desktop');
+    expect(origins.get('manual-after-long-silent-tail-then-more-silent')).toBe('desktop');
+    expect(origins.get('undelivered-after-cutoff')).toBe('scheduler');
+    expect(origins.get('ordinary-desktop')).toBeUndefined();
+    const originQuery = captured.find(entry => entry.sql.includes('last_user_message_origin'));
+    expect(originQuery).toBeDefined();
+    const plan = (prepare(`EXPLAIN QUERY PLAN ${originQuery!.sql}`).all(...originQuery!.params) as Array<{ detail: string }>)
+      .map(entry => entry.detail)
+      .join('\n');
+    expect(plan).toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=? AND created_at<?)');
+    expect(plan).not.toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=?)');
+    expect(plan).not.toContain('created_at>?');
+    expect(plan).not.toMatch(/tail USING INDEX idx_messages_session_created/);
   } finally { sqlite.close(); }
 });
 

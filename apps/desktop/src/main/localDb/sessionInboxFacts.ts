@@ -1,7 +1,6 @@
 import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { inArray, sql } from 'drizzle-orm';
 import {
-  isTeammateOwnInboxTask,
   parseTurnInboxPolicy,
   type AutoRunTiming,
   type TaskInboxState,
@@ -9,6 +8,8 @@ import {
 import { sessions } from './schema.js';
 import { queryAutoRunTimings } from './autoRunTimings.js';
 import { getDbClient } from './client/current.js';
+import { schedulerLastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
+import { isTeammateInboxTask } from '../../shared/sessionInbox.js';
 
 export interface SessionInboxFacts extends TaskInboxState {
   kind: 'canonical' | 'teammate-task' | 'task';
@@ -50,6 +51,7 @@ export async function readSessionInboxFactsBatch(
         workingDir: sessions.workingDir,
         worktreePath: sessions.worktreePath,
         companionRole: sql<string | null>`(SELECT l.role FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1)`,
+        lastUserMessageOrigin: schedulerLastUserMessageOriginSql,
       })
       .from(sessions)
       .where(inArray(sessions.id, sessionIds.slice(offset, offset + FACTS_BATCH_SIZE)));
@@ -63,7 +65,10 @@ export async function readSessionInboxFactsBatch(
 type InboxFactsRow = Pick<typeof sessions.$inferSelect,
   | 'id' | 'status' | 'pinnedAt' | 'snoozedUntil' | 'snoozedAt' | 'userSendAt' | 'lastTurnEndedAt' | 'lastActivityAt'
   | 'inboxHandledAt' | 'lastTurnInboxPolicy' | 'source' | 'projectDir' | 'workingDir' | 'worktreePath'
-  | keyof ReturnType<typeof imRouteColumns>> & { companionRole: string | null };
+  | keyof ReturnType<typeof imRouteColumns>> & {
+  companionRole: string | null;
+  lastUserMessageOrigin: string | null;
+};
 
 function toInboxFacts(row: InboxFactsRow, autoRuns: readonly AutoRunTiming[] | undefined): SessionInboxFacts {
   const canonical = row.companionRole === 'canonical';
@@ -82,11 +87,12 @@ function toInboxFacts(row: InboxFactsRow, autoRuns: readonly AutoRunTiming[] | u
     imInboxBound: isBoundInboxSession(row),
     worktreePath: row.worktreePath,
     lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
-    kind: canonical ? 'canonical' : isTeammateOwnInboxTask({
+    kind: canonical ? 'canonical' : isTeammateInboxTask({
       source: row.source,
       companion: row.companionRole ? { role: row.companionRole } : null,
       projectDir: row.projectDir,
       workingDir: row.workingDir,
+      lastUserMessageOrigin: row.lastUserMessageOrigin,
     }) ? 'teammate-task' : 'task',
   };
 }

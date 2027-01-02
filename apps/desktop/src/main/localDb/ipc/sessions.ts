@@ -822,15 +822,17 @@ export async function touchSessionActivityInDb(
   id: string,
   atMs = Date.now(),
   skipActiveGoal = false,
+  cause?: 'automatic-input',
 ): Promise<void> {
   if (isEndedWriteSuppressed()) return;
   const ownerScope = captureOwnerScope();
   try {
-    const updated = await writeSessionListActivity(getDbClient(), id, atMs, skipActiveGoal);
+    const updated = await writeSessionListActivity(getDbClient(), id, atMs, skipActiveGoal, cause);
     if (updated[0]?.lastActivityAt != null && isOwnerScopeCurrent(ownerScope)) {
       broadcastSessionPatched(id, {
         lastActivityAt: new Date(updated[0].lastActivityAt).toISOString(),
         updatedAt: new Date(updated[0].updatedAt).toISOString(),
+        ...(updated[0].source === 'scheduler' ? { lastUserMessageOrigin: updated[0].lastUserMessageOrigin ?? null } : {}),
       }, ownerScope);
     }
   } catch (error) {
@@ -859,6 +861,7 @@ export async function touchUserSendInDb(id: string, atMs?: number, assertCommit?
         userSendAt: new Date(updated[0].userSendAt!).toISOString(),
         lastActivityAt: new Date(updated[0].lastActivityAt!).toISOString(),
         updatedAt: new Date(updated[0].updatedAt).toISOString(),
+        lastUserMessageOrigin: updated[0].lastUserMessageOrigin ?? null,
       },
       ownerScope,
     );

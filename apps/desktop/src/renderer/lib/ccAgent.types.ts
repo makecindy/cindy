@@ -293,6 +293,7 @@ export interface Session {
   taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
   lastTurnInboxPolicy?: 'silent' | 'notify' | null;
+  lastUserMessageOrigin?: string | null;
   worktreePath?: string | null;
   usedProjectContext?: boolean;
   extraDirs: string[];

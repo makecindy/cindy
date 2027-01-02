@@ -67,6 +67,7 @@ beforeEach(() => {
       project_dir TEXT, working_dir TEXT, worktree_path TEXT, im_channel TEXT, im_bot_context_id TEXT, im_user_id TEXT,
       feishu_bot_app_id TEXT, feishu_open_id TEXT);
     CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT);
+    CREATE TABLE messages (session_id TEXT, role TEXT, client_id TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
     CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER);
     CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER,
       pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT);

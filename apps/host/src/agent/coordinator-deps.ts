@@ -6,10 +6,14 @@ import { isPluginTargetDeliveryAuthorizationError } from '../../../desktop/src/m
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import { isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
-import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import {
+  clearSessionTurnInboxPolicyForPendingTurn,
+  commitSessionTurnInboxPolicyReset,
+  rollbackSessionTurnInboxPolicyForPendingTurn,
+} from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { toDesktopSessionDispatchOutcome } from '../../../desktop/src/main/maker-host/send-outcome.ts';
@@ -111,7 +115,7 @@ export interface HostCoordinatorQueueDeps {
   readPersistedInputReceipts?: Deps['readPersistedInputReceipts'];
   resolveSessionReferences?: Deps['resolveSessionReferences'];
   supersedeRetriedUserTurn?: Deps['supersedeRetriedUserTurn'];
-  touchSessionActivity?: (sessionId: string, atMs?: number) => Promise<void>;
+  touchSessionActivity?: (sessionId: string, atMs?: number, skipActiveGoal?: boolean, cause?: 'automatic-input') => Promise<void>;
   readModelGroupAutoSwitchMode?: (
     sessionId: string,
     createOpts: { agentKind?: string | null; providerId?: string | null; model?: string | null },
@@ -310,7 +314,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ? deps.interactions.hasPendingBlocking(id)
       : (deps.interactions?.pending(id)?.length ?? 0) > 0,
     hasPendingCredentialSwitch: deps.hasPendingCredentialSwitch,
-    rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
+    rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear
+      ? async (id, clientId, options) => {
+        await deps.rewindPersistedUserMessageAfterClear!(id, clientId, options);
+        await rollbackSessionTurnInboxPolicyForPendingTurn(id, clientId);
+      }
+      : undefined,
     createUserMessage: ctx.autoResume.createUserMessage,
     touchUserSend: deps.touchUserSend ?? (async () => {}) as unknown as Deps['touchUserSend'],
     emitProjection: ctx.groupRecovery
@@ -357,6 +366,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
     onUndispatchedUserTurn: (id, item, disposition, error) => {
+      if (disposition === 'cancelled') void rollbackSessionTurnInboxPolicyForPendingTurn(id, item.clientId);
       executor.onUndispatchedUserTurn(id, item, disposition);
       if (item.clientId.startsWith('plugin-task:')) {
         ctx.pluginTaskLifecycle?.()?.onDiscarded(id, item, disposition === 'failed' ? 'failed' : 'cancelled');
@@ -433,7 +443,6 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         preserveExistingForAutoResume: item.autoResume === true,
         queuedInput: trustedHandoff || workerReport ? item : undefined,
       });
-      if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(id, null);
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
@@ -444,6 +453,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           throw new Error('Plugin task authorization is no longer active');
         }
         await hooks.onAccepted(id, item, { instanceId: liveSession.instanceId, generation });
+      }
+      if (item.silent !== true && item.autoResume !== true) {
+        void clearSessionTurnInboxPolicyForPendingTurn(id, item.clientId);
       }
     },
     transferQueueAttachments: (id, from, to) => {
@@ -512,7 +524,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }
     },
     onDispatchedUserTurn: async (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
-      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
+      commitSessionTurnInboxPolicyReset(id, item.clientId);
+      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) {
+        void deps.touchSessionActivity?.(id, preVendorDispatchAt, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'turn' }).catch(() => undefined);
@@ -526,7 +541,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }
     },
     onSteerAccepted: async (id, item) => {
-      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
+      if (shouldTouchInputActivity(item, !!deps.touchUserSend)) {
+        void deps.touchSessionActivity?.(id, undefined, false, isAutomaticInputOriginKind(item.origin?.kind) ? 'automatic-input' : undefined);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
       if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {

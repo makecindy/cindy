@@ -926,6 +926,9 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     session.interruptedTurnStartedAt = finiteNumber(item.interruptedTurnStartedAt);
     if (interruption === 'awaiting-answer') session.interruptedAwaitingAnswerAt = session.interruptedTurnStartedAt;
   }
+  if (typeof item.lastUserMessageOrigin === 'string' || item.lastUserMessageOrigin === null) {
+    session.lastUserMessageOrigin = item.lastUserMessageOrigin;
+  }
 
   const extras: Record<string, unknown> = {};
   for (const key of ['hasDraft', 'hasPausedQueue', 'composerDraft'] as const) {
