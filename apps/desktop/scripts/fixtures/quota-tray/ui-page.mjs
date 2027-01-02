@@ -13,6 +13,7 @@ export default {
     devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
     'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
     routing: { about: 'Aggregated provider tubes with glass stack echoes, ×N badges, drill-down breadcrumbs, and All models tab', viewport: { width: 368, height: 700 } },
+    'window-pairs': { about: 'All models rows show the 5-hour and weekly percentages together; a weekly-only account keeps its single line', viewport: { width: 368, height: 700 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -21,6 +22,7 @@ export default {
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
     if (ui.case === 'devices') return checkDevices(page, ui);
+    if (ui.case === 'window-pairs') return checkWindowPairs(page, ui);
     if (ui.case === 'usage-lens') return checkUsageLens(page, ui);
     if (ui.case === 'routing') return checkRouting(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
@@ -336,6 +338,28 @@ async function checkDevices(page, ui) {
   await button.waitFor();
   await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
   if (await page.locator('.devices').count()) throw new Error('The devices page reopened when the list came back');
+}
+
+async function checkWindowPairs(page, ui) {
+  await page.locator('.all-models').waitFor();
+  const row = name => page.locator('.all-row').filter({ has: page.locator('.all-row-name', { hasText: name }) });
+  const expected = { alex: ['72', '58'], mira: ['0', '65'], kai: ['70', '0'], nova: ['55', '0'], leo: ['40'], vick: ['88', '29'] };
+  for (const [name, values] of Object.entries(expected)) {
+    await page.waitForFunction(({ name, values }) => {
+      const row = [...document.querySelectorAll('.all-row')].find(item => item.querySelector('.all-row-name')?.textContent === name);
+      return JSON.stringify([...row.querySelectorAll('.all-row-value .count > :first-child')].map(item => item.textContent)) === JSON.stringify(values);
+    }, { name, values });
+  }
+  if (!await row('kai').locator('.all-pair-credits').isVisible()) throw new Error('An account kept working by credits lost its credit balance');
+  if (await row('vick').locator('.all-row-when').count() !== 1) throw new Error('An offline reading should state its age once');
+  const overflow = await page.locator('.all-row[data-pair]').evaluateAll(rows => rows.flatMap(row =>
+    [row, ...row.querySelectorAll('.all-pair-label, .all-pair-line, .all-row-when, .all-row-value')]
+      .filter(item => item.scrollWidth > item.clientWidth + 1 || item.scrollHeight > item.clientHeight + 1)
+      .map(item => `${item.className}: ${item.textContent}`)));
+  if (overflow.length) throw new Error('Two-window rows overflow: ' + overflow.join(' | '));
+  const edges = await page.locator('.all-row .quota-bar').evaluateAll(bars => new Set(bars.map(bar => Math.round(bar.getBoundingClientRect().right))).size);
+  if (edges !== 1) throw new Error('Quota bars no longer share one right edge');
+  await ui.capture('window-pairs');
 }
 
 async function checkRouting(page, ui) {
