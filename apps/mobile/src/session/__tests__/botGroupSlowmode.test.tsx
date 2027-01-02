@@ -82,6 +82,106 @@ describe('botGroupSlowmode per-account isolation', () => {
     vi.useRealTimers();
   });
 
+  it.each(['message', 'topic_post'] as const)('shortens the first %s limit without restarting elapsed time', scope => {
+    setMobileAuthOwner('account-a', 'global');
+    let remaining = -1;
+    const probe = (interval: number) => (
+      <SlowmodeProbe groupId="g" scope={scope} intervalSeconds={interval}
+        onResult={result => { remaining = result.remainingSeconds; }} />
+    );
+    const page = render(probe(3600));
+    expect(remaining).toBe(0);
+    act(() => recordMobileBotGroupSlowmodeLimit('g', scope, Date.now() + 3_600_000));
+    expect(remaining).toBe(3600);
+
+    act(() => { vi.advanceTimersByTime(4_000); });
+    page.rerender(probe(10));
+    expect(remaining).toBe(6);
+    act(() => { vi.advanceTimersByTime(6_000); });
+    expect(remaining).toBe(0);
+  });
+
+  it('preserves a fresh server deadline when a stale interval catches up', () => {
+    setMobileAuthOwner('account-a', 'global');
+    let remaining = -1;
+    const probe = (interval: number) => (
+      <SlowmodeProbe groupId="g" scope="message" intervalSeconds={interval}
+        onResult={result => { remaining = result.remainingSeconds; }} />
+    );
+    const page = render(probe(60));
+    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 9_000));
+    page.rerender(probe(10));
+    expect(remaining).toBe(9);
+    act(() => { vi.advanceTimersByTime(9_000); });
+    expect(remaining).toBe(0);
+  });
+
+  it.each([
+    { interval: 0, background: false, limit: 'before' },
+    { interval: 10, background: false, limit: 'before' },
+    { interval: 10, background: true, limit: 'before' },
+    { interval: 0, background: false, limit: 'both' },
+    { interval: 0, background: false, limit: 'after' },
+    { interval: 10, background: false, limit: 'after' },
+  ])('reconciles a cached deadline on remount %o', ({ interval, background, limit }) => {
+    setMobileAuthOwner('account-a', 'global');
+    let remaining = -1;
+    const probe = (seconds: number) => (
+      <SlowmodeProbe groupId="g" scope="message" intervalSeconds={seconds}
+        onResult={result => { remaining = result.remainingSeconds; }} />
+    );
+    if (background) render(probe(3600));
+    const page = render(probe(3600));
+    const retryAt = Date.now() + 3_600_000;
+    if (limit !== 'after') act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', retryAt));
+    page.unmount();
+    if (limit !== 'before') act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', retryAt));
+    act(() => { vi.advanceTimersByTime(4_000); });
+    const restored = render(probe(interval));
+    restored.rerender(probe(10));
+    expect(remaining).toBe(interval === 0 ? 0 : 6);
+  });
+
+  it('keeps a later shorter rejection when settings arrive after the rejection', () => {
+    setMobileAuthOwner('account-a', 'global');
+    let remaining = -1;
+    const probe = (interval: number) => (
+      <SlowmodeProbe groupId="g" scope="message" intervalSeconds={interval}
+        onResult={result => { remaining = result.remainingSeconds; }} />
+    );
+    const page = render(probe(3600));
+    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 3_600_000));
+    act(() => { vi.advanceTimersByTime(12_000); });
+    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 9_000));
+    expect(remaining).toBe(3588);
+    act(() => { vi.advanceTimersByTime(1_000); });
+    page.rerender(probe(10));
+    expect(remaining).toBe(8);
+    act(() => { vi.advanceTimersByTime(8_000); });
+    expect(remaining).toBe(0);
+  });
+
+  it('does not apply the previous account’s interval to a new account or revive a disabled limit', () => {
+    setMobileAuthOwner('account-a', 'global');
+    let remaining = -1;
+    const probe = (interval: number) => (
+      <SlowmodeProbe groupId="g" scope="message" intervalSeconds={interval}
+        onResult={result => { remaining = result.remainingSeconds; }} />
+    );
+    const page = render(probe(3600));
+    act(() => {
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-b', 'global');
+      recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 8_000);
+      page.rerender(probe(10));
+    });
+    expect(remaining).toBe(8);
+    page.rerender(probe(0));
+    expect(remaining).toBe(0);
+    page.rerender(probe(10));
+    expect(remaining).toBe(0);
+  });
+
   it('isolates cooldown when switching from Account A to Account B and preserves Account A cooldown on switch back', () => {
     const now = Date.now();
     setMobileAuthOwner('account-a', 'global');

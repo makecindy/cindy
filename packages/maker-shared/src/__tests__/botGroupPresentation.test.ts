@@ -60,7 +60,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, limitBotGroupTopicTitleEdit, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, limitBotGroupTopicTitleEdit, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, reconcileBotGroupSlowmodeInterval, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
   const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
@@ -1631,6 +1631,22 @@ describe('topic mode pure rules and permissions', () => {
     expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 30, lastSentAt: 10_000, now: 18_000 })).toBe(22_000);
     expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 30, lastSentAt: 10_000, serverRetryAt: 55_000, now: 18_000 })).toBe(37_000);
     expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 0, lastSentAt: 10_000, serverRetryAt: 55_000, now: 18_000 })).toBe(0);
+  });
+
+  it('caps from receipt across changes and respects newer local sends', () => {
+    const first = { serverRetryAt: 70_000, limitReceivedAt: 10_000, lastSentAt: 13_000 };
+    const shorter = reconcileBotGroupSlowmodeInterval(first, 30);
+    expect(shorter.serverRetryAt).toBe(40_000);
+    expect(reconcileBotGroupSlowmodeInterval(shorter, 60)).toBe(shorter);
+    const final = reconcileBotGroupSlowmodeInterval(shorter, 10);
+    expect(final.serverRetryAt).toBe(20_000);
+    expect(computeBotGroupSlowmodeCooldownMs({ ...final, intervalSeconds: 10, now: 18_000 })).toBe(5_000);
+    expect(reconcileBotGroupSlowmodeInterval(final, 0)).toEqual({ lastSentAt: 13_000 });
+  });
+
+  it('preserves a server deadline already within the shorter interval', () => {
+    const fresh = { serverRetryAt: 19_000, limitReceivedAt: 10_000 };
+    expect(reconcileBotGroupSlowmodeInterval(fresh, 10)).toBe(fresh);
   });
 
   it('enforces topic lock permissions across modes and preserves locked state when merging threads', () => {

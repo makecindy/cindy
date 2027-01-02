@@ -424,8 +424,8 @@ export default {
       await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
       await page.getByTestId('bot-group-timeline').getByText('限频测试话题').waitFor();
       await page.locator('[data-bot-group-message-id="t1"]').getByTestId('bot-group-topic-reply-bar').click();
-      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
-      const threadPanel = page.locator('aside');
+      const threadPanel = page.getByRole('complementary');
+      await threadPanel.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
       await threadPanel.getByTestId('bot-group-slowmode-hint').waitFor();
       await threadPanel.locator('textarea').fill('在话题内回复并触发 30 秒慢速冷却。');
       await threadPanel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();

@@ -1926,6 +1926,45 @@ export function activeBotGroupSlowmodeSeconds(input: {
     : normalizeBotGroupSlowmodeSeconds(input.slowmodeSeconds);
 }
 
+export interface BotGroupSlowmodeBucket {
+  lastSentAt?: number;
+  serverRetryAt?: number;
+  limitReceivedAt?: number;
+  shorterLimits?: ReadonlyArray<{ retryAt: number; receivedAt: number }>;
+}
+
+export function withBotGroupSlowmodeLimit(
+  bucket: BotGroupSlowmodeBucket,
+  retryAt: number,
+  receivedAt: number,
+): BotGroupSlowmodeBucket {
+  if (retryAt <= receivedAt) return bucket;
+  if (bucket.serverRetryAt === undefined || retryAt >= bucket.serverRetryAt) {
+    return { lastSentAt: bucket.lastSentAt, serverRetryAt: retryAt, limitReceivedAt: receivedAt };
+  }
+  const shorterLimits = (bucket.shorterLimits ?? []).filter(limit => limit.retryAt > retryAt);
+  shorterLimits.push({ retryAt, receivedAt });
+  return { ...bucket, shorterLimits };
+}
+
+export function reconcileBotGroupSlowmodeInterval(
+  bucket: BotGroupSlowmodeBucket,
+  intervalSeconds: number,
+): BotGroupSlowmodeBucket {
+  if (bucket.serverRetryAt === undefined) return bucket;
+  const interval = normalizeBotGroupSlowmodeSeconds(intervalSeconds);
+  if (!interval) return { lastSentAt: bucket.lastSentAt };
+  if (bucket.limitReceivedAt === undefined) return bucket;
+  const duration = interval * 1_000;
+  const cap = bucket.limitReceivedAt + duration;
+  if (cap >= bucket.serverRetryAt) return bucket;
+  let next: BotGroupSlowmodeBucket = { lastSentAt: bucket.lastSentAt, serverRetryAt: cap, limitReceivedAt: bucket.limitReceivedAt };
+  for (const { retryAt, receivedAt } of bucket.shorterLimits ?? []) {
+    next = withBotGroupSlowmodeLimit(next, Math.min(retryAt, receivedAt + duration), receivedAt);
+  }
+  return next;
+}
+
 export function computeBotGroupSlowmodeCooldownMs(input: {
   intervalSeconds: number;
   lastSentAt?: number | null;
