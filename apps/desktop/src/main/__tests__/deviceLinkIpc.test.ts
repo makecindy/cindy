@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { createProviderGroupDirectory } from '../provider-group/directory';
 import { onProviderDirectoryDenied, providerDirectoryGeneration } from '../device-link/providerMetadataContinuity.js';
+import { MemberPolicyPublishedError } from '../device-link/memberWriteFence.js';
 
 const capabilities = vi.hoisted(() => ({ canUseDeviceLink: true }));
 const metadataOwner = vi.hoisted(() => ({ key: 'directory-owner-a', generation: 0 }));
@@ -568,7 +569,25 @@ describe('device-link IPC handlers', () => {
       pending: true,
       confirmationId: 'confirm-1',
     });
-    expect(providerDirectoryGeneration()).toBe(genBeforePending);
+    expect(providerDirectoryGeneration()).toBe(genBeforePending + 1);
+
+    const publishedErrDeps = makeDeps({
+      setEnabled: vi.fn(async () => {
+        throw new MemberPolicyPublishedError('published');
+      }),
+    });
+    const genBeforePublishedErr = providerDirectoryGeneration();
+    await expect(handleSetEnabled(publishedErrDeps, false)).rejects.toBeInstanceOf(MemberPolicyPublishedError);
+    expect(providerDirectoryGeneration()).toBe(genBeforePublishedErr + 1);
+
+    const unpublishedErrDeps = makeDeps({
+      setEnabled: vi.fn(async () => {
+        throw new Error('unpublished failure');
+      }),
+    });
+    const genBeforeUnpublishedErr = providerDirectoryGeneration();
+    await expect(handleSetEnabled(unpublishedErrDeps, false)).rejects.toThrow('unpublished failure');
+    expect(providerDirectoryGeneration()).toBe(genBeforeUnpublishedErr);
   });
 
   it('listDevices:同一拍里的并发调用共用一个在途请求,结束后再调才重新发', async () => {

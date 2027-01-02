@@ -37,6 +37,7 @@ import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/p
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
 import { deviceRejoinHints } from './rejoinHints.js';
+import { MemberPolicyPublishedError } from './memberWriteFence.js';
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
@@ -512,8 +513,16 @@ export async function handleSetEnabled(
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  const id = await deps.setEnabled(enabled);
-  if (!id) invalidateDeviceListCoalescing();
+  let id: void | string;
+  try {
+    id = await deps.setEnabled(enabled);
+  } catch (error) {
+    if (error instanceof MemberPolicyPublishedError) {
+      invalidateDeviceListCoalescing();
+    }
+    throw error;
+  }
+  invalidateDeviceListCoalescing();
   return id ? { remoteControlEnabled: enabled, pending: true, confirmationId: id } : { remoteControlEnabled: enabled };
 }
 
@@ -668,7 +677,15 @@ export async function handleSetDeviceControlEnabled(
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
   const normalizedDeviceId = deviceId.trim();
-  const disabledControlDeviceIds = await deps.setDeviceControlEnabled(normalizedDeviceId, enabled);
+  let disabledControlDeviceIds: string[];
+  try {
+    disabledControlDeviceIds = await deps.setDeviceControlEnabled(normalizedDeviceId, enabled);
+  } catch (error) {
+    if (error instanceof MemberPolicyPublishedError) {
+      invalidateDeviceListCoalescing();
+    }
+    throw error;
+  }
   invalidateDeviceListCoalescing();
   if (!enabled) {
     resetSubscriptionRefcountForDevice(normalizedDeviceId);
