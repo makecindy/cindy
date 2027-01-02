@@ -65,6 +65,7 @@ export interface ModelRequestPayloadRunInput {
   isReadbackAvailable?(pluginInstance: string, tool: string): Promise<boolean>;
   onCompanionDispatch?(): void;
   onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
+  onPluginFailure?(): void;
   signal?: AbortSignal;
   requestBudget?: ReturnType<ReturnType<typeof createRuntimePluginControl>['requestBudget']>;
 }
@@ -354,6 +355,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           }
         })),
         onDiagnostic: (reason) => diagnose(input.sessionId, reason),
+        onPluginFailure: input.onPluginFailure,
       },
     );
 

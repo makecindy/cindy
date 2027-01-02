@@ -112,6 +112,8 @@ export function createRuntimePluginControl(deps: {
   onHostFailure?(): void;
   warmSession?(sessionId: string): void;
   now?(): number;
+  readApprovalToken?(point: 'will-model-request', pluginId: string): string | null;
+  isOrdinarySession?(sessionId: string): Promise<boolean>;
 }) {
   const now = deps.now ?? (() => performance.now());
   const turns = new Map<string, { budget: WaitBudget; optimization: WaitBudget; current: () => boolean }>();
@@ -128,6 +130,9 @@ export function createRuntimePluginControl(deps: {
     beginTurn: (sessionId: string) => startTurn(sessionId).budget,
     warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
+    captureOwner: deps.captureOwner,
+    ...(deps.readApprovalToken ? { readApprovalToken: deps.readApprovalToken } : {}),
+    ...(deps.isOrdinarySession ? { isOrdinarySession: deps.isOrdinarySession } : {}),
     requestBudget: () => createWaitBudget(1_000, now),
     run<Data extends GhostControlPointData>(
       point: RuntimeControlPoint,
@@ -149,6 +154,7 @@ export function createRuntimePluginControl(deps: {
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
         onDiagnostic?(reason: RuntimePluginOptimizationDiagnostic): void;
+        onPluginFailure?(): void;
       },
     ): Promise<Data> | undefined {
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
@@ -263,7 +269,9 @@ export function createRuntimePluginControl(deps: {
             if (next === undefined || next === data) {
               if (result.action === 'transform') {
                 noteSilentDiagnostic('transform-rejected');
-              } else if (result.action === 'allow' && !result[RUNTIME_PLUGIN_RESULT_LOGGED]) {
+              } else if (result.action === 'allow' && result[RUNTIME_PLUGIN_RESULT_LOGGED]) {
+                scope?.onPluginFailure?.();
+              } else if (result.action === 'allow') {
                 noteSilentDiagnostic(result[RUNTIME_PLUGIN_SCOPE_CHANGED] ? 'selection-changed' : 'plugin-unchanged');
               }
             }
@@ -286,7 +294,10 @@ export function createRuntimePluginControl(deps: {
             if (target.onFailure !== 'allow') {
               throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, '', diagnostic);
             }
-            if (diagnostic) noteSilentDiagnostic(diagnostic);
+            if (diagnostic) {
+              scope?.onPluginFailure?.();
+              noteSilentDiagnostic(diagnostic);
+            }
           }
         };
         if (point === 'will-compose-context' || point === 'will-search-memory') {

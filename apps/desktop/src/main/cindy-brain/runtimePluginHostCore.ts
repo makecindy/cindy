@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import { ghostControlPointActive, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
+import { ghostControlPointActive, ghostInstallApprovalToken, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
   type GhostControlPointId, type GhostControlPointResult, type GhostOptimizingFailureAction,
   type GhostRuntimeControlPointResult, type InstalledGhost } from '../../shared/ghost.js';
 import { hasDeliveryNamespace, installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
@@ -254,6 +254,11 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
         screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
         onApplied: ports.onRuntimeControlApplied,
         warmSession: warmSessionPlugins,
+        readApprovalToken: (point, pluginId) => {
+          const ghost = findGhostNotificationTarget(pluginId);
+          return ghost && ghostControlPointActive(ghost, point) ? ghostInstallApprovalToken(ghost.approval) : null;
+        },
+        isOrdinarySession: async (sessionId) => (await isGhostEligibleSession(sessionId)).outcome === 'eligible',
       });
       ghostRuntimeControl = {
         ...base,

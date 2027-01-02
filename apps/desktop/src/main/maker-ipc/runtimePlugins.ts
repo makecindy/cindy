@@ -3,6 +3,7 @@ import type { GhostModelRoute, GhostRuntimePointData } from '../../shared/ghost.
 import type { RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { createRuntimePluginControl, RuntimePluginControlError, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
 import { createModelRequestPayloadRunner, type ModelRequestDiagnosticReason } from './runtimeModelRequestCore.js';
+import { attachPiModelRequestContinuation } from './piContinuationModelRequestControl.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { pluginMessageText } from '../../shared/pluginMessage.js';
 
@@ -20,6 +21,7 @@ export function appendRuntimePluginContext(message: HandoffWireMessage, context:
 export function createTaskRuntimePlugins(deps: {
   control: ReturnType<typeof createRuntimePluginControl>;
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
+  readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   hasCompanionPayloadPlugins?(): boolean;
   readCompanionPayloadTargets?(sessionId: string, signal?: AbortSignal): Promise<readonly CompanionPayloadTarget[]>;
   readRoute(sessionId: string): Promise<GhostModelRoute | null>;
@@ -117,9 +119,11 @@ export function createTaskRuntimePlugins(deps: {
         const payloadRunner = piPayloadRunner ??= createModelRequestPayloadRunner({
           control: () => deps.control,
           readSettings: deps.readSettings,
+          readTaskSettings: deps.readTaskSettings,
           changed: deps.changed,
           diagnose: deps.diagnose,
         });
+        let continuationFailed = false;
         let requestBudget: ReturnType<typeof deps.control.requestBudget> | undefined;
         const control: ModelRequestControl = async input => {
           if (input.phase === 'select' || !requestBudget) requestBudget = deps.control.requestBudget();
@@ -137,10 +141,12 @@ export function createTaskRuntimePlugins(deps: {
               requestBudget: sharedRequestBudget,
               companionPayloadTargets: companionTargets,
               onCompanionDispatch: ordinaryPreparation ? undefined : onPreparation,
+              onPluginFailure: () => { continuationFailed = true; },
             });
-            if (outcome.kind === 'skip') return { skip: true as const };
-            if (outcome.kind === 'degraded') return { degraded: true as const };
+            if (outcome.kind === 'skip') { continuationFailed = true; return { skip: true as const }; }
+            if (outcome.kind === 'degraded') { continuationFailed = true; return { degraded: true as const }; }
             if (outcome.kind === 'block') {
+              continuationFailed = true;
               throw new RuntimePluginControlError('block', outcome.pluginId, outcome.failure, outcome.reason);
             }
             return { request: outcome.kind === 'transformed' ? outcome.request : input.request };
@@ -165,12 +171,73 @@ export function createTaskRuntimePlugins(deps: {
           let data;
           try { data = await result; }
           catch (error) {
+            continuationFailed = true;
             if (error instanceof RuntimePluginControlError && error.action === 'skip') return { skip: true as const };
             if (error instanceof RuntimePluginControlError && error.action === 'skip-optimization') return { degraded: true as const };
             throw error;
           }
           return changedRoute ? { route: data.route } : {};
         };
+        const explicitTargets = !companionTargets?.length ? deps.readTaskSettings?.(sessionId)?.['will-model-request'] : undefined;
+        if (explicitTargets?.length && !selected.agentDeviceId
+          && (!deps.control.isOrdinarySession || await deps.control.isOrdinarySession(sessionId))) {
+          const ownerCurrent = deps.control.captureOwner?.() ?? (() => true);
+          const explicitSnapshot = JSON.stringify(explicitTargets);
+          const capturedTokens = new Map<string, string>();
+          let approvalsValid = ownerCurrent();
+          if (approvalsValid && deps.control.readApprovalToken) {
+            for (const target of explicitTargets) {
+              const token = deps.control.readApprovalToken('will-model-request', target.pluginId);
+              if (!token) { approvalsValid = false; break; }
+              capturedTokens.set(target.pluginId, token);
+            }
+          }
+          if (approvalsValid) {
+            const initialModel = selected.model;
+            const initialProviderId = selected.providerId;
+            const canContinue = (model: string, providerId?: string | null) => {
+              if (continuationFailed || !ownerCurrent()) return false;
+              if (model !== initialModel) return false;
+              if (providerId !== undefined && (providerId ?? 'xd') !== initialProviderId) return false;
+              if (JSON.stringify(deps.readTaskSettings?.(sessionId)?.['will-model-request']) !== explicitSnapshot) return false;
+              if (deps.control.readApprovalToken) {
+                for (const [pluginId, token] of capturedTokens) {
+                  if (deps.control.readApprovalToken('will-model-request', pluginId) !== token) return false;
+                }
+              }
+              return true;
+            };
+            const continuationControl: ModelRequestControl = async (input) => {
+              if (input.phase !== 'payload') return {};
+              if (!canContinue(input.model, input.providerId)) return {};
+              let outcome;
+              try {
+                outcome = await payloadRunner.runPayload({
+                  sessionId,
+                  requestIdentity: input.requestIdentity,
+                  route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
+                  request: input.request,
+                  preRetained: input.retained,
+                  failure: input.failure,
+                  requestBudget: deps.control.requestBudget(),
+                  explicitTaskSelection: true,
+                  onPluginFailure: () => { continuationFailed = true; },
+                });
+              } catch (error) {
+                continuationFailed = true;
+                throw error;
+              }
+              if (outcome.kind === 'skip') { continuationFailed = true; return { skip: true as const }; }
+              if (outcome.kind === 'degraded') { continuationFailed = true; return { degraded: true as const }; }
+              if (outcome.kind === 'block') {
+                continuationFailed = true;
+                throw new RuntimePluginControlError('block', outcome.pluginId, outcome.failure, outcome.reason);
+              }
+              return { request: outcome.kind === 'transformed' ? outcome.request : input.request };
+            };
+            attachPiModelRequestContinuation(control, { sessionId, canContinue, control: continuationControl });
+          }
+        }
         return { [MODEL_REQUEST_CONTROL]: control };
       })();
     },

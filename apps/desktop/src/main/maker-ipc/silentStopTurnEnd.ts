@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Maker, SendOrigin, SessionSendOptions } from '@cindy/maker-core';
+import { MODEL_REQUEST_CONTROL, type Maker, type SendOrigin, type SessionSendOptions } from '@cindy/maker-core';
 import type { createMessage as createDbMessageType } from '../localDb/ipc/messages.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
 import { blockSharedGuestMemoryForTurn } from '../maker-host/sharedGuestMemoryGuard.js';
 import { continueSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import { peerInboxSilentStopContinuation } from '../peer-inbox/peerInboxTurn.js';
+import { continuePiModelRequestControl } from './piContinuationModelRequestControl.js';
 import { withImTurnPermissions } from './telegramQuestionReply.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
@@ -86,6 +87,7 @@ export async function handleSilentStopTurnEndWithPorts(
     let undoMarker: (() => void) | undefined;
     let reservedGeneration: number | undefined;
     const guestTurn = continueSharedGuestTurn(session, generation);
+    const modelControl = continuePiModelRequestControl(session, generation);
     try {
       productTurnWallClockTracker.preserveForContinuation(session.id);
       const clientId = randomUUID();
@@ -95,6 +97,7 @@ export async function handleSilentStopTurnEndWithPorts(
           { type: 'user', content: SILENT_STOP_RESUME_PROMPT },
           {
             ...permissions,
+            ...(modelControl ? { [MODEL_REQUEST_CONTROL]: modelControl.control } : {}),
             origin: turnOrigin,
             onDispatching: () => advanceRuntimeRecoveryNotice(session),
             ...(guestTurn && {
@@ -107,6 +110,7 @@ export async function handleSilentStopTurnEndWithPorts(
             onTurnReserved: (reserved: number) => {
               binding.sendOpts.onTurnReserved(reserved);
               peerTurn?.adopt(reserved);
+              modelControl?.adopt(reserved);
               if (startContinuationMarker) reservedGeneration = reserved;
             },
             onAccepted: async (signal) => {
@@ -149,6 +153,7 @@ export async function handleSilentStopTurnEndWithPorts(
       if (!outcome.dispatched) {
         silentStopAutoResumeGuard.noteResumeSendFailed(session.id);
         binding.rollbackBinding();
+        modelControl?.rollback();
         undoMarker?.();
         log.warn('silent-stop auto-resume send not accepted', {
           sessionId: session.id,
@@ -163,6 +168,7 @@ export async function handleSilentStopTurnEndWithPorts(
     } catch (err) {
       silentStopAutoResumeGuard.noteResumeSendFailed(session.id);
       binding.rollbackBinding();
+      modelControl?.rollback();
       undoMarker?.();
       log.warn('silent-stop auto-resume send failed', {
         sessionId: session.id,

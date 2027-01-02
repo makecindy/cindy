@@ -163,6 +163,7 @@ import {
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
 import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
+import { registerPiModelRequestContinuation } from './piContinuationModelRequestControl.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -1972,6 +1973,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let reservedRetryGeneration: number | undefined;
       let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
+      let piContinuationBinding: { rollback(): void } | undefined;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
       const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
@@ -2714,10 +2716,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
             persistUserMessage?.origin,
             persistUserMessage?.botTaskCoordination !== undefined,
-          ), so.onSchedulerRetryDispatching ? generation => {
-            reservedRetryGeneration = generation;
+          ), generation => {
+            if (so[MODEL_REQUEST_CONTROL] && sess.agentKind === 'pi' && !sess.remoteHostId && !sess.agentDeviceId) {
+              piContinuationBinding = registerPiModelRequestContinuation(sess, generation, so[MODEL_REQUEST_CONTROL]);
+            }
+            if (so.onSchedulerRetryDispatching) reservedRetryGeneration = generation;
             so.onVendorTurnReserved?.(generation);
-          } : so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
+          }, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
           ...(mainOwnedSendContext
             ? { [MAIN_OWNED_SEND_CONTEXT]: mainOwnedSendContext }
@@ -2929,6 +2934,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           },
           onProviderDispatchRejected: (message?: string) => {
             providerDispatchRejected = true;
+            piContinuationBinding?.rollback();
             deps.onProviderDispatchRejected?.(sessionId, message);
           },
         });
@@ -2956,6 +2962,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           cleanupAfterAcceptance?.();
           await cleanupAcceptedNonPersistedMaterialization();
         } else {
+          piContinuationBinding?.rollback();
           await rewindPersistedUserMessageAfterClearIfStale();
           await cleanupRejectedMaterialization();
         }
@@ -3005,6 +3012,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }),
         ) };
       } catch (error) {
+        if (!sendAccepted) piContinuationBinding?.rollback();
         const failure = sendEvidence?.failure;
         const resumeRefused = isUndeliveredResumeRefusal(error);
         const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck && !resumeRefused &&

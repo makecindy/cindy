@@ -93,7 +93,7 @@ export function createPrepareTaskRuntimePluginTurn({
     return stagedSelectionProfile(readPendingSelection(sessionId), null);
   };
   const taskRuntimePlugins = createTaskRuntimePlugins({
-    control: runtimePluginControl, readSettings: readRuntimePluginSettings,
+    control: runtimePluginControl, readSettings: readRuntimePluginSettings, readTaskSettings: readTaskRuntimePluginSettings,
     hasCompanionPayloadPlugins,
     readCompanionPayloadTargets,
     managedAcpRequestSupported,
