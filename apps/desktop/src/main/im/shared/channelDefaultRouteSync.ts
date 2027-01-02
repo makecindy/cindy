@@ -322,7 +322,6 @@ export function createDefaultRouteFollower(deps: {
           ...e.target,
           agentDeviceId: e.target.agentDeviceId ?? null,
           fastMode: leavesPluginSpeed ? false : e.currentFastMode,
-          // The new group is attached only after the staged switch succeeds.
           ...(e.modelGroupStart ? { preserveModelGroupBinding: true } : {}),
         },
         e.current.agentKind,
