@@ -98,7 +98,7 @@ interface ProjectCandidate extends ArchiveCandidateRow {
   projectDir: string | null;
 }
 
-const projectCandidates = `SELECT candidate.*, loc.working_dir AS workingDir, loc.project_dir AS projectDir FROM (
+const projectCandidates = `SELECT candidate.*, loc.project_dir AS projectDir FROM (
   ${ARCHIVE_CANDIDATE_SELECT}
   WHERE s.status = 'active' AND s.source = 'desktop' AND s.workspace_kind = 'project'
     AND s.worktree_path IS NOT NULL AND s.working_dir IS NOT NULL

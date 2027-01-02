@@ -15,6 +15,8 @@ vi.mock('../../maker-host/subscription-account-auth.js', () => ({ subscriptionAc
 vi.mock('../../maker-host/grok-oauth-login.desktop.js', () => ({
   hasGrokOAuthLogin: (id: string) => state.tokens.has(id),
   getGrokAccessToken: async (id: string) => state.tokens.get(id),
+  getGrokOAuthCredentialGeneration: () => 1,
+  isGrokRenewalPending: () => false,
   grokAccountIdentity: (id: string) => state.identities.get(id) ?? `identity-${id}`,
 }));
 vi.mock('../../maker-host/provider-route.js', () => ({ isProviderRouteMutationInProgress: () => false }));

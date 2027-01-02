@@ -4,7 +4,7 @@ import { DeviceLinkError } from "../protocol.js";
 import { isBackgroundInvoke, bypassInvokeScheduling, isInteractiveInvoke, resolveInvokePriority } from "../invokePolicy.js";
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from "../sharedTaskPeer.js";
 import { providerShareGuestPeer, providerShareHostPeer } from '../providerSharePeer.js';
-import { StallDiagnostics } from '../stallDiagnostics.js';
+import { diagnosticRequestRef, StallDiagnostics } from '../stallDiagnostics.js';
 
 function deferred() {
   let resolve!: () => void;
@@ -17,6 +17,29 @@ const flush = async () => {
   for (let n = 0; n < 8; n++) await Promise.resolve();
 };
 afterEach(() => vi.useRealTimers());
+
+it('keeps burst requests distinct and bounds private per-destination summaries', () => {
+  vi.useFakeTimers();
+  const lines: string[] = [];
+  const diagnostics = new StallDiagnostics(line => lines.push(line));
+  expect(diagnosticRequestRef('sabcdefgh-1')).not.toBe(diagnosticRequestRef('sabcdefgh-2'));
+  expect(diagnosticRequestRef('private/argument')).toBe('unknown');
+  diagnostics.countInteraction('11111111-private', 'direct', 'unknown', 'failed', 0, 1);
+  for (let i = 0; i < 20; i++) {
+    diagnostics.countInteraction(String(i).padStart(8, '0') + '-private', 'relay', 'local-db:messages:view', 'completed', 20, 980);
+  }
+  vi.advanceTimersByTime(30_000);
+  expect(lines).toHaveLength(9);
+  expect(lines.join('')).not.toContain('private');
+  const summaries = lines.map(line => JSON.parse(line.slice('device-link diagnostic '.length)));
+  expect(summaries[0]).toMatchObject({ dst: '00000000', path: 'relay' });
+  expect(summaries.at(-1)).toMatchObject({ dst: 'other', channels: {
+    'local-db:messages:view': { completed: 12, slowCompleted: 12, maxAdmissionMs: 20, maxRequestMs: 980 },
+  } });
+  diagnostics.flush();
+  expect(lines).toHaveLength(9);
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it('removes only the cancelled guarded retry while waiting for admission', async () => {
   const scheduler = new InvokeScheduler();
@@ -969,6 +992,88 @@ it('wakes a queued foreground request after one slow background request crosses 
   foreground.forEach(gate => gate.resolve());
   background.resolve();
   await Promise.all([...foregroundDone, backgroundDone]);
+});
+
+it.each(['mobile', 'renderer'] as const)('wakes a latest page queued at active 13 once a background request turns slow on %s', async source => {
+  vi.useFakeTimers();
+  let mono = 0;
+  const scheduler = new InvokeScheduler(() => false, undefined, () => mono);
+  const gates = Array.from({ length: 11 }, deferred);
+  const backgroundGate = deferred();
+  const sendGate = deferred();
+  const latestGate = deferred();
+  const started: string[] = [];
+  const pending = [
+    scheduler.run('host', 'background', 30_000, () => {
+      started.push('background');
+      return backgroundGate.promise;
+    }, { channel: 'maker:subscription-accounts', request: 'slow-bg' }),
+    ...gates.map((gate, index) => scheduler.run('host', 'foreground', 30_000, () => {
+      started.push(`ordinary-${index}`);
+      return gate.promise;
+    }, { channel: 'local-db:messages:view', request: `ordinary-${index}` })),
+    scheduler.run('host', 'interactive', 30_000, () => {
+      started.push('send');
+      return sendGate.promise;
+    }, { channel: 'maker:send', request: 'send-1' }),
+  ];
+  const latest = scheduler.run('host', 'foreground', 30_000, () => {
+    started.push('latest');
+    return latestGate.promise;
+  }, { channel: 'local-db:messages:view', request: 'latest-B', source, latestHistory: true }, undefined, 'task-B');
+  try {
+    expect(started).toHaveLength(13);
+    expect(started).not.toContain('latest');
+    mono = 1_001;
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).toContain('latest');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 0 });
+  } finally {
+    latestGate.resolve();
+    sendGate.resolve();
+    backgroundGate.resolve();
+    gates.forEach(gate => gate.resolve());
+    await Promise.all([...pending, latest]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('wakes an interactive request queued at active 14 once a background request turns slow', async () => {
+  vi.useFakeTimers();
+  let mono = 0;
+  const scheduler = new InvokeScheduler(() => false, undefined, () => mono);
+  const gates = Array.from({ length: 11 }, deferred);
+  const backgroundGate = deferred();
+  const sends = [deferred(), deferred(), deferred()];
+  const started: string[] = [];
+  const pending = [
+    scheduler.run('host', 'background', 30_000, () => {
+      started.push('background');
+      return backgroundGate.promise;
+    }, { channel: 'maker:subscription-accounts', request: 'slow-bg' }),
+    ...gates.map((gate, index) => scheduler.run('host', 'foreground', 30_000, () => {
+      started.push(`ordinary-${index}`);
+      return gate.promise;
+    }, { channel: 'local-db:messages:view', request: `ordinary-${index}` })),
+    ...sends.map((gate, index) => scheduler.run('host', 'interactive', 30_000, () => {
+      started.push(`send-${index}`);
+      return gate.promise;
+    }, { channel: 'maker:send', request: `send-${index}` })),
+  ];
+  try {
+    expect(started).toHaveLength(14);
+    expect(started).not.toContain('send-2');
+    mono = 1_001;
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).toContain('send-2');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 15, queued: 0 });
+  } finally {
+    sends.forEach(gate => gate.resolve());
+    backgroundGate.resolve();
+    gates.forEach(gate => gate.resolve());
+    await Promise.all(pending);
+  }
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('enforces per-channel background fairness so one slow channel cannot monopolize all four slots', async () => {

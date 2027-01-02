@@ -109,7 +109,7 @@ describe('伙伴设置包含独立能力选择入口', () => {
 describe('伙伴消息流复用工作组件并保留独立过程分组', () => {
   it('伙伴过程使用伙伴分组入口，输入框上方仍保留普通状态栏', () => {
     expect(sessionView).toContain('simplifiedBotConversation={Boolean(botChatIdentity)}');
-    expect(messageStream).toContain('botProcessItems(grouped, isSessionStreaming, botTailReplyIds)');
+    expect(messageStream).toContain('botProcessItems(grouped, isSessionStreaming, botTailReplyIds, noteHiddenTurnStart)');
     expect(messageStream).toContain("from '@/features/bots/botConversationPresentation'");
     expect(messageStream).toContain('compact={false}');
     expect(messageStream).not.toContain('compact={simplifiedBotConversation}');
@@ -133,11 +133,13 @@ describe('伙伴消息流复用工作组件并保留独立过程分组', () => {
     );
   });
 
-  it('伙伴消息操作栏常显，外显回复，并隐藏费用与 Fork', () => {
+  it('伙伴消息操作栏常显，外显回复，隐藏 Fork，并显示本轮消耗', () => {
     expect(messageStream).toContain('simplifiedBotConversation={simplifiedBotConversation}');
     expect(messageActionBar).toContain('const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat))');
     expect(messageActionBar).toContain('const forkBtn = !simplifiedBotConversation');
-    expect(messageActionBar).toContain('simplifiedBotConversation ? null : costText || tokensText');
+    expect(messageActionBar).not.toContain('simplifiedBotConversation ? null : costText || tokensText');
+    expect(messageActionBar).toContain("if (compact || align !== 'left') return [null, null];");
+    expect(messageActionBar).toContain('<span key="usage" className="inline-flex items-center">{costText || tokensText}</span>');
     expect(messageActionBar).toContain('const barVisible = simplifiedBotConversation ||');
   });
 

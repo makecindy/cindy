@@ -37,17 +37,22 @@ type GestureNode = {
 type Animation = {
   target: number;
   done?: (finished: boolean) => void;
+  velocity?: number;
   decay?: { velocity: number; clamp: [number, number]; rubberBandEffect?: boolean;
   };
 };
 type Value = { value: number; animation?: Animation };
 const runtime = vi.hoisted(() => ({
+  resumes: [] as Array<{ url: string; startAt: number }>,
   nodes: new Map<string, any>(),
   values: [] as Value[],
   immediate: false,
+  reduceMotion: false,
   dimensions: { width: 400, height: 800 },
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
+  backdrop: null as { current: { opacity: number } } | null,
+  styles: new WeakMap<Element, any>(),
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
   savePreviewImage: vi.fn(),
   scrollToOffset: vi.fn(),
@@ -63,6 +68,10 @@ vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: (
 vi.mock('@/platform/chrome', () => ({
   NativePullDownMenu: (props: any) => { runtime.nodes.set('preview.menu', props); return props.children; },
   usesNativePullDownMenu: () => false,
+}));
+vi.mock('@/hooks/useReduceMotion', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useReduceMotion')>()),
+  useReduceMotionEnabled: () => runtime.reduceMotion,
 }));
 vi.mock('@/session/savePreviewImage', () => ({ savePreviewImage: runtime.savePreviewImage }));
 vi.mock("@/session/SheetModal", () => ({
@@ -85,6 +94,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   Download: () => null,
+  FolderDown: () => null,
   MessageSquarePlus: () => null,
   Pen: () => null,
   Share: () => null,
@@ -109,7 +119,9 @@ vi.mock("react-native", async () => {
   const { createElement, useImperativeHandle } = await import("react");
   const view = (name: string) => (props: any) => {
     runtime.nodes.set(props.testID ?? name, props);
-    return createElement("div", { 'data-testid': props.testID, 'data-native-name': name }, props.children as ReactNode);
+    if (props.pointerEvents === "none" && !props.children && props.style?.[1]?.current) runtime.backdrop = props.style[1];
+    const ref = (node: HTMLElement | null) => { if (node) runtime.styles.set(node, props.style); };
+    return createElement("div", { 'data-testid': props.testID, 'data-native-name': name, ref }, props.children as ReactNode);
   };
   return {
     View: view("View"),
@@ -143,6 +155,7 @@ vi.mock("react-native", async () => {
 vi.mock("@/session/NativeVideoPlayer", async () => ({
   NativeVideoPlayer: (props: any) => {
     runtime.nodes.set(props.testID ?? "NativeVideoPlayer", props);
+    if (props.startAt) runtime.resumes.push({ url: props.url, startAt: props.startAt });
     return null;
   },
 }));
@@ -248,7 +261,8 @@ vi.mock("react-native-reanimated", async () => {
     runOnJS: (fn: Handler) => fn,
     cancelAnimation: cancel,
     withTiming: timing,
-    withSpring: timing,
+    withSpring: (target: number, config?: { velocity?: number }, done?: Animation['done']) =>
+      ({ target, done, velocity: config?.velocity }),
     withDecay: (decay: NonNullable<Animation["decay"]>, done?: Animation["done"]) => ({
       target: decay.velocity > 0 ? decay.clamp[1] : decay.clamp[0],
       done,
@@ -267,9 +281,11 @@ const activePosition = () => {
 };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  runtime.resumes.length = 0;
   runtime.nodes.clear();
   runtime.values = [];
   runtime.immediate = false;
+  runtime.reduceMotion = false;
   runtime.dimensions = { width: 400, height: 800 };
   runtime.insets = { top: 40, bottom: 20, left: 0, right: 0 };
   runtime.alerts = [];
@@ -1102,6 +1118,33 @@ describe('pending image gallery updates', () => {
 });
 
 describe('gallery prefetch boundaries', () => {
+  it('shows the cached copy notice only while viewing the fallback original', async () => {
+    const images = ['a', 'b'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-file://open?path=%2Fworkspace%2F${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    await act(async () => { mount({
+      images, initialUrl: images[0].url,
+      onResolveRemoteMedia: async media => ({
+        url: media.thumbnail ? 'file:///preview.png' : media.url === images[0].url ? 'file:///old.png' : 'file:///new.png',
+        cachedOriginalFallback: !media.thumbnail && media.url === images[0].url,
+        ossKey: '', mimeType: 'image/png', size: 100, expiresAt: '2099-01-01', previewable: true,
+      }),
+    }); });
+    const notice = 'message.lightbox.cachedOriginal';
+    expect(container.textContent).not.toContain(notice);
+    const load = () => runtime.nodes.get('Image').onLoad({ source: { width: 400, height: 800 } });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///old.png');
+    await act(async () => { load(); });
+    expect(container.textContent).toContain(notice);
+    runtime.renderPageIndex = 1;
+    await act(async () => { runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }); });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///new.png');
+    await act(async () => { load(); });
+    expect(container.textContent).not.toContain(notice);
+  });
+
   it('decodes the tapped image first and measures each displayed layer once without paths', async () => {
     const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>(key => {
       const url = `xdt-image://private/${key}.png`;
@@ -1275,6 +1318,223 @@ describe('gallery prefetch boundaries', () => {
       expect(new URL(media.url).searchParams.getAll('baseDir')).toEqual(['/repo']);
     }
   });
+
+  const remoteImage = (key: string): ImageLightboxProps['images'][number] => {
+    const url = `xdt-image://cache/${key}.png`;
+    return {
+      key,
+      title: key,
+      url,
+      payload: { kind: 'media', title: key, body: '', media: { kind: 'image', url, previewable: false } },
+    };
+  };
+
+  const previewableImage = (key: string): ImageLightboxProps['images'][number] => {
+    const url = `https://example.invalid/${key}.png`;
+    return {
+      key,
+      title: key,
+      url,
+      payload: { kind: 'media', title: key, body: '', media: { kind: 'image', url, previewable: true } },
+    };
+  };
+
+  const resolvedFile = (name: string): MobileResolvedRemoteMedia => ({
+    url: `file:///${name}.png`,
+    ossKey: '',
+    mimeType: 'image/png',
+    size: 1,
+    expiresAt: '2099-01-01T00:00:00Z',
+    previewable: true,
+  });
+
+  it.each([
+    { name: 'replaced', next: ['c'], queuedAfter: 1 },
+    { name: 'dropped', next: [], queuedAfter: 0 },
+    { name: 'shifted', next: ['c', 'd', 'b'], queuedAfter: 1 },
+  ])('cancels a queued neighbor prefetch when the list is $name', async ({ next, queuedAfter }) => {
+    const a = previewableImage('a');
+    const b = remoteImage('b');
+    const done = Promise.withResolvers<MobileResolvedRemoteMedia>();
+    const queue = createRemoteMediaResolveQueue({ resolve: () => done.promise }, { maxConcurrent: 1 });
+    const block = queue.request({ kind: 'image', url: 'busy' });
+    const signals = new Map<string, AbortSignal[]>();
+    const onResolveRemoteMedia: NonNullable<ImageLightboxProps['onResolveRemoteMedia']> = (media, opts) => {
+      if (!media.thumbnail && opts?.signal) {
+        const list = signals.get(media.url) ?? [];
+        list.push(opts.signal);
+        signals.set(media.url, list);
+      }
+      return queue.request(media, opts);
+    };
+    let view!: ReturnType<typeof mount>;
+    try {
+      await act(async () => {
+        view = mount({ images: [a, b], initialUrl: a.url, onResolveRemoteMedia });
+      });
+      expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
+      expect(signals.get(b.url)?.[0]?.aborted).toBe(false);
+      await act(async () => {
+        view.props.images = [a, ...next.map(remoteImage)];
+        view.render();
+      });
+      expect(signals.get(b.url)?.[0]?.aborted).toBe(true);
+      expect(queue.stats()).toEqual({ inFlight: 1, queued: queuedAfter });
+    } finally {
+      await act(async () => {
+        queue.releaseAll();
+        done.resolve(resolvedFile('busy'));
+        await block.catch(() => undefined);
+      });
+    }
+  });
+
+  it('ignores late settlement after removal and re-prefetches when sliding or restoring the image', async () => {
+    const a = previewableImage('a');
+    const b = remoteImage('b');
+    const c = remoteImage('c');
+    const calls: Array<{ url: string; signal?: AbortSignal; deferred: PromiseWithResolvers<MobileResolvedRemoteMedia> }> = [];
+    const onResolveRemoteMedia: NonNullable<ImageLightboxProps['onResolveRemoteMedia']> = (media, opts) => {
+      if (media.thumbnail || opts?.cachedOnly) return Promise.reject(new Error('cache miss'));
+      const deferred = Promise.withResolvers<MobileResolvedRemoteMedia>();
+      calls.push({ url: media.url, signal: opts?.signal, deferred });
+      return deferred.promise;
+    };
+    let view!: ReturnType<typeof mount>;
+    await act(async () => {
+      view = mount({ images: [a, b], initialUrl: a.url, onResolveRemoteMedia });
+    });
+    const firstB = calls.find((call) => call.url === b.url)!;
+    await act(async () => {
+      view.props.images = [a, c];
+      view.render();
+    });
+    expect(firstB.signal?.aborted).toBe(true);
+    await act(async () => {
+      view.props.images = [a, b];
+      view.render();
+    });
+    const secondB = calls.filter((call) => call.url === b.url)[1]!;
+    expect(secondB.signal?.aborted).toBe(false);
+    await act(async () => {
+      firstB.deferred.resolve(resolvedFile('stale-b'));
+      await firstB.deferred.promise;
+    });
+    await act(async () => {
+      view.props.images = [a, c];
+      view.render();
+    });
+    expect(secondB.signal?.aborted).toBe(true);
+    await act(async () => {
+      view.props.images = [a, b];
+      view.render();
+    });
+    const thirdB = calls.filter((call) => call.url === b.url)[2]!;
+    await act(async () => {
+      secondB.deferred.reject(new Error('stale error'));
+      await secondB.deferred.promise.catch(() => undefined);
+    });
+    await act(async () => {
+      runtime.renderPageIndex = 1;
+      runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } });
+    });
+    expect(isMounted('message.imageLightboxRetryButton')).toBe(false);
+    await act(async () => {
+      thirdB.deferred.resolve(resolvedFile('fresh-b'));
+      await thirdB.deferred.promise;
+    });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///fresh-b.png');
+  });
+
+  it('protects shared queued and in-flight image downloads when a removed neighbor is cancelled', async () => {
+    const a = previewableImage('a');
+    const b = remoteImage('b');
+    const c = remoteImage('c');
+    const pending = new Map<string, PromiseWithResolvers<MobileResolvedRemoteMedia>>();
+    const download = vi.fn((media: { url: string }) => {
+      const deferred = Promise.withResolvers<MobileResolvedRemoteMedia>();
+      pending.set(media.url, deferred);
+      return deferred.promise;
+    });
+    const queue = createRemoteMediaResolveQueue({ resolve: download }, { maxConcurrent: 1 });
+    const busy = queue.request({ kind: 'image', url: 'busy' });
+    const sharedQueued = queue.request({ kind: 'image', url: b.url });
+    const signals: AbortSignal[] = [];
+    const onResolveRemoteMedia: NonNullable<ImageLightboxProps['onResolveRemoteMedia']> = (media, opts) => {
+      if (media.url === b.url && !media.thumbnail && opts?.signal) signals.push(opts.signal);
+      return queue.request(media, opts);
+    };
+    let view!: ReturnType<typeof mount>;
+    try {
+      await act(async () => {
+        view = mount({ images: [a, b], initialUrl: a.url, onResolveRemoteMedia });
+      });
+      await act(async () => {
+        view.props.images = [a, c];
+        view.render();
+      });
+      expect(signals[0]?.aborted).toBe(true);
+      expect(queue.stats()).toEqual({ inFlight: 1, queued: 2 });
+      await act(async () => {
+        view.props.images = [a, b];
+        view.render();
+      });
+      await act(async () => {
+        pending.get('busy')!.resolve(resolvedFile('busy'));
+        await busy;
+        await Promise.resolve();
+      });
+      expect(queue.stats()).toEqual({ inFlight: 1, queued: 0 });
+      await act(async () => {
+        view.props.images = [a, c];
+        view.render();
+      });
+      expect(signals[1]?.aborted).toBe(true);
+      expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
+      await act(async () => {
+        pending.get(b.url)!.resolve(resolvedFile('shared-b'));
+        expect(await sharedQueued).toEqual(resolvedFile('shared-b'));
+      });
+      expect(download.mock.calls.filter(([media]) => media.url === b.url)).toHaveLength(1);
+    } finally {
+      await act(async () => {
+        queue.releaseAll();
+        for (const [url, deferred] of pending) deferred.resolve(resolvedFile(url));
+        await Promise.allSettled([busy, sharedQueued]);
+      });
+    }
+  });
+
+  it('keeps an in-flight video request alive when the video is removed from the list', async () => {
+    const url = 'xdt-video://cache/clip.mp4';
+    const video: ImageLightboxProps['images'][number] = {
+      key: 'clip',
+      title: 'clip.mp4',
+      url,
+      payload: { kind: 'media', title: 'clip.mp4', body: '', media: { kind: 'video', url, previewable: false } },
+    };
+    const a = previewableImage('a');
+    const c = previewableImage('c');
+    let videoSignal: AbortSignal | undefined;
+    const onResolveRemoteMedia: NonNullable<ImageLightboxProps['onResolveRemoteMedia']> = (media, opts) => {
+      if (media.url === url && !media.thumbnail) videoSignal = opts?.signal;
+      return new Promise<MobileResolvedRemoteMedia>(() => undefined);
+    };
+    let view!: ReturnType<typeof mount>;
+    await act(async () => {
+      view = mount({ images: [video, a, c], initialUrl: url, onResolveRemoteMedia });
+    });
+    expect(videoSignal?.aborted).toBe(false);
+    await act(async () => {
+      runtime.renderPageIndex = 1;
+      runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } });
+    });
+    await act(async () => {
+      view.props.images = [a, c];
+      view.render();
+    });
+    expect(videoSignal?.aborted).toBe(false);
+  });
 });
 
 describe('SVG images in the shared lightbox', () => {
@@ -1371,6 +1631,181 @@ function visual() {
 const press = (id: string) =>
   act(() => runtime.nodes.get(id).onPress({ stopPropagation: vi.fn() }));
 const doubleTapAtCorner = () => fire(doubleTap(), "onEnd", { x: 330, y: 650 });
+
+describe("dragging the image away", () => {
+  const drag = () => gestures().find((g) => g.kind === "Pan" && "activeOffsetY" in g.options)!;
+  const touch = () => {
+    const state = { fail: vi.fn() };
+    act(() => drag().handlers.onTouchesDown({}, state));
+    return state.fail;
+  };
+  const move = (translationY: number) => fire(drag(), "onUpdate", { translationY });
+  const release = (translationY: number, velocityY: number) => {
+    fire(drag(), "onEnd", { translationY, velocityY });
+    fire(drag(), "onFinalize", {}, true);
+  };
+  const pull = (translationY: number, velocityY: number, releasedY = translationY) => {
+    touch();
+    fire(drag(), "onStart");
+    move(translationY);
+    release(releasedY, velocityY);
+  };
+  const backdrop = () => runtime.backdrop!.current.opacity;
+  const flight = () => runtime.values.find((v) => v.animation?.velocity !== undefined)?.animation;
+
+  it.each([
+    ["down", 180, 300, 1000],
+    ["up", -180, -300, -1000],
+    ["down on a short flick", 30, 1200, 1000],
+    ["up when flicked back past the start", 150, -1200, -1000],
+  ])("keeps going %s at the speed of the hand and closes once it is gone", (_name, y, velocity, target) => {
+    const { props } = mount();
+    const touchable = () => runtime.nodes.get("message.imageLightbox").pointerEvents;
+    expect(touchable()).toBe("auto");
+    pull(y, velocity);
+    expect(touchable()).toBe("none");
+    expect(transform().y).toBe(y);
+    expect(flight()).toMatchObject({ velocity, target });
+    expect(props.onClose).not.toHaveBeenCalled();
+    advanceAnimationsHalfway();
+    const opacity = backdrop();
+    expect(touch()).toHaveBeenCalledOnce();
+    fire(drag(), "onFinalize", {}, false);
+    expect(flight()?.target).toBe(target);
+    finishAnimations();
+    expect(props.onClose).toHaveBeenCalledOnce();
+    expect(backdrop()).toBe(0);
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(1);
+  });
+
+  it("counts the distance up to where the finger lifted", () => {
+    mount();
+    pull(100, 300, 130);
+    expect(flight()?.target).toBe(1000);
+    finishAnimations();
+    expect(runtime.nodes.get("message.imageLightbox").pointerEvents).toBe("none");
+  });
+
+  it("adds a second drag to where the first one was caught", () => {
+    mount();
+    pull(110, 0);
+    advanceAnimationsHalfway();
+    pull(70, 0);
+    expect(flight()?.target).toBe(1000);
+  });
+
+  it("springs back with the speed of the hand, and can be caught on the way", () => {
+    const { props } = mount();
+    pull(100, 400);
+    expect(flight()).toMatchObject({ velocity: 400, target: 0 });
+    advanceAnimationsHalfway();
+    touch();
+    expect(transform().y).toBe(50);
+    fire(drag(), "onStart");
+    move(0);
+    expect(transform().y).toBe(50);
+    move(30);
+    expect(transform().y).toBe(80);
+    release(30, 0);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it("finishes the way back when the catching touch turns out not to be a drag", () => {
+    mount();
+    pull(100, 0);
+    advanceAnimationsHalfway();
+    touch();
+    expect(flight()).toBeUndefined();
+    fire(drag(), "onFinalize", {}, false);
+    expect(transform().y).toBe(50);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+  });
+
+  it("lets go instead of closing when a second finger takes the drag over", () => {
+    const { props } = mount();
+    pull(100, 0);
+    advanceAnimationsHalfway();
+    touch();
+    fire(drag(), "onStart");
+    move(80);
+    fire(drag(), "onEnd", { translationY: 80, velocityY: 0 }, false);
+    fire(drag(), "onFinalize", {}, false);
+    advanceAnimationsHalfway();
+    expect(transform().y).toBe(65);
+    fire(pinch(), "onStart", { focalX: 200, focalY: 400, numberOfPointers: 2 });
+    expect(transform().y).toBe(65);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+    expect(backdrop()).toBe(1);
+    expect(runtime.nodes.get("message.imageLightbox").pointerEvents).toBe("auto");
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(["loading", "failed", "cached"])("fades the %s message together with the controls", async (state) => {
+    const url = "xdt-image://cache/away.png";
+    const file = { url: "file:///away.png", previewable: true, mimeType: "image/png", cachedOriginalFallback: state === "cached" };
+    await act(async () => { mount({
+      images: [{ key: "away", url, payload: { kind: "media", media: { kind: "image", url, previewable: false } } } as never],
+      initialUrl: url,
+      onResolveRemoteMedia: ((media: { thumbnail?: boolean }) => {
+        if (state === "loading") return new Promise(() => undefined);
+        if (state === "failed" && !media.thumbnail) return Promise.reject(new Error("offline"));
+        return Promise.resolve(file);
+      }) as never,
+    }); });
+    if (state === "cached") act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
+    const shown = () => {
+      const message = state === "cached"
+        ? [...container.querySelectorAll("div")].findLast((node) => node.textContent === "message.lightbox.cachedOriginal")!
+        : container.querySelector(`[data-testid="message.imageLightbox${state === "failed" ? "OriginalNotice" : "Loading"}"]`)!;
+      let opacity = 1;
+      for (let node: Element | null = message; node; node = node.parentElement) {
+        for (const style of [runtime.styles.get(node)].flat()) opacity *= style?.current?.opacity ?? 1;
+      }
+      return opacity;
+    };
+    expect(shown()).toBe(1);
+    pull(180, 300);
+    advanceAnimationsHalfway();
+    expect(shown()).toBe(0.5);
+    finishAnimations();
+    expect(shown()).toBe(0);
+  });
+
+  it.each([
+    ["springs back", 80, false, 0],
+    ["flies away", 180, false, 1],
+    ["closes in place with reduced motion", 180, true, 1],
+  ])("keeps the file preview below covered while the image %s", (_name, y, reduceMotion, left) => {
+    runtime.reduceMotion = reduceMotion;
+    const embedded = { onDragAway: vi.fn(), onZoomChange: vi.fn(), width: 400 };
+    const { props } = mount({ embedded });
+    touch();
+    fire(drag(), "onStart");
+    move(y);
+    expect(backdrop()).toBe(1);
+    release(y, 0);
+    advanceAnimationsHalfway();
+    expect(backdrop()).toBe(1);
+    finishAnimations();
+    expect(backdrop()).toBe(1);
+    expect(embedded.onDragAway).toHaveBeenCalledTimes(left);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes in place with reduced motion", () => {
+    runtime.reduceMotion = true;
+    const { props } = mount();
+    pull(180, 300);
+    expect(transform().y).toBe(180);
+    expect(flight()).toBeUndefined();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+});
 
 describe("image viewer gesture lifecycle", () => {
   it.each(["before", "after"])(
@@ -1785,6 +2220,33 @@ describe("image viewer actions", () => {
     expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe('http://127.0.0.1:12345/new');
   });
 
+  it('applies the resume position of a mid-play switch only once, not after swiping away and back', async () => {
+    const ios = vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    const url = 'xdt-video://cache/resume-once.mp4';
+    const video = { key: 'resume', title: 'resume.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const next = 'https://example.org/next.jpg';
+    const images = [video, { ...video, key: 'next', url: next,
+      payload: { ...video.payload, media: { kind: 'image' as const, url: next, previewable: true } } }];
+    const media = (name: string, extra = {}) => ({ url: 'https://cdn.invalid/' + name, previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 1, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream: vi.fn(), ...extra });
+    const small = media('small.mp4', { playbackPreview: 'mobile' });
+    const resolve = vi.fn(async (request: { thumbnail?: boolean; adaptivePlayback?: unknown }) => {
+      if (request.thumbnail) throw new Error('no thumb');
+      return request.adaptivePlayback === 'stalled' ? small : media('original.mp4');
+    });
+    await act(async () => { mount({ images, initialUrl: url, onResolveRemoteMedia: resolve as never }); });
+    const player = () => runtime.nodes.get('message.imageLightboxVideoPlayer');
+    await act(async () => { player().onSlowStart({ needed: () => true, playRequested: () => true, startAt: () => 41.5 }); });
+    expect(runtime.resumes).toEqual([{ url: small.url, startAt: 41.5 }]);
+    const go = (x: number) => runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } });
+    await act(async () => { go(400); });
+    await act(async () => { go(0); });
+    expect(player()).toMatchObject({ url: small.url, startAt: undefined });
+    expect(runtime.resumes).toEqual([{ url: small.url, startAt: 41.5 }]);
+    ios.mockRestore();
+  });
+
   it('reopens a closed video using normal cache validation after leaving the page', async () => {
     const url = 'xdt-video://cache/closed.mp4';
     const video = { key: 'closed', title: 'closed.mp4', url,
@@ -1911,6 +2373,71 @@ describe("image viewer actions", () => {
     act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
     await act(async () => { await runtime.nodes.get("message.imageLightboxSave").onPress(); });
     expect(runtime.savePreviewImage).toHaveBeenCalledWith(props.initialUrl, undefined, "Image");
+  });
+
+  it('keeps the displayed cache file protected through a pending save and releases it on failure', async () => {
+    const cache = await import('@/session/remoteMediaDiskCache');
+    const release = vi.fn();
+    const retain = vi.spyOn(cache, 'retainProtectedRemoteMediaFile').mockReturnValueOnce(release);
+    const pending = Promise.withResolvers<void>();
+    try {
+      const { props } = mount({ onSaveFile: () => pending.promise });
+      press('message.imageLightboxSaveFile');
+      expect(retain).toHaveBeenCalledExactlyOnceWith(props.initialUrl);
+      expect(release).not.toHaveBeenCalled();
+      await act(async () => { pending.reject(new Error('disk full')); });
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      retain.mockRestore();
+    }
+  });
+
+  it('cancels an unfinished image save download when the lightbox closes', async () => {
+    const pending = Promise.withResolvers<void>();
+    const onSaveFile = vi.fn<NonNullable<ImageLightboxProps['onSaveFile']>>(() => pending.promise);
+    mount({ onSaveFile });
+    press('message.imageLightboxSaveFile');
+    await act(async () => { await Promise.resolve(); });
+    const signal = onSaveFile.mock.calls[0]![3];
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+    act(() => root.render(null));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { pending.resolve(); });
+  });
+
+  it('does not report an account change during image save as a write failure', async () => {
+    mount({ onSaveFile: vi.fn().mockRejectedValue(new Error('FILE_SAVE_CANCELLED')) });
+    await act(async () => { press('message.imageLightboxSaveFile'); });
+    expect(runtime.alerts).toEqual([]);
+    expect(runtime.nodes.get('message.imageLightboxSaveFile').disabled).toBe(false);
+  });
+
+  it("shows save-to-phone busy state on the lightbox button and alerts inside the lightbox on failure", async () => {
+    let reject!: (error: Error) => void;
+    const onSaveFile = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+    mount({ onSaveFile });
+    const button = () => runtime.nodes.get("message.imageLightboxSaveFile");
+    expect(button()).toBeTruthy();
+    expect(button().disabled).toBe(false);
+    press("message.imageLightboxSaveFile");
+    await act(async () => { await Promise.resolve(); });
+    expect(onSaveFile).toHaveBeenCalledOnce();
+    expect(button().disabled).toBe(true);
+    await act(async () => { reject(new Error("disk full")); });
+    expect(runtime.alerts.at(-1)?.[0]).toBe("files.preview.saveFailed");
+    expect(button().disabled).toBe(false);
+  });
+
+  it("keeps save-to-phone disabled until the active image is ready", () => {
+    const image = {
+      key: "remote",
+      url: "xdt-image://cache/remote.png",
+      title: "remote.png",
+      payload: { kind: "media" as const, media: { kind: "image" as const, url: "xdt-image://cache/remote.png", previewable: false } },
+    } as unknown as ImageLightboxProps["images"][number];
+    mount({ images: [image], initialUrl: image.url, onSaveFile: vi.fn() });
+    expect(runtime.nodes.get("message.imageLightboxSaveFile").disabled).toBe(true);
   });
 
   it.each(['replace', 'close'])('does not alert for a pending share after the image has left (%s)', async mode => {
@@ -2415,7 +2942,7 @@ describe("chrome toggle, loading and video pages", () => {
     await act(async () => { mount({ images: [video], initialUrl: url, onResolveRemoteMedia: resolve as never, resolveOpaqueSource: mode === 'opaque' }); });
     const player = () => runtime.nodes.get('message.imageLightboxVideoPlayer');
     const menu = () => (runtime.nodes.get('preview.menu').actions as Array<{ id: string }>).map(action => action.id);
-    const slow = { needed: () => mode !== 'caught up', playRequested: () => true };
+    const slow = { needed: () => mode !== 'caught up', playRequested: () => true, startAt: () => 41.5 };
     const asked = () => resolve.mock.calls.filter(([request]) => request.adaptivePlayback === 'stalled').length;
     expect(menu()).not.toContain('original');
     await act(async () => { player().onSlowStart(slow); player().onSlowStart(slow); });
@@ -2423,9 +2950,16 @@ describe("chrome toggle, loading and video pages", () => {
     if (mode !== 'swap') {
       expect(player().url).toContain('original.mp4');
       expect(small.closeUnusedStream).toHaveBeenCalledTimes(mode === 'opaque' ? 0 : 1);
+      await act(async () => { await player().onSlowStart({ ...slow, needed: () => true }); });
+      if (mode === 'caught up') {
+        expect(player().url).toBe(small.url);
+        expect(runtime.resumes).toContainEqual({ url: small.url, startAt: 41.5 });
+      }
+      else expect(asked()).toBe(0);
       return;
     }
     expect(player()).toMatchObject({ url: small.url, autoPlay: true });
+    expect(runtime.resumes).toContainEqual({ url: small.url, startAt: 41.5 });
     expect([...open]).toEqual(['small.mp4']);
     expect((await runtime.nodes.get('message.videoDownload').resolveOriginal(new AbortController().signal)).url).toContain('original.mp4');
     open.clear();
@@ -2437,6 +2971,61 @@ describe("chrome toggle, loading and video pages", () => {
     expect(menu()).not.toContain('original');
     await act(async () => player().onSlowStart(slow));
     expect(asked()).toBe(1);
+  });
+
+  it('uses a preview that finishes preparing after a mid-play stall replaces the earlier startup wait', async () => {
+    vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    const url = 'xdt-video://cache/startup-then-stalled.mp4';
+    const video = { key: 'startup-then-stalled', title: 'startup-then-stalled.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const media = (name: string, extra = {}) => ({ url: 'https://cdn.invalid/' + name, previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 1, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream: vi.fn(), ...extra });
+    const small = media('small.mp4', { playbackPreview: 'mobile' });
+    let finish!: (value: typeof small) => void;
+    const resolve = vi.fn((request: { thumbnail?: boolean; adaptivePlayback?: unknown }) => {
+      if (request.thumbnail) return Promise.reject(new Error('no thumb'));
+      if (request.adaptivePlayback === 'stalled') return new Promise<typeof small>(done => { finish = done; });
+      return Promise.resolve(media('original.mp4'));
+    });
+    await act(async () => { mount({ images: [video], initialUrl: url, onResolveRemoteMedia: resolve as never }); });
+    const player = () => runtime.nodes.get('message.imageLightboxVideoPlayer');
+    const asked = () => resolve.mock.calls.filter(([request]) => request.adaptivePlayback === 'stalled').length;
+    let waitingAtStart = true;
+    const startupWait = { needed: () => waitingAtStart, playRequested: () => true, startAt: () => 0 };
+    await act(async () => { player().onSlowStart(startupWait); });
+    expect(asked()).toBe(1);
+    waitingAtStart = false;
+    const stalledMidPlay = { needed: () => true, playRequested: () => true, startAt: () => 41.5 };
+    await act(async () => { await player().onSlowStart(stalledMidPlay); });
+    expect(asked()).toBe(1);
+    await act(async () => { finish(small); });
+    expect(player().url).toBe(small.url);
+    expect(runtime.resumes).toContainEqual({ url: small.url, startAt: 41.5 });
+    expect(small.closeUnusedStream).not.toHaveBeenCalled();
+  });
+
+  it('requests adaptive playback on iOS full-screen open and drops it when switching to original', async () => {
+    vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    const url = 'xdt-video://cache/route-slow.mp4';
+    const video = { key: 'route-slow', title: 'route-slow.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const media = (name: string, extra = {}) => ({ url: 'https://cdn.invalid/' + name, previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 1, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream: vi.fn(),
+      protectLocalFile: () => () => undefined, ...extra });
+    const small = media('small.mp4', { playbackPreview: 'mobile' });
+    const original = media('original.mp4');
+    const resolve = vi.fn(async (request: { thumbnail?: boolean; adaptivePlayback?: unknown }) => {
+      if (request.thumbnail) throw new Error('no thumb');
+      return request.adaptivePlayback ? small : original;
+    });
+    await act(async () => { mount({ images: [video], initialUrl: url, onResolveRemoteMedia: resolve as never }); });
+    const videoCalls = () => resolve.mock.calls.filter(([req]) => !req.thumbnail).map(([req]) => req.adaptivePlayback);
+    expect(videoCalls()).toEqual([true]);
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe(small.url);
+    expect((runtime.nodes.get('preview.menu').actions as Array<{ id: string }>).map(action => action.id)).toContain('original');
+    await act(async () => runtime.nodes.get('preview.menu').onAction('original'));
+    expect(videoCalls()).toEqual([true, undefined]);
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe(original.url);
   });
 
   it("plays video pages with the native player, falls back to the web player and releases on close", async () => {
@@ -2835,6 +3424,18 @@ describe('gallery failure copy', () => {
     expect(isMounted('message.imageLightboxRetryButton')).toBe(false);
     expect(runtime.nodes.get('message.videoDownload').source).toBe(null);
     expect(resolver).not.toHaveBeenCalled();
+  });
+
+  it('tells the video when its header menu opens and closes', async () => {
+    const url = 'https://example.invalid/menu.mp4';
+    await act(async () => { mount({ images: [{ ...video, url,
+      payload: { ...video.payload, media: { kind: 'video', url, previewable: true } } }], initialUrl: url }); });
+    const menuOpen = () => runtime.nodes.get('message.imageLightboxVideoPlayer').preview.menuOpen;
+    expect(menuOpen()).toBe(false);
+    press('preview.more');
+    expect(menuOpen()).toBe(true);
+    act(() => runtime.nodes.get('preview.menu').onAction('preview.fileInfo'));
+    expect(menuOpen()).toBe(false);
   });
 
   it('keeps the retry for a direct video that fails to play', async () => {

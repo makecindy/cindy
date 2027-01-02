@@ -34,11 +34,15 @@ export function companionLaneRouteKey(
   return lane.threadId ? `${prefix}g:${lane.chatId}:t:${lane.threadId}` : `${prefix}g:${lane.chatId}`;
 }
 
+export function isFeishuPrivateTopic(scope?: string | null): scope is string {
+  return !!scope && /^feishu-(?:topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+|root:om_[A-Za-z0-9_-]+):oc_[A-Za-z0-9_-]+$/.test(scope);
+}
+
 export function feishuLaneFromRoute(botContextId: string, routeKey: string, ownerUserId?: string): string | undefined {
   const prefix = companionConnectionRouteKeyPrefix('feishu', botContextId);
   if (!routeKey.startsWith(prefix)) return undefined;
-  const privateTopic = /^p:(ou_[A-Za-z0-9_-]+):(feishu-topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+:oc_[A-Za-z0-9_-]+)$/.exec(routeKey.slice(prefix.length));
-  if (privateTopic) return privateTopic[1] === ownerUserId ? privateTopic[2] : undefined;
+  const privateTopic = /^p:(ou_[A-Za-z0-9_-]+):(.+)$/.exec(routeKey.slice(prefix.length));
+  if (privateTopic && isFeishuPrivateTopic(privateTopic[2])) return privateTopic[1] === ownerUserId ? privateTopic[2] : undefined;
   const match = /^g:([A-Za-z0-9_-]+)(?::t:([A-Za-z0-9_-]+))?$/.exec(routeKey.slice(prefix.length));
   return match ? 'g/' + match[1] + (match[2] ? '/' + match[2] : '') : undefined;
 }

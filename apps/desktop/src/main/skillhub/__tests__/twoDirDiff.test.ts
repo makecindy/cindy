@@ -1,11 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const TEST_ROOT = '/tmp/xdt-two-dir-diff-test';
+const TEST_ROOT = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'xdt-two-dir-diff-test-'));
+});
 
 vi.mock('electron', () => ({
-  app: { getPath: vi.fn(() => '/tmp/xdt-two-dir-diff-test/userData') },
+  app: { getPath: vi.fn(() => `${TEST_ROOT}/userData`) },
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -19,6 +23,8 @@ async function write(dir: string, rel: string, content: string | Buffer): Promis
   await fs.promises.mkdir(path.dirname(full), { recursive: true });
   await fs.promises.writeFile(full, content);
 }
+
+afterAll(() => fs.promises.rm(TEST_ROOT, { recursive: true, force: true }));
 
 beforeEach(async () => {
   await fs.promises.rm(TEST_ROOT, { recursive: true, force: true });

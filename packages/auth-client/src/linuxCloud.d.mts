@@ -53,6 +53,7 @@ export function confirmCloudGuestWhenOnline(
   modelBase: () => string,
   token: () => string | null | undefined,
   serviceFetch?: typeof fetch,
+  signal?: AbortSignal,
 ): void;
 
 export function initializeCloudHostAccess(userDataDir: string): Promise<void>;

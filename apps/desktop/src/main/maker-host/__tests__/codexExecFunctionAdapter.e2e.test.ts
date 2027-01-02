@@ -20,9 +20,10 @@ import {
   Method,
   type ItemEnvelope,
   type ThreadStartResponse,
+  type TurnCompletedNotification,
 } from '../../../../../../packages/maker-core/src/agents/codex/app-server/protocol.js';
 import { createStdioTransport } from '../../../../../../packages/maker-core/src/agents/codex/app-server/stdioTransport.js';
-import { prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
+import { nativeCodexFallbackModel, prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../../../..');
 const codexBinary =
@@ -114,6 +115,21 @@ async function listen(server: Server): Promise<string> {
     });
   });
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function execScript(command: string): string {
+  return [
+    'const result = typeof tools.exec_command === "function"',
+    `  ? await tools.exec_command(${JSON.stringify({ cmd: command })})`,
+    `  : await tools.shell_command(${JSON.stringify({ command })});`,
+    'text(JSON.stringify(result));',
+  ].join('\n');
 }
 
 describe.skipIf(!codexBoundaryAvailable)('Codex custom exec function adapter E2E', () => {
@@ -543,10 +559,14 @@ stream_max_retries = 0
     mkdirSync(codexHome, { recursive: true });
     mkdirSync(workingDir, { recursive: true });
     writeFileSync(path.join(workingDir, 'issue-21640-fixture.txt'), 'first\nold\nthird\n');
+    const modelId = 'deepseek/deepseek-flash';
     const catalog = await prepareCodexCustomContextCatalog({
       binaryPath: codexBinary,
       codexHome,
-      modelId: 'deepseek/deepseek-flash',
+      modelId,
+      baseCatalog: {
+        models: [{ ...nativeCodexFallbackModel(modelId), tool_mode: null, apply_patch_tool_type: 'freeform' }],
+      },
       contextWindow: 272_000,
     });
     writeFileSync(
@@ -640,6 +660,7 @@ stream_max_retries = 0
 
     expect(providerRequests).toHaveLength(2);
     const codexTools = codexRequests[0]?.tools as Array<Record<string, unknown>>;
+    expect(codexTools).not.toContainEqual(expect.objectContaining({ name: 'exec' }));
     expect(codexTools).toContainEqual(expect.objectContaining({ type: 'custom', name: 'apply_patch' }));
     const providerTools = providerRequests[0]?.tools as Array<Record<string, unknown>>;
     expect(providerTools).toContainEqual(expect.objectContaining({
@@ -652,4 +673,356 @@ stream_max_retries = 0
     expect(completedItems).toContainEqual(expect.objectContaining({ type: 'fileChange' }));
     expect(completedItems).toContainEqual(expect.objectContaining({ type: 'agentMessage', text: 'patched' }));
   }, 45_000);
+
+  async function runExecTurnAgainstProvider(options: {
+    providerUrl: string;
+    fixtureName: string;
+    fixtureText: string;
+    streamIdleTimeoutMs: number;
+    streamMaxRetries: number;
+  }): Promise<{ turn: TurnCompletedNotification['params']['turn'] | undefined; items: ItemEnvelope[] }> {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cindy-issue-27575-e2e-'));
+    const codexHome = path.join(tempRoot, 'codex-home');
+    const workingDir = path.join(tempRoot, 'workdir');
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(workingDir, { recursive: true });
+    writeFileSync(path.join(workingDir, options.fixtureName), options.fixtureText);
+    writeFileSync(
+      path.join(codexHome, 'config.toml'),
+      `
+model = "stealth/ox-alpha"
+model_provider = "mock_provider"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[features.code_mode]
+enabled = true
+
+[model_providers.mock_provider]
+name = "Issue 27575 loopback fake Provider"
+base_url = "${options.providerUrl}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = ${options.streamMaxRetries}
+stream_idle_timeout_ms = ${options.streamIdleTimeoutMs}
+`,
+    );
+    cleanups.push(() =>
+      rm(tempRoot, {
+        recursive: true,
+        force: true,
+        maxRetries: 20,
+        retryDelay: 100,
+      }),
+    );
+
+    const host = new AppServerHost({
+      createTransport: () =>
+        createStdioTransport({
+          binaryPath: codexBinary,
+          cwd: workingDir,
+          env: {
+            ...process.env,
+            CODEX_HOME: codexHome,
+            OPENAI_API_KEY: 'test-key',
+          },
+        }),
+      logger,
+      clientInfo: { name: 'cindy-issue-27575-e2e', version: '0.0.0' },
+    });
+    let subscription: ThreadSubscription | undefined;
+    cleanups.push(async () => {
+      await host.shutdown();
+      await subscription?.release();
+    });
+
+    const thread = await withTimeout(
+      host.request<ThreadStartResponse>(
+        Method.ThreadStart,
+        {
+          model: 'stealth/ox-alpha',
+          modelProvider: 'mock_provider',
+          cwd: workingDir,
+          approvalPolicy: 'never',
+          sandbox: 'danger-full-access',
+        },
+        { timeoutMs: 20_000 },
+      ),
+      25_000,
+      'thread/start',
+    );
+
+    let resolveTurnCompleted!: () => void;
+    const turnCompleted = new Promise<void>((resolve) => {
+      resolveTurnCompleted = resolve;
+    });
+    const items: ItemEnvelope[] = [];
+    let turn: TurnCompletedNotification['params']['turn'] | undefined;
+    subscription = host.subscribeThread(thread.thread.id, {
+      turnCompleted: (params) => {
+        turn = params.turn;
+        resolveTurnCompleted();
+      },
+      itemStarted: ({ item }) => items.push(item),
+      itemCompleted: ({ item }) => items.push(item),
+    });
+
+    await withTimeout(
+      host.request(
+        Method.TurnStart,
+        {
+          threadId: thread.thread.id,
+          input: [
+            { type: 'text', text: 'Read the fixture file and return its exact contents.' },
+          ],
+        },
+        { timeoutMs: 20_000 },
+      ),
+      25_000,
+      'turn/start',
+    );
+    await withTimeout(turnCompleted, 30_000, 'turn/completed');
+    return { turn, items };
+  }
+
+  it('keeps the exec turn alive while the provider streams arguments past the idle timeout', async () => {
+    const providerRequests: Array<Record<string, unknown>> = [];
+    const idleTimeoutMs = 1_000;
+    const deltaDelayMs = 200;
+    const deltaPieces = 13;
+    const fixtureName = 'issue-27575-fixture.txt';
+    const command = process.platform === 'win32'
+      ? `Get-Content -LiteralPath '${fixtureName}' -Raw`
+      : `cat '${fixtureName}'`;
+    const args = JSON.stringify({ input: execScript(command) });
+    const pieceSize = Math.ceil(args.length / deltaPieces);
+    const pieces = Array.from({ length: deltaPieces }, (_unused, index) =>
+      args.slice(index * pieceSize, (index + 1) * pieceSize)).filter(piece => piece !== '');
+    let execFunctionName = '';
+    let firstDeltaAt = 0;
+    let lastDeltaAt = 0;
+
+    const provider = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      if (req.method !== 'POST' || !req.url?.endsWith('/responses')) {
+        res.writeHead(404).end();
+        return;
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      providerRequests.push(body);
+      const input = Array.isArray(body.input)
+        ? (body.input as Array<Record<string, unknown>>)
+        : [];
+      if (!input.some(item => item.type === 'function_call_output')) {
+        const tools = Array.isArray(body.tools)
+          ? (body.tools as Array<Record<string, unknown>>)
+          : [];
+        const execFunction = tools.find(tool => {
+          const parameters = tool.parameters as { required?: string[] } | undefined;
+          return tool.type === 'function' && parameters?.required?.includes('input');
+        });
+        execFunctionName = typeof execFunction?.name === 'string' ? execFunction.name : '';
+        res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+        res.write(sse([
+          responseCreated('response-27575-1'),
+          {
+            type: 'response.output_item.added',
+            output_index: 0,
+            item: {
+              id: 'fc_exec_call_1',
+              type: 'function_call',
+              status: 'in_progress',
+              call_id: 'exec-call-1',
+              name: execFunctionName,
+              arguments: '',
+            },
+          },
+        ]));
+        for (const piece of pieces) {
+          await delay(deltaDelayMs);
+          res.write(sse([{
+            type: 'response.function_call_arguments.delta',
+            output_index: 0,
+            item_id: 'fc_exec_call_1',
+            delta: piece,
+          }]));
+          if (firstDeltaAt === 0) firstDeltaAt = Date.now();
+          lastDeltaAt = Date.now();
+        }
+        res.write(sse([
+          {
+            type: 'response.function_call_arguments.done',
+            output_index: 0,
+            item_id: 'fc_exec_call_1',
+            arguments: args,
+          },
+          {
+            type: 'response.output_item.done',
+            output_index: 0,
+            item: {
+              id: 'fc_exec_call_1',
+              type: 'function_call',
+              status: 'completed',
+              call_id: 'exec-call-1',
+              name: execFunctionName,
+              arguments: args,
+            },
+          },
+          responseCompleted('response-27575-1'),
+        ]));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+      res.end(sse([
+        responseCreated('response-27575-2'),
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            id: 'message-1',
+            type: 'message',
+            status: 'completed',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: fixtureContents }],
+          },
+        },
+        responseCompleted('response-27575-2'),
+      ]));
+    });
+    const providerUrl = await listen(provider);
+    cleanups.push(() =>
+      new Promise<void>((resolve) => {
+        provider.closeAllConnections();
+        provider.close(() => resolve());
+      }),
+    );
+
+    const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
+    const proxy: ProxyHandle = await createAnthropicCompatProxy({
+      upstream: providerUrl,
+      transformRequest: [(body, ctx) => adapter.adaptRequest(body, ctx.reqId)],
+      transformResponse: (ctx) =>
+        adapter.createResponseTransform(ctx.reqId, {
+          contentType: ctx.responseHeaders['content-type'] ?? '',
+          contentEncoding: ctx.responseHeaders['content-encoding'] ?? '',
+        }),
+    });
+    cleanups.push(() => proxy.dispose());
+
+    const { turn, items } = await runExecTurnAgainstProvider({
+      providerUrl: proxy.url,
+      fixtureName,
+      fixtureText: fixtureContents,
+      streamIdleTimeoutMs: idleTimeoutMs,
+      streamMaxRetries: 1,
+    });
+
+    expect(lastDeltaAt - firstDeltaAt).toBeGreaterThan(idleTimeoutMs);
+    expect(turn?.status).toBe('completed');
+    expect(providerRequests).toHaveLength(2);
+    const execOutput = (providerRequests[1]?.input as Array<Record<string, unknown>> | undefined)
+      ?.find(item => item.type === 'function_call_output' && item.call_id === 'exec-call-1');
+    expect(JSON.stringify(execOutput?.output)).toContain(fixtureContents);
+    expect(items).toContainEqual(expect.objectContaining({ type: 'agentMessage', text: fixtureContents }));
+  }, 60_000);
+
+  it('still times out when the provider stops sending exec arguments', async () => {
+    const providerRequests: Array<Record<string, unknown>> = [];
+    const idleTimeoutMs = 1_000;
+    const fixtureName = 'issue-27575-stall-fixture.txt';
+    const command = process.platform === 'win32'
+      ? `Get-Content -LiteralPath '${fixtureName}' -Raw`
+      : `cat '${fixtureName}'`;
+    const args = JSON.stringify({ input: execScript(command) });
+    let execFunctionName = '';
+
+    const provider = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      if (req.method !== 'POST' || !req.url?.endsWith('/responses')) {
+        res.writeHead(404).end();
+        return;
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      providerRequests.push(body);
+      const input = Array.isArray(body.input)
+        ? (body.input as Array<Record<string, unknown>>)
+        : [];
+      if (!input.some(item => item.type === 'function_call_output')) {
+        const tools = Array.isArray(body.tools)
+          ? (body.tools as Array<Record<string, unknown>>)
+          : [];
+        const execFunction = tools.find(tool => {
+          const parameters = tool.parameters as { required?: string[] } | undefined;
+          return tool.type === 'function' && parameters?.required?.includes('input');
+        });
+        execFunctionName = typeof execFunction?.name === 'string' ? execFunction.name : '';
+        res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+        res.write(sse([
+          responseCreated('response-27575-stall-1'),
+          {
+            type: 'response.output_item.added',
+            output_index: 0,
+            item: {
+              id: 'fc_exec_call_1',
+              type: 'function_call',
+              status: 'in_progress',
+              call_id: 'exec-call-1',
+              name: execFunctionName,
+              arguments: '',
+            },
+          },
+        ]));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+      res.end(sse([
+        responseCreated('response-27575-stall-2'),
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            id: 'message-1',
+            type: 'message',
+            status: 'completed',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: fixtureContents }],
+          },
+        },
+        responseCompleted('response-27575-stall-2'),
+      ]));
+    });
+    const providerUrl = await listen(provider);
+    cleanups.push(() =>
+      new Promise<void>((resolve) => {
+        provider.closeAllConnections();
+        provider.close(() => resolve());
+      }),
+    );
+
+    const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
+    const proxy: ProxyHandle = await createAnthropicCompatProxy({
+      upstream: providerUrl,
+      transformRequest: [(body, ctx) => adapter.adaptRequest(body, ctx.reqId)],
+      transformResponse: (ctx) =>
+        adapter.createResponseTransform(ctx.reqId, {
+          contentType: ctx.responseHeaders['content-type'] ?? '',
+          contentEncoding: ctx.responseHeaders['content-encoding'] ?? '',
+        }),
+    });
+    cleanups.push(() => proxy.dispose());
+
+    const { turn } = await runExecTurnAgainstProvider({
+      providerUrl: proxy.url,
+      fixtureName,
+      fixtureText: fixtureContents,
+      streamIdleTimeoutMs: idleTimeoutMs,
+      streamMaxRetries: 0,
+    });
+
+    expect(turn?.status).toBe('failed');
+    expect(String(turn?.error?.message)).toMatch(/idle/i);
+    expect(providerRequests).toHaveLength(1);
+  }, 60_000);
 });

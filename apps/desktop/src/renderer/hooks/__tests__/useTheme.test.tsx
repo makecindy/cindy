@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 
@@ -14,6 +14,7 @@ import {
   __resetLoginFirstLaunchLightGateForTest,
   endLoginFirstLaunchLightGate,
   followLocalThemeChanges,
+  followSystemThemeChanges,
   getInitialThemeVariant,
   needsSavedLocalThemes,
   ThemeProvider,
@@ -60,6 +61,92 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
       theme: { applyVibrancy: applyVibrancyMock },
     };
     applyVibrancyMock.mockClear();
+  });
+
+  describe('standalone sidebar system theme', () => {
+    let media: MediaQueryList;
+    let dispose: (() => void) | undefined;
+
+    beforeEach(() => {
+      vi.mocked(themeService.applyTheme).mockClear();
+      media = Object.assign(new EventTarget(), {
+        matches: false,
+        media: '(prefers-color-scheme: dark)',
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      }) as MediaQueryList;
+      vi.spyOn(window, 'matchMedia').mockReturnValue(media);
+      dispose = undefined;
+    });
+
+    afterEach(() => {
+      dispose?.();
+      vi.mocked(window.matchMedia).mockRestore();
+    });
+
+    function changeSystemTheme(dark: boolean) {
+      Object.defineProperty(media, 'matches', { value: dark, configurable: true });
+      media.dispatchEvent(new Event('change'));
+    }
+
+    it.each([true, false])('applies the system appearance when darkness becomes %s', (dark) => {
+      localStorage.setItem('theme', 'system');
+      document.documentElement.classList.toggle('dark', !dark);
+      dispose = followSystemThemeChanges();
+
+      changeSystemTheme(dark);
+
+      expect(themeService.applyTheme).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: dark ? 'dark' : 'light' }),
+      );
+    });
+
+    it.each(['light', 'dark'])('ignores the system when the stored preference is fixed to %s', (preference) => {
+      localStorage.setItem('theme', preference);
+      dispose = followSystemThemeChanges();
+
+      changeSystemTheme(preference === 'light');
+
+      expect(themeService.applyTheme).not.toHaveBeenCalled();
+    });
+
+    it('reads the latest preference when a fixed window switches back to following system', () => {
+      localStorage.setItem('theme', 'light');
+      dispose = followSystemThemeChanges();
+      changeSystemTheme(true);
+      expect(themeService.applyTheme).not.toHaveBeenCalled();
+
+      localStorage.setItem('theme', 'system');
+      changeSystemTheme(false);
+      changeSystemTheme(true);
+
+      expect(themeService.applyTheme).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'dark' }));
+    });
+
+    it('keeps the first-login light gate and resumes after it ends', () => {
+      expect(getInitialThemeVariant().theme.type).toBe('light');
+      dispose = followSystemThemeChanges();
+      changeSystemTheme(true);
+      expect(themeService.applyTheme).not.toHaveBeenCalled();
+
+      endLoginFirstLaunchLightGate();
+
+      expect(themeService.applyTheme).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'dark' }));
+    });
+
+    it('stops applying system appearance after its listener is disposed', () => {
+      localStorage.setItem('theme', 'system');
+      dispose = followSystemThemeChanges();
+      changeSystemTheme(true);
+      expect(themeService.applyTheme).toHaveBeenCalledOnce();
+
+      dispose();
+      dispose = undefined;
+      changeSystemTheme(false);
+
+      expect(themeService.applyTheme).toHaveBeenCalledOnce();
+    });
   });
 
   it('retains an explicit local family while the catalogue is loading and restores it when available', () => {

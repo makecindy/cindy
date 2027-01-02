@@ -21,6 +21,18 @@ const desktopLocales = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const;
 const mobileLocales = desktopLocales;
 
 describe('auto-review unavailable copy', () => {
+  it('limits the manual handoff to the current action across desktop, mobile and IM', () => {
+    for (const [locale, phrase] of [['en', 'this action'], ['zh-CN', '这次操作']]) {
+      const desktop = path.join(repoRoot, 'apps/desktop/src/renderer/i18n/locales', locale, 'common.json');
+      const mobile = path.join(repoRoot, 'apps/mobile/src/i18n/locales', locale, 'session.json');
+      for (const file of [desktop, mobile]) {
+        expect(readNotice(file, 'AUTO_REVIEW_UNAVAILABLE')).toContain(phrase);
+        expect(readNotice(file, 'AUTO_REVIEW_UNAVAILABLE_WECHAT').split(/[.。]/)[0]).toContain(phrase);
+      }
+      expect(JSON.parse(readFileSync(desktop, 'utf8')).imBot.text.shared.retry.autoReviewUnavailable).toContain(phrase);
+    }
+  });
+
   it('desktop and mobile locales suggest Full access and name the risk', () => {
     const expected = {
       'zh-CN': ['完全访问', '风险更高'],

@@ -6,6 +6,7 @@ import {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE, isProviderShareRefusal,
 } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { MODEL_CATALOG_READ_CHANNELS, isLiveShareCatalogRead } from '../../../desktop/src/shared/controlledModelCatalog.js';
 import type { GuardedDeviceRead } from '../device-link/guarded-read.js';
 
 export const SHARE_DIRECTORY_CHANNEL = 'maker:provider:list';
@@ -36,6 +37,12 @@ export interface ShareGuestAccess {
   assertCurrent(): void;
 }
 
+export interface ShareReadGuard {
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  captured?(access: ShareGuestAccess): void;
+}
+
 const unavailable = () => new DeviceLinkError('ACCESS_REVOKED', PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
 
 function isCatalogArgs(args: unknown[]): boolean {
@@ -46,8 +53,12 @@ function isCatalogArgs(args: unknown[]): boolean {
     && capabilities.every(value => typeof value === 'string');
 }
 
+function isReply(result: InvokeResultPayload): boolean {
+  return result.ok || (typeof result.error?.code === 'string' && typeof result.error.message === 'string');
+}
+
 function isCatalogResult(result: InvokeResultPayload): boolean {
-  if (!result.ok) return typeof result.error?.code === 'string' && typeof result.error.message === 'string';
+  if (!result.ok) return isReply(result);
   const value = result.result as { providers?: unknown } | null;
   return !!value && typeof value === 'object' && Array.isArray(value.providers);
 }
@@ -94,16 +105,15 @@ export function createHostShareDirectory(deps: HostShareDirectoryDeps) {
     deps.shares.refreshAfterAccessFailure();
   }
 
-  async function readCatalog(shareId: string, args: unknown[], guard: { signal: AbortSignal; assertCurrent(): void; captured?(access: ShareGuestAccess): void }): Promise<InvokeResultPayload> {
-    guard.assertCurrent();
-    if (!isCatalogArgs(args)) throwIpcError('INVALID_PARAMS', 'unsupported shared computer catalog request');
+  async function readShared(shareId: string, channel: string, args: unknown[], guard: ShareReadGuard,
+    isExpected: (result: InvokeResultPayload) => boolean): Promise<InvokeResultPayload> {
     const access = captureShareGuestAccess(shareId);
     guard.captured?.(access);
     const assertCurrent = () => { guard.assertCurrent(); access.assertCurrent(); };
     let result: InvokeResultPayload;
     try {
       result = await deps.read({
-        peer: providerShareHostPeer(shareId, access.hostDeviceId), channel: SHARE_DIRECTORY_CHANNEL, args,
+        peer: providerShareHostPeer(shareId, access.hostDeviceId), channel, args,
         flightKey: JSON.stringify([shareId, access.memberId, access.hostDeviceId, access.accessEpoch]),
         revocationStamp: access.revocation.stamp, signal: guard.signal, assertCurrent,
       });
@@ -112,13 +122,27 @@ export function createHostShareDirectory(deps: HostShareDirectoryDeps) {
       adoptRefusal(access);
       throw Object.assign(new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE), { code: error.code });
     }
-    if (!isCatalogResult(result)) throwIpcError('INTERNAL', 'unexpected shared computer catalog reply');
+    if (!isExpected(result)) throwIpcError('INTERNAL', 'unexpected shared computer catalog reply');
     if (result.ok || !isProviderShareRefusal(result.error.code, result.error.message)) return result;
     adoptRefusal(access);
     return { ok: false, error: { code: 'IPC_ERROR', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE } };
   }
 
-  return { captureShareGuestAccess, readCatalog };
+  async function readCatalog(shareId: string, args: unknown[], guard: ShareReadGuard): Promise<InvokeResultPayload> {
+    guard.assertCurrent();
+    if (!isCatalogArgs(args)) throwIpcError('INVALID_PARAMS', 'unsupported shared computer catalog request');
+    return readShared(shareId, SHARE_DIRECTORY_CHANNEL, args, guard, isCatalogResult);
+  }
+
+  async function readModelSource(shareId: string, channel: string, args: unknown[], guard: ShareReadGuard): Promise<InvokeResultPayload> {
+    guard.assertCurrent();
+    if (!MODEL_CATALOG_READ_CHANNELS.some(readable => readable === channel)) {
+      throwIpcError('INVALID_PARAMS', 'unsupported shared model source request');
+    }
+    return readShared(shareId, channel, isLiveShareCatalogRead(channel, args) ? [] : args, guard, isReply);
+  }
+
+  return { captureShareGuestAccess, readCatalog, readModelSource };
 }
 
 export type HostShareDirectory = ReturnType<typeof createHostShareDirectory>;

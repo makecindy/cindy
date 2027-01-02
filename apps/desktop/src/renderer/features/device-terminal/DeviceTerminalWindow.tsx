@@ -19,7 +19,11 @@ import { WindowControls } from '@/components/title-bar/WindowControls';
 import { TERMINAL_CANVAS } from '@/features/right-sidebar/plugins/terminal/lib/terminalCanvasColors';
 import { createTerminalFontController } from '@/features/right-sidebar/plugins/terminal/lib/terminalFont';
 import { useTerminalFontSettings } from '@/features/right-sidebar/plugins/terminal/lib/useTerminalFontSettings';
-import { createXtermWriteBatcher, type XtermWriteBatcher } from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
+import {
+  attachSelectionCopyShortcut,
+  createXtermWriteBatcher,
+  type XtermWriteBatcher,
+} from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import i18n from '@/i18n';
 import { extractIpcError } from '@/utils/ipcError';
@@ -72,12 +76,18 @@ export function DeviceTerminalWindow() {
       const entry = terminalRef.current;
       if (!entry || generation !== generationRef.current) return;
       fit();
+      const { cols, rows } = entry.terminal;
       setPhase({ kind: 'starting' });
       void api
-        .start(generation, entry.terminal.cols, entry.terminal.rows)
+        .start(generation, cols, rows)
+        .then(() => {
+          if (generation !== generationRef.current || terminalRef.current !== entry) return;
+          const { cols: latestCols, rows: latestRows } = entry.terminal;
+          if (latestCols !== cols || latestRows !== rows) api.resize(generation, latestCols, latestRows);
+        })
         .then(() => {
           if (generation !== generationRef.current) return;
-          setPhase({ kind: 'running' });
+          setPhase((current) => (current.kind === 'starting' ? { kind: 'running' } : current));
           entry.terminal.focus();
         })
         .catch((error: unknown) => {
@@ -127,18 +137,7 @@ export function DeviceTerminalWindow() {
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(new WebLinksAddon(openLink));
-    terminal.attachCustomKeyEventHandler((event) => {
-      const copy =
-        event.type === 'keydown' &&
-        event.key.toLowerCase() === 'c' &&
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey;
-      if (!copy || !terminal.hasSelection()) return true;
-      event.preventDefault();
-      void navigator.clipboard.writeText(terminal.getSelection());
-      return false;
-    });
+    attachSelectionCopyShortcut(terminal);
     terminal.open(slot);
     const writeBatcher = createXtermWriteBatcher(terminal);
     terminalRef.current = { terminal, fit: fitAddon, writeBatcher };

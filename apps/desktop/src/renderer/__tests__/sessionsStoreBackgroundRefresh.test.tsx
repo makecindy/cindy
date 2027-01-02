@@ -421,6 +421,26 @@ describe('sessionsStore background refresh regression', () => {
     expect(pendingStates).toEqual(['delete', null]);
   });
 
+  it('leaves a deleted automation task even when the session list refresh times out', async () => {
+    const timeout = dbTimeoutError();
+    const navigate = vi.fn();
+    const errorLog = vi.fn();
+    const handleScheduleDeleted = loadSidebarCallback('handleScheduleDeleted', {
+      refreshSessions: vi.fn(async () => { throw timeout; }),
+      log: { error: errorLog },
+      viewedSessionId: 'generated-1',
+      navigate,
+    }) as (result: { disposition: string; affectedSessionIds: string[] }) => Promise<void>;
+
+    await handleScheduleDeleted({ disposition: 'keep', affectedSessionIds: [] });
+    await handleScheduleDeleted({ disposition: 'delete', affectedSessionIds: ['generated-2'] });
+    expect(navigate).not.toHaveBeenCalled();
+
+    await handleScheduleDeleted({ disposition: 'delete', affectedSessionIds: ['generated-1'] });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent');
+    expect(errorLog).toHaveBeenCalledWith('[schedule delete] refresh sessions failed', timeout);
+  });
+
   it('keeps cached buckets subscribed to subsequent change notifications after useCCSessions and useCCSessionActions refreshSessions timeouts', async () => {
     const keep = session('keep-1');
     const created = session('created-after-timeout');

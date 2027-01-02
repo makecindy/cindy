@@ -28,6 +28,7 @@ type ConversationShareSourceMessage = Pick<
   | 'kind'
   | 'pastedTextRanges'
   | 'quotesEncoded'
+  | 'replyQuote'
   | 'secondaryBody'
   | 'slashCommandRanges'
 >;
@@ -38,11 +39,13 @@ export function projectConversationShareMessage(
   options: {
     maxVisibleLines?: number;
     visualLineCapacity?: number;
+    preserveFullContent?: boolean;
   } = {},
 ): ConversationShareMessage | null {
   if (message.kind !== 'user' && message.kind !== 'assistant') return null;
 
-  const attachments = projectAttachments(message.attachments ?? []);
+  const preserveFullContent = options.preserveFullContent === true;
+  const attachments = projectAttachments(message.attachments ?? [], preserveFullContent);
   const attachmentFields = attachments.length > 0 ? { attachments } : {};
   const secondaryBody = message.secondaryBody || undefined;
   if (message.kind === 'assistant') {
@@ -68,15 +71,21 @@ export function projectConversationShareMessage(
     message.pastedTextRanges,
     message.slashCommandRanges,
   );
-  const visibleTokens = options.maxVisibleLines
+  const visibleTokens = !preserveFullContent && options.maxVisibleLines
     ? truncateSentInlineTokens(tokens, options.maxVisibleLines, options.visualLineCapacity)
     : tokens;
-  const hasStructuredBody = visibleTokens.some((token) => token.kind !== 'text');
-  const bodyParts = hasStructuredBody ? projectBodyParts(visibleTokens) : undefined;
+  const replyQuoteExcerpt = preserveFullContent ? message.replyQuote?.excerpt.trim() : undefined;
+  const hasStructuredBody =
+    visibleTokens.some((token) => token.kind !== 'text') || Boolean(replyQuoteExcerpt);
+  const bodyParts = hasStructuredBody
+    ? projectBodyParts(visibleTokens, preserveFullContent, replyQuoteExcerpt)
+    : undefined;
 
   return {
     ...attachmentFields,
-    body: sentInlineTokensDisplayText(visibleTokens),
+    body: preserveFullContent
+      ? sentInlineTokensFullText(visibleTokens, replyQuoteExcerpt)
+      : sentInlineTokensDisplayText(visibleTokens),
     ...(bodyParts ? { bodyParts } : {}),
     clientId,
     kind: message.kind,
@@ -106,22 +115,52 @@ function truncateSentInlineTokens(
   return visibleTokens;
 }
 
+function sentInlineTokensFullText(
+  tokens: readonly SentInlineToken[],
+  replyQuoteExcerpt?: string,
+): string {
+  let text = replyQuoteExcerpt ? `${replyQuoteExcerpt}\n` : '';
+  for (const token of tokens) {
+    if (token.kind === 'quote') {
+      if (text && !text.endsWith('\n')) text += '\n';
+      text += token.quote.text;
+      if (!text.endsWith('\n')) text += '\n';
+      continue;
+    }
+    text += token.kind === 'slash'
+      ? slashCommandDisplayLabel(token.text)
+      : token.text;
+  }
+  return text.trimEnd();
+}
+
 function projectBodyParts(
   tokens: ReturnType<typeof buildVisibleSentInlineTokens>,
+  preserveFullContent = false,
+  replyQuoteExcerpt?: string,
 ): ConversationShareBodyPart[] {
   const parts: ConversationShareBodyPart[] = [];
+  if (preserveFullContent && replyQuoteExcerpt) {
+    parts.push({ kind: 'quote', label: replyQuoteExcerpt });
+  }
   for (const token of tokens) {
     if (token.kind === 'text') {
       if (token.text) parts.push({ kind: 'text', text: token.text });
       continue;
     }
     if (token.kind === 'quote') {
-      const label = compactQuoteLabel(token.quote.text);
+      const label = preserveFullContent
+        ? token.quote.text.trim()
+        : compactQuoteLabel(token.quote.text);
       if (label) parts.push({ kind: 'quote', label });
       continue;
     }
     if (token.kind === 'pasted') {
-      if (token.display) parts.push({ kind: 'pasted', label: token.display });
+      if (preserveFullContent) {
+        if (token.text) parts.push({ kind: 'text', text: token.text });
+      } else if (token.display) {
+        parts.push({ kind: 'pasted', label: token.display });
+      }
       continue;
     }
     if (token.text) parts.push({ kind: 'slash', label: slashCommandDisplayLabel(token.text) });
@@ -131,12 +170,13 @@ function projectBodyParts(
 
 function projectAttachments(
   attachments: NonNullable<NormalizedRemoteMessage['attachments']>,
+  preserveFullContent = false,
 ): ConversationShareAttachment[] {
   const { imageAttachments, fileAttachments } =
     partitionMessageAttachments(attachments);
   return [...imageAttachments, ...fileAttachments].map(({ kind, name, uri }) => ({
     kind,
     name,
-    ...(kind === 'image' && uri ? { uri } : {}),
+    ...(!preserveFullContent && kind === 'image' && uri ? { uri } : {}),
   }));
 }

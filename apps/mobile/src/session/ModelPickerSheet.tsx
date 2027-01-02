@@ -4,7 +4,7 @@ import {
   NATIVE_SHEET_DISMISS_FALLBACK_MS,
 } from './nativeModalPresentation';
 import { UnifiedModelPickerSheet, type UnifiedMobilePickerOptions } from './UnifiedModelPickerSheet';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Search, X } from 'lucide-react-native';
 import { Animated, Easing, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -107,7 +107,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
   return <LegacyModelPickerSheet {...props} />;
 }
 
-function LegacyModelPickerSheet(props: ModelPickerSheetProps) {
+const LegacyModelPickerSheet = memo(function LegacyModelPickerSheet(props: ModelPickerSheetProps) {
   const [mounted, setMounted] = useState(props.visible);
   if (props.visible && !mounted) setMounted(true);
   const visibleRef = useRef(props.visible);
@@ -127,7 +127,7 @@ function LegacyModelPickerSheet(props: ModelPickerSheetProps) {
   }, []);
   if (!props.visible && !mounted) return null;
   return <LegacyModelPickerSheetBody {...props} onClosed={handleClosed} />;
-}
+});
 function LegacyModelPickerSheetBody({
   visible,
   title,

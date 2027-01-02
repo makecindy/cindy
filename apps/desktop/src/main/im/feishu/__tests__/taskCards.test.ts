@@ -357,3 +357,204 @@ it('retains the exact update for replay after an ambiguous official response', a
   reason = undefined;
   await expect(operateTaskCard('task', run, update)).resolves.toMatchObject({ revision: 2 });
 });
+
+it('clears pending on pre-send abort for stream/close without rolling back sequence, but keeps pending during retries', async () => {
+  const seenSequences: number[] = [];
+  const base: CardCaller = {
+    ...caller,
+    async apply(state) {
+      seenSequences.push(state.sequence);
+    },
+  };
+  const { cardId } = await operateTaskCard('task', base, { op: 'create', operationId: 'pre-send-stream', streaming: true, card: {} });
+  const beforeAbort = JSON.parse(await fs.readFile(path.join(dir, cardId + '.json'), 'utf8')) as {
+    revision: number; sequence: number; streaming: boolean; pending?: unknown;
+  };
+  expect(beforeAbort).toMatchObject({ revision: 1, sequence: 2, streaming: true });
+
+  let assertCalls = 0;
+  const abortBeforeSend: CardCaller = {
+    ...base,
+    assertCurrent() {
+      if (++assertCalls === 2) throw new Error('CARD_ROUTE_CHANGED');
+    },
+  };
+  await expect(operateTaskCard('task', abortBeforeSend, {
+    op: 'stream', operationId: 'stream-aborted', cardId, revision: 2, text: 'Draft 1',
+  })).rejects.toThrow('CARD_ROUTE_CHANGED');
+
+  const afterAbort = JSON.parse(await fs.readFile(path.join(dir, cardId + '.json'), 'utf8')) as {
+    revision: number; sequence: number; streaming: boolean; pending?: unknown;
+  };
+  expect(afterAbort.pending).toBeUndefined();
+  expect(afterAbort.revision).toBe(1);
+  expect(afterAbort.sequence).toBe(4);
+  expect(afterAbort.streaming).toBe(true);
+
+  await expect(operateTaskCard('task', base, {
+    op: 'stream', operationId: 'stream-next', cardId, revision: 2, text: 'Draft 2',
+  })).resolves.toEqual({ cardId, revision: 2 });
+  expect(seenSequences.at(-1)).toBe(6);
+
+  let mode: 'timeout' | 'abort-before-send' | 'refused' | 'ok' = 'timeout';
+  let retryAssertCalls = 0;
+  const retryCaller: CardCaller = {
+    ...base,
+    assertCurrent() {
+      if (mode === 'abort-before-send' && ++retryAssertCalls === 2) throw new Error('CARD_ROUTE_CHANGED');
+    },
+    async apply(state) {
+      seenSequences.push(state.sequence);
+      if (mode === 'timeout') throw new Error('timeout');
+      if (mode === 'refused') throw new FeishuApiError({ code: 300301, msg: 'refused during retry' });
+    },
+  };
+  const uncertainStream = { op: 'stream' as const, operationId: 'uncertain-s', cardId, revision: 3, text: 'Chunk 3' };
+  await expect(operateTaskCard('task', retryCaller, uncertainStream)).rejects.toThrow('timeout');
+
+  mode = 'abort-before-send';
+  await expect(operateTaskCard('task', retryCaller, uncertainStream)).rejects.toThrow('CARD_ROUTE_CHANGED');
+  await expect(operateTaskCard('task', base, { ...uncertainStream, operationId: 'different-after-abort' }))
+    .rejects.toThrow('CARD_OPERATION_PENDING');
+
+  mode = 'refused';
+  await expect(operateTaskCard('task', retryCaller, uncertainStream)).rejects.toThrow();
+  await expect(operateTaskCard('task', base, { ...uncertainStream, operationId: 'different-after-refusal' }))
+    .rejects.toThrow('CARD_OPERATION_PENDING');
+
+  mode = 'ok';
+  await expect(operateTaskCard('task', retryCaller, uncertainStream)).resolves.toEqual({ cardId, revision: 3 });
+});
+
+it.each([
+  ['personal', '300301'],
+  ['official', 'FEISHU_300301'],
+  ['official', 'CARD_STREAM_STATE'],
+] as const)('allows corrected stream/close after confirmed %s refusal (%s) and keeps buttons usable, while retaining pending on ambiguous errors', async (channel, code) => {
+  const requests = createOfficialCardRequests();
+  let nextFailure: 'refusal' | 'timeout' | 'network' | 'outcome-unknown' | null = null;
+  const run: CardCaller = {
+    ...caller,
+    route: { ...route, channel },
+    async apply(_row, req) {
+      if (req.op === 'create' || req.op === 'update' || !nextFailure) return;
+      const failure = nextFailure;
+      nextFailure = null;
+      if (failure === 'timeout') throw new Error('timeout');
+      if (failure === 'network') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      if (channel === 'personal') {
+        throw new FeishuApiError({ code: 300301, msg: 'invalid stream content' });
+      }
+      const response = requests.send(req, () => true);
+      requests.result({ ...req, ok: false, error: failure === 'outcome-unknown' ? 'OUTCOME_UNKNOWN' : code });
+      await response;
+    },
+  };
+  const unbind = bindFeishuCardInput(async () => {});
+  try {
+    const { cardId } = await operateTaskCard('task', run, {
+      op: 'create', operationId: `refuse-${channel}-${code}`, streaming: true, card: {},
+    });
+
+    nextFailure = 'refusal';
+    await expect(operateTaskCard('task', run, {
+      op: 'stream', operationId: 'bad-stream', cardId, revision: 2, text: 'bad',
+    })).rejects.toThrow();
+    await expect(operateTaskCard('task', run, {
+      op: 'stream', operationId: 'fixed-stream', cardId, revision: 2, text: 'fixed',
+    })).resolves.toEqual({ cardId, revision: 2 });
+
+    nextFailure = 'refusal';
+    await expect(operateTaskCard('task', run, {
+      op: 'close', operationId: 'bad-close', cardId, revision: 3, text: 'bad final',
+    })).rejects.toThrow();
+    await expect(operateTaskCard('task', run, {
+      op: 'close', operationId: 'fixed-close', cardId, revision: 3, text: 'good final',
+    })).resolves.toEqual({ cardId, revision: 3 });
+
+    await expect(operateTaskCard('task', run, {
+      op: 'update', operationId: 'attach-controls', cardId, revision: 4, card,
+    })).resolves.toEqual({ cardId, revision: 4 });
+    expect(await receiveTaskCard({
+      cardId, action: 'refresh', actorOpenId: 'alice', revision: 4, submissionId: `btn-${channel}-${code}`, fields: {},
+    }, () => true)).toEqual({ status: 'accepted' });
+
+    for (const ambiguous of ['timeout', 'network', ...(channel === 'official' ? ['outcome-unknown' as const] : [])] as const) {
+      const { cardId: ambId } = await operateTaskCard('task', run, {
+        op: 'create', operationId: `amb-${channel}-${code}-${ambiguous}`, streaming: true, card: {},
+      });
+      nextFailure = ambiguous;
+      const pendingStream = { op: 'stream' as const, operationId: 'amb-s1', cardId: ambId, revision: 2, text: 'chunk' };
+      await expect(operateTaskCard('task', run, pendingStream)).rejects.toThrow();
+      await expect(operateTaskCard('task', run, { ...pendingStream, operationId: 'amb-s2' }))
+        .rejects.toThrow('CARD_OPERATION_PENDING');
+      await expect(operateTaskCard('task', run, pendingStream)).resolves.toEqual({ cardId: ambId, revision: 2 });
+    }
+  } finally {
+    unbind();
+  }
+});
+
+it('advances sequence past seq+1 and keeps streaming=true when personal close PUT succeeds and settings PATCH returns 300301', async () => {
+  let rejectPatchOnce = true;
+  const api = vi.fn(async (req: Parameters<Parameters<typeof applyCardKit>[0]['callApi']>[0]) => {
+    if (req.path.endsWith('/settings') && rejectPatchOnce) {
+      rejectPatchOnce = false;
+      throw new FeishuApiError({ code: 300301, msg: 'settings rejected' });
+    }
+    return { code: 0, data: { card_id: 'entity', message_id: 'message', chat_id: 'room' } };
+  });
+  const run: CardCaller = {
+    ...caller,
+    apply: (state, req, save) => applyCardKit({ callApi: api }, { chatId: 'room' }, state, req, save, () => {}, [], state.sequence),
+  };
+  const unbind = bindFeishuCardInput(async () => {});
+  try {
+    const { cardId } = await operateTaskCard('task', run, {
+      op: 'create', operationId: 'partial-close-300301', streaming: true, card: {},
+    });
+
+    await expect(operateTaskCard('task', run, {
+      op: 'close', operationId: 'close-attempt-1', cardId, revision: 2, text: 'Final 1',
+    })).rejects.toThrow();
+
+    const firstPutSeq = (api.mock.calls[2]?.[0].data as { sequence: number }).sequence;
+    const firstPatchSeq = (api.mock.calls[3]?.[0].data as { sequence: number }).sequence;
+    expect(firstPatchSeq).toBe(firstPutSeq + 1);
+
+    const midState = JSON.parse(await fs.readFile(path.join(dir, cardId + '.json'), 'utf8')) as {
+      streaming: boolean; revision: number; sequence: number; pending?: unknown;
+    };
+    expect(midState.streaming).toBe(true);
+    expect(midState.revision).toBe(1);
+    expect(midState.pending).toBeUndefined();
+    await expect(operateTaskCard('task', run, {
+      op: 'update', operationId: 'premature-update', cardId, revision: 2, card,
+    })).rejects.toThrow('INVALID_CARD_STREAM_STATE');
+
+    await expect(operateTaskCard('task', run, {
+      op: 'close', operationId: 'close-attempt-2', cardId, revision: 2, text: 'Final 2',
+    })).resolves.toEqual({ cardId, revision: 2 });
+
+    const secondPutSeq = (api.mock.calls[4]?.[0].data as { sequence: number }).sequence;
+    const secondPatchSeq = (api.mock.calls[5]?.[0].data as { sequence: number }).sequence;
+    expect(secondPutSeq).toBeGreaterThan(firstPatchSeq);
+    expect(secondPatchSeq).toBe(secondPutSeq + 1);
+
+    const closedState = JSON.parse(await fs.readFile(path.join(dir, cardId + '.json'), 'utf8')) as {
+      streaming: boolean; revision: number; pending?: unknown;
+    };
+    expect(closedState.streaming).toBe(false);
+    expect(closedState.revision).toBe(2);
+    expect(closedState.pending).toBeUndefined();
+
+    await expect(operateTaskCard('task', run, {
+      op: 'update', operationId: 'post-close-controls', cardId, revision: 3, card,
+    })).resolves.toEqual({ cardId, revision: 3 });
+    expect(await receiveTaskCard({
+      cardId, action: 'refresh', actorOpenId: 'alice', revision: 3, submissionId: 'btn-after-partial-close', fields: {},
+    }, () => true)).toEqual({ status: 'accepted' });
+  } finally {
+    unbind();
+  }
+});

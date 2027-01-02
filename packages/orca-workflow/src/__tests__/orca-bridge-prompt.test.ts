@@ -6,7 +6,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
   const workerRoutingRule =
     'An assignment to an Orca Worker MUST use the Orca tools below.';
   const nativeSubagentBoundary =
-    'only when the user explicitly asks for a "subagent" / "子代理" without assigning the task to an Orca Worker';
+    'to replace an Orca Worker assignment — a generic role name or a request to delegate in collaboration mode is not permission to switch execution channels';
   const channelDisclosureRule =
     'label every delegated task with its actual execution channel: Orca Worker or native subagent.';
   const toolSurfaceRule =
@@ -71,9 +71,8 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain('wait_agent or equivalents');
     expect(prompt).toContain('wait for or manage Orca Workers');
     expect(prompt).toContain('Orca reports arrive automatically as new messages');
-    expect(prompt).toContain(
-      'Use those lifecycle tools only for native subagents that the user explicitly requested',
-    );
+    expect(prompt).toContain('Use those lifecycle tools only for native subagents.');
+    expect(prompt).not.toContain('only for native subagents that the user explicitly requested');
     expect(prompt).toContain('If other Orca Workers are still working, do not wait for them');
     expect(prompt).not.toContain('/simplify');
   });
@@ -327,4 +326,14 @@ describe('renderOrcaWorkerSystemPrompt', () => {
       'Show the native subagent identifier, assigned task, and actual terminal status',
     );
   });
+});
+
+it('routes Worker questions to the Lead and preserves approval tools', () => {
+  const prompt = renderOrcaWorkerSystemPrompt({ workerId: 'worker', sessionId: 'worker-session',
+    workflowId: 'team', leadSessionId: 'lead' });
+  expect(prompt).toContain('never open or manage user question cards');
+  expect(prompt).toContain('Ask your Lead via send_to_lead');
+  expect(prompt).toContain('please reply via send_to_worker');
+  expect(prompt).toContain('Keep required permission checks, plan reviews and login or verification handoffs intact.');
+  expect(renderOrcaLeadSystemPrompt(null)).not.toContain('never open or manage user question cards');
 });

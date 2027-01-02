@@ -122,6 +122,28 @@ describe('createResponsesChatHandler', () => {
     expect(res.status).toBe(200);
   });
 
+  it('retains direct reasoning effort for a model declared outside thinking-budget mapping', async () => {
+    const bodies: ChatCompletionsRequest[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return streamResponse([{ choices: [{ delta: {}, finish_reason: 'stop' }] }]);
+    });
+    const handler = createResponsesChatHandler({
+      upstreamBase: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      buildHeaders: async () => ({}),
+      capabilities: { developerRole: 'system' },
+    }, { fetchImpl });
+    const res = new FakeResponse();
+    await handler.handle({
+      parsedBody: { model: 'qwen3.8-max', input: 'hello', reasoning: { effort: 'high' } },
+      res: res as never,
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(bodies[0]).toMatchObject({ model: 'qwen3.8-max', reasoning_effort: 'high' });
+    expect(bodies[0]).not.toHaveProperty('thinking_budget');
+    expect(res.status).toBe(200);
+  });
+
   it.each([
     { upstreamBase: 'https://api.minimax.io/v1', model: 'MiniMax-M3', capabilities: { reasoningField: 'none' } as ChatBridgeCapabilities },
     { upstreamBase: 'https://unrelated.example/v1', model: 'MiniMax-M3', capabilities: {} },
@@ -1060,6 +1082,35 @@ describe('createResponsesChatHandler', () => {
     await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res: res as never });
     expect(res.chunks.join('')).toContain('event: response.completed');
   });
+
+  it.each(['invalid_tool_call', 'incomplete_tool_call'])(
+    'does not finalize pending tools when an upstream stream reports %s',
+    async (code) => {
+      const message = 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+      const fetchImpl = vi.fn(async () => streamResponse([
+        { id: 'turn', choices: [{ delta: { content: 'Looking up the record. ', tool_calls: [
+          { index: 0, id: 'a', function: { name: 'lookup', arguments: '{}' } },
+          { index: 1, id: 'b', function: { name: 'lookup', arguments: '{"id":' } },
+        ] } }] },
+        { error: { type: 'server_error', code, message } },
+      ]));
+      const handler = createResponsesChatHandler({
+        upstreamBase: 'https://provider.example/v1',
+        buildHeaders: async () => ({}),
+      }, { fetchImpl });
+      const res = new FakeResponse();
+      await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res: res as never });
+      const events = res.chunks.join('').split('\n').filter((line) => line.startsWith('data: '))
+        .map((line) => JSON.parse(line.slice(6)));
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(events.filter((e) => e.type === 'response.function_call_arguments.delta')).toHaveLength(2);
+      expect(events.some((e) => e.type === 'response.function_call_arguments.done')).toBe(false);
+      expect(events.some((e) => e.type === 'response.output_item.done' && e.item.type === 'function_call')).toBe(false);
+      const terminal = events.at(-1);
+      expect(terminal).toMatchObject({ type: 'response.failed', response: { error: { message } } });
+      expect(terminal.response.output.map((item: { type: string }) => item.type)).toEqual(['message']);
+    },
+  );
 
   it('broadcasts a streamed provider error before failing the Responses stream', async () => {
     const onUpstreamError = vi.fn(async () => undefined);

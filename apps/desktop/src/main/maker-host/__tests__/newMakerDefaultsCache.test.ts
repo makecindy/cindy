@@ -106,7 +106,7 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     });
   });
 
-  it('mirrors only local custom model groups across all vendors in getRemoteNewMakerDefaults', () => {
+  it('mirrors local custom and expanded model groups across all vendors in getRemoteNewMakerDefaults', () => {
     seed({
       lastByVendor: {},
       fastModeByModel: {},
@@ -116,10 +116,19 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getRemoteNewMakerDefaults('claude-code').selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
     expect(getRemoteNewMakerDefaultsByVendor().pi.selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
 
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedModelGroup: { type: 'route', id: 'src:anthropic:opus' },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedModelGroup).toEqual({ type: 'route', id: 'src:anthropic:opus' });
+    expect(getRemoteNewMakerDefaultsByVendor().codex.selectedModelGroup).toEqual({ type: 'route', id: 'src:anthropic:opus' });
+
     for (const excluded of [
-      { type: 'route' as const, id: 'src:anthropic:opus' },
       { type: 'route' as const, id: 'auto:anthropic' },
       { type: 'route' as const, id: 'route-fast', deviceId: 'studio-mac' },
+      { type: 'route' as const, id: 'src:anthropic:opus', deviceId: 'studio-mac' },
     ]) {
       seed({
         lastByVendor: {},
@@ -715,6 +724,7 @@ it('projects a remote ACP selection for Group Cindy and retains the local built-
     providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
     model: 'gemini-3-pro',
     effort: 'high',
+    fastMode: false,
     permissionMode: 'auto',
     agentDeviceId: 'imac-1',
   });
@@ -745,6 +755,7 @@ it('projects a remote ACP selection for Group Cindy and retains the local built-
     providerId: 'acp-plugin:agy:agy',
     model: 'gemini-3-pro',
     effort: 'high',
+    fastMode: false,
     permissionMode: undefined,
   });
 });
@@ -756,7 +767,7 @@ it('reads a shared ACP app default without a separate plugin draft', () => {
   expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedAppDefaultRoute: route, permissionMode: 'plan',
     lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'C:2', false)).toBe(true);
   expect(getGroupAssistantPluginSelection('C:2')).toEqual({
-    providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
+    providerId: route.providerId, model: route.model, effort: route.effort, fastMode: false, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
   });
 });
 

@@ -293,6 +293,26 @@ describe('ColdStartAuthFallbackRegistry', () => {
     expect(recover).not.toHaveBeenCalled();
   });
 
+  it('waits for an accepted refresh to publish instead of committing signed-out at the deadline', async () => {
+    const recoveringState = { mode: 'signed-out', recoveringSession: true } as const;
+    const recover = vi.fn(async () => ({ mode: 'signed-out', recoveringSession: false }));
+    await expect(resolveColdStartTimeoutRecovery({
+      ownerTransitionPending: false,
+      authChangedSinceInitialize: false,
+      loginCommitPending: false,
+      loginCommittedSinceInitialize: false,
+      refreshAccepted: true,
+      isStartupFallbackEpoch: () => false,
+      timeoutStartEpoch: 7,
+      currentEpoch: 7,
+      currentState: recoveringState,
+      pendingState: { mode: 'signed-out', ownerBoundaryPending: true },
+      recover,
+    })).resolves.toBe(recoveringState);
+
+    expect(recover).not.toHaveBeenCalled();
+  });
+
   it('preserves a late successful refresh across consecutive renderer startup timeouts', async () => {
     vi.useFakeTimers();
     const registry = new ColdStartAuthFallbackRegistry();

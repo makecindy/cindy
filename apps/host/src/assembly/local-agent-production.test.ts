@@ -46,7 +46,7 @@ import { assembleHostFamilies } from './manifest.js';
 import { createWave4ConfirmationsWiring } from './wave4-plugin-confirmations-window.js';
 import { wireLocalAgent, type LocalAgentWiringServices } from './wiring/local-agent.js';
 
-const [control, list, dev, revoke, preference] = LOCAL_AGENT_IPC;
+const [legacyControl, control, list, dev, revoke, preference] = LOCAL_AGENT_IPC;
 type Doc = { id: string; signal: AbortSignal };
 
 async function lockHolder(lock: string) {
@@ -302,8 +302,9 @@ async function production(t: TestContext, options: { beforeWindows?(lock: string
   });
   const adapter = localAgentRegistration(LOCAL_AGENT_IPC, true);
   assert.equal(adapter.control, control);
+  assert.deepEqual(adapter.controls, [legacyControl, control]);
   registerHostIpcProxies({
-    proxy, entries: [...LOCAL_AGENT_IPC, ...HOST_IPC_FAMILIES['plugin-ui']!], nativeControls: [adapter.control!],
+    proxy, entries: [...LOCAL_AGENT_IPC, ...HOST_IPC_FAMILIES['plugin-ui']!], nativeControls: [...adapter.controls],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     invoke(event, entry, args, doc) {
       docs.set(event.sender, doc);
@@ -334,6 +335,7 @@ async function production(t: TestContext, options: { beforeWindows?(lock: string
     };
   }
   const port = () => JSON.parse(fs.readFileSync(discovery, 'utf8')).port as number;
+  const instance = () => JSON.parse(fs.readFileSync(discovery, 'utf8')).instance as string;
   async function rpc(method: string, params: Record<string, unknown> = {}) {
     const response = await fetch(`http://127.0.0.1:${port()}/rpc`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + secret },
@@ -358,7 +360,7 @@ async function production(t: TestContext, options: { beforeWindows?(lock: string
     db.prepare('SELECT id FROM messages WHERE session_id = ? AND role = ?').all(id, role).length;
   return {
     main: openWindow('main'), secondary: openWindow('secondary'), localAgent, inputQueue, profileHolds, ownerBoundary, state,
-    discovery, lock, read, waiting, warnings, warning, port, replace() { graph = { maker } as typeof graph; },
+    discovery, lock, read, waiting, warnings, warning, instance, replace() { graph = { maker } as typeof graph; },
     openVisible, rows, live: () => live,
   };
 }
@@ -455,20 +457,20 @@ test('Host shutdown or an owner boundary fences the service until the next owner
 test('a hold cycle that completes between notifications still replaces the service', async t => {
   const f = await production(t);
   await f.main.send(list.channel);
-  const before = f.port();
+  const before = f.instance();
   f.inputQueue.holdForDesktop('desktop');
   assert.equal(await f.inputQueue.releaseDesktopHold(), true);
   assert.deepEqual(await f.main.send(list.channel), [{ id: 'one', name: 'Synthetic', clientId: 'demo' }]);
-  assert.notEqual(f.port(), before);
+  assert.notEqual(f.instance(), before);
 });
 
 test('a replaced Maker graph stops the old service before the next writer takes the lock', async t => {
   const f = await production(t);
   await f.main.send(list.channel);
-  const before = f.port();
+  const before = f.instance();
   f.replace();
   assert.deepEqual(await f.main.send(list.channel), [{ id: 'one', name: 'Synthetic', clientId: 'demo' }]);
-  assert.notEqual(f.port(), before);
+  assert.notEqual(f.instance(), before);
   f.state.draining = true;
   await assert.rejects(f.main.send(list.channel));
   await f.localAgent.drained();
@@ -540,6 +542,55 @@ test('the owner waits for the retiring service to drain before installing its su
   await owner.close();
 });
 
+test('quitting reports an agent that could not be closed earlier, even when the one running now closes', async () => {
+  let key: readonly unknown[] | null = [1];
+  const warnings: string[] = [];
+  let installs = 0;
+  const owner = createLocalAgentOwner({
+    generation: () => key,
+    async install() {
+      const index = ++installs;
+      return {
+        bindings: Object.fromEntries(LOCAL_AGENT_IPC.map(entry => [entry.channel, async () => index])) as never,
+        registered() {},
+        close: () => index === 1 ? Promise.reject(new Error('grants were not saved')) : Promise.resolve(),
+      };
+    },
+    subscribe: () => () => {},
+    warn: code => warnings.push(code),
+  });
+  const ask = () => owner.bindings[list.channel as 'local-agent:connections']([], {} as never);
+  assert.equal(await ask(), 1);
+  key = [2];
+  assert.equal(await ask(), 2);
+  await owner.drained();
+  await assert.rejects(owner.closeForExit(), { message: 'LOCAL_AGENT_CLOSE_FAILED', cause: new Error('grants were not saved') });
+  assert.deepEqual(warnings, ['LOCAL_AGENT_DRAIN_FAILED']);
+});
+
+test('quitting reports an agent that lost its account while starting and could not be closed', async () => {
+  let key: readonly unknown[] | null = [1];
+  const warnings: string[] = [];
+  const installing = Promise.withResolvers<void>();
+  const installed = Promise.withResolvers<void>();
+  const owner = createLocalAgentOwner({
+    generation: () => key,
+    async install() {
+      installing.resolve();
+      await installed.promise;
+      return { bindings: {} as never, registered() {}, close: () => Promise.reject(new Error('grants were not saved')) };
+    },
+    subscribe: () => () => {},
+    warn: code => warnings.push(code),
+  });
+  const asked = assert.rejects(async () => owner.bindings[list.channel as 'local-agent:connections']([], {} as never));
+  await installing.promise;
+  key = null;
+  installed.resolve();
+  await asked;
+  await assert.rejects(owner.closeForExit(), { message: 'LOCAL_AGENT_CLOSE_FAILED' });
+});
+
 for (const retirement of ['hold', 'account', 'maker'] as const) {
   test(`a ${retirement} change drains an open visible task without late writes and the successor takes the lock`, async t => {
     const f = await production(t, { visible: true });
@@ -547,7 +598,7 @@ for (const retirement of ['hold', 'account', 'maker'] as const) {
     const { id, publish } = await f.openVisible();
     await publish();
     assert.equal(f.rows(id, 'user'), 1);
-    const before = f.port();
+    const before = f.instance();
     if (retirement === 'hold') {
       f.inputQueue.holdForDesktop('desktop');
       f.profileHolds.notify();
@@ -578,7 +629,7 @@ for (const retirement of ['hold', 'account', 'maker'] as const) {
         [{ id: 'one', name: 'Synthetic', clientId: 'demo', createVisibleSessions: true }]);
     }
     assert.equal(await lockFree(f.lock), false);
-    assert.notEqual(f.port(), before);
+    assert.notEqual(f.instance(), before);
     const next = await f.openVisible();
     await next.publish();
     assert.equal(f.rows(next.id, 'user'), 1);

@@ -7,6 +7,8 @@ import type {
   RemoteSkillReceipt,
 } from '../../../shared/remoteSkills';
 
+export type SkillMutationResult = RemoteSkillReceipt | { phase: 'receiptLost' };
+
 export type SkillhubBrowseApi = Pick<
   Window['electronAPI']['skillhub'],
   | 'listMarket'
@@ -35,7 +37,7 @@ export interface SkillhubTarget {
     skill?: SkillhubSkill,
     market?: { name: string; catalogScope?: 'market' | 'team'; latestVersion: string },
     project?: RemoteSkillProject,
-  ): Promise<RemoteSkillReceipt>;
+  ): Promise<SkillMutationResult>;
   openLocal(skill: SkillhubSkill): void;
   openMarket(skill: MarketSkill): void;
   openMarketList(): void;

@@ -377,6 +377,23 @@ export function plainTextToComposerDocument(text: string): JSONContent {
   return normalizeComposerDocumentJSON({ type: 'doc', content });
 }
 
+export function tiptapDocHasContent(node: JSONContent | null | undefined): boolean {
+  if (!node) return false;
+  if (
+    node.type === 'mentionChip' ||
+    node.type === 'pastedTextChip' ||
+    node.type === 'composerQuote'
+  ) {
+    return true;
+  }
+  if (node.type === 'bulletList' || node.type === 'orderedList') return true;
+  if (typeof node.text === 'string' && node.text.trim().length > 0) return true;
+  if (Array.isArray(node.content)) {
+    return node.content.some(tiptapDocHasContent);
+  }
+  return false;
+}
+
 export function composerDocumentContainsList(document: JSONContent): boolean {
   return (
     document.type === 'doc' &&

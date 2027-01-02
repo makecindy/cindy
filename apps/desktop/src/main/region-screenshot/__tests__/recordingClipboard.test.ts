@@ -44,7 +44,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('copies a retained file on Windows, escaping the path and cleaning old refs only after success', async () => {
+it('copies a retained file on Windows by its literal path and cleaning old refs only after success', async () => {
   await copyRegionRecording(gif, 'gif', () => true);
   expect(mock.put).toHaveBeenCalledWith(expect.objectContaining({
     buffer: gif, mimeType: 'image/gif', isCache: false,
@@ -52,8 +52,10 @@ it('copies a retained file on Windows, escaping the path and cleaning old refs o
   }), db);
   expect(mock.exec).toHaveBeenCalledWith('powershell', [
     '-NoProfile', '-NonInteractive', '-Command',
-    "$ErrorActionPreference = 'Stop'; Set-Clipboard -LiteralPath 'C:\\recordings\\a''b $x `name`.gif'",
-  ], expect.objectContaining({ windowsHide: true, timeout: 10_000 }), expect.any(Function));
+    "$ErrorActionPreference = 'Stop'; Set-Clipboard -LiteralPath $env:CINDY_COPY_PATH",
+  ], expect.objectContaining({
+    windowsHide: true, timeout: 10_000, env: expect.objectContaining({ CINDY_COPY_PATH: media.absPath }),
+  }), expect.any(Function));
   expect(mock.cleanup).toHaveBeenCalledWith({ refKind: 'integration-cache', refId: 'recording-clipboard:latest', keepHash: 'hash' }, db);
   expect(mock.exec.mock.invocationCallOrder[0]).toBeLessThan(mock.cleanup.mock.invocationCallOrder[0]);
   expect(mock.rollback).not.toHaveBeenCalled();

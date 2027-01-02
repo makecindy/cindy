@@ -52,6 +52,7 @@ vi.mock('../../../security/trustedAppRenderer.js', () => ({
 }));
 
 const { getSpeakerFilterService, parseEnrollmentClips } = await import('../index');
+const { SpeakerModelStore } = await import('../speakerModelStore');
 const { SpeakerProfileStore } = await import('../speakerProfileStore');
 const { SpeakerEngineHost } = await import('../speakerEngineHost');
 
@@ -136,6 +137,66 @@ describe('speaker filter service', () => {
     expect(service.getStatus().modelState).toBe('missing');
     expect(service.createGate(on)).toBeUndefined();
     expect(warm).not.toHaveBeenCalled();
+  });
+
+  it('reuses verified speaker models from read-only fallback dir without copying and downloads missing assets into primary dir', async () => {
+    const legacyDir = path.join(tempDir, 'legacy-voice-models');
+    const clientDir = path.join(tempDir, 'client-voice-models');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    for (const role of ['vad', 'embedding'] as const) {
+      const asset = speakerModelAsset(role);
+      fs.writeFileSync(path.join(legacyDir, speakerModelLocalName(asset)), Buffer.alloc(asset.bytes));
+    }
+    const legacyStale = path.join(legacyDir, 'legacy-keep.onnx');
+    fs.writeFileSync(legacyStale, 'keep');
+
+    const downloads: string[] = [];
+    const store = new SpeakerModelStore({
+      dir: () => clientDir,
+      fallbackDirs: () => [legacyDir],
+      cdnBaseUrl: () => 'https://cdn.example.com',
+      download: async (opts) => {
+        downloads.push(opts.targetPath);
+        fs.mkdirSync(path.dirname(opts.targetPath), { recursive: true });
+        fs.writeFileSync(opts.targetPath, Buffer.alloc(opts.expectedSize ?? 0));
+        return {
+          path: opts.targetPath,
+          size: opts.expectedSize ?? 0,
+          sha256: opts.sha256 ?? '',
+          fromCache: false,
+          durationMs: 1,
+          resumedFromBytes: 0,
+        };
+      },
+    });
+    expect(store.getState().modelState).toBe('ready');
+    expect(store.getModelPaths()).toEqual({
+      vadModel: path.join(legacyDir, speakerModelLocalName(speakerModelAsset('vad'))),
+      embeddingModel: path.join(legacyDir, speakerModelLocalName(speakerModelAsset('embedding'))),
+    });
+    await store.ensureDownloaded();
+    expect(downloads).toEqual([]);
+    expect(fs.existsSync(clientDir)).toBe(false);
+
+    fs.rmSync(path.join(legacyDir, speakerModelLocalName(speakerModelAsset('embedding'))));
+    expect(store.getState().modelState).toBe('missing');
+    await store.ensureDownloaded();
+    expect(downloads).toEqual([path.join(clientDir, speakerModelLocalName(speakerModelAsset('embedding')))]);
+    expect(store.getState().modelState).toBe('ready');
+    expect(store.getModelPaths()).toEqual({
+      vadModel: path.join(legacyDir, speakerModelLocalName(speakerModelAsset('vad'))),
+      embeddingModel: path.join(clientDir, speakerModelLocalName(speakerModelAsset('embedding'))),
+    });
+    expect(fs.existsSync(legacyStale)).toBe(true);
+
+    const corruptPrimaryVad = path.join(clientDir, speakerModelLocalName(speakerModelAsset('vad')));
+    fs.writeFileSync(corruptPrimaryVad, Buffer.alloc(speakerModelAsset('vad').bytes, 1));
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+    expect(store.getModelPaths()?.vadModel).toBe(path.join(legacyDir, speakerModelLocalName(speakerModelAsset('vad'))));
+    const readsAfterFirst = readSpy.mock.calls.length;
+    expect(store.getModelPaths()?.vadModel).toBe(path.join(legacyDir, speakerModelLocalName(speakerModelAsset('vad'))));
+    expect(readSpy.mock.calls.length).toBe(readsAfterFirst);
+    readSpy.mockRestore();
   });
 });
 

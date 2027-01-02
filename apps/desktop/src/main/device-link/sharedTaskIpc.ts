@@ -6,6 +6,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
+import { retryAgentNetSharedTask } from './agentNetSharing.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
 import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand, dispatchSharedTaskHostCommand } from './sharedTaskCommands.js';
 import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
@@ -13,9 +14,11 @@ import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetti
 type CommandRunner = <T>(work: () => Promise<T>) => Promise<T>;
 let run: CommandRunner = work => work();
 let isStandby = () => false;
-export function bindSharedTaskCommands(runner: CommandRunner, standby = () => false) {
+let hasWriter = () => true;
+export function bindSharedTaskCommands(runner: CommandRunner, standby = () => false, writer = () => true) {
   run = runner;
   isStandby = standby;
+  hasWriter = writer;
 }
 
 export function registerSharedTaskIpc(available: () => boolean, relayOnline: () => boolean, waitForRelay: () => Promise<void>): void {
@@ -28,6 +31,7 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
     hostedIds: () => { try { return requireSharedTaskHost().activeSharedTaskIds(); } catch { return []; } },
     currentDeviceId: () => getDeviceId() || undefined,
     closeHosted: (id: string) => requireSharedTaskHost().close(id),
+    retryGuest: retryAgentNetSharedTask,
   };
   const availableOnline = () => {
     if (!relayOnline()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'SharedTask relay is not connected');
@@ -46,7 +50,7 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
     return dispatchSharedTaskAccountCommand(raw, {
-      isStandby, inspect: () => inspectDeviceLinkSettings(), run, settings, waitForRelay,
+      isStandby, hasWriter, inspect: () => inspectDeviceLinkSettings(), run, settings, waitForRelay,
       available: availableOnline, forgetList: forgetSharedTaskList,
       execute: () => executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, account),
     });

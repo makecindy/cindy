@@ -306,6 +306,7 @@ describe('requesting an additional Orca member', () => {
     ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'not-created', 'DEVICE_UNAVAILABLE'],
     ['DEVICE_LINK_ACCESS_REVOKED', 'uncertain', 'DEVICE_UNAVAILABLE'],
     ['DEVICE_LINK_NOT_CONNECTED', 'uncertain', 'OTHER'],
+    ['ORCA_ENABLE_ROLLED_BACK', 'uncertain', 'OTHER'],
     ['INTERNAL', 'uncertain', 'OTHER'],
   ])('reports %s without resending the create request', async (ipcCode, status, code) => {
     const { createWorker } = stubIpc();
@@ -346,6 +347,7 @@ describe('remote Orca request phases', () => {
 
     it.each([
       ['NOT_FOUND', 'NOT_FOUND'],
+      ['ORCA_ENABLE_ROLLED_BACK', 'OTHER'],
       ['DEVICE_LINK_REMOTE_DISABLED', 'DEVICE_UNAVAILABLE'],
     ])('keeps %s uncertain when access changes after the host creates the member', async (ipcCode, code) => {
       const { invoke } = stubIpc();

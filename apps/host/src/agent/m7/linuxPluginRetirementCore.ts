@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readLinuxCutover, readLinuxRecord, type LinuxPaths } from '../../../../desktop/src/main/linuxCutoverBinding.js';
-import { retirementFileKey } from '../../../../desktop/src/main/sharedTaskRetirementProofCore.js';
+import { restartStableIdentity } from '../../../../desktop/src/main/restartStableIdentityCore.js';
+import { recordedFileKey, retirementFileKey } from '../../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 
 type Receipt = ReturnType<typeof readLinuxCutover>;
 
@@ -20,15 +21,16 @@ export function pluginImportStamp(paths: LinuxPaths, receipt: Receipt, sealedAt:
   try {
     const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.size > 1048576n ||
-        [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs, stat.size].join('/') !== before) return;
+        [stat.dev, restartStableIdentity(stat), stat.ctimeNs, stat.size].join('/') !== before) return;
     const bytes = readFileSync(fd);
     const text = bytes.toString('utf8');
-    if (imported && (imported.key !== retirementFileKey(file) || imported.text !== text)) return;
+    if (imported && (imported.key !== recordedFileKey(file) || imported.text !== text)) return;
     const manifest = JSON.parse(text);
     if (manifest?.version !== 2 || manifest.pendingFence || manifest.source !== receipt.source ||
         manifest.target !== receipt.target || !Array.isArray(manifest.entries) ||
         typeof manifest.stageKey !== 'string' || !manifest.stageKey || before !== revision(file)) return;
-    return createHash('sha256').update(JSON.stringify([receipt.plugin, sealedAt, before])).update(bytes).digest('hex');
+    const recorded = [restartStableIdentity(stat), stat.ctimeNs, stat.size].join('/');
+    return createHash('sha256').update(JSON.stringify([receipt.plugin, sealedAt, recorded])).update(bytes).digest('hex');
   } finally { closeSync(fd); }
 }
 

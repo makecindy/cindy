@@ -6,7 +6,7 @@ export const EXEC_SERVER_NOT_FOUND_CODE = -32004;
 const LOOKUP_METHODS = new Set(['fs/getMetadata', 'fs/canonicalize', 'fs/readFile', 'fs/readDirectory']);
 const BATCH_METADATA_METHOD = 'fs/getMetadataBatch';
 const MAX_LOOKUP_MESSAGE_CHARS = 16 * 1024;
-const MAPPED_TOP_LEVEL = new Set(['home', 'tmp', 'additional']);
+const MAPPED_TOP_LEVEL = new Set(['home', 'home-entry', 'tmp', 'tmp-entry', 'additional']);
 
 export interface ExecServerShortcutLayout {
   mirrorRoot: string;

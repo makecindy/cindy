@@ -1,11 +1,12 @@
 import { realpathSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderSharePeer, isScopedPeer } from '@cindy/device-link';
-import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
+import { formatUnavailableModelGroup, isAcpSourceUnavailableError } from '@cindy/maker-shared/error-redaction';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { getDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { readTurnUsageResetAt } from '../../../../../desktop/src/main/goal-host/usageLimit.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
+import type { AutoRetryOutcome } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import type { InterruptedTurnErrorSignals } from '../../../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.js';
 import { readModelGroupReservePolicyForDispatch } from '../../../../../desktop/src/main/model-groups/sessionBindings.js';
 import type { createProviderGroupBindings } from '../../../../../desktop/src/main/provider-group/bindings.js';
@@ -24,6 +25,7 @@ import {
 import type { createProviderGroupStore } from '../../../../../desktop/src/main/provider-group/storeCore.js';
 import { apiKeyPoolAllowsAutoSwitch } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { getUserDataDir } from '../../../../../desktop/src/main/userDataPath.js';
+import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON, type AutoResumeInfo } from '../../../../../desktop/src/shared/agentInputQueue.js';
 import { isPluginGroupProviderId } from '../../../../../desktop/src/shared/pluginGroupIdentity.js';
 import { providerGroupBindingMatchesLocation, type ProviderGroupConfig, type ProviderGroupMember } from '../../../../../desktop/src/shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../../../../desktop/src/shared/providerShare.js';
@@ -32,9 +34,15 @@ import { captureDomainAdmission, type DomainAdmissionLease } from '../../../asse
 import { isMixedOpenAiPoolRoute } from '../../send-preflight.js';
 import { reserveMixedAccount, type AcquireMixedAccount } from './mixedPoolCore.js';
 import { createProviderGroupContinuity, type ProviderGroupSleep } from './continuityCore.js';
+import type { ProviderGroupShareAdmission, ProviderGroupShareHandoff } from './shareHandoffCore.js';
+import { isSharedTaskAuthorizationDenied } from '../../../../../desktop/src/main/remote-agent/controller/poller.js';
 import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 import type { ProviderGroupHostRebalance } from './rebalanceCore.js';
 import { moveForRebalance, moveToMember, type ProviderGroupMemberMove, type ProviderGroupRebalanceMove, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
+import {
+  clearProviderGroupBindingAtomic,
+  isProvablyStaleLocalProviderGroupBinding,
+} from './bindingClearCore.js';
 
 type Check = () => void;
 type Lease = DomainAdmissionLease & { assertDeliveryCurrent?(): void };
@@ -44,7 +52,9 @@ type Scheduling = Pick<ProviderGroupRuntimePorts, 'readSubscriptionPoolSchedulin
 export interface ExecutionStorage {
   groups: Pick<ReturnType<typeof createProviderGroupStore>, 'listProviderGroups' | 'readProviderGroup'>;
   bindings: Pick<ReturnType<typeof createProviderGroupBindings>,
-    'readProviderGroupBinding' | 'writeProviderGroupBinding' | 'isProviderGroupReleased' | 'listProviderGroupBindings'>;
+    'readProviderGroupBinding' | 'writeProviderGroupBinding' | 'isProviderGroupReleased' | 'listProviderGroupBindings'>
+    & Partial<Pick<ReturnType<typeof createProviderGroupBindings>, 'listRemoteProviderGroupBindings'>>;
+  withWriter?<T>(task: () => Promise<T>): Promise<T>;
 }
 
 export interface ExecutionRoute {
@@ -88,6 +98,7 @@ export interface ProviderGroupRecoveryLease {
   leaseRecovery(sessionId: string, token: number): object | null;
   isLeaseCurrent(sessionId: string, lease: object): boolean;
   rearmContinue(sessionId: string, lease: object, resumeAt: number | null): number | null;
+  continueSession(sessionId: string, token: number, info: AutoResumeInfo): Promise<AutoRetryOutcome>;
   cancelContinue(sessionId: string, token: number): void;
 }
 
@@ -106,6 +117,7 @@ export interface ProviderExecutionSources {
   readBoundSubscriptionBelowReserve?(providerId: string, sessionId: string, model: string, reservePercent: number,
     nativeSessionId?: string | null): Promise<boolean | undefined>;
   recoveryLease?: ProviderGroupRecoveryLease;
+  shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable' | 'admit' | 'handoff' | 'authorized' | 'release' | 'leave'>;
 }
 
 export interface ProviderExecutionPorts extends ProviderExecutionSources {
@@ -143,9 +155,12 @@ type Switching = ProviderGroupFailureDecision & { action: 'switch' };
 type Recovery = { route: ExecutionRoute & { memberKey: string }; decision: Switching; signals: InterruptedTurnErrorSignals; error: unknown };
 type Router = ReturnType<ExecutionRuntime['ownerScope']>['router'];
 type Binding = ReturnType<ExecutionStorage['bindings']['readProviderGroupBinding']>;
-type Settled = { kind: 'declined' } | { kind: 'continue' } | { kind: 'hand-back'; token: number; accountsExhausted: boolean };
+type ContinueNotice = Pick<AutoResumeInfo, 'agentSwitch' | 'agentReconnect'>;
+type Settled = { kind: 'declined' } | { kind: 'continue'; token: number; notice: ContinueNotice; mayContinue(): Promise<boolean> } | { kind: 'hand-back'; token: number; accountsExhausted: boolean };
 export type Dispatch<T> = (route: Readonly<ExecutionRoute>, beforeSend: Check) => Promise<Settlement<T>>;
 
+const sharedKeys = (config: ProviderGroupConfig): ReadonlySet<string> =>
+  new Set(config.members.flatMap(member => member.kind === 'share' ? [member.key] : []));
 const routeRow = (route: ExecutionRouteRow): ExecutionRouteRow =>
   Object.freeze({ providerId: route.providerId, agentDeviceId: route.agentDeviceId });
 
@@ -166,6 +181,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
   const beforeSend = new Set<Promise<void>>();
   const stopping = new AbortController();
   const continuity = createProviderGroupContinuity(ports.sleep);
+  const unreachable = (sessionId: string, config: ProviderGroupConfig, agentKind: string, model: string): ReadonlySet<string> =>
+    ports.shareHandoff?.unreachable(config, { sessionId, agentKind, model })
+    ?? sharedKeys(config);
   let closed = false;
   function track() {
     let settle!: () => void;
@@ -234,7 +252,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const resetAt = limit ? readTurnUsageResetAt(signals, now) : null;
       const until = resetAt && resetAt > now
         ? resetAt : now + (limit ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS);
-      router.markCooling(providerId, memberKey, until, decision.cause === 'auth' ? undefined : model);
+      router.markCooling(providerId, memberKey, until, decision.cause === 'auth' ? undefined : model, decision.cause);
     };
   }
 
@@ -284,27 +302,54 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       await verifyRoute(row);
       let confirmed = routeRow(row);
       let original = bindings.readProviderGroupBinding(id);
-      const providerId = original?.providerId ?? row.providerId!;
-      const config = groups.readProviderGroup(providerId);
+      let currentProviderId = original?.providerId ?? row.providerId!;
+      let currentConfig = groups.readProviderGroup(currentProviderId);
+      function adoptable() {
+        write();
+        if (!isDeepStrictEqual(groups.readProviderGroup(currentProviderId), currentConfig)
+          || bindings.isProviderGroupReleased(id, { providerId: currentProviderId })) refused();
+      }
+      if (original && currentConfig && !original.groupDeviceId && !providerGroupBindingMatchesLocation(original, row)
+        && !bindings.isProviderGroupReleased(id, { providerId: currentProviderId })) {
+        const stale = original;
+        const actual = await localGroupMemberKey(ports.locator, currentProviderId, row);
+        adoptable();
+        if (actual && currentConfig.members.some(member => member.key === actual)) {
+          await bindings.writeProviderGroupBinding(id, { providerId: currentProviderId, memberKey: actual }, Date.now(), adoptable, stale);
+          adoptable();
+          original = bindings.readProviderGroupBinding(id);
+          if (original?.providerId !== currentProviderId || original.memberKey !== actual || original.groupDeviceId) refused();
+        }
+      }
+      if (original && isProvablyStaleLocalProviderGroupBinding(original, row, groups.readProviderGroup)) {
+        const stale = original;
+        if (!ports.storage.withWriter) refused();
+        await verifyRoute(row);
+        await ports.storage.withWriter(async () => {
+          write();
+          const current = bindings.readProviderGroupBinding(id);
+          if (!current) return;
+          if (!isDeepStrictEqual(current, stale)) refused();
+          await clearProviderGroupBindingAtomic({
+            readBinding: bindings.readProviderGroupBinding,
+            ...(bindings.listRemoteProviderGroupBindings
+              ? { readRemoteBinding: sessionId => bindings.listRemoteProviderGroupBindings!()[sessionId] ?? null }
+              : {}),
+            writeBinding: bindings.writeProviderGroupBinding,
+          }, id, stale, write, Date.now());
+          write();
+        });
+        write();
+        original = bindings.readProviderGroupBinding(id);
+        if (original) refused();
+        currentProviderId = row.providerId!;
+        currentConfig = groups.readProviderGroup(currentProviderId);
+      }
+      const providerId = currentProviderId;
+      const config = currentConfig;
       function located() {
         if (original?.groupDeviceId || (original && (original.providerId !== providerId || !providerGroupBindingMatchesLocation(original, row)))
           || (!original && row.agentDeviceId)) refused();
-      }
-      function adoptable() {
-        write();
-        if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config) || bindings.isProviderGroupReleased(id, { providerId })) refused();
-      }
-      if (original && config && !original.groupDeviceId && !providerGroupBindingMatchesLocation(original, row)
-        && !bindings.isProviderGroupReleased(id, { providerId })) {
-        const stale = original;
-        const actual = await localGroupMemberKey(ports.locator, providerId, row);
-        adoptable();
-        if (actual && config.members.some(member => member.key === actual)) {
-          await bindings.writeProviderGroupBinding(id, { providerId, memberKey: actual }, Date.now(), adoptable, stale);
-          adoptable();
-          original = bindings.readProviderGroupBinding(id);
-          if (original?.providerId !== providerId || original.memberKey !== actual || original.groupDeviceId) refused();
-        }
       }
       located();
       const mixed = isMixedOpenAiPoolRoute(id, providerId, nativeId);
@@ -338,12 +383,15 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         if (move.moved ? !isDeepStrictEqual(original, move.binding)
           : !isDeepStrictEqual(routeRow(fresh), confirmed) || !sameMember(original, before)) refused();
         located();
-        if (move.moved) confirmed = routeRow(fresh);
+        if (!move.moved) return;
+        confirmed = routeRow(fresh);
+        ports.shareHandoff?.leave(id);
       }
       const turn = config && relocate ? continuity.open({
         sessionId: id, providerId, config, agentKind, model, pick: { reservePercent, ...scoped },
         router, directory: runtime.directory, signal: AbortSignal.any([signal, stopping.signal]), check: current, cool,
         returned: device => connections.set(device, runtime.captureRemoteAccess(device)),
+        unreachable: () => sharedKeys(config),
       }) : null;
       const member = (key: string) => config?.members.some(entry => entry.key === key) === true;
       const moveTo = mover(id, providerId, { agentKind, model }, stable, (...args) => relocate!(...args), binding => { expected = binding; });
@@ -440,8 +488,10 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           await recover(failed);
         }
         const route: ExecutionRoute = { providerId, agentDeviceId: null };
+        let admission: Extract<ProviderGroupShareAdmission, { kind: 'share' }> | null = null;
         if (config) {
           const exclude = new Set(excluded);
+          for (const key of unreachable(id, config, agentKind, model)) exclude.add(key);
           if (accounts.size && !excluded.has('local') && !config.autoSwitch) {
             for (const member of config.members) if (member.kind !== 'local') exclude.add(member.key);
           }
@@ -454,18 +504,24 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             ...(peer ? { ownComputer: true } : { localTask: true }), fresh: true, reserveFor: id });
           current();
           if (pick.kind === 'unavailable') throw providerGroupUnavailableError(pick);
-          if (pick.kind !== 'member' || pick.member.kind === 'share' || exclude.has(pick.member.key)
+          if (pick.kind === 'member' && pick.member.kind === 'share') {
+            const admitted = ports.shareHandoff?.admit(pick, { sessionId: id, controller: peer ?? null, exclude, agentKind, model });
+            if (admitted?.kind !== 'share') refused();
+            admission = admitted;
+          }
+          if (pick.kind !== 'member' || exclude.has(pick.member.key)
             || pick.resolved.find(r => r.member.key === pick.member.key)?.providerContinuity?.stale) refused();
           route.memberKey = pick.member.key;
           route.providerId = pick.member.providerId;
           route.agentDeviceId = pick.member.agentDeviceId;
         }
-        guard.state.destination = route.agentDeviceId ? connections.get(route.agentDeviceId) ?? refused() : undefined;
+        guard.state.destination = route.agentDeviceId && !admission ? connections.get(route.agentDeviceId) ?? refused() : undefined;
         current();
         const needsAccount = !route.agentDeviceId && isMixedOpenAiPoolRoute(id, route.providerId, nativeId);
         const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current, confirmed) ?? refused();
         let account: Awaited<ReturnType<typeof reserveMixedAccount>> | undefined;
-        let live = true, failed = false;
+        let live = true, failed = false, leased = false, kept = false;
+        const denied = (error: unknown) => !!admission && isSharedTaskAuthorizationDenied(error);
         function selected() {
           if (!live || (!route.agentDeviceId && needsAccount !== isMixedOpenAiPoolRoute(id, route.providerId, nativeId))) refused();
           current();
@@ -489,35 +545,47 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             route.apiConnectionId = account.apiConnectionId;
           }
           selected();
-          if (route.memberKey && expected?.memberKey !== route.memberKey) {
-            const memberKey = route.memberKey;
-            await bindings.writeProviderGroupBinding(id, { providerId, memberKey }, Date.now(), () => {
-              write();
-              target.assertCurrent();
-              if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
-                || bindings.isProviderGroupReleased(id, { providerId })) refused();
-            }, expected);
-            expected = bindings.readProviderGroupBinding(id);
-            if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
+          const permitted = () => { if (admission) ports.shareHandoff!.authorized(id, admission); };
+          const check = () => { selected(); account?.dispatch(); permitted(); };
+          let sent = false, lost: { kind: 'not-started'; error: unknown } | null = null;
+          if (admission) {
+            try {
+              leased = await ports.shareHandoff!.handoff(id, admission, selected, AbortSignal.any([signal, stopping.signal]));
+            } catch (error) {
+              lost = { kind: 'not-started', error };
+            }
           }
-          selected();
-          await target.persistRoute(selected);
-          await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
-          confirmed = routeRow(route);
-          const check = () => { selected(); account?.dispatch(); };
-          check();
-          running.add(id);
-          router.releaseReservation?.(id);
-          let sent = false;
-          handOff();
-          handOff = null;
-          const result = await dispatch(Object.freeze(route), () => {
+          if (!lost) {
+            if (route.memberKey && expected?.memberKey !== route.memberKey) {
+              const memberKey = route.memberKey;
+              await bindings.writeProviderGroupBinding(id, { providerId, memberKey }, Date.now(), () => {
+                write();
+                target.assertCurrent();
+                permitted();
+                if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
+                  || bindings.isProviderGroupReleased(id, { providerId })) refused();
+              }, expected);
+              expected = bindings.readProviderGroupBinding(id);
+              if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
+            }
+            selected();
+            await target.persistRoute(() => { selected(); permitted(); });
+            await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+            confirmed = routeRow(route);
+            check();
+            running.add(id);
+            router.releaseReservation?.(id);
+            handOff();
+            handOff = null;
+          }
+          const result = lost ?? await dispatch(Object.freeze(route), () => {
             if (sent) refused();
             check();
             sent = true;
           });
           if (result.kind === 'completed') {
             if (!sent) refused();
+            kept = true;
             receipt();
             continuity.settled(id);
             input.registerReplyCheck(() => { try { receipt(); return true; } catch { return false; } });
@@ -526,6 +594,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             return result.result;
           }
           if (result.kind !== 'not-started') refused();
+          leased ||= denied(result.error);
           if (sent) {
             try { account?.failure(result.error); } catch {}
             throw result.error;
@@ -535,7 +604,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             live = false;
             guard.state.destination = undefined;
             current();
-            await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+            await verifyRoute({ ...row, ...confirmed });
             current();
           } else check();
           const signals = providerGroupFailureSignals(result.error);
@@ -555,18 +624,22 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           const eligible = await ports.isEligible(id, failure(signals));
           current();
           if (!eligible) throw result.error;
+          leased ||= !!admission && !lost;
           excluded.add(route.memberKey);
           router.markTried(id, route.memberKey);
           if (decision.cool) cool(route.memberKey, decision, signals);
           runtime.directory.invalidate(route.agentDeviceId ?? '', { providerIds: [route.providerId] });
         } catch (error) {
           failed = true;
+          leased ||= denied(error);
           throw error;
         } finally {
           live = false;
           running.delete(id);
           try {
-            try { account?.release(); } finally { target.release(); }
+            try { account?.release(); } finally {
+              try { target.release(); } finally { if (admission && leased && !kept) await ports.shareHandoff!.release(id, admission); }
+            }
           } catch (error) {
             if (!failed) throw error;
           }
@@ -633,7 +706,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const next = closed ? null : leases.leaseRecovery(id, token) ? token : leases.rearmContinue(id, recovery, null);
       return { kind: 'hand-back', token: next ?? token, accountsExhausted };
     };
-    const proceed = (): Settled => {
+    const proceed = (notice: ContinueNotice): Settled => {
       current();
       const continued = leases.rearmContinue(id, recovery, Date.now());
       if (continued === null) return handBack();
@@ -643,13 +716,17 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         leases.cancelContinue(id, continued);
         return handBack();
       }
-      return { kind: 'continue' };
+      return {
+        kind: 'continue', token: continued, notice,
+        mayContinue: () => ports.isEligible(id, { kind: 'failure', token: continued, lease: recovery }),
+      };
     };
     try {
       const { router } = scope, cool = cooling(router, providerId, model);
       const turn = continuity.open({
         sessionId: id, providerId, config, agentKind, model, pick: peer ? { ownComputer: true } : { localTask: true },
         router, directory: runtime.directory, signal: stopping.signal, check: current, cool, returned() {},
+        unreachable: () => sharedKeys(config),
       });
       if (decision.connection) {
         let waited = false;
@@ -657,7 +734,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           waited = true;
           hooks.reconnecting?.(attempt, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
         });
-        if (outcome === 'back') return proceed();
+        if (outcome === 'back') return proceed({ agentReconnect: { computer: runtime.directory.memberLabel(bound) } });
         if (waited) hooks.switching?.();
       }
       if (decision.cool) cool(bound.key, decision, signals);
@@ -679,7 +756,11 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         || fresh.providerId !== move.route.providerId || fresh.agentDeviceId !== move.route.agentDeviceId) refused();
       expected = bindings.readProviderGroupBinding(id);
       if (!isDeepStrictEqual(expected, move.binding)) refused();
-      return proceed();
+      ports.shareHandoff?.leave(id);
+      return proceed({ agentSwitch: {
+        from: outcome.from ?? runtime.directory.memberLabel(bound), to: outcome.to,
+        cause: decision.cause === 'auth' && isAcpSourceUnavailableError(signals.message ?? '', signals.reason) ? 'source-unavailable' : decision.cause,
+      } });
     } catch {
       return handBack();
     }
@@ -698,6 +779,15 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     }
     if (settled.kind === 'continue') {
       hooks.continuing?.();
+      let outcome: AutoRetryOutcome = 'superseded';
+      try {
+        if (await settled.mayContinue()) outcome = await leases!.continueSession(sessionId, settled.token, {
+          reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0, ...settled.notice,
+        });
+      } finally {
+        if (outcome !== 'resumed') leases!.cancelContinue(sessionId, settled.token);
+      }
+      if (outcome === 'resumed') hooks.resumed?.();
       return;
     }
     const next = settled.kind === 'hand-back' ? settled.token : token;

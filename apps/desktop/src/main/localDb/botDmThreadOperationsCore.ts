@@ -6,13 +6,15 @@ import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary 
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { privateBotWorkspace } from '../maker-ipc/botWorkspaceRuntime.js';
+import { seedBotReadPositionsAt, seedTopicReadPositions } from '../maker-ipc/botReadStateStoreCore.js';
 import { resolveBusinessSessionId } from '../sessionIds.js';
 import type { DbClient } from './client/DbClient.js';
 import type { BotGroupsCreateLaneResult } from './client/tx/types.js';
-import { canonicalReplyCompleted, canonicalReplyVisibility } from './ipc/botDirectoryCore.js';
+import { botTopicReadKey, canonicalReplyCompleted, canonicalReplyVisibility } from './ipc/botDirectoryCore.js';
 import { parseJson } from './ipc/botProfileWriterCore.js';
 import { botSessionPayload, botSessionRouteFields } from './ipc/botSessionCore.js';
 import { extractMessagePreview, messageToCamel } from './mapper.js';
+import { scanPreviewRows } from './previewScan.js';
 import { botProfiles, botProfileVersions, botSessionLinks, messages, sessions } from './schema.js';
 import { openSession } from './sessionOpening.js';
 import { botDmThreadAnchorVisibleSql } from './botDmThreadAuthorityCore.js';
@@ -141,8 +143,11 @@ export async function ensureDmThread(owner: CreatePorts, input: {
         session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
       }, undefined, guard);
       committed = true;
-      if (input.caller && saved.created) {
+      if (saved.created) {
         owner.assertDeliveryCurrent();
+        seedTopicReadPositions({ [botTopicReadKey(saved.sessionId)]: 1 }, positions => seedBotReadPositionsAt(owner.userDataDir, positions));
+      }
+      if (input.caller && saved.created) {
         if (saved.anchorCreated && anchor && owner.onAnchor) {
           const [row] = await db.select().from(messages).where(eq(messages.id, anchor.id)).limit(1);
           owner.assertDeliveryCurrent();
@@ -230,12 +235,12 @@ export async function listDmThreads(owner: ListPorts, botId: string, rootSession
     let replyCount = 0;
     let lastReplyAt: number | null = null;
     let lastAssistantAt: number | null = null;
-    for (const row of rows) {
-      if (!extractMessagePreview(row.content, row.role)) continue;
+    await scanPreviewRows(rows, 'bots:dm-thread:preview', () => owner.assertDeliveryCurrent(), row => {
+      if (!extractMessagePreview(row.content, row.role)) return;
       replyCount += 1;
       lastReplyAt ??= row.createdAt;
       if (row.role === 'assistant') lastAssistantAt ??= row.createdAt;
-    }
+    });
     if (replyCount === 0 && !root.rootClientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)) continue;
     result.push({
       sessionId: link.sessionId,

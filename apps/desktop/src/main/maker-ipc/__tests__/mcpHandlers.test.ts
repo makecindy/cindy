@@ -483,6 +483,127 @@ describe('mcp:custom:* CRUD handlers', () => {
   });
 });
 
+describe('mcp:custom OAuth disconnect and state', () => {
+  it('disconnects OAuth from a trusted renderer without deleting the server configuration', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const before = await listCustomMcpServers();
+    const forgetMcpOAuth = vi.fn();
+    const deps = makeDeps({ forgetMcpOAuth });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => {
+      throw new Error('PERMISSION_DENIED');
+    });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, 'mytools')).rejects.toThrow('PERMISSION_DENIED');
+    expect(forgetMcpOAuth).not.toHaveBeenCalled();
+
+    for (const bad of [undefined, '', 'UPPER', '../escape', 'a'.repeat(41)]) {
+      await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, bad)).rejects.toThrow(/INVALID_PARAMS/);
+    }
+    expect(forgetMcpOAuth).not.toHaveBeenCalled();
+
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, 'mytools')).resolves.toBe(true);
+    expect(forgetMcpOAuth).toHaveBeenCalledExactlyOnceWith('mytools');
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+    expect(deps.invalidateCodex).toHaveBeenCalledOnce();
+    expect(await listCustomMcpServers()).toEqual(before);
+  });
+
+  it('rejects and skips refresh when disconnect cleanup fails', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const deps = makeDeps({
+      forgetMcpOAuth: vi.fn(() => {
+        throw new Error('storage failed');
+      }),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, 'mytools')).rejects.toThrow('storage failed');
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+    expect(deps.broadcastChanged).not.toHaveBeenCalled();
+  });
+
+  it('reports needs_relogin in the custom MCP list', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, makeDeps({
+      oauthState: (config) => (config.id === 'mytools' ? 'needs_relogin' : undefined),
+    }));
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).toEqual({
+      servers: [{ ...validConfig, oauthState: 'needs_relogin' }],
+    });
+  });
+
+  it('lists unreadable MCP servers without OAuth state, keeps healthy peers available, and supports rename, header recovery, and delete', async () => {
+    mountDb();
+    await createCustomMcpServer({ ...validConfig, id: 'good_one', name: 'Good One' }, 100);
+    await createCustomMcpServer({ ...validConfig, id: 'broken_one', name: 'Broken One' }, 101);
+    await createCustomMcpServer({ ...validConfig, id: 'good_two', name: 'Good Two' }, 102);
+    const corruptCipher = 'safe-storage:v1:not-json-at-all';
+    raw!.prepare('UPDATE custom_mcp_servers SET headers = ? WHERE id = ?').run(corruptCipher, 'broken_one');
+
+    const providers: McpProvider[] = [];
+    registerCustomMcpArrays(providers);
+    await refreshCustomMcpProviders();
+
+    const harness = new IpcHarness();
+    const oauthState = vi.fn((config: CustomMcpConfig) => (config.headers.Authorization ? undefined : 'available' as const));
+    registerMcpHandlers(harness, makeDeps({
+      oauthState,
+      refreshProviders: refreshCustomMcpProviders,
+      listMcpServers: vi.fn(async ({ agentKind }) => buildBotMcpCatalog({
+        agentKind,
+        providers,
+        builtinNames: getBuiltinMcpServerNames(),
+        customServers: await listCustomMcpRuntimeGenerations(),
+      })),
+    }));
+
+    const listed = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as { servers: Array<CustomMcpConfig & { oauthState?: string }> };
+    expect(listed.servers).toEqual([
+      { ...validConfig, id: 'good_one', name: 'Good One', oauthState: 'available' },
+      { ...validConfig, id: 'broken_one', name: 'Broken One', headers: {}, headersUnreadable: true },
+      { ...validConfig, id: 'good_two', name: 'Good Two', oauthState: 'available' },
+    ]);
+    expect(oauthState).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'broken_one' }));
+
+    const forBot = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'claude-code' }) as { servers: Array<CustomMcpConfig & { available?: boolean }> };
+    expect(forBot.servers.map((entry) => ({ id: entry.id, available: entry.available, headersUnreadable: entry.headersUnreadable }))).toEqual([
+      { id: 'good_one', available: true, headersUnreadable: undefined },
+      { id: 'broken_one', available: false, headersUnreadable: true },
+      { id: 'good_two', available: true, headersUnreadable: undefined },
+    ]);
+
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, {
+      ...validConfig,
+      id: 'broken_one',
+      name: 'Broken Renamed',
+      headers: {},
+      headersUnreadable: true,
+    });
+    expect(raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get('broken_one'))
+      .toEqual({ headers: corruptCipher });
+    expect(providers.map((p) => p.name)).toEqual(['good_one', 'good_two']);
+
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, {
+      ...validConfig,
+      id: 'broken_one',
+      name: 'Broken Recovered',
+      headers: { Authorization: 'Bearer invalid-fixed-token' },
+    });
+    expect(providers.map((p) => p.name)).toEqual(['good_one', 'broken_one', 'good_two']);
+
+    raw!.prepare('UPDATE custom_mcp_servers SET headers = ? WHERE id = ?').run(corruptCipher, 'broken_one');
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, 'broken_one');
+    expect((await listCustomMcpServers()).map((entry) => entry.id)).toEqual(['good_one', 'good_two']);
+  });
+});
+
 describe('MCP setup creation receipt', () => {
   it.each([
     ['false', 'ok', 'failed', null],

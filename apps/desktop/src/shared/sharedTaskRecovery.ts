@@ -1,6 +1,8 @@
 import { isProviderSafetyRefusalError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { appNotRunningTarget, SHARED_TASK_APP_NOT_RUNNING_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { BREAKER_PROBE_BACKOFF_MAX_MS } from '@cindy/maker-shared/device-responsiveness';
 import { isQuotaExhaustedErrorMessage } from './providerErrors';
+import { remoteAppNotRunningI18nKey } from './remoteAppNotRunning';
 
 export const SHARED_TASK_RECOVERY_REASONS = [
   'offline', 'timeout', 'relay', 'denied', 'model', 'budget', 'capacity',
@@ -19,8 +21,9 @@ export function sharedTaskRecoveryI18nKey(error: unknown): string | null {
   const message = error instanceof Error ? error.message : typeof error === 'string'
     ? error : (error as { message?: unknown } | null)?.message;
   if (typeof message !== 'string') return null;
+  if (message.includes(SHARED_TASK_APP_NOT_RUNNING_MARKER)) return remoteAppNotRunningI18nKey(message);
   const reason = sharedTaskRecoveryReason(message);
-  return reason ? `sharedTaskRecovery.reason.${reason}` : null;
+  return reason ? remoteAppNotRunningI18nKey(message) ?? `sharedTaskRecovery.reason.${reason}` : null;
 }
 
 export function sharedTaskRecoveryFor(message: string, agentDeviceId?: string | null): SharedTaskRecoveryReason | undefined {
@@ -80,7 +83,9 @@ export function sharedTaskRecoveryError(stage: SharedTaskRecoveryStage, reason: 
     'NOT_CONNECTED', 'LINK_NOT_OPEN', 'LINK_CLOSED', 'PEER_RESET',
     'ACCESS_REVOKED', 'PERMISSION_DENIED', 'REMOTE_DISABLED', 'UNAUTHORIZED',
   ].includes(sourceCode) ? sourceCode : undefined;
-  const diagnostic = safeSourceCode ? ` [SHARED_TASK_CODE_${safeSourceCode}]` : '';
+  const executorAppNotRunning = (stage === 'executor' || stage === 'capability') && appNotRunningTarget(source) !== null;
+  const diagnostic = executorAppNotRunning ? ` ${SHARED_TASK_APP_NOT_RUNNING_MARKER}`
+    : safeSourceCode ? ` [SHARED_TASK_CODE_${safeSourceCode}]` : '';
   const error = Object.assign(new Error(`[${code}] [SHARED_TASK_RECOVERY_${reason}] [SHARED_TASK_STAGE_${stage}]${diagnostic} Shared task recovery failed`), { code });
   if (source !== undefined) {
     Object.defineProperty(error, 'cause', { value: Object.freeze({

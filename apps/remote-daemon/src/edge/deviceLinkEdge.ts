@@ -32,6 +32,7 @@ import type {
   DaemonInboundLinkSnapshot,
   DeviceLinkTransportMode,
 } from '../protocol.js';
+import { releaseVersionOf } from '../paths.js';
 import type { RemoteDaemonServer } from './daemonServer.js';
 
 const OVERSIZED_INVOKE_RESULT: InvokeResultPayload = {
@@ -112,7 +113,7 @@ export class DeviceLinkEdge {
       return {
         platform: process.platform,
         deviceName,
-        appVersion: this.daemon.version,
+        appVersion: releaseVersionOf(this.daemon.version),
         remoteControlEnabled: settings.remoteControlEnabled,
         remoteDesktopEnabled: settings.remoteControlEnabled && settings.remoteDesktopEnabled,
         busy: this.daemon.remoteDesktop.hasActiveSession(),
@@ -511,7 +512,7 @@ export class DeviceLinkEdge {
       }
       const negotiatedUpstreamCapabilities = this.daemon.getUpstreamCapabilities();
       this.client.sendLinkAccept(src, env.id, {
-        appVersion: this.daemon.version,
+        appVersion: releaseVersionOf(this.daemon.version),
         allowlistHash: computeAllowlistHash(),
         ...(negotiatedUpstreamCapabilities.length > 0
           ? { capabilities: negotiatedUpstreamCapabilities }

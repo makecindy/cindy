@@ -56,6 +56,21 @@ describe('CustomMcpProvider', () => {
     expect(out.headers.Authorization).toBe('Bearer mine');
   });
 
+  it.each(['aUtHoRiZaTiOn', 'AUTHORIZATION', undefined])(
+    'uses the same auth precedence for Claude, the app proxy and Codex with header %s',
+    (name) => {
+      const headers = name ? { [name]: 'custom' } : undefined;
+      const provider = make({ headers }, 'fallback');
+      const expected = headers ?? { Authorization: 'Bearer fallback' };
+      expect.soft(provider.toClaudeSdkConfig(ctx)).toHaveProperty('headers', expected);
+      expect.soft(provider.appServerConfig().headers).toEqual(expected);
+      const codex = provider.toCodexMcpConfig(ctx)!;
+      expect(Boolean(codex.bearerTokenEnvVar)).toBe(!name);
+      expect(Object.keys(codex.envHttpHeaders ?? {})).toEqual(name ? [name] : []);
+      expect(Object.values(provider.getExtraEnv(ctx)!)).toEqual([name ? 'custom' : 'fallback']);
+    },
+  );
+
   it('toCodexMcpConfig returns null for sse transport (Codex only supports Streamable HTTP)', () => {
     expect(make({ transport: 'sse' }).toCodexMcpConfig(ctx)).toBeNull();
   });

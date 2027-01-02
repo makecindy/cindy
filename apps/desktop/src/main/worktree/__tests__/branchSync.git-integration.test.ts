@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
+  parseMergeTreeConflictFiles,
   readBranchSyncStatus,
   readOriginDefaultBranch,
   syncBranch,
@@ -430,4 +431,87 @@ it('auto fast-forwards clean default branch after merge and skips dirty or ahead
     reason: 'ahead',
   });
   expect(git(repo, 'rev-parse', 'HEAD')).toBe(aheadSha);
+});
+
+it('returns original conflict names with Unicode and spaces on diverged branches', async () => {
+  const repo = path.join(root, 'conflict-names');
+  fs.mkdirSync(repo);
+  const names = ['说明.txt', ' a b.txt'];
+  const addBoth = (text: string) => {
+    for (const name of names) fs.writeFileSync(path.join(repo, name), text + '\n');
+    git(repo, 'add', '--', ...names);
+    git(repo, 'commit', '-m', text);
+  };
+  git(repo, 'init', '-b', 'main');
+  git(repo, 'config', 'core.quotePath', 'true');
+  git(repo, 'remote', 'add', 'origin', '.');
+  addBoth('common');
+  git(repo, 'checkout', '-b', 'other');
+  addBoth('remote');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(repo, 'checkout', 'main');
+  addBoth('local');
+  const status = await readBranchSyncStatus({ baseRepo: repo, branch: 'main' });
+  expect(status).toMatchObject({ blocked: 'diverged', divergedConflict: true, ahead: 1, behind: 1 });
+  expect(status.divergedConflictFiles).toEqual([' a b.txt', '说明.txt']);
+}, 60_000);
+
+it('preserves quotes and newlines, drops duplicates and limits the conflict preview', () => {
+  const paths = ['a"b', 'line\nbreak', 'trailing ', 'a"b', '4', '5', '6', '7'];
+  expect(parseMergeTreeConflictFiles(['a'.repeat(40), ...paths, ''].join('\0')))
+    .toEqual(['a"b', 'line\nbreak', 'trailing ', '4', '5', '6']);
+  expect(parseMergeTreeConflictFiles('a'.repeat(64) + '\0')).toEqual([]);
+});
+
+it('ignores orphan REBASE_HEAD after a completed conflicting rebase while still blocking active rebase-merge', async () => {
+  const f = fixture();
+  git(f.repo, 'checkout', '-b', 'conflict-base');
+  commit(f.repo, 'base', 'conflict-base');
+  git(f.repo, 'checkout', f.branch);
+  commit(f.repo, 'base', 'local-branch');
+  expect(() => git(f.repo, 'rebase', 'conflict-base')).toThrow();
+
+  f.advance('remote-only');
+  git(f.repo, 'fetch', 'origin');
+  const activeGitDir = git(f.repo, 'rev-parse', '--path-format=absolute', '--git-dir');
+  expect(fs.existsSync(path.join(activeGitDir, 'rebase-merge'))).toBe(true);
+
+  fs.writeFileSync(path.join(f.repo, 'base'), 'resolved-branch');
+  git(f.repo, 'add', 'base');
+  git(f.repo, '-c', 'core.editor=true', 'rebase', '--continue');
+  expect(fs.existsSync(path.join(activeGitDir, 'rebase-merge'))).toBe(false);
+  expect(fs.existsSync(path.join(activeGitDir, 'REBASE_HEAD'))).toBe(true);
+
+  const diverged = await readBranchSyncStatus(f.req);
+  expect(diverged).toMatchObject({ blocked: 'diverged', divergedConflict: false });
+  expect(diverged.inProgressOp).toBeUndefined();
+
+  const synced = await syncBranch({ ...f.req, strategy: 'rebase' });
+  expect(synced).toMatchObject({ syncedMode: 'rebase', status: { behind: 0 } });
+  expect(synced.status.blocked).toBeUndefined();
+
+  const repo = path.join(root, `auto-ff-orphan-rebase-${++sequence}`);
+  git(root, 'clone', remote, repo);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git(repo, 'config', 'user.name', 'Cindy Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(seed, 'checkout', 'main');
+  const nextSha = commit(seed, `orphan-ff-${sequence}.txt`, 'remote ff commit');
+  git(seed, 'push', 'origin', 'main');
+
+  const repoGitDir = git(repo, 'rev-parse', '--path-format=absolute', '--git-dir');
+  fs.mkdirSync(path.join(repoGitDir, 'rebase-merge'));
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo)).toEqual({
+    status: 'skipped',
+    reason: 'in-progress',
+  });
+  fs.rmSync(path.join(repoGitDir, 'rebase-merge'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(repoGitDir, 'REBASE_HEAD'), `${git(repo, 'rev-parse', 'HEAD')}\n`);
+
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo)).toEqual({
+    status: 'updated',
+    branch: 'main',
+    updated: 1,
+  });
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(nextSha);
 });

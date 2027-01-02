@@ -1,5 +1,6 @@
 export interface SqlitePreparedStatement {
   readonly reader: boolean;
+  readonly readonly?: boolean;
   run(...params: unknown[]): { changes: number; lastInsertRowid: number | bigint };
   get(...params: unknown[]): unknown;
   all(...params: unknown[]): unknown[];
@@ -94,7 +95,12 @@ export type LibraryDbFailureCode =
   | 'DB_ROW_LIMIT'
   | 'DB_NOT_OPEN'
   | 'DB_ERROR'
-  | 'DB_MIGRATION_CONFLICT';
+  | 'DB_MIGRATION_CONFLICT'
+  | 'DB_WRITE_BLOCKED';
+
+function isReadonlyStatement(stmt: SqlitePreparedStatement): boolean {
+  return stmt.readonly === true && stmt.reader === true;
+}
 
 export type LibraryDbResult<T> = { ok: true } & T | { ok: false; code: LibraryDbFailureCode; message: string };
 
@@ -152,23 +158,43 @@ export function createLibraryDbCore(opts: {
     }
   }
 
-  function execStatement(dbPath: string, sql: string, params: unknown): LibraryDbResult<{
+  function execStatement(
+    dbPath: string,
+    sql: string,
+    params: unknown,
+    options?: { readonlyOnly?: boolean },
+  ): LibraryDbResult<{
     rows?: unknown[];
     changes?: number;
     lastInsertRowid?: string | number;
   }> {
+    const readonlyOnly = options?.readonlyOnly === true;
     const gate = gateSqlStatement(sql);
-    if (!gate.ok) return { ok: false, code: 'DB_STATEMENT_REJECTED', message: gate.reason };
+    if (!gate.ok) {
+      return readonlyOnly
+        ? { ok: false, code: 'DB_WRITE_BLOCKED', message: gate.reason }
+        : { ok: false, code: 'DB_STATEMENT_REJECTED', message: gate.reason };
+    }
     const p = validateParams(params);
-    if (!p.ok) return { ok: false, code: 'DB_PARAMS_INVALID', message: p.reason };
+    if (!readonlyOnly && !p.ok) return { ok: false, code: 'DB_PARAMS_INVALID', message: p.reason };
     const db = requireOpen(dbPath);
-    if (!db) return { ok: false, code: 'DB_NOT_OPEN', message: '数据库未打开(先 db.open)' };
+    if (!db) {
+      return readonlyOnly
+        ? { ok: false, code: 'DB_WRITE_BLOCKED', message: '数据库未打开(先 db.open)' }
+        : { ok: false, code: 'DB_NOT_OPEN', message: '数据库未打开(先 db.open)' };
+    }
     let stmt: SqlitePreparedStatement;
     try {
       stmt = db.prepare(sql);
     } catch (err) {
-      return { ok: false, code: 'DB_ERROR', message: err instanceof Error ? err.message : String(err) };
+      return readonlyOnly
+        ? { ok: false, code: 'DB_WRITE_BLOCKED', message: err instanceof Error ? err.message : String(err) }
+        : { ok: false, code: 'DB_ERROR', message: err instanceof Error ? err.message : String(err) };
     }
+    if (readonlyOnly && !isReadonlyStatement(stmt)) {
+      return { ok: false, code: 'DB_WRITE_BLOCKED', message: '当前仅允许只读查询' };
+    }
+    if (!p.ok) return { ok: false, code: 'DB_PARAMS_INVALID', message: p.reason };
     if (stmt.reader) {
       const rows: unknown[] = [];
       let totalBytes = 0;

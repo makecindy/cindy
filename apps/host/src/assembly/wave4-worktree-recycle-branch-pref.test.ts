@@ -453,12 +453,15 @@ async function createDomain4Fixture(t: TestContext, options: FixtureOptions = {}
       return fetch(target, init);
     },
   });
+  const eventHandlers = new Map<string, (...args: unknown[]) => void>();
   registerHostIpcProxies({
     proxy,
     entries,
     ipcMain: {
       handle: (key: string, handler: unknown) => { handlers.set(key, handler as IpcHandler); },
       removeHandler: (key: string) => { handlers.delete(key); },
+      on: (key: string, handler: (...args: unknown[]) => void) => { eventHandlers.set(key, handler); },
+      removeAllListeners: (key: string) => { eventHandlers.delete(key); },
     } as unknown as Parameters<typeof registerHostIpcProxies>[0]['ipcMain'],
     admit: {
       'trusted-app-renderer': event => assert.ok(windows.has(event.sender)),

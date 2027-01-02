@@ -1,3 +1,4 @@
+import { attachmentSummary, type AttachmentSummary } from './teammateAttachmentRefs.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
@@ -69,6 +70,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'send_group_message',
   'reply_group_thread',
   'set_group_reaction',
+  'set_group_avatar',
 ]);
 
 export function isProjectAccessAction(tool: string | undefined, args: unknown): boolean {
@@ -164,7 +166,9 @@ type TaskActionDeliveryCallbacks = {
   onRecordedDispatchRejected?: () => void;
   [LOCAL_TASK_ACTION_DELIVERY_BASELINE]?: LocalTaskActionDeliveryBaseline;
 };
-export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks;
+export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks & {
+  assertSenderCurrent?: () => void;
+};
 type BoundLocalTaskActionAuth = {
   readonly target: string;
   readonly clientId: string;
@@ -243,9 +247,27 @@ function digestFileSummary(
   ]) ?? null;
 }
 
-function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
+type LocalTaskActionDigestFormat = 'current' | 'legacy-group-reply-flag-slot';
+
+function digestOriginSummary(
+  origin: AgentInputQueuedMessage['origin'],
+  format: LocalTaskActionDigestFormat,
+) {
   if (!origin) return null;
   if (origin.kind === 'session') {
+    if (format === 'legacy-group-reply-flag-slot') {
+      return [
+        'session',
+        origin.senderSessionId,
+        origin.senderBotId ?? null,
+        origin.displayText ?? null,
+        origin.groupThread ?? null,
+        origin.groupRequest ?? null,
+        origin.groupReplyUnavailable === true ? true : null,
+        origin.pluginReply ?? null,
+        ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
+      ];
+    }
     return [
       'session',
       origin.senderSessionId,
@@ -294,7 +316,15 @@ export function localTaskActionAuthDigest(
   item: AgentInputQueuedMessage,
   baseline: LocalTaskActionDeliveryBaseline,
 ): string {
-  const stable = sanitizeQueuedMessageForPersistence(item);
+  return digestLocalTaskAction(targetSessionId, sanitizeQueuedMessageForPersistence(item), baseline, 'current');
+}
+
+function digestLocalTaskAction(
+  targetSessionId: string,
+  stable: AgentInputQueuedMessage,
+  baseline: LocalTaskActionDeliveryBaseline,
+  format: LocalTaskActionDigestFormat,
+): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -314,7 +344,7 @@ export function localTaskActionAuthDigest(
         stable.mentions ?? null,
         stable.agentReferences ?? null,
         digestChatMessageSummary(stable.chatMessage),
-        digestOriginSummary(stable.origin),
+        digestOriginSummary(stable.origin, format),
         digestFileSummary(stable.files),
         digestFileSummary(stable.contextFiles),
         stable.autoReviewUserText ?? null,
@@ -389,6 +419,23 @@ function isPersistableLocalTaskActionItem(item: AgentInputQueuedMessage): boolea
   return isLocalTaskActionRestorableItem(item) && !hasUnpersistableChatImagePayload(item);
 }
 
+export function restoreLocalTaskActionAuth(
+  target: string,
+  item: AgentInputQueuedMessage,
+  auth: unknown,
+): PersistedLocalTaskActionAuth | undefined {
+  if (!isPersistedLocalTaskActionAuth(auth) || !isLocalTaskActionRestorableItem(item)) return undefined;
+  const stable = sanitizeQueuedMessageForPersistence(item);
+  const textDigest = digestLocalTaskAction(target, stable, auth, 'current');
+  if (auth.textDigest === textDigest) return auth;
+  const { origin } = stable;
+  if (
+    origin?.kind !== 'session'
+    || auth.textDigest !== digestLocalTaskAction(target, stable, auth, 'legacy-group-reply-flag-slot')
+  ) return undefined;
+  return { ...auth, textDigest };
+}
+
 export function readPersistedLocalTaskActionAuth(
   target: string,
   item: AgentInputQueuedMessage,
@@ -409,7 +456,7 @@ const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED', reason?: strin
   ok: false,
   errorCode,
   message:
-    'The host could not admit this action for the current turn. Prepare the target, action and content for the owner instead of retrying.'
+    'The host could not admit this action for the current turn. Prepare the target, action and content for the task owner instead of retrying.'
     + (reason ? ` Reason: ${reason}` : ''),
 });
 
@@ -435,9 +482,38 @@ export function taskActionFingerprint(call: Pick<Call, 'tool' | 'args'>): string
     .digest('hex');
 }
 
+const confirmationAttachments = new WeakMap<object, AttachmentSummary>();
+
+export function getConfirmationAttachments(input: unknown) {
+  return input && typeof input === 'object' ? confirmationAttachments.get(input) : undefined;
+}
+
+export function hasGroupAttachments(call: Call): boolean {
+  if (call.tool !== 'send_group_message' && call.tool !== 'reply_group_thread') return false;
+  const refs = (call.args as Record<string, unknown>)?.attachment_refs;
+  return refs !== undefined && (!Array.isArray(refs) || refs.length > 0);
+}
+
+export function hasDirectGroupAttachments(call: Call): boolean {
+  if (call.tool !== 'send_group_message' && call.tool !== 'reply_group_thread') return false;
+  const items = (call.args as Record<string, unknown>)?.attachments;
+  return items !== undefined && (!Array.isArray(items) || items.length > 0);
+}
+
+export type DirectGroupAttachmentSummarizer = (
+  sessionId: string,
+  thread: boolean,
+  args: Record<string, unknown>,
+) => Promise<{ ok: true; summary: AttachmentSummary } | { ok: false; errorCode: string; message?: string }>;
+
+type TaskActionCapture = TaskActionScope | null
+  | { rejected: Extract<Decision, { ok: false }> }
+  | { scheduledAttachment: TaskActionScope; fingerprint: string };
+
 export function createTaskActionAuthorizer(deps: {
-  capture(call: Call): Promise<TaskActionScope | null>;
+  capture(call: Call): Promise<TaskActionCapture>;
   confirm(sessionId: string, tool: string, args: unknown): Promise<boolean>;
+  summarizeDirectGroupAttachments?: DirectGroupAttachmentSummarizer;
 }): ToolCallAuthorizer {
   return async (call) => {
     const protectedAction =
@@ -467,16 +543,56 @@ export function createTaskActionAuthorizer(deps: {
         ))
     )
       return { ok: true };
-    const scope = await deps.capture(call);
-    if (!scope) return { ok: true };
+    const captured = await deps.capture(call);
+    if (captured && 'rejected' in captured) return captured.rejected;
+    const scheduled = captured && 'scheduledAttachment' in captured;
+    const scope = scheduled ? captured.scheduledAttachment : captured;
+    const refAttached = hasGroupAttachments(call);
+    const directAttached = !refAttached && hasDirectGroupAttachments(call);
+    if (!scope && !refAttached) return { ok: true };
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
-    if (!scope.delegated) {
+    if (scheduled && ((!refAttached && !directAttached) || captured.fingerprint !== fingerprint)) {
+      return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    }
+    if (refAttached) {
+      if (!scheduled && scope && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+      const input = structuredClone(call.args) as Record<string, unknown>;
+      const result = await attachmentSummary(call.sessionId, call.tool === 'reply_group_thread', input);
+      if (!result.ok) return denied(result.errorCode);
+      if (scheduled) {
+        const admission = await admitTaskAction(call, captured.scheduledAttachment, fingerprint);
+        if (!admission.ok) return admission;
+        if (taskActionFingerprint(call) !== fingerprint) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      }
+      confirmationAttachments.set(input, result.summary);
+      if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
+      if (taskActionFingerprint(call) !== fingerprint) return denied();
+    } else if (directAttached && scope) {
+      if (!scheduled && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+      const input = structuredClone(call.args) as Record<string, unknown>;
+      if (deps.summarizeDirectGroupAttachments) {
+        const result = await deps.summarizeDirectGroupAttachments(
+          call.sessionId,
+          call.tool === 'reply_group_thread',
+          input,
+        );
+        if (!result.ok) return denied(result.errorCode, result.message);
+        confirmationAttachments.set(input, result.summary);
+      }
+      if (scheduled) {
+        const admission = await admitTaskAction(call, captured.scheduledAttachment, fingerprint);
+        if (!admission.ok) return admission;
+        if (taskActionFingerprint(call) !== fingerprint) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      }
+      if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
+      if (taskActionFingerprint(call) !== fingerprint) return denied();
+    } else if (scope && !scope.delegated) {
       if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
       if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
-    return admitTaskAction(call, scope, fingerprint);
+    return scope ? admitTaskAction(call, scope, fingerprint) : { ok: true };
   };
 }
 
@@ -667,7 +783,7 @@ export function isTaskActionAdmittedByReceiptRoute(): boolean {
   return actionContext.getStore()?.dispatchReceipt?.receiptRoute === true;
 }
 
-export function captureTaskActionDeliveryGuard(): (() => Promise<void>) | undefined {
+export function captureTaskActionDeliveryGuard(): TaskActionDeliveryGuard | undefined {
   return actionContext.getStore()?.assertDeliveryCurrent;
 }
 

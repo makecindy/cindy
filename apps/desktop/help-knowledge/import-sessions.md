@@ -25,7 +25,7 @@ If you already have sessions in other AI coding tools on this computer, Session 
 - Click **Import from .cshare…** on the same page, or drag a `.cshare` file onto the Cindy window.
 - If the file is encrypted, enter the password from the sender. Then review the preview, choose the matching working directory on this computer, and optionally create it in a worktree.
 - If the same session already exists here, you can **Overwrite & import** or cancel.
-- To create a `.cshare` file yourself, open a session's menu (right-click it in the sidebar, or use its ⋮ menu) and choose **Export session…**. You can protect the file with a password. Exporting a collaboration lead includes its workers. Sessions that run on a remote machine or another device can't be exported.
+- To create a `.cshare` file yourself, open a session's menu (right-click it in the sidebar, or use its ⋮ menu) and choose **Export session…**. You can protect the file with a password, or switch the format to **Markdown text** to save your messages and AI replies as a `.md` file. Exporting a collaboration lead includes its workers. Sessions that run on a remote machine or another device can't be exported.
 
 **Notes:**
 

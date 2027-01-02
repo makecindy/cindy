@@ -7,6 +7,7 @@ import {
   createProviderShareGuestRemoteStatuses,
   createProviderShareGuestRequests,
   isProviderShareGuestRequestAction,
+  parseProviderShareAcceptInvitationCommand,
   parseProviderShareGuestRequestCommand,
   type ProviderShareGuestRequestSources,
 } from '../providerShareGuestRequestCore.js';
@@ -772,5 +773,30 @@ describe('remote status of a repeated same-ID request', () => {
     await expect(h.requests.receiveRemote({ operation: 'accept', link }, 'phone', stop)).rejects.toMatchObject({ code: 'SHARE_UNAVAILABLE' });
     expect(preview).not.toHaveBeenCalled();
     expect(h.sendRequest).not.toHaveBeenCalled();
+  });
+
+  it('parses accept-invitation, calls accept API, drops invitation, and refreshes received after current', async () => {
+    expect(parseProviderShareAcceptInvitationCommand({ action: 'accept-invitation', memberId: 'mem-inv' }))
+      .toEqual({ action: 'accept-invitation', memberId: 'mem-inv' });
+    expect(() => parseProviderShareAcceptInvitationCommand({ action: 'accept-invitation', memberId: '' })).toThrow();
+
+    const h = harness({
+      api: {
+        ...harness().sources.api,
+        acceptInvitation: async memberId => {
+          h.log.push(`accept:${memberId}`);
+          return { shareId: 'share-inv', memberId, status: 'active', ownerPaused: false };
+        },
+      },
+    });
+    h.session.dropInvitation = memberId => { h.log.push(`dropInvitation:${memberId}`); };
+
+    await expect(h.requests.acceptInvitation('mem-inv')).resolves.toEqual({
+      shareId: 'share-inv',
+      memberId: 'mem-inv',
+      status: 'active',
+      ownerPaused: false,
+    });
+    expect(h.log).toEqual(['accept:mem-inv', 'dropInvitation:mem-inv', 'refreshAfter:accepted-invitation']);
   });
 });

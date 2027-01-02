@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { DeviceLinkClient, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { gzipSync } from 'node:zlib';
+import { DeviceLinkClient, REMOTE_AGENT_CHANNEL, providerShareHostPeer } from '@cindy/device-link';
 import type { ShareGuestOutboundSendOptions } from './device-link/shareGuestOutboundLinkCore.ts';
-import { OWNER_PEER, shareOutboundLinkHarness, until, wireRequest } from './test-support/share-guest-outbound-link.ts';
+import { OWNER_PEER, SHARE_ID, shareOutboundLinkHarness, until, wireRequest } from './test-support/share-guest-outbound-link.ts';
 
 function counted() {
   const calls = { beforeDispatch: 0, preSend: 0, written: 0 };
@@ -188,6 +189,145 @@ test('a frame lost once on the same connection is retransmitted by the link and 
   assert.deepEqual(await link.send(OWNER_PEER, call('c-after'), c.options()), { ok: true, result: { echo: 'call' } });
 });
 
+test('owner cold-start and link-recovery large uploads establish the link once, refuse unauthorized peers, and never resend written chunks', { timeout: 60_000 }, async t => {
+  const h = await shareOutboundLinkHarness(t, async (_controller, request) => ({ echo: request.op, index: (request as { index?: number }).index ?? null }));
+  const link = h.host.createShareGuestOutboundLink();
+  const c = counted();
+
+  const poll = [{ op: 'poll', runs: [{ runId: id('run-cold'), cursor: 0 }], waitMs: 0, maxBytes: 1024 }];
+  const push = [{ op: 'push', runId: id('run-cold'), seq: 0, frames: [{ connId: 'c1', kind: 'message', data: 'x' }] }];
+  const reply = [{ op: 'reply', runId: id('run-cold'), requestId: randomUUID(), payload: { json: null } }];
+  const close = [{ op: 'close', runId: id('run-cold'), mode: 'close', reason: 'navigation' }];
+  for (const args of [call('early-cold'), poll, push, reply, close]) {
+    await assert.rejects(link.send(OWNER_PEER, args, c.options()), /link is not open/);
+  }
+  assert.equal(h.owner.linkOpens.length, 0);
+
+  const gz = gzipSync(Buffer.from(JSON.stringify({ padding: randomBytes(200_000).toString('base64') }), 'utf8'));
+  assert.ok(gz.length > 64 * 1024);
+  const chunkBytes = 64 * 1024;
+  const chunks = Math.ceil(gz.length / chunkBytes);
+  const uploadChunk = (uploadId: string, index: number) => [{
+    op: 'upload', uploadId, index, data: gz.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString('base64'),
+  }];
+
+  await assert.rejects(link.send(providerShareHostPeer('share-other', 'owner-pc'), uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  await assert.rejects(link.send(providerShareHostPeer(SHARE_ID, 'other-pc'), uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  h.guest.shareRegion = 'cn';
+  await assert.rejects(link.send(OWNER_PEER, uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  h.guest.shareRegion = 'global';
+  assert.equal(h.owner.linkOpens.length, 0);
+  assert.equal(h.remoteAgentInvokes().length, 0);
+
+  const firstUpload = randomUUID();
+  const coldResults = await Promise.all(Array.from({ length: chunks }, (_, index) => link.send(OWNER_PEER, uploadChunk(firstUpload, index), c.options())));
+  assert.ok(coldResults.every(result => result.ok));
+  assert.equal(h.owner.linkOpens.length, 1);
+  assert.equal((await link.send(OWNER_PEER, [{ op: 'open', runId: id('run-big-1'), agentKind: 'claude-code', payload: { uploadId: firstUpload, chunks, bytes: gz.length } }], c.options())).ok, true);
+  assert.equal(h.owner.linkOpens.length, 1);
+
+  h.ownerCloseLink('user');
+  await until(() => link.connectionStamp(OWNER_PEER) === null, 'owner link closed for recovery');
+  for (const args of [call('recover-call'), poll, reply, close]) {
+    await assert.rejects(link.send(OWNER_PEER, args, c.options()), /link is not open/);
+  }
+  assert.equal(h.owner.linkOpens.length, 1);
+
+  const secondUpload = randomUUID();
+  for (let index = 0; index < chunks; index++) {
+    assert.equal((await link.send(OWNER_PEER, uploadChunk(secondUpload, index), c.options())).ok, true);
+  }
+  assert.equal(h.owner.linkOpens.length, 2);
+  assert.equal((await link.send(OWNER_PEER, [{ op: 'open', runId: id('run-big-2'), agentKind: 'claude-code', payload: { uploadId: secondUpload, chunks, bytes: gz.length } }], c.options())).ok, true);
+
+  const thirdUpload = randomUUID();
+  h.owner.holdNext = 1;
+  const racedChunk = link.send(OWNER_PEER, uploadChunk(thirdUpload, 0), c.options());
+  void racedChunk.catch(() => undefined);
+  await until(() => h.owner.held.length === 1, 'owner holds raced upload chunk');
+  h.dropGuestSocket();
+  await assert.rejects(racedChunk);
+  await until(() => h.host.state().status === 'online' && h.sockets.has('host'), 'guest reconnected');
+  await h.owner.held.shift()!.release();
+  const countBeforeWait = h.remoteAgentInvokes().length;
+  // real-wait: a written chunk whose connection dropped has no replay event, so wait briefly to ensure no resend reaches the owner.
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(h.remoteAgentInvokes().length, countBeforeWait);
+
+  const fourthUpload = randomUUID();
+  assert.equal((await link.send(OWNER_PEER, uploadChunk(fourthUpload, 0), c.options())).ok, true);
+  const invokesBeforeRevoke = h.remoteAgentInvokes().length;
+  h.guest.host = null;
+  await assert.rejects(link.send(OWNER_PEER, uploadChunk(fourthUpload, 1), c.options()), /PERMISSION_DENIED/);
+  await assert.rejects(link.send(OWNER_PEER, [{ op: 'open', runId: id('run-revoked'), agentKind: 'claude-code', payload: { uploadId: fourthUpload, chunks, bytes: gz.length } }], c.options()), /PERMISSION_DENIED/);
+  assert.equal(h.remoteAgentInvokes().length, invokesBeforeRevoke);
+});
+
+async function encryptedNetworkGuest(t: Parameters<typeof shareOutboundLinkHarness>[0]) {
+  const h = await shareOutboundLinkHarness(t, async (_controller, request) => ({ echo: request.op }), { encryptedNetwork: true });
+  assert.deepEqual(h.host.state().agentNet, { enabled: true, active: true });
+  const link = h.host.createShareGuestOutboundLink();
+  const { options } = counted();
+  return {
+    h, link, options,
+    async hold(label: string) {
+      h.owner.holdNext = 1;
+      const reply = link.send(OWNER_PEER, call(label), options());
+      void reply.catch(() => undefined);
+      await until(() => h.owner.held.length === 1, 'owner holds ' + label);
+      return { reply, answer: () => h.owner.held.shift()!.release() };
+    },
+    async dropped(reply: Promise<unknown>) {
+      let settled = false;
+      void reply.catch(() => undefined).finally(() => { settled = true; });
+      await until(() => settled, 'the request in flight is dropped');
+      await assert.rejects(reply, /PERMISSION_DENIED/);
+    },
+    async openAgain(runId: string) {
+      for (const deadline = Date.now() + 10_000; ;) {
+        try { return await link.send(OWNER_PEER, open(runId), options()); } catch (error) {
+          if (Date.now() > deadline) throw error;
+          // real-wait: the host does not report the relay's own status, so retry until it is connected again.
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      }
+    },
+  };
+}
+
+test('with the encrypted network on, a sharer is still reached over the relay, and only losing the relay drops a request in flight', { timeout: 60_000 }, async t => {
+  const { h, link, options, hold, dropped, openAgain } = await encryptedNetworkGuest(t);
+  assert.deepEqual(await link.send(OWNER_PEER, open(), options()), { ok: true, result: { echo: 'open' } });
+  assert.deepEqual(await h.host.invokeGuardedDeviceRead({ peer: OWNER_PEER, channel: 'maker:provider:list', args: [], flightKey: 'models',
+    revocationStamp: '', signal: new AbortController().signal, assertCurrent() {} }),
+  { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'maker:provider:list' } }, 'the sharer itself answers a model read');
+
+  const kept = await hold('c-kept');
+  h.dropEncryptedNetwork();
+  await until(() => h.host.state().status !== 'online', 'the encrypted network is lost');
+  await kept.answer();
+  assert.deepEqual(await kept.reply, { ok: true, result: { echo: 'call' } });
+
+  const lost = await hold('c-lost');
+  h.dropGuestSocket();
+  await dropped(lost.reply);
+  await lost.answer();
+  assert.equal((await openAgain('run-2')).ok, true);
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'c-kept', 'c-lost', 'open']);
+});
+
+test('switching the encrypted network off and on drops what is in flight to a sharer, and the next request uses the connection in place', { timeout: 60_000 }, async t => {
+  const { h, hold, dropped, openAgain } = await encryptedNetworkGuest(t);
+  await openAgain('run-1');
+  for (const enabled of [false, true]) {
+    const moved = await hold('c-' + enabled);
+    await h.host.setAgentNetEnabled(enabled);
+    await dropped(moved.reply);
+    await moved.answer();
+    assert.equal((await openAgain('run-' + enabled)).ok, true);
+  }
+});
+
 test('the share conversation send port stays dormant: nothing outside device-link uses it', () => {
   const root = path.resolve(import.meta.dirname, '../../..');
   const allowed = new Set([
@@ -197,6 +337,7 @@ test('the share conversation send port stays dormant: nothing outside device-lin
     'apps/host/src/device-link-share-guest-outbound.test.ts',
     'apps/host/src/test-support/share-guest-outbound-link.ts',
     'apps/host/src/assembly/provider-share-guest-outbound-link.test.ts', 'apps/host/src/device-link-share-executor-link.test.ts',
+    'apps/host/src/assembly/received-share-host-lookup.test.ts',
   ]);
   const hits: string[] = [];
   const walk = (dir: string) => {

@@ -109,22 +109,32 @@ describe('attached Host review IPC', () => {
     const invoke = vi.spyOn(ipcRenderer, 'invoke');
     onTestFinished(() => { invoke.mockRestore(); });
     const target = { pluginId: 'demo', serverRoot: 'https://plugins.cindy.invalid', ownerKey: 'owner', installedVersion: null };
+    const v4 = 'plugin-market:reviews:v4';
     const v3 = 'plugin-market:reviews:v3';
-    const unsupported = new Error(`Error invoking remote method '${v3}': Error: [UNSUPPORTED_CAPABILITY] Capability ${v3} is not supported in host client mode`);
+    const unsupportedV4 = new Error(`Error invoking remote method '${v4}': Error: [UNSUPPORTED_CAPABILITY] Capability ${v4} is not supported in host client mode`);
+    const unsupportedV3 = new Error(`Error invoking remote method '${v3}': Error: [UNSUPPORTED_CAPABILITY] Capability ${v3} is not supported in host client mode`);
     for (const cursor of [null, 'next']) {
       const page = { items: [], nextCursor: cursor ? null : 'next' };
-      invoke.mockClear().mockRejectedValueOnce(unsupported).mockResolvedValueOnce(page);
+      invoke.mockClear().mockRejectedValueOnce(unsupportedV4).mockRejectedValueOnce(unsupportedV3).mockResolvedValueOnce(page);
       await expect(pluginMarket.reviews(target, cursor, true)).resolves.toBe(page);
-      expect(invoke.mock.calls).toEqual([[v3, target, cursor, true], ['plugin-market:reviews', target, cursor]]);
+      expect(invoke.mock.calls).toEqual([
+        [v4, target, cursor, { textOnly: true }],
+        [v3, target, cursor, true],
+        ['plugin-market:reviews', target, cursor],
+      ]);
     }
-    const filtered = { items: [], textCount: 0, nextCursor: null };
+    const v3Page = { items: [], textCount: 0, nextCursor: null };
+    invoke.mockClear().mockRejectedValueOnce(unsupportedV4).mockResolvedValueOnce(v3Page);
+    await expect(pluginMarket.reviews(target, null, true)).resolves.toBe(v3Page);
+    expect(invoke.mock.calls).toEqual([[v4, target, null, { textOnly: true }], [v3, target, null, true]]);
+    const filtered = { items: [], textCount: 0, unrepliedCount: 0, nextCursor: null };
     invoke.mockClear().mockResolvedValueOnce(filtered);
     await expect(pluginMarket.reviews(target, null, true)).resolves.toBe(filtered);
-    expect(invoke.mock.calls).toEqual([[v3, target, null, true]]);
+    expect(invoke.mock.calls).toEqual([[v4, target, null, { textOnly: true }]]);
     for (const error of [new Error('[PERMISSION_DENIED] Access denied'), new Error('Host disconnected')]) {
       invoke.mockClear().mockRejectedValueOnce(error);
       await expect(pluginMarket.reviews(target, null, false)).rejects.toBe(error);
-      expect(invoke.mock.calls).toEqual([[v3, target, null, false]]);
+      expect(invoke.mock.calls).toEqual([[v4, target, null, { textOnly: false }]]);
     }
   });
 

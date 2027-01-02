@@ -2,7 +2,10 @@ import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
+import type { UsageDeviceStatus, UsageDeviceSummary } from '../../shared/usageHistory.js';
 import { createLogger } from '../logger.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import {
@@ -14,30 +17,14 @@ import {
   type UsageTaskDelta,
 } from './usageDeviceRows.js';
 
+export type { UsageDeviceStatus, UsageDeviceSummary } from '../../shared/usageHistory.js';
+
 const log = createLogger('peerUsageSync');
 
 const USAGE_DEVICE_ROWS_CHANNEL = MAKER_INVOKE.USAGE_DEVICE_ROWS;
 const SYNC_MIN_INTERVAL_MS = 60_000;
 const PEER_FANOUT = 3;
 const CACHE_VERSION = 2;
-const MOBILE_PLATFORMS = new Set(['ios', 'android']);
-
-export type UsageDeviceStatus =
-  | 'ok'
-  | 'syncing'
-  | 'offline'
-  | 'remote-disabled'
-  | 'unsupported'
-  | 'error';
-
-export interface UsageDeviceSummary {
-  deviceId: string;
-  name: string;
-  platform: string | null;
-  isSelf: boolean;
-  syncedAt: number | null;
-  status: UsageDeviceStatus;
-}
 
 interface CachedPeer {
   name: string;
@@ -79,6 +66,7 @@ export interface PeerUsageSnapshot {
 export interface PeerUsageSync {
   snapshot(): Promise<PeerUsageSnapshot>;
   sync(): Promise<void>;
+  drain(): Promise<void>;
   isSyncing(): boolean;
   version(): number;
 }
@@ -216,6 +204,8 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
   let epoch = 0;
   let inflight: Promise<void> | null = null;
   let lastSyncStartedAt = 0;
+  let closed = false;
+  let activeWrite: Promise<unknown> | null = null;
 
   const bumpRows = (): void => {
     version += 1;
@@ -259,14 +249,18 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
   };
 
   const persist = async (userId: string, isCurrent: () => boolean): Promise<void> => {
-    if (!isCurrent() || persistRevision === persistedRevision) return;
+    if (closed || !isCurrent() || persistRevision === persistedRevision) return;
     const targetRevision = persistRevision;
     const file: CacheFile = { version: CACHE_VERSION, peers };
+    const write = Promise.resolve().then(() => deps.writeCache(userId, JSON.stringify(file)));
+    activeWrite = write;
     try {
-      const written = await deps.writeCache(userId, JSON.stringify(file));
+      const written = await write;
       if (written && isCurrent()) persistedRevision = Math.max(persistedRevision, targetRevision);
     } catch (err) {
       log.debug('write peer usage cache failed:', err instanceof Error ? err.message : String(err));
+    } finally {
+      if (activeWrite === write) activeWrite = null;
     }
   };
 
@@ -353,7 +347,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
     const selfDeviceId = deps.selfDeviceId();
     const ids = new Set([
       ...(directory ?? [])
-        .filter((device) => !device.isSelf && !MOBILE_PLATFORMS.has(device.platform ?? ''))
+        .filter((device) => !device.isSelf && !isMobilePlatform(device.platform))
         .map((device) => device.deviceId),
       ...Object.keys(peers),
     ]);
@@ -363,11 +357,12 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
   };
 
   const runSync = async (): Promise<void> => {
+    if (closed) return;
     const userId = await ensureLoaded();
-    if (!userId) return;
+    if (closed || !userId) return;
     const runEpoch = epoch;
     const isCurrent = (): boolean =>
-      runEpoch === epoch && loadedUserId === userId && deps.userId() === userId;
+      !closed && runEpoch === epoch && loadedUserId === userId && deps.userId() === userId;
     let devices: DeviceLinkDeviceView[];
     try {
       devices = (await deps.listDevices()).devices;
@@ -389,7 +384,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
       persistRevision += 1;
     }
     const targets = devices.filter(
-      (device) => !device.isSelf && !MOBILE_PLATFORMS.has(device.platform ?? ''),
+      (device) => !device.isSelf && !isMobilePlatform(device.platform),
     );
     for (const device of targets) {
       if (
@@ -420,7 +415,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
     const devices: UsageDeviceSummary[] = [];
     const listed = new Set<string>();
     for (const device of directory ?? []) {
-      if (MOBILE_PLATFORMS.has(device.platform ?? '')) continue;
+      if (isMobilePlatform(device.platform)) continue;
       const isSelf = device.isSelf || device.deviceId === selfDeviceId;
       listed.add(device.deviceId);
       devices.push({
@@ -456,6 +451,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
   return {
     snapshot,
     sync() {
+      if (closed) return Promise.resolve();
       const userId = deps.userId();
       if (userId !== loadedUserId) resetForUser(userId);
       if (inflight) return inflight;
@@ -470,6 +466,14 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
         });
       inflight = run;
       return run;
+    },
+    async drain() {
+      closed = true;
+      epoch += 1;
+      while (activeWrite) {
+        const current = activeWrite;
+        await current.catch(() => undefined);
+      }
     },
     isSyncing: () => inflight !== null,
     version: () => version,

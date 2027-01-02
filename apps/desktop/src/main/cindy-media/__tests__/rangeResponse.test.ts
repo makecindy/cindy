@@ -8,6 +8,16 @@ const BUF = Buffer.from('0123456789');
 const base = { buffer: BUF, mimeType: 'video/mp4', cacheControl: 'no-cache' };
 
 describe('buildRangedMediaResponse', () => {
+  it('copies just the selected bytes when the source uses shared memory', async () => {
+    const backing = Buffer.from(new SharedArrayBuffer(24));
+    backing.fill(35);
+    const buffer = backing.subarray(5, 15);
+    buffer.write('0123456789');
+    const response = buildRangedMediaResponse({ ...base, buffer, rangeHeader: 'bytes=3-6' });
+    backing.fill(0);
+    expect(await response.text()).toBe('3456');
+  });
+
   it('无 Range 头 → 200 全量,带 Accept-Ranges 与 Content-Length', async () => {
     const r = buildRangedMediaResponse({ ...base, rangeHeader: null });
     expect(r.status).toBe(200);

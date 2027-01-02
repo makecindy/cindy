@@ -178,6 +178,13 @@ describe('portable plugin results', () => {
     expect(cards(result)).toEqual(['c']);
     expect(media(JSON.stringify({ arbitrary: { xdt_image_url: blob('png') } }))).toEqual([]);
   });
+  it('ties only the media declared in a card to that card', () => {
+    const result = { xdt_image_urls: [blob('png')], xdt_video_url: blob('mp4'), xdt_audio_urls: [blob('mp3')], xdt_anchor_card_id: 'c' };
+    const cardIds = (value: object) => media(JSON.stringify({ ok: true, result: value })).map((m) => [m.kind, m.cardId]);
+    expect(cardIds({ ...result, xdt_images_in_card: true, xdt_audio_in_card: true })).toEqual([['image', 'c'], ['video', undefined], ['audio', 'c']]);
+    expect(cardIds({ ...result, xdt_images_in_card: true })).toEqual([['image', 'c'], ['video', undefined], ['audio', undefined]]);
+    expect(cardIds({ ...result, xdt_anchor_card_id: undefined, xdt_images_in_card: true }).every(([, id]) => id === undefined)).toBe(true);
+  });
   it('respects suppression in either envelope and never revives failed nested results', () => {
     for (const result of [
       { ok: true, _xdt_render_image: false, result: { xdt_image_url: blob('png') } },

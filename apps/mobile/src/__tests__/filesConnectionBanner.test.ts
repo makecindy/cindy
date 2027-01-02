@@ -83,7 +83,7 @@ describe('mobile files page connection banner noise budget', () => {
     const loadDirectory = vi.fn();
     const element = evaluate(render, {
       React, ConnectionBanner: 'connection-banner', showConnectionBanner, showCachedHistoryNotice,
-      status, error, bannerError: error, visibleDirectoryError: error, visibleSearchError: null, connectionIssue, deviceUnresponsive, lastSyncedAt: null, loading: false, loadDirectory,
+      status, error, bannerError: error, visibleDirectoryError: error, visibleSearchError: null, connectionIssue, deviceUnresponsive, lastSyncedAt: null, loading: false, workdir: '/repo', loadDirectory,
     });
     expect(element !== null).toBe(expected);
     if (element) {
@@ -114,7 +114,7 @@ describe('mobile files page connection banner noise budget', () => {
     const element = evaluate(render, {
       React, ConnectionBanner: 'connection-banner', showConnectionBanner, showCachedHistoryNotice: false,
       status, error, bannerError, visibleDirectoryError, visibleSearchError, connectionIssue, deviceUnresponsive,
-      lastSyncedAt: null, loading: false, loadDirectory, setSearchRetry,
+      lastSyncedAt: null, loading: false, workdir: '/repo', loadDirectory, setSearchRetry,
     });
     expect(element?.props.error).toBe(expectedError);
     element.props.onSync();

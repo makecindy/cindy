@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 describe('desktop saved-account IPC boundary', () => {
   const source = readFileSync(resolve(__dirname, '..', 'bootstrap-electron.ts'), 'utf8');
   const channels = [
+    'auth:logout',
+    'auth:get-login-state',
+    'auth:dispatch-login-action',
     'auth:accounts:list',
     'auth:accounts:sync',
     'auth:accounts:switch',

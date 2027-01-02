@@ -32,6 +32,7 @@ export function isRetryablePiPrepareError(error?: string): boolean {
 
 export interface PiRuntimeRecoveryOptions {
   isOnline: () => boolean;
+  probeConnectivity?: () => Promise<boolean>;
   prepare: () => Promise<PrepareResult>;
   register: () => boolean;
   onRegistered: () => void;
@@ -104,21 +105,23 @@ export function createPiRuntimeRecovery(options: PiRuntimeRecoveryOptions): PiRu
       if (disposed || !disabled || !retryable) return Promise.resolve(false);
       if (inFlight) return inFlight;
 
-      let online = false;
-      try {
-        online = options.isOnline();
-      } catch (error) {
-        logWarn('Pi runtime network state probe failed', error);
-      }
-      if (!online) {
-        if (reason === 'timer') timerFailureCount += 1;
-        scheduleRetry();
-        return Promise.resolve(false);
-      }
-
-      if (reason !== 'timer') cancelRetryTimer();
-
       const attempt = (async (): Promise<boolean> => {
+        let online = false;
+        try {
+          online = options.isOnline()
+            || (reason === 'timer' && await options.probeConnectivity?.() === true);
+        } catch (error) {
+          logWarn('Pi runtime network state probe failed', error);
+        }
+        if (disposed || !disabled || !retryable) return false;
+        if (!online) {
+          if (reason === 'timer') timerFailureCount += 1;
+          scheduleRetry();
+          return false;
+        }
+
+        if (reason !== 'timer') cancelRetryTimer();
+
         try {
           const result = await options.prepare();
           if (disposed) return false;

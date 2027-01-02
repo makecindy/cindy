@@ -112,13 +112,10 @@ export function registerCompleteSessionsTool(
         ...(item.inboxHandledAt !== undefined ? { inbox_handled_at: item.inboxHandledAt } : {}),
       }));
       if (!result.ok) {
-        if (result.errorCode === 'HOST_NOT_READY' && changed.length === 0 && !targetDeviceId) {
-          return errorPayload(
-            'HOST_NOT_READY',
-            `${BRAND_NAME} 本地数据库尚未就绪，请稍等几秒后重试。`,
-          );
-        }
-        return errorPayload(result.errorCode, result.message, {
+        const hint = result.errorCode === 'HOST_NOT_READY' && changed.length === 0 && !targetDeviceId
+          ? `${BRAND_NAME} 本地数据库尚未就绪，请稍等几秒后重试。`
+          : result.message;
+        return errorPayload(result.errorCode, hint, {
           partial: changed.length > 0 || result.errorCode === 'REMOTE_RESULT_UNKNOWN',
           changed,
           ...(result.failedSessionId && { failed_session_id: qualify(result.failedSessionId) }),

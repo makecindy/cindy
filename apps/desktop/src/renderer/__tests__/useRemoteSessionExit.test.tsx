@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { transferableAbortController } from 'node:util';
 
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -96,6 +97,7 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     ['device removed', '/cc-agent/first'],
     ['absent from snapshot', '/cc-agent/first'],
   ] as const)('keeps the correct destination when %s precedes the remaining bulk receipt', async (event, expected) => {
+    vi.stubGlobal('AbortController', transferableAbortController().constructor);
     const device = 'fixture-device';
     const order = ['first', 'active', 'other', 'neighbor'];
     const otherDevice = 'second-fixture-device';

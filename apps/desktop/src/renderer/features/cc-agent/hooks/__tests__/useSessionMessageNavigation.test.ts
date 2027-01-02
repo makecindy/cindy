@@ -23,13 +23,13 @@ function view() {
   return new HistoryViewController<HistoryChatMessage>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() });
 }
 
-async function readingSession() {
+async function readingSession(locateCloudMessage?: (clientId: string) => Promise<boolean>) {
   const location = { sessionId, section: view(), tail: view() };
   const locate = vi.spyOn(history, 'locateSessionHistoryHit').mockResolvedValue({ location });
   const error = vi.spyOn(toast, 'error').mockReturnValue('failed');
   const snapshot = { ...makerChatStore.getSnapshot(sessionId), messages: [target] };
   vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
-  const { result } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false));
+  const { result } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false, { locateCloudMessage }));
   await act(async () => { requestChatTaskFocus(sessionId, 'old', 'history-search'); });
   expect(result.current.readingLocation).toBe(location);
   return { result, location, locate, error, snapshot, consume: vi.fn() };
@@ -63,8 +63,86 @@ it.each([true, false])('only exits history after a failed load if the hit is now
   expect(consume).toHaveBeenCalledOnce();
 });
 
+function sectionWith(...rows: HistoryChatMessage[]) {
+  const section = new HistoryViewController<HistoryChatMessage>({
+    page: vi.fn(async () => ({
+      version: 1 as const, items: projectHistoryView(rows, false, true), nextCursor: null, hasMore: false,
+    })),
+    details: vi.fn(), expanded: vi.fn(),
+  });
+  return section.refresh().then(() => section);
+}
+
+const sectionRows: HistoryChatMessage[] = [
+  { id: 'stored-head', clientId: 'head', role: 'user', content: 'question', createdAt: new Date(1).toISOString() },
+  { id: 'stored-anchor', clientId: 'anchor', role: 'assistant', content: 'answer', createdAt: new Date(2).toISOString() },
+];
+
+async function followingSession() {
+  const session = await readingSession();
+  session.location.section = await sectionWith(...sectionRows);
+  return session;
+}
+
+it('joins the latest messages without focusing anything, so the reading position is not taken away', async () => {
+  const { result, location, error } = await followingSession();
+  vi.spyOn(history, 'extendSessionHistoryLocation').mockResolvedValue('connected');
+  const join = vi.spyOn(history, 'joinSessionHistoryTail').mockResolvedValue(true);
+  const order: string[] = [];
+  const focused = result.current.focusedMessageTarget;
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await result.current.loadFollowingMessages({
+      isCurrent: () => true,
+      beforeExit: () => order.push(result.current.readingLocation ? 'captured-in-section' : 'captured-late'),
+    });
+  });
+  expect(outcome).toBe('connected');
+  expect(join.mock.calls[0][1].clientId).toBe('head');
+  expect(order).toEqual(['captured-in-section']);
+  expect(result.current.readingLocation).toBeNull();
+  expect(result.current.focusedMessageTarget).toBe(focused);
+  expect(location.section.isActive()).toBe(false);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it.each(['unjoinable', 'unreadable'])('stays in the section without a toast when following messages are %s', async kind => {
+  const { result, location, error } = await followingSession();
+  const extend = vi.spyOn(history, 'extendSessionHistoryLocation').mockResolvedValue('connected');
+  vi.spyOn(history, 'joinSessionHistoryTail').mockResolvedValue(false);
+  if (kind === 'unreadable') extend.mockRejectedValue(new Error('offline'));
+  const beforeExit = vi.fn();
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await result.current.loadFollowingMessages({ isCurrent: () => true, beforeExit });
+  });
+  expect(outcome).toBe('failed');
+  expect(beforeExit).not.toHaveBeenCalled();
+  expect(result.current.readingLocation).toBe(location);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it('does not cancel a jump that is still loading and yields to a newer one', async () => {
+  const { result, location, locate } = await followingSession();
+  let release!: (value: 'extended') => void;
+  const extend = vi.spyOn(history, 'extendSessionHistoryLocation')
+    .mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  let pending!: Promise<unknown>;
+  locate.mockImplementation(() => new Promise(() => {}));
+  await act(async () => { requestChatTaskFocus(sessionId, 'still-loading', 'history-search'); });
+  await act(async () => {
+    pending = result.current.loadFollowingMessages({ isCurrent: () => true, beforeExit: vi.fn() });
+  });
+  expect(locate.mock.calls.at(-1)?.[5]()).toBe(true);
+  await act(async () => { requestChatTaskFocus(sessionId, 'newer', 'history-search'); });
+  expect(extend.mock.calls[0][2]()).toBe(false);
+  await act(async () => { release('extended'); });
+  expect(await pending).toBe('stale');
+  expect(result.current.readingLocation).toBe(location);
+});
+
 it('invalidates an earlier history lookup or continuation even on the direct path', async () => {
-  const { result, locate, location, consume } = await readingSession();
+  const { result, locate, location, consume } = await followingSession();
   const load = vi.spyOn(makerChatStore, 'loadAroundMessage');
   const extend = vi.spyOn(history, 'extendSessionHistoryLocation').mockResolvedValue('connected');
   await act(async () => {
@@ -74,10 +152,10 @@ it('invalidates an earlier history lookup or continuation even on the direct pat
   expect(locate.mock.calls.at(-1)?.[5]()).toBe(false);
   expect(result.current.focusedMessageTarget?.clientId).toBe(target.clientId);
   expect(result.current.readingLocation).toBeNull();
-  locate.mockResolvedValue({ location: { ...location, section: view() } });
+  locate.mockResolvedValue({ location: { ...location, section: await sectionWith(...sectionRows) } });
   await act(async () => { requestChatTaskFocus(sessionId, 'old', 'history-search'); });
   await act(async () => {
-    const resume = result.current.resumeTimeline({ ...target, clientId: 'anchor', createdAt: new Date(1).toISOString() });
+    const resume = result.current.loadFollowingMessages({ isCurrent: () => true, beforeExit: vi.fn() });
     result.current.jumpToSearchHit(jump, consume);
     await resume;
   });
@@ -298,4 +376,196 @@ it('falls back to locateCloudMessage for cloud-history search hits missing from 
   expect(result.current.focusedMessageTarget?.clientId).toBe('cloud-history:m-pruned-1');
   expect(toastErrorSpy).not.toHaveBeenCalled();
   expect(consume).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('restores the cloud question timeline only for a current rail jump (%s)', async current => {
+  let active = true;
+  const cloud = vi.fn(async () => {
+    active = current;
+    return true;
+  });
+  const { result, location, error } = await readingSession(cloud);
+  vi.spyOn(history, 'locateSessionNavTarget').mockResolvedValue(null);
+  await act(async () => {
+    expect(await result.current.locateNavRailTarget('cloud-history:q', () => active)).toBe(current);
+  });
+  expect(cloud).toHaveBeenCalledWith('cloud-history:q');
+  expect(result.current.readingLocation).toBe(current ? null : location);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['not-found', false],
+  ['error', false],
+  ['error', true],
+  ['loaded', true],
+] as const)('only exits the historical section on ordinary task focus once the target is ready (%s, available=%s)', async (outcome, available) => {
+  const { result, snapshot, location, error } = await readingSession();
+  snapshot.messages = [];
+  let release!: () => void;
+  vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockImplementation(
+    () => new Promise((resolve, reject) => {
+      release = () => {
+        if (outcome === 'loaded') {
+          resolve({ ...target, clientId: 'resolved' });
+          return;
+        }
+        if (available) snapshot.messages = [target];
+        if (outcome === 'error') reject(new Error('offline'));
+        else resolve(null);
+      };
+    }),
+  );
+  await act(async () => { requestChatTaskFocus(sessionId, target.clientId); });
+  expect(result.current.readingLocation).toBe(location);
+  expect(location.section.isActive()).toBe(true);
+  await act(async () => { release(); });
+  expect(result.current.readingLocation).toBe(available ? null : location);
+  expect(location.section.isActive()).toBe(!available);
+  expect(result.current.focusedMessageTarget?.clientId).toBe(
+    outcome === 'loaded' ? 'resolved' : available ? target.clientId : 'old',
+  );
+  expect(error).toHaveBeenCalledTimes(available ? 0 : 1);
+});
+
+it('cold-loads an off-page pending ask source target and exits detached reading for tail targets', async () => {
+  const askSessionId = 'ask-source-cold-session';
+  const oldUser: HistoryChatMessage = {
+    id: 'row-u-old',
+    clientId: 'client-u-old',
+    role: 'user',
+    content: 'Please draft the announcement',
+    createdAt: new Date(1_000).toISOString(),
+  };
+  const oldDraft: HistoryChatMessage = {
+    id: 'row-asst-old',
+    clientId: 'client-asst-old',
+    role: 'assistant',
+    content: 'Final draft ready for review.',
+    createdAt: new Date(2_000).toISOString(),
+  };
+  const oldAskSuccessor: HistoryChatMessage = {
+    id: 'row-after-old',
+    clientId: 'client-after-old',
+    role: 'user',
+    content: 'Another topic',
+    createdAt: new Date(4_000).toISOString(),
+  };
+  const tailMsg: HistoryChatMessage = {
+    id: 'row-tail-latest',
+    clientId: 'client-tail-latest',
+    role: 'assistant',
+    content: 'Latest reply',
+    createdAt: new Date(20_000).toISOString(),
+  };
+
+  const tail = new HistoryViewController<HistoryChatMessage>({
+    page: async (before) => {
+      if (before === oldAskSuccessor.id) {
+        return {
+          version: 1,
+          items: projectHistoryView([oldUser, oldDraft], false, true),
+          nextCursor: null,
+          hasMore: false,
+        };
+      }
+      return {
+        version: 1,
+        items: projectHistoryView([tailMsg], false, true),
+        nextCursor: 'cursor-older',
+        hasMore: true,
+      };
+    },
+    details: vi.fn(),
+    expanded: vi.fn(),
+  });
+  await tail.refresh();
+
+  vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+  vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue({
+    ...makerChatStore.getSnapshot(askSessionId),
+    messages: [oldDraft, tailMsg],
+  });
+  const aroundSpy = vi.spyOn(transport, 'aroundMessagesByClientIdFor').mockImplementation(async (_sid, cid) => {
+    if (cid === 'client-ask-old') {
+      return [
+        { ...oldUser, sessionId: askSessionId, agentMeta: null, toolUseId: null },
+        { ...oldDraft, sessionId: askSessionId, agentMeta: null, toolUseId: null },
+        {
+          id: 'row-subagent-internal',
+          clientId: 'client-subagent-internal',
+          sessionId: askSessionId,
+          role: 'assistant',
+          content: 'Subagent scratchpad',
+          createdAt: new Date(2_500).toISOString(),
+          agentMeta: { parentUuid: 'toolu_01SubagentTest' },
+          toolUseId: null,
+        },
+        {
+          id: 'row-empty-asst',
+          clientId: 'client-empty-asst',
+          sessionId: askSessionId,
+          role: 'assistant',
+          content: '',
+          createdAt: new Date(2_800).toISOString(),
+          agentMeta: null,
+          toolUseId: null,
+        },
+        {
+          id: 'row-ask-old',
+          clientId: 'client-ask-old',
+          sessionId: askSessionId,
+          role: 'ask_user',
+          content: {
+            status: 'pending',
+            requestId: 'req-old-1',
+            questions: [{ id: 'q1', question: 'How should I send the draft?' }],
+          },
+          createdAt: new Date(3_000).toISOString(),
+          agentMeta: null,
+          toolUseId: null,
+        },
+      ];
+    }
+    if (cid === oldDraft.clientId) {
+      return [
+        { ...oldUser, sessionId: askSessionId, agentMeta: null, toolUseId: null },
+        { ...oldDraft, sessionId: askSessionId, agentMeta: null, toolUseId: null },
+        { ...oldAskSuccessor, sessionId: askSessionId, agentMeta: null, toolUseId: null },
+      ];
+    }
+    return [];
+  });
+  const toastErrorSpy = vi.spyOn(toast, 'error').mockReturnValue('toast-id');
+
+  const { result } = renderHook(() => useSessionMessageNavigation(askSessionId, null, undefined, false));
+
+  await act(async () => {
+    result.current.locateFocusMessage('client-ask-old', {
+      resolveAskAnchor: {
+        persistId: 'client-ask-old',
+        requestId: 'req-old-1',
+        questions: [{ id: 'q1', question: 'How should I send the draft?' }],
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(aroundSpy).toHaveBeenCalledWith(askSessionId, 'client-ask-old', { radius: 20 });
+  expect(aroundSpy).toHaveBeenCalledWith(askSessionId, oldDraft.clientId, { radius: 8 });
+  expect(result.current.readingLocation?.section).toBeDefined();
+  expect(result.current.focusedMessageTarget?.clientId).toBe(oldDraft.clientId);
+  expect(toastErrorSpy).not.toHaveBeenCalled();
+
+  const openedSection = result.current.readingLocation!.section;
+  await act(async () => {
+    result.current.locateFocusMessage(tailMsg.clientId);
+  });
+
+  expect(result.current.readingLocation).toBeNull();
+  expect(openedSection.isActive()).toBe(false);
+  expect(result.current.focusedMessageTarget?.clientId).toBe(tailMsg.clientId);
 });

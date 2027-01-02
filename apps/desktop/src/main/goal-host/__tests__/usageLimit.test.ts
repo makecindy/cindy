@@ -161,6 +161,21 @@ describe('classifyTurnUsageLimit (Codex structured tag)', () => {
     ).toBe(true);
     expect(classifyTurnOverload({ reason: 'acp-overloaded', message: 'upstream text' })).toBe(true);
     expect(classifyTurnOverload({ reason: 'acp-usage-limit', message: 'upstream text' })).toBe(false);
+    expect(classifyTurnUsageLimit({ reason: 'acp-policy-refusal', message: 'Policy refused: quota exceeded and rate limit reached' })).toBe(false);
+    expect(classifyTurnOverload({ reason: 'acp-policy-refusal', message: 'Policy refused: currently overloaded_error at capacity' })).toBe(false);
+    expect(readTurnUsageResetAt({ reason: 'acp-policy-refusal', message: 'Policy refused: usage limit reached. Try again in ~12 min.' })).toBeNull();
+  });
+
+  it('excludes acp-action-required even when plugin prose mentions overload, quota, or reset timing', () => {
+    const now = Date.parse('2026-01-24T10:00:00.000Z');
+    const failure = {
+      reason: 'acp-action-required',
+      errorStatus: 529,
+      message: 'HTTP 529 overloaded_error. Usage limit reached, quota exceeded, credit balance too low. Try again in ~12 min.',
+    };
+    expect(classifyTurnUsageLimit(failure)).toBe(false);
+    expect(classifyTurnOverload(failure)).toBe(false);
+    expect(readTurnUsageResetAt(failure, now)).toBeNull();
   });
 });
 

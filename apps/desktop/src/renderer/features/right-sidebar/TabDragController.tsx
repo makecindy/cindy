@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import { resolveSessionDragPreviewPalette } from '@/features/cc-agent/splitGroupDnd';
+import { acquireDragSurface } from '@/lib/dragSurfaceLock';
 import { moveTabToGroup } from './moveTab';
 import { TAB_GROUP_IDS, type TabGroupId } from './tabGroups';
 
@@ -134,6 +135,10 @@ export function TabDragController({
 }: TabDragControllerProps): ReactNode {
   const [drag, setDrag] = useState<DragRenderState | null>(null);
   const activeRef = useRef(false);
+  const activePointerIdRef = useRef<number | undefined>(undefined);
+  const pendingCancelRef = useRef<(() => void) | null>(null);
+  const pendingPointerIdRef = useRef<number | undefined>(undefined);
+  const swallowCleanupRef = useRef<(() => void) | null>(null);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -157,12 +162,14 @@ export function TabDragController({
       label: string,
       x: number,
       y: number,
+      activePointerId?: number,
     ) => {
       const zones = collectZones(sourceGroup);
       const canPopOut = Boolean(onPopOutRef.current);
       if (zones.length === 0 && !canPopOut) return false;
       cancelActiveSortable();
       activeRef.current = true;
+      activePointerIdRef.current = activePointerId;
       let current: TabDropZone | null = null;
       let outside = false;
       let lastScreen = { x: 0, y: 0 };
@@ -173,16 +180,41 @@ export function TabDragController({
       if (previewApi?.beginDragPreview && palette) {
         void previewApi.beginDragPreview(label, palette).catch(() => undefined);
       }
-      document.body.classList.add('resizing-pane');
-      const prevUserSelect = document.body.style.userSelect;
-      const prevPointerEvents = document.body.style.pointerEvents;
-      const prevCursor = document.documentElement.style.cursor;
-      document.body.style.userSelect = 'none';
-      document.body.style.pointerEvents = 'none';
-      document.documentElement.style.cursor = 'grabbing';
+      const dragSurface = acquireDragSurface();
       window.getSelection()?.removeAllRanges();
 
+      const isForeignPointer = (e: PointerEvent) =>
+        activePointerId !== undefined &&
+        typeof e.pointerId === 'number' &&
+        e.pointerId !== activePointerId;
+
+      const armClickSwallow = () => {
+        swallowCleanupRef.current?.();
+        let cleared = false;
+        let timerId: number | undefined;
+        const clear = () => {
+          if (cleared) return;
+          cleared = true;
+          if (timerId !== undefined) window.clearTimeout(timerId);
+          window.removeEventListener('click', swallow, { capture: true } as EventListenerOptions);
+          if (swallowCleanupRef.current === clear) swallowCleanupRef.current = null;
+        };
+        const swallow = (ce: MouseEvent) => {
+          ce.preventDefault();
+          ce.stopPropagation();
+          clear();
+        };
+        swallowCleanupRef.current = clear;
+        window.addEventListener('click', swallow, { capture: true, once: true });
+        timerId = window.setTimeout(clear, 100);
+      };
+
       const onMove = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        if (typeof e.buttons === 'number' && e.buttons === 0) {
+          finish({ commit: false, suppressClick: false });
+          return;
+        }
         moveGhost(e.clientX, e.clientY);
         lastScreen = { x: e.screenX, y: e.screenY };
         const nextOutside =
@@ -195,16 +227,18 @@ export function TabDragController({
           setDrag({ label, zone: next, outside: nextOutside });
         }
       };
-      const finish = (commit: boolean) => {
+      let finished = false;
+      const finish = (opts: { commit: boolean; suppressClick: boolean }) => {
+        if (finished) return;
+        finished = true;
         activeRef.current = false;
+        activePointerIdRef.current = undefined;
         setDrag(null);
-        document.body.classList.remove('resizing-pane');
-        document.body.style.userSelect = prevUserSelect;
-        document.body.style.pointerEvents = prevPointerEvents;
-        document.documentElement.style.cursor = prevCursor;
+        dragSurface.release();
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
-        document.removeEventListener('pointercancel', onCancel);
+        document.removeEventListener('pointercancel', onPointerCancel);
+        document.removeEventListener('visibilitychange', onHidden);
         window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
         cleanupRef.current = null;
@@ -212,23 +246,17 @@ export function TabDragController({
           previewApi?.endDragPreview?.();
         } catch {
         }
-        if (commit && outside) {
+        if (opts.commit && outside) {
           onPopOutRef.current?.(tabId, lastScreen);
-        } else if (commit && current) {
+        } else if (opts.commit && current) {
           moveTabToGroup(tabId, current.group, sessionIdRef.current);
         }
-        const swallow = (ce: MouseEvent) => {
-          ce.preventDefault();
-          ce.stopPropagation();
-        };
-        window.addEventListener('click', swallow, { capture: true, once: true });
-        window.setTimeout(
-          () =>
-            window.removeEventListener('click', swallow, { capture: true } as EventListenerOptions),
-          100,
-        );
+        if (opts.suppressClick) {
+          armClickSwallow();
+        }
       };
       const onUp = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
         lastScreen = { x: e.screenX, y: e.screenY };
         if (canPopOut) {
           outside = isPointerOutsideWindow(
@@ -238,23 +266,46 @@ export function TabDragController({
             window.innerHeight,
           );
         }
-        finish(true);
+        finish({ commit: true, suppressClick: true });
       };
-      const onCancel = () => finish(false);
+      const onPointerCancel = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        finish({ commit: false, suppressClick: false });
+      };
+      const onCancel = () => finish({ commit: false, suppressClick: false });
+      const onHidden = () => {
+        if (document.visibilityState === 'hidden') finish({ commit: false, suppressClick: false });
+      };
       const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') finish(false);
+        if (e.key === 'Escape') finish({ commit: false, suppressClick: false });
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
-      document.addEventListener('pointercancel', onCancel);
+      document.addEventListener('pointercancel', onPointerCancel);
+      document.addEventListener('visibilitychange', onHidden);
       window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
-      cleanupRef.current = () => finish(false);
+      cleanupRef.current = () => finish({ commit: false, suppressClick: false });
       return true;
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (activeRef.current) cleanupRef.current?.();
+      const downPointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
+      if (pendingCancelRef.current !== null) {
+        const pendingPointerId = pendingPointerIdRef.current;
+        if (
+          pendingPointerId !== undefined &&
+          downPointerId !== undefined &&
+          downPointerId !== pendingPointerId
+        ) {
+          return;
+        }
+      }
+      if (activeRef.current) {
+        const activePointerId = activePointerIdRef.current;
+        if (activePointerId !== undefined && downPointerId !== undefined && downPointerId !== activePointerId) return;
+        cleanupRef.current?.();
+      }
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       const pill = target?.closest<HTMLElement>('[data-tab-pill]');
@@ -265,10 +316,20 @@ export function TabDragController({
         return;
       const tabId = pill.getAttribute('data-tab-pill');
       if (!tabId) return;
+      pendingCancelRef.current?.();
       const stripRect = strip.getBoundingClientRect();
       const label = pill.textContent?.trim() ?? '';
+      const pointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
+
+      const isForeignPendingPointer = (pe: PointerEvent) =>
+        pointerId !== undefined && typeof pe.pointerId === 'number' && pe.pointerId !== pointerId;
 
       const onMove = (me: PointerEvent) => {
+        if (isForeignPendingPointer(me)) return;
+        if (typeof me.buttons === 'number' && me.buttons === 0) {
+          stop();
+          return;
+        }
         const outside =
           me.clientY < stripRect.top - LEAVE_STRIP_MARGIN_PX ||
           me.clientY > stripRect.bottom + LEAVE_STRIP_MARGIN_PX ||
@@ -276,22 +337,44 @@ export function TabDragController({
           me.clientX > stripRect.right + LEAVE_STRIP_MARGIN_PX;
         if (!outside) return;
         stop();
-        takeOver(tabId, sourceGroup as TabGroupId, label, me.clientX, me.clientY);
+        takeOver(tabId, sourceGroup as TabGroupId, label, me.clientX, me.clientY, pointerId);
+      };
+      const onPendingEnd = (pe: PointerEvent) => {
+        if (isForeignPendingPointer(pe)) return;
+        stop();
+      };
+      const onPendingHidden = () => {
+        if (document.visibilityState === 'hidden') stop();
       };
       const stop = () => {
+        if (pendingCancelRef.current === stop) {
+          pendingCancelRef.current = null;
+          pendingPointerIdRef.current = undefined;
+        }
         document.removeEventListener('pointermove', onMove);
-        document.removeEventListener('pointerup', stop);
-        document.removeEventListener('pointercancel', stop);
+        document.removeEventListener('pointerup', onPendingEnd);
+        document.removeEventListener('pointercancel', onPendingEnd);
+        document.removeEventListener('visibilitychange', onPendingHidden);
+        window.removeEventListener('blur', stop);
       };
+      pendingCancelRef.current = stop;
+      pendingPointerIdRef.current = pointerId;
       document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', stop);
-      document.addEventListener('pointercancel', stop);
+      document.addEventListener('pointerup', onPendingEnd);
+      document.addEventListener('pointercancel', onPendingEnd);
+      document.addEventListener('visibilitychange', onPendingHidden);
+      window.addEventListener('blur', stop);
     };
 
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => {
+      pendingCancelRef.current?.();
+      pendingCancelRef.current = null;
+      pendingPointerIdRef.current = undefined;
       document.removeEventListener('pointerdown', onPointerDown, true);
       cleanupRef.current?.();
+      swallowCleanupRef.current?.();
+      swallowCleanupRef.current = null;
     };
   }, [enabled]);
 

@@ -1,9 +1,11 @@
 import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
+import { fastModeToStorage } from '@cindy/maker-shared';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
   chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
-  isReadOnlyProjectGroupLane, type ChatLaneAccess,
+  isReadOnlyLaneEngineUnsupported, isReadOnlyProjectGroupLane, READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE,
+  type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
 import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
@@ -24,12 +26,8 @@ export type EnsureBotGroupLaneResult =
   | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL' | 'READ_ONLY_ENGINE_UNSUPPORTED' | 'EFFORT_UNSUPPORTED'; message: string };
 
 const READ_ONLY_ENGINE_UNSUPPORTED = {
-  ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED', message: 'Read-only project access requires a supported local engine',
+  ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED', message: READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE,
 } as const;
-
-function readOnlyLaneEngineUnsupported(routeKey: string, route: { agentKind: string | null; agentDeviceId?: string | null }): boolean {
-  return isReadOnlyProjectGroupLane(routeKey) && (route.agentKind === 'acp' || !!route.agentDeviceId);
-}
 
 export interface BotGroupLaneInput {
   botId: string;
@@ -110,7 +108,7 @@ export async function ensureBotGroupLane(
   let loadedForExisting = false;
   const loadProfileRoute = async (forExisting = false): Promise<
     | { ok: true; config: Record<string, unknown>; primaryRoute: BotModelRoute }
-    | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string }
+    | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL' | 'READ_ONLY_ENGINE_UNSUPPORTED'; message: string }
   > => {
     if (loadedConfig && loadedPrimaryRoute && (forExisting || !loadedForExisting)) {
       return { ok: true, config: loadedConfig, primaryRoute: loadedPrimaryRoute };
@@ -129,15 +127,14 @@ export async function ensureBotGroupLane(
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = overrideRoute
-      ? (overrideRoute.modelGroup
-          ? (await ports.readPrimaryRoute({ ...config, modelChainOverride: [overrideRoute] }, undefined, {
-              localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting && !overrideEffortChosen,
-            })) ?? overrideRoute
-          : overrideRoute)
+    const primaryRoute = overrideRoute && !overrideRoute.modelGroup
+      ? overrideRoute
       : await ports.readPrimaryRoute(config, undefined, {
-          localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
+          localOnly: isReadOnlyProjectGroupLane(routeKey),
+          ignoreSavedEffort: forExisting && !overrideEffortChosen,
+          ...(overrideRoute ? { override: overrideRoute } : {}),
         });
+    if (!primaryRoute && isReadOnlyProjectGroupLane(routeKey)) return READ_ONLY_ENGINE_UNSUPPORTED;
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     loadedConfig = config;
     loadedPrimaryRoute = primaryRoute;
@@ -147,50 +144,53 @@ export async function ensureBotGroupLane(
 
   let modelChanged = false;
   if (existing && overrideRoute) {
-    const resolvedOverride = overrideRoute.modelGroup
-      ? ((await loadProfileRoute(true)).ok ? loadedPrimaryRoute ?? overrideRoute : overrideRoute)
-      : overrideRoute;
+    const loaded = overrideRoute.modelGroup ? await loadProfileRoute(true) : null;
     owner.assertCurrent();
+    if (loaded && !loaded.ok) return loaded;
+    const resolvedOverride = loaded ? loaded.primaryRoute : overrideRoute;
     modelChanged = (
       existing.model !== resolvedOverride.model
       || existing.agentKind !== botSessionAgentKind(resolvedOverride)
       || (existing.agentDeviceId ?? null) !== (resolvedOverride.agentDeviceId ?? null)
       || (resolvedOverride.providerId !== null && existing.providerId !== resolvedOverride.providerId)
       || (overrideEffortChosen && (!resolvedOverride.modelGroup || !!resolvedOverride.effort) && existing.effort !== resolvedOverride.effort)
-      || existing.fastMode !== Boolean(resolvedOverride.fastMode)
+      || (existing.agentKind !== 'acp' && fastModeToStorage(existing.fastMode) !== fastModeToStorage(resolvedOverride.fastMode))
     );
   } else if (existing && input.modelRoute === null) {
     const loaded = await loadProfileRoute(true);
     owner.assertCurrent();
-    if (loaded.ok) {
-      const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-      modelChanged = (
-        existing.model !== expected.model
-        || existing.agentKind !== expected.agentKind
-        || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
-        || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
-        || (expected.effort !== undefined && existing.effort !== expected.effort)
-        || existing.fastMode !== Boolean(expected.fastMode)
-      );
-    }
+    if (!loaded.ok) return loaded;
+    const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
+    modelChanged = (
+      existing.model !== expected.model
+      || existing.agentKind !== expected.agentKind
+      || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
+      || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
+      || (expected.effort !== undefined && existing.effort !== expected.effort)
+      || (existing.agentKind !== 'acp' && fastModeToStorage(existing.fastMode) !== fastModeToStorage(expected.fastMode))
+    );
   }
-  if (existing && !overrideRoute && !modelChanged && readOnlyLaneEngineUnsupported(routeKey, existing)) {
+  const readOnlyLane = isReadOnlyProjectGroupLane(routeKey);
+  if (existing && !overrideRoute && !modelChanged && isReadOnlyLaneEngineUnsupported(routeKey, existing)) {
     const loaded = await loadProfileRoute(true);
     owner.assertCurrent();
-    if (loaded.ok && loaded.primaryRoute.modelGroup) {
+    if (!loaded.ok) return loaded;
+    if (loaded.primaryRoute.modelGroup) {
       const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-      modelChanged = !readOnlyLaneEngineUnsupported(routeKey, expected);
+      modelChanged = !isReadOnlyLaneEngineUnsupported(routeKey, expected);
     }
   }
   const moves = !!existing && (chatDir
     ? existing.workingDir !== chatDir || priorProject !== wantedProject || modelChanged
     : (!input.plan && (priorProject !== wantedProject || legacyHome)) || modelChanged);
   if (existing && !moves) {
-    if (readOnlyLaneEngineUnsupported(routeKey, existing)) {
+    if (readOnlyLane) {
       const loaded = await loadProfileRoute(true);
       owner.assertCurrent();
       if (!loaded.ok) return loaded;
-      if (readOnlyLaneEngineUnsupported(routeKey, botSessionRouteFields(loaded.config, loaded.primaryRoute))) return READ_ONLY_ENGINE_UNSUPPORTED;
+      if (isReadOnlyLaneEngineUnsupported(routeKey, botSessionRouteFields(loaded.config, loaded.primaryRoute))) {
+        return READ_ONLY_ENGINE_UNSUPPORTED;
+      }
     }
     await ports.syncLanePermission(existing.sessionId);
     owner.assertCurrent();
@@ -200,7 +200,7 @@ export async function ensureBotGroupLane(
   owner.assertCurrent();
   if (!loaded.ok) return loaded;
   const routeFields = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-  if (readOnlyLaneEngineUnsupported(routeKey, routeFields)) return READ_ONLY_ENGINE_UNSUPPORTED;
+  if (isReadOnlyLaneEngineUnsupported(routeKey, routeFields)) return READ_ONLY_ENGINE_UNSUPPORTED;
   routeFields.permissionMode = effectiveBotLanePermissionMode(routeFields.permissionMode, 'group', routeKey);
   const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
   const now = Date.now();

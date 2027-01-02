@@ -18,13 +18,18 @@ import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import {
+  candidateReservePercent,
+  isBelowReserveInTrace,
+  isLimitedInTrace,
   pickModelGroupCandidate,
+  quotaBelowReserve,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
 } from './pick.js';
 import type { ModelGroupResolveLimits } from './resolver.js';
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupStartRoute } from './sessionStart.js';
+import { createModelGroupRetryFilter, type ModelGroupStartFailure } from './startRetry.js';
 
 export interface BoundScheduleTargetSnapshot {
   source?: string | null;
@@ -56,6 +61,13 @@ export interface BoundScheduleModelGroupRequest {
   localOnly: boolean;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  retry?: BoundScheduleModelGroupRetry;
+}
+
+export interface BoundScheduleModelGroupRetry extends ModelGroupStartFailure {
+  failed: ModelGroupStartRoute;
+  attemptedKeys: ReadonlySet<string>;
+  builtinOnly?: boolean;
 }
 
 export type BoundScheduleModelGroupResolution =
@@ -89,11 +101,6 @@ function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgen
   if (value === 'cc' || value === 'claude-code') return 'cc';
   if (value === 'codex' || value === 'pi' || value === 'acp') return value;
   return null;
-}
-
-function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
-  if (!traceEntry) return false;
-  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
 }
 
 export async function resolveBoundScheduleModelGroup(
@@ -161,7 +168,7 @@ export async function resolveBoundScheduleModelGroup(
     && Number.isFinite(request.target.lastTurnEndedAt)
     && request.target.lastTurnEndedAt > 0;
 
-  if (hasActiveScheduledBaseline && hasRunNativeThread && currentDbAgentKind && request.target.providerId && request.target.model) {
+  if (!request.retry && hasActiveScheduledBaseline && hasRunNativeThread && currentDbAgentKind && request.target.providerId && request.target.model) {
     const augmented = !location && !sshHostId && ports.augmentFailoverRoute
       ? ports.augmentFailoverRoute(targetRoute.route, config)
       : { route: targetRoute.route, failoverCovers: undefined };
@@ -232,7 +239,9 @@ export async function resolveBoundScheduleModelGroup(
         const fact = facts[idx];
         const traceEntry = fullPick.trace[idx];
         const cooling = typeof fact?.coolingUntilMs === 'number' && fact.coolingUntilMs > now;
-        if (!fact || fact.available !== true || isLimitedInTrace(traceEntry) || cooling) continue;
+        const belowReserve = isBelowReserveInTrace(traceEntry)
+          || quotaBelowReserve(fact?.windows, fact?.inner, candidateReservePercent(constrainedRoute, candidate), now).hit;
+        if (!fact || fact.available !== true || isLimitedInTrace(traceEntry) || belowReserve || cooling) continue;
         const cacheTtlMs = promptCacheTtlMsForProvider({
           type: fact.providerType ?? null,
           id: candidate.providerId,
@@ -260,6 +269,15 @@ export async function resolveBoundScheduleModelGroup(
     }
   }
 
+  const { retry } = request;
+  const retryFilter = retry ? createModelGroupRetryFilter(retry.failed, retry.attemptedKeys, retry) : undefined;
+  const retryCandidate: ModelGroupResolveLimits['autoSwitchCandidate'] = retryFilter
+    && (candidate => retryFilter(candidate) && !(retry?.builtinOnly && candidate.agentKind === 'acp'));
+  const limits: ModelGroupResolveLimits = {
+    ...(ports.sourceStatus && !sshHostId ? { excludeCandidate }
+      : sshBuiltinAgent ? { acceptLocalModel: (_view, agent) => agent === sshBuiltinAgent } : {}),
+    ...(retryCandidate ? { autoSwitchCandidate: retryCandidate } : {}),
+  };
   const result = await ports.resolve(
     {
       selection,
@@ -267,8 +285,7 @@ export async function resolveBoundScheduleModelGroup(
       ...(location ? { location } : {}),
       ...(sshHostId ? { sshHostId } : {}),
     },
-    ports.sourceStatus && !sshHostId ? { excludeCandidate }
-      : sshBuiltinAgent ? { acceptLocalModel: (_view, agent) => agent === sshBuiltinAgent } : undefined,
+    Object.keys(limits).length > 0 ? limits : undefined,
   );
   if (result.outcome === 'missing') {
     return { kind: 'missing' };

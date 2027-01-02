@@ -4,12 +4,17 @@ import type { BotModelRoute } from './botModelChain.js';
 export const MCP_TRANSPORTS = ['http', 'sse'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
+export function hasAuthorizationHeader(headers: Record<string, string> = {}): boolean {
+  return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
+}
+
 export interface CustomMcpConfig {
   id: string;
   name: string;
   transport: McpTransport;
   url: string;
   headers: Record<string, string>;
+  headersUnreadable?: boolean;
 }
 
 export interface CustomMcpListContext {
@@ -22,6 +27,8 @@ export interface CustomMcpInitializeIssue {
   category: 'oauth' | 'unauthorized' | 'server' | 'network';
   httpStatus?: number;
 }
+
+export type CustomMcpOAuthState = 'available' | 'connected' | 'needs_relogin';
 
 export interface CustomMcpListEntry extends CustomMcpConfig {
   initializeIssue?: CustomMcpInitializeIssue;

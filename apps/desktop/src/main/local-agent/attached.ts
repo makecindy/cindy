@@ -17,13 +17,17 @@ export function serveLocalAgentWindow(
     current: () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner &&
       main() === original && !original.isDestroyed() && isTrustedAppRendererWindow(original) &&
       original.webContents === contents && !contents.isDestroyed() && contents.mainFrame === frame && !frame.detached,
-    confirm: confirmLocalAgent,
+    confirm: (copy, signal, register) => confirmLocalAgent(copy, signal, register, { focusWindow: true }),
     changed: () => contents.send('local-agent:connections-changed'),
   });
 }
 
 export function hostLocalAgentControl(entries: readonly HostIpcEntry[]) {
   return localAgentRegistration(entries, true).control!;
+}
+
+export function hostLocalAgentControls(entries: readonly HostIpcEntry[]) {
+  return localAgentRegistration(entries, true).controls;
 }
 
 export function superviseLocalAgentWindow(input: {

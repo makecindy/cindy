@@ -52,6 +52,16 @@ describe('Cindy device roster', () => {
     expect(options[2].unread).toBe(false);
   });
 
+  it('counts main chat and topic replies of each computer', () => {
+    const options = cindyDeviceOptions([local], [
+      remote('a', { lastReplyAt: 2, readAt: 1, hostReadAt: 1, unreadCount: 2, topicUnreadCount: 4 }),
+      remote('b', { lastReplyAt: 1, readAt: 1, hostReadAt: 1, unreadCount: 0, topicUnreadCount: 3 }),
+      remote('c', { lastReplyAt: 2, readAt: 1 }),
+    ], [], {}, 'Local');
+    expect(options.slice(1).map(option => [option.unread, option.unreadCount]))
+      .toEqual([[true, 6], [true, 3], [true, undefined]]);
+  });
+
   it('does not append internal IDs because another non-selectable device has the same name', () => {
     const deviceId = 'dev-dev-3b2cd2a6aacf5d709d5c522cfcf432cd8536c74b45b3b243b5f3972b';
     const options = cindyDeviceOptions([local], [remote(deviceId, { deviceName: 'MagicLizi' })], [

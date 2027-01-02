@@ -128,7 +128,8 @@ export function createRevokedPeerPresenceGate(deps: {
       peer.name = device.name;
       const wasAvailable = peer.available;
       peer.available = true;
-      if (!wasAvailable || (directoryRevision === undefined && (!previous || previous.metadata === metadata))) {
+      const retryStalled = peer.pending && peer.token === undefined && peer.timer === undefined;
+      if (!wasAvailable || retryStalled || (directoryRevision === undefined && (!previous || previous.metadata === metadata))) {
         request(id, peer);
       }
     },

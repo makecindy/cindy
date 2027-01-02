@@ -1,6 +1,6 @@
 import { lstatSync } from 'node:fs';
 import type { WorktreeMeta } from './types';
-import { formatDirectoryIdentity } from './resourceSafety';
+import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafety';
 import { isIpcError } from '../../shared/ipc-errors';
 import { createLogger } from '../logger';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../../shared/worktreeRecycle';
@@ -76,6 +76,19 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
   const candidate = (await listRecycleRecords()).find((record) => record.id === input!.id);
   if (!candidate) throwIpcError('NOT_FOUND', 'Worktree recycle request not found');
   const key = await physicalWorktreeKey(candidate.meta.path);
+  let expectedDirectoryIdentity: string | undefined;
+  if (assertCurrent && candidate.directoryIdentity) {
+    assertCurrent();
+    const initialStat = lstatSync(candidate.meta.path, { bigint: true, throwIfNoEntry: false });
+    if (!initialStat?.isDirectory()) throwIpcError('PRECONDITION_FAILED', 'Worktree directory changed');
+    const liveIdentity = formatDirectoryIdentity(initialStat);
+    if (liveIdentity !== candidate.directoryIdentity) {
+      if (process.platform === 'win32' || !(await isSameDirectoryIdentity(candidate.directoryIdentity, liveIdentity, candidate.meta.baseRepo))) {
+        throwIpcError('PRECONDITION_FAILED', 'Worktree directory changed');
+      }
+    }
+    expectedDirectoryIdentity = liveIdentity;
+  }
   const check = () => {
     assertCurrent?.();
     if (journalRoot) {
@@ -83,9 +96,9 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
       if (!journal?.isDirectory() || !now?.isDirectory() || journal.dev !== now.dev || journal.ino !== now.ino)
         throwIpcError('PRECONDITION_FAILED', 'Recycle journal directory changed');
     }
-    if (assertCurrent && candidate.directoryIdentity) {
+    if (expectedDirectoryIdentity) {
       const stat = lstatSync(candidate.meta.path, { bigint: true, throwIfNoEntry: false });
-      if (!stat?.isDirectory() || formatDirectoryIdentity(stat) !== candidate.directoryIdentity)
+      if (!stat?.isDirectory() || formatDirectoryIdentity(stat) !== expectedDirectoryIdentity)
         throwIpcError('PRECONDITION_FAILED', 'Worktree directory changed');
     }
   };
@@ -101,6 +114,9 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
     if (scope && registry && input.action === 'retry') {
       await scope.prepareRetry(record, registry);
       check();
+    }
+    if (expectedDirectoryIdentity && record.directoryIdentity !== expectedDirectoryIdentity) {
+      record.directoryIdentity = expectedDirectoryIdentity;
     }
     record.retryPolicy = { state: input!.action === 'keep' ? 'kept' : 'retrying', failures: 0, failedWorkMs: 0 };
     record.reason = input!.action === 'keep' ? 'user-kept' : undefined;

@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { findAskQuestionContextTarget, type AskQuestion } from '@cindy/maker-shared/interaction';
+import { historyViewEndMs, historyViewLeaves } from '@cindy/maker-shared/message-window';
 import type { ConversationSearchJump } from '../../../../shared/conversationSearchJump';
+import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionBubble';
 import { hasChatTaskFocusTarget, subscribeChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { createLogger } from '@/lib/logger';
-import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
+import {
+  getRemoteHistoryView,
+  makerChatStore,
+  mapServerMessages,
+  type ChatMessage,
+  type HistoryChatMessage,
+} from '@/lib/makerChatStore';
+import { aroundMessagesByClientIdFor } from '@/lib/makerTransport';
+import type { FollowingMessagesRequest, FollowingMessagesResult } from '@/components/chat/useFollowingMessages';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { toast } from '@/lib/toast';
 import {
   extendSessionHistoryLocation,
+  joinSessionHistoryTail,
   locateSessionHistoryHit,
   locateSessionNavTarget,
   type SessionHistoryLocation,
@@ -22,6 +34,32 @@ export function cancelPendingHistorySearch(sessionId: string): void {
   for (const listener of [...listeners]) {
     listener();
   }
+}
+
+export interface AskSourceAnchorLookup {
+  persistId?: string;
+  requestId?: string;
+  questions?: readonly AskQuestion[];
+}
+
+function historySnapshotContainsMessage(
+  snapshot: ReturnType<NonNullable<ReturnType<typeof getRemoteHistoryView>>['getSnapshot']>,
+  predicate: (row: HistoryChatMessage) => boolean,
+): boolean {
+  if (!snapshot.ready) return false;
+  if (
+    historyViewLeaves(snapshot.items).some(
+      (item) => item.type === 'messages' && item.messages.some(predicate),
+    )
+  ) {
+    return true;
+  }
+  for (const [key, detail] of snapshot.details.entries()) {
+    if (snapshot.expanded.has(key) && detail.messages.some(predicate)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function useSessionMessageNavigation(
@@ -92,6 +130,14 @@ export function useSessionMessageNavigation(
           current,
         );
         if (!current()) return false;
+        if (!result && clientId.startsWith('cloud-history:') && locateCloudMessage) {
+          const found = await locateCloudMessage(clientId);
+          if (!current()) return false;
+          if (found) {
+            changeReadingLocation(null);
+            return true;
+          }
+        }
         if (!result) {
           toast.error(t('ccAgent.search.jumpFailed'));
           return false;
@@ -106,25 +152,46 @@ export function useSessionMessageNavigation(
         return false;
       }
     },
-    [sessionId, searchBoundary, changeReadingLocation, t],
+    [sessionId, searchBoundary, changeReadingLocation, locateCloudMessage, t],
   );
-  const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
+  const resumeTimeline = useCallback(async () => {
     const reading = readingRef.current;
     if (!reading) return;
-    const generation = ++searchGeneration.current;
-    const current = () => generation === searchGeneration.current && reading === readingRef.current;
-    if (anchor?.createdAt) {
-      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
-      if (!current() || outcome === 'extended') return;
-      if (!outcome) throw new Error('History sections no longer overlap');
-      requestFocusMessage(anchor.clientId);
-    } else {
-      const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
-      if (latest) requestFocusMessage(latest.clientId);
-      else setFocusedMessageTarget(null);
-    }
+    searchGeneration.current++;
+    const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
+    if (latest) requestFocusMessage(latest.clientId);
+    else setFocusedMessageTarget(null);
     changeReadingLocation(null);
   }, [changeReadingLocation, requestFocusMessage]);
+  const loadFollowingMessages = useCallback(async (
+    { isCurrent, beforeExit }: FollowingMessagesRequest,
+  ): Promise<FollowingMessagesResult> => {
+    const reading = readingRef.current;
+    if (!reading) return 'stale';
+    const generation = searchGeneration.current;
+    const current = () => generation === searchGeneration.current
+      && reading === readingRef.current && isCurrent();
+    const rows = historyViewLeaves(reading.section.getSnapshot().items)
+      .flatMap(item => item.type === 'messages' ? item.messages : []);
+    const head = rows[0];
+    const anchor = rows.at(-1);
+    if (!head || !anchor) return 'failed';
+    try {
+      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
+      if (!current()) return 'stale';
+      if (outcome !== 'connected') return outcome ?? 'failed';
+      const joined = await joinSessionHistoryTail(reading, head, current);
+      if (!current()) return 'stale';
+      if (!joined) return 'failed';
+      beforeExit();
+      changeReadingLocation(null);
+      return 'connected';
+    } catch (error) {
+      if (!current()) return 'stale';
+      log.warn('Failed to load following messages:', error);
+      return 'failed';
+    }
+  }, [changeReadingLocation]);
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
@@ -177,8 +244,8 @@ export function useSessionMessageNavigation(
           });
         return;
       }
-      changeReadingLocation(null);
       if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+        changeReadingLocation(null);
         requestFocusMessage(clientId);
         return;
       }
@@ -187,6 +254,7 @@ export function useSessionMessageNavigation(
         .then((message) => {
           if (!current()) return;
           if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            changeReadingLocation(null);
             requestFocusMessage(message?.clientId ?? clientId);
             return;
           }
@@ -195,6 +263,7 @@ export function useSessionMessageNavigation(
         .catch((err) => {
           if (!current()) return;
           if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            changeReadingLocation(null);
             requestFocusMessage(clientId);
             return;
           }
@@ -267,11 +336,134 @@ export function useSessionMessageNavigation(
     return () => { cancelled = true; };
   }, [sessionId, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
+  const locateFocusMessage = useCallback(
+    (
+      clientId: string,
+      options?: { resolveAskAnchor?: AskSourceAnchorLookup },
+    ) => {
+      if (!sessionId || !clientId) return;
+      const withinBoundary = (row: ChatMessage): boolean => {
+        if (searchBoundary === undefined) return true;
+        const ms = Date.parse(row.createdAt ?? '');
+        return Number.isNaN(ms) || ms >= searchBoundary;
+      };
+      if (!options?.resolveAskAnchor) {
+        const tail = getRemoteHistoryView(sessionId);
+        const reading = readingRef.current;
+        const matchesClient = (row: ChatMessage) => row.clientId === clientId && withinBoundary(row);
+        if (
+          tail
+          && reading?.tail === tail
+          && reading.sessionId === sessionId
+          && historySnapshotContainsMessage(reading.section.getSnapshot(), matchesClient)
+        ) {
+          pendingHistorySearchGeneration.current = null;
+          searchGeneration.current++;
+          requestFocusMessage(clientId);
+          return;
+        }
+        const tailSnapshot = tail?.getSnapshot();
+        if (tail && tailSnapshot?.ready) {
+          const inTailSnapshot = historySnapshotContainsMessage(tailSnapshot, matchesClient);
+          const liveRow = !inTailSnapshot
+            ? makerChatStore.getSnapshot(sessionId).messages.find(matchesClient)
+            : undefined;
+          const tailEndMs = liveRow ? historyViewEndMs(tailSnapshot) : 0;
+          const liveRowMs = liveRow ? Date.parse(liveRow.createdAt ?? '') : Number.NaN;
+          const isLiveTailRow = Boolean(
+            liveRow && (
+              liveRow.isStreaming === true
+              || !tailSnapshot.hasMore
+              || (!Number.isNaN(liveRowMs) && tailEndMs > 0 && liveRowMs >= tailEndMs)
+            ),
+          );
+          if (inTailSnapshot || isLiveTailRow) {
+            pendingHistorySearchGeneration.current = null;
+            searchGeneration.current++;
+            if (reading) changeReadingLocation(null);
+            requestFocusMessage(clientId);
+            return;
+          }
+        } else if (makerChatStore.getSnapshot(sessionId).messages.some(matchesClient)) {
+          pendingHistorySearchGeneration.current = null;
+          searchGeneration.current++;
+          if (reading) changeReadingLocation(null);
+          requestFocusMessage(clientId);
+          return;
+        }
+      }
+
+      const generation = ++searchGeneration.current;
+      pendingHistorySearchGeneration.current = generation;
+      const current = () => generation === searchGeneration.current;
+      void (async () => {
+        try {
+          let targetClientId = clientId;
+          if (options?.resolveAskAnchor) {
+            const anchorId = options.resolveAskAnchor.persistId || clientId;
+            const rows = await aroundMessagesByClientIdFor(sessionId, anchorId, { radius: 20 });
+            if (!current()) return;
+            const sessionRows = rows.filter((row) => row.sessionId === sessionId);
+            const mapped = mapServerMessages(sessionRows).filter(withinBoundary);
+            const resolved = findAskQuestionContextTarget(toAskQuestionContextMessages(mapped), {
+              persistId: anchorId,
+              requestId: options.resolveAskAnchor.requestId,
+              questions: options.resolveAskAnchor.questions,
+              isPending: true,
+              assumeNewerMessages: true,
+              allowPendingAnchorTarget: false,
+            });
+            if (!resolved || resolved.resolveAroundAnchor) {
+              toast.error(t('ccAgent.search.jumpFailed'));
+              return;
+            }
+            targetClientId = resolved.clientId;
+          }
+          const result = await locateSessionNavTarget(
+            sessionId,
+            targetClientId,
+            searchBoundary,
+            readingRef.current,
+            current,
+          );
+          if (!current()) return;
+          if (result) {
+            changeReadingLocation(result.location);
+            requestFocusMessage(targetClientId);
+            return;
+          }
+          if (targetClientId.startsWith('cloud-history:') && locateCloudMessage) {
+            const found = await locateCloudMessage(targetClientId);
+            if (!current()) return;
+            if (found) {
+              changeReadingLocation(null);
+              requestFocusMessage(targetClientId);
+              return;
+            }
+          }
+          toast.error(t('ccAgent.search.jumpFailed'));
+        } catch (error) {
+          if (current()) {
+            log.warn('Failed to locate message target:', error);
+            toast.error(t('ccAgent.search.jumpFailed'));
+          }
+        } finally {
+          if (pendingHistorySearchGeneration.current === generation) {
+            pendingHistorySearchGeneration.current = null;
+          }
+        }
+      })();
+    },
+    [sessionId, searchBoundary, changeReadingLocation, requestFocusMessage, locateCloudMessage, t],
+  );
+
   return {
     focusedMessageTarget: activeFocusedMessageTarget,
     requestFocusMessage,
+    locateFocusMessage,
     readingLocation,
     resumeTimeline,
+    loadFollowingMessages,
     exitReadingLocation,
     locateNavRailTarget,
     jumpToSearchHit,

@@ -1,6 +1,7 @@
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { routableHarnessUsage } from '@cindy/plugin-protocol';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
 import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { providerGroupBindingMatchesLocation, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
@@ -270,7 +271,7 @@ function readPoolQuota(
           id: item.id,
           paused: false,
           status: 'ready',
-          windows: item.windows,
+          windows: item.windowsTruncated ? [] : item.windows,
         }));
         return evaluatePoolQuota(accounts, source, now);
       }
@@ -287,7 +288,7 @@ function readPoolQuota(
         const prev = prevById.get(item.id);
         const structurallyUsable = item.admissible ?? item.usable;
         const liveWindows = structurallyUsable && item.usage
-          ? pluginEngineUsageWindows(item.usage, now)
+          ? pluginEngineUsageWindows(routableHarnessUsage(item.usage), now)
           : [];
         const windows = liveWindows.length > 0 ? liveWindows : (structurallyUsable ? (prev?.windows ?? []) : []);
         const coolingScopes = structurallyUsable ? (item.coolingScopes ?? prev?.coolingScopes) : undefined;
@@ -391,7 +392,7 @@ async function quotaWindows(options?: {
   const sources = build?.routing?.subscriptions ?? build?.input.sources ?? [];
   for (const source of sources) {
     if (source.kind !== 'subscription' || isDisplayOnlyQuota(source.family) || (source.device && source.lastSeenAtMs != null)) continue;
-    const windows = toModelGroupWindows(source.windows, source);
+    const windows = source.windowsTruncated ? [] : toModelGroupWindows(source.windows, source);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
       const prefix = `${source.providerId}:account:`;
@@ -519,7 +520,7 @@ async function warmLocalAccounts(
   };
   await Promise.all([
     ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
-    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId))),
+    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId, { background: true }))),
   ]);
 }
 
@@ -650,11 +651,18 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
 }
 
 let sshCodexProvidersReader: ((hostId: string) => Promise<ProviderView[]>) | null = null;
+let remoteCatalogUpdatedNotifier: (() => void) | null = null;
 
 export function registerDesktopSshCodexProvidersReader(
   reader: ((hostId: string) => Promise<ProviderView[]>) | null,
 ): void {
   sshCodexProvidersReader = reader;
+}
+
+export function registerDesktopModelGroupRemoteCatalogUpdatedNotifier(
+  notifier: (() => void) | null,
+): void {
+  remoteCatalogUpdatedNotifier = notifier;
 }
 
 let pluginEnginesSubscribed = false;
@@ -751,8 +759,8 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: readDesktopModelGroupTaskAccount,
-  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
-  refreshPluginEngineModels: (providerId) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId),
+  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails({ allowStaleModels: true }),
+  refreshPluginEngineModels: (providerId, model) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId, model),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);
@@ -766,6 +774,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   runningSessions: () => runningSessions(),
   onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
   onCatalogInvalidated: () => clearInnerGroupCache(),
+  onRemoteCatalogUpdated: () => remoteCatalogUpdatedNotifier?.(),
   onDispose: () => {
     clearInnerGroupCache();
     autoUsageProfileStore.dispose();
@@ -773,8 +782,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId, { sourceStatus: true }),
-  remotePluginEngines: (agentDeviceId, captureSourceStatus) => readRemotePluginEngines(agentDeviceId, {
-    catalog: true, forAdmission: true, ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
+  remotePluginEngines: (agentDeviceId, captureSourceStatus, options) => readRemotePluginEngines(agentDeviceId, {
+    catalog: true,
+    ...(options?.background ? {} : { forAdmission: true }),
+    ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
   }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),

@@ -1,3 +1,4 @@
+import { isGroupQuotaProvider } from './byokGroupQuotaPresentation';
 import { useByokGroupQuota } from './useByokGroupQuota';
 import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, upstreamPluginPreparation, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { useRemoteModelFavorites, type FavoriteStore } from '@/state/useRemoteModelFavorites';
@@ -20,6 +21,8 @@ import {
   visiblePluginEngineChoices,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
+import { pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { type PluginEngineEffort, isPluginEngineEffort, pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
 import {
   boundByokEngineMessage,
@@ -40,6 +43,7 @@ import {
   matchPluginEngineRows,
   PluginEngineFavoriteRow,
   PluginEngineModelConfig,
+  pluginEngineQuickSpeed,
   PluginEnginesSection,
   usePluginEngineChoiceLabel,
   usePluginEngineEffortLabel,
@@ -101,7 +105,12 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
-import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
+import {
+  EffortQuickMenu,
+  EffortQuickMenuPopover,
+  codexEffortDescription,
+  hasCodexSubagentEffortDistinction,
+} from './EffortQuickMenu';
 import { useEffortQuickMenuState, type EffortScrubOutcome } from './useEffortScrubGesture';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
@@ -334,6 +343,8 @@ export interface UnifiedModelPanelProps {
   overlayClassName?: string;
   catalogNotice?: ReactNode;
   emptyCatalogNotice?: ReactNode;
+  warningNotice?: string | null;
+  rowNoticeOf?: (entry: UnifiedModelEntry, config: UnifiedRowConfig, deviceId: string | null) => ReactNode;
   remoteSources?: {
     localRailItems: readonly UnifiedRailItem[];
     localProviders: readonly ProviderView[];
@@ -365,6 +376,7 @@ export interface UnifiedModelPanelProps {
     onActivate: (target: { deviceId: string; providerId: string } | null) => void;
   };
   narrowRows?: boolean;
+  sourceBlockedReason?: (deviceId: string | null, providerId: string) => string | undefined;
   sizeFromCatalog?: boolean;
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   quickConfig?: {
@@ -483,10 +495,13 @@ function UnifiedModelPanelContent({
   panelElement,
   overlayClassName,
   narrowRows = false,
+  sourceBlockedReason,
   sizeFromCatalog = false,
   compactEffortLabelOf,
   catalogNotice,
   emptyCatalogNotice,
+  warningNotice = null,
+  rowNoticeOf,
   remoteSources,
   quickConfig,
 }: UnifiedModelPanelProps & { panelRoot: React.RefObject<HTMLDivElement | null>; deferCatalog: boolean }) {
@@ -522,9 +537,13 @@ function UnifiedModelPanelContent({
   const visiblePluginEngines = useMemo(
     () =>
       pluginEngines
-        ? { ...pluginEngines, engines: visiblePluginEngineChoices(pluginEngines.engines, pluginEngines.active) }
+        ? {
+            ...pluginEngines,
+            inherited: followSession?.active,
+            engines: visiblePluginEngineChoices(pluginEngines.engines, pluginEngines.active),
+          }
         : undefined,
-    [pluginEngines],
+    [pluginEngines, followSession?.active],
   );
   const mergedPluginEngines = useMemo(
     () => (visiblePluginEngines?.engines ?? []).filter((engine) => isSourceRouteProviderId(engine.providerId)),
@@ -663,7 +682,6 @@ function UnifiedModelPanelContent({
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const searchRowRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const highlightListRef = useMenuPanel(listRef, {
     lockWidth: false,
@@ -674,7 +692,6 @@ function UnifiedModelPanelContent({
   });
   const favoriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const favoriteFeedbackMountedRef = useRef(true);
-  const suppressScrollDismissRef = useRef(false);
   const previousSelectionRef = useRef<string | null>(null);
   const previousViewRef = useRef<string | null>(null);
 
@@ -769,6 +786,12 @@ function UnifiedModelPanelContent({
       ).map(model => boundPluginDisplayEntry(provider.id, model.id, model));
     });
   }, [deferCatalog, deviceId, entries, hasPluginPicker, providers]);
+  const ownCatalog = !isSharedProvider && !remoteSources?.active;
+  const quotaProviderIds = useMemo(() => new Set(providers.filter(isGroupQuotaProvider).map(provider => provider.id)), [providers]);
+  const canShowQuota = (entry: ModelDisplayEntry) => quotaProviderIds.has(entry.providerId)
+    && entry.availability !== 'requires_payment' && !entry.upstreamAccess;
+  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
+    entries.some(canShowQuota) || boundPluginEntries.some(canShowQuota));
   const catalogProviderOrder = useMemo(() => boundPluginEntries.length
     ? [...(providerOrder ?? []), ...providers.map(provider => provider.id)]
     : providerOrder, [boundPluginEntries.length, providerOrder, providers]);
@@ -833,6 +856,12 @@ function UnifiedModelPanelContent({
   );
   const effectiveRail = remoteRail ?? (query.trim() || !railListed ? RAIL_ALL : rail);
   const remoteListPending = remoteRail !== null && !remoteSources?.ready;
+  const remoteBlockedReason = remoteActiveDeviceId ? sourceBlockedReason?.(remoteActiveDeviceId, remoteActiveProviderId ?? '') : undefined;
+  const remoteBlockedNotice = remoteBlockedReason ? (
+    <div role="status" data-remote-target-blocked="" className="px-3 py-2 text-12 text-[var(--text-secondary)]">
+      {remoteBlockedReason}
+    </div>
+  ) : null;
   const hasAllRecentTab = selectionPolicy !== 'official' && !deviceId;
   const hasAllFavoritesTab = selectionPolicy !== 'official';
   const allCellOpen = effectiveRail.kind === 'all' && !query.trim() && (hasAllRecentTab || hasAllFavoritesTab);
@@ -1088,6 +1117,7 @@ function UnifiedModelPanelContent({
         sharedFavoriteSources,
         providers,
         running: pluginEngines.running,
+        speedConfigurable: pluginEngines.speedConfigurable,
         ...(resolveStoredPluginEngineAlias ? { resolveAlias: resolveStoredPluginEngineAlias } : {}),
       });
   }, [pluginEngines, selectionPolicy, favoritesHomeDeviceId, sharedFavoriteSources, providers, resolveStoredPluginEngineAlias]);
@@ -1095,10 +1125,20 @@ function UnifiedModelPanelContent({
     if (deviceId || selectionPolicy !== 'personalized') return null;
     const providerId = pluginEngineHostProviderIdFromProviderId(item.providerId);
     if (!providerId?.startsWith('byok-')) return null;
+    const resolved = resolvePluginFavorite?.(item);
+    if (
+      resolved
+      && resolved.engine.boundByokModels === undefined
+      && entries.some(entry =>
+        entry.providerId === providerId
+        && entry.candidates.includes('claude-code')
+        && entryMatchesModelId(entry, item.modelId),
+      )
+    ) return null;
     const provider = providers.find(candidate => candidate.id === providerId);
     const model = provider?.byokPluginModels?.find(candidate => candidate.id === item.modelId);
     return boundPluginDisplayEntry(providerId, item.modelId, model);
-  }, [deviceId, selectionPolicy, providers]);
+  }, [deviceId, selectionPolicy, providers, resolvePluginFavorite, entries]);
   const routeAllResolvableEntries = useMemo(
     () => (routeSub === ROUTE_ALL ? resolvableEntries.filter((entry) => isSourceRouteProviderId(entry.providerId)) : null),
     [routeSub, resolvableEntries],
@@ -1195,7 +1235,7 @@ function UnifiedModelPanelContent({
     const brands = new Map<string, NonNullable<ReturnType<typeof modelBrand>>>();
     for (const section of listedSections) {
       for (const row of section.rows) {
-        const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
+        const brand = modelBrand({ id: row.entry.modelId });
         if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
       }
     }
@@ -1266,7 +1306,7 @@ function UnifiedModelPanelContent({
     const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
     if (activeBrand === BRAND_ALL) return all;
     return all
-      .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
+      .map((section) => ({ ...section, rows: section.rows.filter((row) => modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
       .filter((section) => section.rows.length > 0);
   }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
 
@@ -1424,6 +1464,7 @@ function UnifiedModelPanelContent({
         providerId: resolved.engine.providerId,
         modelId: resolved.row.id,
         ...(resolved.effort ? { effort: resolved.effort } : {}),
+        ...(resolved.fastMode !== undefined ? { fastMode: resolved.fastMode } : {}),
         ...(resolved.engine.deviceId ? { deviceId: resolved.engine.deviceId } : {}),
       });
       const applied = typeof result === 'object' ? await result : result;
@@ -1471,6 +1512,52 @@ function UnifiedModelPanelContent({
       }
     });
   };
+  const updatePluginEngineFavorite = (
+    resolved: ResolvedPluginEngineFavorite,
+    patch: { effort?: PluginEngineEffort; fast?: FastMode },
+  ) => {
+    if (!pluginEngines) return false;
+    return runExternal(async () => {
+      const live = isPluginEngineFavoriteActive(
+        resolved,
+        pluginEngines.active,
+        pluginEngines.running,
+      );
+      const selectionOf = (effort: PluginEngineEffort | null, fastMode: FastMode | undefined) => ({
+        providerId: resolved.engine.providerId,
+        modelId: resolved.row.id,
+        ...(resolved.engine.deviceId ? { deviceId: resolved.engine.deviceId } : {}),
+        ...(effort ? { effort } : {}),
+        ...(fastMode !== undefined ? { fastMode } : {}),
+      });
+      const applyConfig = pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect;
+      if (live) {
+        try {
+          const res = patch.effort === undefined && patch.fast !== undefined && pluginEngines.onSelectSpeed
+            ? pluginEngines.onSelectSpeed(patch.fast)
+            : applyConfig(selectionOf(patch.effort ?? resolved.effort, patch.fast ?? resolved.fastMode));
+          const applied = typeof res === 'object' ? await res : res;
+          if (applied === false) return false;
+        } catch {
+          return false;
+        }
+      }
+      try {
+        await homeFavoriteStore.update(resolved.favorite.uid, patch);
+      } catch {
+        if (live && (resolved.effort || resolved.fastMode !== undefined)) {
+          try {
+            if (patch.effort === undefined && resolved.fastMode !== undefined && pluginEngines.onSelectSpeed) {
+              await pluginEngines.onSelectSpeed(resolved.fastMode);
+            } else await applyConfig(selectionOf(resolved.effort, resolved.fastMode));
+          } catch {
+          }
+        }
+        toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
+        return false;
+      }
+    });
+  };
   const pluginEngineFavoritesController: PluginEngineFavoritesController | undefined =
     pluginEngines && selectionPolicy === 'personalized'
       ? {
@@ -1478,7 +1565,7 @@ function UnifiedModelPanelContent({
             const target = storedPluginFavoriteTarget(engine, modelId);
             return !!target && pluginEngineFavoriteProviderId(target, pluginFavoriteEncodeOptions) !== null;
           },
-          addFavorite: (engine, modelId, effort, flashKey) => {
+          addFavorite: (engine, modelId, effort, flashKey, fastMode) => {
             const target = storedPluginFavoriteTarget(engine, modelId);
             if (!target) return;
             const config = pluginEngineFavoriteConfig(
@@ -1486,6 +1573,7 @@ function UnifiedModelPanelContent({
               target.modelId,
               effort,
               pluginFavoriteEncodeOptions,
+              fastMode,
             );
             if (!config) return;
             void runExternal(async () => {
@@ -1499,43 +1587,10 @@ function UnifiedModelPanelContent({
             });
           },
           removeFavorite: removePluginEngineFavorite,
-          updateFavoriteEffort: (resolved, nextEffort) => {
-            if (nextEffort === resolved.effort) return true;
-            return runExternal(async () => {
-              const live = isPluginEngineFavoriteActive(
-                resolved,
-                pluginEngines.active,
-                pluginEngines.running,
-              );
-              const selectionBase = {
-                providerId: resolved.engine.providerId,
-                modelId: resolved.row.id,
-                ...(resolved.engine.deviceId ? { deviceId: resolved.engine.deviceId } : {}),
-              };
-              const applyEffort = pluginEngines.onSelectEffort ?? pluginEngines.onSelect;
-              if (live) {
-                try {
-                  const res = applyEffort({ ...selectionBase, effort: nextEffort });
-                  const applied = typeof res === 'object' ? await res : res;
-                  if (applied === false) return false;
-                } catch {
-                  return false;
-                }
-              }
-              try {
-                await homeFavoriteStore.update(resolved.favorite.uid, { effort: nextEffort });
-              } catch {
-                if (live && resolved.effort) {
-                  try {
-                    await applyEffort({ ...selectionBase, effort: resolved.effort });
-                  } catch {
-                  }
-                }
-                toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
-                return false;
-              }
-            });
-          },
+          updateFavoriteEffort: (resolved, nextEffort) =>
+            nextEffort === resolved.effort ? true : updatePluginEngineFavorite(resolved, { effort: nextEffort }),
+          updateFavoriteSpeed: (resolved, fastMode) =>
+            fastMode === resolved.fastMode ? true : updatePluginEngineFavorite(resolved, { fast: fastMode }),
           justFavoritedKey: justFavorited,
           configurationEnabled: configurationEnabled === true,
           interactionDisabled: interactionDisabled || actionPending,
@@ -1706,8 +1761,10 @@ function UnifiedModelPanelContent({
     if (row.favorite) return listRail.kind === 'favorites' && active.providerId === row.favorite.providerId;
     return pluginEngineHostProviderIdFromProviderId(active.providerId) === row.entry.providerId;
   }, [pluginEngines?.active, listRail.kind]);
+  const rowBlockedReason = (row: UnifiedListRow) =>
+    row.pluginEngine ? undefined : sourceBlockedReason?.(row.agentDeviceId ?? remoteActiveDeviceId, row.entry.providerId);
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
-    if (interactionDisabled || actionPending || row.unavailable) return true;
+    if (interactionDisabled || actionPending || row.unavailable || rowBlockedReason(row)) return true;
     if (!isRouteDisabled || row.boundPluginOnly || row.agentDeviceId || row.pluginEngine || row.entry.upstreamAccess) return false;
     const config = knownConfig ?? withOptimisticConfig(
       row.anchor, configOf(row.entry, row.favorite ?? row.recent, effectiveRail), optimisticConfig,
@@ -1719,7 +1776,6 @@ function UnifiedModelPanelContent({
     sections: listSections,
     scrollRef,
     listRef,
-    searchRowRef,
     flyAnchor: flyAnchor ?? revealPinAnchor ?? quickMenu.active?.key ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
@@ -1738,6 +1794,8 @@ function UnifiedModelPanelContent({
     }
     let rowTop: number;
     let rowBottom: number;
+    let firstRow: boolean;
+    let rowMounted = true;
     if (windowEnabled) {
       const selectedIndex = modelWindow.items.findIndex((item) => item.row && (item.row.boundPluginOnly ? boundSelected(item.row) : isSelectedRow(item.row.anchor, item.row.entry)));
       const geometry = modelWindow.virtualizer.measurementsCache[selectedIndex];
@@ -1749,6 +1807,8 @@ function UnifiedModelPanelContent({
         return;
       }
       const item = modelWindow.items[selectedIndex];
+      firstRow = !!item?.row && item.sectionIndex === 0 && item.rowIndex === 0;
+      rowMounted = modelWindow.virtualizer.elementsCache.has(geometry.key);
       rowTop = geometry.start + (item?.row && item.rowIndex > 0 ? 4 : 0);
       rowBottom = geometry.end;
     } else {
@@ -1762,6 +1822,12 @@ function UnifiedModelPanelContent({
       const rowRect = row.getBoundingClientRect();
       rowTop = rowRect.top - listRect.top + el.scrollTop;
       rowBottom = rowRect.bottom - listRect.top + el.scrollTop;
+      firstRow = row === el.querySelector('[role="option"]');
+    }
+    if (firstRow && rowBottom <= el.clientHeight) {
+      el.scrollTop = 0;
+      needsEnsureVisibleRef.current = !rowMounted;
+      return;
     }
     const alignment = computeSelectedRowScrollTop({
       scrollTop: el.scrollTop,
@@ -1773,20 +1839,17 @@ function UnifiedModelPanelContent({
     });
     if (alignment.oversized) {
       if (Math.abs(alignment.scrollTop - el.scrollTop) > 1) {
-        suppressScrollDismissRef.current = true;
         el.scrollTop = alignment.scrollTop;
       }
       return;
     }
     if (Math.abs(alignment.scrollTop - el.scrollTop) <= 1) {
-      needsEnsureVisibleRef.current = false;
+      needsEnsureVisibleRef.current = !rowMounted;
       return;
     }
     const before = el.scrollTop;
-    suppressScrollDismissRef.current = true;
     el.scrollTop = alignment.scrollTop;
     if (Math.abs(el.scrollTop - before) <= 1) {
-      suppressScrollDismissRef.current = false;
       needsEnsureVisibleRef.current = false;
       return;
     }
@@ -1816,6 +1879,7 @@ function UnifiedModelPanelContent({
   }, [
     deferCatalog,
     ensureSelectedVisible,
+    groupQuota,
     sections,
     viewKey,
     selected.modelId,
@@ -1998,15 +2062,9 @@ function UnifiedModelPanelContent({
     [priceOf, providers, t],
   );
 
-  const ownCatalog = !isSharedProvider && !remoteSources?.active;
-  const organizationProviders = useMemo(() => new Set(providers.filter(provider => provider.source === 'organization').map(provider => provider.id)), [providers]);
-  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
-    entries.some(entry => organizationProviders.has(entry.providerId)
-      && entry.availability !== 'requires_payment' && !entry.upstreamAccess));
-  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig) => {
-    if (!groupQuota || !organizationProviders.has(entry.providerId) || entry.upstreamAccess
-      || entry.availability === 'requires_payment') return undefined;
-    const id = config.wireModelId ?? entry.modelId;
+  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig | null) => {
+    if (!groupQuota || !canShowQuota(entry)) return undefined;
+    const id = config?.wireModelId ?? entry.modelId;
     const group = groupQuota.models.get(id);
     return group && { group, otherPeriod: groupQuota.otherPeriod.get(id), currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
   };
@@ -2038,14 +2096,15 @@ function UnifiedModelPanelContent({
             ? t('newChat.modelSelector.unified.remoteFavoriteUnavailable', { source: label })
             : label
         }
-        sourceNotice={remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId)}
+        sourceNotice={rowBlockedReason(row) ?? remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId)}
+        modelNotice={rowNoticeOf?.(row.entry, config, rowDeviceId)}
         selected={false}
         active={false}
         isFavoriteRow
         justFavorited={false}
         configurationEnabled={configurationEnabled}
         customizable={false}
-        interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
+        interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable || !!rowBlockedReason(row)}
         {...lockedRowProps(row, !sizer)}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
@@ -2102,6 +2161,7 @@ function UnifiedModelPanelContent({
       widthSizerActive
         ? buildUnifiedListSections({
             entries: resolvableEntries,
+            boundPluginEntries,
             favorites,
             recentModels,
             ...(resolveDeviceFavorite ? { resolveForeignFavorite: resolveDeviceFavorite } : {}),
@@ -2114,7 +2174,7 @@ function UnifiedModelPanelContent({
             ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
           })
         : [],
-    [widthSizerActive, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
+    [widthSizerActive, resolvableEntries, boundPluginEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
   );
   const widthSizerRef = useRef<HTMLDivElement>(null);
   const [sizingFont, setSizingFont] = useState(() => {
@@ -2233,7 +2293,11 @@ function UnifiedModelPanelContent({
         (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null);
       const byokEffort = boundByokPluginEffort(engine, provider, routedModelId, active ? pluginEngines.active?.effort : undefined);
       const choose = (effort: PluginEngineEffort | null, effortOnly = false) => runExternal(async () => {
-        const apply = effortOnly && active ? pluginEngines.onSelectEffort ?? pluginEngines.onSelect : pluginEngines.onSelect;
+        const apply = effortOnly
+          ? (active
+              ? (pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect)
+              : (pluginEngines.onSelectConfigure ?? pluginEngines.onSelect))
+          : pluginEngines.onSelect;
         const result = await apply({
           providerId: routedProviderId,
           modelId: routedModelId,
@@ -2258,6 +2322,34 @@ function UnifiedModelPanelContent({
       };
     });
   };
+  const saveActiveHostRoutedFavorite = (
+    entry: UnifiedModelEntry,
+    config: UnifiedRowConfig | null,
+    flashKey: string,
+  ): boolean => {
+    const activePluginHarness = hostRoutedPluginOptions(entry, config).find(option => option.active);
+    if (activePluginHarness) {
+      if (!pluginEngineFavoritesController || !isPluginEngineSelectable(activePluginHarness.engine)) return true;
+      const routedProviderId = activePluginHarness.providerId
+        ?? pluginEngineHostRoutedProviderId(activePluginHarness.engine.key, entry.providerId);
+      const routedModelId = activePluginHarness.modelId
+        ?? resolveHostRoutedPluginHarnessModelId(activePluginHarness.engine, entry, config?.agent, config?.wireModelId ?? entry.modelId);
+      const favoriteTarget = { ...activePluginHarness.engine, providerId: routedProviderId };
+      if (!pluginEngineFavoritesController.canFavorite(favoriteTarget, routedModelId)) return true;
+      const effort = activePluginHarness.byokEffort?.effort
+        ?? (config?.effort && isPluginEngineEffort(config.effort) ? config.effort : null);
+      pluginEngineFavoritesController.addFavorite(favoriteTarget, routedModelId, effort, flashKey);
+      return true;
+    }
+    const activePluginSelection = pluginEngines?.active;
+    if (!activePluginSelection || deviceId || (activePluginSelection.deviceId ?? null) !== null) return false;
+    if (pluginEngineHostProviderIdFromProviderId(activePluginSelection.providerId) !== entry.providerId) return false;
+    const activeRoutedModelIds = new Set([
+      ...entryModelIds(entry),
+      ...entry.candidates.flatMap(agent => entryWireIds(entry, agent)),
+    ]);
+    return activeRoutedModelIds.has(activePluginSelection.modelId);
+  };
   const boundPluginOptions = (row: Extract<UnifiedListRow, { boundPluginOnly: true }>, provider: ProviderView | undefined) => {
     if (!provider?.connected || !provider.byokPluginEngine || provider.hidden || provider.suspended ||
       (provider.byokPluginInstallState && provider.byokPluginInstallState !== 'installed')) return [];
@@ -2272,7 +2364,7 @@ function UnifiedModelPanelContent({
   };
   const renderBoundOption = (row: Extract<UnifiedListRow, { boundPluginOnly: true }>, measurementOnly: boolean, navigation?: RowNavigationProps, grouped = false) => {
     const provider = providers.find(item => item.id === row.entry.providerId);
-    const options = measurementOnly ? [] : boundPluginOptions(row, provider);
+    const options = boundPluginOptions(row, provider);
     const mainOption = options.find(option => option.active) ?? options[0];
     const unavailable = !measurementOnly && provider
       ? findUnavailableBoundByokEngine(pluginEngines?.engines ?? [], provider, row.entry.modelId)
@@ -2301,16 +2393,15 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={null}
+        groupQuota={quotaFor(row.entry, null)}
         {...lockedRowProps(row, !measurementOnly, grouped)}
-        pluginMark={measurementOnly ? <span className="h-3 w-3 shrink-0" /> : (
-          <>
-            <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />
-            {effort && <span className="truncate">{pluginEngineEffortLabel(effort)}</span>}
-          </>
-        )}
+        pluginMark={<>
+          {measurementOnly ? <span className="h-3 w-3 shrink-0" /> : <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />}
+          {effort && <span className="truncate">{pluginEngineEffortLabel(effort)}</span>}
+        </>}
         narrow={narrowRows}
         measurementOnly={measurementOnly}
-        selected={!measurementOnly && !locked && boundSelected(row)}
+        selected={!followSession?.active && !measurementOnly && !locked && boundSelected(row)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!favorite}
         justFavorited={false}
@@ -2391,6 +2482,11 @@ function UnifiedModelPanelContent({
       : undefined;
     const recentRow = !!row.recent;
     const starredFavorite = row.favorite ?? matchingFavorite;
+    const activePlugin = row.anchor.kind === 'model' && effectiveRail.kind !== 'engine'
+      && pluginEngineHostProviderIdFromProviderId(pluginEngines?.active?.providerId ?? '') === row.entry.providerId
+      ? hostRoutedPluginOptions(row.entry, config).find(option => option.active)
+      : undefined;
+    const pluginLabel = activePlugin && pluginEngineHarnessName(activePlugin.engine);
     return (
       <UnifiedModelRow
         key={key}
@@ -2400,12 +2496,18 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
-        sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId)
+        pluginLabel={pluginLabel}
+        pluginMark={activePlugin && <>
+          <PluginEngineIcon iconDataUrl={pluginEngineHarnessIconDataUrl(activePlugin.engine)} size={12} />
+          <span className="truncate">{pluginLabel}</span>
+        </>}
+        sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
-        sourceNotice={remoteActiveDeviceId
+        sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
-          : undefined}
-        selected={!row.entry.upstreamAccess && isSelectedRow(row.anchor, row.entry)}
+          : undefined)}
+        modelNotice={rowNoticeOf?.(row.entry, config, deviceId ?? null)}
+        selected={!followSession?.active && !row.entry.upstreamAccess && (Boolean(activePlugin) || isSelectedRow(row.anchor, row.entry))}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}
         justFavorited={justFavorited === key}
@@ -2420,7 +2522,9 @@ function UnifiedModelPanelContent({
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
-        onSelect={() => selectRow(row.anchor, config, starredFavorite, row.entry)}
+        onSelect={() => activePlugin
+          ? activePlugin.onSelect(pluginEngines?.active?.effort ?? null)
+          : selectRow(row.anchor, config, starredFavorite, row.entry)}
         {...(configurationEnabled === true && !recentRow ? {
           onQuickConfig: toggleQuickMenu,
           quickConfigOpen: quickMenu.isOpen(row.anchor),
@@ -2449,7 +2553,7 @@ function UnifiedModelPanelContent({
               : () =>
                   row.favorite
                     ? removeFavorite(row.anchor, row.entry)
-                    : addFavorite(row.anchor, config)
+                    : saveActiveHostRoutedFavorite(row.entry, config, key) || addFavorite(row.anchor, config)
             : undefined
         }
       />
@@ -2548,6 +2652,19 @@ function UnifiedModelPanelContent({
           </span>
         </div>
       )}
+      {warningNotice && (
+        <div
+          role="note"
+          data-model-window-warning
+          className={cn(
+            'flex items-start gap-1.5 px-2.5 pb-1 pt-1.5 text-11 leading-[1.5] text-[var(--warning-fg)]',
+            'w-0 min-w-full',
+          )}
+        >
+          <TriangleAlert size={12} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 break-words">{warningNotice}</span>
+        </div>
+      )}
       {favoritesListDeviceId && remoteFavorites.error ? <div role="status" className="px-3 py-2 text-13 text-[var(--text-secondary)]">{t(favoritesSyncFailureI18nKey(remoteFavorites.errorCode))}</div> : null}
       {separateAllPrefix && !catalogNotice && !remoteListPending && (
         <>
@@ -2570,7 +2687,7 @@ function UnifiedModelPanelContent({
         </>
       )}
       {favoritesPinned && listRail.kind === 'favorites' && !query.trim() ? favoritesPinned : null}
-      {!remoteListPending && remoteRail !== null ? remoteSources?.status : null}
+      {!remoteListPending && remoteRail !== null ? remoteBlockedNotice ?? remoteSources?.status : null}
       {routeTabs && routeSub === ROUTE_ALL && !remoteListPending && !catalogNotice ? (
         <>
           {favoritesSection ? renderSection(favoritesSection) : null}
@@ -2643,6 +2760,11 @@ function UnifiedModelPanelContent({
         providers={providers}
         providerLabel={providerHeading}
         interactionDisabled={interactionDisabled || actionPending}
+        {...(sourceBlockedReason ? {
+          blockedNoteOf: (item: UnifiedRailItem) => item.kind === 'remote-provider'
+            ? sourceBlockedReason(item.deviceId, item.providerId)
+            : item.kind === 'provider' ? sourceBlockedReason(null, item.providerId) : undefined,
+        } : {})}
         {...(pluginEngineTabs?.length ? { pluginEngineTabs } : {})}
         {...(deviceModelGroupTabs?.length ? { modelGroupDeviceTabs: deviceModelGroupTabs } : {})}
         {...(remoteSources
@@ -2668,38 +2790,36 @@ function UnifiedModelPanelContent({
             {pinnedSubTabs}
           </div>
         ) : null}
+        {onQueryChange ? (
+          <div data-model-search-row className="morph-panel-list-scroll w-0 min-w-full shrink-0 overflow-hidden p-2 pb-1.5 [scrollbar-gutter:stable]">
+            <SearchInput
+              surface="panel"
+              disabled={interactionDisabled}
+              value={query}
+              onChange={onQueryChange}
+              placeholder={t('newChat.modelSelector.search.placeholderAll')}
+              aria-label={t('newChat.modelSelector.search.placeholderAll')}
+            />
+          </div>
+        ) : null}
         <div
           ref={scrollRef}
           data-model-list-scroll
           className={cn(
             'relative',
-            'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2 pb-3 [scrollbar-gutter:stable]',
+            'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 pb-3 [scrollbar-gutter:stable]',
+            !onQueryChange && 'pt-2',
             sizeFromCatalog && widthCandidates?.row && 'w-0 min-w-full',
             'overflow-x-hidden',
             'min-h-0',
             windowEnabled && '[overflow-anchor:none]',
           )}
-          onWheel={stopWheelPropagation}
-          onScroll={() => {
-            if (suppressScrollDismissRef.current) {
-              suppressScrollDismissRef.current = false;
-              return;
-            }
+          onWheel={(event) => {
+            stopWheelPropagation(event);
             needsEnsureVisibleRef.current = false;
           }}
+          onPointerDown={() => { needsEnsureVisibleRef.current = false; }}
         >
-          {onQueryChange ? (
-            <div ref={searchRowRef} data-model-search-row className="w-0 min-w-full shrink-0 pb-1.5">
-              <SearchInput
-                surface="panel"
-                disabled={interactionDisabled}
-                value={query}
-                onChange={onQueryChange}
-                placeholder={t('newChat.modelSelector.search.placeholderAll')}
-                aria-label={t('newChat.modelSelector.search.placeholderAll')}
-              />
-            </div>
-          ) : null}
           <div
             ref={highlightListRef}
             role="listbox"
@@ -2781,7 +2901,7 @@ function UnifiedModelPanelContent({
               )}
             </>
           ) : remoteListPending ? (
-            remoteSources?.failure ?? (
+            remoteBlockedNotice ?? remoteSources?.failure ?? (
               <div
                 role="status"
                 className="flex items-center justify-center gap-1.5 px-3 py-6 text-13 text-[var(--text-tertiary)]"
@@ -2912,7 +3032,7 @@ function UnifiedModelPanelContent({
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}
-                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
+                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
                       selected={false}
                       active={false}
                       isFavoriteRow={!!row.favorite}
@@ -2990,6 +3110,10 @@ function UnifiedModelPanelContent({
                   onChange={(effort) =>
                     pluginEngineFavoritesController?.updateFavoriteEffort(pluginTarget, effort)
                   }
+                  fastMode={pluginTarget.fastMode}
+                  onSpeedChange={(fastMode) =>
+                    pluginEngineFavoritesController?.updateFavoriteSpeed?.(pluginTarget, fastMode) ?? false
+                  }
                   onRemoveFavorite={() =>
                     pluginEngineFavoritesController?.removeFavorite(pluginTarget.favorite.uid)
                   }
@@ -3007,17 +3131,6 @@ function UnifiedModelPanelContent({
                 ? 'customized'
                 : 'recommended';
             const pluginHarnesses = hostRoutedPluginOptions(target.entry, config);
-            const activePluginHarness = pluginHarnesses.find(option => option.active);
-            const activePluginSelection = pluginEngines?.active;
-            const activeRoutedModelIds = new Set([
-              ...entryModelIds(target.entry),
-              ...target.entry.candidates.flatMap(agent => entryWireIds(target.entry, agent)),
-            ]);
-            const activeRoutedForEntry = !!activePluginSelection
-              && !deviceId
-              && (activePluginSelection.deviceId ?? null) === null
-              && pluginEngineHostProviderIdFromProviderId(activePluginSelection.providerId) === target.entry.providerId
-              && activeRoutedModelIds.has(activePluginSelection.modelId);
             return (
               <ModelConfigFlyout
                 overlayContentClassName={overlayClassName}
@@ -3085,20 +3198,7 @@ function UnifiedModelPanelContent({
                     .finally(() => refreshThinkingMemory(value => value + 1));
                 }}
                 onAddFavorite={() => {
-                  if (activePluginHarness) {
-                    if (!pluginEngineFavoritesController || !isPluginEngineSelectable(activePluginHarness.engine)) return;
-                    const routedProviderId = activePluginHarness.providerId
-                      ?? pluginEngineHostRoutedProviderId(activePluginHarness.engine.key, target.entry.providerId);
-                    const routedModelId = activePluginHarness.modelId
-                      ?? resolveHostRoutedPluginHarnessModelId(activePluginHarness.engine, target.entry, config.agent, config.wireModelId ?? target.entry.modelId);
-                    const favoriteTarget = { ...activePluginHarness.engine, providerId: routedProviderId };
-                    if (!pluginEngineFavoritesController.canFavorite(favoriteTarget, routedModelId)) return;
-                    const effort = activePluginHarness.byokEffort?.effort
-                      ?? (config.effort && isPluginEngineEffort(config.effort) ? config.effort : null);
-                    pluginEngineFavoritesController.addFavorite(favoriteTarget, routedModelId, effort, anchorKey(target.anchor));
-                    return;
-                  }
-                  if (activeRoutedForEntry) return;
+                  if (saveActiveHostRoutedFavorite(target.entry, config, anchorKey(target.anchor))) return;
                   addFavorite(target.anchor, config);
                 }}
                 onRemoveFavorite={() => removeFavorite(target.anchor, target.entry)}
@@ -3134,7 +3234,8 @@ function UnifiedModelPanelContent({
                 onEffortChange={(effort) => isPluginEngineEffort(effort)
                   ? (pluginEngineFavoritesController?.updateFavoriteEffort(pluginTarget, effort) ?? false)
                   : false}
-                speed={null}
+                speed={pluginEngineQuickSpeed(pluginTarget.row, pluginTarget.fastMode, (fastMode) =>
+                  pluginEngineFavoritesController?.updateFavoriteSpeed?.(pluginTarget, fastMode) ?? false)}
                 disabled={interactionDisabled || actionPending}
                 externalDragChannel={quickMenu.dragChannel}
               />
@@ -3161,6 +3262,11 @@ function UnifiedModelPanelContent({
               effort={config.effort}
               recommended={config.capability?.defaultEffort ?? null}
               labelOf={(effort) => effortLabelOf(config.agent, effort)}
+              descriptionOf={
+                hasCodexSubagentEffortDistinction(config.agent, config.efforts)
+                  ? (effort) => codexEffortDescription(t, config.agent, config.efforts, effort)
+                  : undefined
+              }
               onEffortChange={(effort) => applyEffort(target.anchor, target.entry, config, effort)}
               speed={config.fastCapable
                 ? {

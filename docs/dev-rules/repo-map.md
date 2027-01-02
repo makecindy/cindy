@@ -17,6 +17,7 @@
 
 - `packages/maker-core`：Agent 运行核心（内置引擎、Pi / ACP harness、工具与权限）。
 - `packages/maker-shared`：跨 Desktop / Mobile / Host 共享的领域逻辑与纯函数（如 `liveTaskPriority.ts`、`mobileHome.ts`、`sessionActivity.ts`、`orcaTeam.ts`）。
+- `packages/frontmatter`：Markdown 头部的唯一解析与写回入口，头部只按纯数据解析；其他位置不直接使用 `gray-matter`（`pnpm check:engineering-guards` 把关）。
 - `packages/maker-scheduler`：定时任务与调度核心。
 - `packages/model-providers`、`packages/model-compat`：模型供应商适配、能力表与兼容层（含 `anthropic-*-bridge`、`responses-*-bridge`）。
 - `packages/device-link*`、`packages/agent-net*`：跨设备加密互联、协议与中转（含 `device-link-relay`）。

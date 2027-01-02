@@ -1,10 +1,13 @@
 import { lazy } from 'react';
 import { pickFileIcon } from '@/components/ui/file-type-icon';
 import { FolderTree } from 'lucide-react';
-import type { TFunction } from 'i18next';
+import { basename, dirname } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
 
 import { registerTabKind } from '../../registry';
-import type { TabKindPlugin } from '../../types';
+import { getBucket } from '../../store';
+import { useTabGroupHost } from '../../tabGroupHost';
+import type { TabKindPlugin, TabPillRenderProps } from '../../types';
 
 const FileBrowserBody = lazy(() =>
   import('./FileBrowserBody').then((module) => ({ default: module.FileBrowserBody })),
@@ -26,19 +29,30 @@ const DEFAULT_STATE: FileBrowserState = {
   selectedFilePath: null,
 };
 
-function FileBrowserTabPillTitle({
-  state,
-  t,
-}: {
-  state: FileBrowserState;
-  t: TFunction;
-}) {
-  if (!state.selectedFilePath) {
-    return <>{t('rightSidebar.tabs.kinds.fileBrowser')}</>;
-  }
-  const slash = state.selectedFilePath.lastIndexOf('/');
-  const basename = slash < 0 ? state.selectedFilePath : state.selectedFilePath.slice(slash + 1);
-  return <>{basename}</>;
+function FileBrowserTabPillTitle({ state, sessionId, active, t }: TabPillRenderProps<FileBrowserState>) {
+  const host = useTabGroupHost();
+  const path = state.selectedFilePath;
+  if (!path) return <>{t('rightSidebar.tabs.kinds.fileBrowser')}</>;
+  const name = basename(path);
+  if (
+    !sessionId || host?.sessionId !== sessionId || !host.workdir || host.remoteHostId ||
+    host.deviceLinkDeviceId || state.externalFilePath || !isPdfPath(name)
+  ) return <>{name}</>;
+
+  const directory = dirname(path);
+  const duplicate = directory && getBucket(sessionId).tabs.some((tab) => {
+    if (tab.kind !== 'file-browser') return false;
+    const other = tab.state as FileBrowserState | null;
+    const candidate = other?.selectedFilePath;
+    return !other?.externalFilePath && typeof candidate === 'string' && candidate !== path && basename(candidate) === name;
+  });
+  if (!duplicate) return <span data-keep-tab-visible={active || undefined}>{name}</span>;
+  return (
+    <span data-keep-tab-visible={active || undefined} title={path} className="flex min-w-0 items-center gap-1.5">
+      <span className="truncate">{name}</span>
+      <span className="max-w-[40%] shrink-0 truncate text-[var(--text-tertiary)]">{directory}</span>
+    </span>
+  );
 }
 
 function FileBrowserTabPillIcon({ state }: { state: FileBrowserState }) {

@@ -676,7 +676,7 @@ function mobileHomeEmptyState({
     };
   }
   if (deviceCount === 0) {
-    const noDevice = classifyNoDevice(devices);
+    const noDevice = classifyMobileHomeNoDevice(devices);
     return { kind: 'noDevice', noDevice, ...noDeviceEmptyText(noDevice) };
   }
   if (statusFilter === 'waiting') {
@@ -711,7 +711,7 @@ function mobileHomeEmptyState({
   };
 }
 
-function classifyNoDevice(devices: readonly MobileHomeDeviceLike[]): MobileHomeNoDeviceContext {
+export function classifyMobileHomeNoDevice(devices: readonly MobileHomeDeviceLike[]): MobileHomeNoDeviceContext {
   const byReason = (state: string): MobileHomeNoDeviceContext['devices'] => devices
     .filter((device) => device.state === state)
     .map((device) => ({

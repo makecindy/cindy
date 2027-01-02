@@ -587,7 +587,10 @@ export function buildAgentTaskCardModel(input: {
   const provider = providerFallback;
   const title = compactText(
     formatAgentTaskTitle(provider, update?.title
-      ?? readInputString(toolInput, ['description', 'task', 'name'])
+      ?? readInputString(
+        toolInput,
+        provider === 'acp' ? ['name', 'description', 'task'] : ['description', 'task', 'name'],
+      )
       ?? readInputString(toolInput, ['prompt'])),
     96,
   );

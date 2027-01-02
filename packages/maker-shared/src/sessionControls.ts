@@ -76,6 +76,8 @@ export function summarizeSessionSpend(session: Pick<
 
 export interface ContextTextEstimate {
   method: 'text-heuristic';
+  scope?: 'acp-host';
+  mcpCatalogTrimmed?: boolean;
   items: Array<{ source: string; tokens: number }>;
 }
 
@@ -93,6 +95,7 @@ export function summarizeContextUsage(value: unknown, localizer?: PresentationLo
     };
   }
   const record = value as Record<string, unknown>;
+  const acpEstimate = readRecord(record.textEstimate)?.scope === 'acp-host';
   const contextTokens = readNumber(record.totalTokens ?? record.contextTokens);
   const maxContextTokens = readNumber(
     record.rawMaxTokens
@@ -104,17 +107,22 @@ export function summarizeContextUsage(value: unknown, localizer?: PresentationLo
   const percentage = readNumber(record.percentage ?? record.contextPercent);
   const costUsd = readNumber(record.costUsd ?? record.totalCostUsd);
   const parts: string[] = [];
-  if (contextTokens !== null) {
+  const engineUsageUnavailable = acpEstimate && !maxContextTokens;
+  if (engineUsageUnavailable) {
+    parts.push(presentationText(localizer, 'session.presentation.controls.context.estimate.engineUsageUnavailable', 'Engine context usage unavailable'));
+  } else if (contextTokens !== null) {
     parts.push(maxContextTokens !== null
       ? `${formatNumber(contextTokens)} / ${formatNumber(maxContextTokens)} tokens`
       : `${formatNumber(contextTokens)} tokens`);
   }
-  if (percent !== null) {
-    parts.push(`${Math.round(percent > 1 ? percent : percent * 100)}%`);
-  } else if (percentage !== null) {
-    parts.push(`${Math.round(percentage)}%`);
-  } else if (contextTokens !== null && maxContextTokens !== null && maxContextTokens > 0) {
-    parts.push(`${Math.round((contextTokens / maxContextTokens) * 100)}%`);
+  if (!engineUsageUnavailable) {
+    if (percent !== null) {
+      parts.push(`${Math.round(percent > 1 ? percent : percent * 100)}%`);
+    } else if (percentage !== null) {
+      parts.push(`${Math.round(percentage)}%`);
+    } else if (contextTokens !== null && maxContextTokens !== null && maxContextTokens > 0) {
+      parts.push(`${Math.round((contextTokens / maxContextTokens) * 100)}%`);
+    }
   }
   if (costUsd !== null) {
     parts.push(`$${costUsd.toFixed(4)}`);
@@ -141,15 +149,24 @@ export function summarizeContextTextEstimate(value: unknown, localizer?: Present
     const source = readString(item.source);
     const tokens = readNumber(item.tokens);
     if (!source || !Object.hasOwn(labels, source) || tokens === null || tokens <= 0) return [];
+    const formattedTokens = formatNumber(tokens);
     return [{
       label: presentationText(localizer, `session.presentation.controls.context.estimate.${source}`, labels[source]),
-      value: `≈ ${formatNumber(tokens)} tokens`,
+      value: source === 'tools' && typeof estimate.mcpCatalogTrimmed === 'boolean'
+        ? presentationText(localizer,
+          `session.presentation.controls.context.estimate.${estimate.mcpCatalogTrimmed ? 'mcpTrimmed' : 'mcpUntrimmed'}`,
+          estimate.mcpCatalogTrimmed ? `≈ ${formattedTokens} tokens (12 KB projection applied)` : `≈ ${formattedTokens} tokens (full declarations)`,
+          { tokens: formattedTokens })
+        : `≈ ${formattedTokens} tokens`,
     }];
   });
-  if (!rows.length) return [];
+  if (!rows.length && estimate.scope !== 'acp-host') return [];
   return [{
     label: presentationText(localizer, 'session.presentation.controls.context.estimate.title', 'Text estimates'),
-    value: presentationText(localizer, 'session.presentation.controls.context.estimate.note',
+    value: estimate.scope === 'acp-host'
+      ? presentationText(localizer, 'session.presentation.controls.context.estimate.acpNote',
+        'Estimate of Cindy-supplied and visible text. Excludes engine instructions and tools, internal compressed history, and actual tokenization. Displayed separately from reported input and context totals.')
+      : presentationText(localizer, 'session.presentation.controls.context.estimate.note',
       'Estimated from current text, not model tokenization. Excludes images and provider formatting; does not add up to the native total.'),
   }, ...rows];
 }
@@ -457,8 +474,12 @@ function buildContextUsageRows(
   const apiUsage = readRecord(record.apiUsage);
   if (apiUsage) {
     appendMetricRow(rows, 'API input', apiUsage.input_tokens);
-    appendMetricRow(rows, 'Cache create', apiUsage.cache_creation_input_tokens);
-    appendMetricRow(rows, 'Cache read', apiUsage.cache_read_input_tokens);
+    if (apiUsage.cacheUsageUnavailable === true) {
+      rows.push({ label: 'Cache create', value: '—' }, { label: 'Cache read', value: '—' });
+    } else {
+      appendMetricRow(rows, 'Cache create', apiUsage.cache_creation_input_tokens);
+      appendMetricRow(rows, 'Cache read', apiUsage.cache_read_input_tokens);
+    }
     appendMetricRow(rows, 'API output', apiUsage.output_tokens);
   }
 

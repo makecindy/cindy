@@ -58,7 +58,7 @@ export type UsageDeviceRowsResponse =
 
 export interface UsageDeviceRowsReaderDeps {
   getProviderYears?(): ProviderYears | undefined;
-  getAllSpendDays(): Promise<UsageSpendDayRow[]>;
+  getAllSpendDays(sinceDay?: string): Promise<UsageSpendDayRow[]>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
   getSessionUsageSince(
     sinceDayKey: string,
@@ -159,7 +159,7 @@ export async function readUsageDeviceRows(
   const recorded = deps.getProviderYears?.();
   const sinceDay = request.sinceDay;
   const [spendDays, modelRows, sessionUsage] = await Promise.all([
-    request.modelsOnly ? [] : deps.getAllSpendDays(),
+    request.modelsOnly ? [] : deps.getAllSpendDays(sinceDay ?? undefined),
     deps.getModelUsageSince(sinceDay ?? '0000-01-01'),
     request.modelsOnly ? { tasks: [], rows: [] } : deps.getSessionUsageSince(sinceDay ?? '0000-01-01'),
   ]);
@@ -257,6 +257,7 @@ export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null 
       ...(isShortString(row.providerId) ? { providerId: row.providerId } : {}),
       ...(row.agentKind === 'acp' && isShortString(row.engineName) ? { engineName: row.engineName } : {}),
       ...(row.agentKind === 'acp' && row.acpMissingPrice === true ? { acpMissingPrice: true } : {}),
+      ...(row.agentKind === 'acp' && row.cacheUsageUnavailable === true ? { cacheUsageUnavailable: true } : {}),
       model: row.model,
       money,
       inputTokens: finiteNonNegative(row.inputTokens),

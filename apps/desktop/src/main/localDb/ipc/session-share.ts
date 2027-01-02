@@ -67,13 +67,12 @@ export function registerSessionShareIpc(
           : null;
       const excludeMedia = payload.excludeMedia === true;
 
-      const targetPath = await chooseSessionShareExportPath(sessionId);
-      if (!targetPath) return { status: 'canceled' };
-
       try {
+        const target = await chooseSessionShareExportPath(sessionId);
+        if (!target) return { status: 'canceled' };
         return await exportSessionShare({
           sessionId,
-          targetPath,
+          ...target,
           password,
           excludeMedia,
         });

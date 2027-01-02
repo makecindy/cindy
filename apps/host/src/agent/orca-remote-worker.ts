@@ -1,3 +1,4 @@
+import { releaseOrcaWorkerRuntime } from '../../../desktop/src/main/maker-ipc/orcaMcpHydrationCache.js';
 import { eq } from 'drizzle-orm';
 
 import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -30,6 +31,7 @@ export interface HostRemoteWorkerRequest {
 }
 
 interface HostRemoteWorkerPorts {
+  maker?: Parameters<typeof releaseOrcaWorkerRuntime>[0];
   input: ReturnType<typeof createInputQueue>;
   modelGroups: ReturnType<typeof createHostModelGroups>['sessionStart'];
   admitLocalRoute: ReturnType<typeof createHostRuntimeSelection>['admitLocalRoute'];
@@ -92,13 +94,12 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       if (selection.agentDeviceId)
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Choose this computer for the Worker Agent');
       try {
-        if (selection.fastMode) throw new Error('Plugin engines do not support Fast');
-        const engines = await listPluginEngineViewsForAdmission(selection.providerId);
+        const engines = await listPluginEngineViewsForAdmission(selection.providerId, selection.model);
         assertWrite();
         const admitted = admitDispatchedPluginEngineTarget(selection, engines, readModelDisableOverrides());
         if (admitted.permissionMode !== selection.permissionMode)
           throw new Error('The selected plugin engine does not support the Worker permission mode');
-        return { ...selection, model: admitted.model, effort: admitted.effort, fastMode: false };
+        return { ...selection, model: admitted.model, effort: admitted.effort, fastMode: admitted.fastMode };
       } catch (error) {
         throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
       }
@@ -149,6 +150,7 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       assertWrite();
       await ports.input.archiveWorkerRuntime(id, origin, assertWrite);
     },
+    releaseLiveWorker: sessionId => releaseOrcaWorkerRuntime(ports.maker, sessionId, assertWrite),
     async writeRemoteLead(sessionId, lead) {
       assertWrite();
       await owner!.client.drizzle.update(sessions).set({ orcaRemoteLead: serializeOrcaRemoteLead(lead) })

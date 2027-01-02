@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { createExpandedBlockStore } from '@cindy/maker-shared/expanded-block-memory';
 import { createLogger } from '@/lib/logger';
 
@@ -13,18 +13,19 @@ export interface UseExpandedBlockMemoryReturn {
   setExpanded: (next: boolean | ((prev: boolean) => boolean)) => void;
 }
 
-export function useExpandedBlockMemory(blockId: string): UseExpandedBlockMemoryReturn {
-  const [expanded, setExpandedState] = useState<boolean>(() => store.isExpanded(blockId));
+const skipSubscription = () => () => undefined;
 
-  useEffect(() => {
-    setExpandedState(store.isExpanded(blockId));
-    return store.subscribe(() => {
-      setExpandedState(store.isExpanded(blockId));
-    });
-  }, [blockId]);
+export function useExpandedBlockMemory(blockId: string | undefined): UseExpandedBlockMemoryReturn {
+  const read = () => blockId !== undefined && store.isExpanded(blockId);
+  const expanded = useSyncExternalStore(
+    blockId === undefined ? skipSubscription : store.subscribe,
+    read,
+    read,
+  );
 
   const setExpanded = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
+      if (blockId === undefined) return;
       const current = store.isExpanded(blockId);
       const resolved = typeof next === 'function' ? next(current) : next;
       store.setExpanded(blockId, resolved);
@@ -32,6 +33,22 @@ export function useExpandedBlockMemory(blockId: string): UseExpandedBlockMemoryR
     [blockId],
   );
 
+  return { expanded, setExpanded };
+}
+
+export function isBlockExpanded(blockId: string): boolean {
+  return store.isExpanded(blockId);
+}
+
+export const subscribeExpandedBlocks = store.subscribe;
+
+export function useExpandedBlockGroup(blockIds: readonly string[]): UseExpandedBlockMemoryReturn {
+  const read = () => blockIds.some(blockId => store.isExpanded(blockId));
+  const expanded = useSyncExternalStore(store.subscribe, read, read);
+  const setExpanded: UseExpandedBlockMemoryReturn['setExpanded'] = (next) => {
+    const resolved = typeof next === 'function' ? next(read()) : next;
+    for (const blockId of blockIds) store.setExpanded(blockId, resolved);
+  };
   return { expanded, setExpanded };
 }
 

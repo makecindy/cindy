@@ -372,7 +372,18 @@ function extractCollabDetail(inp: Record<string, unknown> | null): string | unde
 export function truncateToolText(text: string, max: number): string {
   const normalized = text.trim();
   if (normalized.length <= max) return normalized;
-  return `${normalized.slice(0, Math.max(0, max - 3)).trimEnd()}...`;
+  let end = Math.max(0, max - 3);
+  if (
+    end > 0 &&
+    end < normalized.length &&
+    normalized.charCodeAt(end - 1) >= 0xd800 &&
+    normalized.charCodeAt(end - 1) <= 0xdbff &&
+    normalized.charCodeAt(end) >= 0xdc00 &&
+    normalized.charCodeAt(end) <= 0xdfff
+  ) {
+    end -= 1;
+  }
+  return `${normalized.slice(0, end).trimEnd()}...`;
 }
 
 const DETAIL_KEYS = ['description', 'url', 'query', 'path', 'file_path', 'title', 'name', 'prompt'] as const;

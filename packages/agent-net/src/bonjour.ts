@@ -5,22 +5,13 @@ export class BonjourDiscovery {
   private bonjour: Bonjour | null = null;
   private service: Service | null = null;
   private browser: Browser | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
-  private refreshing = false;
-  private republishQueued = false;
+  private stopping = false;
+  private pendingPort: number | null = null;
+  private startup?: ReturnType<typeof setTimeout>;
   private readonly name = 'cindy-' + randomBytes(12).toString('hex');
-  constructor(private readonly lan: LanDiscovery, private port: number) {}
-  updatePort(port: number): void {
-    if (this.closed || !Number.isInteger(port) || port < 1 || port > 65535 || this.port === port) return;
-    this.port = port;
-    if (this.refreshing) {
-      this.republishQueued = true;
-      return;
-    }
-    this.publish();
-  }
-  start(): void {
+  constructor(private readonly lan: LanDiscovery) {}
+  private start(): void {
     if (this.bonjour || this.closed) return;
     try {
       const bonjour = this.bonjour = new Bonjour({}, () => this.close());
@@ -37,38 +28,65 @@ export class BonjourDiscovery {
         try { if (JSON.parse(bytes.toString('utf8')).port !== service.port) return; } catch { return; }
         for (const address of service.addresses.slice(0, 16)) this.lan.receive(bytes, address);
       };
-      this.browser = bonjour.find({ type: 'cindy-agentnet', protocol: 'udp' }, receive);
+      this.browser = bonjour.find({ type: 'cindy-agentnet', protocol: 'udp', passive: true }, receive);
       this.browser.on('txt-update', receive);
       this.browser.on('srv-update', receive);
-      this.publish();
-      this.timer = setInterval(() => this.publish(), 5000); this.timer.unref();
     } catch { this.close(); }
   }
-  private publish(): void {
-    if (this.closed || !this.bonjour || this.refreshing) return;
-    this.refreshing = true;
-    const previous = this.service; this.service = null;
-    const publish = () => {
-      this.refreshing = false;
-      if (this.closed || !this.bonjour) return;
+  publish(port: number): void {
+    const initial = !this.bonjour;
+    this.start();
+    if (!this.bonjour || this.closed) return;
+    this.pendingPort = port;
+    if (initial) {
+      this.startup = setTimeout(() => {
+        this.startup = undefined;
+        this.reconcile();
+      }, Math.floor(Math.random() * 500));
+      this.startup.unref();
+      return;
+    }
+    if (this.startup) return;
+    this.reconcile();
+  }
+  withdraw(): void {
+    clearTimeout(this.startup);
+    this.startup = undefined;
+    this.pendingPort = null;
+    this.reconcile();
+  }
+  private reconcile(): void {
+    if (this.stopping || !this.bonjour) return;
+    const previous = this.service;
+    if (previous) {
+      this.service = null;
+      this.stopping = true;
+      previous.destroyed = true;
+      previous.stop(() => {
+        this.stopping = false;
+        this.reconcile();
+      });
+      return;
+    }
+    if (this.closed) {
+      this.bonjour.destroy();
+      this.bonjour = null;
+      return;
+    }
+    const port = this.pendingPort;
+    if (port === null) return;
+    this.pendingPort = null;
+    try {
       const text = Buffer.from(this.lan.beacon()).toString('base64url'), txt: Record<string, string> = {};
       for (let i = 0; i * 200 < text.length; i++) txt['b' + i] = text.slice(i * 200, (i + 1) * 200);
       const service = this.service = this.bonjour.publish({ name: this.name, host: this.name + '.local',
-        type: 'cindy-agentnet', protocol: 'udp', port: this.port, txt, probe: false, disableIPv6: true });
+        type: 'cindy-agentnet', protocol: 'udp', port, txt, probe: false, disableIPv6: true });
       service.on('error', () => this.close());
-      if (this.republishQueued) {
-        this.republishQueued = false;
-        this.publish();
-      }
-    };
-    if (previous) { previous.stop(() => { previous.destroyed = true; publish(); }); } else publish();
+    } catch { this.close(); }
   }
   close(): void {
     if (this.closed) return; this.closed = true;
-    if (this.timer) clearInterval(this.timer); this.timer = null;
     this.browser?.stop(); this.browser = null;
-    if (this.service) this.service.destroyed = true;
-    this.service = null;
-    this.bonjour?.destroy(); this.bonjour = null;
+    this.withdraw();
   }
 }

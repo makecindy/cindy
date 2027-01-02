@@ -8,12 +8,26 @@ export default {
     'src/renderer/components/chat/GhostToolCard': 'export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle"; export const GhostToolCard = () => null; export const MailCardEditor = () => null;',
   },
   cases: {
+    'embedded-task': { about: 'A task handed off in a sidebar thread opens separately with its original device', viewport: { width: 380, height: 320 } },
     default: { about: 'A one-way send and a send an older computer refused, both asking to allow control of this computer' },
     allowed: { about: 'After allowing control, both notices confirm without a button' },
     revoked: { about: 'This computer revoked the target computer, so the notice offers to restore it' },
     narrow: { about: 'Notice text wraps and the button stays reachable at 320px', viewport: { width: 320, height: 760 } },
   },
   async check(page, ui) {
+    if (ui.case === 'embedded-task') {
+      const footer = page.getByTestId('bot-started-tasks');
+      await footer.waitFor();
+      const task = footer.getByRole('button', { name: '发布检查' });
+      assert.equal(await task.count(), 1);
+      await task.press('Enter');
+      await page.waitForFunction(() => window.__uiPage.ctx.data.openedTask);
+      assert.deepEqual(await page.evaluate(() => window.__uiPage.ctx.data.openedTask), {
+        sessionId: 'release-check', deviceId: 'studio',
+      });
+      assert.ok(await footer.isVisible());
+      return;
+    }
     const notices = page.locator('[data-testid="reply-access-notice"]');
     await notices.first().waitFor();
     if (ui.case === 'revoked') {

@@ -14,6 +14,7 @@ import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+  DEVICE_LINK_CAPABILITY_TRANSPORT_ACK_V2,
   MACHINE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   MAX_FRAME_BYTES,
@@ -33,6 +34,7 @@ import {
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { DeviceLinkEdge } from '../edge/deviceLinkEdge.js';
 import { RemoteDaemonEdgeManager } from '../edge/edgeManager.js';
+import { authenticateClient } from '../bridgeAuth.js';
 import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import type { PlatformDesktopAdapter } from '../remoteDesktopService.js';
 
@@ -259,7 +261,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const daemonRoot = path.join(tmpRoot, 'daemon');
     daemon = new RemoteDaemonServer({
       rootDir: daemonRoot,
-      version: '0.1.0',
+      version: '0.1.0.rabcdef012345',
       initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
       adapter,
     });
@@ -290,7 +292,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const helloPromise = relay.nextFrame((e) => e.kind === 'hello');
     edge.start();
     const hello = await helloPromise;
-    expect((hello.payload as { deviceName?: string }).deviceName).toBe('MacBook-Pro');
+    expect(hello.payload).toMatchObject({ deviceName: 'MacBook-Pro', appVersion: '0.1.0' });
 
     await new Promise<void>((resolve) => {
       if (daemon!.getStatus().deviceLinkConnected) return resolve();
@@ -320,6 +322,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     const accept = await acceptPromise;
     expect(accept.dst).toBe('viewer-iphone');
+    expect(accept.payload).toMatchObject({ appVersion: '0.1.0' });
 
     for (const agentDeviceId of ['share:fixture', null]) {
       const id = agentDeviceId ?? 'ordinary-catalog';
@@ -746,7 +749,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
 
     try {
-      const openPeer = async (peer: string, id: string) => {
+      const openPeer = async (peer: string, id: string, capabilities: string[] = []) => {
         const acceptPromise = relay!.nextFrame((e) => e.kind === 'link-accept' && e.dst === peer);
         relay!.sendToDaemon({
           v: PROTOCOL_VERSION,
@@ -754,7 +757,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
           id,
           src: peer,
           dst: 'daemon-dev-1',
-          payload: { controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+          payload: { controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities },
         });
         return (await acceptPromise).payload as { capabilities?: string[] };
       };
@@ -784,6 +787,9 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
 
       const upgradeAccept = await openPeer('during-upgrade-peer', 'open-during-upgrade');
       expect(upgradeAccept.capabilities).toEqual([]);
+      const phoneAccept = await openPeer('phone-peer', 'open-phone', [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT]);
+      expect(phoneAccept.capabilities).toContain(DEVICE_LINK_CAPABILITY_TRANSPORT_ACK_V2);
+      expect(phoneAccept.capabilities).not.toContain(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1);
 
       const bizReset = relay.nextFrame(
         (e) => e.kind === 'link-close' && e.dst === 'biz-peer',
@@ -1229,7 +1235,8 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       await new Promise<void>((resolve) => legacyServer.once('listening', () => resolve()));
       const legacyPort = (legacyServer.address() as { port: number }).port;
       const legacyMessages: unknown[] = [];
-      legacyServer.on('connection', (ws) => {
+      legacyServer.on('connection', async (ws) => {
+        await authenticateClient(ws, { token: 'a'.repeat(64), instanceId: 'legacy-instance' });
         ws.on('message', (raw) => {
           const msg = JSON.parse(String(raw)) as { type?: string; id?: string };
           legacyMessages.push(msg);
@@ -1277,6 +1284,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
           installRoot: legacyTmp,
           activeVersionDir: null,
           platform: process.platform,
+          mutualAuth: true,
         }),
         'utf8',
       );

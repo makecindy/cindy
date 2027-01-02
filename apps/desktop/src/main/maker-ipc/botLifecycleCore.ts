@@ -17,15 +17,18 @@ import { withBotProfileLocks } from './botProfileLock.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
 import { companionHomes } from '../companion-cloud/homes.js';
+import { readSkippedImportAutomationRestoreWarnings } from '../bot-import/importDeletionWarningsCore.js';
 
 export interface BotDeletedContext {
   keepLocalProject: boolean;
   retainedProjectDir: string | null;
   skipCloudRetire?: boolean;
+  expectedActorId?: string;
 }
 
 export interface BotLifecycleRunOptions {
   skipCloudRetire?: boolean;
+  expectedActorId?: string;
 }
 
 export interface BotLifecycleCorePorts {
@@ -328,7 +331,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         preparationWarnings = prepared.warnings;
       }
 
-      const { sessionIds, ownedSessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+      const { sessionIds, ownedSessionIds, projectSessionIds, projectDir, sessionWorktreePaths } = await readBotDeletionSessions(
         getDbClient().drizzle, ownerRootAtEntry, request.botId,
       );
       const unlinkedProjectSessionIds = projectSessionIds.filter((id) => !sessionIds.includes(id));
@@ -346,12 +349,27 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         try {
           await deps.onBeforeDelete?.(request.botId);
           assertOwnerUnchanged();
+          try {
+            const skippedImportAutomations = await readSkippedImportAutomationRestoreWarnings(
+              ownerRootAtEntry,
+              request.botId,
+            );
+            assertOwnerUnchanged();
+            preparationWarnings.push(...skippedImportAutomations);
+          } catch (cause) {
+            assertOwnerUnchanged();
+            log.warn('Read skipped imported automation restore warnings failed', {
+              botId: request.botId,
+              error: String(cause),
+            });
+          }
           if (deletion.keepLocalProject) {
             const promoted = await promoteBotWorkspaceToProject({
               ownerRoot: ownerRootAtEntry,
               botId: request.botId,
               displayName: profile.displayName,
               assertCurrent: assertOwnerUnchanged,
+              sessionWorktreePaths,
             });
             retainedProjectDir = promoted.retainedProjectDir;
             if (retainedProjectDir) {
@@ -409,6 +427,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
             keepLocalProject: deletion.keepLocalProject,
             retainedProjectDir,
             skipCloudRetire: options?.skipCloudRetire,
+            ...(options?.expectedActorId ? { expectedActorId: options.expectedActorId } : {}),
           });
         } catch {
           preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');

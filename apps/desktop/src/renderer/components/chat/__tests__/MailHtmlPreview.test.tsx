@@ -515,6 +515,23 @@ it('native WebView binding emits only composed plain text and respects the read-
   text.dispatchEvent(new Event('input', { bubbles: true }));
   expect(postMessage).toHaveBeenCalledTimes(1);
 });
+it('native WebView binding reports oversized and NUL edits instead of dropping them silently', () => {
+  const doc = document.implementation.createHTMLDocument('mail');
+  doc.body.innerHTML = '<p><span data-cindy-mail-run="0">Hello</span></p>';
+  const postMessage = vi.fn();
+  new Function('document', 'window', mailInlineBindingScript(9))(doc, { ReactNativeWebView: { postMessage } });
+  new Function('document', mailInlineRefreshScript(true, []))(doc);
+  const text = doc.querySelector('span')!;
+  text.textContent = 'a'.repeat(16001);
+  text.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(JSON.parse(postMessage.mock.calls.at(-1)![0])).toEqual({ type: 'mail-text-error', documentId: 9, id: '0', error: 'tooLong' });
+  text.textContent = 'bad\0text';
+  text.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(JSON.parse(postMessage.mock.calls.at(-1)![0])).toEqual({ type: 'mail-text-error', documentId: 9, id: '0', error: 'invalidCharacter' });
+  text.textContent = 'a'.repeat(16000);
+  text.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(JSON.parse(postMessage.mock.calls.at(-1)![0])).toEqual({ type: 'mail-text', documentId: 9, id: '0', text: 'a'.repeat(16000) });
+});
 it('keeps the attachment gesture outside the preview and hides it for sent mail', () => {
   const attach = vi.fn(), fields = [{ name: 'attachmentItems', label: 'Files', kind: 'mail-attachments' as const, value: '[]' }];
   const { rerender } = render(<GhostCardForm fields={fields} disabled={false} onChange={() => {}} onAttach={attach} />);

@@ -31,7 +31,9 @@ export function PluginPublishConfirmCard({ sessionId, request, busy, onDecision 
     setDraft(next);
   };
   const selection = audienceOf(draft);
-  const canConfirm = audience.kind === 'locked' || (audience.kind === 'editable' && selection !== null && !audienceOverLimit(draft));
+  const limitError = audience.kind === 'editable'
+    ? audienceOverLimit(draft, { sizeBytes: facts.sizeBytes, current: audience.current, ...audience.write }) : null;
+  const canConfirm = audience.kind === 'locked' || (audience.kind === 'editable' && selection !== null && !limitError);
   const title = t(copy + '.confirmTitle', { name: facts.name });
   return <>
     <MainWindowActionButton action={{ label: title, disabled: busy, onPress: () => setOpen(true) }} />
@@ -49,7 +51,7 @@ export function PluginPublishConfirmCard({ sessionId, request, busy, onDecision 
             {draft.mode === 'matchAny' && audience.unresolved.map(item => <Text style={body} key={item.kind + item.text}>
               {item.text} · {t(copy + '.' + (item.reason === 'ambiguous' ? 'ambiguous' : 'notFound'))}
             </Text>)}
-            <TeamAudiencePicker draft={draft} onChange={updateDraft} disabled={busy} />
+            <TeamAudiencePicker draft={draft} limitError={limitError} onChange={updateDraft} disabled={busy} />
           </>}
         </ScrollView>
         <View style={{ flexDirection: 'row', gap: spacing.sm }}>

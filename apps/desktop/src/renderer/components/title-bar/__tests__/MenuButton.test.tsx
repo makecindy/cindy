@@ -23,7 +23,6 @@ vi.mock('@/lib/checkForUpdateWithToast', () => ({
 import { MenuButton } from '@/components/title-bar/MenuButton';
 import { PerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import type { PerformanceTraceState } from '../../../../shared/performanceTrace';
-vi.mock('@/features/device-link/useSharedTaskTasks', () => ({ useSharedTaskTasks: vi.fn() }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
   JoinSharedTaskDialog: () => null,
 }));

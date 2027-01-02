@@ -15,11 +15,13 @@ import { containsManagedImageReference, HISTORY_IMAGE_VIEW_HINT } from './histor
 const DEFAULT_WORKDIR_WINDOW_DAYS = 180;
 const DEFAULT_WORKDIR_WINDOW_MS = DEFAULT_WORKDIR_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
-const DESCRIPTION = [
+const describe = (history: XdtHelperHistoryDeps): string => [
   'sessions 元数据中的 sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
-  'Cross-device read-only history accepts exactly one session_id in the form deviceId::sessionId.',
-  'The source device must be online with an active authorized device-link; remote ids cannot be mixed with local or other remote ids.',
-  'Remote reads preserve the same filters, ordering, and cursor pagination. If a payload is too large, retry with a smaller limit.',
+  ...(history.remote ? [
+    'Cross-device read-only history reads one session_id in the form deviceId::sessionId per call.',
+    'The source device must be online with an active authorized device-link.',
+    'When session_ids mixes local ids with device-qualified ids, local sessions are read normally and each remote id is listed unread in unread_remote_sessions with its errorCode and message; read each remote id again on its own. Multiple remote ids without local ids are rejected together.',
+  ] : ['Reads tasks on this computer only. This host does not support cross-device history queries as an initiator yet; reconnecting or updating other computers does not help.']),
   '拉取本地数据库里的原始 message 数据 (raw role + JSON.parse 后的 content + agentMeta),',
   '按 session_ids / workdir / 时间段 / agent_kind / roles 任意组合过滤。',
   '',
@@ -77,7 +79,7 @@ export function registerGetChatHistoryTool(
   registry.register({
     name: 'get_chat_history',
     category: 'history',
-    description: DESCRIPTION,
+    description: describe(deps.history),
     inputShape: {
       session_ids: stringArrayParam(z.array(z.string().min(1)).max(50))
         .optional()
@@ -218,7 +220,7 @@ export function registerGetChatHistoryTool(
         }
         return errorPayload(result.errorCode, result.message);
       }
-      const { page, cloudIncomplete, cloudFailed } = result;
+      const { page, cloudIncomplete, cloudFailed, unreadRemoteSessions } = result;
       const sessionsMap: Record<string, { workingDir: string | null; agentKind: string; title: string; sessionUrl?: string }> = {};
       const messagesOut = page.items.map((m) => {
         if (!sessionsMap[m.sessionId]) {
@@ -248,6 +250,7 @@ export function registerGetChatHistoryTool(
         messages: messagesOut,
         ...(cloudIncomplete ? { cloud_incomplete: true } : {}),
         ...(cloudFailed?.length ? { cloud_failed: cloudFailed } : {}),
+        ...(unreadRemoteSessions?.length ? { unread_remote_sessions: unreadRemoteSessions } : {}),
         ...imageViewHint,
         nextCursor: page.nextCursor ? encodeCursor(page.nextCursor) : null,
         hasMore: page.hasMore,

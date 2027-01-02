@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 import type { FileDiff, ReviewImagePreviewData, ReviewImagePreviewSide } from '@/lib/gitReview.types';
 import { REVIEW_IMAGE_RASTER_MIME_BY_EXT } from '../../../../../../shared/reviewImageExts';
+import { useReviewPreviewScope } from './previewScopeContext';
 
 const checkerboardStyle: CSSProperties = {
   backgroundColor: 'var(--surface)',
@@ -21,8 +22,8 @@ const checkerboardStyle: CSSProperties = {
 
 type ImagePreviewState =
   | { status: 'loading' }
-  | { status: 'loaded'; data: ReviewImagePreviewData }
-  | { status: 'error'; message: string };
+  | { status: 'loaded'; key: string; data: ReviewImagePreviewData }
+  | { status: 'error'; key: string; message: string };
 
 function extensionOf(gitPath: string | null | undefined): string {
   const name = gitPath?.split('/').pop() ?? '';
@@ -116,33 +117,39 @@ export function ImageDiffPreview({
   diff,
   loadImagePreview,
   onImageLoad,
+  scopeKey,
 }: {
   diff: FileDiff;
   loadImagePreview: (diff: FileDiff) => Promise<ReviewImagePreviewData>;
   onImageLoad?: () => void;
+  scopeKey?: string;
 }) {
   const { t } = useTranslation();
+  const contextScopeKey = useReviewPreviewScope();
+  const previewKey = `${scopeKey ?? contextScopeKey}\0${diff.id}`;
   const [state, setState] = useState<ImagePreviewState>({ status: 'loading' });
 
   useEffect(() => {
     let cancelled = false;
-    setState((prev) => (prev.status === 'loaded' && prev.data.diffId === diff.id ? prev : { status: 'loading' }));
+    setState((prev) => (prev.status === 'loaded' && prev.key === previewKey ? prev : { status: 'loading' }));
     loadImagePreview(diff)
       .then((data) => {
-        if (!cancelled) setState({ status: 'loaded', data });
+        if (!cancelled) setState({ status: 'loaded', key: previewKey, data });
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setState({ status: 'error', message: err instanceof Error ? err.message : String(err) });
+          setState({ status: 'error', key: previewKey, message: err instanceof Error ? err.message : String(err) });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [diff, loadImagePreview]);
+  }, [diff, loadImagePreview, previewKey]);
+
+  const isStale = state.status !== 'loading' && state.key !== previewKey;
 
   const panels = useMemo(() => {
-    if (state.status !== 'loaded') return [];
+    if (state.status !== 'loaded' || isStale) return [];
     return [
       state.data.old ? {
         key: 'old',
@@ -165,9 +172,9 @@ export function ImageDiffPreview({
       path: string;
       muted: boolean;
     } => Boolean(panel));
-  }, [diff.oldPath, diff.path, diff.status, state, t]);
+  }, [diff.oldPath, diff.path, diff.status, isStale, state, t]);
 
-  if (state.status === 'loading') {
+  if (state.status === 'loading' || isStale) {
     return (
       <div className="flex min-h-[160px] items-center justify-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] text-12 text-[var(--text-tertiary)]">
         <Spinner size={16} />

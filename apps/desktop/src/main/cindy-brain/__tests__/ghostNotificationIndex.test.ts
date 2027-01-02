@@ -5,14 +5,18 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
+import { setPathWatchBackend, type PathWatchBackend } from '../../pathWatch.js';
 
 let root: string;
 let roots: string[];
 let now: number;
 let index: GhostNotificationIndex;
+let restoreWatch: () => void;
+const watchPath = vi.fn<PathWatchBackend>();
 let scans: ReturnType<typeof vi.fn<() => Promise<InstalledGhost[]>>>;
 const watches: Array<{ events: EventEmitter; change: (event: string, filename: string | null) => void; close: ReturnType<typeof vi.fn> }> = [];
 class TestWatcher extends EventEmitter {
+  live = true;
   close = vi.fn();
   ref() { return this; }
   unref() { return this; }
@@ -25,11 +29,12 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-notification-index-'));
   roots = ['content', 'state'].map(name => { const dir = path.join(root, name); fs.mkdirSync(dir); return dir; });
   watches.length = 0;
-  vi.spyOn(fs, 'watch').mockImplementation((...args: unknown[]) => {
+  watchPath.mockReset().mockImplementation((...args) => {
     const events = new TestWatcher();
-    watches.push({ events, close: events.close, change: args[2] as (event: string, filename: string | null) => void });
+    watches.push({ events, close: events.close, change: args[2] });
     return events;
   });
+  restoreWatch = setPathWatchBackend(watchPath);
   now = 0;
   scans = vi.fn(async () => [subscriber]);
   index = new GhostNotificationIndex({ roots: () => roots, scan: scans, now: () => now });
@@ -37,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   index.dispose();
+  restoreWatch();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -80,6 +86,20 @@ it('refreshes external receipt, marker and namespaced installation changes, not 
   expect(scans).toHaveBeenCalledTimes(5);
 });
 
+it('does not reuse results while a folder is not being watched', async () => {
+  await index.read();
+  const folder = watches[1]!.events as TestWatcher;
+  folder.live = false;
+  await index.read();
+  await index.read();
+  expect(scans).toHaveBeenCalledTimes(3);
+  folder.live = true;
+  await index.read();
+  await index.read();
+  expect(scans).toHaveBeenCalledTimes(3);
+  expect(watches).toHaveLength(2);
+});
+
 it('bounds missed watcher events and drops the index on owner/root replacement', async () => {
   await index.read();
   now = 60_001;
@@ -100,7 +120,7 @@ it('bounds missed watcher events and drops the index on owner/root replacement',
 it('falls back to fresh scans after watching fails and retries discovery failures', async () => {
   await index.read();
   watches[0]!.events.emit('error', new Error('watcher lost'));
-  vi.mocked(fs.watch).mockImplementation(() => { throw new Error('unsupported'); });
+  watchPath.mockImplementation(() => { throw new Error('unsupported'); });
   scans.mockRejectedValueOnce(new Error('read failed'));
   await expect(index.read()).rejects.toThrow('read failed');
   scans.mockResolvedValue([]);

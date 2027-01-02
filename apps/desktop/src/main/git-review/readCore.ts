@@ -8,10 +8,13 @@ import { RepoContainedPathError, resolveRepoContainedRealPath } from './fsPathGu
 import { isSafeGitObjectOid, isSafeGitPath, normalizeGitDiffIndexOid } from './gitPath.js';
 import { readImagePreview } from './imageReader.js';
 import { readMarkdownPreview } from './markdownReader.js';
+import { parseOptionalRepoPath } from './multiRepoPath.js';
 import type { SshPreviewReaderDeps } from './sshReviewBackendCore.js';
 import { readFileStatus } from './statusReader.js';
 import { readSvnFileDiff } from './svnReader.js';
 import type {
+  DiffChangeKind,
+  DiffFileKind,
   FileDiff,
   GitReviewDeps,
   ReviewCommitDiffData,
@@ -22,6 +25,7 @@ import type {
   ReviewDirtySummary,
   ReviewFileDiffData,
   ReviewFileDiffRequest,
+  ReviewFileDiscardSnapshot,
   ReviewFileTarget,
   ReviewImagePreviewData,
   ReviewImagePreviewRequest,
@@ -242,6 +246,29 @@ export function parseSessionId(payload: unknown): string {
   return requireString(obj.sessionId, 'sessionId');
 }
 
+export function parseSummaryPayload(payload: unknown): { sessionId: string; repoPath?: string } {
+  const obj = requireObject(payload);
+  const repoPath = parseOptionalRepoPath(obj);
+  return {
+    sessionId: requireString(obj.sessionId, 'sessionId'),
+    ...(repoPath !== null ? { repoPath } : {}),
+  };
+}
+
+export function parseLocalMergePayload(
+  payload: unknown,
+  requireLease: boolean,
+): { sessionId: string; target: string; lease?: string; repoPath?: string } {
+  const obj = requireObject(payload);
+  const repoPath = parseOptionalRepoPath(obj);
+  return {
+    sessionId: requireString(obj.sessionId, 'sessionId'),
+    target: requireString(obj.target, 'target'),
+    ...(requireLease ? { lease: requireString(obj.lease, 'lease') } : {}),
+    ...(repoPath !== null ? { repoPath } : {}),
+  };
+}
+
 function readOptionalBoolean(obj: Record<string, unknown>, key: string): boolean | undefined {
   const value = obj[key];
   if (value === undefined) return undefined;
@@ -253,51 +280,59 @@ function readDiffOptions(obj: Record<string, unknown>): ReviewDiffReadOptions {
   return { ignoreWhitespace: readOptionalBoolean(obj, 'ignoreWhitespace') === true };
 }
 
-export function parseReviewDataPayload(payload: unknown): { sessionId: string; options: ReviewDiffReadOptions } {
+export function parseReviewDataPayload(payload: unknown): { sessionId: string; options: ReviewDiffReadOptions; repoPath?: string } {
   const obj = requireObject(payload);
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     options: readDiffOptions(obj),
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
-export function parseCommitDiffPayload(payload: unknown): { sessionId: string; oid: string; options: ReviewDiffReadOptions } {
+export function parseCommitDiffPayload(payload: unknown): { sessionId: string; oid: string; options: ReviewDiffReadOptions; repoPath?: string } {
   const obj = requireObject(payload);
   const oid = requireString(obj.oid, 'oid');
   if (!isSafeGitObjectOid(oid)) throwIpcError('INVALID_PARAMS', 'oid must be a commit hash');
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     oid,
     options: readDiffOptions(obj),
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
-export function parseCommitsPayload(payload: unknown): { sessionId: string; baseRef: string | null } {
+export function parseCommitsPayload(payload: unknown): { sessionId: string; baseRef: string | null; repoPath?: string } {
   const obj = requireObject(payload);
   const rawBaseRef = typeof obj.baseRef === 'string' && obj.baseRef.trim() ? obj.baseRef.trim() : null;
   if (rawBaseRef && !isSafeBranchBaseRef(rawBaseRef)) {
     throwIpcError('INVALID_PARAMS', 'baseRef is invalid');
   }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     baseRef: rawBaseRef,
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
-export function parseBranchDiffPayload(payload: unknown): { sessionId: string; baseRef: string | null; options: ReviewDiffReadOptions } {
+export function parseBranchDiffPayload(payload: unknown): { sessionId: string; baseRef: string | null; options: ReviewDiffReadOptions; repoPath?: string } {
   const obj = requireObject(payload);
   const rawBaseRef = typeof obj.baseRef === 'string' && obj.baseRef.trim() ? obj.baseRef.trim() : null;
   if (rawBaseRef && !isSafeBranchBaseRef(rawBaseRef)) {
     throwIpcError('INVALID_PARAMS', 'baseRef is invalid');
   }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     baseRef: rawBaseRef,
     options: readDiffOptions(obj),
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
-export function parseFileDiffPayload(payload: unknown): { sessionId: string; request: ReviewFileDiffRequest } {
+export function parseFileDiffPayload(payload: unknown): { sessionId: string; request: ReviewFileDiffRequest; repoPath?: string } {
   const obj = requireObject(payload);
   const source = obj.source === 'staged' || obj.source === 'unstaged' || obj.source === 'commit' || obj.source === 'branch'
     ? obj.source
@@ -311,6 +346,7 @@ export function parseFileDiffPayload(payload: unknown): { sessionId: string; req
   if (source === 'branch' && branchBaseRef && !isSafeBranchBaseRef(branchBaseRef)) {
     throwIpcError('INVALID_PARAMS', 'branchBaseRef is invalid');
   }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     request: {
@@ -321,14 +357,17 @@ export function parseFileDiffPayload(payload: unknown): { sessionId: string; req
       branchBaseRef,
       ...readDiffOptions(obj),
     },
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
-export function parseOpenFilePayload(payload: unknown): { sessionId: string; path: string } {
+export function parseOpenFilePayload(payload: unknown): { sessionId: string; path: string; repoPath?: string } {
   const obj = requireObject(payload);
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     path: requireSafeGitPath(obj.path, 'path'),
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
@@ -362,7 +401,7 @@ function parseWritableDiffPayload(value: unknown): FileDiff {
   return diff;
 }
 
-export function parseImagePreviewPayload(payload: unknown): { sessionId: string; request: ReviewImagePreviewRequest } {
+export function parseImagePreviewPayload(payload: unknown): { sessionId: string; request: ReviewImagePreviewRequest; repoPath?: string } {
   const obj = requireObject(payload);
   const diff = parsePreviewDiffPayload(obj.diff);
   const commitOid = typeof obj.commitOid === 'string' && obj.commitOid ? obj.commitOid : null;
@@ -373,6 +412,7 @@ export function parseImagePreviewPayload(payload: unknown): { sessionId: string;
     if (!branchBaseRef) throwIpcError('INVALID_PARAMS', 'branchBaseRef is required for branch image preview');
     if (!isSafeBranchBaseRef(branchBaseRef)) throwIpcError('INVALID_PARAMS', 'branchBaseRef is invalid');
   }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     request: {
@@ -380,10 +420,11 @@ export function parseImagePreviewPayload(payload: unknown): { sessionId: string;
       commitOid,
       branchBaseRef,
     },
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
-export function parseMarkdownPreviewPayload(payload: unknown): { sessionId: string; request: ReviewMarkdownPreviewRequest } {
+export function parseMarkdownPreviewPayload(payload: unknown): { sessionId: string; request: ReviewMarkdownPreviewRequest; repoPath?: string } {
   const obj = requireObject(payload);
   const diff = parsePreviewDiffPayload(obj.diff);
   const commitOid = typeof obj.commitOid === 'string' && obj.commitOid ? obj.commitOid : null;
@@ -394,6 +435,7 @@ export function parseMarkdownPreviewPayload(payload: unknown): { sessionId: stri
     if (!branchBaseRef) throwIpcError('INVALID_PARAMS', 'branchBaseRef is required for markdown preview');
     if (!isSafeBranchBaseRef(branchBaseRef)) throwIpcError('INVALID_PARAMS', 'branchBaseRef is invalid');
   }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     request: {
@@ -401,6 +443,7 @@ export function parseMarkdownPreviewPayload(payload: unknown): { sessionId: stri
       commitOid,
       branchBaseRef,
     },
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
@@ -417,28 +460,112 @@ function readOptionalSafeGitPath(value: unknown, name: string): string | null {
   return value;
 }
 
+const DIFF_CHANGE_KINDS = new Set<DiffChangeKind>([
+  'added',
+  'modified',
+  'deleted',
+  'renamed',
+  'copied',
+  'typechange',
+  'untracked',
+  'unknown',
+]);
+
+const DIFF_FILE_KINDS = new Set<DiffFileKind>([
+  'text',
+  'binary',
+  'large-text',
+  'too-large',
+  'submodule',
+  'unrenderable',
+]);
+
+function readOptionalNullableOid(value: unknown, name: string): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', `${name} must be a string or null`);
+  const normalized = normalizeGitDiffIndexOid(value);
+  if (!normalized) throwIpcError('INVALID_PARAMS', `${name} is invalid`);
+  return normalized;
+}
+
+function readOptionalNullableSha256(value: unknown, name: string): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/i.test(value)) {
+    throwIpcError('INVALID_PARAMS', `${name} must be a 64-character hex digest or null`);
+  }
+  return value.toLowerCase();
+}
+
+function readOptionalNullableMode(value: unknown, name: string): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length > 16 || !/^[0-7]{6}$/.test(value)) {
+    throwIpcError('INVALID_PARAMS', `${name} must be a 6-digit octal mode or null`);
+  }
+  return value;
+}
+
+function parseDiscardSnapshot(value: unknown): ReviewFileDiscardSnapshot {
+  const obj = requireObject(value, 'target.expected');
+  if (typeof obj.status !== 'string' || !DIFF_CHANGE_KINDS.has(obj.status as DiffChangeKind)) {
+    throwIpcError('INVALID_PARAMS', 'target.expected.status is invalid');
+  }
+  if (typeof obj.kind !== 'string' || !DIFF_FILE_KINDS.has(obj.kind as DiffFileKind)) {
+    throwIpcError('INVALID_PARAMS', 'target.expected.kind is invalid');
+  }
+  let size: number | null;
+  if (obj.size === null) {
+    size = null;
+  } else if (typeof obj.size === 'number' && Number.isFinite(obj.size) && Number.isInteger(obj.size) && obj.size >= 0) {
+    size = obj.size;
+  } else {
+    throwIpcError('INVALID_PARAMS', 'target.expected.size must be a non-negative integer or null');
+  }
+  const snapshot: ReviewFileDiscardSnapshot = {
+    status: obj.status as DiffChangeKind,
+    kind: obj.kind as DiffFileKind,
+    size,
+    oldOid: readOptionalNullableOid(obj.oldOid, 'target.expected.oldOid'),
+    newOid: readOptionalNullableOid(obj.newOid, 'target.expected.newOid'),
+  };
+  const rawPatchSha256 = readOptionalNullableSha256(obj.rawPatchSha256, 'target.expected.rawPatchSha256');
+  if (rawPatchSha256 !== undefined) snapshot.rawPatchSha256 = rawPatchSha256;
+  const modeOld = readOptionalNullableMode(obj.modeOld, 'target.expected.modeOld');
+  if (modeOld !== undefined) snapshot.modeOld = modeOld;
+  const modeNew = readOptionalNullableMode(obj.modeNew, 'target.expected.modeNew');
+  if (modeNew !== undefined) snapshot.modeNew = modeNew;
+  return snapshot;
+}
+
 export function parseTarget(value: unknown): ReviewFileTarget {
   const obj = requireObject(value, 'target');
   const source = obj.source === 'staged' || obj.source === 'unstaged'
     ? obj.source
     : throwIpcError('INVALID_PARAMS', 'target.source must be staged or unstaged');
-  return {
+  const parsed: ReviewFileTarget = {
     path: requireSafeGitPath(obj.path, 'target.path'),
     oldPath: readOptionalSafeGitPath(obj.oldPath, 'target.oldPath'),
     source,
   };
+  if (obj.expected !== undefined) {
+    parsed.expected = parseDiscardSnapshot(obj.expected);
+  }
+  return parsed;
 }
 
-export function parseHunkPayload(payload: unknown): { sessionId: string; diff: FileDiff; hunkIndex: number; options: ReviewDiffReadOptions } {
+export function parseHunkPayload(payload: unknown): { sessionId: string; diff: FileDiff; hunkIndex: number; options: ReviewDiffReadOptions; repoPath?: string } {
   const obj = requireObject(payload);
   const diff = parseWritableDiffPayload(obj.diff);
   if (typeof obj.hunkIndex !== 'number' || !Number.isInteger(obj.hunkIndex) || obj.hunkIndex < 0) {
     throwIpcError('INVALID_PARAMS', 'hunkIndex must be a non-negative integer');
   }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     diff,
     hunkIndex: obj.hunkIndex,
     options: readDiffOptions(obj),
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }

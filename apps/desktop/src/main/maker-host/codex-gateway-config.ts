@@ -26,6 +26,7 @@ export function buildCodexProxySpawnArgs(
     : `model_providers.${p}.env_key="${CODEX_GATEWAY_ENV_KEY}"`;
   const args = [
     '-c', 'features.code_mode_only=true',
+    '-c', 'features.omit_skill_descriptions=false',
     '-c', 'tools.update_plan.enabled=true',
     '-c', `model_provider="${p}"`,
     '-c', `model_providers.${p}.name="Cindy Gateway"`,

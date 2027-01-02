@@ -2,7 +2,16 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { executePreRunHook } from '../pre-run-hook.js';
+import {
+  classifyPersistentPrecheckHookFailure,
+  isTransientPrecheckHookFailure,
+} from '@cindy/maker-scheduler';
+import {
+  executePreRunHook,
+  formatPreRunHookFailure,
+  legacyNodeExecutable,
+  resolveHookNodeEnv,
+} from '../pre-run-hook.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -142,6 +151,127 @@ describe('PR gate tool lookup', () => {
         vi.mocked(os.userInfo).mockReturnValue({ ...os.userInfo(), homedir });
         expect((await run()).exitCode).toBe(127);
       }
+    });
+
+    it('preserves trailing whitespace in POSIX PATH entries for Node lookup and xdt-node', async () => {
+      const spacedDir = path.join(home, 'portable-node ');
+      installNode(spacedDir);
+      const expectedNode = path.join(spacedDir, 'node');
+      const spacedEnv = { PATH: spacedDir };
+
+      expect(await legacyNodeExecutable(spacedEnv, { fallbackDirs: [] })).toBe(expectedNode);
+      const resolved = await resolveHookNodeEnv(spacedEnv, { fallbackDirs: [], skipCache: true });
+      expect(resolved.executable).toBe(expectedNode);
+      expect(resolved.env).toBe(spacedEnv);
+
+      const xdtResult = await executePreRunHook({
+        command: 'xdt-node -e "process.stdout.write(process.env.CINDY_HOOK_NODE || \'\')"',
+        env: spacedEnv,
+        stdinPayload,
+      });
+      expect(xdtResult).toMatchObject({
+        status: 'passed',
+        decision: 'run',
+        exitCode: 0,
+        stdout: expectedNode,
+      });
+    });
+  });
+
+  describe.runIf(process.platform === 'win32')('Windows packaged Electron missing-Node detection and recovery', () => {
+    let emptyDir: string;
+
+    beforeEach(() => {
+      emptyDir = path.join(home, 'empty-win-path');
+      mkdirSync(emptyDir, { recursive: true });
+      env = { PATH: emptyDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+    });
+
+    function installNodeCmdShim(dir: string, filename = 'node.cmd') {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, filename), `@echo off\r\n"${process.execPath}" %*\r\n`, 'utf8');
+    }
+
+    it('reports readable missing-Node guidance, decodes localized stderr without mojibake, and classifies as command-not-found', async () => {
+      const result = await run();
+      expect(result).toMatchObject({
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+      });
+      expect(result.stderr).not.toContain('\uFFFD');
+      expect(result.error).toMatch(/Node\.js 18\+.*PATH.*restart Cindy/i);
+      expect(formatPreRunHookFailure(result)).toMatch(/pre-run hook failed: .*Node\.js 18\+.*PATH/i);
+      expect(isTransientPrecheckHookFailure(result)).toBe(false);
+      expect(classifyPersistentPrecheckHookFailure(result)).toBe('command-not-found');
+    });
+
+    it('recognizes Windows PATHEXT shims, recovers without stale negative cache, and preserves real script failures when Node exists', async () => {
+      env = { Path: emptyDir, PathExt: '.CMD;.EXE' };
+      expect((await resolveHookNodeEnv(env, { prGate: true })).executable).toBeUndefined();
+      const missing = await run();
+      expect(missing.error).toMatch(/Node\.js 18\+/i);
+
+      installNodeCmdShim(emptyDir, 'node.cmd');
+      expect((await resolveHookNodeEnv(env, { prGate: true })).executable).toBe(path.join(emptyDir, 'node.cmd'));
+      const recovered = await run();
+      expect(recovered).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });
+
+      env = { Path: emptyDir, PathExt: '.CMD;.EXE', QUERY: '1' };
+      const scriptFailure = await run();
+      expect(scriptFailure).toMatchObject({ status: 'failed', decision: 'block', exitCode: 1 });
+      expect(scriptFailure.error).toBeUndefined();
+    });
+
+    it('respects PATHEXT restrictions and protects explicit Node paths and compound custom commands', async () => {
+      mkdirSync(path.join(emptyDir, 'node.exe'), { recursive: true });
+      writeFileSync(path.join(emptyDir, 'node'), 'not-win32-exec', 'utf8');
+      installNodeCmdShim(emptyDir, 'node.bat');
+
+      expect((await resolveHookNodeEnv({ PATH: emptyDir, PATHEXT: '.EXE' }, { prGate: true, skipCache: true })).executable).toBeUndefined();
+      expect((await resolveHookNodeEnv({ PATH: emptyDir, PATHEXT: '.BAT;.EXE' }, { prGate: true, skipCache: true })).executable).toBe(
+        path.join(emptyDir, 'node.bat'),
+      );
+
+      const explicitNodeCmd = `"${process.execPath}" "${path.join(home, 'pr-node.cjs')}" pr-heartbeat-gate.mjs https://github.com/org/repo/pull/42`;
+      const explicitResult = await run(explicitNodeCmd);
+      expect(explicitResult).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });
+
+      const compoundCmd = `set "PATH=${path.dirname(process.execPath)};%PATH%" && ${command}`;
+      const compoundResult = await run(compoundCmd);
+      expect(compoundResult).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });
+    });
+
+    it('preserves real script failures when portable Node exists in cwd or a relative PATH entry', async () => {
+      const cwdWithNode = path.join(home, 'portable-cwd');
+      installNodeCmdShim(cwdWithNode, 'node.cmd');
+      const cwdResult = await executePreRunHook({
+        command: 'node -e "console.error(\'script failed from cwd\'); process.exit(1)"',
+        cwd: cwdWithNode,
+        env,
+        stdinPayload,
+      });
+      expect(cwdResult).toMatchObject({ status: 'failed', decision: 'block', exitCode: 1 });
+      expect(cwdResult.error).toBeUndefined();
+      expect(cwdResult.stderr).toContain('script failed from cwd');
+      expect(formatPreRunHookFailure(cwdResult)).toContain('script failed from cwd');
+      expect(formatPreRunHookFailure(cwdResult)).not.toMatch(/Node\.js 18\+/i);
+      expect(classifyPersistentPrecheckHookFailure(cwdResult)).toBeNull();
+
+      const cwdWithRelativePathNode = path.join(home, 'relative-path-cwd');
+      installNodeCmdShim(path.join(cwdWithRelativePathNode, 'rel-node'), 'node.cmd');
+      const relativeResult = await executePreRunHook({
+        command: 'node -e "console.error(\'script failed from rel path\'); process.exit(1)"',
+        cwd: cwdWithRelativePathNode,
+        env: { PATH: `${emptyDir};rel-node`, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+        stdinPayload,
+      });
+      expect(relativeResult).toMatchObject({ status: 'failed', decision: 'block', exitCode: 1 });
+      expect(relativeResult.error).toBeUndefined();
+      expect(relativeResult.stderr).toContain('script failed from rel path');
+      expect(formatPreRunHookFailure(relativeResult)).toContain('script failed from rel path');
+      expect(formatPreRunHookFailure(relativeResult)).not.toMatch(/Node\.js 18\+/i);
+      expect(classifyPersistentPrecheckHookFailure(relativeResult)).toBeNull();
     });
   });
 });

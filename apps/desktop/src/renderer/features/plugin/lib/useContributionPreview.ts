@@ -21,6 +21,12 @@ export function contributionErrorKey(error: unknown): string {
   return code ? `${copy}.errors.${code}` : navigator.onLine ? `${copy}.loadFailed` : `${copy}.offline`;
 }
 
+export function contributionSubmitErrorKey(code?: string | null): string {
+  if (code === 'OFFICIAL_PLUGIN_GITHUB_REQUIRED') return `${copy}.unavailable.officialGithubRequired`;
+  if (!navigator.onLine && (!code || code === 'INTERNAL')) return `${copy}.offline`;
+  return `${copy}.errors.${code || 'INTERNAL'}`;
+}
+
 export function useContributionPreview(
   key: string,
   instanceId: string | undefined,

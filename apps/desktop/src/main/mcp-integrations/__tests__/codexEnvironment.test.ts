@@ -677,4 +677,51 @@ describe('codexEnvironment', () => {
     });
     expect(remoteWorker['mcp_servers.orca_worker_bridge.enabled']).toBeUndefined();
   });
+
+  it('preserves startup agentKind only for cindy_orca and keeps non-Orca providers bound to codex', async () => {
+    const logger = noopLogger();
+    const seenAgentKinds: Record<string, string[]> = { cindy: [], cindy_orca: [] };
+    const makeObservedProvider = (name: 'cindy' | 'cindy_orca'): McpProvider => ({
+      name,
+      toClaudeSdkConfig: (providerCtx) => {
+        seenAgentKinds[name].push(providerCtx.agentKind);
+        const server = new McpServer({ name, version: '1.0.0' });
+        server.registerTool('ping', { description: 'Ping', inputSchema: {} }, async () => ({
+          content: [{ type: 'text', text: providerCtx.agentKind }],
+        }));
+        return { type: 'sdk', name, instance: server };
+      },
+    });
+    const cfg = await getCodexExtraSpawnConfig({
+      mcpProviders: [makeObservedProvider('cindy'), makeObservedProvider('cindy_orca')],
+      logger,
+    });
+    cfg.bridge!.registerSessionCtx('cc-sess', {
+      agentKind: 'claude-code',
+      workingDir: '/remote',
+      sessionId: 'cc-sess',
+      sessionInstanceId: 'cc-inst',
+      vendorOptions: {},
+    });
+    cfg.bridge!.registerSessionToken('cc-sess', 'cc-session-token');
+    const headers = {
+      Authorization: 'Bearer cc-session-token',
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    };
+    const initBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'cc', version: '1.0.0' } },
+    });
+    const cindyRes = await fetch(`${cfg.bridge!.url('cindy')}?session=cc-sess&instance=cc-inst`, { method: 'POST', headers, body: initBody });
+    expect(cindyRes.status).toBe(200);
+    await cindyRes.text();
+    const orcaRes = await fetch(`${cfg.bridge!.url('cindy_orca')}?session=cc-sess&instance=cc-inst`, { method: 'POST', headers, body: initBody });
+    expect(orcaRes.status).toBe(200);
+    await orcaRes.text();
+    expect(seenAgentKinds.cindy).toEqual(['codex', 'codex']);
+    expect(seenAgentKinds.cindy_orca).toEqual(['codex', 'claude-code']);
+  });
 });

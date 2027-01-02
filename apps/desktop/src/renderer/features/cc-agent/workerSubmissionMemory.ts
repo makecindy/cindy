@@ -102,6 +102,7 @@ export async function rememberWorkerSubmission({
   const pluginEngine = isWorkerPluginEngineSelection(hostRoute) ? {
     providerId: hostRoute.providerId, model: hostRoute.model, agentDeviceId: hostRoute.agentDeviceId,
     ...(hostRoute.effort ? { effort: hostRoute.effort } : {}),
+    ...(hostRoute.fast ? { fast: hostRoute.fast } : {}),
     ...(hostRoute.modelGroup ? { modelGroup: hostRoute.modelGroup, routeTaskEffort: hostRoute.routeTaskEffort } : {}),
   } : undefined;
   const model = isWorkerBuiltInModelSelection(hostRoute) ? hostRoute : undefined;
@@ -157,6 +158,7 @@ function teamModelRoute(form: CreateWorkerForm, values: WorkerDraftValues | unde
       agent: form.agent, model: form.model, providerId: form.providerId,
       agentDeviceId: form.agentDeviceId ?? values.pluginEngine?.deviceId ?? null,
       effort: form.effort, modelGroup: form.modelGroup,
+      ...(form.fast ? { fast: form.fast } : {}),
       ...(form.modelGroup ? { routeTaskEffort: form.routeTaskEffort ?? null } : {}),
     };
   }

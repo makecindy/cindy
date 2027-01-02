@@ -1,3 +1,4 @@
+import { ATTACH_OSS_SCHEME, LEGACY_ATTACH_OSS_SCHEME } from '../../shared/attachmentOssRef';
 import { DEEP_LINK_SCHEMES } from '../../shared/deepLinkSchemes';
 import type {
   RendererStructuredDiagnosticInput,
@@ -38,6 +39,7 @@ export type CspBlockedUriReason =
   | 'cindy_mcp_app'
   | 'cindy_desktop_capture'
   | 'app_media_scheme'
+  | 'attachment_transfer'
   | 'inline'
   | 'eval'
   | 'other_scheme'
@@ -67,6 +69,9 @@ const CSP_BLOCKED_URI_REASON_BY_SCHEME = new Map<string, CspBlockedUriReason>([
   ['xdt-model', 'app_media_scheme'],
   ['cindy-media', 'app_media_scheme'],
   ['cindy-remote-media', 'app_media_scheme'],
+  [ATTACH_OSS_SCHEME, 'attachment_transfer'],
+  [LEGACY_ATTACH_OSS_SCHEME, 'attachment_transfer'],
+  ['cindy-peer-attach', 'attachment_transfer'],
 ]);
 
 export function classifyCspBlockedUri(blockedURI: unknown): CspBlockedUriReason {

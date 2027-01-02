@@ -9,7 +9,12 @@ export function assembleHostStop(run: (owner: HostStopOwner) => void, target: Si
   if (ownership?.aborted) arbiter.request('ownership');
   target.once('SIGINT', () => arbiter.request('sigint'));
   target.once('SIGTERM', () => arbiter.request('sigterm'));
-  return { claimStop: arbiter.accept, stop: () => arbiter.request('internal') };
+  return {
+    claimStop: arbiter.accept,
+    stop: () => arbiter.request('internal'),
+    beginWindowsShutdown: arbiter.requestWindowsShutdown,
+    running: arbiter.running,
+  };
 }
 
 export async function finishHostStop(owner: HostStopOwner, ports: HostStopTerminalPorts, report: ExitReporter) {
