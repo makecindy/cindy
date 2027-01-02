@@ -22,7 +22,13 @@ interface GhostPickGrants {
   roots?: Record<string, PickedDirectory[]>;
 }
 
-export interface PickedDirectory { ref: string; path: string; dev: string; ino: string }
+export interface PickedDirectory {
+  ref: string;
+  path: string;
+  dev: string;
+  ino: string;
+  birthtimeNs?: string;
+}
 
 const DEFAULTS: GhostPickGrants = { grants: {} };
 
@@ -49,7 +55,8 @@ function normalize(raw: unknown): GhostPickGrants {
     if (!Array.isArray(entries)) continue;
     const valid = entries.filter(entry => entry && typeof entry.ref === 'string' && /^[a-f0-9-]{36}$/.test(entry.ref) &&
       typeof entry.path === 'string' && grants[id]?.includes(normalizeWorkingDirForStorage(entry.path) ?? '') &&
-      typeof entry.dev === 'string' && /^-?\d+$/.test(entry.dev) && typeof entry.ino === 'string' && /^-?\d+$/.test(entry.ino));
+      typeof entry.dev === 'string' && /^-?\d+$/.test(entry.dev) && typeof entry.ino === 'string' && /^-?\d+$/.test(entry.ino) &&
+      (entry.birthtimeNs === undefined || (typeof entry.birthtimeNs === 'string' && /^\d+$/.test(entry.birthtimeNs))));
     if (valid.length) roots[id] = valid.slice(0, GRANTS_PER_GHOST);
   }
   return { grants, ...(Object.keys(roots).length ? { roots } : {}) };
@@ -99,7 +106,13 @@ export async function issueGhostPickedDirectory(ghostId: string, dirAbs: string,
   store.invalidateIfChanged();
   const current = store.read();
   const ref = randomUUID();
-  const entries = [{ ref, path: directory, dev: stat.dev.toString(), ino: stat.ino.toString() },
+  const entries = [{
+    ref,
+    path: directory,
+    dev: stat.dev.toString(),
+    ino: stat.ino.toString(),
+    birthtimeNs: stat.birthtimeNs > 0n ? stat.birthtimeNs.toString() : '0',
+  },
     ...(current.roots?.[ghostId] ?? []).filter(entry => entry.path !== directory && current.grants[ghostId]?.includes(normalizeWorkingDirForStorage(entry.path) ?? ''))].slice(0, GRANTS_PER_GHOST);
   assertCurrent();
   store.writePatch({ roots: { ...current.roots, [ghostId]: entries } });

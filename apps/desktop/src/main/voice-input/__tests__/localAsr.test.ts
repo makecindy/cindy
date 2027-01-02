@@ -279,6 +279,59 @@ describe('LocalAsrModelStore', () => {
       'notes.txt',
     ].sort());
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps verified offline ASR models ready across reboot st_dev drift without re-downloading, while rejecting replaced files',
+    async () => {
+      const initialCalls: DownloadCall[] = [];
+      const store = createStore(fakeDownload(initialCalls));
+      await store.ensureDownloaded();
+      expect(initialCalls).toHaveLength(VOICE_LOCAL_ASR_MODEL_ASSETS.length);
+
+      const modelFile = path.join(dir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0]));
+      const rawMarker = JSON.parse(fs.readFileSync(`${modelFile}.verified`, 'utf8')) as {
+        sha256: string;
+        stamp: string;
+      };
+      expect(rawMarker.stamp.split(':')).toHaveLength(5);
+
+      const realDev = fs.statSync(modelFile, { bigint: true }).dev;
+      let shift = 0n;
+      const realStat = fs.statSync.bind(fs);
+      const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
+        const result = realStat(...args);
+        if (shift !== 0n && result && typeof result === 'object' && 'dev' in result) {
+          const entry = result as { dev: bigint | number };
+          if (BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+          }
+        }
+        return result;
+      }) as typeof fs.statSync);
+
+      try {
+        shift = 7n;
+        const offlineCalls: DownloadCall[] = [];
+        const afterReboot = createStore(
+          fakeDownload(offlineCalls, () => new Error('ENETUNREACH')),
+        );
+        expect(afterReboot.getState().modelState).toBe('ready');
+        expect(afterReboot.getModelSpec()).toEqual({
+          model: path.join(dir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])),
+          tokens: path.join(dir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[1])),
+        });
+        await afterReboot.ensureDownloaded();
+        expect(offlineCalls).toEqual([]);
+
+        fs.rmSync(modelFile);
+        fs.writeFileSync(modelFile, Buffer.alloc(VOICE_LOCAL_ASR_MODEL_ASSETS[0].bytes, 2));
+        expect(afterReboot.getState().modelState).toBe('missing');
+        expect(afterReboot.getModelSpec()).toBeNull();
+      } finally {
+        statSpy.mockRestore();
+      }
+    },
+  );
 });
 
 describe('local ASR decode segments', () => {

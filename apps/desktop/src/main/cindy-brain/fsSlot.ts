@@ -26,6 +26,7 @@ import type { GhostGrantConfirmDecision, GhostGrantConfirmPayload } from './ghos
 import { installedGhostMutationTargetToken } from '../../shared/pluginIdentity.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 import type { PickedDirectory } from './pickGrantsStore.js';
+import { samePersistedDirectoryAuthorization } from '../restartStableIdentityCore.js';
 import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 
@@ -309,6 +310,7 @@ export class GhostFsSlot {
   }>();
   private readonly workdirGrants = new Set<string>();
   private readonly inFlightRequests = new Map<string, number>();
+  private readonly pinnedPickedRoots = new Map<string, { dev: bigint; ino: bigint; birthtimeNs: bigint }>();
   private taskInFlightRequests = 0;
 
   private sessionSnapshotResolver: FsSlotDeps['getSessionSnapshot'];
@@ -425,13 +427,46 @@ export class GhostFsSlot {
       const latest = this.deps.getGhost(ghostId), selected = this.deps.resolvePickedDirectory?.(ghostId, ref);
       return pageCurrent() && hasPluginHostToolGroupApproval(latest, 'files') && latest?.dir === ghost.dir
         && installedGhostMutationTargetToken(latest!, '') === installation && this.deps.ownerKey?.() === owner
-        && selected?.path === directory.path && selected.dev === directory.dev && selected.ino === directory.ino;
+        && selected?.path === directory.path && selected.dev === directory.dev && selected.ino === directory.ino
+        && selected.birthtimeNs === directory.birthtimeNs;
     };
+    const pinKey = [
+      owner ?? '',
+      ghostId,
+      ref,
+      directory.path,
+      directory.dev,
+      directory.ino,
+      directory.birthtimeNs ?? '',
+    ].join('\u0000');
     const verify = async () => {
       try {
         if (!current()) throw new Error('DIRECTORY_AUTHORIZATION_EXPIRED');
         const [real, stat] = await Promise.all([fs.promises.realpath(directory.path), fs.promises.lstat(directory.path, { bigint: true })]);
-        if (real !== directory.path || !stat.isDirectory() || stat.isSymbolicLink() || stat.dev.toString() !== directory.dev || stat.ino.toString() !== directory.ino || !current()) throw new Error('DIRECTORY_IDENTITY_CHANGED');
+        if (real !== directory.path || !stat.isDirectory() || stat.isSymbolicLink() || !current()) {
+          throw new Error('DIRECTORY_IDENTITY_CHANGED');
+        }
+        const pinned = this.pinnedPickedRoots.get(pinKey);
+        if (pinned) {
+          if (stat.dev !== pinned.dev || stat.ino !== pinned.ino || stat.birthtimeNs !== pinned.birthtimeNs) {
+            throw new Error('DIRECTORY_IDENTITY_CHANGED');
+          }
+          return;
+        }
+        if (!samePersistedDirectoryAuthorization(
+          { dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs },
+          directory,
+        ) || !current()) {
+          throw new Error('DIRECTORY_IDENTITY_CHANGED');
+        }
+        const existing = this.pinnedPickedRoots.get(pinKey);
+        if (existing) {
+          if (stat.dev !== existing.dev || stat.ino !== existing.ino || stat.birthtimeNs !== existing.birthtimeNs) {
+            throw new Error('DIRECTORY_IDENTITY_CHANGED');
+          }
+          return;
+        }
+        this.pinnedPickedRoots.set(pinKey, { dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs });
       } catch (error) {
         for (const watcher of this.watches.values()) if (watcher.ghostId === ghostId && watcher.callId === `picked:${ref}`) watcher.close();
         throw error;
@@ -942,6 +977,7 @@ export class GhostFsSlot {
 
   disposeAll(): void {
     for (const watch of this.watches.values()) watch.close();
+    this.pinnedPickedRoots.clear();
   }
 
   disposePlugin(ghostId: string): void {

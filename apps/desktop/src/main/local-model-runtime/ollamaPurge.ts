@@ -4,6 +4,8 @@ import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { samePersistedDigest } from '../restartStableIdentityCore.js';
+
 const UNLINK_RETRIES = 5;
 const UNLINK_RETRY_MS = 80;
 
@@ -158,19 +160,41 @@ function isRetryableUnlink(error: unknown): boolean {
   return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
 }
 
-function blobIdentity(dir: string, file: string) {
+interface BlobIdentity {
+  snapshot: string;
+  identity: string;
+  legacyIdentity: string;
+}
+
+function blobIdentity(dir: string, file: string): BlobIdentity | undefined {
   try {
     const root = lstatSync(dir, { bigint: true });
     const item = lstatSync(path.join(dir, file), { bigint: true });
     if (!root.isDirectory() || !root.ino || !item.isFile() || !item.ino || item.nlink !== 1n) return;
+    if (process.platform !== 'win32' && root.dev !== item.dev) return;
     const snapshot = createHash('sha256')
       .update([root.dev, root.ino, file, item.dev, item.ino, item.ctimeNs, item.size].join('/')).digest('hex');
-    const identity = createHash('sha256')
+    const legacyIdentity = createHash('sha256')
       .update([root.dev, root.ino, blobBaseName(file), item.dev, item.ino, item.birthtimeNs].join('/')).digest('hex');
-    return { snapshot, identity };
+    const identity = process.platform === 'win32' || item.birthtimeNs <= 0n
+      ? legacyIdentity
+      : createHash('sha256')
+        .update([root.ino, blobBaseName(file), item.ino, item.birthtimeNs].join('/')).digest('hex');
+    return { snapshot, identity, legacyIdentity };
   } catch {
     return;
   }
+}
+
+function isOwnedBlob(
+  owned: ReadonlySet<string>,
+  item: BlobIdentity,
+  allowSnapshot: boolean,
+): boolean {
+  for (const recorded of owned) {
+    if (samePersistedDigest(item.identity, item.legacyIdentity, recorded)) return true;
+  }
+  return allowSnapshot && owned.has(item.snapshot);
 }
 
 export function trackPullPartials(modelsDir: string, previous: readonly string[] = []) {
@@ -186,7 +210,7 @@ export function trackPullPartials(modelsDir: string, previous: readonly string[]
       }
       const item = blobIdentity(dir, file);
       if (!item) return () => [];
-      if (!owned.has(item.snapshot) && !owned.has(item.identity)) before.add(item.snapshot);
+      if (!isOwnedBlob(owned, item, true)) before.add(item.snapshot);
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return () => [];
@@ -198,7 +222,7 @@ export function trackPullPartials(modelsDir: string, previous: readonly string[]
       return readdirSync(dir).flatMap(file => {
         if (!names.has(blobBaseName(file)) || (!isIncompleteBlobName(file) && !names.has(file))) return [];
         const item = blobIdentity(dir, file);
-        if (!item || before.has(item.snapshot) || (complete.has(file) && !owned.has(item.identity))) return [];
+        if (!item || before.has(item.snapshot) || (complete.has(file) && !isOwnedBlob(owned, item, false))) return [];
         return [item.identity];
       });
     } catch {
@@ -290,7 +314,7 @@ export async function purgeCancelledOllamaPull(opts: {
     }
     const settled = owned && blobIdentity(blobsDir, file);
     if (owned && (!settled || !names.has(base) || (!incomplete && file !== base) ||
-        (!owned.has(settled.identity) && !(incomplete && owned.has(settled.snapshot))))) {
+        !isOwnedBlob(owned, settled, incomplete))) {
       if (chunk) blockedMain.add(base);
       continue;
     }

@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { blobBaseName, purgeCancelledOllamaPull } from '../ollamaPurge.js';
+import { blobBaseName, purgeCancelledOllamaPull, trackPullPartials } from '../ollamaPurge.js';
 
 const tempDirs: string[] = [];
 async function makeTempRoot(prefix: string): Promise<string> {
@@ -218,4 +221,166 @@ describe('ollama partial chunks', () => {
     expect(result.deleted).not.toContain('sha256-aaa-partial');
     await expect(readFile(path.join(blobs, 'sha256-aaa-partial'), 'utf8')).resolves.toBe('main');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'purges and resumes tracked partials across reboot st_dev drift, supports legacy hashes without drift, and rejects replaced files, cross-device mismatches, or same-run dev drift',
+    async () => {
+      const root = await makeTempRoot('ollama-purge-stdev-');
+      const blobs = path.join(root, 'blobs');
+      await mkdir(blobs, { recursive: true });
+      const digest = `sha256:${'a'.repeat(64)}`;
+      const baseName = `sha256-${'a'.repeat(64)}`;
+      const partialName = `${baseName}-partial`;
+      const partialPath = path.join(blobs, partialName);
+      const realDev = fs.lstatSync(blobs, { bigint: true }).dev;
+      let shift = 0n;
+      let itemExtraDev = 0n;
+      const origLstatSync = fs.lstatSync;
+      fs.lstatSync = ((...args: Parameters<typeof fs.lstatSync>) => {
+        const result = origLstatSync.apply(fs, args);
+        if (result && typeof result === 'object' && 'dev' in result) {
+          const target = String(args[0]);
+          const extra = target === partialPath ? itemExtraDev : 0n;
+          const delta = shift + extra;
+          const entry = result as { dev: bigint | number };
+          if (delta !== 0n && BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + delta : Number(realDev + delta);
+          }
+        }
+        return result;
+      }) as typeof fs.lstatSync;
+      syncBuiltinESMExports();
+
+      try {
+        const capture = trackPullPartials(root);
+        await writeFile(partialPath, 'chunk-1');
+        const tracked = capture([digest]);
+        expect(tracked).toHaveLength(1);
+
+        shift = 5n;
+        const resumedCapture = trackPullPartials(root, tracked);
+        expect(resumedCapture([digest])).toEqual(tracked);
+
+        itemExtraDev = 100n;
+        const crossDevResult = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+        });
+        expect(crossDevResult.deleted).toEqual([]);
+        expect(fs.existsSync(partialPath)).toBe(true);
+        itemExtraDev = 0n;
+
+        const sameRunDriftResult = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+          verify: () => {
+            shift = 11n;
+          },
+        });
+        expect(sameRunDriftResult.deleted).toEqual([]);
+        expect(fs.existsSync(partialPath)).toBe(true);
+
+        const purgedAfterReboot = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+        });
+        expect(purgedAfterReboot.deleted).toEqual([partialName]);
+        expect(fs.existsSync(partialPath)).toBe(false);
+
+        await writeFile(partialPath, 'replaced-file');
+        const rejectedReplaced = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+        });
+        expect(rejectedReplaced.deleted).toEqual([]);
+        expect(fs.existsSync(partialPath)).toBe(true);
+
+        const rootStat = fs.lstatSync(blobs, { bigint: true });
+        const itemStat = fs.lstatSync(partialPath, { bigint: true });
+        const legacyHash = createHash('sha256')
+          .update([rootStat.dev, rootStat.ino, baseName, itemStat.dev, itemStat.ino, itemStat.birthtimeNs].join('/'))
+          .digest('hex');
+        const upgradedCapture = trackPullPartials(root, [legacyHash]);
+        const upgradedTracked = upgradedCapture([digest]);
+        expect(upgradedTracked).toHaveLength(1);
+        expect(upgradedTracked[0]).not.toBe(legacyHash);
+
+        const purgedLegacy = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: [legacyHash],
+        });
+        expect(purgedLegacy.deleted).toEqual([partialName]);
+        expect(fs.existsSync(partialPath)).toBe(false);
+      } finally {
+        fs.lstatSync = origLstatSync;
+        syncBuiltinESMExports();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps partial ownership strict across st_dev drift when the filesystem reports no creation time',
+    async () => {
+      const root = await makeTempRoot('ollama-purge-zero-birth-');
+      const blobs = path.join(root, 'blobs');
+      await mkdir(blobs, { recursive: true });
+      const digest = `sha256:${'b'.repeat(64)}`;
+      const partialName = `sha256-${'b'.repeat(64)}-partial`;
+      const partialPath = path.join(blobs, partialName);
+      const realDev = fs.lstatSync(blobs, { bigint: true }).dev;
+      let shift = 0n;
+      const origLstatSync = fs.lstatSync;
+      fs.lstatSync = ((...args: Parameters<typeof fs.lstatSync>) => {
+        const result = origLstatSync.apply(fs, args);
+        if (result && typeof result === 'object' && 'dev' in result) {
+          const entry = result as { dev: bigint | number; birthtimeNs?: bigint };
+          if (typeof entry.birthtimeNs === 'bigint') entry.birthtimeNs = 0n;
+          if (shift !== 0n && BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+          }
+        }
+        return result;
+      }) as typeof fs.lstatSync;
+      syncBuiltinESMExports();
+
+      try {
+        const capture = trackPullPartials(root);
+        await writeFile(partialPath, 'chunk-1');
+        const tracked = capture([digest]);
+        expect(tracked).toHaveLength(1);
+
+        shift = 5n;
+        const afterReboot = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+        });
+        expect(afterReboot.deleted).toEqual([]);
+        expect(fs.existsSync(partialPath)).toBe(true);
+
+        shift = 0n;
+        const sameBoot = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+        });
+        expect(sameBoot.deleted).toEqual([partialName]);
+      } finally {
+        fs.lstatSync = origLstatSync;
+        syncBuiltinESMExports();
+      }
+    },
+  );
 });

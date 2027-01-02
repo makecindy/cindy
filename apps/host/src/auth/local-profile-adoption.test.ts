@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -19,7 +20,10 @@ import {
   reserveLocalProfileDataOwnerDetailed,
 } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
-import { readPublishedProviderKeyBatch } from '../../../desktop/src/main/localDb/modelVisibilityAdoption.js';
+import {
+  readModelVisibilityAdoption,
+  readPublishedProviderKeyBatch,
+} from '../../../desktop/src/main/localDb/modelVisibilityAdoption.js';
 import { customProviderSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 import type { GuestAdoptionSelection } from '../../../desktop/src/shared/guestAdoption.js';
 import { createHostAccountSwitcher } from './account-switch.ts';
@@ -1022,3 +1026,99 @@ test('a failed cloud-mode write after activation unwinds the login and keeps app
   assert.ok(errorState, 'the Host enters its error state instead of staying half-committed');
   assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
 });
+
+test(
+  'staged provider-key adoption and empty-database adopting recovery survive reboot st_dev drift while rejecting replaced databases',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const profileDir = makeTempDir(t, 'cindy-host-local-stdev-drift-');
+    seedLocalProfileData(profileDir);
+    const ownerId = 'cloud-stdev-keys';
+
+    const initial = makeCoordinator(profileDir, ownerId);
+    initial.setState('awaiting');
+    assert.deepEqual(
+      await initial.coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION }),
+      { ready: true },
+    );
+
+    const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+    const batch = readPublishedProviderKeyBatch(target);
+    assert.ok(batch);
+    const storageKey = customProviderSecretStorageKey('custom-openai', 'pi');
+    const safeDir = path.join(profileDir, 'safe-storage');
+    const destination = path.join(safeDir, `owner_${dataOwnerStorageKey(ownerId)}_${storageKey}.enc`);
+    const bytes = fs.readFileSync(destination);
+
+    const db = createBetterSqliteDatabase(target, { readonly: true, fileMustExist: true });
+    let fingerprint: string;
+    try {
+      const row = db
+        .prepare('SELECT id, runtimes, auth, created_at, updated_at FROM custom_providers WHERE id = ?')
+        .get('custom-openai');
+      fingerprint = createHash('sha256').update(JSON.stringify(row)).digest('hex');
+    } finally {
+      db.close();
+    }
+    fs.rmSync(destination);
+    const stageDir = path.join(safeDir, `.provider-key-adoption-${dataOwnerStorageKey(ownerId)}-${batch}`);
+    const group = path.join(stageDir, fingerprint);
+    fs.mkdirSync(group, { recursive: true });
+    fs.writeFileSync(path.join(group, storageKey), bytes);
+    fs.rmSync(ownerScopedPath(profileDir, ownerId, 'guest-adoption.json'), { force: true });
+
+    const realDev = fs.statSync(target, { bigint: true }).dev;
+    let shift = 0n;
+    const origStatSync = fs.statSync;
+    fs.statSync = ((...args: Parameters<typeof fs.statSync>) => {
+      const result = origStatSync.apply(fs, args);
+      if (shift !== 0n && result && typeof result === 'object' && 'dev' in result) {
+        const entry = result as { dev: bigint | number };
+        if (BigInt(entry.dev) === realDev) {
+          entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+        }
+      }
+      return result;
+    }) as typeof fs.statSync;
+    syncBuiltinESMExports();
+    t.after(() => {
+      fs.statSync = origStatSync;
+      syncBuiltinESMExports();
+    });
+
+    shift = 5n;
+    assert.equal(readModelVisibilityAdoption(target), 'adopted');
+    assert.equal(readPublishedProviderKeyBatch(target), batch);
+
+    const afterReboot = makeCoordinator(profileDir, ownerId);
+    assert.deepEqual(await afterReboot.coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'proceed' });
+    assert.deepEqual(fs.readFileSync(destination), bytes);
+    assert.equal(fs.existsSync(stageDir), false);
+
+    const emptyDb = createBetterSqliteDatabase(target, { fileMustExist: true });
+    try {
+      emptyDb.exec('DELETE FROM sessions;');
+    } finally {
+      emptyDb.close();
+    }
+    const adoptionRecordPath = ownerScopedPath(profileDir, ownerId, 'guest-adoption.json');
+    fs.mkdirSync(path.dirname(adoptionRecordPath), { recursive: true });
+    fs.writeFileSync(
+      adoptionRecordPath,
+      JSON.stringify({ status: 'adopting', selection: ALL_TRUE_SELECTION, decidedAt: Date.now() }),
+    );
+    const resumedAfterReboot = makeCoordinator(profileDir, ownerId);
+    resumedAfterReboot.setState('awaiting');
+    assert.deepEqual(
+      await resumedAfterReboot.coordinator.ensureReadyForClient(ownerId, { accept: false }),
+      { ready: true },
+    );
+    assert.equal(JSON.parse(fs.readFileSync(adoptionRecordPath, 'utf8')).status, 'adopted');
+
+    const backupBytes = fs.readFileSync(target);
+    fs.unlinkSync(target);
+    fs.writeFileSync(target, backupBytes);
+    assert.equal(readModelVisibilityAdoption(target), 'absent');
+    assert.equal(readPublishedProviderKeyBatch(target), null);
+  },
+);
