@@ -28,6 +28,15 @@ const dropped = () => new Response(new ReadableStream({
   start(controller) { controller.enqueue(encrypted.subarray(0, 8)); },
   pull(controller) { controller.error(new TypeError('terminated')); },
 }));
+const noResponse = (init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+  init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
+});
+const stalledBody = (init?: RequestInit) => new Response(new ReadableStream({
+  start(controller) {
+    controller.enqueue(encrypted.subarray(0, 8));
+    init!.signal!.addEventListener('abort', () => controller.error(init!.signal!.reason), { once: true });
+  },
+}));
 
 let root: string;
 beforeEach(async () => {
@@ -36,6 +45,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -103,7 +113,9 @@ describe('inbound WeChat attachment downloads', () => {
 
   it('shares one time limit for retries across the attachments of a message', async () => {
     const limit = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 10_000 ? limit.signal : new AbortController().signal,
+    );
     const { fetch, result } = stage([
       offline,
       () => { limit.abort(new DOMException('limit', 'TimeoutError')); return offline(); },
@@ -111,7 +123,7 @@ describe('inbound WeChat attachment downloads', () => {
       ok,
     ], { media: [file('a.txt'), file('b.txt'), file('c.txt')] });
     const staged = await result;
-    expect(timeout.mock.calls).toEqual([[10_000]]);
+    expect(timeout.mock.calls.filter(([ms]) => ms === 10_000)).toEqual([[10_000]]);
     expect(staged.unsupportedMedia).toEqual(['file:download-failed', 'file:download-failed']);
     expect(staged.attachments.map(item => item.originalName)).toEqual(['c.txt']);
     expect(fetch).toHaveBeenCalledTimes(4);
@@ -119,13 +131,48 @@ describe('inbound WeChat attachment downloads', () => {
 
   it('ends a retry that hangs when the time limit is reached', async () => {
     const limit = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 10_000 ? limit.signal : new AbortController().signal,
+    );
     const { fetch, result } = stage([offline, init => new Promise((_resolve, reject) => {
       init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
       limit.abort(new DOMException('limit', 'TimeoutError'));
     })]);
     expect((await result).unsupportedMedia).toEqual(['file:download-failed']);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['never responds', noResponse],
+    ['stalls midway', stalledBody],
+  ])('times out after 60 seconds when a download %s and still saves the next attachment', async (_name, hang) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    const connection = new AbortController();
+    const { fetch, result } = stage([hang, hang, ok], {
+      media: [file('hung.txt'), file('ok.txt')],
+      signal: connection.signal,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      const staged = await result;
+      expect(staged.unsupportedMedia).toEqual(['file:download-failed']);
+      expect(staged.attachments.map(item => item.originalName)).toEqual(['ok.txt']);
+      expect(await fs.readFile(staged.attachments[0]!.absPath)).toEqual(content);
+      expect(await written()).toHaveLength(1);
+    } finally {
+      connection.abort();
+      await result.catch(() => undefined);
+    }
   });
 
   it('exits at once and removes files already saved when the connection stops during the wait', async () => {

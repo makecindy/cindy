@@ -11,6 +11,7 @@ import type { WechatMediaRef, WechatUploadSource } from "./types.js";
 
 export const WECHAT_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
 const WECHAT_MEDIA_CIPHERTEXT_MAX_BYTES = WECHAT_MEDIA_MAX_BYTES + 16;
+const WECHAT_MEDIA_DOWNLOAD_TIMEOUT_MS = 60_000;
 const CDN_FALLBACK_ORIGIN = "https://novac2c.cdn.weixin.qq.com";
 
 function isTencentMediaUrl(url: URL): boolean {
@@ -132,7 +133,7 @@ export async function downloadWechatMedia(
   const response = await fetchImpl(downloadUrlFor(ref), {
     method: "GET",
     redirect: "manual",
-    signal,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(WECHAT_MEDIA_DOWNLOAD_TIMEOUT_MS)]),
   });
   if (!response.ok || response.status < 200 || response.status >= 300) {
     throw new WechatIlinkError(
