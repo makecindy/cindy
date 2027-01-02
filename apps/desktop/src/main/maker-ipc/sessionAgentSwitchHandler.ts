@@ -21,6 +21,8 @@ import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDevic
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import type { BatchPermissionExpectation } from '../../shared/batchPermission.js';
+import { parseBatchPermissionExpectation, type BatchPermissionGuard } from './sessionBatchPermissionCore.js';
 import { createSharedTaskPendingSelectionGuard, createSharedTaskSettingGuard } from './sharedTaskSetting.js';
 
 import { MAKER_INVOKE } from './channels.js';
@@ -67,8 +69,6 @@ import {
 } from './sessionRuntimeControl.js';
 import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
-import type { BatchPermissionExpectation } from '../../shared/batchPermission.js';
-import { parseBatchPermissionExpectation, type BatchPermissionGuard } from './sessionBatchPermissionCore.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
