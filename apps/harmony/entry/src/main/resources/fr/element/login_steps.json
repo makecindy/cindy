@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "auth_apple",
+      "value": "Continuer avec Apple"
+    },
+    {
+      "name": "auth_wechat",
+      "value": "Continuer avec WeChat"
+    },
+    {
+      "name": "auth_google",
+      "value": "Continuer avec Google"
+    },
+    {
+      "name": "auth_choose_method",
+      "value": "Choisissez un mode de connexion"
+    },
+    {
+      "name": "auth_signup_title",
+      "value": "Pas encore de compte Cindy"
+    },
+    {
+      "name": "auth_signup_create",
+      "value": "Créer un compte"
+    },
+    {
+      "name": "auth_signup_scan",
+      "value": "Scanner pour se connecter"
+    },
+    {
+      "name": "auth_qr_waiting_title",
+      "value": "En attente de l'ordinateur"
+    },
+    {
+      "name": "auth_qr_waiting_subtitle",
+      "value": "Cliquez sur Autoriser sur votre ordinateur. Le téléphone se connecte ensuite."
+    },
+    {
+      "name": "auth_bind_phone_title",
+      "value": "Vérifier votre téléphone"
+    },
+    {
+      "name": "auth_bind_email_title",
+      "value": "Vérifier votre e-mail"
+    },
+    {
+      "name": "auth_email_placeholder",
+      "value": "Adresse e-mail"
+    },
+    {
+      "name": "auth_captcha_title",
+      "value": "Contrôle de sécurité"
+    },
+    {
+      "name": "auth_captcha_failed",
+      "value": "Impossible de charger le contrôle de sécurité. Vérifiez votre réseau et réessayez."
+    },
+    {
+      "name": "auth_code_placeholder",
+      "value": "Code à 6 chiffres"
+    },
+    {
+      "name": "auth_browser_title",
+      "value": "Terminez dans votre navigateur"
+    },
+    {
+      "name": "welcome_welcome_title",
+      "value": "Hello, I’m Cindy"
+    },
+    {
+      "name": "welcome_welcome_description",
+      "value": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+    },
+    {
+      "name": "welcome_team_title",
+      "value": "One is not enough. I bring a team"
+    },
+    {
+      "name": "welcome_team_description",
+      "value": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+    },
+    {
+      "name": "welcome_remote_title",
+      "value": "Step away. The work keeps moving"
+    },
+    {
+      "name": "welcome_remote_description",
+      "value": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+    },
+    {
+      "name": "welcome_game_title",
+      "value": "Start with a game"
+    },
+    {
+      "name": "welcome_game_description",
+      "value": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+    },
+    {
+      "name": "welcome_next",
+      "value": "Continue"
+    },
+    {
+      "name": "welcome_start",
+      "value": "Get started"
+    },
+    {
+      "name": "welcome_skip",
+      "value": "Skip"
+    }
+  ]
+}

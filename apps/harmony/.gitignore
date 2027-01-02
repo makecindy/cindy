@@ -9,6 +9,7 @@ local.properties
 *.cer
 entry/src/main/ets/services/protocol.generated.js
 entry/src/main/resources/rawfile/answer-*.generated.html
+entry/src/main/resources/*/media/welcome_poster_*.png
 *.hap
 agconnect-services.json
 signing-material/

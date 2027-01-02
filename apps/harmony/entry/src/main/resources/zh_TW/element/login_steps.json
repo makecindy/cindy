@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "auth_apple",
+      "value": "通過 Apple 繼續"
+    },
+    {
+      "name": "auth_wechat",
+      "value": "通過微信繼續"
+    },
+    {
+      "name": "auth_google",
+      "value": "通過 Google 繼續"
+    },
+    {
+      "name": "auth_choose_method",
+      "value": "選擇登入方式"
+    },
+    {
+      "name": "auth_signup_title",
+      "value": "還沒有 Cindy 帳號"
+    },
+    {
+      "name": "auth_signup_create",
+      "value": "建立新帳號"
+    },
+    {
+      "name": "auth_signup_scan",
+      "value": "掃碼登入"
+    },
+    {
+      "name": "auth_qr_waiting_title",
+      "value": "等待電腦允許"
+    },
+    {
+      "name": "auth_qr_waiting_subtitle",
+      "value": "請在電腦上點「允許」，完成後手機會自動登入。"
+    },
+    {
+      "name": "auth_bind_phone_title",
+      "value": "綁定手機號碼"
+    },
+    {
+      "name": "auth_bind_email_title",
+      "value": "綁定真實電子郵件"
+    },
+    {
+      "name": "auth_email_placeholder",
+      "value": "輸入電子郵件地址"
+    },
+    {
+      "name": "auth_captcha_title",
+      "value": "安全驗證"
+    },
+    {
+      "name": "auth_captcha_failed",
+      "value": "安全驗證載入失敗，請檢查網路後重試。"
+    },
+    {
+      "name": "auth_code_placeholder",
+      "value": "6 位驗證碼"
+    },
+    {
+      "name": "auth_browser_title",
+      "value": "請在瀏覽器中完成登入"
+    },
+    {
+      "name": "welcome_welcome_title",
+      "value": "你好，我是 Cindy"
+    },
+    {
+      "name": "welcome_welcome_description",
+      "value": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+    },
+    {
+      "name": "welcome_team_title",
+      "value": "一个不够，我来带队"
+    },
+    {
+      "name": "welcome_team_description",
+      "value": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+    },
+    {
+      "name": "welcome_remote_title",
+      "value": "人走开，活不停"
+    },
+    {
+      "name": "welcome_remote_description",
+      "value": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+    },
+    {
+      "name": "welcome_game_title",
+      "value": "从一款游戏开始"
+    },
+    {
+      "name": "welcome_game_description",
+      "value": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+    },
+    {
+      "name": "welcome_next",
+      "value": "继续"
+    },
+    {
+      "name": "welcome_start",
+      "value": "开始使用"
+    },
+    {
+      "name": "welcome_skip",
+      "value": "跳过"
+    }
+  ]
+}

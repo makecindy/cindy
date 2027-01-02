@@ -27,7 +27,11 @@ const bundled = await build({
   stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { codexEffortDescription, filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
-  plugins: [{
+  plugins: nativeTestPlugins(),
+});
+
+function nativeTestPlugins() {
+  return [{
     name: 'native-test-ports',
     setup(b) {
       b.onResolve({ filter: /^(@ohos.security.cryptoFramework|@ohos.url|@ohos.systemDateTime|@ohos.util|\.\/cache|\.\/platform)$/ }, args => ({ path: args.path, namespace: 'port' }));
@@ -44,8 +48,8 @@ const bundled = await build({
           : 'export const {accountUrl,directoryUrl,relayUrl,relayFetch,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
       }));
     }
-  }]
-});
+  }];
+}
 
 test('companion profile actions reject blank required fields and provide confirmation fallbacks', async () => {
   globalThis.harmonyPorts = {};
@@ -456,6 +460,315 @@ async function until(predicate) {
   }
   assert.fail('Expected application state was not reached');
 }
+
+async function loginStepFixture(tag, request) {
+  globalThis.harmonyPorts = { accountUrl: 'https://login.example.invalid', request, saveSession: async () => {} };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
+  const app = new Workspace(() => {});
+  app.id = 'harmony-test';
+  app.locale = 'zh-CN';
+  return app;
+}
+
+test('canceling a pending SSO save clears the cold-start prompt and preserves an immediate retry', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  for (const retry of [false, true]) {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const launches = [];
+    let pending, startedSaving = false;
+    globalThis.harmonyPorts = {
+      deviceIdentity: async () => 'phone',
+      accountUrl: 'https://login.example.invalid',
+      readSession: async key => key === 'cn.sso.pending' ? pending : null,
+      saveSession: async (flow, key) => {
+        assert.equal(key, 'cn.sso.pending');
+        if (flow && !startedSaving) {
+          startedSaving = true;
+          started.resolve();
+          await release.promise;
+        }
+        pending = flow;
+      },
+    };
+    const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#cancel-save-' + retry);
+    const app = new Workspace(() => {});
+    await app.init({ startAbility: async want => { launches.push(new URL(want.uri)); } });
+    app.show({ social: ['wechat'] });
+    const first = app.startSSO('wechat', true);
+    await started.promise;
+    const cancel = app.cancelSSO();
+    assert.equal(app.state.ssoWaiting, false);
+    const next = retry ? app.startSSO('wechat', true) : undefined;
+    release.resolve();
+    await Promise.all([first, cancel, next]);
+    assert.equal(launches.length, retry ? 1 : 0);
+    const restored = new Workspace(() => {});
+    await restored.init({});
+    assert.equal(restored.state.ssoWaiting, retry);
+    if (retry) assert.ok(pending.state === launches[0].searchParams.get('client_state'));
+  }
+});
+
+test('a failed pending SSO write reports the failure and allows the next sign-in', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  let writes = 0;
+  globalThis.harmonyPorts = {
+    accountUrl: 'https://login.example.invalid',
+    saveSession: async () => {
+      if (++writes === 1) throw new Error('storage unavailable');
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#retry-sso-write');
+  const app = new Workspace(() => {});
+  let launches = 0;
+  app.id = 'phone';
+  app.locale = 'zh-CN';
+  app.context = { startAbility: async () => { launches++; } };
+  app.show({ social: ['wechat'] });
+  await assert.rejects(app.startSSO('wechat', true), /storage unavailable/);
+  assert.equal(app.state.ssoWaiting, false);
+  assert.equal(launches, 0);
+  await app.startSSO('wechat', true);
+  assert.equal(launches, 1);
+  assert.equal(app.state.ssoWaiting, true);
+});
+
+test('canceling organization discovery and account selection ignores late replies', async () => {
+  let complete;
+  const app = await loginStepFixture('cancel-login', () => new Promise(resolve => { complete = resolve; }));
+  let launches = 0;
+  app.context = { startAbility: async () => { launches++; } };
+  const pending = app.discover('demo');
+  app.clearMethods();
+  complete({ region: 'cn', connections: [{ connectionId: 'demo' }] });
+  await pending;
+  assert.equal(launches, 0);
+  assert.equal(app.state.ssoWaiting, false);
+  await app.completeLogin({ status: 'select_account', loginTicket: 'test-only', accounts: [{ id: 'a' }] });
+  const choosing = app.choose('a');
+  app.clearMethods();
+  complete({ status: 'sso_verification_required', verificationTicket: 'test-only', targetMasked: 'a@example.invalid', channel: 'email' });
+  await choosing;
+  assert.equal(app.state.verification, '');
+  assert.deepEqual(app.state.accounts, []);
+  assert.equal(app.ticket, undefined);
+  await app.completeLogin({ status: 'sso_verification_required', verificationTicket: 'test-only', targetMasked: 'a@example.invalid', channel: 'email' });
+  assert.equal(app.state.verificationChannel, 'email');
+  app.clearMethods();
+  assert.equal(app.verificationTicket, undefined);
+  assert.equal(app.state.verification, '');
+});
+
+test('phone verification requests a challenge before sending, then signup and binding require separate confirmation', async () => {
+  const calls = [];
+  const app = await loginStepFixture('signup-bind', async (url, body) => {
+    calls.push([url, body]);
+    if (url.endsWith('/providers')) return { phone: true, region: 'cn', captcha: { requiredFor: ['phone_request_code'] } };
+    if (url.endsWith('/request-code')) return { status: 'sent' };
+    if (url.endsWith('/phone/verify-code')) return { status: 'signup_required', signupTicket: 'signup-test' };
+    if (url.endsWith('/signup')) return { status: 'binding_required', bindType: 'email', bindTicket: 'bind-test' };
+    if (url.endsWith('/binding/verify')) return { status: 'select_account', loginTicket: 'choose-test', accounts: [{ id: 'b' }] };
+    assert.fail(url);
+  });
+  assert.equal(await app.code('sample'), false);
+  assert.equal(calls.length, 1);
+  const previous = app.state.captcha;
+  app.clearMethods();
+  assert.equal(await app.code('sample'), false);
+  const url = app.state.captcha;
+  assert.notEqual(url, previous);
+  assert.equal(await app.captchaResult('sample', previous, '{}'), false);
+  assert.match(url, /^https:\/\/login\.example\.invalid\/captcha\/turnstile\?/);
+  const message = JSON.stringify({ type: 'cindy-captcha', ok: true, token: 'test-proof' });
+  await assert.rejects(app.captchaResult('sample', url, '{}'));
+  assert.equal(app.state.captchaFailed, true);
+  app.retryCaptcha(url);
+  assert.equal(await app.captchaResult('sample', url, message), false);
+  assert.equal(await app.captchaResult('sample', app.state.captcha, message), true);
+  assert.equal(calls[2][1].captchaToken, 'test-proof');
+  assert.equal(await app.captchaResult('sample', url, message), false);
+  await app.login('sample', '123456');
+  assert.deepEqual(calls.at(-1)[1].capabilities,['signup_confirmation_v1']);
+  assert.equal(app.state.signup, true);
+  assert.equal(calls.length, 4);
+  await app.signup();
+  assert.equal(app.state.binding, 'email');
+  assert.equal(app.state.signup, false);
+  await app.bindingCode('a@example.invalid');
+  await app.bindAccount('123456');
+  assert.deepEqual(calls.at(-1)[1], { bindTicket: 'bind-test', email: 'a@example.invalid', code: '123456', deviceId: 'harmony-test' });
+  assert.equal(app.state.accounts[0].id, 'b');
+  app.clearMethods();
+  await assert.rejects(app.signup());
+  await assert.rejects(app.bindAccount('123456'));
+  let social;
+  app.context={startAbility:async want=>{social=new URL(want.uri);}};
+  app.show({social:['wechat']});
+  await app.startSSO('wechat',true);
+  assert.equal(social.pathname,'/api/auth/social/wechat/authorize');
+  assert.equal(social.searchParams.get('capabilities'),'signup_confirmation_v1');
+});
+
+test('a rejected or silent captcha can be retried without accepting stale results or sending a code twice', async t => {
+  const requests = [];
+  const app = await loginStepFixture('retry-captcha', async url => {
+    requests.push(url);
+    if (url.endsWith('/providers')) return { region: 'cn', phone: true, captcha: { requiredFor: ['phone_request_code'] } };
+    return { status: 'sent' };
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await app.code('sample');
+  const first = app.state.captcha;
+  const rejected = JSON.stringify({ type: 'cindy-captcha', ok: false, code: 'timeout' });
+  const success = JSON.stringify({ type: 'cindy-captcha', ok: true, token: 'mock-proof' });
+  assert.equal(await app.captchaResult('sample', first, rejected), false);
+  assert.equal(app.state.captchaFailed, true);
+  app.retryCaptcha(first);
+  const second = app.state.captcha;
+  assert.notEqual(first, second);
+  assert.equal(app.state.captchaFailed, false);
+  assert.equal(await app.captchaResult('sample', first, success), false);
+  t.mock.timers.tick(120000);
+  assert.equal(app.state.captchaFailed, true);
+  assert.equal(await app.captchaResult('sample', second, success), false);
+  assert.equal(requests.length, 1);
+  app.retryCaptcha(second);
+  const third = app.state.captcha;
+  assert.equal(await app.captchaResult('sample', third, success), true);
+  assert.equal(await app.captchaResult('sample', third, success), false);
+  assert.equal(requests.length, 2);
+  await app.code('sample');
+  app.clearMethods();
+  t.mock.timers.tick(120000);
+  assert.equal(app.state.captcha, '');
+  assert.equal(app.state.captchaFailed, false);
+});
+
+test('Harmony and the shared login parser agree on handoff data and optional device fields', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const auth = await build({
+    stdin: {
+      contents: `
+        export { decodeQrLoginUrl as shared } from '../../../packages/auth-client/src/qrLoginPayload.ts';
+        export { decodeQrLoginUrl as harmony } from '../entry/src/main/ets/services/sso.js';
+      `,
+      resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+    },
+    platform: 'node', bundle: true, format: 'esm', write: false, plugins: nativeTestPlugins(),
+  });
+  const { shared, harmony } = await import('data:text/javascript;base64,' + Buffer.from(auth.outputFiles[0].text).toString('base64'));
+  const valid = { v: 1, k: 'h', r: 'cn', i: 'a'.repeat(16), t: 'b'.repeat(32) };
+  for (const patch of [{}, { r: 'global', n: '电脑', p: 'darwin' }, { i: 'short' }, { t: 'short' },
+    { n: 'x'.repeat(65) }, { p: 'x'.repeat(17) }, { k: 'unknown' }, { v: 2 }, { r: 'other' }]) {
+    const uri = 'https://cindy.cn/app/login?cindy_login=' + Buffer.from(JSON.stringify({ ...valid, ...patch })).toString('base64url');
+    const reference = shared(uri);
+    const actual = harmony(uri);
+    assert.deepEqual(actual || null, reference && { id: reference.id, scanToken: reference.scanToken, region: reference.region });
+  }
+});
+
+test('Harmony HTTP errors preserve Retry-After deadlines on throttled polls, accounting for server clock skew', async t => {
+  const response = { responseCode: 429, header: { 'Retry-After': '7' }, result: '{}' };
+  globalThis.harmonyPollHttp = { RequestMethod: { GET: 'GET' }, createHttp: () => ({ request: async () => response, destroy() {} }) };
+  t.after(() => { delete globalThis.harmonyPollHttp; });
+  const source = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/platform.js', import.meta.url))],
+    platform: 'node', bundle: true, format: 'esm', write: false,
+    plugins: [{ name: 'mock-native-http', setup(builder) {
+      builder.onResolve({ filter: /^@(ohos|hms)\./ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({
+        contents: args.path === '@ohos.net.http' ? 'export default globalThis.harmonyPollHttp' : 'export default {}',
+      }));
+    } }],
+  });
+  const { request } = await import('data:text/javascript;base64,' + Buffer.from(source.outputFiles[0].text).toString('base64'));
+  t.mock.timers.enable({ apis: ['Date'], now: 1700000000000 });
+  const poll = () => request('https://login.example.invalid/poll');
+  await assert.rejects(poll(), { httpStatus: 429, retryAt: Date.now() + 7000 });
+  response.responseCode = 503;
+  response.header = { date: 'Tue, 05 Sep 2023 00:00:00 GMT', 'retry-after': 'Tue, 05 Sep 2023 00:00:11 GMT' };
+  await assert.rejects(poll(), { httpStatus: 503, retryAt: Date.now() + 11000 });
+  response.header = { 'retry-after': '1.5' };
+  await assert.rejects(poll(), error => error.httpStatus === 503 && error.retryAt === undefined);
+});
+
+test('scan login keeps the same claim on connection errors, honors Retry-After and stops on cancellation or expiry', async t => {
+  const wire = { v: 1, k: 'h', r: 'cn', i: 'x'.repeat(16), t: 'y'.repeat(32) };
+  const url = 'https://cindy.cn/app/login?cindy_login=' + Buffer.from(JSON.stringify(wire)).toString('base64url');
+  let claims = 0, polls = 0;
+  const app = await loginStepFixture('qr-retry', async endpoint => {
+    if (endpoint.endsWith('/claim')) {
+      claims++;
+      return { status: 'claimed', expiresAt: new Date(Date.now() + 60000).toISOString() };
+    }
+    polls++;
+    if (polls === 1 || polls === 4) throw Error('connection interrupted');
+    if (polls === 2) throw Object.assign(Error('busy'), { httpStatus: 429, retryAt: Date.now() + 7000 });
+    if (polls === 3) return { status: 'approved', outcome: { status: 'signup_required', signupTicket: 'test' } };
+    if (polls === 5) throw Object.assign(Error('retry too late'), { httpStatus: 503, retryAt: Date.now() + 65000 });
+    throw Object.assign(Error('invalid'), { code: 'INVALID_QR_LOGIN' });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1700000000000 });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const login = app.scanLogin(url);
+  await flush();
+  assert.equal(polls, 1);
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(polls, 2);
+  t.mock.timers.tick(6999);
+  await flush();
+  assert.equal(polls, 2);
+  t.mock.timers.tick(1);
+  await login;
+  assert.equal(claims, 1);
+  assert.equal(polls, 3);
+  assert.equal(app.state.signup, true);
+  const cancelled = app.scanLogin(url);
+  await flush();
+  app.clearMethods();
+  await cancelled;
+  t.mock.timers.tick(60000);
+  assert.equal(polls, 4);
+  await assert.rejects(app.scanLogin(url), { feedbackKey: 'login_verify' });
+  assert.equal(polls, 5);
+  await assert.rejects(app.scanLogin(url));
+  assert.equal(polls, 6);
+  assert.equal(app.state.qrWaiting, false);
+  await assert.rejects(app.scanLogin(url + '&cindy_login=duplicate'));
+  assert.equal(claims, 4);
+});
+
+test('scan login only claims CN handoffs and ignores approval after cancellation', async () => {
+  const url = region => 'https://cindy.cn/app/login?cindy_login=' + Buffer.from(JSON.stringify({
+    v: 1, r: region, k: 'h', i: 'a'.repeat(16), t: 'b'.repeat(32),
+  })).toString('base64url');
+  let complete;
+  let claims = 0;
+  const app = await loginStepFixture('qr-claim', async (endpoint, body) => {
+    if (endpoint.endsWith('/claim')) {
+      claims++;
+      assert.equal(body.clientType, 'mobile');
+      assert.ok(body.pollSecretHash);
+      assert.ok(!body.pollSecret);
+      return { status: 'claimed', expiresAt: new Date(Date.now() + 60000).toISOString() };
+    }
+    assert.ok(endpoint.endsWith('/poll'));
+    return new Promise(resolve => { complete = resolve; });
+  });
+  await assert.rejects(app.scanLogin(url('global')));
+  await assert.rejects(app.scanLogin('not a handoff'));
+  assert.equal(claims, 0);
+  const login = app.scanLogin(url('cn'));
+  await until(() => !!complete);
+  app.clearMethods();
+  complete({ status: 'approved', outcome: { status: 'signup_required', signupTicket: 'invalid' } });
+  await login;
+  assert.equal(app.state.qrWaiting, false);
+  assert.equal(app.state.signup, false);
+});
 
 test('restore login and delivery on relaunch, then open the bound host or cloud companion conversation', async t => {
   const jwt = 'test.' + Buffer.from(JSON.stringify({exp: Date.now()/1000 + 3600})).toString('base64url') + '.test';

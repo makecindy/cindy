@@ -40,7 +40,8 @@ import { TaskTextStream } from './taskTextStream';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerAgentKind, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
-import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
+import { parseCaptchaWebViewMessage } from './protocol.generated';
+import { authorizationPair, decodeQrLoginUrl, authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
 const DEFINITIVE_CREATE_FAILURE_CODES = new Set([
   'INVALID_PARAMS',
@@ -490,26 +491,57 @@ export class Workspace {
       this.callbackQueue = (this.callbackQueue || Promise.resolve()).then(() => this.finishSSO(uri)).catch(e => this.report(e));
     });
   }
-  clearMethods() { this.show({ ssoMethods: [], error: '' }); }
+  clearMethods() {
+    this.loginEpoch = (this.loginEpoch || 0) + 1;
+    this.ticket = this.verificationTicket = this.signupTicket = this.bindTicket = undefined;
+    this.newRegistration = false;
+    this.cancelPoll?.();
+    clearTimeout(this.captchaTimer);
+    this.show({ ssoMethods: [], error: '', accounts: [], verification: '', verificationChannel: '',
+      binding: '', bindContact: '', signup: false, signupTarget: '', captcha: '', captchaFailed: false, qrWaiting: false });
+  }
   async discover(org) {
-    const reply = await request(accountUrl + '/api/auth/sso/discovery', { org: org.trim() });
+    const epoch = this.loginEpoch = (this.loginEpoch || 0) + 1;
+    const reply = await this.loginRequest('/sso/discovery', { org: org.trim() }, epoch);
+    if (!reply) return;
     if (reply.region !== 'cn') throw feedbackError('sso_region');
     const methods = (reply.connections || []).filter(c => typeof c.connectionId === 'string' && c.connectionId);
     if (!methods.length) throw feedbackError('sso_disabled');
     this.show({ ssoMethods: methods.map(c => ({ id: c.connectionId, title: c.connectionName || reply.orgName })), error: '' });
     if (methods.length === 1) await this.startSSO(methods[0].connectionId);
   }
-  async startSSO(id) {
-    if (!this.state.ssoMethods.some(row => row.id === id)) throw feedbackError('sso_choose');
-    this.ssoEpoch = (this.ssoEpoch || 0) + 1;
+  async loginRequest(path, body, epoch = this.loginEpoch) {
+    if (epoch !== this.loginEpoch || this.session) return;
+    try {
+      const reply = await request(accountUrl + '/api/auth' + path, body);
+      if (epoch === this.loginEpoch && !this.session) {
+        if (!reply) throw feedbackError('login_response');
+        return reply;
+      }
+    } catch (e) {
+      if (epoch === this.loginEpoch && !this.session) throw e;
+    }
+  }
+  async providerOptions() {
+    const config = await this.loginRequest('/providers');
+    if (!config) return;
+    if (config.region !== 'cn') throw feedbackError('sso_region');
+    const social = ['apple', 'google', 'wechat'].filter(id => config.social?.includes(id));
+    if (!social.length) throw feedbackError('sso_disabled');
+    this.show({ social });
+  }
+  async startSSO(id, social = false) {
+    if (social ? !this.state.social?.includes(id) : !this.state.ssoMethods.some(row => row.id === id)) throw feedbackError('sso_choose');
+    const epoch = this.ssoEpoch = (this.ssoEpoch || 0) + 1;
     this.show({ ssoWaiting: true, error: '' });
-    try { await authorize(this.context, this.id, id, this.authLocale()); }
-    catch (error) { this.show({ ssoWaiting: false }); throw error; }
+    try { await authorize(this.context, this.id, id, this.authLocale(), social, () => epoch === this.ssoEpoch); }
+    catch (error) { if (epoch === this.ssoEpoch) { this.show({ ssoWaiting: false }); throw error; } }
   }
   async cancelSSO() {
     this.ssoEpoch = (this.ssoEpoch || 0) + 1;
+    this.clearMethods();
+    this.show({ ssoWaiting: false });
     await cancelAuthorization();
-    this.show({ ssoWaiting: false, ssoMethods: [] });
   }
   async finishSSO(uri) {
     if (this.session || !this.state.ssoWaiting) return;
@@ -527,55 +559,175 @@ export class Workspace {
     }
   }
   async verificationCode() {
-    await request(accountUrl + '/api/auth/sso/verification/request-code', { verificationTicket: this.verificationTicket, deviceId: this.id });
+    await this.loginRequest('/sso/verification/request-code', { verificationTicket: this.verificationTicket, deviceId: this.id });
   }
   async verifyOrganization(code) {
     if (!/^[0-9]{6}$/.test(code)) throw feedbackError('login_digits');
-    await this.completeLogin(await request(accountUrl + '/api/auth/sso/verification/verify', {
+    const reply = await this.loginRequest('/sso/verification/verify', {
       verificationTicket: this.verificationTicket, code, deviceId: this.id
-    }));
+    });
+    if (reply) await this.completeLogin(reply);
   }
   authLocale() {
     return /^zh(?:-|$)/i.test(this.locale) ? 'zh-CN' : 'en';
   }
-  async code(phone) {
-    const config = await request(accountUrl + '/api/auth/providers');
-    if (config.region !== 'cn' || !config.phone) throw feedbackError('login_phone_disabled');
-    if (config.captcha?.requiredFor?.includes('phone_request_code')) throw feedbackError('login_captcha');
-    const response = await request(accountUrl + '/api/auth/phone/request-code', { phone, locale: this.authLocale() });
-    if (response.status !== 'sent') throw feedbackError('login_no_code');
+  startCaptcha() {
+    clearTimeout(this.captchaTimer);
+    this.challengeNumber = (this.challengeNumber || 0) + 1;
+    const address = accountUrl + '/captcha/turnstile?action=phone_request_code&lang=' + this.authLocale() + '&attempt=' + this.challengeNumber;
+    this.show({ captcha: address, captchaFailed: false });
+    this.captchaTimer = setTimeout(() => this.failCaptcha(address), 120000);
+    return false;
+  }
+  failCaptcha(address) {
+    if (!address || this.state.captcha !== address) return;
+    clearTimeout(this.captchaTimer);
+    this.show({ captchaFailed: true });
+  }
+  retryCaptcha(address) {
+    if (address && this.state.captcha === address && this.state.captchaFailed) this.startCaptcha();
+  }
+  async code(phone, token) {
+    const epoch = this.loginEpoch;
+    if (!token) {
+      const config = await this.loginRequest('/providers', undefined, epoch);
+      if (!config) return false;
+      if (config.region !== 'cn' || !config.phone) throw feedbackError('login_phone_disabled');
+      if (config.captcha?.requiredFor?.includes('phone_request_code')) return this.startCaptcha();
+    }
+    try {
+      const response = await this.loginRequest('/phone/request-code', { phone, locale: this.authLocale(), ...(token ? { captchaToken: token } : {}) }, epoch);
+      if (!response) return false;
+      if (response.status !== 'sent') throw feedbackError('login_no_code');
+      return true;
+    } catch (error) {
+      if (['CAPTCHA_REQUIRED','CAPTCHA_INVALID'].includes(error.code)) return this.startCaptcha();
+      throw error;
+    }
+  }
+  async captchaResult(phone, challenge, message) {
+    if (!this.state.captcha || this.state.captcha !== challenge || this.state.captchaFailed) return false;
+    const result = parseCaptchaWebViewMessage(message);
+    if (!result?.ok) {
+      this.failCaptcha(challenge);
+      if (!result) throw feedbackError('login_captcha');
+      return false;
+    }
+    clearTimeout(this.captchaTimer);
+    this.show({ captcha: '', captchaFailed: false });
+    return this.code(phone, result.token);
   }
   async login(phone, code) {
     if (!/^[0-9]{6}$/.test(code)) throw feedbackError('login_digits');
-    const reply = await request(accountUrl + '/api/auth/phone/verify-code', {
-      phone, code, deviceId: this.id, clientType: 'mobile', locale: this.authLocale()
+    const reply = await this.loginRequest('/phone/verify-code', {
+      phone, code, deviceId: this.id, clientType: 'mobile', locale: this.authLocale(),
+      capabilities: ['signup_confirmation_v1']
     });
-    await this.completeLogin(reply);
+    if (reply) await this.completeLogin(reply);
   }
   async choose(id) {
     if (!this.ticket || !this.state.accounts.some(row => row.id === id)) throw feedbackError('login_verify');
-    await this.completeLogin(await request(accountUrl + '/api/auth/select-account', {
-      loginTicket: this.ticket, accountId: id, deviceId: this.id
-    }));
+    const reply = await this.loginRequest('/select-account', { loginTicket: this.ticket, accountId: id, deviceId: this.id });
+    if (reply) await this.completeLogin(reply);
+  }
+  async signup() {
+    if (!this.signupTicket) throw feedbackError('login_verify');
+    const reply = await this.loginRequest('/signup', { signupTicket: this.signupTicket, deviceId: this.id });
+    if (reply) { this.newRegistration = true; await this.completeLogin(reply); }
+  }
+  async bindingCode(input) {
+    const kind = this.state.binding;
+    const contact = kind === 'email' ? input.trim() : '+86' + input.trim().replace(/^\+86/, '');
+    if (!this.bindTicket || !(kind === 'phone' ? /^\+861[3-9]\d{9}$/.test(contact) : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact))) throw feedbackError('login_verify');
+    const reply = await this.loginRequest('/binding/request-code', { bindTicket: this.bindTicket, [kind]: contact, locale: this.authLocale() });
+    if (!reply) return;
+    if (reply.status !== 'sent') throw feedbackError('login_no_code');
+    this.show({ bindContact: contact });
+  }
+  async bindAccount(code) {
+    if (!this.bindTicket || !this.state.bindContact || !/^\d{6}$/.test(code)) throw feedbackError('login_verify');
+    const reply = await this.loginRequest('/binding/verify', { bindTicket: this.bindTicket, [this.state.binding]: this.state.bindContact, code, deviceId: this.id });
+    if (reply) await this.completeLogin(reply);
+  }
+  async scanLogin(raw) {
+    const data = raw.length <= 8192 && decodeQrLoginUrl(raw);
+    if (!data) throw feedbackError('login_verify');
+    if (data.region !== 'cn') throw feedbackError('sso_region');
+    this.clearMethods();
+    const epoch = this.loginEpoch;
+    const { verifier, challenge } = authorizationPair();
+    const path = '/qr-login/handoffs/' + encodeURIComponent(data.id);
+    this.show({ qrWaiting: true });
+    try {
+      const claim = await this.loginRequest(path + '/claim', { scanToken: data.scanToken, pollSecretHash: challenge,
+        deviceId: this.id, clientType: 'mobile', platform: 'harmonyos' }, epoch);
+      if (!claim) return;
+      const until = Math.min(Date.parse(claim.expiresAt), Date.now() + 120000);
+      if (claim.status !== 'claimed') throw feedbackError('login_verify');
+      while (epoch === this.loginEpoch && Date.now() < until) {
+        let result;
+        let delay = 2000;
+        try {
+          result = await this.loginRequest(path + '/poll', { pollSecret: verifier, deviceId: this.id }, epoch);
+        } catch (error) {
+          if (epoch !== this.loginEpoch || this.session) return;
+          const status = error.httpStatus;
+          if (error.code === 'INVALID_QR_LOGIN' || (status && status < 500 && status !== 429 && status !== 408)) throw error;
+          if (error.retryAt >= until) break;
+          if (Number.isFinite(error.retryAt)) delay = Math.max(delay, error.retryAt - Date.now());
+        }
+        if (epoch !== this.loginEpoch || this.session) return;
+        if (Date.now() >= until) break;
+        if (result?.status === 'approved') return await this.completeLogin(result.outcome);
+        if (result && result.status !== 'pending') break;
+        await new Promise(resolve => {
+          const done = () => { clearTimeout(timer); this.cancelPoll = undefined; resolve(); };
+          const timer = setTimeout(done, Math.min(delay, until - Date.now()));
+          this.cancelPoll = done;
+        });
+      }
+      if (epoch === this.loginEpoch) throw feedbackError('login_verify');
+    } finally {
+      if (epoch === this.loginEpoch) this.show({ qrWaiting: false });
+    }
   }
   async completeLogin(reply) {
-    if (reply.status === 'sso_verification_required') {
+    const reset = { verification: '', verificationChannel: '', accounts: [], binding: '', bindContact: '', signup: false, signupTarget: '', qrWaiting: false };
+    if (reply.status === 'sso_verification_required' && reply.verificationTicket && reply.targetMasked) {
       this.verificationTicket = reply.verificationTicket;
-      this.show({ verification: reply.targetMasked, accounts: [] });
+      this.show({ ...reset, verification: reply.targetMasked, verificationChannel: reply.channel });
       return;
     }
-    this.verificationTicket = undefined;
-    this.show({ verification: '' });
-    if (reply.status === 'select_account') {
+    if (reply.status === 'select_account' && reply.loginTicket && reply.accounts?.length) {
       this.ticket = reply.loginTicket;
-      this.show({ accounts: reply.accounts.map(row => ({ id: row.id, title: row.orgName || row.displayName || '个人账号' })) });
+      this.show({ ...reset, accounts: reply.accounts.map(row => ({ id: row.id, title: row.orgName || row.displayName || '个人账号' })) });
       return;
     }
-    if (reply.status !== 'ok') throw feedbackError('login_binding');
-    this.ticket = null;
-    this.show({ accounts: [] });
-    await this.accept(reply);
-    await this.startAccount();
+    if (reply.status === 'signup_required' && reply.signupTicket) {
+      this.signupTicket = reply.signupTicket;
+      this.show({ ...reset, signup: true, signupTarget: reply.targetMasked || '' });
+      return;
+    }
+    if (reply.status === 'binding_required' && reply.bindTicket && ['phone','email'].includes(reply.bindType)) {
+      this.bindTicket = reply.bindTicket;
+      this.show({ ...reset, binding: reply.bindType });
+      return;
+    }
+    if (reply.status !== 'ok') throw feedbackError('login_response');
+    const welcome = this.newRegistration;
+    this.show({ loginSaving: true });
+    try {
+      await this.accept(reply);
+      this.clearMethods();
+      if (welcome) await this.cache.write(this.key('onboarding', '', ''), true).catch(() => {});
+      await this.startAccount();
+    } finally { this.show({ loginSaving: false }); }
+  }
+  async dismissWelcome() {
+    if (!this.session) return;
+    const key = this.key('onboarding', '', '');
+    await this.cache.write(key, null);
+    if (this.session?.id === key[0]) this.show({ onboarding: false });
   }
   async accept(reply) {
     if (!reply.membership?.id || !reply.accessToken || !reply.refreshToken) throw feedbackError('login_response');
@@ -715,7 +867,11 @@ export class Workspace {
     } catch (e) { this.report(e); }
   }
   async startAccount() {
-    if (await this.settings.relays.restore()) this.start();
+    const session = this.session;
+    const onboarding = !!await this.cache.read(this.key('onboarding', '', '')).catch(() => null);
+    if (this.session !== session) return;
+    this.show({ onboarding });
+    if (await this.settings.relays.restore() && this.session === session) this.start();
   }
   restartForRelay() {
     const client = this.client;

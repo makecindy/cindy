@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "auth_apple",
+      "value": "Apple で続行"
+    },
+    {
+      "name": "auth_wechat",
+      "value": "WeChat で続行"
+    },
+    {
+      "name": "auth_google",
+      "value": "Google で続行"
+    },
+    {
+      "name": "auth_choose_method",
+      "value": "ログイン方法を選択"
+    },
+    {
+      "name": "auth_signup_title",
+      "value": "Cindy アカウントがありません"
+    },
+    {
+      "name": "auth_signup_create",
+      "value": "新しいアカウントを作成"
+    },
+    {
+      "name": "auth_signup_scan",
+      "value": "スキャンしてログイン"
+    },
+    {
+      "name": "auth_qr_waiting_title",
+      "value": "PC の許可を待っています"
+    },
+    {
+      "name": "auth_qr_waiting_subtitle",
+      "value": "PC で「許可」をクリックすると、スマホが自動でログインします。"
+    },
+    {
+      "name": "auth_bind_phone_title",
+      "value": "電話番号を認証"
+    },
+    {
+      "name": "auth_bind_email_title",
+      "value": "メールアドレスを認証"
+    },
+    {
+      "name": "auth_email_placeholder",
+      "value": "メールアドレスを入力"
+    },
+    {
+      "name": "auth_captcha_title",
+      "value": "セキュリティチェック"
+    },
+    {
+      "name": "auth_captcha_failed",
+      "value": "セキュリティチェックを読み込めませんでした。ネットワークを確認して再試行してください。"
+    },
+    {
+      "name": "auth_code_placeholder",
+      "value": "6桁の認証コード"
+    },
+    {
+      "name": "auth_browser_title",
+      "value": "ブラウザでログインを完了してください"
+    },
+    {
+      "name": "welcome_welcome_title",
+      "value": "Hello, I’m Cindy"
+    },
+    {
+      "name": "welcome_welcome_description",
+      "value": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+    },
+    {
+      "name": "welcome_team_title",
+      "value": "One is not enough. I bring a team"
+    },
+    {
+      "name": "welcome_team_description",
+      "value": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+    },
+    {
+      "name": "welcome_remote_title",
+      "value": "Step away. The work keeps moving"
+    },
+    {
+      "name": "welcome_remote_description",
+      "value": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+    },
+    {
+      "name": "welcome_game_title",
+      "value": "Start with a game"
+    },
+    {
+      "name": "welcome_game_description",
+      "value": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+    },
+    {
+      "name": "welcome_next",
+      "value": "Continue"
+    },
+    {
+      "name": "welcome_start",
+      "value": "Get started"
+    },
+    {
+      "name": "welcome_skip",
+      "value": "Skip"
+    }
+  ]
+}

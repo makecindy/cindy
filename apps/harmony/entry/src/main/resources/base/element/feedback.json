@@ -88,7 +88,7 @@
     },
     {
       "name": "feedback_login_captcha",
-      "value": "当前环境要求图形验证，暂未接入"
+      "value": "安全验证加载失败，请检查网络后重试。"
     },
     {
       "name": "feedback_login_no_code",

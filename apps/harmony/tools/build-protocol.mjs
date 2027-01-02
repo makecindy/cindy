@@ -11,6 +11,14 @@ export function matchesImporter(importer, suffix) {
 }
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+for (const mode of ['base', 'dark']) {
+  const media = resolve(root, 'apps/harmony/entry/src/main/resources', mode, 'media');
+  mkdirSync(media, { recursive: true });
+  for (const n of [1, 2, 3, 4]) {
+    copyFileSync(resolve(root, 'apps/mobile/assets/onboarding/poster-' + n + (mode === 'dark' ? '-dark' : '') + '.png'),
+      resolve(media, 'welcome_poster_' + n + '.png'));
+  }
+}
 const managementMessages = {};
 for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
   const directory = resolve(root, 'apps/mobile/src/i18n/locales', locale);
@@ -251,6 +259,7 @@ const bundle = await build({
       export { getSessionListCollapseView } from './packages/maker-shared/src/sessionListCollapse.ts';
       export { sessionTaskProjectIconDirectory } from './packages/maker-shared/src/worktreePaths.ts';
       export { getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
+      export { parseCaptchaWebViewMessage } from './apps/mobile/src/auth/loginCaptchaMessage.ts';
       export { resolveLoginStage } from './apps/mobile/src/auth/loginSkinLayout.ts';
       export { buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey } from './packages/device-link/src/attachmentOssRef.ts';
       export { listRemoteMcpForDevice, runRemoteMcpAction, inferMcpDefaultsFromUrl, isValidMcpHeaderName } from './apps/mobile/src/settings/remoteMcpManagement.ts';

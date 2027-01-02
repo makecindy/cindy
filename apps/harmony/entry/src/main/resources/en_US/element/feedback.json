@@ -88,7 +88,7 @@
     },
     {
       "name": "feedback_login_captcha",
-      "value": "This sign-in flow requires an unsupported CAPTCHA"
+      "value": "Couldn't load the security check. Check your network and try again."
     },
     {
       "name": "feedback_login_no_code",
