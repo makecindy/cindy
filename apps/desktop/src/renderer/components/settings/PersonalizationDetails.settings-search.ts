@@ -119,6 +119,17 @@ export const personalizationDetailsSettings = defineSettings({
     ],
     aliases: ['memory tidy', 'tidy memory', 'skill tidy', '记忆整理', '技能整理'],
   },
+  cindyMemoryTidyLabel: {
+    id: 'settings.memory.cindyTidy.label',
+    fallbackTargetId: 'settings-search-target-personalization-memory',
+    tab: 'personalization',
+    targetId: 'settings-search-target-personalization-memory',
+    titleKey: 'settings.memory.cindyTidy.label',
+    sectionKey: 'settings.sections.memory',
+    descriptionKey: 'settings.memory.cindyTidy.description',
+    keywordKeys: ['settings.memory.cindyTidy.record'],
+    aliases: ['tidy Cindy memory', 'duplicate memories', 'merge memories', '重复的记忆', '合并记忆'],
+  },
   auxiliaryModelsTitle: {
     id: 'settings.auxiliaryModels.title',
     fallbackTargetId: 'settings-search-target-personalization-auxiliary-models',

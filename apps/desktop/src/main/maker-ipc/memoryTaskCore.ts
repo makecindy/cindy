@@ -2,6 +2,24 @@ import type { Maker } from '@cindy/maker-core';
 import { isMemoryTidyCadence, type GlobalMemoryTidyCoordinator } from './globalMemoryTidy.js';
 import { isValidTidyRunId } from './memoryTidyChangesCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import type { CindyMemoryTidy } from './cindyMemoryTidyCore.js';
+
+const CHANGE_ID_RE = /^[0-9a-f-]{36}$/;
+
+export function createCindyMemoryTidyCommands(getTidy: () => CindyMemoryTidy | Promise<CindyMemoryTidy>) {
+  return {
+    status: async () => (await getTidy()).getStatus(),
+    run: async () => (await getTidy()).run(),
+    async setEnabled(enabled: unknown) {
+      if (typeof enabled !== 'boolean') throwIpcError('INVALID_ARGUMENT', 'enabled must be a boolean');
+      return (await getTidy()).setEnabled(enabled);
+    },
+    async undo(id: unknown) {
+      if (typeof id !== 'string' || !CHANGE_ID_RE.test(id)) throwIpcError('INVALID_ARGUMENT', 'invalid memory change id');
+      return (await getTidy()).undo(id);
+    },
+  };
+}
 
 export function createMemoryTaskCore(deps: {
   getMaker(): Pick<Maker, 'resetAgentMemory'>;

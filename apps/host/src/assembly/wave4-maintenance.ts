@@ -28,6 +28,14 @@ const tidyStatusWithChanges = {
     changeStatus: 'optional', changedFileCount: 'optional', undoableFileCount: 'optional', undoneAt: 'optional',
   },
 } as const;
+const cindyMemoryFields = (at: string): Record<string, Record<string, 'required'>> => ({
+  [at]: { enabled: 'required', running: 'required', lastRunAt: 'required', failure: 'required', changes: 'required' },
+  [`${at}.changes[]`]: {
+    id: 'required', kind: 'required', status: 'required', reason: 'required', at: 'required', before: 'required', after: 'required',
+  },
+  [`${at}.changes[].before[]`]: { scopeName: 'required', type: 'required', title: 'required', body: 'required' },
+  [`${at}.changes[].after`]: { scopeName: 'required', type: 'required', title: 'required', body: 'required' },
+});
 const tidySkippedFileFields = {
   botId: 'required', displayName: 'required', relativePath: 'required', reason: 'required',
 } as const;
@@ -99,6 +107,12 @@ export const wave4MaintenanceAssembly = {
       },
       'result|1': { ...maintenance, status: 'required', reason: 'required', originalDatabaseRestored: 'required' },
     },
+    'maker:memory:cindy-tidy-run': {
+      result: { outcome: 'required', changed: 'required', status: 'required' }, ...cindyMemoryFields('result.status'),
+    },
+    'maker:memory:cindy-tidy-set-enabled': cindyMemoryFields('result'),
+    'maker:memory:cindy-tidy-status': cindyMemoryFields('result'),
+    'maker:memory:cindy-tidy-undo': { result: { outcome: 'required', status: 'required' }, ...cindyMemoryFields('result.status') },
     'maker:memory:tidy-run': tidyRun,
     'maker:memory:tidy-run-detail': tidyRunDetailFields,
     'maker:memory:tidy-run-undo': tidyRunUndoFields,
@@ -144,6 +158,10 @@ export const wave4MaintenanceAssembly = {
       'local-db:bots:workspace-migration:status': ([id], req) =>
         ctx.maintenanceOperation(req, 'local-db:bots:workspace-migration:status', id),
       'local-db:maintenance:last-result': (_, req) => ctx.maintenanceOperation(req, 'local-db:maintenance:last-result'),
+      'maker:memory:cindy-tidy-run': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:cindy-tidy-run'),
+      'maker:memory:cindy-tidy-set-enabled': ([enabled], req) => ctx.maintenanceOperation(req, 'maker:memory:cindy-tidy-set-enabled', enabled),
+      'maker:memory:cindy-tidy-status': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:cindy-tidy-status'),
+      'maker:memory:cindy-tidy-undo': ([id], req) => ctx.maintenanceOperation(req, 'maker:memory:cindy-tidy-undo', id),
       'maker:memory:tidy-run': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-run'),
       'maker:memory:tidy-run-detail': ([runId], req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-run-detail', runId),
       'maker:memory:tidy-run-undo': ([runId], req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-run-undo', runId),

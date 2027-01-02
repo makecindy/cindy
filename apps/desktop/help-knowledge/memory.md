@@ -35,6 +35,14 @@ Memory lets the agents carry context across your conversations — facts about y
 - This page also works while the Cindy switch is off — saved memories can still be viewed, edited and deleted.
 - Edits and deletions are picked up by the next agent session; a session that is already running keeps the memory list it started with.
 
+**Tidy Cindy memory:**
+
+- The **Tidy Cindy memory** switch (on by default, shown while Cindy memory is on) tidies **About you** and project memories on the schedule chosen under **Memory & skill tidying**. **Tidy now** runs it at any time. With the switch off, neither touches these memories.
+- It merges duplicates, moves memories saved in the wrong place, keeps only the newer decision when it plainly replaces an older one, and removes project notes whose own text shows they have ended. Anything unclear is left as it is, and rules about what Cindy may do on its own are never changed.
+- Every change is listed for 30 days under **Tidying record**. **View changes** shows the text before and after, and **Undo** puts the originals back, unless the memory was edited since. Memories you put back aren't tidied again until you change them.
+- Memory content goes to the provider of the model in use, and tidying may use quota. Providers shared by other people are never used for this, and a Claude subscription alone can't run it: sign in to Cindy or add another model provider.
+- The tidying record is in the desktop app; the mobile app can't show it yet.
+
 **Memory read and saved notes under a reply:**
 
 - **Remembered: …** — appears under a reply when that turn saved or updated a memory.

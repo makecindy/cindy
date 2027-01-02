@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Maker } from '@cindy/maker-core';
 import os from 'node:os';
 import path from 'node:path';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
@@ -14,6 +15,9 @@ import {
 } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
 import { isValidTidyRunId } from '../../../../desktop/src/main/maker-ipc/memoryTidyChangesCore.js';
 import { createGlobalMemoryTidyRuntime } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidyRuntimeCore.js';
+import { createCindyMemoryTidy, type CindyMemoryTidyDeps } from '../../../../desktop/src/main/maker-ipc/cindyMemoryTidyCore.js';
+import { createLocalMemoryTextRequest } from '../../../../desktop/src/main/maker-ipc/cindyMemoryTidyTextCore.js';
+import { createCindyMemoryTidyCommands } from '../../../../desktop/src/main/maker-ipc/memoryTaskCore.js';
 import type { TidyTurnResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -26,7 +30,10 @@ interface MaintenanceGrant {
   assertWritable(): void;
 }
 
+type TextPorts = Parameters<typeof createLocalMemoryTextRequest<Maker>>[0];
+
 interface MaintenancePorts {
+  cindyMemory: Pick<CindyMemoryTidyDeps, 'getManager'> & Pick<TextPorts, 'getMaker' | 'requestUtilityText'>;
   getMaker: TidyTurnResources['getMaker'];
   getRunningSessionChecker?(): ((sessionId: string) => boolean) | null;
   inspectModel?(): Promise<LocalTidyInspection | null>;
@@ -76,6 +83,37 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
       return result.changes;
     }).immediate());
   }
+  const listLocalTeammates = async () => {
+    authorized();
+    const rows = await db.client.query<{ id: string; name: string; config: string | null }>(
+      'SELECT p.id, p.display_name AS name, v.capabilities_json AS config FROM bot_profiles p '
+      + "LEFT JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version WHERE p.status IN ('active','paused')",
+    );
+    authorized();
+    const demoted = new Set(ports.demotedBotIds());
+    return rows.filter(row => !demoted.has(row.id)).map(row => ({
+      botId: row.id, displayName: row.name, workspace: teammateWorkspaceDir(root, row.id),
+      memoryEnabled: JSON.parse(row.config ?? '{}')?.memory !== false,
+    }));
+  };
+  const resolveRoutes = async () => {
+    const inspected = await inspectModel()();
+    writable();
+    return resolveLocalTidyRoutes(
+      inspected,
+      getSelectedNewMakerRoute(owner),
+      (providerId, model) => ports.readSubscriptionPoolModelAvailability(providerId, model),
+      writable,
+    );
+  };
+  const cindyMemory = createCindyMemoryTidy({
+    readOwnerRoot: () => { authorized(); return root; },
+    assertCurrent: writable,
+    getManager: ports.cindyMemory.getManager,
+    requestText: createLocalMemoryTextRequest({ ...ports.cindyMemory, resolveRoutes }),
+    log: ports.log,
+  });
+  const cindyMemoryCommands = createCindyMemoryTidyCommands(() => cindyMemory);
   const coordinator = createGlobalMemoryTidyRuntime({
     readOwnerRoot: () => { authorized(); return root; },
     assertCurrent: authorized,
@@ -94,31 +132,11 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
         },
       }, run);
     },
-    async listLocalTeammates() {
-      authorized();
-      const rows = await db.client.query<{ id: string; name: string; config: string | null }>(
-        'SELECT p.id, p.display_name AS name, v.capabilities_json AS config FROM bot_profiles p '
-        + "LEFT JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version WHERE p.status IN ('active','paused')",
-      );
-      authorized();
-      const demoted = new Set(ports.demotedBotIds());
-      return rows.filter(row => !demoted.has(row.id)).map(row => ({
-        botId: row.id, displayName: row.name, workspace: teammateWorkspaceDir(root, row.id),
-        memoryEnabled: JSON.parse(row.config ?? '{}')?.memory !== false,
-      }));
-    },
+    listLocalTeammates,
+    tidyCindyMemory: cadence => cindyMemory.run({ cadence }),
     turn: {
       getMaker: ports.getMaker,
-      async resolveRoutes() {
-        const inspected = await inspectModel()();
-        writable();
-        return resolveLocalTidyRoutes(
-          inspected,
-          getSelectedNewMakerRoute(owner),
-          (providerId, model) => ports.readSubscriptionPoolModelAvailability(providerId, model),
-          writable,
-        );
-      },
+      resolveRoutes,
       async hide(id) {
         const now = Date.now();
         const changes = updateSession("UPDATE sessions SET hidden_at = ? WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL", id, now);
@@ -170,6 +188,12 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
       if (!isValidTidyRunId(runId)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy run id');
       return coordinator.undoRun(runId);
     }),
+    'maker:memory:cindy-tidy-status': (grant: MaintenanceGrant) => admitted(grant, cindyMemoryCommands.status),
+    'maker:memory:cindy-tidy-run': (grant: MaintenanceGrant) => admitted(grant, cindyMemoryCommands.run),
+    'maker:memory:cindy-tidy-undo': (grant: MaintenanceGrant, id: unknown) =>
+      admitted(grant, () => cindyMemoryCommands.undo(id)),
+    'maker:memory:cindy-tidy-set-enabled': (grant: MaintenanceGrant, enabled: unknown) =>
+      admitted(grant, () => cindyMemoryCommands.setEnabled(enabled)),
     startTidy(grant: () => MaintenanceGrant) {
       inspectModel();
       context.run({ grant: grant() }, writable);

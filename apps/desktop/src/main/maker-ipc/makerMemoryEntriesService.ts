@@ -35,7 +35,7 @@ export interface MakerMemoryEntriesDeps {
   captureOwner(): { assertCurrent(): void };
 }
 
-function describeScope(scope: {
+export function describeScope(scope: {
   scopeKey: string;
   kind: 'user' | 'project';
   count: number;

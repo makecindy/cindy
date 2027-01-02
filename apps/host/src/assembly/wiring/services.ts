@@ -1272,6 +1272,10 @@ export function batchThreeSources(s: BatchSource, source: {
       }, agent: maker,
       hasBackgroundActivity: source.background, idleMaintenance: source.idleMaintenance,
       tidy: {
+        cindyMemory: {
+          getMaker: maker, getManager: () => maker()?.makerMemory ?? null,
+          requestUtilityText: (target, prompt, options) => (s.agentGraph ?? missing()).autoReview.oneShot.requestUtilityText(target, prompt, options),
+        },
         getMaker: maker, log: s.hostLog, demotedBotIds: () => inactiveCompanionCopyIds(companionHomes.snapshot()),
         sessionPatched: (sessionId, patch) => s.eventHub.publish({ type: 'session_changed', sessionId, patch, ownerStamp: getActiveDataOwnerPushStamp() }),
         async inspectModel() {

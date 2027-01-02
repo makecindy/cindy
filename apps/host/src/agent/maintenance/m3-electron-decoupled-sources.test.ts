@@ -74,6 +74,7 @@ function fixture(t: test.TestContext, overrides: {
   };
   const local = { harness: 'codex' as const, model: 'fixture', providerId: null, effort: '', fastMode: false };
   const commands = createHostMaintenanceLeafCommands({
+    cindyMemory: { getMaker: () => null, getManager: () => null, requestUtilityText: async () => ({ ok: false, reason: 'no_candidate', attempts: [] }) },
     getMaker: () => ({
       async createSession(opts, _context, admission) {
         await admission?.assertStartCurrent?.();

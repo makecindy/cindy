@@ -6861,6 +6861,27 @@
             "rollbackPreserved": "回退未竟，已留所复之卷"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "理辑 Cindy 忆录",
+        "description": "与诸伴同期理辑「关于君」与项目之忆录：重出者合之，误置者移之，为新议所代及事已毕者去之。未敢必者不动，三十日内可撤。理辑时，忆录之文将传予所用模型之供方，或耗限额、计费用。",
+        "toggleAria": "启闭 Cindy 忆录之理辑",
+        "record": "理辑之录",
+        "view": "观其改",
+        "hide": "收起",
+        "before": "改前",
+        "after": "改后",
+        "removed": "删之，不留新文",
+        "done": "已改",
+        "interrupted": "改而中辍",
+        "failed": "此番察忆未竟，请稍后再试。",
+        "noModel": "无可察忆之模型。Claude 订阅不供此用，请登入 Cindy，或另添模型供方。",
+        "toast": {
+          "tidied_one": "已理 Cindy 忆录 {{count}} 处",
+          "tidied_other": "已理 Cindy 忆录 {{count}} 处",
+          "saveFailed": "未能存录，请再试",
+          "undoChanged": "此忆其后复有更易，不可复旧"
+        }
       }
     },
     "subagentModels": {

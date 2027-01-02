@@ -473,6 +473,25 @@ describe('globalMemoryTidy', () => {
       .resolves.toMatchObject({ ok: false, reason: 'no-model' });
   });
 
+  it('checks the user\'s own memories on the same schedule as buddies', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const checked = Promise.withResolvers<string>();
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => root, assertCurrent: () => {}, listLocalTeammates: async () => [], countHumanMessages: async () => 0,
+      executeTidyPrompt: async () => { throw new Error('no buddy to tidy'); },
+      tidyCindyMemory: async (cadence) => checked.resolve(cadence),
+    });
+    try {
+      await coordinator.setCadence('monthly');
+      coordinator.start();
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(await checked.promise).toBe('monthly');
+    } finally {
+      coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the timeout classification when aborting the turn rejects the pending send', async () => {
     vi.useFakeTimers();
     try {

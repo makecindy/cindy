@@ -57,6 +57,10 @@ const cadence = 'maker:memory:tidy-set-cadence';
 const tidyRun = 'maker:memory:tidy-run';
 const tidyRunDetail = 'maker:memory:tidy-run-detail';
 const tidyRunUndo = 'maker:memory:tidy-run-undo';
+const cindyRun = 'maker:memory:cindy-tidy-run';
+const cindyEnabled = 'maker:memory:cindy-tidy-set-enabled';
+const cindyStatus = 'maker:memory:cindy-tidy-status';
+const cindyUndo = 'maker:memory:cindy-tidy-undo';
 const status = 'maker:memory:tidy-status';
 const statusWithRuns = 'maker:memory:tidy-status:v2';
 const statusWithChanges = 'maker:memory:tidy-status:v3';
@@ -519,16 +523,18 @@ test('maintenance contracts enforce native-only local rules and reject missing s
   const id = await f.seed();
   const a = f.openWindow('main');
   const commands: Array<[string, unknown[]]> = [
+    [cindyEnabled, [true]], [cindyUndo, [randomUUID()]], [cindyRun, []], [cindyStatus, []],
     [cadence, ['off']], [tidyRun, []], [tidyRunDetail, ['tidy-1-abc']], [tidyRunUndo, ['tidy-1-abc']],
     [setPolicy, [patch]], [apply, ['task', id, 'undo']], [policy, []], [status, []],
     [recycleList, []], [recycleControl, [{ id: 'a'.repeat(64), generation: 'gen-1', action: 'keep' }]],
   ];
   const entries = HOST_IPC_FAMILIES['wave4-maintenance'];
   const allChannels = [
+    cindyRun, cindyUndo, cindyEnabled, cindyStatus,
     cadence, tidyRun, tidyRunDetail, tidyRunUndo, status, statusWithRuns, statusWithChanges, policy, setPolicy, apply,
     recycleList, recycleControl, cleanupIdle, lastResult, migrationStatus, migrationCancel,
   ].sort();
-  const writeChannels = new Set([cadence, tidyRun, tidyRunUndo, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
+  const writeChannels = new Set([cindyRun, cindyUndo, cindyEnabled, cadence, tidyRun, tidyRunUndo, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
   assert.deepEqual(entries.map(e => e.channel), allChannels);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
@@ -630,6 +636,18 @@ test('maker:memory:tidy-status:v3, tidy-run-detail, and tidy-run-undo expose cha
   assert.equal(await main.send<unknown>(tidyRunDetail, [runId]), null);
   const undoMissing = await main.send<{ status: string }>(tidyRunUndo, [runId]);
   assert.equal(undoMissing.status, 'not-found');
+});
+
+test('memory tidying is on by default, and both windows share the saved switch over HTTP', async t => {
+  const f = await fixture(t);
+  const main = f.openWindow('main');
+  const secondary = f.openWindow('secondary');
+  const empty = { enabled: true, running: false, lastRunAt: null, failure: null, changes: [] };
+  assert.deepEqual(await main.send<unknown>(cindyStatus), empty);
+  assert.deepEqual(await main.send<unknown>(cindyEnabled, [false]), { ...empty, enabled: false });
+  assert.deepEqual(await secondary.send<unknown>(cindyStatus), { ...empty, enabled: false });
+  assert.deepEqual(await secondary.send<unknown>(cindyUndo, [randomUUID()]),
+    { outcome: 'not-found', status: { ...empty, enabled: false } });
 });
 
 for (const fault of ['owner', 'generation', 'release', 'navigation', 'stream', 'abort']) {

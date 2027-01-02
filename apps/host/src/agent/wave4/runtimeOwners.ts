@@ -2342,6 +2342,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'maker:memory:tidy-run-detail': return raw => call().tidyRunDetail(raw);
         case 'maker:memory:tidy-run-undo': return raw => call().tidyRunUndo(raw);
         case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
+        case 'maker:memory:cindy-tidy-status': return () => call().cindyMemoryStatus();
+        case 'maker:memory:cindy-tidy-run': return () => call().cindyMemoryRun();
+        case 'maker:memory:cindy-tidy-undo': return raw => call().cindyMemoryUndo(raw);
+        case 'maker:memory:cindy-tidy-set-enabled': return raw => call().cindyMemoryEnabled(raw);
         case 'maker:turn-change-set:apply': return raw => {
           call();
           return maintain().handlers[name](Array.isArray(raw) ? raw : [raw], ctx);

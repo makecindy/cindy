@@ -6922,6 +6922,27 @@
             "rollbackPreserved": "Kept restored file after rollback failed"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "Tidy Cindy memory",
+        "description": "Tidies About you and project memories on the same schedule as buddies: merges duplicates, moves misplaced ones, and clears what a newer decision replaced or what has ended. Anything unclear is left alone, and changes can be undone for 30 days. Memory content goes to the provider of the model in use, which may use quota or incur charges.",
+        "toggleAria": "Toggle Cindy memory tidying",
+        "record": "Tidying record",
+        "view": "View changes",
+        "hide": "Hide",
+        "before": "Before",
+        "after": "After",
+        "removed": "Deleted, with nothing in its place",
+        "done": "Changed",
+        "interrupted": "Change interrupted",
+        "failed": "The memory check didn’t finish. Try again later.",
+        "noModel": "No model can check your memories. Claude subscriptions don’t support this check. Sign in to Cindy or add another model provider.",
+        "toast": {
+          "tidied_one": "Made {{count}} change to Cindy memory",
+          "tidied_other": "Made {{count}} changes to Cindy memory",
+          "saveFailed": "Couldn’t save that. Try again.",
+          "undoChanged": "This memory was edited afterward, so it can’t be undone"
+        }
       }
     },
     "subagentModels": {

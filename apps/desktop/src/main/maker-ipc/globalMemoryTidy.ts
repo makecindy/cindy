@@ -576,6 +576,7 @@ export interface GlobalMemoryTidyCoordinatorDeps {
   ): Promise<boolean>;
   globalSkillsDir?: string;
   scheduled?<T>(run: () => Promise<T>): Promise<T>;
+  tidyCindyMemory?(cadence: MemoryTidyCadence): Promise<unknown>;
   now?: () => number;
   log?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
@@ -1122,7 +1123,15 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
   }
 
   function scheduledRun(): void {
-    const tick = () => run({ manual: false });
+    const tick = async () => {
+      const { outcome } = await run({ manual: false });
+      if (outcome === 'error' || !deps.tidyCindyMemory) return;
+      try {
+        await deps.tidyCindyMemory((await getStatus()).cadence);
+      } catch (error) {
+        deps.log?.warn('scheduled Cindy memory tidying failed', { code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN' });
+      }
+    };
     void (deps.scheduled ? deps.scheduled(tick) : tick()).catch(() => {});
   }
 

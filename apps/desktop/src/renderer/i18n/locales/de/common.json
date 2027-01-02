@@ -6923,6 +6923,27 @@
             "rollbackPreserved": "Wiederhergestellte Datei nach fehlgeschlagenem Rollback behalten"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "Cindy-Speicher bereinigen",
+        "description": "Bereinigt „Über dich“ und die Projekterinnerungen im selben Rhythmus wie die deiner Freunde: führt Doppeltes zusammen, verschiebt falsch Abgelegtes und entfernt, was durch eine neuere Entscheidung ersetzt oder beendet ist. Unklares bleibt unverändert, Änderungen lassen sich 30 Tage lang rückgängig machen. Dabei gehen Erinnerungen an den Anbieter des verwendeten Modells, was Kontingent verbrauchen oder Kosten verursachen kann.",
+        "toggleAria": "Bereinigung des Cindy-Speichers umschalten",
+        "record": "Bereinigungsverlauf",
+        "view": "Änderungen ansehen",
+        "hide": "Ausblenden",
+        "before": "Vorher",
+        "after": "Danach",
+        "removed": "Wird ersatzlos gelöscht",
+        "done": "Geändert",
+        "interrupted": "Änderung unterbrochen",
+        "failed": "Die Prüfung wurde nicht abgeschlossen. Versuche es später erneut.",
+        "noModel": "Kein Modell kann deine Erinnerungen prüfen. Claude-Abos unterstützen diese Prüfung nicht. Melde dich bei Cindy an oder füge einen anderen Modellanbieter hinzu.",
+        "toast": {
+          "tidied_one": "{{count}} Änderung am Cindy-Speicher vorgenommen",
+          "tidied_other": "{{count}} Änderungen am Cindy-Speicher vorgenommen",
+          "saveFailed": "Nicht gespeichert. Versuche es erneut.",
+          "undoChanged": "Diese Erinnerung wurde danach bearbeitet und lässt sich nicht zurücksetzen"
+        }
       }
     },
     "subagentModels": {

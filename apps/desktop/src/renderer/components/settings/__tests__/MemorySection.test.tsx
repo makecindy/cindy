@@ -56,6 +56,69 @@ describe('MemorySection', () => {
     });
   });
 
+  it('tidies Cindy memory from "Tidy now", shows what changed, and undoes one change', async () => {
+    const change = {
+      id: 'c1', kind: 'misplaced', status: 'done', reason: 'Only about one project', at: 1,
+      before: [{ scopeName: null, type: 'feedback', title: 'Moved', body: 'text before' }],
+      after: { scopeName: 'shop', type: 'feedback', title: 'Moved', body: 'text after' },
+    };
+    let current = { enabled: true, running: false, lastRunAt: null, failure: null, changes: [] as unknown[] };
+    const undo = vi.fn(async () => {
+      current = { ...current, changes: [{ ...change, status: 'undone' }] };
+      return { outcome: 'done', status: current };
+    });
+    const run = vi.fn(async () => {
+      current = { ...current, changes: [change] };
+      return { outcome: 'updated', changed: 1, status: current };
+    });
+    Object.assign(window.electronAPI.maker, {
+      memoryTidyRun: vi.fn(async () => ({ outcome: 'skipped', summary: '', touchedBots: [] })),
+      cindyMemoryTidy: { status: vi.fn(async () => current), run, undo, setEnabled: vi.fn() },
+    });
+    render(<MemorySection openEntries={vi.fn()} />);
+    const toggle = await screen.findByLabelText('settings.memory.cindyTidy.toggleAria');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByText('settings.memory.tidy.runNow'));
+    fireEvent.click(await screen.findByText('settings.memory.cindyTidy.record'));
+    expect(toast.success).toHaveBeenCalledWith('settings.memory.cindyTidy.toast.tidied: 1');
+    expect(screen.queryByText('text after')).toBeNull();
+    fireEvent.click(screen.getByText('settings.memory.cindyTidy.view'));
+    expect(['text before', 'text after', 'shop'].every((text) => screen.queryByText(text))).toBe(true);
+
+    const button = screen.getByText('settings.memory.tidy.history.undo').closest('button')!;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByText('settings.memory.tidy.history.undo')).toBeNull());
+    expect(undo).toHaveBeenCalledWith('c1');
+  });
+
+  it('leaves Cindy memory alone from "Tidy now" while its tidying is switched off', async () => {
+    const run = vi.fn();
+    const off = { enabled: false, running: false, lastRunAt: null, failure: null, changes: [] };
+    Object.assign(window.electronAPI.maker, {
+      memoryTidyRun: vi.fn(async () => ({ outcome: 'skipped', summary: '', touchedBots: [] })),
+      cindyMemoryTidy: { status: vi.fn(async () => off), run, undo: vi.fn(), setEnabled: vi.fn() },
+    });
+    render(<MemorySection openEntries={vi.fn()} />);
+    await screen.findByLabelText('settings.memory.cindyTidy.toggleAria');
+    fireEvent.click(screen.getByText('settings.memory.tidy.runNow'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.memory.tidy.toast.skipped'));
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('hides Cindy memory tidying and still tidies buddies when the running Host does not offer it', async () => {
+    const run = vi.fn();
+    Object.assign(window.electronAPI.maker, {
+      memoryTidyRun: vi.fn(async () => ({ outcome: 'skipped', summary: '', touchedBots: [] })),
+      cindyMemoryTidy: { status: vi.fn(async () => { throw new Error('unsupported'); }), run, undo: vi.fn(), setEnabled: vi.fn() },
+    });
+    render(<MemorySection openEntries={vi.fn()} />);
+    fireEvent.click(await screen.findByText('settings.memory.tidy.runNow'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.memory.tidy.toast.skipped'));
+    expect(screen.queryByLabelText('settings.memory.cindyTidy.toggleAria')).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('shows the Claude Code and Codex rows only while Cindy memory is off', async () => {
     render(<MemorySection openEntries={vi.fn()} />);
     expect(await screen.findByText('settings.memory.maker.label')).toBeTruthy();
