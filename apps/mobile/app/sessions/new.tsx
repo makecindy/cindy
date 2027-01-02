@@ -5750,7 +5750,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             deferRefreshToCreation: true,
             cached: () => getCachedDeviceProviders(guardDeviceId),
             gen: () => getDeviceProvidersGen(guardDeviceId),
-            fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders(undefined, { background: false })),
+            fetch: () => fetchDeviceProvidersFresh(
+              guardDeviceId,
+              () => maker.listProviders(undefined, { background: false }),
+              { background: false },
+            ),
             buildRows: (payload) => flattenProviderSections(buildMobileModelSections({
               providers: payload.providers,
               agentKind: effectiveDraft.agentKind,
@@ -6506,7 +6510,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }) : resolveSubmitGuardCatalog({
         cached: () => getCachedDeviceProviders(guardDeviceId),
         gen: () => getDeviceProvidersGen(guardDeviceId),
-        fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders(undefined, { background: false })),
+        fetch: () => fetchDeviceProvidersFresh(
+          guardDeviceId,
+          () => maker.listProviders(undefined, { background: false }),
+          { background: false },
+        ),
         buildRows: (payload) => flattenProviderSections(buildMobileModelSections({
           providers: payload.providers,
           agentKind: effectiveDraft.agentKind,

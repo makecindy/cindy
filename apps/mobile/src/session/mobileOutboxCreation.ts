@@ -116,7 +116,11 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     if (isScopedPeer(deviceId) || selection.agentDeviceId || record.creation?.draft.agentDeviceId) throw unavailable();
     const epoch = deps.connectionEpochFor(deviceId);
     const cached = getDeviceFetchEpoch(deviceId) === epoch ? getCachedDeviceProviders(deviceId) : undefined;
-    const catalog = cached ?? await fetchDeviceProvidersFresh(deviceId, () => host.listProviders(undefined, { background: false }));
+    const catalog = cached ?? await fetchDeviceProvidersFresh(
+      deviceId,
+      () => host.listProviders(undefined, { background: false }),
+      { background: false },
+    );
     if (deps.connectionEpochFor(deviceId) !== epoch || !deps.canRun(record) || deps.hidden(record)) return false;
     if (!cached) markDeviceFetchEpoch(deviceId, epoch);
     const engine = findPluginEngine(boundByokPickerEngines(deviceId, catalog.mobileBoundByok), selection.providerId);

@@ -107,7 +107,8 @@ import { clearSessionScheduleIndexCache, loadSharedSessionScheduleIndex, noteSch
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 import { useDeviceProviders } from '../device-link/useDeviceProviders';
-import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { evictDeviceProviders, fetchDeviceProvidersFresh, getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { confirmNewSessionAgentAuth } from '../session/agentAuthGate';
 import { cachedHostModelGroups, resetHostModelGroupsCacheForTests, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
 import { useAutomationsData } from '../scheduler/useAutomationsData';
@@ -2820,14 +2821,20 @@ describe('pending catalog recovery', () => {
         networkEvents.network({ type: 'CELLULAR', isConnected: true, isInternetReachable: true });
       });
       let backgroundDone = false;
-      const backgroundRead = maker.listProviders().then(() => { backgroundDone = true; });
+      const backgroundRead = fetchDeviceProvidersFresh(peer, () => maker.listProviders()).then(() => { backgroundDone = true; });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1_000);
       });
       expect(backgroundDone).toBe(false);
 
       let foregroundDone = false;
-      const foregroundRead = maker.listProviders(undefined, { background: false }).then(() => { foregroundDone = true; });
+      const foregroundRead = confirmNewSessionAgentAuth(
+        peer,
+        'claude-code',
+        () => maker.listProviders(undefined, { background: false }),
+      ).then((verdict) => {
+        foregroundDone = verdict.fresh !== null;
+      });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1_000);
       });
@@ -2840,6 +2847,7 @@ describe('pending catalog recovery', () => {
       await Promise.all([foregroundRead, backgroundRead]);
       expect(backgroundDone).toBe(true);
     } finally {
+      evictDeviceProviders(peer);
       release();
       vi.useRealTimers();
     }
