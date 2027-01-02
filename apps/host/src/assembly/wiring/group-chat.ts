@@ -13,12 +13,15 @@ import { isExpandedModelGroupId } from '../../../../desktop/src/shared/modelGrou
 import { connectedProvidersForAgent } from '@cindy/model-providers';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
+import type { SessionsServices } from './sessions.js';
 
 export interface GroupChatServices extends Pick<SharedWiringServices,
-  'agentGraph' | 'captureOwnerCredentials' | 'currentGateway' | 'insertSessionMessage'
+  'admission' | 'agentGraph' | 'captureOwnerCredentials' | 'captureOwnerDecrypt' | 'currentGateway' | 'insertSessionMessage'
   | 'listProviders' | 'runtime' | 'taskWriteAdmission'
-> {
+>, Pick<SessionsServices, 'interactionBroker'> {
   readonly companionAutomations: Pick<HostCompanionPackagePorts, 'automationLoader' | 'automationScheduler'>;
+  readonly importedImBot: HostCompanionPackagePorts['importedImBot'];
+  readonly resumeCompanionImports: HostCompanionPackagePorts['resumeImports'];
   readonly companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null;
   readonly companionCloudReads: ReturnType<typeof createHostCompanionCloudReadPort>;
   readonly companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & Pick<CompanionProfileIpcPorts, 'ensureExecutionAuthority'>;
@@ -42,6 +45,14 @@ export function wireGroupChat(ports: GroupChatServices) {
       packageRoot: () => ports.layout.botPackagesDir,
       memory: () => ports.agentGraph?.maker.makerMemory,
       credentials: authorize => ports.captureOwnerCredentials('codec', authorize),
+      readCredentials: authorize => ports.captureOwnerDecrypt(authorize),
+      isHandedOver: () => ports.admission !== null,
+      maker: () => ports.agentGraph?.maker ?? null,
+      review: () => ports.agentGraph?.autoReview.reviewAutoPermissionAction ?? null,
+      requestHost: () => ports.interactionBroker?.requestHost ?? null,
+      importedImBot: check => ports.importedImBot(check),
+      resumeImports: () => ports.resumeCompanionImports(),
+      insertMessage: ports.insertSessionMessage,
     },
     companionProfile: {
       ...ports.taskWriteAdmission, ...ports.companionProfilePorts,

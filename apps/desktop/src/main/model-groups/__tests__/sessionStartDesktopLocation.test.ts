@@ -46,7 +46,12 @@ vi.mock('../desktopResolver.js', () => ({
   resolveDesktopBoundScheduleModelGroup: vi.fn(),
   resolver: { resolve: vi.fn(), commit: vi.fn() },
 }));
-vi.mock('../sessionBindings.js', () => ({ bindModelGroupSession: vi.fn() }));
+vi.mock('../sessionBindings.js', () => ({
+  bindModelGroupSession: vi.fn(),
+  clearModelGroupSessionState: vi.fn(),
+  isModelGroupSessionBound: vi.fn(),
+  readModelGroupSessionBindingRevision: vi.fn(),
+}));
 vi.mock('../startBridge.js', () => ({ registerModelGroupStartBridge: vi.fn() }));
 
 import { createMainI18n } from '../../i18n.js';

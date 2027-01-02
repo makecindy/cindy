@@ -50,10 +50,13 @@ function unwrapScopedSessionContext<T extends LiziMcpSessionContext>(ctx: T): T 
 function withoutSessionAttribution<T extends LiziMcpSessionContext>(fallback: T): T {
   return {
     ...fallback,
+    providerId: undefined,
     workingDir: '',
     sessionId: undefined,
     sessionInstanceId: undefined,
     remoteHostId: undefined,
+    memoryProjectOnly: undefined,
+    isMemoryAccessAllowed: undefined,
     vendorOptions: undefined,
     hostCaller: undefined,
     systemGhostRosterPrompt: undefined,

@@ -696,10 +696,10 @@ describe('sessionShareImport', () => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
         try {
           expect(await restore('b')).toBe(second);
-          const reimport = await storage.importSharedCodexThread(calls[2]);
-          expect(reimport.rolloutWritten).toBe(false);
-          expect(reimport.rolloutPath).toBe(b.rolloutPath);
-          expect(await fsp.readFile(reimport.rolloutPath!, 'utf8')).toContain('continued');
+          await expect(storage.importSharedCodexThread(calls[2])).rejects.toMatchObject({
+            code: 'CODEX_THREAD_EXISTS',
+          });
+          expect(await fsp.readFile(b.rolloutPath!, 'utf8')).toContain('continued');
           expect(db.prepare('SELECT rollout_path FROM threads WHERE id = ?').pluck().get(second)).toBe(b.rolloutPath);
         } finally { clock.mockRestore(); }
       } finally { db.close(); }
@@ -887,6 +887,90 @@ describe('sessionShareImport', () => {
       await expect(
         commit(draftId, new Map([[transcriptPathOf('cc'), file], ['transcripts/claude/other.jsonl', file]])),
       ).rejects.toThrow('MIGRATION_INVALID_MANIFEST');
+    });
+  });
+
+  describe('a moved task whose model stays on another computer', () => {
+    const migrationId = '11111111-2222-4333-a444-555555555555';
+    const draftPrefs = {
+      model: 'opus', providerId: 'source-provider', permissionMode: 'ask', agentDeviceId: 'laptop', handoffOnly: true as const,
+    };
+    type Written = {
+      session: { agentKind: string; model: string; providerId: string | null; agentDeviceId?: string; sdkSessionId: string | null };
+      messages: Array<{ role: string; content: string }>;
+      orca?: { workers: Array<{ session: Written['session']; messages: Written['messages'] }> };
+    };
+    const written = () =>
+      dbMock.txCalls.find((call) => call.name === 'session.importShare')!.args as Written;
+    const handoffs = (messages: Written['messages']) =>
+      messages.filter((message) => message.content.includes('context_rebuild') || message.role === 'context_rebuild');
+    const open = async (overrides: BundleOverrides) => {
+      const inspect = await inspectShareFile(await writeBundleFile(await buildBundle(overrides)));
+      if (inspect.encrypted) throw new Error('unexpected encrypted fixture');
+      return {
+        draftId: inspect.draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot,
+        piSessionsRootOverride: piSessionsRoot, sharedMediaRootOverride: sharedMediaRoot,
+      };
+    };
+
+    it.each(['cc', 'codex', 'pi'] as const)('hands a %s conversation over instead of resuming it here', async (agentKind) => {
+      await commitShareImport({ ...(await open({ agentKind })), draftPrefs },
+        { sessionId: migrationId, workingDir: newWorkdir });
+      expect(written().session).toMatchObject({
+        model: 'opus', providerId: 'source-provider', agentDeviceId: 'laptop', sdkSessionId: null,
+      });
+      expect(handoffs(written().messages)).toHaveLength(1);
+      expect(codexMock.importCalls).toHaveLength(0);
+      expect(await fsp.readdir(projectsRoot).catch(() => [])).toEqual([]);
+    });
+
+    it('accepts a plugin-engine task here without that plugin', async () => {
+      const providerId = 'acp-plugin:demo:lead';
+      await commitShareImport(
+        { ...(await open({ agentKind: 'acp', providerId, session: { providerId } })), draftPrefs: { ...draftPrefs, providerId } },
+        { sessionId: migrationId, workingDir: newWorkdir, availableAcpProviders: new Set() },
+      );
+      expect(written().session).toMatchObject({ providerId, agentDeviceId: 'laptop' });
+      expect(handoffs(written().messages)).toHaveLength(1);
+    });
+
+    it('keeps the choice of each team member separate', async () => {
+      await commitShareImport(
+        await open({ agentKind: 'cc', orcaWorker: { agentKind: 'codex', snapshot: { migrationSourceId: 'source-w', workspaceKind: 'project' } } }),
+        {
+          sessionId: migrationId, workingDir: newWorkdir,
+          workers: [{ sourceSessionId: 'source-w', sessionId: 'target-w', workingDir: newWorkdir }],
+          memberPrefs: new Map([['target-w', draftPrefs]]),
+        },
+      );
+      const [worker] = written().orca!.workers;
+      expect(written().session.sdkSessionId).toEqual(expect.any(String));
+      expect(written().session).not.toHaveProperty('agentDeviceId');
+      expect(handoffs(written().messages)).toHaveLength(0);
+      expect(worker.session).toMatchObject({ agentDeviceId: 'laptop', sdkSessionId: null });
+      expect(handoffs(worker.messages)).toHaveLength(1);
+    });
+
+    it('can continue a plugin-engine conversation on a built-in engine', async () => {
+      const providerId = 'acp-plugin:demo:lead';
+      await commitShareImport(
+        {
+          ...(await open({ agentKind: 'acp', providerId, session: { providerId } })),
+          draftPrefs: { model: 'gpt', providerId: 'local', permissionMode: 'ask', agentKind: 'codex', handoffOnly: true },
+        },
+        { sessionId: migrationId, workingDir: newWorkdir, availableAcpProviders: new Set() },
+      );
+      expect(written().session).toMatchObject({
+        agentKind: 'codex', model: 'gpt', providerId: 'local', permissionMode: 'ask', sdkSessionId: null,
+      });
+      expect(handoffs(written().messages)).toHaveLength(1);
+    });
+
+    it('never lets an ordinary shared file choose another computer', async () => {
+      await commitShareImport({ ...(await open({ agentKind: 'cc' })), draftPrefs: { ...draftPrefs, agentKind: 'codex' } });
+      expect(written().session).not.toHaveProperty('agentDeviceId');
+      expect(written().session.agentKind).toBe('cc');
+      expect(written().session.sdkSessionId).toEqual(expect.any(String));
     });
   });
 
@@ -1239,7 +1323,7 @@ describe('sessionShareImport', () => {
     expect(closeSharedTaskForTask).not.toHaveBeenCalled();
   });
 
-  it('reuses pre-existing transcript on disk without overwriting (deleted-session re-import)', async () => {
+  it('allocates a fresh transcript without overwriting a pre-existing file (deleted-session re-import)', async () => {
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     const jsonl = path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`);
     await fsp.mkdir(path.join(projectsRoot, key), { recursive: true });
@@ -1257,9 +1341,15 @@ describe('sessionShareImport', () => {
     expect(result.fidelity).toBe('full');
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
     expect(dbMock.txCalls).toHaveLength(1);
+    const txArgs = dbMock.txCalls[0].args as { session: { sdkSessionId: string; shareOriginId?: string } };
+    expect(txArgs.session.sdkSessionId).not.toBe(sharedId(SID));
+    expect(txArgs.session.shareOriginId).toBe(`cc:${sharedId(SID)}`);
+    expect(
+      await fsp.readFile(path.join(projectsRoot, key, `${txArgs.session.sdkSessionId}.jsonl`), 'utf-8'),
+    ).toBe('{"line":1}\n');
   });
 
-  it('rollback after transcript reuse keeps the pre-existing file', async () => {
+  it('rollback after pre-existing transcript collision keeps the pre-existing file and removes the new file', async () => {
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     const jsonl = path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`);
     await fsp.mkdir(path.join(projectsRoot, key), { recursive: true });
@@ -1278,6 +1368,7 @@ describe('sessionShareImport', () => {
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
+    expect(await fsp.readdir(path.join(projectsRoot, key))).toEqual([`${sharedId(SID)}.jsonl`]);
   });
 
   it('missing workingDir for project bundle is rejected before any write', async () => {

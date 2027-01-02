@@ -68,6 +68,7 @@ describe('main 日志的记录边界（写侧）', () => {
   it('bounds macOS connect warnings without leaking the exception or hiding fatal errors', () => {
     const lifecycle = createLogger('lifecycle');
     const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(100_000);
     const darwin = Object.create(process, { platform: { value: 'darwin' } });
     try {
       vi.stubGlobal('process', Object.create(darwin, { type: { value: 'browser' } }));
@@ -78,6 +79,7 @@ describe('main 日志的记录边界（写侧）', () => {
       connect();
       connect();
       now.mockReturnValue(160_000);
+      monotonic.mockReturnValue(160_000);
       connect();
       const reused = Object.assign(new Error('independent-failure'), { code: 'EADDRNOTAVAIL', syscall: 'connect' });
       logUncaught(reused, 'uncaughtException');
@@ -94,6 +96,7 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(content).toContain('[FATAL] [process] uncaughtException: Error: host-failure');
     } finally {
       now.mockRestore();
+      monotonic.mockRestore();
       vi.unstubAllGlobals();
     }
   });

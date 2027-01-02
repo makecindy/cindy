@@ -62,6 +62,7 @@ function mockProjectDecoder(onRequest: (project: string) => string | null | unde
   class Child extends EventEmitter {
     kill = vi.fn(() => true);
     postMessage(request: { encodedProject: string }) {
+      this.emit('message', { started: true });
       const cwd = onRequest(request.encodedProject);
       if (cwd !== undefined) queueMicrotask(() => this.emit('message', cwd));
     }
@@ -91,6 +92,67 @@ afterAll(async () => {
 });
 
 describe('foreign source adapters', () => {
+  it('excludes only marked Codex compaction output from discovery and imported history', async () => {
+    const codexHome = path.join(home, 'codex-compaction');
+    const threadId = '019dcd5a-6e54-7960-95e0-000000000081';
+    const internalId = '019dcd5a-6e54-7960-95e0-000000000082';
+    const rollout = (id: string) => `codex-compaction/sessions/rollout-2026-12-24T10-00-00-${id}.jsonl`;
+    const header = (id: string) => ({ type: 'session_meta', payload: { id, cwd: project(), source: 'vscode' } });
+    const reasoning = (text: string) => ({ type: 'response_item', payload: {
+      type: 'reasoning', summary: [{ type: 'summary_text', text }],
+    } });
+    const reply = (text: string) => ({ type: 'response_item', payload: {
+      type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
+    } });
+    const internal = [reasoning('working notes'), reply('summary')].map(item => ({
+      ...item, metadata: { compaction_output: true },
+    }));
+    await put(rollout(internalId), [header(internalId), ...internal]);
+    await put(rollout(threadId), [
+      header(threadId), reasoning('working notes'), reply('before'), ...internal,
+      { type: 'compacted', payload: { message: 'summary' } },
+      { ...reply('summary'), metadata: { compaction_output: false } },
+    ]);
+    const discovery = vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([codexHome]);
+    try {
+      const { messages } = await readAll(codexAdapter);
+      expect(messages[internalId]).toBeUndefined();
+      expect(brief(messages[threadId]!)).toEqual([
+        'thinking:{"text":"working notes","durationMs":0,"isRedacted":false}', 'assistant:before', 'assistant:summary',
+      ]);
+    } finally { discovery.mockRestore(); }
+  });
+
+  it.each(['claude', 'codex'])('keeps JSONL separators inside %s messages', async (source) => {
+    const id = '019dcd5a-6e54-7960-95e0-000000000614';
+    const texts = ['before', 'first\u2028second', 'third\u2029fourth', 'after'];
+    const config = path.join(home, 'separator-' + source);
+    const previous = process.env.CLAUDE_CONFIG_DIR;
+    const discovery = vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([config]);
+    try {
+      if (source === 'claude') {
+        process.env.CLAUDE_CONFIG_DIR = config;
+        await put('separator-claude/projects/-work-lines/' + id + '.jsonl', texts.map((content, i) => ({
+          entrypoint: 'cli', cwd: project(), sessionId: id, type: 'user', timestamp: new Date(1700000000000 + i).toISOString(),
+          message: { role: 'user', content },
+        })));
+      } else {
+        await put('separator-codex/sessions/rollout-2026-11-12T10-00-00-' + id + '.jsonl', [
+          { type: 'session_meta', payload: { id, cwd: project(), source: 'vscode' } },
+          ...texts.map(text => ({ type: 'response_item', payload: {
+            type: 'message', role: 'user', content: [{ type: 'input_text', text }],
+          } })),
+        ]);
+      }
+      const { messages } = await readAll(source === 'claude' ? claudeAdapter : codexAdapter);
+      expect(brief(messages[id]!)).toEqual(texts.map(text => 'user:' + text));
+    } finally {
+      discovery.mockRestore();
+      if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = previous;
+    }
+  });
+
   it('reads native question replies through the Codex importer and formats them when read from history', async () => {
     const threadId = '019dcd5a-6e54-7960-95e0-000000000099';
     const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
@@ -513,6 +575,47 @@ describe('foreign source adapters', () => {
     }
   });
 
+  it('leaves out every Cursor session of a project whose helper crashed before looking', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const dir = path.join(sandbox, '.cursor', 'projects', 'Z-repo', 'agent-transcripts');
+    await mkdir(dir, { recursive: true });
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    await Promise.all(['one', 'two'].map(id => writeFile(path.join(dir, id + '.jsonl'), line)));
+    const decoder = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+      const child = new EventEmitter();
+      return Object.assign(child, { kill: () => true, postMessage: () => child.emit('exit', 1) }) as unknown as Electron.UtilityProcess;
+    });
+    try {
+      const listed = await cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null });
+      expect(listed.sessions).toEqual([]);
+      expect(listed.unreadableCount).toBe(2);
+      expect(decoder).toHaveBeenCalledTimes(1);
+    } finally {
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves out Cursor sessions whose project could not be checked in time instead of listing them as dialogues', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    for (const name of ['Z-repo', 'empty-window']) {
+      const dir = path.join(sandbox, '.cursor', 'projects', name, 'agent-transcripts');
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, name + '.jsonl'), line);
+    }
+    const decoder = mockProjectDecoder(() => 'never-reached');
+    try {
+      const listed = await cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null, probeDeadline: performance.now() - 1 });
+      expect(listed.sessions.map(s => [s.sourceSessionId, s.dialogue])).toEqual([['empty-window', true]]);
+      expect(listed.unreadableCount).toBe(1);
+      expect(decoder).not.toHaveBeenCalled();
+    } finally {
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it('WorkBuddy titles come from the source title or the user query, never the injected context', async () => {
     const dir = '.workbuddy/projects/-work-wb-titles';
     const injected = '<system-reminder data-role="user-context">\n<user_info>\nOS Version: darwin 25.1\n</user_info>\n</system-reminder>';
@@ -708,7 +811,7 @@ describe('foreign source adapters', () => {
     }
   });
 
-  it('Antigravity reads transcripts and sets preferredPluginEngine to antigravity', async () => {
+  it('Antigravity reads transcripts and continues them in the matching plugin engine', async () => {
     const agyRoot = path.join(home, 'agy-home');
     const prev = process.env.ANTIGRAVITY_HOME;
     process.env.ANTIGRAVITY_HOME = agyRoot;
@@ -724,7 +827,9 @@ describe('foreign source adapters', () => {
       db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)').run('conv-sub', 'Subagent run', JSON.stringify([`file://${project()}`]), 1, 'conv-1', 1700000001000, 1700000002000);
       db.close();
 
-      expect(antigravityAdapter.preferredPluginEngine).toBe('antigravity');
+      const engine = { ghostId: 'cindy-antigravity-acp', harnessId: 'agy', providerId: 'acp-plugin:cindy-antigravity-acp:agy', name: 'Antigravity' };
+      expect(antigravityAdapter.preferredPluginEngine!(engine)).toBe(true);
+      expect(antigravityAdapter.preferredPluginEngine!({ ghostId: 'other', harnessId: 'x', providerId: 'acp-plugin:other:x', name: 'Other' })).toBe(false);
       const { listed, messages } = await readAll(antigravityAdapter);
       expect(listed.internalCount).toBe(1);
       expect(listed.sessions.map((s) => [s.sourceSessionId, s.title, path.resolve(s.cwd!)])).toEqual([['conv-1', 'Refactor Auth Flow', project()]]);

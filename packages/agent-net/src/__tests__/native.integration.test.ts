@@ -22,6 +22,7 @@ import { PortableAgentNetClient, type BinarySocket } from '../portableClient.js'
 import type { SocketClient } from '../socketPorts.js';
 import { uploadNativeMedia, readNativeMedia } from '../nativeMedia.js';
 import { openNativeByteStream, openNativeMediaStream } from '../nativeMediaStream.js';
+import type { AgentNetRtcRuntime, AgentNetRtcSessionEvents } from '../webrtcOverlay.js';
 
 const library = process.env.CINDY_AGENT_NET_NATIVE_LIBRARY;
 const cleanups: Array<() => unknown> = [];
@@ -607,3 +608,173 @@ it.skipIf(!library)('keeps progressing and queued native HTTP requests alive bey
   expect(Buffer.from(await healthy.arrayBuffer())).toEqual(Buffer.from([74]));
   expect(stream.isOpen()).toBe(true);
 }, 85_000);
+
+it.skipIf(!library)('caps real native WebRTC overlay datagrams to <= 1100B, logs pairType, and recovers via real Rust stall fallback without losing RPC data', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-rtc-e2e-'));
+  cleanups.push(async () => {
+    if (path.dirname(path.resolve(directory)) !== path.resolve(tmpdir())
+      || !path.basename(directory).startsWith('cindy-agent-net-rtc-e2e-')) throw new Error('UNSAFE_TEST_DIRECTORY');
+    await rm(directory, { recursive: true, force: true });
+  });
+  const owner = generateIdentity('rtc-host');
+  const { root, bootstrap } = createPrivateNetwork('native rtc overlay e2e', owner);
+  const relay = await startAgentNetRelay({ dataDir: directory, bootstrap, udpPort: 0 });
+  cleanups.push(() => relay.close());
+  const userId = bootstrap.ownerCertificate.subject;
+  const hostApi = new AgentNetClient(relay.url, owner, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
+  const seed = Buffer.alloc(32, 88).toString('base64url'), context = 'unit-native-rtc-e2e';
+  const member = identityFromSeed(context, seed, 'rtc-phone');
+  const code = await hostApi.request<{ joinCode: string }>('POST', '/join-codes');
+  const join = createJoinRequest(member, bootstrap.networkId, code.joinCode, 'RTC Phone', 'unit-rtc-e2e-secret');
+  await submitJoin(relay.url, join);
+  const certificate = approveJoin(root, join, 'unit-rtc-e2e-secret', userId);
+  await hostApi.request('POST', '/join-requests/' + join.requestId + '/approve', { certificate });
+
+  let initEvents: AgentNetRtcSessionEvents | null = null;
+  let respEvents: AgentNetRtcSessionEvents | null = null;
+  let blackholeData = false;
+  let rtcDataPacketsFromPhone = 0;
+  let maxPhoneRtcDatagramBytes = 0;
+  const phoneLogs: string[] = [];
+  const hostLogs: string[] = [];
+
+  const responderRuntime: AgentNetRtcRuntime = {
+    create(_id, events) {
+      respEvents = events;
+      return {
+        offer: async () => 'v=0\r\n',
+        accept: async () => {
+          queueMicrotask(() => events.open({ route: 'direct', pairType: 'srflx-srflx' }));
+          return 'v=0\r\n';
+        },
+        answer: async () => {},
+        send: (frame) => {
+          const copy = frame.slice();
+          if (blackholeData && copy[0] === 0x00) return true;
+          queueMicrotask(() => initEvents?.datagram(copy));
+          return true;
+        },
+        close: () => { respEvents = null; },
+      };
+    },
+  };
+  const initiatorRuntime: AgentNetRtcRuntime = {
+    create(_id, events) {
+      initEvents = events;
+      return {
+        offer: async () => 'v=0\r\n',
+        accept: async () => 'v=0\r\n',
+        answer: async () => {
+          queueMicrotask(() => events.open({ route: 'direct', pairType: 'srflx-srflx' }));
+        },
+        send: (frame) => {
+          const copy = frame.slice();
+          if (copy[0] === 0x00) {
+            rtcDataPacketsFromPhone += 1;
+            maxPhoneRtcDatagramBytes = Math.max(maxPhoneRtcDatagramBytes, copy.byteLength - 1);
+            if (blackholeData) return true;
+          }
+          queueMicrotask(() => respEvents?.datagram(copy));
+          return true;
+        },
+        close: () => { initEvents = null; },
+      };
+    },
+  };
+
+  const host = await AgentNetSocket.open({
+    client: hostApi,
+    userId,
+    udp: false,
+    lanDiscovery: false,
+    webrtcRole: 'responder',
+    webrtcRuntime: responderRuntime,
+    onLog: (_level, message) => hostLogs.push(message),
+  });
+  cleanups.push(() => host.close());
+  const echoResult = 'rtc-host-ok-'.repeat(4_000);
+  host.useSessions({
+    laneFor: () => 'normal',
+    handlers: () => ({
+      onOpen: (id) => { host.session(member.deviceId)!.accept(id, { appVersion: 'host' }); },
+      onRequest: (request) => {
+        const arg = String(request.args[0] ?? '');
+        host.session(member.deviceId)!.respond(request.id, {
+          ok: true,
+          result: request.channel === 'test:echo-len' ? arg.length : echoResult,
+        });
+      },
+    }),
+  });
+  host.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: owner.deviceId, platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+
+  const peer = new NativePeer();
+  cleanups.push(() => peer.destroy());
+  await peer.call({ seed, context, deviceId: member.deviceId, udp: false, enhancedTransport: true }, 'create');
+  const nativeClient = new PortableAgentNetClient(relay.url, {
+    identity: member,
+    random: () => peer.call({ op: 'random' }),
+    sign: (text) => peer.call({ op: 'sign', text }),
+  }, certificate, bootstrap.rootPublicKey, {
+    assertCurrent() {},
+    verifyCertificate,
+    verifyDelegation,
+    sha256: (data) => createHash('sha256').update(data).digest('base64url'),
+    createWebSocket: (url, headers) => new WebSocket(url, { headers }) as unknown as BinarySocket,
+  });
+  let phoneTransport: NativeTransport | null = null;
+  const phone = await PortableSocket.openWithBindings({
+    client: nativeClient,
+    userId,
+    lanDiscovery: false,
+    bindings: {
+      verifyCertificate,
+      verifyDelegation,
+      createTransport: async (options) => {
+        phoneTransport = await NativeTransport.create(
+          { command: (value) => peer.call(value), destroy: () => peer.destroy() },
+          {
+            ...options,
+            webrtcRole: 'initiator',
+            webrtcRuntime: initiatorRuntime,
+            onLog: (_level, message) => phoneLogs.push(message),
+          },
+        );
+        return phoneTransport;
+      },
+    },
+  });
+  cleanups.push(() => phone.close());
+  phone.useSessions({ laneFor: () => 'normal', handlers: () => ({}) });
+  phone.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: member.deviceId, platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+
+  await until(async () => phone.supports(owner.deviceId));
+  expect(await phone.connectSession(owner.deviceId)).toBe(true);
+  await until(async () => !!phone.session(owner.deviceId) && !!host.session(member.deviceId));
+  const session = phone.session(owner.deviceId)!;
+  await expect(session.open({ controllerName: 'RTC Phone' }, 5_000)).resolves.toEqual({ appVersion: 'host' });
+  await until(async () => phoneTransport?.webrtcOverlay?.isActive(owner.deviceId) === true, 10_000);
+  expect(phoneLogs.some((m) => m.includes('agent-net webrtc(direct) active') && m.includes('pair=srflx-srflx'))).toBe(true);
+  expect(hostLogs.some((m) => m.includes('agent-net webrtc(direct) responder active') && m.includes('pair=srflx-srflx'))).toBe(true);
+
+  await until(async () => {
+    const res = await session.request('test:echo-len', ['w'.repeat(48_000)], { timeoutMs: 10_000 });
+    return (res as { ok?: boolean; result?: number }).result === 48_000;
+  }, 15_000);
+  rtcDataPacketsFromPhone = 0;
+  maxPhoneRtcDatagramBytes = 0;
+  const cappedPayload = 'm'.repeat(60_000);
+  await expect(
+    session.request('test:echo-len', [cappedPayload], { timeoutMs: 10_000 }),
+  ).resolves.toEqual({ ok: true, result: cappedPayload.length });
+  expect(rtcDataPacketsFromPhone).toBeGreaterThan(20);
+  expect(maxPhoneRtcDatagramBytes).toBeGreaterThan(0);
+  expect(maxPhoneRtcDatagramBytes).toBeLessThanOrEqual(1100);
+
+  blackholeData = true;
+  const stalledPayload = 's'.repeat(64_000);
+  const recovered = await session.request('test:echo-len', [stalledPayload], { timeoutMs: 15_000 });
+  expect(recovered).toEqual({ ok: true, result: stalledPayload.length });
+  expect(phoneTransport!.webrtcOverlay!.isActive(owner.deviceId)).toBe(false);
+  expect(phoneLogs.some((m) => m.includes('direct-stall'))).toBe(true);
+}, 30_000);

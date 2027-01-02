@@ -58,6 +58,7 @@ export async function startAskCardDictation(input: {
   getText: () => string;
   setText: (value: string, selection?: MobileVoiceSelection) => void;
   getSelection: () => MobileVoiceSelection;
+  onPermissionPromptChange?: (pending: boolean) => void;
   onListening: () => void;
   onRunCreated?: (run: { stop: () => Promise<void>; cancel: () => Promise<void> }) => void;
   onError: (message: string) => void;
@@ -81,7 +82,14 @@ export async function startAskCardDictation(input: {
   try {
     const permission = await resolveMobileVoiceRecordingPermission({
       getPermission: getRecordingPermissionsAsync,
-      requestPermission: requestRecordingPermissionsAsync,
+      requestPermission: async () => {
+        input.onPermissionPromptChange?.(true);
+        try {
+          return await requestRecordingPermissionsAsync();
+        } finally {
+          input.onPermissionPromptChange?.(false);
+        }
+      },
       isRequestCurrent: () => !abort.signal.aborted,
       isAppActive,
       subscribeToAppState,
@@ -104,6 +112,7 @@ export async function startAskCardDictation(input: {
     appLanguage: i18n.language,
     deviceLanguageTag,
   });
+  if (input.signal?.aborted) throw new AskCardVoiceCancelledError();
   warmOnDeviceSpeechAssets(onDeviceSpeechLocale);
   const credential = createMobileCindyVoiceCredential(input.deviceId);
   const voiceContext = new MobileCindyVoiceRunContext(
@@ -141,20 +150,24 @@ export async function startAskCardDictation(input: {
     onRetainedFailedAudio: input.onRetainedFailedAudio,
     onReadyForEndCue: credential.settings?.playInteractionSound ? playMobileVoiceInputEndCue : undefined,
   });
+  let cancelling: Promise<void> | undefined;
   const run = {
     stop: () => session.stop().then(() => undefined),
-    cancel: () => session.cancel(),
+    cancel: () => cancelling ??= session.cancel(),
   };
-  if (input.signal?.aborted) throw new AskCardVoiceCancelledError();
+  if (!isAppActive() && AppState.currentState === 'inactive') {
+    await waitUntilActive(isAppActive, subscribeToAppState, input.signal ?? abort.signal);
+  }
+  if (input.signal?.aborted || !isAppActive()) throw new AskCardVoiceCancelledError();
   input.onRunCreated?.(run);
   try {
     await session.start();
   } catch (error) {
-    await session.cancel().catch(() => undefined);
+    await run.cancel().catch(() => undefined);
     throw error;
   }
   if (input.signal?.aborted) {
-    await session.cancel().catch(() => undefined);
+    await run.cancel().catch(() => undefined);
     throw new AskCardVoiceCancelledError();
   }
   return run;
@@ -202,6 +215,7 @@ function waitUntilActive(
   subscribe: (listener: AppStateListener) => () => void,
   signal: AbortSignal,
 ): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
   if (isAppActive()) return Promise.resolve(true);
   return new Promise((resolve, reject) => {
     const unsubscribe = subscribe((state) => {

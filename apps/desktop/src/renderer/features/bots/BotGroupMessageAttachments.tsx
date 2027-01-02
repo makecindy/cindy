@@ -178,9 +178,21 @@ export function useBotGroupInlineAttachments({
   };
 }
 
+function AttachmentReadTail({ compact = false }: { compact?: boolean }) {
+  return (
+    <span
+      aria-hidden
+      data-read-tail=""
+      {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+      className={cn('h-5 shrink-0', compact ? 'w-4' : 'w-[22px]')}
+    />
+  );
+}
+
 export function BotGroupMessageAttachments({
   attachments,
   align,
+  readTail = false,
   onRetryAttachment,
   resolveAttachmentPath,
   recoverAttachmentImage,
@@ -188,6 +200,7 @@ export function BotGroupMessageAttachments({
 }: {
   attachments: readonly BotGroupAttachment[];
   align: 'start' | 'end';
+  readTail?: boolean;
   onRetryAttachment?: (attachment: BotGroupAttachment) => void;
   resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
   recoverAttachmentImage?: (attachment: BotGroupAttachment) => Promise<boolean>;
@@ -259,9 +272,19 @@ export function BotGroupMessageAttachments({
             align === 'end' ? 'items-end' : 'items-start',
           )}
         >
-          {rows.map((row) =>
-            row.kind === 'picture' ? (
-              renderSlot(row.slot)
+          {rows.map((row, index) => {
+            const showReadTail = readTail && index === rows.length - 1;
+            return row.kind === 'picture' ? (
+              <div
+                key={`picture:${row.slot.attachment.id}`}
+                className={cn(
+                  'flex min-w-0 max-w-full flex-wrap items-end gap-y-2',
+                  align === 'end' ? 'justify-end' : 'justify-start',
+                )}
+              >
+                {renderSlot(row.slot)}
+                {showReadTail ? <AttachmentReadTail /> : null}
+              </div>
             ) : (
               <div
                 key={`chips:${row.slots[0]!.attachment.id}`}
@@ -271,9 +294,10 @@ export function BotGroupMessageAttachments({
                 )}
               >
                 {row.slots.map(renderSlot)}
+                {showReadTail ? <AttachmentReadTail compact /> : null}
               </div>
-            ),
-          )}
+            );
+          })}
           {textPreview ? (
             <TextLightbox
               filePath={textPreview.path}

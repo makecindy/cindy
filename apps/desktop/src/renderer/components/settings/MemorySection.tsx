@@ -4,11 +4,12 @@ import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Eraser, RefreshCw, Sparkles } from 'lucide-react';
-import { localizeSubscriptionAccountError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { ChevronRight, Eraser, RefreshCw, Sparkles, Undo2 } from 'lucide-react';
+import { localizeSubscriptionAccountError, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
 import { Select } from '@/components/ui/select';
@@ -22,6 +23,12 @@ import { CodexMark } from '@/components/icons/CodexMark';
 import { createLogger } from '@/lib/logger';
 import { useMemorySettings } from '@/hooks/useMemorySettings';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
+import {
+  MemoryTidyRunDiff,
+  MemoryTidyUndoSummary,
+  type MemoryTidyRunDetailData,
+  type MemoryTidyRunUndoData,
+} from './MemoryTidyRunDiff';
 
 const log = createLogger('MemorySection');
 
@@ -52,9 +59,14 @@ const INITIAL: MemorySlotState = { enabled: undefined, pending: false };
 
 type MemoryTidyCadence = 'weekly' | 'biweekly' | 'monthly' | 'off';
 
-type MemoryTidyRun = NonNullable<
-  Awaited<ReturnType<typeof window.electronAPI.maker.memoryTidyStatus>>['recentRuns']
->[number];
+type MemoryTidyStatus = Awaited<ReturnType<typeof window.electronAPI.maker.memoryTidyStatus>>;
+type MemoryTidyRun = NonNullable<MemoryTidyStatus['recentRuns']>[number] & { summary?: string };
+
+function getTidyRuns({ recentRuns, lastRunAt, lastOutcome, lastSummary }: MemoryTidyStatus): MemoryTidyRun[] | undefined {
+  if (!recentRuns || lastOutcome !== 'updated' || !lastSummary.trim()) return recentRuns;
+  const updated = recentRuns.findIndex((run) => run.outcome === 'updated' && run.finishedAt === lastRunAt);
+  return recentRuns.map((run, index) => index === updated ? { ...run, summary: redactSensitiveText(lastSummary) } : run);
+}
 
 interface MemoryTidyControl {
   recentRuns: readonly MemoryTidyRun[] | undefined;
@@ -62,8 +74,11 @@ interface MemoryTidyControl {
   cadence: MemoryTidyCadence;
   cadencePending: boolean;
   running: boolean;
+  undoingRunId: string | null;
   onCadenceChange: (next: MemoryTidyCadence) => Promise<void>;
   onRunNow: () => Promise<void>;
+  onLoadRunDetail?: (runId: string) => Promise<MemoryTidyRunDetailData | null>;
+  onUndoRun?: (runId: string) => Promise<MemoryTidyRunUndoData | null>;
 }
 
 interface MemorySectionProps {
@@ -87,8 +102,17 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   const [tidyCustomized, setTidyCustomized] = useState(false);
   const [tidyCadencePending, setTidyCadencePending] = useState(false);
   const [tidyRunning, setTidyRunning] = useState(false);
+  const [tidyUndoingRunId, setTidyUndoingRunId] = useState<string | null>(null);
   const [tidyRuns, setTidyRuns] = useState<readonly MemoryTidyRun[]>();
   const tidyRunsRequest = useRef(0);
+  const tidyUndoingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [slots, setSlots] = useState<Record<AgentKind, MemorySlotState>>({
     'claude-code': INITIAL,
     codex: INITIAL,
@@ -101,6 +125,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     const results = await Promise.allSettled(
       AGENTS.map((a) => window.electronAPI.maker.memoryGet(a.kind)),
     );
+    if (!mountedRef.current) return;
     setSlots((prev) => {
       if (Object.values(prev).some((s) => s.pending)) return prev;
       const next = { ...prev };
@@ -121,7 +146,9 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     const request = ++tidyRunsRequest.current;
     void window.electronAPI.maker.memoryTidyStatus?.()
       .then((status) => {
-        if (request === tidyRunsRequest.current) setTidyRuns(status.recentRuns);
+        if (!mountedRef.current) return;
+        setTidyRunning(status.running);
+        if (request === tidyRunsRequest.current) setTidyRuns(getTidyRuns(status));
       })
       .catch((err) => log.warn('memoryTidyStatus failed', err));
   }, []);
@@ -131,10 +158,11 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     const runsRequest = ++tidyRunsRequest.current;
     void window.electronAPI.maker.memoryTidyStatus?.()
       .then((status) => {
+        if (!mountedRef.current) return;
         setTidyCadence(status.cadence);
         setTidyCustomized(Boolean(status.isCustomCadence));
         setTidyRunning(status.running);
-        if (runsRequest === tidyRunsRequest.current) setTidyRuns(status.recentRuns);
+        if (runsRequest === tidyRunsRequest.current) setTidyRuns(getTidyRuns(status));
       })
       .catch(() => undefined);
     const onFocus = () => void reloadSlots();
@@ -196,9 +224,11 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   }, [t]);
 
   const handleTidyRunNow = useCallback(async () => {
+    if (tidyUndoingRef.current) return;
     setTidyRunning(true);
     try {
       const result = await window.electronAPI.maker.memoryTidyRun();
+      if (!mountedRef.current) return;
       if (result.outcome === 'updated') {
         toast.success(t('settings.memory.tidy.toast.updated', { count: result.touchedBots.length }));
       } else if (result.outcome === 'idle') {
@@ -219,13 +249,82 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
         toast.error(guidance || summary || t('settings.memory.tidy.toast.failed'));
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       log.warn('memoryTidyRun failed', err);
       toast.error(err instanceof Error ? err.message : t('settings.memory.tidy.toast.failed'));
     } finally {
-      setTidyRunning(false);
-      reloadTidyRuns();
+      if (mountedRef.current) {
+        setTidyRunning(false);
+        reloadTidyRuns();
+      }
     }
   }, [t, i18n, reloadTidyRuns]);
+
+  const handleLoadTidyRunDetail = useCallback(async (runId: string): Promise<MemoryTidyRunDetailData | null> => {
+    const loader = window.electronAPI.maker.memoryTidyRunDetail;
+    if (!loader) return null;
+    const detail = await loader(runId);
+    if (!mountedRef.current) return null;
+    return detail;
+  }, []);
+
+  const handleUndoTidyRun = useCallback(async (runId: string): Promise<MemoryTidyRunUndoData | null> => {
+    const undoFn = window.electronAPI.maker.memoryTidyRunUndo;
+    if (!undoFn || tidyUndoingRef.current || tidyRunning) return null;
+    tidyUndoingRef.current = true;
+    try {
+      const ok = await confirm({
+        title: t('settings.memory.tidy.history.undoConfirm.title'),
+        description: t('settings.memory.tidy.history.undoConfirm.description'),
+        confirmText: t('settings.memory.tidy.history.undoConfirm.confirm'),
+        cancelText: t('settings.memory.tidy.history.undoConfirm.cancel'),
+      });
+      if (!ok || !mountedRef.current) return null;
+      setTidyUndoingRunId(runId);
+      const result = await undoFn(runId);
+      if (!mountedRef.current) return null;
+      if (result.status === 'undone') {
+        if (result.skippedCount === 0) {
+          toast.success(t('settings.memory.tidy.history.undoResult.allRestored', { restored: result.restoredCount }));
+        } else {
+          toast.success(t('settings.memory.tidy.history.undoResult.partial', {
+            restored: result.restoredCount,
+            skipped: result.skippedCount,
+          }));
+        }
+      } else if (result.status === 'already-undone') {
+        toast.success(t('settings.memory.tidy.history.undoResult.alreadyUndone'));
+      } else if (result.status === 'none-restored') {
+        if (result.blockedReason === 'bot-missing') {
+          toast.error(t('settings.memory.tidy.history.undoResult.botMissing'));
+        } else if (result.blockedReason === 'workspace-missing') {
+          toast.error(t('settings.memory.tidy.history.undoResult.workspaceMissing'));
+        } else {
+          toast.error(t('settings.memory.tidy.history.undoResult.noneRestored', { skipped: result.skippedCount }));
+        }
+      } else if (result.status === 'busy') {
+        toast.error(t(
+          result.blockedReason === 'tidy-running'
+            ? 'settings.memory.tidy.history.undoResult.tidyRunning'
+            : 'settings.memory.tidy.history.undoResult.undoRunning',
+        ));
+      } else if (result.status === 'not-undoable') {
+        toast.error(t('settings.memory.tidy.history.undoResult.notUndoable'));
+      } else {
+        toast.error(t('settings.memory.tidy.history.undoResult.notFound'));
+      }
+      reloadTidyRuns();
+      return result;
+    } catch (err) {
+      if (!mountedRef.current) return null;
+      log.warn('memoryTidyRunUndo failed', err);
+      toast.error(err instanceof Error ? err.message : t('settings.memory.tidy.history.undoResult.failed'));
+      return null;
+    } finally {
+      tidyUndoingRef.current = false;
+      if (mountedRef.current) setTidyUndoingRunId(null);
+    }
+  }, [confirm, reloadTidyRuns, t, tidyRunning]);
 
   const handleResetSettings = useCallback(async () => {
     setMakerTogglePending(true);
@@ -394,10 +493,13 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
         cadence: tidyCadence,
         cadencePending: tidyCadencePending,
         running: tidyRunning,
+        undoingRunId: tidyUndoingRunId,
         recentRuns: tidyRuns,
         onHistoryOpen: reloadTidyRuns,
         onCadenceChange: handleTidyCadenceChange,
         onRunNow: handleTidyRunNow,
+        ...(window.electronAPI.maker.memoryTidyRunDetail ? { onLoadRunDetail: handleLoadTidyRunDetail } : {}),
+        ...(window.electronAPI.maker.memoryTidyRunUndo ? { onUndoRun: handleUndoTidyRun } : {}),
       }}
     />
   );
@@ -581,7 +683,7 @@ export function MemorySectionView({
                   value={tidyControl.cadence}
                   options={tidyCadenceOptions}
                   width="sm"
-                  disabled={tidyControl.cadencePending || tidyControl.running}
+                  disabled={tidyControl.cadencePending || tidyControl.running || tidyControl.undoingRunId !== null}
                   onValueChange={(value) => void tidyControl.onCadenceChange(value as MemoryTidyCadence)}
                 />
                 <Button
@@ -589,7 +691,7 @@ export function MemorySectionView({
                   variant="secondary"
                   size="sm"
                   type="button"
-                  disabled={tidyControl.running || tidyControl.cadencePending}
+                  disabled={tidyControl.running || tidyControl.cadencePending || tidyControl.undoingRunId !== null}
                   onClick={() => void tidyControl.onRunNow()}
                 >
                   {tidyControl.running ? <Spinner size={14} /> : null}
@@ -600,7 +702,14 @@ export function MemorySectionView({
           />
         )}
         {tidyControl?.recentRuns && (
-          <MemoryTidyHistory runs={tidyControl.recentRuns} onOpen={tidyControl.onHistoryOpen} />
+          <MemoryTidyHistory
+            runs={tidyControl.recentRuns}
+            running={tidyControl.running}
+            undoingRunId={tidyControl.undoingRunId}
+            onOpen={tidyControl.onHistoryOpen}
+            onLoadRunDetail={tidyControl.onLoadRunDetail}
+            onUndoRun={tidyControl.onUndoRun}
+          />
         )}
       </SettingsCard>
     </SettingsSection>
@@ -615,14 +724,82 @@ const TIDY_REASON_KEYS = {
   failed: 'settings.memory.tidy.history.reasons.failed',
 } as const;
 
-function MemoryTidyHistory({ runs, onOpen }: { runs: readonly MemoryTidyRun[]; onOpen: () => void }) {
+interface RunDetailEntry {
+  loading: boolean;
+  error: boolean;
+  detail: MemoryTidyRunDetailData | null | undefined;
+}
+
+function MemoryTidyHistory({
+  runs,
+  running,
+  undoingRunId,
+  onOpen,
+  onLoadRunDetail,
+  onUndoRun,
+}: {
+  runs: readonly MemoryTidyRun[];
+  running: boolean;
+  undoingRunId: string | null;
+  onOpen: () => void;
+  onLoadRunDetail?: (runId: string) => Promise<MemoryTidyRunDetailData | null>;
+  onUndoRun?: (runId: string) => Promise<MemoryTidyRunUndoData | null>;
+}) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [details, setDetails] = useState<Record<string, RunDetailEntry>>({});
+  const [undoResults, setUndoResults] = useState<Record<string, MemoryTidyRunUndoData>>({});
+  const detailRequestsRef = useRef<Record<string, number>>({});
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const listId = useId();
   const time = useMemo(
     () => new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, { dateStyle: 'medium', timeStyle: 'medium' }),
     [i18n.resolvedLanguage, i18n.language],
   );
+
+  const fetchDetail = useCallback((runId: string) => {
+    if (!onLoadRunDetail) return;
+    const req = (detailRequestsRef.current[runId] ?? 0) + 1;
+    detailRequestsRef.current[runId] = req;
+    setDetails((prev) => ({
+      ...prev,
+      [runId]: { loading: true, error: false, detail: prev[runId]?.detail },
+    }));
+    void onLoadRunDetail(runId)
+      .then((detail) => {
+        if (!mountedRef.current || detailRequestsRef.current[runId] !== req) return;
+        setDetails((prev) => ({ ...prev, [runId]: { loading: false, error: false, detail } }));
+      })
+      .catch(() => {
+        if (!mountedRef.current || detailRequestsRef.current[runId] !== req) return;
+        setDetails((prev) => ({ ...prev, [runId]: { loading: false, error: true, detail: null } }));
+      });
+  }, [onLoadRunDetail]);
+
+  const toggleRun = useCallback((runId: string) => {
+    const nextOpen = !expandedRuns[runId];
+    setExpandedRuns((prev) => ({ ...prev, [runId]: nextOpen }));
+    if (nextOpen) fetchDetail(runId);
+  }, [expandedRuns, fetchDetail]);
+
+  const triggerUndo = useCallback(async (runId: string) => {
+    if (!onUndoRun) return;
+    const result = await onUndoRun(runId);
+    if (!mountedRef.current || !result) return;
+    setUndoResults((prev) => ({ ...prev, [runId]: result }));
+    if (result.skippedCount > 0 || expandedRuns[runId]) {
+      setExpandedRuns((prev) => ({ ...prev, [runId]: true }));
+      fetchDetail(runId);
+    }
+  }, [expandedRuns, fetchDetail, onUndoRun]);
+
   return (
     <SettingsBlock className="flex flex-col">
       <Button
@@ -652,24 +829,112 @@ function MemoryTidyHistory({ runs, onOpen }: { runs: readonly MemoryTidyRun[]; o
             <p className={cn('pt-2', SETTINGS_HINT)}>{t('settings.memory.tidy.history.empty')}</p>
           ) : (
             <ul className="flex flex-col gap-3 pt-2">
-              {runs.map((run, index) => (
-                <li key={`${run.startedAt}:${run.finishedAt}:${index}`} className="flex flex-col gap-0.5">
-                  <span className="text-13 text-[var(--text-primary)]">
-                    {t(`settings.memory.tidy.history.triggers.${run.trigger}`)}
-                    {' · '}
-                    {t(`settings.memory.tidy.history.outcomes.${run.outcome}`)}
-                  </span>
-                  <span className={SETTINGS_HINT}>
-                    {t('settings.memory.tidy.history.period', {
-                      start: time.format(run.startedAt),
-                      end: time.format(run.finishedAt),
-                    })}
-                  </span>
-                  {run.outcome === 'error' && (
-                    <span className={SETTINGS_HINT}>{t(TIDY_REASON_KEYS[run.reason ?? 'failed'])}</span>
-                  )}
-                </li>
-              ))}
+              {runs.map((run, index) => {
+                const runId = run.id;
+                const hasRecordedChanges = Boolean(runId && run.changeStatus === 'recorded' && onLoadRunDetail);
+                const isExpanded = Boolean(runId && expandedRuns[runId]);
+                const detailState = runId ? details[runId] : undefined;
+                const latestUndo = runId ? undoResults[runId] : undefined;
+                const isUndone = run.undoneAt !== undefined || latestUndo?.status === 'undone' || latestUndo?.status === 'already-undone';
+                const canUndo = Boolean(
+                  hasRecordedChanges
+                  && onUndoRun
+                  && !isUndone
+                  && (run.undoableFileCount ?? 0) > 0,
+                );
+                const isThisUndoing = Boolean(runId && undoingRunId === runId);
+                const detailPanelId = runId ? `${listId}-detail-${runId}` : undefined;
+                return (
+                  <li key={runId ?? `${run.startedAt}:${run.finishedAt}:${index}`} className="flex min-w-0 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="text-13 text-[var(--text-primary)]">
+                        {t(`settings.memory.tidy.history.triggers.${run.trigger}`)}
+                        {' · '}
+                        {t(`settings.memory.tidy.history.outcomes.${run.outcome}`)}
+                      </span>
+                      {isUndone && (
+                        <Badge size="xs" tone="neutral">
+                          {t('settings.memory.tidy.history.undoneBadge')}
+                        </Badge>
+                      )}
+                    </div>
+                    <span className={SETTINGS_HINT}>
+                      {t('settings.memory.tidy.history.period', {
+                        start: time.format(run.startedAt),
+                        end: time.format(run.finishedAt),
+                      })}
+                    </span>
+                    {run.summary && (
+                      <span className={cn(SETTINGS_HINT, 'select-text whitespace-pre-wrap [overflow-wrap:anywhere]')}>{run.summary}</span>
+                    )}
+                    {run.outcome === 'error' && (
+                      <span className={SETTINGS_HINT}>{t(TIDY_REASON_KEYS[run.reason ?? 'failed'])}</span>
+                    )}
+                    {run.changeStatus === 'unavailable' && (
+                      <span className={SETTINGS_HINT}>{t('settings.memory.tidy.history.changesUnavailable')}</span>
+                    )}
+                    {hasRecordedChanges && runId && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <Button
+                          data-settings-search-action="Expand or collapse recorded file changes for this tidying run"
+                          variant="secondary"
+                          tone="quiet"
+                          size="xs"
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-controls={detailPanelId}
+                          className="-ml-1 gap-1 px-1 text-left"
+                          onClick={() => toggleRun(runId)}
+                        >
+                          <ChevronRight
+                            size={12}
+                            aria-hidden
+                            className={cn('shrink-0 transition-transform motion-reduce:transition-none', isExpanded && 'rotate-90')}
+                          />
+                          <span className="tabular-nums">
+                            {t('settings.memory.tidy.history.viewChanges', { count: run.changedFileCount ?? 0 })}
+                          </span>
+                        </Button>
+                        {canUndo && (
+                          <Button
+                            data-settings-search-action="Undo the file changes recorded for this tidying run"
+                            variant="secondary"
+                            size="xs"
+                            type="button"
+                            disabled={running || undoingRunId !== null}
+                            onClick={() => void triggerUndo(runId)}
+                          >
+                            {isThisUndoing ? <Spinner size={12} /> : <Undo2 size={12} aria-hidden />}
+                            {t(isThisUndoing ? 'settings.memory.tidy.history.undoing' : 'settings.memory.tidy.history.undo')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {!isExpanded && latestUndo && (latestUndo.status === 'undone' || latestUndo.status === 'none-restored') && latestUndo.skippedCount > 0 && (
+                      <MemoryTidyUndoSummary
+                        restoredCount={latestUndo.restoredCount}
+                        skippedCount={latestUndo.skippedCount}
+                        skippedFiles={latestUndo.skippedFiles}
+                        blockedReason={latestUndo.blockedReason}
+                      />
+                    )}
+                    {hasRecordedChanges && runId && (
+                      <div id={detailPanelId} inert={!isExpanded}>
+                        <Collapse open={isExpanded}>
+                          {isExpanded && (
+                            <MemoryTidyRunDiff
+                              loading={Boolean(detailState?.loading)}
+                              error={Boolean(detailState?.error)}
+                              detail={detailState?.detail}
+                              latestUndo={latestUndo}
+                            />
+                          )}
+                        </Collapse>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Collapse>

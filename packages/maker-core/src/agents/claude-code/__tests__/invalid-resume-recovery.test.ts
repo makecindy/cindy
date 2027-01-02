@@ -180,7 +180,11 @@ async function startHarness(args: {
     return queries[index];
   });
 
-  const deps = createDeps();
+  const openRequestSessions: string[] = [];
+  const deps = createDeps({ trackClaudeRequestSession: sid => {
+    openRequestSessions.push(sid);
+    return () => { openRequestSessions.splice(openRequestSessions.indexOf(sid), 1); };
+  } });
   const debug = vi.spyOn(deps.logger!, 'debug');
   const agent = new ClaudeCodeAgent(deps);
   const handle = await agent.startSession({
@@ -209,6 +213,7 @@ async function startHarness(args: {
     collected,
     debug,
     initializationResult,
+    openRequestSessions,
   };
 }
 
@@ -279,6 +284,56 @@ describe('Claude invalid-resume recovery', () => {
     h.streams[0].end();
     await h.collected;
     expect(h.events.filter((event) => event.type === 'session_id')).toHaveLength(1);
+  });
+
+  it('gives up the request ids of a task as soon as it closes, including one Claude switched to by itself', async () => {
+    const h = await startHarness({ transcriptExists: false, onInvalidResumeSession: undefined });
+    const assigned = h.queryOptions[0].sessionId;
+    expect(h.openRequestSessions).toEqual([assigned]);
+    h.streams[0].emit({ type: 'system', subtype: 'init', session_id: 'sdk-after-clear' });
+    await vi.waitFor(() => expect(h.openRequestSessions).toEqual([assigned, 'sdk-after-clear']));
+    const closing = h.handle.close();
+    expect(h.openRequestSessions).toEqual([]);
+    await closing;
+    h.streams[0].end();
+    await h.collected;
+  });
+
+  it('gives up the old request id once a rewound task continues in a new Claude process', async () => {
+    const h = await startHarness({ resumeSessionId: 'sdk-source', transcriptExists: true, onInvalidResumeSession: undefined });
+    expect(h.openRequestSessions).toEqual(['sdk-source']);
+    await h.handle.commitRewindFiles?.('user-anchor', 'assistant-anchor');
+    expect(h.openRequestSessions).toEqual(['sdk-source']);
+    await h.handle.send({ type: 'user', content: 'continue from here' });
+    expect(h.openRequestSessions).toEqual([h.queryOptions[1].sessionId]);
+    await h.handle.close();
+    expect(h.openRequestSessions).toEqual([]);
+    for (const stream of h.streams) stream.end();
+    await h.collected;
+  });
+
+  it('gives up the request id of a rewound process when its message is cancelled before Claude accepts it', async () => {
+    const h = await startHarness({ resumeSessionId: 'sdk-source', transcriptExists: true, onInvalidResumeSession: undefined });
+    await h.handle.commitRewindFiles?.('user-anchor', 'assistant-anchor');
+    let releaseConversion!: (value: string) => void;
+    imageResizerMock.process.mockImplementationOnce(() => new Promise<string>(resolve => { releaseConversion = resolve; }));
+    const cancel = new AbortController();
+    const image = path.join(os.tmpdir(), 'fixture-cancelled-rewind.png');
+    const sending = h.handle.send({ type: 'user', content: [{ type: 'image', path: image }] }, { signal: cancel.signal });
+    const rejected = expect(sending).rejects.toThrow(/cancelled|aborted/i);
+    await vi.waitFor(() => expect(releaseConversion).toEqual(expect.any(Function)));
+    expect(h.openRequestSessions).toEqual([h.queryOptions[1].sessionId]);
+    cancel.abort();
+    releaseConversion(image);
+    await rejected;
+    expect(h.handle.requestSessionId).toBe('sdk-source');
+    expect(h.openRequestSessions).toEqual([]);
+    await h.handle.send({ type: 'user', content: 'retry with original context' });
+    expect(h.openRequestSessions).toEqual([h.queryOptions[2].sessionId]);
+    await h.handle.close();
+    expect(h.openRequestSessions).toEqual([]);
+    for (const stream of h.streams) stream.end();
+    await h.collected;
   });
 
   it('keeps the durable source while prebinding an initial fork request', async () => {
@@ -1115,5 +1170,163 @@ describe('Claude invalid-resume recovery', () => {
     await handle.close();
     streams[1].end();
     await collected;
+  });
+});
+
+describe('permission changes across a Claude rebuild', () => {
+  async function startRemoteAuto() {
+    const workingDir = await makeTempDir();
+    const streams = [createControlledStream(), createControlledStream()];
+    const queries = streams.map((stream) => ({
+      ...createFakeQuery(stream),
+      send: vi.fn(async () => {}),
+      mcpServerStatus: vi.fn(async () => []),
+    }));
+    const startParams: Array<Record<string, unknown>> = [];
+    let releaseRebuild!: () => void;
+    const rebuildGate = new Promise<void>((resolve) => { releaseRebuild = resolve; });
+    const agent = new ClaudeCodeAgent(createDeps({
+      auth: {
+        ...createDeps().auth,
+        getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      },
+      resolveRemoteClaudeRoute: async () => ({
+        endpoint: 'https://api.anthropic.com',
+        env: { CLAUDE_CODE_OAUTH_TOKEN: 'test-token' },
+      }),
+      remoteCcQueryFactory: async (options) => {
+        startParams.push(options.startParams);
+        const index = startParams.length - 1;
+        if (index === 1) await rebuildGate;
+        return queries[index] as never;
+      },
+    }));
+    const handle = await agent.startSession({
+      sessionId: 'remote-auto-session',
+      remoteHostId: 'remote-host',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      workingDir,
+      permissionMode: 'auto',
+      resumeSessionId: 'remote-sdk-old',
+      onInvalidResumeSession: async () => true,
+    });
+    const collected = (async () => {
+      for await (const event of handle.events()) void event;
+    })();
+    return {
+      handle, streams, queries, startParams, releaseRebuild,
+      revealSettingsMcp: () => streams[0].emit({
+        type: 'system',
+        subtype: 'init',
+        session_id: 'remote-sdk-old',
+        mcp_servers: [{ name: 'settings_mcp', status: 'connected' }],
+      }),
+      finish: async () => {
+        await handle.close();
+        for (const stream of streams) stream.end();
+        await collected;
+      },
+    };
+  }
+
+  it('rebuilds the running turn with the new permission and leaves Plan for the next message', async () => {
+    let releaseClear!: () => void;
+    const clearGate = new Promise<void>((resolve) => { releaseClear = resolve; });
+    const clear = vi.fn(async () => { await clearGate; return true; });
+    const h = await startHarness({
+      resumeSessionId: 'sdk-old',
+      transcriptExists: true,
+      onInvalidResumeSession: clear,
+    });
+    await h.handle.send({ type: 'user', content: 'Apply the change.' });
+    await h.handle.setPlanMode!(true);
+    h.streams[0].fail(new Error('No conversation found with session ID: sdk-old'));
+    await vi.waitFor(() => expect(clear).toHaveBeenCalled());
+    await h.handle.setPermissionMode!('ask');
+    releaseClear();
+    await vi.waitFor(() => expect(h.consumedInputs[1]).toHaveLength(1));
+    expect(h.queryOptions[1]?.permissionMode).toBe('default');
+    await h.handle.setPermissionMode!('bypassPermissions');
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['bypassPermissions']]);
+
+    await h.handle.send({ type: 'user', content: 'Plan the next step.' });
+    expect(h.queries[1].setPermissionMode).toHaveBeenLastCalledWith('plan');
+    await h.handle.close();
+    h.streams[1].end();
+    await h.collected;
+  });
+
+  it('keeps the rebuilt query in step when an earlier plan switch settles late', async () => {
+    const h = await startHarness({
+      resumeSessionId: 'sdk-old',
+      transcriptExists: true,
+      onInvalidResumeSession: async () => true,
+    });
+    let succeed!: () => void;
+    h.queries[0].setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve) => { succeed = resolve; }));
+    const arming = h.handle.setPlanMode!(true);
+    h.streams[0].fail(new Error('No conversation found with session ID: sdk-old'));
+    await vi.waitFor(() => expect(h.queryOptions).toHaveLength(2));
+    await vi.waitFor(() => expect(h.handle.hasPendingHostOperation?.()).toBe(false));
+    expect(h.queryOptions[1]?.permissionMode).toBe('acceptEdits');
+    await h.handle.setPermissionMode!('ask');
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['default']]);
+    succeed();
+    await arming;
+    await h.handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['default'], ['plan']]);
+    await h.handle.close();
+    h.streams[1].end();
+    await h.collected;
+  });
+
+  it('enters Plan on the rebuilt query even when leaving Plan on the old one settles late', async () => {
+    const h = await startHarness({
+      resumeSessionId: 'sdk-old',
+      transcriptExists: true,
+      onInvalidResumeSession: async () => true,
+    });
+    await h.handle.setPlanMode!(true);
+    let failCancel!: () => void;
+    h.queries[0].setPermissionMode.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      failCancel = () => reject(new Error('cancel rejected'));
+    }));
+    const cancelling = h.handle.setPlanMode!(false).catch((error: unknown) => error);
+    h.streams[0].fail(new Error('No conversation found with session ID: sdk-old'));
+    await vi.waitFor(() => expect(h.queryOptions).toHaveLength(2));
+    await vi.waitFor(() => expect(h.handle.hasPendingHostOperation?.()).toBe(false));
+    await h.handle.setPlanMode!(true);
+    failCancel();
+    expect(await cancelling).toBeInstanceOf(Error);
+    await h.handle.setPermissionMode!('ask');
+    await h.handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['plan']]);
+    await h.handle.close();
+    h.streams[1].end();
+    await h.collected;
+  });
+
+  it('returns a running Auto turn to Cindy review after new MCP servers appear while Plan is armed', async () => {
+    const h = await startRemoteAuto();
+    expect(h.startParams[0]?.permissionMode).toBe('auto');
+    await h.handle.send({ type: 'user', content: 'Inspect the project.' });
+    await h.handle.setPlanMode!(true);
+    h.revealSettingsMcp();
+    await vi.waitFor(() => expect(h.queries[0].setPermissionMode.mock.calls).toEqual([['default']]));
+    await h.finish();
+  });
+
+  it('applies Ask to a rebuilt query that started in native Auto', async () => {
+    const h = await startRemoteAuto();
+    h.revealSettingsMcp();
+    await vi.waitFor(() => expect(h.queries[0].setPermissionMode).toHaveBeenCalledWith('default'));
+    h.streams[0].fail(new Error('No conversation found with session ID: remote-sdk-old'));
+    await vi.waitFor(() => expect(h.startParams).toHaveLength(2));
+    expect(h.startParams[1]?.permissionMode).toBe('auto');
+    await h.handle.setPermissionMode!('ask');
+    h.releaseRebuild();
+    await vi.waitFor(() => expect(h.queries[1].setPermissionMode).toHaveBeenLastCalledWith('default'));
+    await h.finish();
   });
 });

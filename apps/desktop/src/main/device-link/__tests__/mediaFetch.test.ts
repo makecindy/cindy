@@ -6,6 +6,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const previewEncoder = vi.hoisted(() => vi.fn());
 vi.mock('../mobileVideoPreview.js', () => ({ mobileVideoPreview: previewEncoder }));
+const videoCover = vi.hoisted(() => vi.fn());
+vi.mock('../../cindy-media/videoCover.desktop.js', () => ({ loadVideoCover: videoCover }));
 const imageResolve = vi.hoisted(() => vi.fn());
 const ownerScope = vi.hoisted(() => ({ value: 'owner-a' }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => ownerScope.value }));
@@ -13,7 +15,7 @@ const videoResolve = vi.hoisted(() => vi.fn());
 const blobResolve = vi.hoisted(() => vi.fn());
 vi.mock('../../imageCacheStore.desktop.js', () => ({ resolveSafe: imageResolve }));
 vi.mock('../../videoCacheStore.js', () => ({ resolveSafe: videoResolve }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ resolveSafe: blobResolve }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ resolveSafe: blobResolve, parseBlobUrl: vi.fn() }));
 
 const removeRemote = vi.hoisted(() => vi.fn());
 const access = vi.hoisted(() => ({ revoked: false, revoke: (_scope: 'all' | { deviceId: string }) => {} }));
@@ -37,7 +39,7 @@ const materializeSshRemoteMedia = vi.hoisted(() => vi.fn());
 vi.mock('../../file-browser/ssh-media.js', () => ({ materializeSshRemoteMedia }));
 
 const getSessionFsSnapshot = vi.hoisted(() => vi.fn());
-vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionFsSnapshot }));
+vi.mock('../../localDb/sessionFsSnapshot.js', () => ({ getSessionFsSnapshot }));
 
 const logDebug = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', () => ({
@@ -53,7 +55,7 @@ const assertSharedTaskMedia = vi.hoisted(() => vi.fn());
 vi.mock('../sharedTaskMediaAccess.js', () => ({ assertSharedTaskMedia }));
 
 import { createMediaTransfer } from '../mediaTransfer.js';
-import { fetchLocalMediaToOss, resolveAuthorizedMedia, __testing } from '../mediaFetch.js';
+import { fetchLocalMediaToOss, resolveAuthorizedMedia, __testing } from '../mediaFetch.desktop.js';
 import { runDeviceLinkInvokeContext } from '../invoke-context.js';
 import { sharedTaskMediaId } from '../sharedTaskMediaContext.js';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
@@ -829,8 +831,8 @@ describe('fetchLocalMediaToOss — 图片上传去重', () => {
       await fetchLocalMediaToOss({ url: `xdt-image://sess/${i}.png` });
     }
     expect(__testing.uploadCache.size).toBe(__testing.UPLOAD_CACHE_MAX);
-    expect(__testing.uploadCache.has('xdt-image://sess/0.png')).toBe(false);
-    expect(__testing.uploadCache.has(`xdt-image://sess/${__testing.UPLOAD_CACHE_MAX}.png`)).toBe(
+    expect(__testing.uploadCache.has('owner-a\0xdt-image://sess/0.png')).toBe(false);
+    expect(__testing.uploadCache.has(`owner-a\0xdt-image://sess/${__testing.UPLOAD_CACHE_MAX}.png`)).toBe(
       true,
     );
   });
@@ -852,6 +854,35 @@ describe('__testing.parsePathQuery', () => {
     expect(__testing.parsePathQuery('xdt-file://local/?path=C%3A%5Cusers%5Cx.pdf')).toMatch(
       /x\.pdf$/,
     );
+  });
+});
+
+describe('video cover', () => {
+  const clip = path.resolve('work/clip.mp4');
+  const request = { url: 'xdt-file://open?path=' + encodeURIComponent(clip), prepareOnly: true, metadataOnly: true, thumbnail: true };
+
+  it('sends only the picture', async () => {
+    videoCover.mockResolvedValue(Buffer.from('jpeg'));
+    expect(await fetchLocalMediaToOss(request)).toEqual({
+      ossKey: '', mimeType: 'image/jpeg', size: 4, inlineBase64: Buffer.from('jpeg').toString('base64'),
+    });
+    expect(videoCover).toHaveBeenCalledExactlyOnceWith(clip);
+  });
+
+  it.each([
+    ['there is no picture', () => videoCover.mockResolvedValue(null)],
+    ['rendering fails', () => videoCover.mockRejectedValue(new Error('boom'))],
+  ])('never sends or uploads the video when %s', async (_reason, prepare) => {
+    prepare();
+    const out = await fetchLocalMediaToOss(request);
+    expect(out).toMatchObject({ ossKey: '', mimeType: 'video/mp4', transferRequired: true });
+    expect(out.inlineBase64).toBeUndefined();
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('leaves ordinary reads of a video alone', async () => {
+    await fetchLocalMediaToOss({ ...request, thumbnail: undefined });
+    expect(videoCover).not.toHaveBeenCalled();
   });
 });
 

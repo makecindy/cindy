@@ -1,4 +1,7 @@
+import { createHostImOutboundProvider, type HostImOutboundPorts } from '../assembly/im-outbound.js';
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
+import { createHostImChannelMcpProviders, type HostImChannelMcpPorts } from '../assembly/im-channel-mcps.js';
+import { createHostFeishuMcpProviders, type HostFeishuMcpPorts } from '../assembly/im-feishu-mcps.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -7,8 +10,10 @@ import {
 } from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
+import fs from 'node:fs';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
+import { hostProviderInfo } from './pluginProviderInfoCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -25,6 +30,8 @@ import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHo
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
+import { directAttachmentTargetResolver, summarizeDirectGroupAttachments } from '../../../desktop/src/main/maker-ipc/chatServerGroupAttachmentsCore.js';
+import { hostBlobStore } from '../media-store.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
 import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
@@ -51,8 +58,23 @@ import { HELP_KNOWLEDGE } from '../../../desktop/src/main/maker-ipc/helpKnowledg
 import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
+import { createHostHelperSessionTools, type HostHelperSessionToolsPorts } from './hostHelperSessionToolsCore.js';
+import { createHostSubscriptionUsageTool, type HostSubscriptionUsageToolPorts } from './hostSubscriptionUsageToolCore.js';
 
-const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
+const PROFILE_WRITE_TOOLS = new Set([
+  'ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project',
+  'hibernate_task_worktree', 'set_current_session_title', 'rename_sessions', 'archive_sessions',
+  'unarchive_sessions', 'complete_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions',
+  'delete_session', 'move_session', 'create_task_worktree', 'create_task_tag', 'update_task_tag',
+  'add_task_tags', 'remove_task_tags', 'reorder_task_tags', 'delete_task_tag',
+]);
+const SESSION_LIFECYCLE_TOOLS = new Set([
+  'set_current_session_title', 'rename_sessions', 'archive_sessions', 'unarchive_sessions',
+  'complete_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions', 'delete_session',
+  'move_session', 'create_task_worktree', 'list_task_tags', 'get_task_tags', 'find_tasks_by_tag',
+  'create_task_tag', 'update_task_tag', 'add_task_tags', 'remove_task_tags', 'reorder_task_tags',
+  'delete_task_tag',
+]);
 
 interface Options {
   profileDir: string;
@@ -64,6 +86,7 @@ interface Options {
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
+  onActionAdmitted?(id: string): void;
   getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
@@ -94,7 +117,22 @@ interface Options {
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
+  sessionTools?: Omit<HostHelperSessionToolsPorts, 'current' | 'owner' | 'profileHold' | 'withAccountDataAccess'>;
+  asyncQuestions?: Pick<XdtHelperMcpDeps, 'askUserQuestionAsync' | 'manageUserQuestions'>;
+  subscriptionUsage?: Omit<HostSubscriptionUsageToolPorts, 'current' | 'deviceId' | 'withAccountDataAccess'>;
+  imChannels?: Omit<HostImChannelMcpPorts, 'current' | 'profileHold' | 'getSession'>;
+  imOutbound?: HostImOutboundPorts;
   t(key: string): string;
+}
+
+export function hostAttachmentTargetResolver(
+  groupChat: Options['groupChat'],
+  withAccountDataAccess: GroupChatToolCallbackDeps['withAccountDataAccess'],
+) {
+  return directAttachmentTargetResolver({
+    ...(groupChat && 'getService' in groupChat ? groupChat : { getService: () => groupChat }),
+    withAccountDataAccess,
+  });
 }
 
 export function createHostToolService(options: Options) {
@@ -133,9 +171,37 @@ export function createHostToolService(options: Options) {
     authorizePluginCall: authorizePluginHostToolCall,
     authorizeAction: options.taskActions ? createDesktopTaskActionAuthorizer({ ...options.taskActions,
       getSession: options.getSession, confirm: createTaskActionConfirmation({ getSession: options.getSession, t: options.t }),
+      summarizeDirectGroupAttachments: (sessionId, thread, args) =>
+        summarizeDirectGroupAttachments(sessionId, thread, args, {
+          blobStore: hostBlobStore,
+          resolveTarget: hostAttachmentTargetResolver(options.groupChat, withAccountDataAccess),
+        }),
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
+  const isSessionLifecycleBlocked = (sessionId: string): boolean => {
+    if (options.sessionTools?.isCallerBlocked) {
+      if (options.sessionTools.isCallerBlocked(sessionId)) return true;
+    } else if (options.isSessionCallerBlocked?.(sessionId)) {
+      return true;
+    }
+    const sessionInstanceId = options.getSession(sessionId)?.instanceId;
+    const scope = readChannelToolScope({ sessionId, sessionInstanceId });
+    if (!scope) return false;
+    if (scope.requesterIsOwner === false) return true;
+    try {
+      scope.assertCurrent?.();
+      return false;
+    } catch {
+      return true;
+    }
+  };
   const authorizeCall: ToolCallAuthorizer = async call => {
+    if (
+      call.server === 'cindy_helper' && call.sessionId &&
+      SESSION_LIFECYCLE_TOOLS.has(call.tool) && isSessionLifecycleBlocked(call.sessionId)
+    ) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Caller is not authorized for this tool.' };
+    }
     const writesProfile = call.server === 'cindy_scheduler' ||
       (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
     const profileHold = () => writesProfile ? options.profileHold?.() : null;
@@ -256,13 +322,18 @@ export function createHostToolService(options: Options) {
     }
   };
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
+  const feishuInteractiveCard: HostFeishuMcpPorts['interactiveCard'] = async (input, session) => {
+    if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
+        options.imChannels?.isSharedGuestTurnActive(session.sessionId) ||
+        options.imChannels?.isSessionSharedTaskActive(session.sessionId) ||
+        options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
+    return runFeishuCard(input, session);
+  };
   const providers = createLiziMcpProviders({
-    feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
-    feishuInteractiveCard: (input, session) => {
-      if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
-          options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
-      return runFeishuCard(input, session);
-    },
+    ...(options.imChannels ? {} : {
+      feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
+      feishuInteractiveCard,
+    }),
     ...(options.scheduler ? { scheduler: {
       captureFeishuDeliveryOwner: context => captureFeishuPlanOwner(context, () => current() && !options.profileHold?.()),
       captureCindyGroupDeliveryOwner: context => {
@@ -302,6 +373,49 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.sessionTools
+        ? createHostHelperSessionTools({
+            ...options.sessionTools,
+            current,
+            owner: options.owner,
+            profileHold: options.profileHold,
+            isCallerBlocked: isSessionLifecycleBlocked,
+            withAccountDataAccess,
+          })
+        : {}),
+      ...options.asyncQuestions,
+      ...(options.subscriptionUsage
+        ? {
+            subscriptionUsage: createHostSubscriptionUsageTool({
+              ...options.subscriptionUsage,
+              current,
+              deviceId: options.deviceId,
+              isCallerBlocked: (sessionId: string) => {
+                if (options.subscriptionUsage!.isCallerBlocked) {
+                  if (options.subscriptionUsage!.isCallerBlocked(sessionId)) return true;
+                } else if (options.isSessionCallerBlocked?.(sessionId)) {
+                  return true;
+                }
+                const sessionInstanceId = options.getSession(sessionId)?.instanceId;
+                return readChannelToolScope({ sessionId, sessionInstanceId })?.requesterIsOwner === false;
+              },
+              withAccountDataAccess,
+            }),
+          }
+        : {}),
+      getSessionProject: readCurrentSessionProject,
+      sessionUrl: (rawId: string) => {
+        const sep = rawId.indexOf('::');
+        if (sep > 0) {
+          const targetDevice = rawId.slice(0, sep);
+          return buildSessionDeepLink(rawId.slice(sep + 2), {
+            deviceId: targetDevice && targetDevice !== 'local' ? targetDevice : undefined,
+          });
+        }
+        const selfDevice = options.deviceId?.();
+        return buildSessionDeepLink(rawId, { deviceId: selfDevice && selfDevice !== 'local' ? selfDevice : undefined });
+      },
+      logger: createLogger('host-xdt-helper'),
       ...(options.providerSettings ? { providerSettings: createHostProviderSettings(options.providerSettings, options, withAccountDataAccess) } : {}),
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),
@@ -326,7 +440,7 @@ export function createHostToolService(options: Options) {
       ...(options.sessionControl ? { sessionControl: { ...options.sessionControl, crossDeviceAvailable: false },
         sessionQueue: {
           crossDeviceAvailable: false,
-          listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
+          listSessionQueue: (id: string, callerSessionId?: string) => options.sessionControl!.listSessionQueue(id, callerSessionId),
           listSessionQueuedCounts: async (ids: string[]) => {
             const counts: Record<string, number> = {};
             for (const id of ids) {
@@ -430,9 +544,32 @@ export function createHostToolService(options: Options) {
     },
   });
 
+  const imChannelMcps = options.imChannels
+    ? createHostImChannelMcpProviders({
+        ...options.imChannels,
+        current,
+        profileHold: () => options.profileHold?.() ?? null,
+        getSession: options.getSession,
+      })
+    : null;
+  if (imChannelMcps) {
+    providers.push(
+      ...imChannelMcps.providers,
+      ...createHostFeishuMcpProviders({
+        caller: imChannelMcps.caller,
+        interactiveCard: feishuInteractiveCard,
+        getPluginRegistry: options.imChannels?.getPluginRegistry,
+      }),
+    );
+  }
+  if (imChannelMcps && options.imOutbound) {
+    providers.push(createHostImOutboundProvider(imChannelMcps.caller, options.imOutbound));
+  }
+
   services.replace(providers);
   return {
     providers, terminal, services,
+    imChannelCaller: imChannelMcps?.caller ?? null,
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
     hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
@@ -442,10 +579,29 @@ export function createHostToolService(options: Options) {
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
+        onActionAdmitted: options.onActionAdmitted,
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         modelPriceOverrides: hostModelPriceOverrides,
-        createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
+        providerInfo: hostProviderInfo(),
+        createRuntime: (server, caller) => {
+          if (!supportsPluginServer(server)) return null;
+          const root = server === 'cindy_docs' ? ownerScopedPath(options.profileDir, options.ownerId, 'ghost-fs', caller.pluginId) : '';
+          const runtime = createProviderHostToolRuntime(providers, server, caller, root);
+          if (!runtime || !root) return runtime;
+          return {
+            describe: tool => runtime.describe(tool),
+            close: () => runtime.close(),
+            call: async (tool, args) => {
+              if (!current() || !pageCurrent()) throw new Error('PERMISSION_DENIED');
+              const held = options.profileHold?.();
+              if (held) throw holdError(held);
+              await fs.promises.mkdir(root, { recursive: true });
+              if (!current() || !pageCurrent()) throw new Error('PERMISSION_DENIED');
+              return runtime.call(tool, args);
+            },
+          };
+        },
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
             ? 'Computer control is not connected to this Node plugin runtime.'

@@ -110,8 +110,10 @@ type StartReadyState = {
   promise: Promise<StartVoiceInputResult>;
   resolve: (result: StartVoiceInputResult) => void;
 };
-type GlobalOverlayCommand = { type: 'start' | 'submit' | 'cancel' };
-type CloseOverlayOptions = { preservePasteTarget?: boolean };
+type GlobalOverlayCommand =
+  | { type: 'start' | 'submit' }
+  | { type: 'cancel'; restorePasteTarget?: boolean };
+type CloseOverlayOptions = { preservePasteTarget?: boolean; restorePasteTarget?: boolean };
 type CodexRecoveryPromptAttempt = { attemptId: number; reason: string };
 type PasteErrorCode =
   | 'empty'
@@ -730,7 +732,7 @@ export function VoiceInputOverlay() {
     }
   }, [settingsRecoveryTab, t]);
 
-  const cancelAndClose = useCallback(async (options?: { notice?: string }) => {
+  const cancelAndClose = useCallback(async (options?: { notice?: string; restorePasteTarget?: boolean }) => {
     if (cancelRequestedRef.current) return;
     invalidateCodexRecoveryPrompt();
     cancelRequestedRef.current = true;
@@ -772,7 +774,9 @@ export function VoiceInputOverlay() {
       return;
     }
     setVoiceState('done');
-    await closeOverlayAndReset();
+    await closeOverlayAndReset(
+      options?.restorePasteTarget === false ? { restorePasteTarget: false } : undefined,
+    );
   }, [
     closeOverlayAndReset,
     commitUsageStats,
@@ -1470,7 +1474,8 @@ export function VoiceInputOverlay() {
     }
 
     if (!isCurrentStop()) return;
-    if (codexSessionPromptActiveRef.current) {
+    const text = (useOriginalTextRef.current ?? (finalTextRef.current || draftTextRef.current)).trim();
+    if (codexSessionPromptActiveRef.current && !text) {
       stateRef.current = 'done';
       setVoiceState('done');
       closingRef.current = false;
@@ -1478,7 +1483,6 @@ export function VoiceInputOverlay() {
       return;
     }
 
-    const text = (useOriginalTextRef.current ?? (finalTextRef.current || draftTextRef.current)).trim();
     if (!text) {
       stateRef.current = 'done';
       commitUsageStats();
@@ -1703,7 +1707,9 @@ export function VoiceInputOverlay() {
         return;
       }
       if (command.type === 'cancel') {
-        void cancelAndClose();
+        void cancelAndClose(
+          command.restorePasteTarget === false ? { restorePasteTarget: false } : undefined,
+        );
       }
     });
     window.electronAPI.voiceInput.notifyGlobalOverlayReady();

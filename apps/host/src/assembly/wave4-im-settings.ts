@@ -1,4 +1,6 @@
-import type { SlackHookView, ProviderHookView, ProviderBindingView } from '../../../desktop/src/shared/hookControlIpc.js';
+import {
+  HOOK_AUTHORIZATION_OPEN_CHANNEL, type SlackHookView, type ProviderHookView, type ProviderBindingView,
+} from '../../../desktop/src/shared/hookControlIpc.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { wireWave4ImSettings } from './wiring/wave4-im-settings.js';
@@ -60,7 +62,7 @@ const providerBinding = {
   remediationUrl: required, actions: required,
 } satisfies ResultFields<ProviderBindingView>;
 const device = { name: required, isCurrent: required } satisfies ResultFields<NonNullable<ProviderBindingView['workingDevice']>>;
-function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk') {
+function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap') {
   const path = 'result.hook.' + provider;
   return {
     [path]: {
@@ -84,7 +86,7 @@ export const hookFields = {
     removedProjects: optional,
     status: required, lastError: required, binding: required, bindings: required, pendingBind: required, serverMultiTeam: required,
     serverSlackCommunications: optional, telegram: required, x: required, feishu: required, discord: required,
-    wecom: required, dingtalk: required,
+    wecom: required, dingtalk: required, taptap: required,
   } satisfies ResultFields<SlackHookView>,
   'result.hook.binding': {
     state: required, slackUserId: required, slackUserName: required, message: required, authorizeUrl: required,
@@ -99,13 +101,13 @@ export const hookFields = {
     installUrl: required, teamId: required, intent: required,
   } satisfies ResultFields<NonNullable<SlackHookView['pendingBind']>>,
   ...laneFields('telegram'), ...laneFields('x'), ...laneFields('feishu'), ...laneFields('discord'), ...laneFields('wecom'),
-  ...laneFields('dingtalk'),
+  ...laneFields('dingtalk'), ...laneFields('taptap'),
 };
 
 export const wave4ImSettingsFamily = {
   family: 'wave4-im-settings',
   ports: { imSettings: 'lazy' },
-  nativeOwnerPushChannels: ['maker:hook-control:status-changed'],
+  nativeOwnerPushChannels: ['maker:hook-control:status-changed', { channel: HOOK_AUTHORIZATION_OPEN_CHANNEL, stampedOnly: true }],
   resultFields: {
     'discordBot:disconnect': discordFields,
     'discordBot:reconnect': discordFields,

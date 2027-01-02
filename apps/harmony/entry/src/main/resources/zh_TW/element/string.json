@@ -241,6 +241,10 @@
       "value": "停止"
     },
     {
+      "name": "stopping",
+      "value": "正在停止…"
+    },
+    {
       "name": "resume",
       "value": "繼續隊列"
     },
@@ -2344,6 +2348,9 @@
       "name": "feedback_duplicate_picture",
       "value": "草稿中已有相同圖片"
     },
+    {"name": "feedback_resume_neutral", "value": "重新連線"},
+    {"name": "feedback_resume_succeeded", "value": "已重新連線"},
+    {"name": "feedback_resume_failed", "value": "重新連線未成功"},
     {
       "name": "feedback_action_unavailable",
       "value": "當前電腦或任務無法使用此操作"
@@ -2503,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "發送結果待確認"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "停止未能送到那台電腦，任務可能仍在執行"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "請求已過期或已由另一端處理"
     },
     {
       "name": "feedback_send_not_received",
@@ -3291,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "停止共享"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "開啟另一個任務會捨棄目前的草稿和附件。"
     },
     {
       "name": "guest_leave_confirm",

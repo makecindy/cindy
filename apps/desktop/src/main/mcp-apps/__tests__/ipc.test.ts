@@ -596,7 +596,7 @@ describe('MCP App persistence and IPC wiring', () => {
     const rejected = expect(pending).rejects.toThrow('MCP_APP_REQUEST_FAILED');
     await vi.waitFor(() => expect(state.action).toHaveBeenCalledOnce());
     expect(state.action.mock.calls[0].slice(0, 5)).toEqual(['renderer:1', null,
-      expect.objectContaining({ id: 'lookup', config: state.plugin.config }), 'lookup', { scope: 'declared', trigger: '@', query: 'issue' }]);
+      expect.objectContaining({ id: 'lookup', config: state.plugin.config, usageSource: 'automatic' }), 'lookup', { scope: 'declared', trigger: '@', query: 'issue' }]);
     await state.handle!({ sender: { id: 2 } }, null, { op: 'plugin-action-cancel', requestId: 'one' });
     expect(signal!.aborted).toBe(false);
     await state.handle!(event, null, { op: 'plugin-action-cancel', requestId: 'one' });
@@ -642,7 +642,7 @@ describe('MCP App persistence and IPC wiring', () => {
     let stored: Record<string, unknown> = { private: 'keep' };
     configurePluginSettings({ entries: () => [{ instance: 'local__demo', title: 'Demo', settings, assertCurrent() {
       if (!state.plugin) throw new Error('revoked');
-    } }], read: () => stored, write: (_instance, value) => { stored = value; } });
+    } }], readStrict: () => stored, write: (_instance, value) => { stored = value; } });
     const event = { sender: { id: 1, isDestroyed: () => false } };
     const input = { op: 'plugin-settings', instanceId: 'local__demo', operation: 'update', patch: { enabled: false } };
     expect(await state.handle!(event, null, input)).toMatchObject({ section: 'plugins.local__demo', state: { value: { enabled: false } } });

@@ -330,6 +330,31 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     expect(await filenames(launch())).toEqual(expected);
   });
 
+  it.each(['list', 'store', 'digests'])('retires an open nested repository after merging via %s', async (entry) => {
+    const manager = launch();
+    const gitDir = path.join(nested, '.git');
+    const backup = path.join(tmpRoot, 'backup');
+    const key = await resolveMemoryScopeKey(nested);
+    const original = await manager.getStore(key);
+    expect(await original.list()).toHaveLength(1);
+    await fs.rename(gitDir, backup);
+    __clearMemoryScopeKeyCacheForTests();
+    if (entry === 'list') await manager.listScopes();
+    else await manager.getStore(await resolveMemoryScopeKey(nested));
+    expect(await filenames(manager)).toContain('project_nested-only.md');
+    if (entry === 'digests') await expect(manager.resetDigests()).resolves.toEqual({ removedCount: 0 });
+    await expect(original.write(note('stale', 'stalecanary'))).rejects.toMatchObject({ code: 'not-ready' });
+    await fs.rename(backup, gitDir);
+    __clearMemoryScopeKeyCacheForTests();
+    const restored = await resolveMemoryScopeKey(nested);
+    expect(restored).toBe(key);
+    await manager.write(restored, note('fresh', 'freshcanary'));
+    manager.dispose();
+    const reopened = launch();
+    expect(await (await reopened.getStore(restored)).search('freshcanary')).toHaveLength(1);
+    expect(await (await reopened.getStore(repo)).search('freshcanary')).toEqual([]);
+  });
+
   it('allows a merged folder to become an independent repository without reviving the source', async () => {
     const parent = launch();
     await parent.listScopes();

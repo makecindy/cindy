@@ -218,6 +218,7 @@ async function setupCombo(
             p.ledger.allocateFails--;
             throw new Error('[REMOTE_AGENT_UNAVAILABLE] owner busy');
           }
+          if (p.ledger.ownerRuns) return null;
           const assigned = p.ledger.movedTo ?? p.ledger.locations.get(request.sessionId) ?? p.ledger.executorFor;
           p.ledger.locations.set(request.sessionId, assigned);
           const row = { generation: crypto.randomUUID(), deviceId: assigned };
@@ -236,8 +237,8 @@ async function setupCombo(
           p.ledger.slots.delete(request.sessionId);
         },
         async switch() { return {}; },
-        sessionAllowed: (_controller: string, sessionId: string) =>
-          p.ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
+        sessionAllowed: (_controller: string, sessionId: string) => (p.ledger.ownerRuns && deviceId === OWNER_DEVICE)
+          || p.ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
         sessionDelegated: () => false,
         usage() {},
         async delegate() { return false; },
@@ -517,6 +518,29 @@ test('cross-region open, continue, and stop stay strictly on cross-region link w
   assert.equal(h.state.deviceStarterCalls, 0);
 });
 
+test('a group member whose owner assigns no other computer starts and goes on at the owner computer, with no slot to return', async t => {
+  const h = await setupCombo(t);
+  h.p.ledger.ownerRuns = true;
+  let resumeSessionId: string | undefined;
+  for (const text of ['start', 'go on']) {
+    const admission = h.admitShare(SHARE);
+    await h.combo.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal);
+    assert.equal(h.combo.handoff.authorized(SESSION_ID, admission).executorDeviceId, OWNER_DEVICE);
+    const handle = await h.combo.starter.startDeviceAgentSession({
+      deviceId: `share:${SHARE}`,
+      agentKind: 'claude-code',
+      options: { sessionId: SESSION_ID, workingDir: h.workDir, model: MODEL, providerId: PROVIDER_ID, resumeSessionId },
+    });
+    await collectTurn(handle, text);
+    resumeSessionId = handle.id;
+    h.updateSession({ sdkSessionId: resumeSessionId, agentDeviceId: `share:${SHARE}` });
+    await handle.close();
+    h.combo.handoff.leave(SESSION_ID);
+  }
+  assert.deepEqual([h.hostedRuns.get(OWNER_DEVICE)!.sends, h.hostedRuns.get('exec-1')!.sends], [['start', 'go on'], []]);
+  assert.deepEqual([h.p.ledger.allocations.length, h.p.ledger.releases], [1, []]);
+});
+
 test('history or executor mismatch is refused before or during handoff, withdraws leaked slots, and stops mid-turn renewal move', async t => {
   await t.test('native history on local or another share is excluded before any connect', async st => {
     const h = await setupCombo(st);
@@ -531,13 +555,9 @@ test('history or executor mismatch is refused before or during handoff, withdraw
     assert.deepEqual(h.p.wire.connects, []);
   });
 
-  await t.test('history on share whose owner returns a different executor or no record refuses and withdraws slot', async st => {
+  await t.test('history on share whose owner returns a different executor refuses and withdraws slot', async st => {
     const h = await setupCombo(st, { extraExecutors: ['exec-2'] });
     h.updateSession({ sdkSessionId: 'native-exec-1-1', agentDeviceId: `share:${SHARE}` });
-
-    const admissionNoRecord = h.admitShare(SHARE);
-    await assert.rejects(() => h.combo.handoff.handoff(SESSION_ID, admissionNoRecord, () => {}, new AbortController().signal));
-    assert.equal(h.p.ledger.slots.size, 0);
 
     h.p.ledger.locations.set(SESSION_ID, 'exec-1');
     h.p.ledger.movedTo = 'exec-2';

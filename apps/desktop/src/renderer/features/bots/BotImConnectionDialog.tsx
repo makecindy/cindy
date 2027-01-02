@@ -20,38 +20,33 @@ import { Collapse } from '@/components/ui/collapse';
 import { useConfirmDialog, type ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
-import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks';
 import { FeishuReplyRows } from '@/components/settings/FeishuReplySettings';
+import { ImChatSettingsCard } from '@/components/settings/ImChatSettingsSection';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import {
   type BotIMessageConfig,
-  type BotImConnectionGroup,
   type BotImConnectionLane,
   type BotImConnectionListPayload,
   type BotImConnectionView,
-  type BotImGroupActivationMode,
 } from '../../../shared/botImConnection';
 import { useBotTranslation } from './botPronounContext';
 import {
   archiveBotImConnectionLane,
   botImConnectionDiscordChannelsSupported,
   botImConnectionFeishuReplySupported,
-  botImConnectionGroupsSupported,
   botImConnectionLaneArchiveSupported,
   botImConnectionLanesSupported,
   discordChannelAccessSourceFor,
-  listBotImConnectionGroups,
   listBotImConnectionLanes,
   maskBotImContextId,
   removeBotImConnection,
   resetBotImConnectionLane,
-  setBotImConnectionGroupActivation,
   type BotImConnectionApi,
 } from './botImConnectionClient';
 
@@ -228,7 +223,7 @@ export function BotImConnectionDialog({
             onEscapeKeyDown={(event) => {
               if (removing) event.preventDefault();
             }}
-            className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(460px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
+            className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(580px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -284,13 +279,13 @@ export function BotImConnectionDialog({
                   ) : null}
                 </SettingsBlock>
               ) : null}
-              {(connection.channel === 'telegram' || connection.channel === 'imessage') &&
-              connection.botContextId &&
-              botImConnectionGroupsSupported(api) ? (
-                <ConnectionGroups
-                  api={api}
+              {!deviceId && connection.botContextId ? (
+                <ImChatSettingsCard
+                  channel={connection.channel}
+                  companionId={connection.botId}
                   connectionId={connection.id}
-                  botName={botName}
+                  variant="embedded"
+                  confirmLayer="modal-nested"
                   refreshVersion={groupVersion}
                 />
               ) : null}
@@ -361,106 +356,6 @@ export function BotImConnectionDialog({
         />
       ) : null}
     </>
-  );
-}
-
-function ConnectionGroups({
-  api,
-  connectionId,
-  botName,
-  refreshVersion,
-}: {
-  api: BotImConnectionApi | null;
-  connectionId: string;
-  botName: string;
-  refreshVersion: number;
-}) {
-  const { t } = useBotTranslation();
-  const [groups, setGroups] = useState<BotImConnectionGroup[] | null>(null);
-  const [error, setError] = useState<'load' | 'save' | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
-  const latest = useRef(0);
-  const apiRef = useRef(api);
-  apiRef.current = api;
-
-  useEffect(() => {
-    let cancelled = false;
-    setError(null);
-    void listBotImConnectionGroups(apiRef.current, connectionId)
-      .then((payload) => {
-        if (!cancelled) setGroups(payload.groups);
-      })
-      .catch(() => {
-        if (!cancelled) setError('load');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [connectionId, reloadToken, refreshVersion]);
-
-  const setMode = useCallback(
-    (chatId: string, mode: BotImGroupActivationMode) => {
-      const revision = ++latest.current;
-      setGroups((current) =>
-        current ? current.map((g) => (g.chatId === chatId ? { ...g, activation: mode } : g)) : current,
-      );
-      setError(null);
-      void setBotImConnectionGroupActivation(apiRef.current, connectionId, chatId, mode)
-        .then((payload) => {
-          if (revision === latest.current) setGroups(payload.groups);
-        })
-        .catch(() => {
-          if (revision !== latest.current) return;
-          setError('save');
-          void listBotImConnectionGroups(apiRef.current, connectionId)
-            .then((payload) => {
-              if (revision === latest.current) setGroups(payload.groups);
-            })
-            .catch(() => undefined);
-        });
-    },
-    [connectionId],
-  );
-
-  if (groups === null && error !== 'load') return null;
-  if (groups !== null && groups.length === 0 && error === null) return null;
-  return (
-    <SettingsBlock className="flex flex-col gap-2 py-3">
-      <div className="text-12 font-medium text-[var(--text-primary)]">{t('bots.channels.groups.title')}</div>
-      <p className="text-11 leading-[1.5] text-[var(--text-tertiary)]">
-        {t('bots.channels.groups.hint', { name: botName })}
-      </p>
-      {error !== null ? (
-        <p className="flex items-center gap-2 text-12 text-[var(--text-danger)]">
-          <span>{t(error === 'load' ? 'bots.channels.groups.loadFailed' : 'bots.channels.groups.saveFailed')}</span>
-          <button
-            type="button"
-            className="underline-offset-2 hover:underline"
-            onClick={() => setReloadToken((value) => value + 1)}
-          >
-            {t('bots.channels.groups.retry')}
-          </button>
-        </p>
-      ) : null}
-      {(groups ?? []).map((group) => (
-        <div key={group.chatId} className="flex items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-12 text-[var(--text-primary)]">{group.chatName || group.chatId}</div>
-            <div className="text-11 text-[var(--text-tertiary)]">{group.chatId}</div>
-          </div>
-          <SegmentedControl
-            aria-label={`${group.chatName || group.chatId} · ${t('bots.channels.groups.title')}`}
-            value={group.activation}
-            onValueChange={(mode) => setMode(group.chatId, mode)}
-            optionClassName="text-11"
-            options={(['mention', 'always'] as const).map((mode) => ({
-              value: mode,
-              label: t(`bots.channels.groups.mode.${mode}`),
-            }))}
-          />
-        </div>
-      ))}
-    </SettingsBlock>
   );
 }
 

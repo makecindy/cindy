@@ -1,4 +1,6 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 
@@ -14,11 +16,11 @@ import {
   isAcpSignInRequiredStartupError,
   isAcpTransientExecutorStepErrorMessage,
   localizeUnavailableModelGroup,
-  localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import {
   isAutoReviewConfirmUndeliveredNotice,
   isAutoReviewUnavailableNotice,
@@ -322,7 +324,7 @@ export function createTurnRetryNotices(
     )) {
       return imText('chat.errorBanner.pluginLoginRequired', { pluginName: engine.name });
     }
-    return localizeSubscriptionAccountError(
+    return localizeSubscriptionSelectionError(
       message,
       (key, vars) => imText(key, vars),
       getLocale(),
@@ -397,7 +399,8 @@ export function createTurnRetryNotices(
       code === 'MODEL_SELECTION_UNAVAILABLE'
         ? localizeUnavailableModelGroup(message, (key, vars) => imText(key, vars))
         : null;
-    const headline = unavailableGroup
+    const headline = (isCodexModelAccessDeniedMessage(message) ? imText('chat.errorBanner.modelAccessDenied') : null)
+      ?? unavailableGroup
       ?? (code === 'REMOTE_AGENT_OFFLINE' && device
         ? imText('imBot.text.shared.remoteAgent.offlineNamed', { device })
         : code === 'REMOTE_AGENT_ACCESS_DENIED' && device
@@ -432,7 +435,12 @@ export function createTurnRetryNotices(
       : null;
   }
 
-  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions, engine?: SignInEngine): string | null {
+  function terminalErrorNotice(
+    data: unknown,
+    options?: QuotaFailureNoticeOptions,
+    engine?: SignInEngine,
+    fromPersonalIm = false,
+  ): string | null {
     const actionRequired = actionRequiredNotice(data, engine);
     if (actionRequired !== null) return actionRequired;
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
@@ -456,6 +464,11 @@ export function createTurnRetryNotices(
     const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
     if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
     if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return imText('chat.errorBanner.claudeSessionLoginMismatch');
+    if (shouldExplainUnreadableAcpMedia(message, reason)) {
+      return imText(fromPersonalIm || options?.surface === 'personal'
+        ? 'chat.errorBanner.acpUnreadableMediaNewTask'
+        : 'chat.errorBanner.acpUnreadableMedia');
+    }
     if (isAcpTransientExecutorStepErrorMessage(message, reason)) {
       return imText('chat.errorBanner.acpExecutorStepInterrupted');
     }
@@ -488,6 +501,10 @@ export function createTurnRetryNotices(
     return terminalErrorNotice(data, options) ?? terminalErrorRecord(data).message;
   }
 
+  function personalImTerminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+    return terminalErrorNotice(data, options, undefined, true) ?? terminalErrorRecord(data).message;
+  }
+
   return {
     turnRetryNotice,
     overloadRetryNotice,
@@ -500,6 +517,7 @@ export function createTurnRetryNotices(
     remoteAgentFailureNotice,
     terminalErrorNotice,
     terminalErrorText,
+    personalImTerminalErrorText,
     actionRequiredNotice,
   };
 }

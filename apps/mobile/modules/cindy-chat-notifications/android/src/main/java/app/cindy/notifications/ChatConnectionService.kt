@@ -47,7 +47,7 @@ class ChatConnectionService : Service() {
     internal fun configure(value: ChatConnection) {
       state.configure(value)
     }
-    fun clear() { state.clear() }
+    internal fun stop() { state.stop() }
     @Volatile private var appForegrounded: (() -> Unit)? = null
     internal fun onAppForegrounded() { appForegrounded?.invoke() }
     private const val TAG = "ChatConnectionService"
@@ -100,7 +100,7 @@ class ChatConnectionService : Service() {
       if (stopped) return
       refreshRequested?.invoke(false)
       val next = configuration
-      if (next == null) { stopSelf(); return }
+      if (next == null) { state.stopIfStartDelivered(); return }
       if (next != active) {
         if (failedAuthToken != null && failedAuthToken != next.token) failedAuthToken = null
         tasks.configure(next)
@@ -173,6 +173,7 @@ class ChatConnectionService : Service() {
       stopCleanly = { stopSelfCleanly(startId) },
       startRefresh = { handler.removeCallbacks(refresh); handler.post(refresh) },
     )
+    state.onStartDelivered { stopSelfCleanly(startId) }
     return START_NOT_STICKY
   }
   override fun onDestroy() {
@@ -275,22 +276,25 @@ class ChatConnectionService : Service() {
         ws.close(1000, null)
       }
       override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-        if (socket === ws) socket = null
+        releaseSocket(ws)
         reconnect(config, connection)
       }
       override fun onFailure(ws: WebSocket, error: Throwable, response: Response?) {
-        if (socket === ws) socket = null
-        if (response?.code == 401) {
-          failedAuthToken = config.token
-          requestRefresh(true)
-        }
-        reconnect(config, connection)
+        releaseSocket(ws)
+        reconnect(config, connection, unauthorized = response?.code == 401)
       }
     })
   }
-  private fun reconnect(config: ChatConnection, connection: ChatReconnectBackoff.Connection) {
+  private fun releaseSocket(ws: WebSocket) {
+    executeIfActive { if (socket === ws) socket = null }
+  }
+  private fun reconnect(config: ChatConnection, connection: ChatReconnectBackoff.Connection, unauthorized: Boolean = false) {
     backoff.ended(connection)
     if (!current(config)) return
+    if (unauthorized) {
+      failedAuthToken = config.token
+      requestRefresh(true)
+    }
     if (failedAuthToken == config.token) {
       markAuthParked()
       return

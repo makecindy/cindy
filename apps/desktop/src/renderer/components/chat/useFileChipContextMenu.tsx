@@ -1,5 +1,5 @@
 import { shouldShowOpenPathError, type PluginFileOpener } from '../../../shared/openPathResult';
-import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 
 import { lazy, Suspense, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
@@ -36,6 +36,7 @@ import {
   openExternalFileInSidebarFileBrowser,
   openFileInSidebarFileBrowser,
 } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
+import { sidebarTabLimitMessageKey } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import {
   copyRemoteChatFile,
@@ -225,8 +226,8 @@ export function useFileChipContextMenu({
         return;
       }
       await openExternalFileInSidebarFileBrowser(sessionId, abs);
-    } catch {
-      toast.error(t('chat.markdownRenderer.openInSidebarFileBrowserFailed'));
+    } catch (error) {
+      toast.error(t(sidebarTabLimitMessageKey(error) ?? 'chat.markdownRenderer.openInSidebarFileBrowserFailed'));
     }
   }
 
@@ -286,7 +287,7 @@ export function useFileChipContextMenu({
   const canOpenWithDefault =
     sidebarFileBrowserKind === 'file' &&
     !isCindyPackage &&
-    !(remoteOrigin && isDangerousAttachmentName(fileName));
+    !(remoteOrigin && isRemoteFileOpenBlocked(fileName));
   const hasOpenActions =
     canOpenInBrowser || isCindyPackage || canLocateInSidebar || canOpenWithDefault;
   const menu = (

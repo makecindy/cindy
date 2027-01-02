@@ -37,6 +37,12 @@ export function registerStatusBarCard(id: StatusBarCardId, close: () => void): S
   };
 }
 
+const RSB_TERRITORY_SELECTOR = '[data-panel-drag-root="right-tabs"], [data-rsb-territory]';
+
+export function isInRightSidebarTerritory(element: Element | null): boolean {
+  return Boolean(element?.closest(RSB_TERRITORY_SELECTOR));
+}
+
 export function resetStatusBarCardsForTest(): void {
   registrations.clear();
   activeToken = null;

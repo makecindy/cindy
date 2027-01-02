@@ -140,20 +140,28 @@ describe("企业微信授权卡片原样显示命令", () => {
     expect(shownOn(buildWecomTemplateCard(spec, "card"))?.endsWith(`Params\n${text}`)).toBe(true);
   });
 
+  it("only adds a reference when the complete command is sent separately", () => {
+    const spec = { title: "T", body: bodyOf("ls"), buttons, verbatim: { text: "ls", full: "ls" } };
+    const built = buildWecomTemplateCard(spec, "card");
+    expect(built.longBodyMarkdown).toBeUndefined();
+    expect(built.card.main_title?.title).toBe("T");
+  });
+
   it("sends the complete command alongside a card that cannot hold it", () => {
     const full = `echo **${"x".repeat(1000)}** && last`;
     const text = `${full.slice(0, 800)}…\n220 hidden`;
     const spec = { title: "T", body: bodyOf(text), buttons, verbatim: { text, full } };
     const built = buildWecomTemplateCard(spec, "card");
     expect(shownOn(built)?.length).toBeLessThanOrEqual(480);
-    expect(built.longBodyMarkdown).toBe(bodyOf(full));
+    expect(built.longBodyMarkdown).toBe(`[CARD]\n${bodyOf(full)}`);
+    expect(built.card.main_title?.title).toBe("[CARD] T");
     expect(built.verbatimFileText).toBeUndefined();
   });
 
   it("sends the complete command once it outgrows the subtitle", () => {
     const text = "x".repeat(150);
     const spec = { title: "T", body: bodyOf(text), buttons, verbatim: { text, full: text } };
-    expect(buildWecomTemplateCard(spec, "card").longBodyMarkdown).toBe(bodyOf(text));
+    expect(buildWecomTemplateCard(spec, "card").longBodyMarkdown).toBe(`[CARD]\n${bodyOf(text)}`);
   });
 
   it.each([
@@ -163,7 +171,7 @@ describe("企业微信授权卡片原样显示命令", () => {
     const text = `${full.slice(0, 800)}…`;
     const spec = { title: "T", body: bodyOf(text), buttons, verbatim: { text, full } };
     const built = buildWecomTemplateCard(spec, "card");
-    expect(built.longBodyMarkdown).toBe("**Params**");
+    expect(built.longBodyMarkdown).toBe("[CARD]\n**Params**");
     expect(built.verbatimFileText).toBe(full);
   });
 });

@@ -31,7 +31,7 @@ import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
 import { findLiveSecondaryWindowByContents } from './secondaryWindowRegistry.js';
-import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
+import { createGpuCrashTracker, GPU_CRASH_LOOP_WINDOW_MS, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
   flushAttachedClientStorageSafely,
   getActiveAttachedClientData,
@@ -1112,7 +1112,11 @@ export function installQuitHandler(timeoutMs = 2000): void {
       `exitCode=${details.exitCode ?? '?'}` +
       (details.name ? ` name=${details.name}` : '') +
       (details.serviceName ? ` serviceName=${details.serviceName}` : '');
-    if (details.reason === 'clean-exit' || details.reason === 'killed') {
+    const startupGpuKill = process.platform === 'win32' && details.type === 'GPU'
+      && details.reason === 'killed' && details.exitCode === 1
+      && !_isDisposing && !currentMainRendererIsQuitting?.()
+      && process.uptime() * 1000 <= GPU_CRASH_LOOP_WINDOW_MS;
+    if (details.reason === 'clean-exit' || (details.reason === 'killed' && !startupGpuKill)) {
       log.info(desc);
       return;
     }

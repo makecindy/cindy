@@ -1,6 +1,7 @@
 import { Row } from './workspace';
 export const offlinePreviewCount: number;
 export function managementText(locale: string, key: string, values?: Record<string, string | number>): string;
+export function taskErrorTitle(locale: string, reason: string, rawError?: string, waitingForComputer?: boolean): string;
 export interface ManagedDevice {
   section: string;
   rawName: string;
@@ -115,6 +116,7 @@ export class ManagementView {
   schedule(id: string): Promise<ScheduleFields>;
   writeSchedule(id: string, fields: ScheduleFields): Promise<void>;
   scheduleAction(action: string, id: string): Promise<ManageRow[]>;
+  scheduleRowsAfter(rows: ManageRow[], action: string, id: string): ManageRow[];
   plugin(action: string, id: string, confirm: (message: string) => Promise<boolean>): Promise<void>;
   pluginDetail(id: string): Promise<PluginDetailInfo>;
   pluginReadme(pluginId: string): Promise<string>;

@@ -17,6 +17,11 @@ export function useSharedTaskAccess(deviceId: string | undefined, sessionId: str
   const { status, sharedTaskAvailable } = useDeviceLinkSharedTaskState(deviceId);
   useFocusEffect(useCallback(() => {
     const peer = deviceId ? parseSharedTaskPeer(deviceId) : null;
+    if (!appActive || !deviceId || peer?.role !== 'host' || revokedDevicesStore.has(deviceId)) return;
+    void api.retryHost?.(peer.sharedTaskId);
+  }, [api, appActive, deviceId, sessionId]));
+  useFocusEffect(useCallback(() => {
+    const peer = deviceId ? parseSharedTaskPeer(deviceId) : null;
     if (!appActive || status !== 'online' || sharedTaskAvailable !== true
         || !deviceId || peer?.role !== 'host' || revokedDevicesStore.has(deviceId)) return;
     const owner = getMobileAuthOwner();

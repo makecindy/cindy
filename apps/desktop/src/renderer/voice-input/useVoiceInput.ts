@@ -87,6 +87,7 @@ import {
   type EditorTextRange,
 } from './editorRangeMapping';
 import { mapTextTargetWatchRange } from './textTargetDictionaryWatch';
+import { useUnsentWork } from '@/lib/unsentWork';
 import { getVoiceInputErrorMessageKey, VOICE_INPUT_ERROR_CODE_KEYS } from './overlayErrors';
 import {
   hasArmedDetachedVoiceDraft,
@@ -2065,6 +2066,9 @@ export function useVoiceInput(
         case 'codex-realtime-unsupported':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');
           break;
+        case 'local-asr-model-unavailable':
+          readinessError = t('voiceInputOverlay.localModelUnavailable');
+          break;
       }
       const authErrorReason = guards.readiness.authErrorReason;
       if (guards.readiness.auth === 'codex' && authErrorReason && isCodexSessionExpiredError(authErrorReason)) {
@@ -2606,6 +2610,9 @@ export function useVoiceInput(
     voiceInputSettings.refinementEnabled,
   ]);
 
+  const isBusy = state === 'listening' || state === 'submitting' || state === 'refining';
+  useUnsentWork('dictation', isBusy);
+
   return {
     state,
     draftText,
@@ -2615,7 +2622,7 @@ export function useVoiceInput(
     canRetryRecognition,
     isListening: state === 'listening',
     isCaptureReady: state === 'listening' && captureReady,
-    isBusy: state === 'listening' || state === 'submitting' || state === 'refining',
+    isBusy,
     speakerFiltered,
     canUndoRefinement,
     undoRefinement,

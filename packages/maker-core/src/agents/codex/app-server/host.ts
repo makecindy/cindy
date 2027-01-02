@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
-import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
+import type { CodexCommandGateBinding, CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
 import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
 import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
 import type { CodexResponseTiming } from './response-timing.js';
@@ -233,6 +233,8 @@ export interface AppServerHostOptions {
   codexOpenAiWebSocketsEnabled?: boolean;
   codexSubagentRoutingProfile?: CodexSubagentRoutingProfile;
   onRetired?: () => void | Promise<void>;
+  onProcessExitConfirmed?: () => void;
+  commandGate?: Pick<CodexCommandGateBinding, 'commandStarted' | 'commandEnded'>;
 }
 
 interface BufferedNotification {
@@ -285,6 +287,7 @@ export class AppServerHost {
   >();
   private readonly threadHandlerWaiters = new Map<string, Set<() => void>>();
   private readonly mcpToolAvailability = new Map<string, Promise<boolean>>();
+  private readonly mcpToolProbes = new Set<AbortController>();
   private readonly buffered = new Map<string, BufferedNotification[]>();
   private readonly bufferedTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private replayingDescendantLineage = false;
@@ -344,15 +347,28 @@ export class AppServerHost {
     toolName: string,
     opts: { timeoutMs?: number; pollIntervalMs?: number } = {},
   ): Promise<boolean> {
+    if (this.shuttingDown || this.retired) return Promise.resolve(false);
     const key = `${serverName}\0${toolName}`;
     const cached = this.mcpToolAvailability.get(key);
     if (cached) return cached;
-    const probe = this.probeMcpTool(
-      serverName,
-      toolName,
-      opts.timeoutMs ?? this.opts.codexBrowserUseStartupTimeoutMs ?? 10_000,
-      opts.pollIntervalMs ?? 100,
-    );
+    const controller = new AbortController();
+    this.mcpToolProbes.add(controller);
+    const { signal } = controller;
+    const probe = new Promise<boolean>((resolve) => {
+      const cancel = () => resolve(false);
+      signal.addEventListener('abort', cancel, { once: true });
+      void Promise.resolve().then(() => this.probeMcpTool(
+        serverName,
+        toolName,
+        opts.timeoutMs ?? this.opts.codexBrowserUseStartupTimeoutMs ?? 10_000,
+        opts.pollIntervalMs ?? 100,
+        signal,
+      )).then((available) => {
+        signal.removeEventListener('abort', cancel);
+        this.mcpToolProbes.delete(controller);
+        resolve(!signal.aborted && available);
+      });
+    });
     this.mcpToolAvailability.set(key, probe);
     void probe.then((available) => {
       if (!available && this.mcpToolAvailability.get(key) === probe) {
@@ -367,31 +383,44 @@ export class AppServerHost {
     toolName: string,
     timeoutMs: number,
     pollIntervalMs: number,
+    signal: AbortSignal,
   ): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     try {
-      while (!this.shuttingDown && Date.now() < deadline) {
+      while (!signal.aborted && Date.now() < deadline) {
+        const seen = new Set<string>();
         let cursor: string | null = null;
-        do {
+        for (;;) {
           const remaining = deadline - Date.now();
           if (remaining <= 0) return false;
           const response: CodexMcpServerStatusListResponse =
             await this.request<CodexMcpServerStatusListResponse>(
               Method.McpServerStatusList,
               { cursor, limit: 100, detail: 'toolsAndAuthOnly', threadId: null },
-              { timeoutMs: remaining },
+              { timeoutMs: remaining, beforeDispatch: () => signal.throwIfAborted() },
             );
+          if (signal.aborted) return false;
           const server = response.data.find((entry) => entry.name === serverName);
-          if (server && Object.hasOwn(server.tools, toolName)) return true;
-          cursor = response.nextCursor;
-        } while (cursor !== null);
+          if (server?.tools && Object.hasOwn(server.tools, toolName)) return true;
+          const next = response.nextCursor;
+          if (typeof next !== 'string' || next.length === 0 || seen.has(next)) break;
+          seen.add(next);
+          cursor = next;
+        }
         const remaining = deadline - Date.now();
         if (remaining <= 0) return false;
         await new Promise<void>((resolve) => {
-          setTimeout(resolve, Math.min(pollIntervalMs, remaining));
+          const wake = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, Math.min(pollIntervalMs, remaining));
+          signal.addEventListener('abort', wake, { once: true });
         });
       }
     } catch (error) {
+      if (signal.aborted) return false;
       this.logger.warn('MCP tool readiness probe failed', {
         serverName,
         toolName,
@@ -553,6 +582,14 @@ export class AppServerHost {
     }
   }
 
+  private reportCommandProgress(method: string, params: unknown): void {
+    if (!this.opts.commandGate || (method !== 'item/started' && method !== 'item/completed')) return;
+    const item = (params as { item?: { type?: unknown; id?: unknown } } | null)?.item;
+    if (item?.type !== 'commandExecution' || typeof item.id !== 'string') return;
+    if (method === 'item/started') this.opts.commandGate.commandStarted(item.id);
+    else this.opts.commandGate.commandEnded(item.id);
+  }
+
   private async bootstrap(
     capabilities?: InitializeCapabilities,
     nativeAttempt = 0,
@@ -566,6 +603,11 @@ export class AppServerHost {
       logger: this.opts.logger,
       onTransportError: (err) => {
         if (!client.nativeSqliteInitializationFailed()) this.handleTransportError(err);
+      },
+      onExitConfirmed: () => {
+        if (this.client === client && this.retired) {
+          this.opts.onProcessExitConfirmed?.();
+        }
       },
       onResponseTiming: (timing) => {
         if (this.client === client) this.routeNotification(RESPONSE_TIMING_METHOD, timing);
@@ -599,6 +641,7 @@ export class AppServerHost {
     for (const method of SUBSCRIBED_METHODS) {
       client.onNotification(method, (params) => {
         if (extractThreadId(method, params)) this.writerCandidates.add(client);
+        this.reportCommandProgress(method, params);
         this.routeNotification(method, params);
       });
     }
@@ -1119,6 +1162,8 @@ export class AppServerHost {
       this.shutdownPromise = shutdownPromise;
       this.startPromise = null;
       this.mcpToolAvailability.clear();
+      for (const probe of this.mcpToolProbes) probe.abort();
+      this.mcpToolProbes.clear();
       this.subscribers.clear();
       for (const current of this.threadResumeOwners.values()) {
         for (let claim: ThreadResumeClaim | undefined = current; claim; claim = claim.previous) {
@@ -1732,6 +1777,7 @@ export class AppServerHost {
 
   private handleOversizedNotification(notification: OversizedNotification): boolean {
     const { method, threadId, turnId, itemId, itemType, itemStatus, turn } = notification;
+    this.reportCommandProgress(method, { item: { type: itemType, id: itemId } });
     switch (method) {
       case 'turn/completed': {
         const status = turn?.status;

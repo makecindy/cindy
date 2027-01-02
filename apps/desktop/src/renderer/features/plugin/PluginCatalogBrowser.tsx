@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Spinner } from '@/components/ui/spinner';
 import { extractIpcError } from '@/utils/ipcError';
-import { DEFAULT_PLUGIN_MARKET_SORT, type PluginMarketCounts, type PluginMarketItem, type PluginMarketMetric, type PluginMarketPage, type PluginMarketQuery } from '../../../shared/pluginMarket';
+import type { PluginMarketCounts, PluginMarketItem, PluginMarketMetric, PluginMarketPage, PluginMarketQuery } from '../../../shared/pluginMarket';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { marketItemMatchesInstalledGhost, simulatorMigrationCounterpart, type PluginCatalogFilter } from './lib/pluginMarketPresentation';
 import { CatalogSectionHeader, CatalogSourceTabs } from './PluginManagementLayout';
@@ -123,7 +123,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const samePartition = previousCache.partitionKey === partitionKey;
   const sortSelection = (samePartition ? previousCache.sortSelection : undefined) ?? { sort: null };
   const userSelectedSort = sortSelection.sort;
-  const firstPageSort = searching || scope === 'custom' ? undefined : userSelectedSort ?? DEFAULT_PLUGIN_MARKET_SORT;
+  const firstPageSort = searching || scope === 'custom' ? undefined : userSelectedSort ?? 'trending';
   const searchWithServer = searching && scope !== 'custom';
   const keyFor = useCallback((source: string, order = userSelectedSort, term = search) =>
     pluginBrowserKey(ownerKey, catalogKey, term, source, order), [ownerKey, catalogKey, search, userSelectedSort]);
@@ -886,7 +886,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     </div>
   </section>;
   return <>
-    {renderPublicPreview?.(variants.get(keyFor('public', userSelectedSort, ''))?.pages.get(0) ?? [])}
+    {renderPublicPreview?.(variants.get(keyFor('all', userSelectedSort, ''))?.pages.get(0) ?? [])}
     {catalogView}
   </>;
 }

@@ -1,10 +1,12 @@
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { remoteTargetUnavailableMessage, type HostRemoteTargetKind } from '../../../desktop/src/shared/hostRemoteTargets.js';
-import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import { isScopedPeer } from '@cindy/device-link';
+import { isProviderShareAgentDeviceId, isRemoteAgentDeviceSource } from '../../../desktop/src/shared/providerShare.js';
 
 export const REMOTE_EXECUTION_UNSUPPORTED = 'Host does not yet support remote execution';
 
 export interface RemoteTargetFacts {
+  agentKind?: unknown;
   remoteHostId?: unknown;
   agentDeviceId?: unknown;
 }
@@ -24,7 +26,9 @@ export function assertCreateRemoteTargetSupported(input: unknown): void {
   const facts = input as RemoteTargetFacts;
   const kind = remoteTargetKindOf(facts);
   if (!kind) return;
-  throwRemoteTargetUnavailable(kind, kind === 'ssh'
-    ? 'Remote SSH tasks are not yet supported in Host client mode'
-    : REMOTE_EXECUTION_UNSUPPORTED);
+  if (kind === 'ssh') throwRemoteTargetUnavailable(kind, 'Remote SSH tasks are not yet supported in Host client mode');
+  if (facts.agentKind === 'acp') throwRemoteTargetUnavailable(kind, 'Plugin engines cannot run on another computer from this Host');
+  const id = facts.agentDeviceId;
+  if (typeof id !== 'string' || isScopedPeer(id) || !isRemoteAgentDeviceSource(id))
+    throwIpcError('INVALID_PARAMS', 'agentDeviceId must be a computer or a shared provider');
 }
