@@ -7,6 +7,8 @@ import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { projectOrcaLeadInboxSignals } from '@/session/offlineInboxSignals';
+import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { goalStartId } from '@/session/sessionStarting';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
@@ -9634,6 +9636,84 @@ describe('offline waiting hold release on interaction settlement', () => {
     remoteSessionStore.setPendingInteractions('worker-activity', [], { deviceId: 'dev-1' });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-flag')).toEqual({ asking: true });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-activity')).toEqual({ asking: true });
+  });
+
+  it('releases interaction-only worker offline asking when an authoritative snapshot only keeps a permission request, while regular tasks stay waiting', () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-q1' } };
+    const permission = { request: { kind: 'permission', requestId: 'req-p1' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-mixed', { orcaRole: 'lead' }),
+      session('worker-mixed', { orcaRole: 'worker', orcaLeadSessionId: 'lead-mixed' }),
+      session('task-mixed'),
+    ]);
+    remoteSessionStore.setPendingInteractions('worker-mixed', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('task-mixed', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mixed')).toEqual({ asking: true });
+    expect(projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    ).get('lead-mixed')).toEqual({ waiting: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('task-mixed')).toEqual({ waiting: true });
+
+    remoteSessionStore.setPendingInteractions('worker-mixed', [permission], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('task-mixed', [permission], { deviceId: 'dev-1' });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mixed')).toBeUndefined();
+    expect(projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    ).get('lead-mixed')).toBeUndefined();
+    expect(projectOrcaQuestionRows(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore,
+      undefined,
+      true,
+    ).pendingCounts.get('lead-mixed')).toBeUndefined();
+    expect(remoteSessionStore.getPendingInteractions('worker-mixed', 'dev-1')).toEqual([permission]);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('task-mixed')).toEqual({ waiting: true });
+    expect(remoteSessionStore.getPendingInteractions('task-mixed', 'dev-1')).toEqual([permission]);
+  });
+
+  it('releases interaction-only worker offline asking when its question is dismissed while a permission request remains', () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-q2' } };
+    const permission = { request: { kind: 'permission', requestId: 'req-p2' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-dismiss', { orcaRole: 'lead' }),
+      session('worker-dismiss', { orcaRole: 'worker', orcaLeadSessionId: 'lead-dismiss' }),
+    ]);
+    remoteSessionStore.setPendingInteractions('worker-dismiss', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-dismiss')).toEqual({ asking: true });
+    expect(projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    ).get('lead-dismiss')).toEqual({ waiting: true });
+
+    remoteSessionStore.setPendingInteractions('worker-dismiss', [question, permission], { deviceId: 'dev-1' });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-dismiss')).toEqual({ asking: true });
+    expect(projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    ).get('lead-dismiss')).toEqual({ waiting: true });
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 'worker-dismiss', requestId: 'req-q2', reason: 'resolved',
+    });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-dismiss')).toBeUndefined();
+    expect(projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    ).get('lead-dismiss')).toBeUndefined();
+    expect(projectOrcaQuestionRows(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore,
+      undefined,
+      true,
+    ).pendingCounts.get('lead-dismiss')).toBeUndefined();
+    expect(remoteSessionStore.getPendingInteractions('worker-dismiss', 'dev-1')).toEqual([permission]);
   });
 });
 

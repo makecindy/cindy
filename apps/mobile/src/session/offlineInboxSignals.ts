@@ -182,18 +182,37 @@ export function createOfflineInboxSignalHold() {
       return visibleChanged;
     },
     release,
-    releaseInteractionWaiting(sessionId: string): boolean {
+    releaseInteractionWaiting(
+      sessionId: string,
+      remaining?: { readonly hasAny: boolean; readonly hasQuestion: boolean },
+    ): boolean {
       const current = held.get(sessionId);
-      if (!current || !current.interactionWaitingOnly || (!current.signals.waiting && !current.signals.asking)) {
+      if (!current || !current.interactionWaitingOnly) {
+        return false;
+      }
+      const clearWaiting = Boolean(current.signals.waiting) && !(remaining?.hasAny ?? false);
+      const clearAsking = Boolean(current.signals.asking) && !(remaining?.hasQuestion ?? false);
+      if (!clearWaiting && !clearAsking) {
         return false;
       }
       const next: Partial<Record<InboxSignalFlag, boolean>> = {};
       for (const flag of INBOX_SIGNAL_FLAGS) {
-        if (current.signals[flag] && flag !== 'waiting' && flag !== 'asking') next[flag] = true;
+        if (!current.signals[flag]) continue;
+        if (flag === 'waiting' && clearWaiting) continue;
+        if (flag === 'asking' && clearAsking) continue;
+        next[flag] = true;
       }
+      const stillWaiting = Boolean(next.waiting || next.asking);
       const signals = presentSignals(next, current.signals.turnInboxPolicy);
-      if (signals) held.set(sessionId, { deviceId: current.deviceId, signals, interactionWaitingOnly: false });
-      else held.delete(sessionId);
+      if (signals) {
+        held.set(sessionId, {
+          deviceId: current.deviceId,
+          signals,
+          interactionWaitingOnly: stillWaiting ? current.interactionWaitingOnly : false,
+        });
+      } else {
+        held.delete(sessionId);
+      }
       index = null;
       return true;
     },

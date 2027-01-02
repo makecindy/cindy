@@ -1530,8 +1530,14 @@ function releaseInboxSignals(sessionId: string): boolean {
   return released;
 }
 
-function releaseInboxWaitingSignals(sessionId: string): boolean {
-  const released = offlineInboxHold.releaseInteractionWaiting(sessionId);
+function releaseInboxWaitingSignals(
+  sessionId: string,
+  remaining: readonly PendingInteraction[],
+): boolean {
+  const released = offlineInboxHold.releaseInteractionWaiting(sessionId, {
+    hasAny: remaining.length > 0,
+    hasQuestion: remaining.some((item) => item.request.kind === 'ask_user_question'),
+  });
   if (released) bumpHomeStatusVersion();
   return released;
 }
@@ -6266,8 +6272,8 @@ export const remoteSessionStore = {
       : false;
     const authorityChanged = !pendingInteractionsAuthoritative.has(sessionId);
     pendingInteractionsAuthoritative.add(sessionId);
+    releaseInboxWaitingSignals(sessionId, next);
     if (next.length === 0) {
-      releaseInboxWaitingSignals(sessionId);
       sessionMessageLifecycle.retryPendingReclaim(sessionId);
     }
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
@@ -7046,8 +7052,7 @@ export const remoteSessionStore = {
           (item) => item.request.requestId !== requestId,
         );
         const waitingReleased = pendingInteractionsAuthoritative.has(sessionId)
-          && remainingAfterDismiss.length === 0
-          && releaseInboxWaitingSignals(sessionId);
+          && releaseInboxWaitingSignals(sessionId, remainingAfterDismiss);
         this.dismissInteraction(sessionId, requestId);
         if ((messageChanged || waitingReleased) && !pendingItem) emit();
       }
