@@ -1595,7 +1595,17 @@ export function createInputQueue(deps) {
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
-      closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      async closeRuntime(id, options) {
+        assertCurrent();
+        const stopSideChat = options?.stopSideChat;
+        if (stopSideChat && executor.isRunning(id)) {
+          await stop(id, undefined, undefined, stopSideChat, key => coordinatorDeps.abortSession(key, stopSideChat));
+          stopSideChat();
+          assertCurrent();
+          if (executor.isRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Session is busy');
+        }
+        return executor.closeRuntime(id);
+      },
       archiveWorkerRuntime(id, origin, assertAuthority) {
         return stop(id, undefined, undefined, assertAuthority, sessionId => {
           autoResume.resetForExplicitStop(sessionId);

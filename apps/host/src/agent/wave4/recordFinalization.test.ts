@@ -13,8 +13,9 @@ import { createRecordFinalization, type RecordFinalizationSources } from './reco
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../../desktop/src/main/logger.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -416,4 +417,602 @@ test('tasks removed with their companion are finished one by one, and one failur
   await assert.rejects(finish([{ id: 'unused', status: 'deleted' }], true, () => { throw new Error('account changed'); }), /account changed/);
   assert.deepEqual(done, []);
   assert.ok(fs.existsSync(kept));
+});
+
+async function worktreeFixture(t: TestContext) {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: f.ownerId, transitionId: 'record-test', updatedAt: Date.now(),
+  }));
+  const running = new Set<string>();
+  const sources: RecordFinalizationSources = {
+    busy: id => running.has(id), current: f.ports.current, worktrees: createHostWorktreeLifecycle(f.profile),
+    shared: { withSessionDeletion: (_caller, _id, remove) => remove(() => {}) },
+    orca: { endTeam: async () => ({ ok: true, endedWorkers: 0 }) as never },
+    async closeRuntime(id) { running.delete(id); },
+    publish: f.hub.publish, markManuallyRenamed() {}, pinned() {}, async drainHistories() {},
+    async clearAttention() {}, async softDelete(_id, check) { check(); },
+  };
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
+    '-c', 'core.safecrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: f.root, stdio: 'pipe' });
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(f.root, 'base.txt'), 'original');
+  git('add', 'base.txt');
+  git('commit', '-m', 'fixture');
+  async function checkout(id: string, register = true) {
+    const directory = path.join(f.root, '.cindy-worktrees', id);
+    git('worktree', 'add', '-b', 'cindy/' + id, directory, 'main');
+    fs.writeFileSync(path.join(directory, 'base.txt'), 'edited in ' + id);
+    f.raw.prepare('UPDATE sessions SET working_dir=?, worktree_path=? WHERE id=?').run(directory, directory, id);
+    if (register) await registerWorktree(id, { sessionId: id, generation: 'first-' + id, name: id, baseRepo: f.root, path: directory,
+      sourceBranch: 'main', branch: 'cindy/' + id, createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: f.ownerId } },
+    undefined, { syncDb: false });
+    return directory;
+  }
+  const open = createRecordFinalization(sources);
+  return { ...f, running, sources, git, checkout, registry: path.join(f.profile, 'worktrees.json'),
+    patch: (id: string, changes: Record<string, unknown>) => f.attach(key, open)(id, changes),
+    archiveProject: (action: 'archive' | 'archiveOnRemoval', sessionId: string) =>
+      f.attach('local-db:sessions:project-archive', open)({ directory: f.root, operation: 'apply', action, sessionId }),
+    sideChat(directory: string, promoted: 0 | 1) {
+      f.raw.prepare("UPDATE sessions SET source='side-chat',side_chat_promoted=?,parent_session_id='s',working_dir=? WHERE id='plain'").run(promoted, directory);
+    },
+    task: (id: string) => ({ ...f.cold(db => db.prepare('SELECT status, side_chat_close_pending AS pending FROM sessions WHERE id=?').get(id)) }),
+    file: (directory: string) => fs.readFileSync(path.join(directory, 'base.txt'), 'utf8') };
+}
+
+const closeSideChat = { status: 'archived', archiveSideChatParentId: 's' };
+
+const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'record-finalization-log-'));
+after(() => fs.rmSync(logDir, { recursive: true, force: true }));
+
+test('archiving a project skips recycling for tasks without a worktree registration', async t => {
+  initLogger({ isDev: false, level: 'warn', logDir });
+  flushMainLogSync({ enterSyncMode: true });
+  const leftBehind = () => fs.readFileSync(getCurrentMainLogPath(), 'utf8').split('unregistered task worktree left in place').length - 1;
+  for (const action of ['archive', 'archiveOnRemoval'] as const) for (const remains of [false, true]) {
+    await t.test(`${action}, directory ${remains ? 'left behind' : 'removed'}`, async child => {
+      const f = await worktreeFixture(child);
+      const directory = await f.checkout('plain', false);
+      if (!remains) f.git('worktree', 'remove', '--force', directory);
+      const logged = leftBehind();
+      assert.equal(await f.archiveProject(action, 'plain'), 'updated');
+      assert.deepEqual(f.task('plain'), { status: 'archived', pending: 0 });
+      assert.equal(fs.existsSync(directory), remains);
+      if (remains) assert.equal(f.file(directory), 'edited in plain');
+      assert.equal(await readRecycleRecord(directory), null);
+      assert.equal(leftBehind() - logged, remains ? 1 : 0);
+    });
+  }
+});
+
+test('closing a promoted side chat leaves the worktree registered to its parent alone', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('s');
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  const registry = fs.readFileSync(f.registry, 'utf8');
+  await f.patch('plain', closeSideChat);
+  assert.equal(f.running.has('plain'), false);
+  assert.deepEqual(f.task('plain'), { status: 'archived', pending: 0 });
+  assert.deepEqual(f.task('s'), { status: 'active', pending: 0 });
+  assert.equal(f.file(directory), 'edited in s');
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), registry);
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+test('deleting a task also deletes a side chat that shares its worktree', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('s');
+  f.sideChat(directory, 0);
+  await f.patch('s', { status: 'deleted' });
+  assert.equal(f.task('s').status, 'deleted');
+  assert.equal(f.task('plain').status, 'deleted');
+  assert.equal(getForRead('s'), null);
+});
+
+test('failed worktree reads log only controlled registry diagnostics', async t => {
+  initLogger({ isDev: false, level: 'warn', logDir });
+  flushMainLogSync({ enterSyncMode: true });
+  const f = await worktreeFixture(t);
+  const log = () => fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+  for (const [stage, code, content] of [
+    ['type', 'NOT_FILE', null], ['parse', 'INVALID_JSON', 'private-fixture-text'], ['validate', 'INVALID_REGISTRY', '{}'],
+  ] as const) {
+    if (content === null) fs.mkdirSync(f.registry);
+    else fs.writeFileSync(f.registry, content);
+    const before = log().length;
+    await assert.rejects(f.patch('plain', { status: 'archived' }), /PRECONDITION_FAILED.*Worktree registrations are unavailable/);
+    flushMainLogSync({ enterSyncMode: true });
+    const lines = log().slice(before).split('\n').filter(line => line.includes('worktree registry read failed'));
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].includes(stage) && lines[0].includes(code));
+    assert.doesNotMatch(lines[0], /record-effects-|worktrees.json|private-fixture-text|SyntaxError|Unexpected token|invalid worktree registry/i);
+    if (content === null) fs.rmdirSync(f.registry);
+    else fs.unlinkSync(f.registry);
+    assert.equal(f.task('plain').status, 'active');
+  }
+});
+
+test('distinguishes missing registrations from damaged or transferring registrations', async t => {
+  const states: Record<string, (file: string, entry: Record<string, unknown>) => void> = {
+    missing() {},
+    'valid empty table': file => fs.writeFileSync(file, '{"worktrees":{}}'),
+    'missing table': file => fs.writeFileSync(file, '{}'),
+    'misspelled table': (file, entry) => fs.writeFileSync(file, JSON.stringify({ worktree: { plain: entry } })),
+    'invalid backup alone': file => fs.writeFileSync(file + '.bak', '{}'),
+    'valid backup during transfer': (file, entry) => fs.writeFileSync(file + '.bak', JSON.stringify({
+      worktrees: { plain: { ...entry, pendingSessionTransfer: { sessionId: 'other', delegationId: 'd', requestingBotId: 'b' } } },
+    })),
+    unreadable: file => fs.mkdirSync(file),
+    truncated: (file, entry) => fs.writeFileSync(file, JSON.stringify({ worktrees: { plain: entry } }).slice(0, 60)),
+    empty: file => fs.writeFileSync(file, ''),
+    'not a registry': file => fs.writeFileSync(file, JSON.stringify({ worktrees: [] })),
+    'null entry': file => fs.writeFileSync(file, JSON.stringify({ worktrees: { plain: null } })),
+    'entry without a path': file => fs.writeFileSync(file, JSON.stringify({ worktrees: { plain: { sessionId: 'plain' } } })),
+    'entry under another key': (file, entry) => fs.writeFileSync(file, JSON.stringify({ worktrees: { other: entry } })),
+    'transfer to this task': (file, entry) => fs.writeFileSync(file, JSON.stringify({ worktrees: { other: { ...entry, sessionId: 'other',
+      pendingSessionTransfer: { sessionId: 'plain', delegationId: 'd', requestingBotId: 'b' } } } })),
+    'damaged transfer to this task': (file, entry) => fs.writeFileSync(file, JSON.stringify({ worktrees: { plain: entry,
+      other: { pendingSessionTransfer: { sessionId: 'plain' } } } })),
+  };
+  for (const [name, damage] of Object.entries(states)) await t.test(name, async child => {
+    const f = await worktreeFixture(child);
+    const directory = await f.checkout('plain');
+    const entry = getForRead('plain')!;
+    fs.rmSync(f.registry);
+    damage(f.registry, { ...entry });
+    const absent = name === 'missing' || name === 'valid empty table';
+    if (absent) await f.patch('plain', { status: 'archived' });
+    else await assert.rejects(f.archiveProject('archive', 'plain'), /PRECONDITION_FAILED.*Worktree registration/);
+    assert.deepEqual(f.task('plain'), { status: absent ? 'archived' : 'active', pending: 0 });
+    if (name.includes('backup')) assert.equal(fs.existsSync(f.registry), false);
+    assert.equal(f.file(directory), 'edited in plain');
+    assert.equal(await readRecycleRecord(directory), null);
+  });
+});
+
+test('closing a running side chat stops it before archiving and then recycles its own worktree', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  const stops: unknown[] = [];
+  f.sources.closeRuntime = async id => {
+    if (f.running.delete(id)) stops.push({ ...f.task(id), file: f.file(directory), journal: await readRecycleRecord(directory) });
+  };
+  await f.patch('plain', closeSideChat);
+  assert.deepEqual(stops, [{ status: 'active', pending: 0, file: 'edited in plain', journal: null }]);
+  assert.deepEqual(f.task('plain'), { status: 'archived', pending: 0 });
+  assert.equal(fs.existsSync(directory), false);
+  assert.equal(getForRead('plain'), null);
+  assert.equal((await readRecycleRecord(directory))?.phase, 'removed');
+});
+
+test('a side chat that cannot be stopped stays active and can be closed again', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  const stops: string[] = [];
+  const close = f.sources.closeRuntime;
+  const untouched = async () => {
+    assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+    assert.equal(f.file(directory), 'edited in plain');
+    assert.equal(getForRead('plain')?.generation, 'first-plain');
+    assert.equal(await readRecycleRecord(directory), null);
+  };
+  f.sources.closeRuntime = async id => { stops.push(id); throw new Error('stop failed'); };
+  await assert.rejects(f.patch('plain', closeSideChat), /stop failed/);
+  await untouched();
+  f.sources.closeRuntime = async id => { stops.push(id); };
+  await assert.rejects(f.patch('plain', closeSideChat), /Session is busy/);
+  await untouched();
+  assert.equal(stops.length, 2);
+  for (const changes of [{ status: 'archived' }, { status: 'deleted', deleteTarget: 'task' },
+    { status: 'archived', archiveSideChatParentId: 'unused' }, { ...closeSideChat, title: 'renamed' }]) {
+    await assert.rejects(f.patch('plain', changes), /Session is busy/);
+    await untouched();
+  }
+  assert.equal(stops.length, 2);
+  f.sources.closeRuntime = close;
+  await f.patch('plain', closeSideChat);
+  assert.deepEqual(f.task('plain'), { status: 'archived', pending: 0 });
+  assert.equal(fs.existsSync(directory), false);
+});
+
+test('a running side chat is not stopped when its registration cannot be verified', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const entry = getForRead('plain')!;
+  const other = { ...entry, sessionId: 'other' };
+  const transfer = { sessionId: 'plain', delegationId: 'd', requestingBotId: 'b' };
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  const stops: string[] = [];
+  f.sources.closeRuntime = async id => { stops.push(id); f.running.delete(id); };
+  for (const [name, worktrees] of Object.entries({
+    'missing table': undefined,
+    'wrong key': { plain: other },
+    'wrong owner': { plain: { ...entry, ownerStamp: { dataOwnerId: 'other' } } },
+    'wrong path': { plain: { ...entry, path: directory + '-other' } },
+    'missing generation': { plain: { ...entry, generation: undefined } },
+    'another registration': { plain: entry, other },
+    'transferring away': { plain: { ...entry, pendingSessionTransfer: { ...transfer, sessionId: 'other' } } },
+    'receiving a transfer': { other: { ...other, pendingSessionTransfer: transfer } },
+    'receiving with an existing registration': { plain: entry, other: { ...other, path: directory + '-other', pendingSessionTransfer: transfer } },
+  })) {
+    const original = JSON.stringify({ worktrees });
+    fs.writeFileSync(f.registry, original);
+    await assert.rejects(f.patch('plain', closeSideChat), /PRECONDITION_FAILED/, name);
+    assert.deepEqual(stops, [], name);
+    assert.equal(f.running.has('plain'), true);
+    assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+    assert.equal(fs.readFileSync(f.registry, 'utf8'), original);
+    assert.equal(f.file(directory), 'edited in plain');
+    assert.equal(await readRecycleRecord(directory), null);
+  }
+});
+
+test('a transfer started during stop blocks the subsequent side chat archive', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const entry = getForRead('plain')!;
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  f.sources.closeRuntime = async id => {
+    f.running.delete(id);
+    fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { plain: { ...entry,
+      pendingSessionTransfer: { sessionId: 'other', delegationId: 'd', requestingBotId: 'b' } } } }));
+  };
+  await assert.rejects(f.patch('plain', closeSideChat), /Worktree registration is changing/);
+  assert.equal(f.running.has('plain'), false);
+  assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+  assert.equal(f.file(directory), 'edited in plain');
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+test('a side chat whose generation is replaced during stop is not archived or recycled', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const entry = getForRead('plain')!;
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  const replaced = JSON.stringify({ worktrees: { plain: { ...entry, generation: 'second-plain' } } });
+  f.sources.closeRuntime = async id => {
+    f.running.delete(id);
+    fs.writeFileSync(f.registry, replaced);
+    fs.writeFileSync(path.join(directory, 'base.txt'), 'edited in second generation');
+  };
+  await assert.rejects(f.patch('plain', closeSideChat), /PRECONDITION_FAILED.*Worktree registration changed/);
+  assert.equal(f.running.has('plain'), false);
+  assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), replaced);
+  assert.equal(f.file(directory), 'edited in second generation');
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+test('a side chat whose directory is replaced during stop is not archived or recycled', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const original = fs.readFileSync(f.registry, 'utf8');
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  const moved = directory + '-retired';
+  f.sources.closeRuntime = async id => {
+    if (!f.running.delete(id)) return;
+    fs.renameSync(directory, moved);
+    fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(directory, 'base.txt'), 'replacement directory');
+  };
+  await assert.rejects(f.patch('plain', closeSideChat), /PRECONDITION_FAILED.*Worktree directory changed/);
+  assert.equal(f.running.has('plain'), false);
+  assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), original);
+  assert.equal(f.file(directory), 'replacement directory');
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+test('a side chat registered during stop is not archived or recycled', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain', false);
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  const registered = JSON.stringify({
+    worktrees: {
+      plain: {
+        sessionId: 'plain',
+        generation: 'new-plain',
+        name: 'plain',
+        baseRepo: f.root,
+        path: directory,
+        sourceBranch: 'main',
+        branch: 'cindy/plain',
+        createdAt: new Date().toISOString(),
+        ownerStamp: { dataOwnerId: f.ownerId },
+      },
+    },
+  });
+  f.sources.closeRuntime = async id => {
+    f.running.delete(id);
+    fs.writeFileSync(f.registry, registered);
+  };
+  await assert.rejects(f.patch('plain', closeSideChat), /PRECONDITION_FAILED.*Worktree registration changed/);
+  assert.equal(f.running.has('plain'), false);
+  assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), registered);
+  assert.equal(f.file(directory), 'edited in plain');
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+test('a side chat deferred by an overlapping registration before stop cannot upgrade during stop', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const entry = getForRead('plain')!;
+  f.sideChat(directory, 1);
+  f.running.add('plain');
+  fs.writeFileSync(f.registry, JSON.stringify({
+    worktrees: { plain: entry, elsewhere: { ...damagedElsewhere(f.root), path: path.join(directory, 'nested') } },
+  }));
+  const cleared = JSON.stringify({ worktrees: { plain: entry } });
+  f.sources.closeRuntime = async id => {
+    f.running.delete(id);
+    fs.writeFileSync(f.registry, cleared);
+  };
+  await assert.rejects(f.patch('plain', closeSideChat), /PRECONDITION_FAILED.*Worktree registration changed/);
+  assert.equal(f.running.has('plain'), false);
+  assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), cleared);
+  assert.equal(f.file(directory), 'edited in plain');
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+test('a task without a local checkout cannot archive while receiving a transfer', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('s');
+  const entry = getForRead('s')!;
+  const original = JSON.stringify({ worktrees: { s: { ...entry,
+    pendingSessionTransfer: { sessionId: 'plain', delegationId: 'd', requestingBotId: 'b' } } } });
+  fs.writeFileSync(f.registry, original);
+  await assert.rejects(f.patch('plain', { status: 'archived' }), /Worktree registration is changing/);
+  assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), original);
+  assert.equal(f.file(directory), 'edited in s');
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+test('ordinary archive, project archive and deletion do not stop a busy task', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  f.running.add('plain');
+  const stops: string[] = [];
+  f.sources.closeRuntime = async id => { stops.push(id); };
+  for (const status of ['archived', 'deleted']) {
+    await assert.rejects(f.patch('plain', { status }), /Session is busy/);
+  }
+  assert.equal(await f.archiveProject('archive', 'plain'), 'running');
+  assert.deepEqual(stops, []);
+  assert.equal(f.running.has('plain'), true);
+  assert.deepEqual(f.task('plain'), { status: 'active', pending: 0 });
+  assert.equal(f.file(directory), 'edited in plain');
+  assert.equal(await readRecycleRecord(directory), null);
+});
+
+const damagedElsewhere = (root: string) => ({ sessionId: 'elsewhere', name: 'elsewhere', baseRepo: root,
+  path: path.join(root, '.cindy-worktrees', 'elsewhere'), branch: 'cindy/elsewhere', sourceBranch: 'main' });
+
+test("another task's damaged registration does not stop a task from being archived or deleted", async t => {
+  for (const status of ['archived', 'deleted']) await t.test(status, async child => {
+    const f = await worktreeFixture(child);
+    const directory = await f.checkout('plain');
+    const elsewhere = damagedElsewhere(f.root);
+    fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { plain: getForRead('plain'), elsewhere } }));
+    await f.patch('plain', { status });
+    assert.equal(f.task('plain').status, status);
+    assert.equal(fs.existsSync(directory), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.registry, 'utf8')).worktrees, { elsewhere });
+    await f.patch('s', { status });
+    assert.equal(f.task('s').status, status);
+  });
+});
+
+test('a damaged registration that may share the directory keeps the checkout', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const entry = getForRead('plain');
+  const alias = path.join(f.root, 'alias');
+  fs.symlinkSync(directory, alias, 'junction');
+  const dangling = path.join(f.root, 'dangling');
+  fs.symlinkSync(path.join(f.root, 'gone'), dangling, 'junction');
+  for (const [name, shared] of Object.entries({ same: directory, above: path.dirname(directory),
+    below: path.join(directory, 'nested'), 'other case': directory.toUpperCase(), relative: 'relative', unknown: undefined,
+    'missing below an alias': path.join(alias, 'missing'), 'missing levels below an alias': path.join(alias, 'a', 'b'),
+    'dangling link': dangling, 'below a dangling link': path.join(dangling, 'child'),
+    ...(process.platform === 'win32' ? { 'long path prefix': path.toNamespacedPath(path.join(directory, 'missing')) } : {}) })) {
+    f.raw.prepare("UPDATE sessions SET status='active' WHERE id='plain'").run();
+    const registry = JSON.stringify({ worktrees: { plain: entry, elsewhere: { ...damagedElsewhere(f.root), path: shared } } });
+    fs.writeFileSync(f.registry, registry);
+    await f.patch('plain', { status: 'archived' });
+    assert.equal(f.task('plain').status, 'archived', name);
+    assert.equal(f.file(directory), 'edited in plain', name);
+    assert.equal(fs.readFileSync(f.registry, 'utf8'), registry, name);
+    assert.equal(await readRecycleRecord(directory), null, name);
+  }
+});
+
+test('a damaged registration below a link to an unrelated directory does not keep the checkout', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const unrelated = path.join(f.root, 'unrelated');
+  fs.mkdirSync(unrelated);
+  const alias = path.join(f.root, 'alias');
+  fs.symlinkSync(unrelated, alias, 'junction');
+  const elsewhere = { ...damagedElsewhere(f.root), path: path.join(alias, 'a', 'b') };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { plain: getForRead('plain'), elsewhere } }));
+  await f.patch('plain', { status: 'archived' });
+  assert.equal(f.task('plain').status, 'archived');
+  assert.equal(fs.existsSync(directory), false);
+});
+
+test('a Windows network alias in another registration keeps the checkout', { skip: process.platform !== 'win32' }, async t => {
+  const { root } = path.parse(path.resolve(os.tmpdir()));
+  if (!/^[a-z]:\\$/i.test(root)) return t.skip('A drive-letter fixture is required');
+  const share = `\\\\localhost\\${root[0]}$`;
+  try {
+    fs.accessSync(path.join(share, path.relative(root, os.tmpdir())));
+  } catch {
+    return t.skip('The localhost administrative share is unavailable');
+  }
+  for (const field of ['path', 'quarantinePath']) {
+    for (const suffix of [[], ['missing', 'child']]) {
+      await t.test(`${field}, ${suffix.length ? 'missing descendants' : 'existing alias'}`, async child => {
+        const f = await worktreeFixture(child);
+        const directory = await f.checkout('plain');
+        const entry = getForRead('plain')!;
+        const alias = path.join(share, path.relative(root, directory));
+        assert.equal(f.file(alias), 'edited in plain');
+        const aliasPath = path.join(alias, ...suffix);
+        const elsewhere = field === 'path'
+          ? { ...damagedElsewhere(f.root), path: aliasPath }
+          : { ...damagedElsewhere(f.root), createdAt: entry.createdAt, quarantinePath: aliasPath };
+        const registry = JSON.stringify({ worktrees: { plain: entry, elsewhere } });
+        fs.writeFileSync(f.registry, registry);
+        await f.patch('plain', { status: 'archived' });
+        assert.equal(f.task('plain').status, 'archived');
+        assert.equal(f.file(directory), 'edited in plain');
+        assert.equal(fs.readFileSync(f.registry, 'utf8'), registry);
+        assert.equal(await readRecycleRecord(directory), null);
+      });
+    }
+  }
+});
+
+test('Windows registrations on different local volumes can recycle the checkout', { skip: process.platform !== 'win32' }, async t => {
+  const systemDrive = process.env.SystemDrive;
+  if (!systemDrive || !/^[a-z]:$/i.test(systemDrive)) return t.skip('No system drive is available');
+  const otherRoot = systemDrive + '\\';
+  if (path.parse(path.resolve(os.tmpdir())).root.toLowerCase() === otherRoot.toLowerCase() ||
+    fs.statSync(otherRoot, { bigint: true }).dev === fs.statSync(os.tmpdir(), { bigint: true }).dev) {
+    return t.skip('A second local volume is required');
+  }
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const elsewhere = { ...damagedElsewhere(f.root), path: otherRoot };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { plain: getForRead('plain'), elsewhere } }));
+  await f.patch('plain', { status: 'archived' });
+  assert.equal(f.task('plain').status, 'archived');
+  assert.equal(fs.existsSync(directory), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry, 'utf8')).worktrees, { elsewhere });
+});
+
+test('a quarantine path elsewhere that may share the directory keeps the checkout', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const entry = getForRead('plain')!;
+  const other = { ...entry, sessionId: 'elsewhere', path: path.join(f.root, '.cindy-worktrees', 'elsewhere') };
+  const archive = async (quarantinePath: unknown) => {
+    f.raw.prepare("UPDATE sessions SET status='active' WHERE id='plain'").run();
+    const registry = JSON.stringify({ worktrees: { plain: entry, elsewhere: { ...other, quarantinePath } } });
+    fs.writeFileSync(f.registry, registry);
+    await f.patch('plain', { status: 'archived' });
+    assert.equal(f.task('plain').status, 'archived');
+    return registry;
+  };
+  for (const [name, quarantinePath] of Object.entries({ same: directory, above: path.dirname(directory),
+    below: path.join(directory, 'nested'), 'not a string': 42, relative: 'relative' })) {
+    const registry = await archive(quarantinePath);
+    assert.equal(f.file(directory), 'edited in plain', name);
+    assert.equal(fs.readFileSync(f.registry, 'utf8'), registry, name);
+    assert.equal(await readRecycleRecord(directory), null, name);
+  }
+  await archive(path.join(f.root, 'unrelated'));
+  assert.equal(fs.existsSync(directory), false);
+});
+
+test('a registration with a numeric generation and nested path keeps the checkout on archive and delete', async t => {
+  for (const status of ['archived', 'deleted'] as const) {
+    await t.test(status, async child => {
+      const f = await worktreeFixture(child);
+      const directory = await f.checkout('plain');
+      const entry = getForRead('plain')!;
+      const nested = path.join(directory, 'nested');
+      fs.mkdirSync(nested);
+      fs.writeFileSync(path.join(nested, 'work.txt'), 'nested dirty');
+      const elsewhere = { ...entry, sessionId: 'elsewhere', path: nested, generation: 0 };
+      const registry = JSON.stringify({ worktrees: { plain: entry, elsewhere } });
+      fs.writeFileSync(f.registry, registry);
+      await f.patch('plain', { status });
+      assert.equal(f.task('plain').status, status);
+      assert.equal(f.file(directory), 'edited in plain');
+      assert.equal(fs.readFileSync(path.join(nested, 'work.txt'), 'utf8'), 'nested dirty');
+      assert.equal(fs.readFileSync(f.registry, 'utf8'), registry);
+      assert.equal(await readRecycleRecord(directory), null);
+    });
+  }
+  await t.test('legacy omitted generation on an unrelated registration still recycles', async child => {
+    const f = await worktreeFixture(child);
+    const directory = await f.checkout('plain');
+    const entry = getForRead('plain')!;
+    const legacy = { ...entry, sessionId: 'legacy', path: path.join(f.root, '.cindy-worktrees', 'legacy') };
+    delete legacy.generation;
+    fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { plain: entry, legacy } }));
+    await f.patch('plain', { status: 'archived' });
+    assert.equal(f.task('plain').status, 'archived');
+    assert.equal(fs.existsSync(directory), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.registry, 'utf8')).worktrees, { legacy });
+  });
+});
+
+test('a half recycled checkout of the task itself is still handed to recycling', async t => {
+  const f = await worktreeFixture(t);
+  const directory = await f.checkout('plain');
+  const quarantinePath = directory + '.xdt-removing-fixture';
+  f.git('worktree', 'move', directory, quarantinePath);
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { plain: { ...getForRead('plain'), quarantinePath } } }));
+  await f.patch('plain', { status: 'archived' });
+  assert.equal(f.task('plain').status, 'archived');
+  assert.equal((await readRecycleRecord(directory))?.reason, 'legacy-quarantine-needs-review');
+  assert.equal(f.file(quarantinePath), 'edited in plain');
+});
+
+test('legacy quarantine values on the task itself allow archive and defer recycling', async t => {
+  for (const [name, quarantinePath] of Object.entries({ 'relative path': 'relative', 'not a string': 42 })) {
+    await t.test(name, async child => {
+      const f = await worktreeFixture(child);
+      const directory = await f.checkout('plain');
+      const registry = JSON.stringify({ worktrees: { plain: { ...getForRead('plain'), quarantinePath } } });
+      fs.writeFileSync(f.registry, registry);
+      await f.archiveProject('archive', 'plain');
+      assert.equal(f.task('plain').status, 'archived');
+      assert.equal(f.file(directory), 'edited in plain');
+      assert.equal(fs.readFileSync(f.registry, 'utf8'), registry);
+      const receipt = await readRecycleRecord(directory);
+      assert.equal(receipt?.phase, 'pending');
+      assert.equal(receipt?.reason, 'legacy-quarantine-needs-review');
+    });
+  }
+});
+
+test('a linked registry is read only when it points to a regular file', async t => {
+  for (const target of ['file', 'missing', 'directory', 'pipe'] as const) {
+    await t.test(target, { skip: target === 'pipe' && process.platform === 'win32' }, async child => {
+      const f = await worktreeFixture(child);
+      const directory = await f.checkout('plain');
+      const linked = path.join(f.profile, 'registry-target');
+      if (target === 'file') fs.copyFileSync(f.registry, linked);
+      if (target === 'directory') fs.mkdirSync(linked);
+      if (target === 'pipe') execFileSync('mkfifo', [linked]);
+      fs.rmSync(f.registry);
+      try { fs.symlinkSync(linked, f.registry, target === 'directory' ? 'junction' : 'file'); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        return child.skip('symbolic links are unavailable');
+      }
+      if (target === 'file') await f.patch('plain', { status: 'archived' });
+      else await assert.rejects(f.patch('plain', { status: 'archived' }), /Worktree registrations are unavailable/);
+      assert.equal(f.task('plain').status, target === 'file' ? 'archived' : 'active');
+      if (target === 'file') assert.equal(fs.existsSync(directory), false);
+      else assert.equal(f.file(directory), 'edited in plain');
+    });
+  }
 });

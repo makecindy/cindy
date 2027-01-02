@@ -1,10 +1,12 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
+import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { removeWorktreeDependencyPrep } from '../../../../desktop/src/main/worktree/dependencyPrepCore.js';
@@ -14,7 +16,8 @@ import { readRecycleRecord, writeRecycleRecord } from '../../../../desktop/src/m
 import { isPendingReservationRecycle } from '../../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { createManagedRecycler } from '../../../../desktop/src/main/worktree/recycleMaintenanceCore.js';
 import { withWorktreeResourceLock } from '../../../../desktop/src/main/worktree/resourceLock.js';
-import { del as delWorktree, getForRead, readWorktreesForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
+import { del as delWorktree } from '../../../../desktop/src/main/worktree/worktreeStore.js';
+import { normalizeWorktreeRegistry } from '../../../../desktop/src/main/worktree/worktreeStoreCore.js';
 import { releaseReservedWorktreeCheckout } from '../../../../desktop/src/main/worktree/WorktreeManager.js';
 import { hasKeepSentinel, isManagedWorktreePath } from '../../../../desktop/src/main/worktree/safety.js';
 import type { WorktreeMeta } from '../../../../desktop/src/main/worktree/types.js';
@@ -24,6 +27,17 @@ type Channel = `local-db:sessions:${'patch-meta' | 'project-archive' | 'discard-
 type Caller = RecordCaller & { readonly signal: AbortSignal };
 type ManagedOptions = Parameters<typeof createManagedRecycler>[0];
 type Check = () => void;
+interface InspectedCheckout {
+  meta: WorktreeMeta;
+  repoId: string;
+  parentId: string;
+  originalDirectory: string | null;
+}
+export type CheckoutState =
+  | { kind: 'none'; warning?: string }
+  | { kind: 'deferred'; initial: InspectedCheckout; warning: string }
+  | { kind: 'bound'; initial: InspectedCheckout };
+const log = createLogger('host-record-recycle');
 
 export interface RecordRecycleSources {
   current(): RecordOwner | null;
@@ -42,6 +56,119 @@ function directoryId(directory: string) {
   if (!stat.isDirectory() || !stat.ino || realpathSync.native(directory) !== directory)
     refused('Worktree directory identity cannot be verified');
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+function readRegistry(profileDir: string, sessionId: string) {
+  let registry: Record<string, WorktreeMeta> = {};
+  let stage = 'stat';
+  try {
+    for (const name of ['worktrees.json', 'worktrees.json.bak']) {
+      const file = path.join(profileDir, name);
+      stage = 'stat';
+      if (!lstatSync(file, { bigint: true, throwIfNoEntry: false })) continue;
+      const stat = statSync(file, { bigint: true });
+      stage = 'type';
+      if (!stat.isFile()) throw new Error('Invalid registry file');
+      stage = 'read';
+      const text = readFileSync(file, 'utf8');
+      stage = 'parse';
+      const data: unknown = JSON.parse(text);
+      stage = 'validate';
+      registry = normalizeWorktreeRegistry(data && typeof data === 'object' && 'worktrees' in data ? data.worktrees : undefined);
+      break;
+    }
+  } catch (error) {
+    const errno = (error as NodeJS.ErrnoException | null)?.code;
+    const code = stage === 'type' ? 'NOT_FILE' : stage === 'parse' ? 'INVALID_JSON' : stage === 'validate' ? 'INVALID_REGISTRY'
+      : errno && ['EACCES', 'EPERM', 'EIO', 'EBUSY', 'ENOENT', 'EMFILE', 'ENOTDIR'].includes(errno) ? errno : 'IO_ERROR';
+    log.warn('worktree registry read failed', { stage, code });
+    return refused('Worktree registrations are unavailable');
+  }
+  const entries: WorktreeMeta[] = [];
+  const damaged: unknown[] = [];
+  for (const [key, entry] of Object.entries(registry)) {
+    const transfer = entry?.pendingSessionTransfer;
+    if (!key.trim() || entry?.sessionId !== key || typeof entry.path !== 'string' || !path.isAbsolute(entry.path) ||
+      typeof entry.baseRepo !== 'string' || !path.isAbsolute(entry.baseRepo) ||
+      typeof entry.name !== 'string' || typeof entry.branch !== 'string' || typeof entry.sourceBranch !== 'string' ||
+      typeof entry.createdAt !== 'string' ||
+      (entry.generation !== undefined && (typeof entry.generation !== 'string' || !entry.generation.trim())) ||
+      (entry.ownerStamp !== undefined && typeof entry.ownerStamp?.dataOwnerId !== 'string') ||
+      (transfer !== undefined && (typeof transfer?.sessionId !== 'string' || !transfer.sessionId.trim() ||
+        typeof transfer.delegationId !== 'string' || typeof transfer.requestingBotId !== 'string'))) {
+      if (key === sessionId || entry?.sessionId === sessionId) refused('Worktree registrations are damaged');
+      damaged.push(entry);
+    } else entries.push(entry);
+    if (transfer && (key === sessionId || transfer.sessionId === sessionId)) refused('Worktree registration is changing');
+  }
+  return { entries, damaged };
+}
+
+function contains(parent: string, child: string) {
+  const fold = (value: string) => value.normalize('NFC').toLowerCase();
+  const relative = path.relative(fold(parent), fold(child));
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+interface ResolvedPath {
+  fullPath: string;
+  existingPath: string;
+}
+
+function resolvedPath(value: string): ResolvedPath | null {
+  try {
+    const canonical = realpathSync.native(value);
+    return { fullPath: canonical, existingPath: canonical };
+  } catch (error) {
+    const parent = path.dirname(value);
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === value ||
+      lstatSync(value, { bigint: true, throwIfNoEntry: false })) return null;
+    const resolved = resolvedPath(parent);
+    return resolved === null ? null : { ...resolved, fullPath: path.join(resolved.fullPath, path.basename(value)) };
+  }
+}
+
+function windowsRoot(value: string) {
+  const normalized = path.normalize(value).replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
+  return path.parse(normalized).root.replace(/\\$/, '').toLowerCase();
+}
+
+const localWindowsDriveTypes = new Set([2, 3, 5, 6]);
+let windowsDriveType: ((root: string) => number) | undefined;
+
+function areDistinctLocalVolumes(left: ResolvedPath, right: ResolvedPath, leftRoot: string, rightRoot: string) {
+  if (!/^[a-z]:$/.test(leftRoot) || !/^[a-z]:$/.test(rightRoot)) return false;
+  try {
+    const getDriveType: (root: string) => number = windowsDriveType ??= createRequire(import.meta.url)('koffi').load('kernel32.dll')
+      .func('uint32_t GetDriveTypeW(str16)');
+    if (!localWindowsDriveTypes.has(getDriveType(leftRoot + '\\')) ||
+      !localWindowsDriveTypes.has(getDriveType(rightRoot + '\\'))) return false;
+    const leftDev = statSync(left.existingPath, { bigint: true }).dev;
+    const rightDev = statSync(right.existingPath, { bigint: true }).dev;
+    return leftDev !== 0n && rightDev !== 0n && leftDev !== rightDev;
+  } catch {
+    return false;
+  }
+}
+
+function mayOverlap(value: unknown, directory: string) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return true;
+  if (process.platform === 'win32' && !windowsRoot(value)) return true;
+  const target = resolvedPath(value);
+  const own = resolvedPath(directory);
+  if (target === null || own === null) return true;
+  if (process.platform === 'win32') {
+    const targetRoot = windowsRoot(target.fullPath);
+    const ownRoot = windowsRoot(own.fullPath);
+    if (targetRoot !== ownRoot && !areDistinctLocalVolumes(target, own, targetRoot, ownRoot)) return true;
+  }
+  return [path.resolve(value), target.fullPath].some(left =>
+    [directory, own.fullPath].some(right => contains(left, right) || contains(right, left)));
+}
+
+function mayShareDirectory(entry: unknown, directory: string) {
+  const { path: registered, quarantinePath } = (entry ?? {}) as Partial<WorktreeMeta>;
+  return mayOverlap(registered, directory) || (quarantinePath !== undefined && mayOverlap(quarantinePath, directory));
 }
 
 export function captureRecordRecycle(profileDir: string, sources: RecordRecycleSources, request: Caller, channel: Channel) {
@@ -76,31 +203,61 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
   };
   write();
 
-  function bind(sessionId: string, meta: WorktreeMeta, guard: Check) {
-    const { generation: originalGeneration, path: directory, baseRepo } = meta;
-    if (!originalGeneration || meta.sessionId !== sessionId || meta.ownerStamp?.dataOwnerId !== ownerId ||
-      !path.isAbsolute(directory) || !path.isAbsolute(baseRepo)) refused('Unproven worktree registration');
-    const parent = path.dirname(directory);
+  function inspect(sessionId: string, resources: readonly string[]): CheckoutState {
+    const { entries: registry, damaged } = readRegistry(profileDir, sessionId);
+    const meta = registry.find(entry => entry.sessionId === sessionId);
+    if (!meta) {
+      const warning = resources.some(value => existsSync(value) &&
+        !registry.some(entry => path.resolve(entry.path) === path.resolve(value)))
+        ? 'unregistered task worktree left in place'
+        : undefined;
+      return { kind: 'none', warning };
+    }
+    const { path: directory, generation, baseRepo } = meta;
+    if (typeof generation !== 'string' || !generation || meta.ownerStamp?.dataOwnerId !== ownerId)
+      refused('Unproven worktree registration');
+    if (resources.some(value => path.resolve(value) !== path.resolve(directory))) refused('Unexpected worktree resource');
     const repoId = directoryId(baseRepo);
-    const parentId = directoryId(parent);
+    const parentId = directoryId(path.dirname(directory));
     const originalDirectory = directoryId(directory);
     if (!repoId || !parentId) refused('Missing worktree parent');
+    if (registry.some(entry => entry !== meta &&
+      (path.resolve(entry.path) === directory || (originalDirectory !== null && samePhysicalDirectory(entry.path, directory)))))
+      refused('Worktree has another registration');
+    const initial: InspectedCheckout = { meta, repoId, parentId, originalDirectory };
+    if (damaged.some(entry => mayShareDirectory(entry, directory)) || registry.some(entry => entry !== meta &&
+      entry.quarantinePath !== undefined && mayOverlap(entry.quarantinePath, directory))) {
+      return { kind: 'deferred', initial, warning: 'task worktree left in place beside an overlapping registration' };
+    }
+    return { kind: 'bound', initial };
+  }
+
+  function assertMatchesStopSnapshot(expected: CheckoutState, current: CheckoutState) {
+    if (current.kind !== expected.kind) refused('Worktree registration changed');
+    if (expected.kind === 'none' || current.kind === 'none') return;
+    const { meta: before, repoId, parentId, originalDirectory } = expected.initial;
+    const { meta: after } = current.initial;
+    if (after.generation !== before.generation || after.path !== before.path ||
+      after.baseRepo !== before.baseRepo || current.initial.repoId !== repoId || current.initial.parentId !== parentId)
+      refused('Worktree registration changed');
+    if (current.initial.originalDirectory !== originalDirectory) refused('Worktree directory changed');
+  }
+
+  function bind(sessionId: string, initial: InspectedCheckout, guard: Check) {
+    const { meta, repoId, parentId, originalDirectory } = initial;
+    const { generation: originalGeneration, path: directory, baseRepo } = meta;
     function check() {
       write();
       guard();
       if (sources.busy(sessionId)) refused('Session is busy');
-      const row = getForRead(sessionId);
-      if (row?.generation !== originalGeneration || row?.path !== directory || row.baseRepo !== baseRepo ||
-        row.ownerStamp?.dataOwnerId !== ownerId || row.pendingSessionTransfer ||
-        directoryId(baseRepo) !== repoId || directoryId(parent) !== parentId)
+      const current = inspect(sessionId, []);
+      if (current.kind !== 'bound' || current.initial.meta.generation !== originalGeneration ||
+        current.initial.meta.path !== directory || current.initial.meta.baseRepo !== baseRepo ||
+        current.initial.repoId !== repoId || current.initial.parentId !== parentId)
         refused('Worktree registration changed');
-      const actual = directoryId(directory);
-      if (actual !== null && actual !== originalDirectory) refused('Worktree directory changed');
-      if (readWorktreesForRead(profileDir).some(entry => entry.sessionId !== sessionId &&
-        (path.resolve(entry.path) === directory || (actual !== null && samePhysicalDirectory(entry.path, directory)))))
-        refused('Worktree has another registration');
+      if (current.initial.originalDirectory !== null && current.initial.originalDirectory !== originalDirectory)
+        refused('Worktree directory changed');
     }
-    check();
     const recycler = createManagedRecycler({
       fs, assertWritable: check, assertDeliveryCurrent: deliver,
       withLegacyWorktreeRuntimeGuard: run => sources.withRuntimeGuard(ownerId, check, run),
@@ -123,7 +280,7 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
       },
       async reclaim() {
         deliver();
-        if (!getForRead(sessionId) && directoryId(directory) === null) {
+        if (directoryId(directory) === null && !readRegistry(profileDir, sessionId).entries.some(entry => entry.sessionId === sessionId)) {
           const receipt = await readRecycleRecord(directory);
           deliver();
           if (receipt?.phase === 'removed' && receipt.generation === originalGeneration &&
@@ -193,18 +350,26 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
   }
 
   return {
-    prepare(sessionId: string, resources: readonly string[], guard: Check) {
+    assertCanStop(sessionId: string, resources: readonly string[]) {
+      write();
+      const initial = inspect(sessionId, resources);
+      if (initial.kind === 'bound' && initial.initial.originalDirectory) {
+        const { path: directory, baseRepo } = initial.initial.meta;
+        if (!isManagedWorktreePath(directory, baseRepo, [directory])) refused('Unmanaged worktree');
+      }
+      return initial;
+    },
+    prepare(sessionId: string, resources: readonly string[], guard: Check, expected?: CheckoutState) {
       write();
       guard();
       if (sources.busy(sessionId)) refused('Session is busy');
-      const meta = getForRead(sessionId);
-      if (!meta) {
-        if (resources.length) refused('Missing worktree registration');
+      const current = inspect(sessionId, resources);
+      if (expected) assertMatchesStopSnapshot(expected, current);
+      if (current.kind !== 'bound') {
+        if (current.warning) log.warn(current.warning, { sessionId });
         return null;
       }
-      if (resources.some(value => path.resolve(value) !== path.resolve(meta.path)))
-        refused('Unexpected worktree resource');
-      return bind(sessionId, meta, guard);
+      return bind(sessionId, current.initial, guard);
     },
   };
 }

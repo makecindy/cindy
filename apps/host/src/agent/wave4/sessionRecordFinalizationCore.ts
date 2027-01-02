@@ -108,7 +108,7 @@ export type SessionRecordFinalizationServices = Pick<
   readonly hostSessionStop?: { readonly busy?: { readonly forArchive?: (sessionId: string) => boolean } };
   readonly inputQueue?: {
     readonly drainHistories?: () => Promise<void>;
-    readonly closeRuntime?: (id: string) => Promise<unknown>;
+    readonly closeRuntime?: Parameters<typeof createRecordFinalization>[0]['closeRuntime'];
     readonly disposeSession?: (id: string, options: { deleted: true }) => Promise<unknown>;
   };
   readonly hostAutoTitle?: { readonly markManuallyRenamed?: (id: string) => void };
@@ -294,7 +294,7 @@ export function createSessionRecordFinalizationExecutor(ports: SessionRecordFina
       orca,
       shared: sharedTasks,
       markManuallyRenamed: id => markManuallyRenamed(id),
-      closeRuntime: id => closeRuntime(id),
+      closeRuntime,
       pinned: id => pinned(id),
       drainHistories: () => drainHistories(),
       async clearAttention(id, intent) {
