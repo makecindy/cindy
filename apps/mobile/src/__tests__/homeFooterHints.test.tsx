@@ -61,8 +61,8 @@ function find(actions: readonly NativePullDownAction[], id: string): NativePullD
   return undefined;
 }
 const hideIds = (state: HomeDisplayMenuState) => find(build(state), 'hide')?.subactions?.map(item => item.id) ?? [];
-const press = (id: string, mode: Mode) => act(async () => {
-  const patch = homeFooterHintActionPatch(id, menuState(mode));
+const press = (id: string, mode: Mode, platform = 'ios') => act(async () => {
+  const patch = homeFooterHintActionPatch(id, menuState(mode, platform));
   if (!patch) throw new Error(`Unavailable action ${id}`);
   await home.setFooterHints(patch);
 });
@@ -288,13 +288,44 @@ describe('footer hint menu', () => {
 });
 
 describe('platform and account boundaries', () => {
-  it.each(['tasks', 'inbox'] as const)('leaves the Android %s list and menu unchanged even with stored choices', async (mode) => {
-    await saveHomeNavigationPreferences(homeNavigationOwner(h.user as MobileUser), BOTH);
+  it.each(['tasks', 'inbox'] as const)('hides and restores only task suggestions from the Android %s menu', async (mode) => {
+    await saveHomeNavigationPreferences(homeNavigationOwner(h.user as MobileUser), { inboxClearedHintHidden: true });
     await render(mode);
     expect(footers('android')).toEqual([false, true, true, false]);
+    expect(hideIds(menuState(mode, 'android')).slice(-1)).toEqual(['hide.taskSuggestions']);
+    await press('hide.taskSuggestions', mode, 'android');
+    await remount(mode);
+    expect(footers('android')).toEqual([false, false, false, false]);
+    expect(suggestions(0)).toBe('empty');
+    expect(find(build(menuState(mode, 'android')), 'hide.taskSuggestions')?.state).toBe('on');
     expect(cleared({}, 'android')).toBe('cleared');
-    expect(build(menuState(mode, 'android'))).toEqual(build({ ...baseState, taskListMode: mode }));
-    expect(homeFooterHintActionPatch('hide.taskSuggestions', menuState(mode, 'android'))).toBeNull();
+    expect(homeFooterHintActionPatch('hide.inboxClearedHint', menuState(mode, 'android'))).toBeNull();
+    expect(await readHomeNavigationPreferences(home.owner)).toEqual(BOTH);
+    await press('hide.taskSuggestions', mode, 'android');
+    expect(footers('android')).toEqual([false, true, true, false]);
+  });
+
+  it('does not flash hidden Android suggestions or drop the cleared hint while an account is loading', async () => {
+    await saveHomeNavigationPreferences(homeNavigationOwner(h.user as MobileUser), BOTH);
+    const raw = [...h.disk.values()][0]!;
+    let finish!: (value: string) => void;
+    h.get.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+    await render('inbox');
+    expect(home.hydrated).toBe(false);
+    expect(footers('android')).toEqual([false, false, false, false]);
+    expect(cleared({}, 'android')).toBe('cleared');
+    expect(hints('android').menu).toEqual({});
+    await act(async () => finish(raw));
+    expect(footers('android')).toEqual([false, false, false, false]);
+    expect(cleared({}, 'android')).toBe('cleared');
+  });
+
+  it('leaves other platforms unchanged even with stored choices', async () => {
+    await saveHomeNavigationPreferences(homeNavigationOwner(h.user as MobileUser), BOTH);
+    await render('inbox');
+    expect(footers('web')).toEqual([false, true, true, false]);
+    expect(cleared({}, 'web')).toBe('cleared');
+    expect(hints('web').menu).toEqual({});
   });
 
   it('shows hints without offering an unsavable switch when there is no account', async () => {

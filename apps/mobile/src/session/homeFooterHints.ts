@@ -18,15 +18,18 @@ export function resolveHomeFooterHints(input: {
   ready: boolean;
   preferences: HomeFooterHintPreferences;
 }): HomeFooterHints {
-  if (input.platform !== 'ios' || !input.owner) {
+  const android = input.platform === 'android';
+  if ((input.platform !== 'ios' && !android) || !input.owner) {
     return { menu: {}, hideTaskSuggestions: false, hideInboxCleared: false };
   }
   const taskSuggestionFooterDismissed = input.preferences.taskSuggestionFooterDismissed === true;
   const inboxClearedHintHidden = input.preferences.inboxClearedHintHidden === true;
   return {
-    menu: input.ready ? { taskSuggestionFooterDismissed, inboxClearedHintHidden } : {},
+    menu: input.ready
+      ? { taskSuggestionFooterDismissed, ...(android ? {} : { inboxClearedHintHidden }) }
+      : {},
     hideTaskSuggestions: !input.hydrated || taskSuggestionFooterDismissed,
-    hideInboxCleared: !input.hydrated || inboxClearedHintHidden,
+    hideInboxCleared: !android && (!input.hydrated || inboxClearedHintHidden),
   };
 }
 
