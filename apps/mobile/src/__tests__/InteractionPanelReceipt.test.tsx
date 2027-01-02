@@ -73,10 +73,11 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+  const view = (tag: string) => ({ children, onPress, onFocus, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+    onFocus?: (event: { target: EventTarget }) => void;
     accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+  }) => createElement(tag, { onClick: onPress, onFocus, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
     'data-native-style-pressed': typeof style === 'function' ? JSON.stringify(style({ pressed: true })) : undefined,
     'data-native-style-released': typeof style === 'function' ? JSON.stringify(style({ pressed: false })) : undefined,
     'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
@@ -847,6 +848,7 @@ it('reviews and submits feedback on mobile, retaining edits after a failed recei
   await click('interaction.panel.collapseButton');
   expect(host.querySelector('[data-testid="interaction.panel.collapsedBar"]')).not.toBeNull();
   await click('interaction.panel.collapsedBar');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="interaction.issue.edit"]')!.focus());
   expect(host.querySelector('[data-testid="interaction.issue.title"]')).toBeNull();
   expect(resolveInteraction).not.toHaveBeenCalled();
   const issueStyle = (id: string, pressed: boolean) => {
