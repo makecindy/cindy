@@ -147,7 +147,8 @@ describe('remote composer catalog boundary', () => {
     expect(remote[0].manifest.tools).toBeUndefined();
     expect(remote[1].manifest.tools).toEqual(small.manifest.tools);
     expect(remote[1].iconDataUrl).toBe(small.iconDataUrl);
-    expect(expandGhostCommand('$large draw', remote)).toContain('ghost_list');
+    expect(expandGhostCommand('$large draw', remote)).toContain('ghost_info');
+    expect(expandGhostCommand('$large draw', remote)).not.toContain('ghost_list');
     expect(expandGhostCommand('$small draw', remote)).toContain('ghost_call');
     expect(large.manifest.tools![0].parameters).toBeDefined();
   });
