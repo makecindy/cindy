@@ -70,6 +70,7 @@ export interface SessionContentBottomInsetInput {
   bottomOverlayHeight?: number;
   companionInlineInteraction: boolean;
   inlineFeedbackInteraction: boolean;
+  platform?: string;
   shareSelectionActive: boolean;
   composerSlot: SessionComposerSlot;
   nativeComposerFrameAvailable: boolean;
@@ -84,7 +85,9 @@ export function resolveSessionContentBottomInset(
     && input.bottomOverlayHeight > 0
     ? input.bottomOverlayHeight
     : 0;
-  if (input.companionInlineInteraction && !input.inlineFeedbackInteraction && !input.shareSelectionActive) {
+  const needsInlineClearance = input.companionInlineInteraction
+    && (!input.inlineFeedbackInteraction || input.platform === 'android');
+  if (needsInlineClearance && !input.shareSelectionActive) {
     if (input.composerSlot === 'pending-interaction') {
       return input.inlineGap;
     }
