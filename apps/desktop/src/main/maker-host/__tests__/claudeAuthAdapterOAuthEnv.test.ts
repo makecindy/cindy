@@ -52,7 +52,7 @@ vi.mock('../claude-native-auth.js', () => ({
 }));
 
 vi.mock('../claude-native-connection.js', () => ({
-  readClaudeNativeLogin: async (opts?: { maxAgeMs?: number; staleWhileRevalidate?: boolean }) => {
+  readClaudeNativeLogin: async (opts?: { maxAgeMs?: number; staleWhileRevalidate?: boolean; force?: boolean }) => {
     h.readLoginCalls.push(opts);
     return h.nativeLogin ? { loggedIn: true, email: 'user@example.com' } : null;
   },
@@ -368,7 +368,7 @@ describe('DesktopClaudeAuthAdapter — Claude 订阅只经 CLI 自己的登录',
       identity: 'Claude.ai · OAuth',
       authSource: 'oauth',
     });
-    expect(h.readLoginCalls[1]).toEqual({ maxAgeMs: 0 });
+    expect(h.readLoginCalls[1]).toEqual({ maxAgeMs: 0, force: true });
 
     publishClaudeCliLoginStatus({ loggedIn: true, email: 'user@example.com' });
     await adapter.getState({ credentialMode: 'oauth-bearer' });

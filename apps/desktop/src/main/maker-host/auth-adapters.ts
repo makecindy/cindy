@@ -299,7 +299,9 @@ async function claudeNativeLoginState(mode: 'strict' | 'peek' = 'strict'): Promi
     ? (cached !== null
       ? { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS, staleWhileRevalidate: true }
       : { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS })
-    : { maxAgeMs: cached?.loggedIn === false ? 0 : CLAUDE_CLI_STATUS_MAX_AGE_MS };
+    : cached?.loggedIn === false
+      ? { maxAgeMs: 0, force: true }
+      : { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS };
   const login = await readClaudeNativeLogin(options);
   return login
     ? { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' }

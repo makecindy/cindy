@@ -193,3 +193,27 @@ test('while a desktop uses the profile, the Claude state starts no CLI: the stat
   for (const auth of Object.values(lanes)) await auth.getState();
   assert.equal(spawns, 2);
 });
+
+test('host Claude proxy auth peekState enforces owner fence and getState forces refresh on cached logged-out status', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-native-auth-fence-'));
+  t.after(() => { resetClaudeCliLoginStatusForTest(); configureHostOwner({ userDataDir: profile, ownerId: null }); fs.rmSync(profile, { recursive: true, force: true }); });
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-one' });
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  const calls = [];
+  const cli = {
+    readClaudeCliLoginStatus: async (opts) => { calls.push(opts); return { loggedIn: true }; },
+    claudeCliNetworkEnv: async () => ({}),
+  };
+  const proxy = { isReady: () => true, endpoint: () => 'http://127.0.0.1:4545', inboundSecret: () => 'runtime-secret-fixture',
+    gatewayInboundSecret: () => 'gateway-secret-fixture' };
+  const auth = createClaudeGatewayAuth(null, undefined, cli, proxy);
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth',
+  });
+  assert.deepEqual(calls, [{ maxAgeMs: 0, force: true }]);
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-two' });
+  assert.deepEqual(await auth.peekState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false, errorReason: 'owner_changed',
+  });
+});

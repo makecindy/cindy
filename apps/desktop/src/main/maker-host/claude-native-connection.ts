@@ -9,6 +9,7 @@ import { readClaudeCliLoginStatus, type ClaudeCliLoginStatus } from './claude-na
 export async function readClaudeNativeLogin(options?: {
   maxAgeMs?: number;
   staleWhileRevalidate?: boolean;
+  force?: boolean;
 }): Promise<ClaudeCliLoginStatus | null> {
   if (!isNativeProviderAuthBound('anthropic')) return null;
   const status = await readClaudeCliLoginStatus(options);

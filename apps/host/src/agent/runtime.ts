@@ -226,6 +226,13 @@ function bindAuthOwner<T extends AuthAdapter>(adapter: T): T {
       const state = await adapter.getState(options);
       return current() ? state : { authenticated: false, errorReason: 'owner_changed' };
     },
+    ...(adapter.peekState ? {
+      async peekState(options?: AuthAdapterOptions) {
+        if (!current()) return { authenticated: false, errorReason: 'owner_changed' };
+        const state = await adapter.peekState!(options);
+        return current() ? state : { authenticated: false, errorReason: 'owner_changed' };
+      },
+    } : {}),
     async getAuthEnv(options?: AuthAdapterOptions) {
       check(); const env = await adapter.getAuthEnv(options); check(); return env;
     },
@@ -254,7 +261,9 @@ export function createClaudeSubscriptionAuth(gateway: HostGateway | null | undef
       if (cli && isNativeProviderAuthBound('anthropic')) {
         const cached = peekClaudeCliLoginStatus();
         if (!isProfileHeld()) {
-          await cli.readClaudeCliLoginStatus({ maxAgeMs: cached?.loggedIn === false ? 0 : 30_000 });
+          await cli.readClaudeCliLoginStatus(
+            cached?.loggedIn === false ? { maxAgeMs: 0, force: true } : { maxAgeMs: 30_000 },
+          );
         } else if (!cached) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
       }
       return hasClaudeNativeLogin()
@@ -309,7 +318,9 @@ function createClaudeProxyAuth(gateway: HostGateway | null | undefined, native: 
       : await cli!.readClaudeCliLoginStatus(
         mode === 'peek' && cached !== null
           ? { maxAgeMs: 60_000, staleWhileRevalidate: true }
-          : { maxAgeMs: mode === 'strict' && cached?.loggedIn === false ? 0 : 60_000 },
+          : mode === 'strict' && cached?.loggedIn === false
+            ? { maxAgeMs: 0, force: true }
+            : { maxAgeMs: 60_000 },
       );
     return login?.loggedIn
       ? { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' }

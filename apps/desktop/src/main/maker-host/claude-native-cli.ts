@@ -361,16 +361,19 @@ function refreshClaudeCliLoginStatus(options?: { force?: boolean; configDir?: st
 async function readClaudeCliLoginStatus(options?: {
   maxAgeMs?: number;
   staleWhileRevalidate?: boolean;
+  force?: boolean;
   configDir?: string;
 }): Promise<ClaudeCliLoginStatus> {
-  if (options?.configDir) return readProfileStatus(options.configDir);
+  if (options?.configDir) return readProfileStatus(options.configDir, options.force);
   const cached = peekClaudeCliLoginStatus();
-  if (cached && isClaudeCliLoginStatusFresh(options?.maxAgeMs ?? Number.POSITIVE_INFINITY)) return cached;
-  if (options?.staleWhileRevalidate === true) {
+  if (options?.force !== true && cached && isClaudeCliLoginStatusFresh(options?.maxAgeMs ?? Number.POSITIVE_INFINITY)) {
+    return cached;
+  }
+  if (options?.staleWhileRevalidate === true && options?.force !== true) {
     void refreshClaudeCliLoginStatus();
     return statusFallback();
   }
-  return refreshClaudeCliLoginStatus();
+  return refreshClaudeCliLoginStatus(options?.force ? { force: true } : undefined);
 }
 
 const PLAN_USAGE_TIMEOUT_MS = 20_000;
