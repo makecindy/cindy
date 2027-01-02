@@ -14718,6 +14718,7 @@
       "readyVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar.",
       "manifestFailed": "Falha ao procurar atualizações. Verifique a sua ligação à rede",
       "downloadFailed": "Falha ao transferir a nova versão. Tente novamente mais tarde",
+      "downloadNoSpace": "A nova versão não terminou de ser transferida, provavelmente porque o disco está cheio. Liberte cerca de {{size}} GB e procure atualizações novamente",
       "manualDownload": "Transfira na aplicação e escolha quando reiniciar. Apenas as instalações de sistema com .deb exigem uma palavra-passe do sistema."
     },
     "closeConfirm": {

@@ -14718,6 +14718,7 @@
       "readyVersion": "Mise à jour {{version}} prête — redémarrez depuis la fenêtre principale pour l’appliquer.",
       "manifestFailed": "Échec de la recherche de mises à jour, vérifiez votre réseau",
       "downloadFailed": "Échec du téléchargement de la nouvelle version, réessayez plus tard",
+      "downloadNoSpace": "Le téléchargement de la nouvelle version n'a pas abouti, sans doute parce que le disque est plein. Libérez environ {{size}} Go, puis recherchez à nouveau les mises à jour",
       "manualDownload": "Téléchargez dans l'application, puis choisissez quand redémarrer. Seules les installations système .deb nécessitent un mot de passe système."
     },
     "closeConfirm": {

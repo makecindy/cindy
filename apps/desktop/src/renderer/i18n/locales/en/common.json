@@ -14574,6 +14574,7 @@
       "readyVersion": "Update {{version}} is ready — restart from the main window to apply.",
       "manifestFailed": "Update check failed. Check your network.",
       "downloadFailed": "New version download failed. Try again later.",
+      "downloadNoSpace": "The new version didn't finish downloading, probably because the disk is full. Free up about {{size}} GB, then check for updates again.",
       "manualDownload": "Download in the app, then choose when to restart. Only system .deb installs require a system password."
     },
     "closeConfirm": {

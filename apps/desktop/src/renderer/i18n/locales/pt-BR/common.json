@@ -14718,6 +14718,7 @@
       "readyVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar.",
       "manifestFailed": "Falha ao verificar atualizações. Verifique sua conexão",
       "downloadFailed": "Falha ao baixar a nova versão. Tente novamente mais tarde",
+      "downloadNoSpace": "A nova versão não terminou de baixar, provavelmente porque o disco está cheio. Libere cerca de {{size}} GB e verifique as atualizações novamente",
       "manualDownload": "Baixe no aplicativo e depois escolha quando reiniciar. Apenas instalações .deb do sistema exigem uma senha do sistema."
     },
     "closeConfirm": {

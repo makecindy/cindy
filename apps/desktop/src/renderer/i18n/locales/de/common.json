@@ -14575,6 +14575,7 @@
       "readyVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden.",
       "manifestFailed": "Update-Prüfung fehlgeschlagen. Prüfe deine Netzwerkverbindung",
       "downloadFailed": "Download der neuen Version fehlgeschlagen. Versuche es später erneut",
+      "downloadNoSpace": "Die neue Version wurde nicht vollständig heruntergeladen, vermutlich ist der Datenträger voll. Gib etwa {{size}} GB frei und suche dann erneut nach Updates",
       "manualDownload": "Lade das Update in der App herunter und wähle selbst, wann du neu startest. Nur systemweite .deb-Installationen erfordern ein Systempasswort."
     },
     "closeConfirm": {

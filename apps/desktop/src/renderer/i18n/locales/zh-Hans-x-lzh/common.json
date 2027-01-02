@@ -14479,6 +14479,7 @@
       "readyVersion": "新版 {{version}} 已就，可于主界面重启以竟更新",
       "manifestFailed": "查更新未成，请检查网络",
       "downloadFailed": "新版下载未成，稍后再试",
+      "downloadNoSpace": "新版未及取全，多因磁盘空间不足。请腾出约 {{size}} GB，再检查更新",
       "manualDownload": "于应用程序内下载，再择重新启动之时。唯系统 .deb 安装需系统密码。"
     },
     "closeConfirm": {

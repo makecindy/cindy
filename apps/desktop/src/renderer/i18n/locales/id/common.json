@@ -14526,6 +14526,7 @@
       "readyVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan.",
       "manifestFailed": "Pemeriksaan pembaruan gagal. Periksa jaringanmu.",
       "downloadFailed": "Unduhan versi baru gagal. Coba lagi nanti.",
+      "downloadNoSpace": "Versi baru belum selesai diunduh, kemungkinan karena disk penuh. Kosongkan sekitar {{size}} GB, lalu periksa pembaruan lagi.",
       "manualDownload": "Unduh di dalam aplikasi, lalu pilih kapan memulai ulang. Hanya pemasangan .deb sistem yang memerlukan kata sandi sistem."
     },
     "closeConfirm": {

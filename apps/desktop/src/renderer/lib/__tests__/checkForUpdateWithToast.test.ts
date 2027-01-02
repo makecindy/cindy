@@ -16,7 +16,7 @@ vi.mock('@/lib/toast', () => ({ toast }));
 vi.mock('@/hooks/useUpdateBannerDismiss', () => ({ requestUpdateBannerReveal }));
 vi.mock('@/hooks/updateStatusSync', () => ({ requestUpdateStatusSync }));
 
-import { checkForUpdateWithToast } from '../checkForUpdateWithToast';
+import { checkForUpdateWithToast, updateSpaceNeededGb } from '../checkForUpdateWithToast';
 
 type StatusListener = (payload: {
   status: string;
@@ -137,6 +137,47 @@ describe('checkForUpdateWithToast', () => {
       { duration: 3000 },
     );
     expect(requestUpdateBannerReveal).not.toHaveBeenCalled();
+  });
+
+  it('tells the user to free disk space only when the download could not be written', async () => {
+    const listenersOfProgress = new Set<(payload: { failed?: boolean; error?: string; total: number }) => void>();
+    Object.assign(window.electronAPI, {
+      platform: 'darwin',
+      onAppUpdateProgress: (cb: (payload: { failed?: boolean; error?: string; total: number }) => void) => {
+        listenersOfProgress.add(cb);
+        return () => { listenersOfProgress.delete(cb); };
+      },
+    });
+    const failWith = (error: string) => checkForUpdate.mockImplementationOnce(async () => {
+      listenersOfProgress.forEach((cb) => cb({ failed: true, error, total: 1_277_000_000 }));
+      return { result: 'download_failed' };
+    });
+    const sizes: Array<number | undefined> = [];
+    const translateWithSize = (key: string, options?: { size?: number }) => {
+      if (key.endsWith('downloadNoSpace')) sizes.push(options?.size);
+      return key;
+    };
+
+    failWith('DISK');
+    await checkForUpdateWithToast(translateWithSize);
+    expect(toast.error).toHaveBeenLastCalledWith('titleBar.updateCheckToast.downloadNoSpace');
+    expect(sizes).toEqual([6]);
+    expect(listenersOfProgress.size).toBe(0);
+
+    failWith('NETWORK');
+    await checkForUpdateWithToast(translateWithSize);
+    expect(toast.error).toHaveBeenLastCalledWith('titleBar.updateCheckToast.downloadFailed');
+    expect(sizes).toEqual([6]);
+  });
+
+  it.each([
+    ['darwin', 358_000_000, 2],
+    ['darwin', 1_277_000_000, 6],
+    ['win32', 344_000_000, 3],
+    ['linux', 285_000_000, 2],
+    ['linux', 0, 2],
+  ] as const)('estimates the free space an update needs on %s for %i bytes', (platform, bytes, expected) => {
+    expect(updateSpaceNeededGb(bytes, platform)).toBe(expected);
   });
 
   it('handles pre-downloaded ready, failures, manual download, and rejected IPC cleanly', async () => {
