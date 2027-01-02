@@ -241,6 +241,10 @@
       "value": "停止"
     },
     {
+      "name": "stopping",
+      "value": "正在停止…"
+    },
+    {
       "name": "resume",
       "value": "继续队列"
     },

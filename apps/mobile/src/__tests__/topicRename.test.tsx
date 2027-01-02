@@ -24,7 +24,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
-vi.mock('lucide-react-native', () => ({ Pencil: () => null, MessageSquare: () => null }));
+vi.mock('lucide-react-native', () => ({ Pencil: () => null, Pin: () => null, PinOff: () => null, MessageSquare: () => null }));
 vi.mock('expo-router', async () => {
   const { useEffect: run } = await import('react');
   return { useFocusEffect: (fn: () => void) => run(fn, [fn]), useIsFocused: () => h.focused, useRouter: () => ({ push: h.push }) };

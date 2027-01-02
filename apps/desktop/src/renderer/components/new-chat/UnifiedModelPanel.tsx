@@ -1539,7 +1539,7 @@ function UnifiedModelPanelContent({
         ...(effort ? { effort } : {}),
         ...(fastMode !== undefined ? { fastMode } : {}),
       });
-      const applyConfig = pluginEngines.onSelectEffort ?? pluginEngines.onSelect;
+      const applyConfig = pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect;
       if (live) {
         try {
           const res = patch.effort === undefined && patch.fast !== undefined && pluginEngines.onSelectSpeed
@@ -2322,7 +2322,11 @@ function UnifiedModelPanelContent({
           setModelPluginPreference(entry.providerId, preferenceId, engine.key, effort);
           return true;
         }
-        const apply = effortOnly && active ? pluginEngines.onSelectEffort ?? pluginEngines.onSelect : pluginEngines.onSelect;
+        const apply = effortOnly
+          ? (active
+              ? (pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect)
+              : (pluginEngines.onSelectConfigure ?? pluginEngines.onSelect))
+          : pluginEngines.onSelect;
         const result = await apply({
           providerId: routedProviderId,
           modelId: routedModelId,

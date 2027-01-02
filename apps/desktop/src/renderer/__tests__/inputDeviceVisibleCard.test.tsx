@@ -14,6 +14,7 @@ import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { dispatchInputDeviceAction, subscribeInputDeviceAction } from '@/lib/inputDeviceActions';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { toast } from '@/lib/toast';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import type { Session } from '@/lib/ccAgent.types';
 import i18n from '@/i18n';
@@ -74,6 +75,10 @@ const resolveInteraction = vi.fn<(requestId: string, decision: Decision) => Prom
 const appCommand = vi.fn<(commandId: CommandId) => void>();
 const remotePushListeners = new Set<(push: unknown) => void>();
 const requestListeners = new Set<(data: unknown) => void>();
+const projectionListeners = new Set<(projection: AgentInputProjection) => void>();
+let pendingRequests: object[] = [];
+let history: object[] = [];
+const retryLastError = vi.fn<() => Promise<AgentInputProjection>>();
 let openConfirm: () => void = () => undefined;
 let stopAppCommands: () => void = () => undefined;
 
@@ -135,7 +140,7 @@ function installBridge() {
     maker: bridge({
       listAvailableAgents: async () => ['codex'], getCapabilities: async () => h.capabilities,
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }), getGoalStatus: async () => null,
-      getPendingInteractions: async () => [], resolveInteraction,
+      getPendingInteractions: async () => pendingRequests, resolveInteraction,
       onInteractionRequest: (listener: (data: unknown) => void) => {
         requestListeners.add(listener);
         return () => { requestListeners.delete(listener); };
@@ -145,14 +150,18 @@ function installBridge() {
       listAgentCommands: async () => ({ success: true, commands: [] }),
       listAgentSkills: async () => ({ success: true, skills: [] }), getSessionAgentSwitchIntent: async () => null,
       codexRuntimeRouteGet: async () => ({ authInjection: 'provider-oauth' }), auth: bridge({}),
-      input: bridge({ getProjection: async () => projection() }),
+      input: bridge({ getProjection: async () => projection(), retryLastError }),
+      onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+        projectionListeners.add(listener);
+        return () => { projectionListeners.delete(listener); };
+      },
       plugins: bridge({ getState: async () => ({ effectiveEnabled: false }) }),
       silentEncryptedRetryGet: async () => ({ enabled: false }), crossAgent: bridge({ detect: async () => ({ items: [] }) }),
     }),
     localDb: bridge({
       sessions: bridge({ list: async () => [session()], get: async () => session(), errorTailPending: async () => [] }),
       sessionsPush: bridge({}), subagentRuns: bridge({ list: async () => ({ runs: [] }) }),
-      messages: bridge({ list: async () => [] }), recentWorkdirs: bridge({ list: async () => [] }),
+      messages: bridge({ list: async () => history }), recentWorkdirs: bridge({ list: async () => [] }),
       projectAliases: bridge({ list: async () => [] }),
       orcaWorkflows: bridge({ listWorkersByLead: async () => [], getByLeadSession: async () => null }),
     }),
@@ -199,6 +208,8 @@ const decisions = () => resolveInteraction.mock.calls.map(([requestId, { behavio
 
 beforeEach(async () => {
   resolveInteraction.mockReset().mockResolvedValue({ accepted: true });
+  pendingRequests = [];
+  history = [];
   appCommand.mockReset();
   setDataOwnerGeneration(h.owner);
   remoteProjectsStore.clear();
@@ -305,6 +316,67 @@ describe('手柄和小键盘只操作当前显示的卡片', () => {
     await press('approval.approve');
     expect(appCommand.mock.calls).toEqual([['navigateBack'], ['approval.approve']]);
     expect(resolveInteraction).not.toHaveBeenCalled();
+  });
+});
+
+describe('按下后立刻响应', () => {
+  const visible = (text: string) => {
+    const node = screen.queryByText(text);
+    return node !== null && node.closest('.hidden') === null;
+  };
+  const stopButton = () => screen.queryByRole('button', { name: i18n.t('newChat.sendButton.stop') });
+
+  beforeEach(async () => {
+    vi.spyOn(toast, 'error').mockReturnValue('error');
+    history = [{ id: 'm1', clientId: 'm1', sessionId: SESSION_ID, role: 'user', content: 'Build it', createdAt: '2026-12-11T00:00:01Z' }];
+    await openTask();
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('批准后卡片立刻收起，没送到时重新出现', async () => {
+    const answer = Promise.withResolvers<{ accepted: boolean }>();
+    resolveInteraction.mockReturnValueOnce(answer.promise);
+    pendingRequests = [{ sessionId: SESSION_ID, request: COMMAND }];
+    await show(COMMAND);
+    expect(visible('pnpm build')).toBe(true);
+    await press('approval.approve');
+    expect(visible('pnpm build')).toBe(false);
+    await act(async () => { answer.reject(new Error('offline')); });
+    await waitFor(() => expect(visible('pnpm build')).toBe(true));
+  });
+
+  it('计划修改意见没送到时，计划和写好的文字都还在', async () => {
+    const answer = Promise.withResolvers<{ accepted: boolean }>();
+    resolveInteraction.mockReturnValueOnce(answer.promise);
+    pendingRequests = [{ sessionId: SESSION_ID, request: PLAN }];
+    await show(PLAN);
+    fireEvent.click(screen.getByRole('button', { name: 'Tell the agent what to do instead' }));
+    const feedback = screen.getByPlaceholderText('Tell the agent what to do instead');
+    fireEvent.change(feedback, { target: { value: 'Skip step 2' } });
+    await act(async () => { fireEvent.keyDown(feedback, { key: 'Enter' }); });
+    expect(resolveInteraction).toHaveBeenCalledOnce();
+    expect(visible('Back up first')).toBe(false);
+    await act(async () => { answer.reject(new Error('offline')); });
+    await waitFor(() => expect(visible('Back up first')).toBe(true));
+    expect(screen.getByDisplayValue('Skip step 2')).toBeTruthy();
+  });
+
+  it('点重试后出错提示立刻收起并可停止，没送到时提示重新出现', async () => {
+    const answer = Promise.withResolvers<AgentInputProjection>();
+    retryLastError.mockReturnValueOnce(answer.promise);
+    await act(async () => {
+      for (const listener of projectionListeners) listener({ ...projection(), error: 'Upstream broke', errorRetryText: 'again' });
+    });
+    const retry = () => screen.queryByRole('button', { name: i18n.t('chat.errorBanner.retry') });
+    await waitFor(() => expect(retry()).not.toBeNull());
+    expect(stopButton()).toBeNull();
+    await act(async () => { fireEvent.click(retry()!); });
+    expect(retryLastError).toHaveBeenCalledOnce();
+    expect(retry()).toBeNull();
+    expect(stopButton()).not.toBeNull();
+    await act(async () => { answer.reject(new Error('offline')); });
+    await waitFor(() => expect(retry()).not.toBeNull());
+    expect(stopButton()).toBeNull();
   });
 });
 

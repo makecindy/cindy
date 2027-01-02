@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { act, createContext, createElement, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { act, createContext, createElement, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -126,11 +126,12 @@ vi.mock('@/session/remoteSessionStore', () => ({
 vi.mock('@/session/SidebarToggleEcho', () => ({ SidebarToggleEcho: () => null, SidebarToggleTouches: ({ children }: any) => children }));
 vi.mock('react-native-reanimated', () => ({
   useSharedValue: (value: number) => useRef({ value }).current,
+  useAnimatedRef: () => useRef(null),
   useAnimatedStyle: (factory: () => unknown) => factory(),
   cancelAnimation: () => {}, withSpring: (target: number) => target,
   default: {
-    View: ({ children, pointerEvents, style }: { children: ReactNode; pointerEvents?: string; style?: unknown }) =>
-      <div data-resident-host="true" data-input={pointerEvents} data-layout={JSON.stringify(style)}>{children}</div>,
+    View: ({ children, pointerEvents, ref, style }: { children: ReactNode; pointerEvents?: string; ref?: Ref<HTMLDivElement>; style?: unknown }) =>
+      <div ref={ref} data-resident-host="true" data-input={pointerEvents} data-layout={JSON.stringify(style)}>{children}</div>,
   },
 }));
 vi.mock('react-native', () => ({
@@ -164,6 +165,7 @@ vi.mock('react-native', () => ({
   },
 }));
 import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, releaseAndroidIdleMemoryCaches, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { ChatContentMarker, ChatKeyboardContext, useInlineEditingReport, type ChatKeyboardFollow, type ScreenKeyboard } from '@/session/chatKeyboardFollow';
 import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
@@ -923,6 +925,73 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.closest('[data-input="none"]')).not.toBeNull();
     expect(original.closest('[aria-hidden="true"]')).not.toBeNull();
     expect(unmounts).toEqual([]);
+  });
+  describe('switching tasks inside one screen', () => {
+    const keyboard: ScreenKeyboard = { height: { value: 0 }, settled: { value: false } };
+    const follows = new Map<string, ChatKeyboardFollow>();
+    let inlineEditing = false;
+    function ChatList({ id, onInlineEditingChange }: { id: string; onInlineEditingChange: (editing: boolean) => void }) {
+      const [editing, setEditing] = useState(false);
+      follows.set(id, useContext(ChatKeyboardContext)!);
+      useInlineEditingReport(editing, onInlineEditingChange);
+      return <section data-chat={id} onClick={() => setEditing(value => !value)}><ChatContentMarker at="contentTop" /></section>;
+    }
+    function ChatScreen({ id }: { id: string }) {
+      const [editing, setEditing] = useState(false);
+      inlineEditing = editing;
+      return <RecentMessageHistories activeKey={key(id)} keyboard={keyboard}>
+        <ChatList id={id} onInlineEditingChange={setEditing} />
+      </RecentMessageHistories>;
+    }
+    const open = (id: string) => act(async () => {
+      remember(id);
+      root.render(<RecentMessageHistoriesProvider><ChatScreen id={id} /></RecentMessageHistoriesProvider>);
+    });
+    const tap = (id: string) => act(async () => container.querySelector<HTMLElement>(`[data-chat="${id}"]`)!.click());
+    const markerOf = (id: string) => (follows.get(id)!.contentTop as unknown as { current: HTMLElement }).current.closest<HTMLElement>('[data-chat]')?.dataset.chat;
+    beforeEach(() => follows.clear());
+
+    it('keeps the keyboard state of each retained list to itself', async () => {
+      await open('a');
+      const before = follows.get('a')!;
+      await open('b');
+      const other = follows.get('b')!;
+      await open('a');
+      expect(follows.get('a')).toBe(before);
+      expect([markerOf('a'), markerOf('b')]).toEqual(['a', 'b']);
+      expect([before.height, before.settled]).toEqual([other.height, other.settled]);
+      expect(before.height).toBe(keyboard.height);
+      other.followsLatest.value = false;
+      other.questionStopTime.value = 7;
+      other.bottomAligned.value = false;
+      other.coveredHeight.current = 300;
+      expect([before.followsLatest.value, before.questionStopTime.value, before.bottomAligned.value,
+        before.coveredHeight.current]).toEqual([true, 0, true, 0]);
+    });
+
+    it('starts afresh for a task whose list was evicted', async () => {
+      await open('a');
+      const before = follows.get('a')!;
+      before.followsLatest.value = false;
+      await open('b'); await open('c'); await open('a');
+      expect(follows.get('a')).not.toBe(before);
+      expect([follows.get('a')!.followsLatest.value, markerOf('a')]).toEqual([true, 'a']);
+    });
+
+    it('only lets the task on screen say that a message is being edited', async () => {
+      await open('a'); await tap('a');
+      expect(inlineEditing).toBe(true);
+      await open('b');
+      expect(inlineEditing).toBe(false);
+      await open('a');
+      expect(inlineEditing).toBe(true);
+      await open('b'); await tap('a');
+      expect(inlineEditing).toBe(false);
+      await tap('b');
+      expect(inlineEditing).toBe(true);
+      await open('a');
+      expect(inlineEditing).toBe(false);
+    });
   });
   it('does not replace retained content with a new route loading shell', async () => {
     await show('a', 'cached'); await show(null); await show('a', 'loading', false);

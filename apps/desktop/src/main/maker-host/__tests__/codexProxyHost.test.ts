@@ -9588,12 +9588,15 @@ describe('codex proxy host', () => {
       const errors = [
         { code: 'user_model_access_denied', message: 'user not allowed to access model' },
         { code: 'permission_error', message: 'generic permission failure'.repeat(1_000) },
+        { code: 'context_length_exceeded', message: 'private context fixture' },
       ];
       const upstream = createServer(async (req, res) => {
         for await (const chunk of req) void chunk;
         const error = errors[upstreamPaths.length];
         upstreamPaths.push(req.url ?? '');
-        res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error }));
+        const contextRejection = error?.code === 'context_length_exceeded';
+        res.writeHead(contextRejection ? 400 : 403, { 'content-type': 'application/json' })
+          .end(JSON.stringify(contextRejection ? error : { error }));
       });
       await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
       try {
@@ -9645,10 +9648,18 @@ describe('codex proxy host', () => {
         expect(second.status).toBe(protocol === 'native-chat' ? 200 : 403);
         expect(host.getRejectedCodexDownshiftModel('bridge-session', 'bridge-root', 'generic')).toBeUndefined();
         expect(host.getRejectedCodexDownshiftModel('bridge-session', 'bridge-root', 'denied')).toBeUndefined();
+        if (protocol === 'native-chat') {
+          const context = await send('context');
+          expect(context.body).toContain('HTTP 400; category=request_rejected; reason=context_length_exceeded');
+          expect(context.body).not.toContain('private context fixture');
+          expect(host.getRejectedCodexDownshiftModel('bridge-session', 'bridge-root', 'context')).toBeUndefined();
+        }
         const upstreamPath = {
           'openai-chat': '/v1/custom-chat', 'anthropic-messages': '/v1/messages', 'native-chat': '/v1/chat/completions',
         }[protocol];
-        expect(upstreamPaths).toEqual([upstreamPath, upstreamPath]);
+        expect(upstreamPaths).toEqual(protocol === 'native-chat'
+          ? [upstreamPath, upstreamPath, upstreamPath]
+          : [upstreamPath, upstreamPath]);
       } finally {
         vi.mocked(createResponsesChatHandler).mockReset();
         vi.mocked(createResponsesAnthropicHandler).mockReset();
@@ -12428,6 +12439,35 @@ it.each(['openai-chat', 'anthropic-messages'].flatMap(wireProtocol =>
   }
 });
 
+it('attests a local request size rejection only for the matched parent Responses turn', async () => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('body-limit-session', 'body-limit-thread', '');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  const headers = {
+    'thread-id': 'body-limit-thread',
+    'x-codex-turn-metadata': JSON.stringify({ thread_id: 'body-limit-thread', turn_id: 'body-limit-turn', request_kind: 'turn' }),
+  };
+  const ctx = { method: 'POST', url: '/v1/responses', headers };
+  const measurement = { observedBytes: 48_000_000, limitBytes: 44_040_192, measurement: 'lower-bound' as const };
+  try {
+    expect(proxy.attestLocalRequestBodyLimit({ ...ctx, url: '/v1/responses/compact' }, measurement)).toBeUndefined();
+    expect(proxy.attestLocalRequestBodyLimit({ ...ctx, headers: { ...headers, 'x-openai-subagent': 'fixture' } }, measurement)).toBeUndefined();
+    const receipt: string = proxy.attestLocalRequestBodyLimit(ctx, measurement);
+    expect(receipt).toMatch(/^cindy-body-limit-[0-9a-f-]{36}$/);
+    expect(host.getCodexLocalRequestBodyLimit('body-limit-session', 'body-limit-thread', 'body-limit-turn', receipt)).toEqual(measurement);
+    expect(host.getCodexLocalRequestBodyLimit('body-limit-session', 'body-limit-thread', 'other-turn', receipt)).toBeUndefined();
+    expect(host.getCodexLocalRequestBodyLimit('other-session', 'body-limit-thread', 'body-limit-turn', receipt)).toBeUndefined();
+    expect(host.getCodexLocalRequestBodyLimit('body-limit-session', 'body-limit-thread', 'body-limit-turn', 'wrong')).toBeUndefined();
+    expect(proxy.attestLocalRequestBodyLimit({ ...ctx, headers: { ...headers } }, measurement)).toBeUndefined();
+    expect(host.getCodexLocalRequestBodyLimit('body-limit-session', 'body-limit-thread', 'body-limit-turn', receipt)).toBeUndefined();
+  } finally {
+    host.unregister('body-limit-session');
+    await host.disposeCodexProxy();
+  }
+});
+
 it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt', async () => {
   const host = await freshCodexProxyHost();
   mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
@@ -12678,6 +12718,7 @@ describe('Codex HTTP 429 budget responses', () => {
       const rewrite = proxy.rewriteErrorResponse({ reqId: 1, method: 'POST', url: '/v1/responses', upstreamBase: upstream,
         status: 429, requestHeaders: headers, responseHeaders: { 'content-type': 'application/json' }, requestBody: Buffer.alloc(0) });
       const cases: Array<{ now: number; message: string; seconds?: unknown; absolute?: number; expected?: number }> = [
+        { now: now - 5_000, message: 'Try again at 7:50 PM.', seconds: 25, expected: (now + 20_000) / 1000 },
         { now, message: 'Try again at 7:50 PM.', seconds: 25, expected: (now + 25_000) / 1000 },
         { now, message: 'Try again at 7:50 PM.', seconds: 0 },
         { now, message: 'Try again at 7:50 PM.' },

@@ -940,15 +940,10 @@ describe('exportSessionShare', () => {
     expect(messages.slice(0, 2).map(message => message.content)).toEqual(baseMessages().map(message => message.content));
   });
 
-  it('rejects SSH / remote full migration / orca worker / deleted / empty sessions', async () => {
+  it('rejects SSH / orca worker / deleted / empty sessions', async () => {
     sessionRowRef.row = { ...baseSession(), remoteHostId: 'host-1' };
     await expect(
       exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(tmpRoot, 'x1') }),
-    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-
-    sessionRowRef.row = { ...baseSession(), agentDeviceId: 'remote-device' };
-    await expect(
-      exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(tmpRoot, 'remote-migration'), migration: true }),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 
     sessionRowRef.row = { ...baseSession(), orcaRole: 'worker' };
@@ -966,6 +961,17 @@ describe('exportSessionShare', () => {
     await expect(
       exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(tmpRoot, 'x4') }),
     ).rejects.toMatchObject({ code: 'SHARE_EXPORT_FAILED' });
+  });
+
+  it('moves a task whose agent runs on another computer with its conversation only', async () => {
+    sessionRowRef.row = { ...baseSession(), agentDeviceId: 'remote-device' };
+    const targetPath = path.join(tmpRoot, 'remote-migration.xdtshare');
+    await expect(
+      exportSessionShare({ sessionId: 'xdt-session-1', targetPath, migration: true }),
+    ).resolves.toMatchObject({ status: 'ok', fidelity: 'db-only', missingTranscripts: [] });
+    const zip = await unzipOf(targetPath);
+    expect((await zip.file('messages.jsonl')!.async('string')).split('\n')).toHaveLength(baseMessages().length);
+    expect(Object.keys(zip.files).filter((file) => file.startsWith('transcripts/'))).toEqual([]);
   });
 
   it('orca lead without active team exports as a plain bundle', async () => {

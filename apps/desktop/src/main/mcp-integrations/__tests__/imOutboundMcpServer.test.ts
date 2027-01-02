@@ -72,6 +72,7 @@ describe('cindy_im caller authorization policy', () => {
       'wecom',
       'wecom-hook',
       'dingtalk-hook',
+      'taptap-hook',
       'dingtalk',
       'wechat',
       'imessage',

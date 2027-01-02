@@ -1088,6 +1088,7 @@ export function createTurnExecutor(deps) {
       isStaleTerminal: event => isFencedStaleTerminalEvent(deps.staleTerminals, sessionId, event),
       hasPendingQueuedWork: deps.silentStopCoordinator?.hasPendingQueuedWork });
     const unsubscribe = session.onEvent(event => {
+      deps.noteTurnEvidence?.(session, event);
       const projected = projectScheduledGroupOutput(event, handleEvent);
       if (projected) handleEvent(projected);
     });
@@ -1341,6 +1342,9 @@ export function createTurnExecutor(deps) {
         const stored = await readExecutionSession(opts.id);
         if (opts.agentDeviceId === undefined && isDeviceAgentTask(stored)) opts.agentDeviceId = stored.agentDeviceId;
         assertHostTaskExecutionSupported(opts, stored);
+        if (!stored.remoteHostId && opts.workingDir) {
+          opts.workingDir = workingDirectory.resolveRecoveredWorkingDir(opts.id, opts.workingDir);
+        }
         if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
           preservePersistedGrants: true,
           statDirectory,

@@ -1111,9 +1111,10 @@ describe('host-routed plugin engine trigger', () => {
       })) },
     };
     const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const onSelectConfigure = vi.fn();
     render(<ModelSelectorContent purpose="chat" modelId="other" effort="high" vendorKey="pi"
       remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()} providersOverride={[provider]}
-      pluginEngines={{ engines: [google], active: null, onSelect }} />);
+      pluginEngines={{ engines: [google], active: null, onSelect, onSelectConfigure }} />);
     showAllModels();
     const option = (name: string) => document.querySelector<HTMLElement>(`[data-unified-anchor="model::qc::gemini-4-${name}"]`)!;
     const title = (name: string) => option(name).querySelector('[data-unified-triple]')?.getAttribute('title');
@@ -1127,6 +1128,8 @@ describe('host-routed plugin engine trigger', () => {
     expect(option('carbon').querySelector('[data-unified-triple]')?.textContent).toBe('Antigravity');
     expect(title('neon')).toContain('Pi');
     await act(async () => { fireEvent.keyDown(flyout.querySelector('[role="slider"]')!, { key: 'Home' }); });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelectConfigure).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(within(flyout).getByTitle('Add favorite')); });
     expect(listModelFavorites()).toEqual([expect.objectContaining({
       providerId: pluginEngineHostRoutedProviderId(google.key, 'qc'), modelId: 'gemini-4-carbon', effort: 'low',
@@ -1343,6 +1346,25 @@ describe('host-routed plugin engine trigger', () => {
     fireEvent.click(document.querySelector('[data-picker-sub-tab="xai"]')!);
     const favorites = screen.getByRole('group', { name: 'Favorites' });
     expect(levelOf(within(favorites).getByRole('option'))).toBe('high');
+  });
+
+  it('configures active host-routed effort without reselecting the model when no effort handler exists', async () => {
+    const provider = hostRoutedFlyoutProvider();
+    const providerId = pluginEngineHostRoutedProviderId(grok.key, provider.id);
+    const onSelect = vi.fn();
+    const onSelectConfigure = vi.fn();
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="high" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[provider]}
+      pluginEngines={{ engines: [grok], active: { providerId, modelId: grokId, effort: 'high' }, onSelect, onSelectConfigure }}
+    />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = await screen.findByRole('group', { name: 'Grok 4.7 Options' });
+    await act(async () => { fireEvent.keyDown(within(flyout).getByRole('slider'), { key: 'Home' }); });
+    expect(onSelectConfigure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId, modelId: grokId, effort: 'low' }));
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('saves the active host-routed plugin from the ordinary model flyout and reselects it after rebuild', async () => {

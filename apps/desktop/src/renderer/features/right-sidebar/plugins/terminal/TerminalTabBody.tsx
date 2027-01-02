@@ -354,13 +354,20 @@ function hasSize(slot: HTMLElement): boolean {
 
 function fitAndSyncViewport(entry: XtermEntry): void {
   const { terminal, fitAddon } = entry;
+  const { _core } = terminal as typeof terminal & {
+    _core?: {
+      viewport?: {
+        _lastRecordedViewportHeight: number;
+        _ignoreNextScrollEvent: boolean;
+        syncScrollArea?(immediate: boolean): void;
+      };
+    };
+  };
+  const viewport = _core?.viewport;
+  if (viewport?._lastRecordedViewportHeight === 0) viewport._ignoreNextScrollEvent = false;
   const { cols, rows } = terminal;
   fitAddon.fit();
-  if (terminal.cols !== cols || terminal.rows !== rows) return;
-  const { _core } = terminal as typeof terminal & {
-    _core?: { viewport?: { syncScrollArea?(immediate: boolean): void } };
-  };
-  _core?.viewport?.syncScrollArea?.(true);
+  if (terminal.cols === cols && terminal.rows === rows) viewport?.syncScrollArea?.(true);
 }
 
 function fitNow(entry: XtermEntry, slot: HTMLElement): void {

@@ -12,16 +12,20 @@ import ts from 'typescript';
 import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.ts';
 import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
+import { HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
+import { classifyHostStartFailureDetail, readTemporarySignInFailure } from './start-failure.ts';
+import { createShutdownDrainRegistry } from './agent/shutdownDrainCore.ts';
 
 import {
   ANSWER_WAIT_MS, ChromiumProxyUnavailableError, FIRST_BACKOFF_MS, PING_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
 } from './chromium-proxy.ts';
 import {
-  getHostOutboundPathSnapshotFor, resolveHostOutboundProxy, startHostSystemProxySettings, useHostChromiumProxySession, useHostSystemProxySettings,
+  getHostOutboundPathSnapshotFor, resolveHostOutboundProxy, startHostSystemProxySettings, useHostChromiumProxySession, useHostManualProxySettings, useHostSystemProxySettings,
 } from './outbound-proxy.ts';
 
 import { hostAuthFetch } from './auth-fetch.mjs';
 
+const SERVE_STARTS_PROXY = 'proxyWarmup = startProxy();\n';
 const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
 const savedEnv = Object.fromEntries(PROXY_ENV_KEYS.map(key => [key, process.env[key]]));
 for (const key of PROXY_ENV_KEYS) delete process.env[key];
@@ -280,11 +284,49 @@ test('the first login reaches the PAC proxy after a three-second cold start', as
   assert.deepEqual(seen, [['POST', url]]);
 });
 
+function launchPreparation(args, ports) {
+  const source = fs.readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+  const preparation = source.slice(source.indexOf('const command ='), source.indexOf("if (command === 'providers') {"));
+  const body = ts.transpileModule(preparation, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const values = { process: { argv: ['node', 'main.ts', ...args] }, console, warmHostSystemCaInBackground: async () => false, ...ports };
+  new Function(...Object.keys(values), body)(...Object.values(values));
+}
+
+test('no way of starting Host for a profile starts the helper before its checks, and only login and pi start it at once', () => {
+  const phases = ['coordinate', 'preflight', 'start', 'check', 'one-added-later'].map(phase => ['serve', `--managed-handover=${phase}`]);
+  for (const args of [[], ['serve'], ['serve', '--handover-to-host'], ...phases, ['login'], ['pi'], ['status']]) {
+    const calls = [];
+    launchPreparation(args, {
+      startHostSystemProxySettings: async () => { calls.push('helper'); },
+      useHostManualProxySettings: () => { calls.push('manual settings'); },
+    });
+    const expected = args.length === 0 || args[0] === 'serve' ? ['manual settings'] : args[0] === 'status' ? [] : ['helper'];
+    assert.deepEqual(calls, expected, args.join(' '));
+  }
+});
+
+test('macOS uses its manual proxy settings until the helper is started, then what the helper finds', async t => {
+  const { spawned, spawnImpl } = standIn({ onRequest: answer('PROXY 127.0.0.1:3130') });
+  const helper = helperFor(spawnImpl);
+  t.after(() => helper.close());
+  const readSettings = async () => '<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 3129\n  ProxyAutoDiscoveryEnable : 1\n}\n';
+  useHostManualProxySettings('darwin', readSettings);
+  assert.equal(await resolveHostOutboundProxy('https://before-the-checks.example.test/'), 'http://127.0.0.1:3129');
+  assert.equal(spawned.length, 0);
+  const started = track(startHostSystemProxySettings({ platform: 'darwin', readSettings, makeHelper: () => helper }));
+  await settle();
+  ready(spawned[0]);
+  await settle();
+  assert.equal(started.settled, true);
+  assert.equal(await resolveHostOutboundProxy('https://after-the-checks.example.test/'), 'http://127.0.0.1:3130');
+});
+
 function launchServe(t, {
   startHostSystemProxySettings,
   resolveAccountUser,
   warn,
   warmHostSystemCaInBackground = () => Promise.resolve(false),
+  ...more
 }) {
   const server = createHostServer({ token: 'fixture-token' });
   const listen = server.listen.bind(server);
@@ -302,12 +344,15 @@ function launchServe(t, {
     migrationProgress: { finish() {} },
     process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} }, memoryUsage: process.memoryUsage },
     createLogger: () => ({ info() {}, warn }),
+    startHostProcessPriority: () => ({ stop() {} }),
     startMemoryLog(options) {
       const stop = startMemoryLog(options);
       t.after(stop);
       return stop;
     },
     console: { log() {}, warn, error() {} }, resolveHostRegion() {}, publishHostEndpoint() {}, resolveHostDataDir: () => profileDir,
+    ownerBackgroundDrain: createShutdownDrainRegistry(),
+    resolveHostMacLoginSession: async () => '',
     cleanExpiredSessionImageTransfers: async () => undefined,
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
@@ -316,14 +361,16 @@ function launchServe(t, {
     configureUserDataDir() {}, configureAppDataDir() {},
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
-    startHostSystemProxySettings, resolveAccountUser,
+    startHostSystemProxySettings, useHostManualProxySettings, resolveAccountUser,
     warmHostSystemCaInBackground,
-    unattended: undefined, stop() {},
-    disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
+    unattended: undefined, hostRemoteDesktop: undefined, stop() {},
+    disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {}, classifyHostStartFailureDetail() {},
+    isHostProfileHeldSync: () => false, ...more,
   };
   const body = ts.transpileModule(`return async () => {
     let startup, removeEndpoint;
     ${preparation}
+    ${SERVE_STARTS_PROXY}
     ${listener}
     return () => startup;
   }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -428,6 +475,29 @@ test('serve answers health and continues startup when system CA warmup rejects',
   await startup();
   assert.equal(loginReached, true);
   assert.deepEqual(warnings, [['[host] system CA warmup failed:', 'TypeError']]);
+});
+
+test('remote desktop loses its permission when the sign-in is known to be gone, and keeps it when that is not known', async t => {
+  const start = async (resolveAccountUser, isHostProfileHeldSync = () => false) => {
+    const calls = [];
+    const { listening } = launchServe(t, {
+      startHostSystemProxySettings: async () => undefined, resolveAccountUser, warn() {}, isHostProfileHeldSync,
+      hostRemoteDesktop: { start: async () => { calls.push('start'); }, revoke: async () => { calls.push('revoke'); } },
+      retireRemoteDaemon: async () => undefined, startupRetry: { isRunning: () => false },
+      retryStartWhenReachable() {}, classifyHostStartFailureDetail, readTemporarySignInFailure,
+    });
+    const startup = await listening;
+    await settle();
+    await startup();
+    return calls;
+  };
+  const ended = async () => { throw new HostSessionMissingError(); };
+  assert.deepEqual(await start(async () => null), ['revoke']);
+  assert.deepEqual(await start(ended), ['revoke']);
+  assert.deepEqual(await start(async () => { throw new HostRefreshDeferredError('offline', { networkFailure: true }); }), ['start']);
+  assert.deepEqual(await start(async () => { throw new HostRefreshDeferredError('busy', { status: 503 }); }), ['start']);
+  assert.deepEqual(await start(async () => { throw new Error('unexpected'); }), ['start']);
+  assert.deepEqual(await start(ended, () => true), ['start'], 'a desktop that holds the profile looks after its own permission');
 });
 
 test('startup continues at the warmup deadline with the first route unknown', async t => {

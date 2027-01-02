@@ -1,6 +1,7 @@
 import {
   decodeDatagrams, encodeDatagrams, MAX_CONTROL_BYTES, MAX_FRAME_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, requestPayload,
   delegationRequestPolicyValid, type Delegation, type DelegationRequest, type DeviceCertificate, type DeviceView,
+  INSTANCE_HEADER, RECONNECT_NOTICE,
   guestRequestPath, delegationVisibleTo, stripTrailingSlashes,
   MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
@@ -10,7 +11,7 @@ import {
 import { concatBytes, fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
 import { relayProbeTimeoutMs } from './relayDialBudget.js';
 import { SocketEvents } from './socketEvents.js';
-import type { SocketClient, SocketUplink } from './socketPorts.js';
+import type { ControllerProbe, SocketClient, SocketUplink, UplinkOptions } from './socketPorts.js';
 
 const UDP_RELAY_HEADER = 'x-agent-net-udp';
 const UDP_RELAY_VERSION = '2';
@@ -952,8 +953,8 @@ export class PortableAgentNetClient implements SocketClient {
     if (result === refused) throw new PortableAgentNetClientError(403, 'MEDIA_STORAGE_READ_FAILED');
     return result;
   }
-  async connect(): Promise<SocketUplink> {
-    return this.connectWithClockRetry(false);
+  async connect(options: UplinkOptions = {}): Promise<SocketUplink> {
+    return this.connectWithClockRetry(options, false);
   }
   private async probeClockOffsetFromInfo(signedOffset: number): Promise<boolean> {
     const controller = new AbortController();
@@ -975,11 +976,12 @@ export class PortableAgentNetClient implements SocketClient {
       controller.abort();
     }
   }
-  private async connectWithClockRetry(retriedClockSkew: boolean): Promise<SocketUplink> {
+  private async connectWithClockRetry(options: UplinkOptions, retriedClockSkew: boolean): Promise<SocketUplink> {
     const path = this.path('/ws'), signedOffset = this.clockOffsetMs(), header = await this.header('GET', path);
     this.options.assertCurrent();
     const url = this.base.replace(/^http/, 'ws') + path, askUdp = this.options.relayUdpEnabled?.() === true && udpCredentialsAllowed(url);
-    const ws = this.options.createWebSocket(url, { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) });
+    const ws = this.options.createWebSocket(url, { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}),
+      ...(options.instance ? { [INSTANCE_HEADER]: options.instance } : {}) });
     ws.binaryType = 'arraybuffer';
     const timeoutMs = this.handshakeTimeoutStreak >= SLOW_HANDSHAKE_AFTER_TIMEOUTS
       ? SLOW_HANDSHAKE_TIMEOUT_MS
@@ -1002,7 +1004,7 @@ export class PortableAgentNetClient implements SocketClient {
         }
         if (clockAdjusted) {
           this.options.assertCurrent();
-          return this.connectWithClockRetry(true);
+          return this.connectWithClockRetry(options, true);
         }
       }
       throw error;
@@ -1023,40 +1025,76 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   delegations: Delegation[] = [];
   delegationRequests: DelegationRequest[] = [];
   notifications = false;
+  reconnectRequested = false;
   relayRttMs: number | null = null;
   private supportsRelayProbe = false;
-  private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private controllerProbe?: ControllerProbe;
+  private earlyProbeTimer?: ReturnType<typeof setTimeout>;
+  private activeProbe: { timer: ReturnType<typeof setTimeout>; expire(): void; deadline: number } | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private lastProbeAt = -Infinity;
   private lastInboundAt = -Infinity;
   private relayConnectMs: number | null = null;
 
   relayProbeAgeMs(): number | null {
-    return this.probeTimer === null ? null : performance.now() - this.lastProbeAt;
+    return this.activeProbe === null ? null : performance.now() - this.lastProbeAt;
   }
-  probeRelay(): void {
+  probeRelay(controller?: ControllerProbe): void {
     const now = performance.now();
+    if (!this.supportsRelayProbe || this.closed) return;
+    if (this.activeProbe) {
+      if (controller && !this.controllerProbe && this.lastInboundAt <= this.lastProbeAt) {
+        this.watchControllerProbe(controller, now);
+      }
+      return;
+    }
+    if (now - this.lastProbeAt < RELAY_PROBE_TIMEOUT_MS) return;
     const timeoutMs = relayProbeTimeoutMs(RELAY_PROBE_TIMEOUT_MS, this.relayRttMs, this.relayConnectMs);
-    if (!this.supportsRelayProbe || this.closed || this.probeTimer || now - this.lastProbeAt < RELAY_PROBE_TIMEOUT_MS) return;
     this.lastProbeAt = now;
-    this.probeTimer = setTimeout(() => {
-      this.probeTimer = null;
-      if (performance.now() - now > 2 * timeoutMs) return;
+    const expire = () => {
+      if (this.activeProbe?.expire !== expire) return;
+      if (performance.now() - now > 2 * timeoutMs) { this.clearProbe(); return; }
+      const watching = this.controllerProbe;
+      this.controllerProbe = undefined;
+      this.clearProbe();
+      watching?.onResult('timeout');
       this.close();
       this.emitClose(1006);
-    }, timeoutMs);
-    (this.probeTimer as { unref?: () => void }).unref?.();
-    try { this.ws.send('{"type":"relay-probe"}'); } catch { this.close(); this.emitClose(1006); }
+    };
+    const timer = setTimeout(expire, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.activeProbe = { timer, expire, deadline: now + timeoutMs };
+    try { this.ws.send('{"type":"relay-probe"}'); } catch { this.close(); this.emitClose(1006); return; }
+    if (controller) this.watchControllerProbe(controller, now);
   }
-  private clearProbe(): void {
-    if (this.probeTimer !== null) clearTimeout(this.probeTimer);
-    this.probeTimer = null;
+  private watchControllerProbe(controller: ControllerProbe, now: number): void {
+    const probe = this.activeProbe;
+    if (!probe) return;
+    this.controllerProbe = controller;
+    const earlyMs = relayProbeTimeoutMs(Math.max(3000, 4 * (controller.rttMs ?? 0)), this.relayRttMs, this.relayConnectMs);
+    if (now + earlyMs < probe.deadline) {
+      this.earlyProbeTimer = setTimeout(() => {
+        if (this.activeProbe === probe && performance.now() - now <= 2 * earlyMs && controller.allowRecovery()) probe.expire();
+      }, earlyMs);
+      (this.earlyProbeTimer as { unref?: () => void }).unref?.();
+    }
+    controller.onResult('started');
+  }
+  private clearProbe(answered = false): void {
+    clearTimeout(this.earlyProbeTimer);
+    this.earlyProbeTimer = undefined;
+    const controller = this.controllerProbe;
+    this.controllerProbe = undefined;
+    if (controller && !answered) this.lastProbeAt = -Infinity;
+    controller?.onResult(answered ? 'answered' : 'kept');
+    if (this.activeProbe !== null) clearTimeout(this.activeProbe.timer);
+    this.activeProbe = null;
   }
   private startKeepalive(): void {
     if (this.keepaliveTimer !== null || this.closed || !this.supportsRelayProbe) return;
     this.keepaliveTimer = setInterval(() => {
       if (this.closed) { this.clearKeepalive(); return; }
-      if (this.probeTimer !== null) return;
+      if (this.activeProbe !== null) return;
       if (performance.now() - this.lastInboundAt < RELAY_KEEPALIVE_INTERVAL_MS) return;
       this.probeRelay();
     }, RELAY_KEEPALIVE_INTERVAL_MS);
@@ -1142,10 +1180,16 @@ class PortableUplink extends SocketEvents implements SocketUplink {
             if (message.type === 'relay-pong' && receivedHello && uplink.supportsRelayProbe) {
               const now = performance.now();
               uplink.lastInboundAt = now;
-              if (uplink.probeTimer !== null) {
+              if (uplink.activeProbe !== null) {
                 uplink.relayRttMs = Math.max(0, Math.round(now - uplink.lastProbeAt));
               }
-              uplink.clearProbe();
+              uplink.clearProbe(true);
+              return;
+            }
+            if (message.type === RECONNECT_NOTICE && receivedHello) {
+              uplink.lastInboundAt = performance.now();
+              uplink.reconnectRequested = true;
+              uplink.emit('reconnect');
               return;
             }
             const requests = message.delegationRequests ?? [];
@@ -1167,6 +1211,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
             } else {
               if (!receivedHello) throw new Error('INVALID_HELLO');
               uplink.lastInboundAt = performance.now();
+              if (uplink.controllerProbe) uplink.clearProbe();
               uplink.emit('directory');
             }
             return;
@@ -1179,6 +1224,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
           const frame = decodeDatagrams(bytes);
           if (!frame) throw new Error('INVALID_DATAGRAM_FRAME');
           uplink.lastInboundAt = performance.now();
+          if (uplink.controllerProbe) uplink.clearProbe();
           for (const packet of frame.datagrams) {
             if (uplink.receiver) uplink.receiver(frame.deviceId, packet);
             else {

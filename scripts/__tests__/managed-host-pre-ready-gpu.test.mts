@@ -9,9 +9,11 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { prepareAttachedClientDataDir } from '../../apps/desktop/src/main/attachedClientDataCore.js';
 import { GPU_RENDERING_POLICY_FILE } from '../../apps/desktop/src/main/gpuRenderingPolicy.js';
+import { lifoCleanup } from '../../apps/host/src/test-support/cleanup.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const localRequire = createRequire(import.meta.url);
@@ -56,6 +58,19 @@ function buildElectronArgs(appDir: string): string[] {
     args.push('--no-sandbox');
   }
   return args;
+}
+
+async function removeAfterElectronQuits(root: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (attempt > 10 || !['ENOTEMPTY', 'EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+    // real-wait: a relaunched Electron is still writing to its folders while it quits
+    await delay(attempt * 200);
+  }
 }
 
 async function runElectronAsync(
@@ -116,7 +131,7 @@ interface ElectronProbeResult {
 async function runRealElectronPreReadyProbe(t: test.TestContext, setup: (appData: string, profileDir: string) => void): Promise<ElectronProbeResult> {
   assert.ok(electronBinary, 'Real Electron binary must be installed for pre-ready GPU verification');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-gpu-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeAfterElectronQuits(root));
 
   const appDir = path.join(root, 'app');
   const appData = path.join(root, 'appData');
@@ -314,7 +329,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
   await t.test('首个 await 前绑定窗口目录：重启两次 Cookie 与本地存储均保留，原资料目录零改动', async (st) => {
     assert.ok(electronBinary);
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-persist-')));
-    st.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const cleanup = lifoCleanup(st);
+    cleanup.after(() => removeAfterElectronQuits(root));
 
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -322,7 +338,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    st.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    cleanup.after(() => new Promise<void>(resolve => server.close(() => resolve())));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     const appDir = path.join(root, 'app');
@@ -457,7 +473,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
   await t.test('并发双实例实测：A 开着窗口期间 B 同目录启动就绪 10 秒后退出，A 续写并重启两次数据均保留', async (st) => {
     assert.ok(electronBinary);
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-concurrent-')));
-    st.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const cleanup = lifoCleanup(st);
+    cleanup.after(() => removeAfterElectronQuits(root));
 
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -465,7 +482,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    st.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    cleanup.after(() => new Promise<void>(resolve => server.close(() => resolve())));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     const appDir = path.join(root, 'app');
@@ -689,4 +706,97 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       );
     }
   });
+});
+
+test('真实 Electron：旧窗口还开着时不动窗口资料目录，关掉后改名并重开一次，资料还在', {
+  skip: process.platform === 'win32' ? 'Windows 没有无人值守服务'
+    : !requireRealElectron ? '只在 CI 上启动真实 Electron' : false,
+}, async (t) => {
+  assert.ok(electronBinary, 'Real Electron binary must be installed for the window data check');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-rename-')));
+  const cleanup = lifoCleanup(t);
+  cleanup.after(() => removeAfterElectronQuits(root));
+  const appDir = path.join(root, 'app');
+  const appData = path.join(root, 'appData');
+  const profileDir = path.join(root, 'service', 'profile');
+  const resultFile = path.join(root, 'result.jsonl');
+  const closeFile = path.join(root, 'close-old-window');
+  for (const dir of [appDir, appData, profileDir]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const input = { appDataDir: appData, profileDir, region: 'global', platform: process.platform, sameDirectoryCutover: false, unattendedService: true } as const;
+  const stable = prepareAttachedClientDataDir(input)!;
+  const parent = path.dirname(stable.root);
+  const previous = path.join(parent, `global-${stable.scope.slice(0, 16)}`);
+  fs.writeFileSync(path.join(stable.root, 'window-state.json'), 'saved');
+  fs.renameSync(stable.root, previous);
+
+  const source = (name: string) => JSON.stringify(path.join(repoRoot, 'apps/desktop/src/main', name));
+  fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cindy-window-data-test', version: '1.2.3', main: 'main.cjs' }));
+  fs.writeFileSync(path.join(appDir, 'main.cjs'), [
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    "const { app } = require('electron');",
+    `require(${JSON.stringify(localRequire.resolve('tsx/cjs'))});`,
+    `const client = require(${source('attachedClientDataCore.ts')});`,
+    `const { runSingleInstanceStartupGate } = require(${source('singleInstanceStartupGate.ts')});`,
+    'if (app.dock && typeof app.dock.hide === "function") app.dock.hide();',
+    'setTimeout(() => app.exit(124), 30000).unref();',
+    'const { input, resultFile, closeFile } = JSON.parse(process.env.CINDY_TEST_INPUT);',
+    'const oldWindow = process.env.CINDY_TEST_ROLE === "old";',
+    'const { relaunched } = client.takePreReadyRelaunchFlags(process.argv);',
+    'const layout = client.prepareAttachedClientDataDir(input);',
+    'client.applyAttachedClientElectronPaths(app, layout);',
+    'const record = (outcome) => {',
+    '  const saved = fs.readFileSync(path.join(layout.root, "window-state.json"), "utf8");',
+    '  fs.appendFileSync(resultFile, JSON.stringify({ outcome, oldWindow, relaunched, root: layout.root, saved }) + "\\n");',
+    '};',
+    'const gate = runSingleInstanceStartupGate({',
+    '  shouldRequestLock: true, isPackaged: true,',
+    '  acquireLock: () => client.acquireScopedSingleInstanceLock({',
+    '    appPaths: app, lockScopeDir: path.join(input.profileDir, "host-client-singleton"),',
+    '    ensureDir: (dir) => fs.mkdirSync(dir, { recursive: true }), requestLock: () => app.requestSingleInstanceLock(),',
+    '  }),',
+    '  restartAfterLock: oldWindow ? undefined : () => {',
+    '    if (!client.renameClientDataAfterLock(layout, true)) return false;',
+    '    app.relaunch({ args: client.buildPreReadyRelaunchArgs(process.argv.slice(1)) });',
+    '    app.exit(0);',
+    '    return true;',
+    '  },',
+    '  onLockAcquired: () => {}, onLockRejected: () => { record("rejected"); app.quit(); },',
+    '  initStartupDiagnostics: () => {}, shouldDeliverVersionOpenEvents: () => false, deliverVersionOpenEvents: () => {},',
+    '  runColdStartLaunchAction: () => {}, registerPackagedOsIntegrations: () => {},',
+    '});',
+    'if (gate.canRunPrimaryLifecycle) void app.whenReady().then(() => {',
+    '  record("window");',
+    '  process.stdout.write("WINDOW\\n");',
+    '  if (!oldWindow) return app.exit(0);',
+    '  fs.watch(path.dirname(closeFile), () => { if (fs.existsSync(closeFile)) app.exit(0); });',
+    '});',
+  ].join('\n'));
+  const env: NodeJS.ProcessEnv = { ...process.env, CINDY_TEST_INPUT: JSON.stringify({ input, resultFile, closeFile }) };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const results = () => fs.readFileSync(resultFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const names = () => fs.readdirSync(parent);
+
+  const opened = Promise.withResolvers<void>();
+  const old = runElectronAsync(electronBinary, buildElectronArgs(appDir), { ...env, CINDY_TEST_ROLE: 'old' }, 45_000,
+    line => { if (line === 'WINDOW') opened.resolve(); });
+  old.then(run => opened.reject(new Error(`Old window exited with ${run.status}: ${run.stderr}`)), opened.reject);
+  await opened.promise;
+  const blocked = await runElectronAsync(electronBinary, buildElectronArgs(appDir), env);
+  assert.equal(blocked.status, 0, blocked.stderr);
+  assert.deepEqual(results(), [
+    { outcome: 'window', oldWindow: true, relaunched: false, root: previous, saved: 'saved' },
+    { outcome: 'rejected', oldWindow: false, relaunched: false, root: previous, saved: 'saved' },
+  ]);
+  assert.deepEqual(names(), [path.basename(previous)]);
+  fs.writeFileSync(closeFile, '');
+  assert.equal((await old).status, 0);
+
+  const watcher = fs.watch(root);
+  cleanup.after(() => watcher.close());
+  const renamed = await runElectronAsync(electronBinary, buildElectronArgs(appDir), env);
+  assert.equal(renamed.status, 0, renamed.stderr);
+  while (results().length < 3) await once(watcher, 'change', { signal: AbortSignal.timeout(20_000) });
+  assert.deepEqual(results()[2], { outcome: 'window', oldWindow: false, relaunched: true, root: stable.root, saved: 'saved' });
+  assert.deepEqual(names(), [path.basename(stable.root)]);
 });
