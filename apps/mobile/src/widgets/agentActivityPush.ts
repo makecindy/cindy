@@ -272,7 +272,10 @@ export function startActivityPushSync(options: {
       const effectiveEnabled = registration.enabled && !paused;
       const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
       if (accepted && !isAndroid && effectiveEnabled && !registration.dismissed && !hasLiveActivity) options.onRegistered(false);
-      if (unsupported) return;
+      if (unsupported) {
+        watchExpiry(registration.activityId, effectiveEnabled && registration.isStale === true && hasLiveActivity);
+        return;
+      }
       const environment = !isAndroid && effectiveEnabled
         ? await readIosPushEnvironment()
         : null;
@@ -379,6 +382,7 @@ export function startActivityPushSync(options: {
       const token = await options.getAccessToken();
       assertCurrent();
       if (!token || token === rejectedToken) {
+        if (deferExpiryUntilRegistered) watchExpiry(registration.activityId, true);
         if (!accepted) options.onRegistered(false);
         return;
       }
@@ -431,11 +435,14 @@ export function startActivityPushSync(options: {
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
         const needsUpdateToken = !isAndroid && sendPut && hasLiveActivity;
-        if ((accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
-            (trigger === "event" || AppState.currentState === "active") &&
-            (status === undefined || status === 408 || status === 429 || status >= 500)) {
+        const willRetry = (accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
+          (trigger === "event" || AppState.currentState === "active") &&
+          (status === undefined || status === 408 || status === 429 || status >= 500);
+        if (willRetry) {
           backgroundDemand ||= trigger === "event";
           retryAfter(until - Date.now());
+        } else if (deferExpiryUntilRegistered) {
+          watchExpiry(registration.activityId, true);
         }
         throw error;
       }

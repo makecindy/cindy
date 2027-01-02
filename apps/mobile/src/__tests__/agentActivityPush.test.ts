@@ -737,3 +737,29 @@ it.each([
     expect(fixture.native.setState).toHaveBeenCalledExactlyOnceWith(null);
   } finally { sync.dispose(); vi.useRealTimers(); }
 });
+
+it.each([403, 404, 405] as const)(
+  "still expires a stale new activity after non-retryable %i registration rejection",
+  async (status) => {
+    vi.useFakeTimers();
+    const opts = { ...options(), recovery: {} };
+    fixture.native.getPushRegistration.mockResolvedValue({
+      ...registration(), activityId: "live", updateToken: "update", isStale: false,
+    });
+    const sync = startActivityPushSync(opts);
+    try {
+      await sync.sync();
+      expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+
+      fetchMock.mockResolvedValue({ ok: false, status } as Response);
+      fixture.native.getPushRegistration.mockResolvedValue({
+        ...registration(), activityId: "next", updateToken: "new-token", isStale: true,
+      });
+      await sync.sync();
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(fixture.native.setState).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fixture.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+    } finally { sync.dispose(); vi.useRealTimers(); }
+  },
+);
