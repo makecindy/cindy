@@ -314,6 +314,75 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(result.text.endsWith('{"type":"partial"')).toBe(true);
     expect(result.text).not.toContain('__unparsedToolInput');
   });
+
+  it('reuses the first pairing when a user tool_result message is replayed for parallel duplicate IDs', () => {
+    const text = [
+      assistantLine('a_par', [unparsedToolUse('toolu_dup'), validToolUse('toolu_dup')], { parentUuid: 'u0' }),
+      userLine('u_fail', [parseFailureResult('toolu_dup')], {
+        parentUuid: 'a_par',
+        sourceToolAssistantUUID: 'a_par',
+      }),
+      userLine('u_fail', [parseFailureResult('toolu_dup')], {
+        parentUuid: 'a_par',
+        sourceToolAssistantUUID: 'a_par',
+      }),
+      userLine('u_valid', [parseFailureResult('toolu_dup')], {
+        parentUuid: 'a_par',
+        sourceToolAssistantUUID: 'a_par',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(2);
+    const entries = parseLines(result.text);
+    expect(entries).toHaveLength(2);
+    expect(contentOf(entries[0])).toEqual([validToolUse('toolu_dup')]);
+    expect(entries[1]).toMatchObject({ uuid: 'u_valid' });
+    expect(contentOf(entries[1])).toEqual([parseFailureResult('toolu_dup')]);
+  });
+
+  it('pairs a retry result with the latest unparsed call when an earlier valid call was orphaned', () => {
+    const text = [
+      assistantLine('a_orphan', [validToolUse('toolu_retry')], { parentUuid: 'u0' }),
+      assistantLine('a_retry_bad', [unparsedToolUse('toolu_retry')], { parentUuid: 'a_orphan' }),
+      userLine('u_retry_fail', [parseFailureResult('toolu_retry')], { parentUuid: 'u_other' }),
+      assistantLine('a_later', [validToolUse('toolu_retry')], { parentUuid: 'u_retry_fail' }),
+      userLine('u_later_ok', [{ type: 'tool_result', tool_use_id: 'toolu_retry', is_error: false, content: 'ok' }], {
+        parentUuid: 'u_other',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_orphan', 'a_later', 'u_later_ok']);
+  });
+
+  it('ignores api-request-blob assistant copies when pairing reused tool_use results', () => {
+    const text = [
+      JSON.stringify({
+        type: 'api-request-blob',
+        uuid: 'blob_1',
+        message: { role: 'assistant', content: [unparsedToolUse('toolu_blob_dup')] },
+      }),
+      assistantLine('a_valid', [validToolUse('toolu_blob_dup')], { parentUuid: 'u0' }),
+      userLine('u_valid_err', [parseFailureResult('toolu_blob_dup')], { parentUuid: 'u_other' }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedBlobCount).toBe(1);
+    expect(result.removedToolUseCount).toBe(0);
+    expect(result.removedToolResultCount).toBe(0);
+    const entries = parseLines(result.text);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ uuid: 'a_valid' });
+    expect(entries[1]).toMatchObject({ uuid: 'u_valid_err' });
+  });
 });
 
 describe('cleanupClaudeSessionJsonlUnparsedToolBlocks', () => {
