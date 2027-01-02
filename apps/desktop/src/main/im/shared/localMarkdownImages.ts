@@ -5,10 +5,12 @@ import path from 'node:path';
 import { readImRuntimePorts } from './runtimePorts.js';
 import { sniffMediaMime } from '../../cindy-media/sniffMediaMime';
 import {
+  isUnsafeLocalTaskImagePath,
   localTaskImagePath,
   taskImageReferences,
   rewriteTaskImageReferences,
 } from '../../cindy-media/taskImageMarkdown';
+import { resolveRealpathWithPercentFallback } from '../../percentEncodedPathCore.js';
 
 type TaskImageReferenceLike = ReturnType<typeof taskImageReferences>[number];
 
@@ -67,12 +69,17 @@ export async function materializeLocalMarkdownImages(
       const rawTarget = match.url;
       const local = localTaskImagePath(rawTarget);
       if (local) {
+        if (isUnsafeLocalTaskImagePath(local)) continue;
         let skipped = params.skipAbsPath(local, rawTarget);
         if (!skipped) {
-          try {
-            const realLocal = await deps.realpath(local);
-            skipped = params.skipAbsPath(realLocal, rawTarget);
-          } catch {
+          const resolved = await resolveRealpathWithPercentFallback(local, {
+            validateFallback: (candidate) => !isUnsafeLocalTaskImagePath(candidate),
+            realpathFn: deps.realpath,
+          });
+          if (resolved.ok) {
+            skipped =
+              params.skipAbsPath(resolved.absPath, rawTarget) ||
+              params.skipAbsPath(resolved.realPath, rawTarget);
           }
         }
         if (skipped) skippedBeforeMaterialize.set(rawTarget, rawTarget);

@@ -255,6 +255,49 @@ describe('materializeLocalMarkdownImages', () => {
     });
     expect(deps.materialize).toHaveBeenCalledWith('s', `abs\nxdt\n![new](${fresh})`);
   });
+
+  it('skips percent-encoded delivered local paths before materialize without touching network paths', async () => {
+    const workingDir = await makeTempRoot();
+    const delivered = path.join(workingDir, 'my pic.png');
+    const fresh = path.join(workingDir, 'fresh.png');
+    const freshBlob = path.join(workingDir, 'fresh-blob.png');
+    await fs.writeFile(delivered, PNG_BYTES);
+    await fs.writeFile(fresh, PNG_BYTES);
+    await fs.writeFile(freshBlob, PNG_BYTES);
+    const deliveredReal = await fs.realpath(delivered);
+    const encodedDelivered = delivered.replace('my pic.png', 'my%20pic.png');
+    const realpath = vi.fn((value: string) => fs.realpath(value));
+    const deps = {
+      ...makeDeps(freshBlob),
+      realpath,
+    };
+    deps.materialize.mockImplementation(async (_sessionId, text) =>
+      text.replaceAll(fresh, 'cindy-media://blobs/fresh.png'),
+    );
+
+    const result = await materializeLocalMarkdownImages(
+      {
+        text: `![enc](${encodedDelivered})\n![net](//attacker.invalid/share/a.png)\n![new](${fresh})`,
+        workingDir,
+        sessionId: 's',
+        maxImages: 1,
+        separateUnsentCount: true,
+        skipAbsPath: (absPath) => absPath === delivered || absPath === deliveredReal,
+      },
+      deps,
+    );
+
+    expect(result).toEqual({
+      absPaths: [await fs.realpath(freshBlob)],
+      text: 'enc\nnet\nnew',
+      unsentImages: 1,
+    });
+    expect(deps.materialize).toHaveBeenCalledWith(
+      's',
+      `enc\n![net](//attacker.invalid/share/a.png)\n![new](${fresh})`,
+    );
+    expect(realpath).not.toHaveBeenCalledWith('//attacker.invalid/share/a.png');
+  });
 });
 
 describe('materializeLocalMarkdownImageRefs', () => {
