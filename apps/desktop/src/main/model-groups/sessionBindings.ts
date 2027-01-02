@@ -317,7 +317,10 @@ export async function readModelGroupReserveForDispatch(
   model: string,
   agentDeviceId?: string,
 ): Promise<number | undefined> {
-  return (await readModelGroupReservePolicyForDispatch(sessionId, providerId, model, agentDeviceId))?.percent;
+  // Only a floor the task was routed with. The provider-wide value a directly picked local model inherits
+  // is applied per account (accountReserveOf), so an account's own percent can replace it.
+  const routed = await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId);
+  return routed && routed.percent > 0 ? routed.percent : undefined;
 }
 
 export async function isModelGroupSessionDetachedForDispatch(sessionId: string): Promise<boolean> {

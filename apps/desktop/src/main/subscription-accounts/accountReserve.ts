@@ -11,12 +11,10 @@ export function accountReserveOf(
   account: AccountReserveSetting | undefined, providerId: string, requested = 0, taskId?: string | null,
 ): QuotaReserve {
   if (isReserveGranted(taskId)) return NO_RESERVE;
-  const inherited = readInheritedAutoReservePercent(providerId);
   const own = account?.reservePercent !== undefined;
-  // A task with no model-group route is handed the provider-wide percent as its requested floor.
-  // That is the inherited value coming back, so the account's own percent replaces it.
-  const floor = own && requested === inherited ? 0 : requested;
-  return combineReserve(account, own ? 0 : inherited, floor);
+  // Without its own percent an account follows the provider-wide one as a standing floor.
+  const inherited = own ? 0 : readInheritedAutoReservePercent(providerId);
+  return combineReserve(account, inherited, Math.max(requested, inherited));
 }
 
 export function subscriptionAccountReserve(
