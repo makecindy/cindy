@@ -2833,8 +2833,46 @@ export function startCompanionCloud(input: {
           currentActor.disabled = false;
           currentActor.deleteDisposition = null;
         }
+        const before = syncOf(botId);
         const at = Date.now();
-        await write(botId, true, at, assertEnableCurrent);
+        await write(botId, true, at, fence.assertCurrent);
+        try {
+          assertEnableCurrent();
+        } catch (error) {
+          if (live() && errorCode(error) !== 'OWNER_CHANGED') {
+            try {
+              await write(botId, false, before.since, fence.assertCurrent);
+              sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });
+              publish();
+            } catch (rollbackError) {
+              if (live() && errorCode(rollbackError) !== 'OWNER_CHANGED') {
+                const persisted = await input.host.readCloudSync?.().catch(() => undefined);
+                if (live()) {
+                  const nextSetting: CompanionCloudSyncSetting = persisted
+                    ? (persisted.get(botId) ?? { off: false })
+                    : { off: false, since: at };
+                  sync.set(botId, {
+                    off: nextSetting.off,
+                    ...(nextSetting.since !== undefined ? { since: nextSetting.since } : {}),
+                  });
+                  publish();
+                }
+              }
+              const controlledCode = (err: unknown, fallback: string) => {
+                const structured = structuredErrorCode(err);
+                if (structured) return structured;
+                const raw = errorCode(err);
+                return /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : fallback;
+              };
+              input.log?.warn('Companion cloud sync enable rollback failed after actor change', {
+                botId,
+                code: controlledCode(rollbackError, 'SYNC_ROLLBACK_FAILED'),
+                cause: controlledCode(error, 'SYNC_ROLLBACK_TRIGGERED'),
+              });
+            }
+          }
+          throw error;
+        }
         sync.set(botId, { off: false, since: at });
         if (currentActor && state.bot(botId)?.actorId === currentActor.id)
           state.update(botId, currentActor.id, entry => { delete entry.cloudCleared; });
