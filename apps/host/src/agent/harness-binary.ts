@@ -3,8 +3,16 @@ import path from 'node:path';
 
 import { AGENT_BINARY_LAYOUT, readCachedBinaryStatus, type AgentBinaryKind } from '../../../desktop/src/main/agent-binaries/binaryStatus.js';
 import { probeBinaryVersion } from '../../../desktop/src/main/agent-binaries/binary-version-probe.js';
+import {
+  isManagedCliKind,
+  parseEnvDisabledEngines,
+  readDisabledEnginesFile,
+  readDisabledEnginesFileAsync,
+  type ManagedCliKind,
+} from '../../../desktop/src/main/agent-binaries/disabledEnginesCore.js';
 import { findPreferredLocalBinary } from '../../../desktop/src/main/agent-binaries/local-version-selection.js';
 import { resolveSelectedPiBinary } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.js';
+import { uiText } from '../../../desktop/src/main/uiText.js';
 import {
   resolveHostEngineRoot,
   resolveHostEngineRootAsync,
@@ -146,7 +154,18 @@ export interface HostHarnessBinaries {
   launchPath(kind: 'claude-code' | 'codex'): string;
   status(): Record<AgentBinaryKind, boolean>;
   readStatus(): Promise<Record<AgentBinaryKind, boolean>>;
+  isDisabled(kind: AgentBinaryKind): boolean;
   isPiSelectionInvalid(): boolean;
+}
+
+type ManagedCliDisabledBy = 'environment' | 'uninstalled';
+
+function managedCliDisabledError(kind: ManagedCliKind, by: ManagedCliDisabledBy): Error {
+  const name = kind === 'claude-code' ? 'Claude Code' : 'Codex';
+  const reason = by === 'environment'
+    ? uiText('settings.about.harnessEnvDisabledFootnote', 'Disabled by environment variable. Automatic downloads are turned off.')
+    : uiText('settings.about.harnessUninstalledFootnote', 'Uninstalled from this computer. Automatic downloads are turned off.');
+  return new Error(`${name} — ${reason}`);
 }
 
 export function createHostHarnessBinaries(ports: {
@@ -154,10 +173,27 @@ export function createHostHarnessBinaries(ports: {
   harnessRoot: () => string;
   onUnavailable: (kind: AgentBinaryKind, error: 'pi_selection_invalid') => void;
   platform?: NodeJS.Platform;
+  disabledEnginesEnv?: () => string | undefined;
 }): HostHarnessBinaries {
   const platform = ports.platform ?? process.platform;
+  const disabledEnginesEnv = ports.disabledEnginesEnv ?? (() => process.env.CINDY_DISABLED_ENGINES);
   let chosen: Record<AgentBinaryKind, ResolvedHarnessBinary> | null = null;
   let pendingUnchosenStatus: Promise<Record<AgentBinaryKind, boolean>> | null = null;
+  const disabledAmong = (kind: AgentBinaryKind, uninstalled: ReadonlySet<ManagedCliKind>): ManagedCliDisabledBy | null => {
+    if (!isManagedCliKind(kind)) return null;
+    if (parseEnvDisabledEngines(disabledEnginesEnv()).has(kind)) return 'environment';
+    return uninstalled.has(kind) ? 'uninstalled' : null;
+  };
+  const disabledBy = (kind: AgentBinaryKind): ManagedCliDisabledBy | null =>
+    isManagedCliKind(kind) ? disabledAmong(kind, readDisabledEnginesFile(ports.userDataDir())) : null;
+  const withoutDisabled = (
+    status: Record<AgentBinaryKind, boolean>,
+    uninstalled: ReadonlySet<ManagedCliKind>,
+  ): Record<AgentBinaryKind, boolean> =>
+    Object.fromEntries(HOST_HARNESS_KINDS.map(kind => [
+      kind,
+      status[kind] && disabledAmong(kind, uninstalled) === null,
+    ])) as Record<AgentBinaryKind, boolean>;
   const isChosenReadySync = (kind: AgentBinaryKind, entry: ResolvedHarnessBinary, userDataDir: string): boolean => {
     const binary = entry.binaryPath;
     if (binary === null) return false;
@@ -189,6 +225,8 @@ export function createHostHarnessBinaries(ports: {
   return {
     selectedPath: kind => (kind === 'pi' ? chosen?.pi.binaryPath ?? null : null),
     launchPath(kind) {
+      const disabled = disabledBy(kind);
+      if (disabled) throw managedCliDisabledError(kind, disabled);
       const entry = chosen?.[kind];
       const binary = entry?.binaryPath ?? null;
       if (!entry || binary === null) {
@@ -233,10 +271,11 @@ export function createHostHarnessBinaries(ports: {
       };
     },
     isPiSelectionInvalid: () => chosen?.pi.error === 'pi_selection_invalid',
+    isDisabled: kind => disabledBy(kind) !== null,
     status() {
       const current = chosen;
       const userDataDir = ports.userDataDir();
-      return Object.fromEntries(HOST_HARNESS_KINDS.map((kind) => {
+      return withoutDisabled(Object.fromEntries(HOST_HARNESS_KINDS.map((kind) => {
         if (current) {
           return [kind, isChosenReadySync(kind, current[kind], userDataDir)];
         }
@@ -253,28 +292,34 @@ export function createHostHarnessBinaries(ports: {
           devCandidates: [],
         });
         return [kind, status.binaryReady];
-      })) as Record<AgentBinaryKind, boolean>;
+      })) as Record<AgentBinaryKind, boolean>, readDisabledEnginesFile(userDataDir));
     },
     async readStatus() {
       while (true) {
         const current = chosen;
         if (current) {
           const userDataDir = ports.userDataDir();
-          const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => [
-            kind,
-            await isChosenReadyAsync(kind, current[kind], userDataDir),
-          ] as const));
+          const [entries, uninstalled] = await Promise.all([
+            Promise.all(HOST_HARNESS_KINDS.map(async (kind) => [
+              kind,
+              await isChosenReadyAsync(kind, current[kind], userDataDir),
+            ] as const)),
+            readDisabledEnginesFileAsync(userDataDir),
+          ]);
           if (chosen === current) {
-            return Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>;
+            return withoutDisabled(Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>, uninstalled);
           }
           continue;
         }
         if (!pendingUnchosenStatus) {
           const userDataDir = ports.userDataDir();
           const harnessRoot = ports.harnessRoot();
-          const inFlight = Promise.all(
-            HOST_HARNESS_KINDS.map(async (kind) => [kind, await isBinaryReadyAsync(kind, userDataDir, harnessRoot, platform)] as const),
-          ).then((entries) => Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>)
+          const inFlight = Promise.all([
+            Promise.all(
+              HOST_HARNESS_KINDS.map(async (kind) => [kind, await isBinaryReadyAsync(kind, userDataDir, harnessRoot, platform)] as const),
+            ),
+            readDisabledEnginesFileAsync(userDataDir),
+          ]).then(([entries, uninstalled]) => withoutDisabled(Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>, uninstalled))
             .finally(() => {
               if (pendingUnchosenStatus === inFlight) pendingUnchosenStatus = null;
             });
