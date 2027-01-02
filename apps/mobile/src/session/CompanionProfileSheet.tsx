@@ -45,7 +45,7 @@ import { CompanionPortraitPicker, randomCompanionPortrait } from './CompanionPor
 import { CompanionProfileNativeView } from './CompanionProfileNativeView';
 import { CompanionChannelTasks } from './CompanionChannelTasks';
 import { CompanionProfileArtifacts } from './CompanionProfileArtifacts';
-import { applySavedProfile, companionEditorSections, loadCompanionProfile, profileFormDirty, withoutProfileEntry, type CompanionProfileData, type ProfilePanel, type ProfileValues } from './companionProfileData';
+import { applySavedProfile, companionEditorSections, linkedProjectListHint, loadCompanionProfile, profileFormDirty, withoutProfileEntry, type CompanionProfileData, type ProfilePanel, type ProfileValues } from './companionProfileData';
 import { CompanionMemoryPage } from './CompanionMemoryPage';
 import { useCompanionMemory } from './useCompanionMemory';
 import { useCompanionAutomations } from './useCompanionAutomations';
@@ -1049,10 +1049,13 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       </View>)}</View>
     </View> : automations.emptyText ? noteText(automations.emptyText)
     : automations.error ? error ? <></> : <View style={styles.field} testID="companionProfile.automationsError"><View accessibilityRole="alert">{noteText(t('devices.resources.loadFailed'))}<MainWindowActionButton action={{ label: t('devices.resources.retry'), disabled: !online, onPress: automations.retry }} /></View></View> : null;
+  const projectHint = linkedProjectListHint(editor);
   const editorView = panel?.id === 'automations' && page === 'editor' ? automationsView ?? spinner : panel ? <>
     {formPanel(panel)}
     {editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <View key={item.id} style={styles.group}>{actionRow(item, () => confirm(item), true)}</View>)}
-  </> : editor ? <>{companionEditorSections(editor.panels).map(section => {
+  </> : editor ? <>
+    {projectHint ? noteText(projectHint) : null}
+    {companionEditorSections(editor.panels).map(section => {
     const group = <View key={section.key} style={styles.group}>{section.panels.flatMap(item => item.entries?.length
       ? item.entries.map(entry => <ContextSheetRow key={`${item.id}:${entry.resourceId}`} icon={null} trailing="chevron" label={label(entry.title)}
         detail={entry.subtitle ? label(entry.subtitle) : undefined} detailLines={2} onPress={() => void openEditor(entry.resourceId)} />)

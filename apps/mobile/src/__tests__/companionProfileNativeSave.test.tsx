@@ -19,8 +19,8 @@ vi.mock('@expo/ui/swift-ui', () => {
     BottomSheet: Container, Group: Container, HStack: Container, VStack: Container, ZStack: Container,
     RNHostView: Container, ScrollView: Container, Text: Container, Image: () => null,
     Spacer: () => null, ProgressView: () => <div data-testid="native-progress" />,
-    Toggle: ({ children, isOn, onIsOnChange, testID, modifiers = [] }: any) => <label>
-      <input type="checkbox" data-testid={testID} checked={isOn} disabled={modifiers.some((m: any) => m.disabled)} onChange={e => onIsOnChange(e.currentTarget.checked)} />{children}
+    Toggle: ({ children, label, isOn, onIsOnChange, testID, modifiers = [] }: any) => <label>
+      <input type="checkbox" data-testid={testID} checked={isOn} disabled={modifiers.some((m: any) => m.disabled)} onChange={e => onIsOnChange(e.currentTarget.checked)} />{label}{children}
     </label>,
     Picker: Container, TextField: () => null,
     Form: ({ children }: any) => <form>{children}</form>, List: Container,
@@ -165,6 +165,24 @@ it('shows an automation read failure with retry instead of the spinner, and keep
   expect(toggle).not.toBeNull();
   expect(failed.container.textContent).not.toContain('devices.resources.loadFailed');
   expect(failed.container.querySelector('[data-testid="native-progress"]')).toBeNull();
+});
+
+it('shows the linked project warning before opening the native toggle and keeps it on the form', () => {
+  const ref = { collectionId: 'teammates', kind: 'bot', id: 'settings:bot/projects' };
+  const id = 'a'.repeat(64);
+  const resourceId = `${ref.id}/${id}`;
+  const warning = '即使父目录有写入权限，自动审核也可能阻止写入。';
+  const editor = parseCompanionProfileData({ ref, revision: '1', display: { title: '关联项目' }, links: [], blocks: [
+    { id: 'projects', primitive: 'list', fallbackMarkdown: warning, data: { entries: [{ id, title: '示例', resourceId }] } },
+  ] }, ref);
+  const { container, props, render } = mount({ page: 'editor', panel: undefined, editor, dirty: false });
+  expect.soft(container.textContent).toContain(warning);
+  act(() => [...container.querySelectorAll('button')].find(button => button.textContent === '示例')!.click());
+  expect(props.onEditor).toHaveBeenCalledExactlyOnceWith(resourceId);
+  render({ panel: { id: 'project', text: warning, values: { linked: false },
+    action: { id: 'project', label: '关联项目', fields: [{ id: 'linked', label: '关联此项目', kind: 'toggle' }] } } });
+  expect(container.textContent).toContain('关联此项目');
+  expect(container.textContent).toContain(warning);
 });
 
 it('sections a host editor list by block title and shows entry subtitles', () => {
