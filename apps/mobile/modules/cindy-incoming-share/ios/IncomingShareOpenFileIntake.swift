@@ -2,23 +2,123 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+final class IncomingShareOpenFileGate: @unchecked Sendable {
+  static let shared = IncomingShareOpenFileGate()
+
+  final class Token: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate: IncomingShareOpenFileGate
+    let generation: UInt64
+    fileprivate let id: UInt64
+    private var cancelled = false
+    private var onCancel: (() -> Void)?
+
+    fileprivate init(
+      gate: IncomingShareOpenFileGate,
+      generation: UInt64,
+      id: UInt64,
+      onCancel: (() -> Void)?
+    ) {
+      self.gate = gate
+      self.generation = generation
+      self.id = id
+      self.onCancel = onCancel
+    }
+
+    var isCancelled: Bool {
+      lock.lock()
+      let local = cancelled
+      lock.unlock()
+      return local || !gate.isCurrent(generation)
+    }
+
+    func check() throws {
+      if isCancelled { throw POSIXError(.ECANCELED) }
+    }
+
+    fileprivate func invalidate() {
+      let callback: (() -> Void)?
+      lock.lock()
+      cancelled = true
+      callback = onCancel
+      onCancel = nil
+      lock.unlock()
+      callback?()
+    }
+
+    func finish() {
+      lock.lock()
+      onCancel = nil
+      lock.unlock()
+      gate.unregister(id: id)
+    }
+  }
+
+  private let lock = NSLock()
+  private var generation: UInt64 = 0
+  private var nextTokenId: UInt64 = 0
+  private var activeTokens: [UInt64: Token] = [:]
+
+  func begin(onCancel: (() -> Void)? = nil) -> Token {
+    lock.lock()
+    let gen = generation
+    nextTokenId &+= 1
+    let id = nextTokenId
+    let token = Token(gate: self, generation: gen, id: id, onCancel: onCancel)
+    activeTokens[id] = token
+    lock.unlock()
+    return token
+  }
+
+  func isCurrent(_ candidate: UInt64) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return generation == candidate
+  }
+
+  func invalidatePending() {
+    let stale: [Token]
+    lock.lock()
+    generation &+= 1
+    let current = generation
+    stale = activeTokens.values.filter { $0.generation != current }
+    for token in stale {
+      activeTokens.removeValue(forKey: token.id)
+    }
+    lock.unlock()
+    for token in stale {
+      token.invalidate()
+    }
+  }
+
+  fileprivate func unregister(id: UInt64) {
+    lock.lock()
+    activeTokens.removeValue(forKey: id)
+    lock.unlock()
+  }
+}
+
 final class IncomingShareOpenFileFailureNotice: @unchecked Sendable {
   static let shared = IncomingShareOpenFileFailureNotice()
   private let lock = NSLock()
-  private var pending = false
+  private var pendingReason: String?
 
-  func record() {
+  func record(reason: String = "unknown") {
     lock.lock()
-    pending = true
+    pendingReason = reason
     lock.unlock()
   }
 
   func consume() -> Bool {
+    consumeReason() != nil
+  }
+
+  func consumeReason() -> String? {
     lock.lock()
-    let wasPending = pending
-    pending = false
+    let reason = pendingReason
+    pendingReason = nil
     lock.unlock()
-    return wasPending
+    return reason
   }
 }
 
@@ -40,7 +140,7 @@ enum IncomingShareOpenFileIntake {
     notifyUpdated: () -> Void
   ) {
     if case .failed(let reason) = outcome, reason != "cancelled" || backgroundTimeExpired {
-      failures.record()
+      failures.record(reason: reason)
     }
     notifyUpdated()
   }
@@ -303,9 +403,13 @@ enum IncomingShareOpenFileIntake {
         try? FileManager.default.removeItem(at: destination)
         copyFailureReason = "cancelled"
         return false
-      } catch let error as POSIXError where error.code == .EFBIG || error.code == .ENOSPC {
+      } catch let error as POSIXError where error.code == .EFBIG {
         try? FileManager.default.removeItem(at: destination)
-        copyFailureReason = "copy_budget_exceeded"
+        copyFailureReason = "file_too_large"
+        return false
+      } catch let error as POSIXError where error.code == .ENOSPC {
+        try? FileManager.default.removeItem(at: destination)
+        copyFailureReason = "no_space"
         return false
       } catch {
         try? FileManager.default.removeItem(at: destination)
@@ -326,7 +430,7 @@ enum IncomingShareOpenFileIntake {
       copyFailureReason = "cancelled"
     }
     onCoordinatorChange?(nil)
-    if !copied && !isCancelled() && copyFailureReason != "disallowed_uri" && copyFailureReason != "cancelled" && copyFailureReason != "copy_budget_exceeded" && copyFailureReason != "not_regular_file" {
+    if !copied && !isCancelled() && copyFailureReason != "disallowed_uri" && copyFailureReason != "cancelled" && copyFailureReason != "file_too_large" && copyFailureReason != "no_space" && copyFailureReason != "not_regular_file" {
       copied = copyAttempt(url)
     }
 

@@ -13,7 +13,7 @@ import {
 } from "@/theme";
 import {
   fitGhostCardRecipients,
-  ghostCardRecipients,
+  ghostCardSummaryRecipients,
   GHOST_CARD_FORM_MAX_VALUE,
   type GhostCardFormField,
 } from "@cindy/maker-shared/ghost-card-form";
@@ -79,13 +79,8 @@ export function PluginCardRecipients({
   ) : (
     <RecipientSummary
       key={JSON.stringify(fields)}
-      fields={fields.filter(
-        (field) => field.name !== "bcc" && !field.collapsed,
-      )}
+      fields={fields}
       readOnly={readOnly}
-      hasHiddenDetails={fields.some(
-        (f) => (f.name === "bcc" || f.collapsed) && f.value.trim(),
-      )}
       onExpand={() => setExpanded(true)}
     />
   );
@@ -95,16 +90,15 @@ function RecipientSummary({
   fields,
   onExpand,
   readOnly,
-  hasHiddenDetails,
 }: Omit<Props, "onChange" | "disabled"> & {
   onExpand: () => void;
-  hasHiddenDetails: boolean;
 }) {
   const styles = useThemedStyles(makeStyles),
     { t } = useTranslation();
   const [width, setWidth] = useState(0),
     [metrics, setMetrics] = useState<Record<string, number>>({});
-  const entries = fields.map((field) => ghostCardRecipients(field.value));
+  const summary = ghostCardSummaryRecipients(fields);
+  const entries = summary.map(group => group.entries);
   const more = (count: number) => (count ? `+${count}` : "+");
   const expand = t("plugins.expandFields");
   const groups = entries.map((items, i) => ({
@@ -121,13 +115,12 @@ function RecipientSummary({
     groups.every((g) =>
       [g.label, ...g.chips, ...g.more].every((v) => v !== undefined),
     );
-  const available = width - fields.length * spacing.sm;
+  const available = width - summary.length * spacing.sm;
   const fullCounts = ready
     ? fitGhostCardRecipients(available, groups, spacing.xs)
-    : fields.map(() => 0);
+    : summary.map(() => 0);
   const canExpand =
     !readOnly ||
-    hasHiddenDetails ||
     (ready &&
       entries.some(
         (items, i) =>
@@ -149,7 +142,7 @@ function RecipientSummary({
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
     >
       <View style={styles.summary}>
-        {fields.map((field, i) => (
+        {summary.map(({ field }, i) => (
           <View key={field.name} style={styles.group}>
             <Text style={styles.label}>{field.label}</Text>
             {entries[i].slice(0, counts[i]).map((entry, j) =>
@@ -161,12 +154,12 @@ function RecipientSummary({
                   style={styles.control}
                   onPress={onExpand}
                 >
-                  <Text numberOfLines={1} style={styles.chip}>
+                  <Text numberOfLines={entry.unresolved ? undefined : 1} style={[styles.chip, !entry.unresolved && styles.compact]}>
                     {entry.label}
                   </Text>
                 </Pressable>
               ) : (
-                <Text key={j} numberOfLines={1} style={styles.chip}>
+                <Text key={j} numberOfLines={entry.unresolved ? undefined : 1} style={[styles.chip, !entry.unresolved && styles.compact]}>
                   {entry.label}
                 </Text>
               ),
@@ -208,7 +201,7 @@ function RecipientSummary({
         >
           {expand}
         </Text>
-        {fields.map((field, i) => (
+        {summary.map(({ field }, i) => (
           <View key={field.name} style={styles.measureGroup}>
             <Text
               style={styles.label}
@@ -219,8 +212,8 @@ function RecipientSummary({
             {entries[i].map((entry, j) => (
               <Text
                 key={j}
-                numberOfLines={1}
-                style={styles.chip}
+                numberOfLines={entry.unresolved ? undefined : 1}
+                style={[styles.chip, !entry.unresolved && styles.compact]}
                 onLayout={(e) =>
                   record(`chip-${i}-${j}`, e.nativeEvent.layout.width)
                 }
@@ -255,6 +248,7 @@ const makeStyles = (c: ThemeColors) =>
       overflow: "hidden",
     },
     summary: {
+      flexWrap: "wrap",
       flexDirection: "row",
       alignItems: "center",
       gap: spacing.sm,
@@ -294,8 +288,8 @@ const makeStyles = (c: ThemeColors) =>
       paddingVertical: spacing.xs,
       borderRadius: radius.pill,
       backgroundColor: c.surfaceChip,
-      maxWidth: 160,
     },
+    compact: { maxWidth: 160 },
     more: {
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,

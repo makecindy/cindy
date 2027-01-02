@@ -118,6 +118,25 @@ it('offers an explicit discard action after repeated receive failure', () => {
   expect(discardNative).toHaveBeenCalledOnce();
   expect(ack).toHaveBeenCalledTimes(2);
 });
+it('does not expose unacknowledged content after repeated failure, and retries when the composer refocuses', () => {
+  const ack = share(vi.fn()
+    .mockImplementationOnce(() => { throw new Error('disk'); })
+    .mockImplementationOnce(() => { throw new Error('disk'); }));
+  act(() => root.render(<Composer />));
+  expect(appendText).not.toHaveBeenCalled();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
+  const cancelAction = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.[0]?.onPress;
+  act(() => cancelAction?.());
+  expect(currentIncomingShareBatch()).not.toBeNull();
+  h.focused = false; act(() => root.render(<Composer />));
+  h.focused = true; act(() => root.render(<Composer />));
+  expect(ack).toHaveBeenCalledTimes(3);
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(currentIncomingShareBatch()).toBeNull();
+});
 it.each([
   [new Error('INCOMING_SHARE_BUSY'), 'composer.upload.shareReceiveBusy'],
   [new Error('INCOMING_SHARE_DATA_LOST'), 'composer.upload.shareReceiveDataLost'],

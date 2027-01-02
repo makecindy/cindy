@@ -11,7 +11,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
 import { createBotCanonicalSessionWithRetry } from './botNavigation';
 import { galleryPortrait } from './BotPortraitPicker';
-import type { BotCapabilityEntry, BotCapabilityKind } from './botSettingsTarget';
+import type { BotCapabilityCatalog, BotCapabilityEntry, BotCapabilityKind } from './botSettingsTarget';
 import {
   addBotProfileAndWait,
   BotModelSelectionRequiredError,
@@ -44,8 +44,9 @@ export type BotConfigSyncErrorCode =
 
 export interface CreatedRemoteSyncTarget {
   botId: string;
-  deviceId: string;
+  deviceId: string | null;
   name: string;
+  localProfile?: BotProfile;
 }
 
 export class BotConfigSyncError extends Error {
@@ -190,7 +191,7 @@ export interface PartitionedCapabilitiesResult {
 
 export function partitionCapabilitiesForTarget(
   desired: CompanionProfileConfigCapabilities,
-  catalog: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> | null,
+  catalog: BotCapabilityCatalog | null,
   options: {
     filterUnavailableForUpdate: boolean;
     allowSystemSkillsOff?: boolean;
@@ -199,7 +200,7 @@ export function partitionCapabilitiesForTarget(
 ): PartitionedCapabilitiesResult {
   const availableIds = (kind: BotCapabilityKind): Set<string> | null => {
     const entries = catalog?.[kind];
-    if (!entries) return null;
+    if (!entries || catalog?.unconfirmed?.[kind]) return null;
     return new Set(entries.filter((entry) => entry.available && !entry.personal).map((entry) => entry.id));
   };
   const availableSkills = availableIds('skill');
@@ -328,7 +329,7 @@ async function readLocalPersonalSkills(
 
 async function readRemoteAvatarBase64(avatar: string | null | undefined, deviceId: string): Promise<string | undefined> {
   if (!avatar || !isManagedBotAvatarUrl(avatar)) return undefined;
-  const readImage = window.electronAPI?.readCachedImageAsBase64;
+  const readImage = window.electronAPI?.readImageBytes;
   if (typeof readImage !== 'function') return undefined;
   const url = rewriteToRemoteMediaOrigin(avatar, { kind: 'device', deviceId });
   const loaded = await readImage({ url }).catch(() => null);
@@ -723,7 +724,10 @@ export async function syncBotConfigAcrossDevices(input: {
           input.target.deviceId,
           'profile.get',
           targetBotId,
-        ).catch(() => null);
+        ).catch((error) => {
+          assertCurrent();
+          throw classifyRemoteError(error);
+        });
         assertCurrent();
         existingOnTarget = loaded?.profile ?? null;
         if (existingOnTarget?.templateId === 'cindy') {
@@ -904,6 +908,7 @@ export async function syncBotConfigAcrossDevices(input: {
       ...(config.capabilities.systemSkillsOff ? { systemSkillsOff: [...config.capabilities.systemSkillsOff] } : {}),
     };
     const avatarColor = normalizePortableAvatarColor(config.avatarColor);
+    let createdLocalTarget: CreatedRemoteSyncTarget | undefined;
     try {
       targetBot = await addBotProfileAndWait({
         name: localTarget.name.trim(),
@@ -920,10 +925,13 @@ export async function syncBotConfigAcrossDevices(input: {
         ...(config.capabilities.skills ? { skills: [...config.capabilities.skills] } : {}),
         ...(Object.keys(createCapabilities).length > 0 ? { capabilities: createCapabilities } : {}),
       });
+      createdLocalTarget = { botId: targetBot.id, deviceId: null, name: targetBot.name, localProfile: targetBot };
       assertCurrent();
       targetBot = await ensureLocalCanonicalSession(targetBot, assertCurrent);
     } catch (error) {
-      throw classifyRemoteError(error);
+      const classified = classifyRemoteError(error);
+      if (classified.code === 'OWNER_CHANGED' || !createdLocalTarget) throw classified;
+      throw new BotConfigSyncError(classified.code, classified.message, createdLocalTarget);
     }
 
     if (targetBot.canonicalSessionId) {

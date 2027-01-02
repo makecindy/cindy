@@ -31,6 +31,8 @@ export interface WechatChannelSettings {
   version: typeof WECHAT_SETTINGS_VERSION;
   workingDir: string | null;
   companionBotId?: string;
+  syncDesktopReplies?: boolean;
+  longTaskProcessingNotice?: boolean;
 }
 
 export interface WechatChannelSettingsState extends WechatChannelSettings {
@@ -40,7 +42,20 @@ export interface WechatChannelSettingsState extends WechatChannelSettings {
 export const WECHAT_DEFAULTS: WechatChannelSettings = {
   version: WECHAT_SETTINGS_VERSION,
   workingDir: null,
+  syncDesktopReplies: false,
+  longTaskProcessingNotice: true,
 };
+
+export function legacyWechatChannelSettings(
+  state: WechatChannelSettingsState,
+): Omit<WechatChannelSettingsState, 'syncDesktopReplies' | 'longTaskProcessingNotice'> {
+  const {
+    syncDesktopReplies: _syncDesktopReplies,
+    longTaskProcessingNotice: _longTaskProcessingNotice,
+    ...legacy
+  } = state;
+  return legacy;
+}
 
 export function normalizeWechatSettings(raw: unknown): WechatChannelSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...WECHAT_DEFAULTS };
@@ -52,6 +67,8 @@ export function normalizeWechatSettings(raw: unknown): WechatChannelSettings {
   return {
     version: WECHAT_SETTINGS_VERSION,
     workingDir,
+    syncDesktopReplies: input.syncDesktopReplies === true,
+    longTaskProcessingNotice: input.longTaskProcessingNotice !== false,
     ...(typeof input.companionBotId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(input.companionBotId)
       ? { companionBotId: input.companionBotId } : {}),
   };

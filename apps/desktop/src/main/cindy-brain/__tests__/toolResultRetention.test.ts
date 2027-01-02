@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -134,7 +135,114 @@ describe('tool result retention store', () => {
     expect(existsSync(m2)).toBe(true);
     expect(existsSync(m3)).toBe(false);
     expect(retention.read('bbbbbbbbbbbbbbbb').text).toBe('bb');
+  });
 
+  it('verifies utf-8 sha256 digests across chunk boundaries, surrogate pairs, caches, owners, and byte budgets', () => {
+    const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+    const retention = createToolResultRetention();
+    const boundaryText = 'a'.repeat(32_767) + '\u{1f600}' + 'b'.repeat(500);
+    const loneHighText = 'c'.repeat(32_767) + '\ud83d' + 'd'.repeat(10) + '\ud83d';
+    const smallText = 'hello-retained';
+    const otherOwnerText = 'other-owner-secret';
+
+    const boundaryFile = keep(boundaryText);
+    const loneHighFile = keep(loneHighText);
+    const smallFile = keep(smallText);
+    const truncatedFile = keep('short');
+    const missingFile = join(dir, 'deleted-retained.txt');
+    const otherFile = keep(otherOwnerText);
+
+    retention.put('1111111111111111', {
+      sessionId: 's1', toolUseId: '', file: boundaryFile, chars: boundaryText.length, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    retention.put('2222222222222222', {
+      sessionId: 's1', toolUseId: '', file: loneHighFile, chars: loneHighText.length, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    retention.put('3333333333333333', {
+      sessionId: 's1', toolUseId: '', file: smallFile, chars: smallText.length, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    retention.put('4444444444444444', {
+      sessionId: 's1', toolUseId: '', file: truncatedFile, chars: 100, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    retention.put('5555555555555555', {
+      sessionId: 's1', toolUseId: '', file: missingFile, chars: 10, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    retention.put('6666666666666666', {
+      sessionId: 's2', toolUseId: '', file: otherFile, chars: otherOwnerText.length, ownerId: 'owner-b', point: 'will-model-request',
+    });
+
+    expect(retention.verify('1111111111111111', sha256(boundaryText), 'owner-a')).toEqual({
+      status: 'match', chars: boundaryText.length,
+    });
+    expect(retention.verify('1111111111111111', sha256('wrong'), 'owner-a')).toEqual({
+      status: 'mismatch', chars: boundaryText.length,
+    });
+    expect(retention.verify('2222222222222222', sha256(loneHighText), 'owner-a')).toEqual({
+      status: 'match', chars: loneHighText.length,
+    });
+    expect(retention.verify('4444444444444444', sha256('short'), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+    expect(retention.verify('5555555555555555', sha256('0123456789'), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+    expect(retention.verify('6666666666666666', sha256(otherOwnerText), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+    expect(retention.verify('9999999999999999', sha256(smallText), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+    expect(retention.verify('3333333333333333', 'INVALID', 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+
+    const tightBudget = { uncachedBytes: 0, maxUncachedBytes: 16 };
+    const extraFile = keep('second-uncached-item');
+    retention.put('7777777777777777', {
+      sessionId: 's1', toolUseId: '', file: extraFile, chars: 'second-uncached-item'.length, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    expect(retention.verify('3333333333333333', sha256(smallText), 'owner-a', tightBudget)).toEqual({
+      status: 'match', chars: smallText.length,
+    });
+    expect(retention.verify('7777777777777777', sha256('second-uncached-item'), 'owner-a', tightBudget)).toEqual({
+      status: 'deferred', chars: 'second-uncached-item'.length,
+    });
+    expect(retention.verify('3333333333333333', sha256(smallText), 'owner-a', tightBudget)).toEqual({
+      status: 'match', chars: smallText.length,
+    });
+    expect(retention.verify('7777777777777777', sha256('second-uncached-item'), 'owner-a')).toEqual({
+      status: 'match', chars: 'second-uncached-item'.length,
+    });
+
+    rmSync(extraFile, { force: true });
+    expect(retention.verify('7777777777777777', sha256('second-uncached-item'), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+
+    const replacedFile = keep('mutated-payload');
+    retention.put('8888888888888888', {
+      sessionId: 's1', toolUseId: '', file: replacedFile, chars: 'mutated-payload'.length, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    expect(retention.verify('8888888888888888', sha256('mutated-payload'), 'owner-a')).toEqual({
+      status: 'match', chars: 'mutated-payload'.length,
+    });
+    writeFileSync(replacedFile, Buffer.from('changed-payload', 'utf16le'));
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(replacedFile, later, later);
+    expect(retention.verify('8888888888888888', sha256('mutated-payload'), 'owner-a')).toEqual({
+      status: 'mismatch', chars: 'changed-payload'.length,
+    });
+    expect(retention.verify('8888888888888888', sha256('changed-payload'), 'owner-a')).toEqual({
+      status: 'match', chars: 'changed-payload'.length,
+    });
+    writeFileSync(replacedFile, Buffer.from('short', 'utf16le'));
+    expect(retention.verify('8888888888888888', sha256('changed-payload'), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+  });
+
+  it('skips writing retained tool results when host byte cap is exceeded', async () => {
+    const { readdirSync } = await import('node:fs');
     const capRoot = tempDir('cindy-retention-cap-');
     const cappedStore = createToolResultRetention({ maxTotalBytes: 1024 });
     const run = vi.fn(async () => ({}));
@@ -343,6 +451,32 @@ describe('withRetainedToolResults', () => {
     retention.dropOwner('owner-a');
     expect(existsSync(f2)).toBe(false);
     expect(retention.stats.entries).toBe(0);
+  });
+
+  it('prunes revoked companion deliveries before the per-plugin alias cap so live deliveries keep their aliases', () => {
+    const root = tempDir('cindy-retention-alias-prune-');
+    const file = join(root, 'ab12cd34ef567890.txt');
+    writeFileSync(file, Buffer.from('shared-original', 'utf16le'));
+    const retention = createToolResultRetention();
+    retention.put('ab12cd34ef567890', {
+      sessionId: 's1', toolUseId: 'c1', file, chars: 15, point: 'will-model-request',
+    });
+    const live = retention.bindCompanionReader('ab12cd34ef567890', {
+      grant: 'grant-shared', pluginId: 'dashboard', isCurrent: async () => true, isGrantCurrent: () => true,
+    })!;
+    const revoked: string[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const alias = retention.bindCompanionReader('ab12cd34ef567890', {
+        grant: 'grant-shared',
+        pluginId: 'dashboard',
+        isCurrent: async () => true,
+        isGrantCurrent: () => false,
+      })!;
+      revoked.push(alias);
+    }
+    expect(retention.companionReader(live)?.token).toBe('ab12cd34ef567890');
+    expect(retention.companionReader(revoked[19])?.token).toBe('ab12cd34ef567890');
+    revoked.slice(0, 19).forEach((alias) => expect(retention.companionReader(alias)).toBeUndefined());
   });
 
   it('reclaims stale crashed retention directories without deleting live or fresh directories', async () => {

@@ -46,7 +46,7 @@ export function createPendingSessionRuntimeControlSettlement({
           expectedGeneration: pending.generation,
           applyingPendingGeneration: pending.generation,
           effortExplicit: pending.profile.effort !== null,
-          fastExplicit: true,
+          fastExplicit: pending.profile.agentKind !== 'acp',
           routeExplicit: isPendingSessionRuntimeRouteExplicit(sessionId, pending.generation),
           ...(pending.routeChangeAttribution ? { routeChangeAttribution: pending.routeChangeAttribution } : {}),
         };

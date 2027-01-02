@@ -32,6 +32,26 @@ export function registerSessionSearchTool(
     handler: async ({ query, sessionId, role, limit }) => {
       try {
         const context = deps.getSessionContext?.();
+        if (context?.isMemoryAccessAllowed && context.isMemoryAccessAllowed() !== true) {
+          return buildJsonResult(
+            {
+              ok: false,
+              code: 'MAKER_MEMORY_NOT_READY',
+              message: 'memory access for this shared provider is not authorized',
+            },
+            true,
+          );
+        }
+        if (context?.memoryProjectOnly === true) {
+          return buildJsonResult(
+            {
+              ok: false,
+              code: 'INVALID_PARAMS',
+              message: 'session_search is unavailable on a shared provider because it searches cross-project local conversation history',
+            },
+            true,
+          );
+        }
         const opts: {
           sessionId?: string;
           role?: typeof role;

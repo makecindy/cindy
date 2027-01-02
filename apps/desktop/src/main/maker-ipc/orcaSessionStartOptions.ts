@@ -161,7 +161,7 @@ export async function synthesizeOrcaVendorOptionsFromDb(
 const orcaDiscoveryPrompt =
   'Cindy Orca teams have independent Worker sessions the user can see and follow up with. ' +
   'When the user asks to start a collaboration team or to use Orca Workers, use start_team on cindy_orca. ' +
-  'When they ask for a subagent, use the engine’s native subagent capability; if unavailable, tell the user.';
+  'Orca Workers are separate from engine-native subagents; do not use Orca teams as a substitute for native subagents.';
 
 export const ORCA_DIRECT_TASK_CREATE = Symbol('orca-direct-task-create');
 
@@ -370,6 +370,7 @@ export async function applyLeadVendorOptions(
     orcaRole: 'lead', orcaWorkflowId: teamId, orcaLeadSessionId: leadSessionId,
     ...(workerId && workerSessionId ? { initialWorker: { workerId, sessionId: workerSessionId } } : {}),
   };
+  let leadBriefingStaged = false;
   if (live?.agentKind === 'acp' && live.agentDeviceId) {
     const briefing = renderOrcaRoleInstructions({
       id: leadSessionId, agentKind: 'acp', workingDir: live.workDir, model: '', vendorOptions: patch,
@@ -377,16 +378,17 @@ export async function applyLeadVendorOptions(
     if (briefing) patch.pluginEngineRoleBriefing = briefing;
   } else if (agentKind === 'acp' && input.newTeam) {
     acpOrcaDiscoveryHandoff.consume(leadSessionId);
-    if (!liveAcpHasOrcaTools) clearOrcaMcpHydrated(leadSessionId);
     const briefing = live ? renderOrcaRoleInstructions({
       id: leadSessionId, agentKind: 'acp', workingDir: live.workDir, model: '', vendorOptions: patch,
     }) : undefined;
     const read = handoff.stage(leadSessionId, teamId, briefing ?? undefined);
     if (read) patch.pluginEngineRoleBriefing = read;
+    leadBriefingStaged = read !== undefined;
+    if (!liveAcpHasOrcaTools || !leadBriefingStaged) clearOrcaMcpHydrated(leadSessionId);
   }
   if (live) {
     await live.setVendorOptions(patch);
-    if (liveAcpHasOrcaTools) markOrcaMcpHydratedIfNeeded(leadSessionId, { vendorOptions: patch });
+    if (liveAcpHasOrcaTools && leadBriefingStaged) markOrcaMcpHydratedIfNeeded(leadSessionId, { vendorOptions: patch });
     else rememberOrcaSessionRole(leadSessionId, 'lead');
   }
 }

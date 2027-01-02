@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 import type { DownloadProgressPhase } from '../../../../shared/downloadProgress';
-import { PluginRecommendationSlots, selectPluginRecommendationBatch, shufflePluginRecommendationBatch } from '../lib/PluginRecommendationSlots';
+import { PluginRecommendationSlots, selectPluginRecommendationBatch, shufflePluginRecommendationBatch, type PluginRecommendationOrder } from '../lib/PluginRecommendationSlots';
 
 const progress = vi.hoisted(() => new Map<string, { download: { phase: DownloadProgressPhase } }>());
 vi.mock('../lib/pluginInstallProgress', () => ({ usePluginInstallProgressMap: () => progress }));
@@ -118,7 +118,7 @@ const items = (...ids: string[]) => ids.map(pluginId => ({ pluginId } as PluginM
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 function fixture(initial = items('a', 'b', 'c'), shuffle?: React.ComponentProps<typeof PluginRecommendationSlots>['shuffle']) {
-  const order = { ids: [] as string[] };
+  const order: PluginRecommendationOrder = { ids: [] };
   const view = (plugins = initial, busy = false, active = true) => (
     <section className="plugin-catalog-recommendations" aria-label="Recommendations">
       <PluginRecommendationSlots loading={false} items={plugins} order={order} busy={busy} active={active} shuffle={shuffle}
@@ -142,10 +142,88 @@ function fixture(initial = items('a', 'b', 'c'), shuffle?: React.ComponentProps<
   const grid = region.querySelector<HTMLElement>('.plugin-recommendation-slots')!;
   const show = (visible: boolean) => act(() => intersection(visible));
   const current = () => Array.from(grid.querySelectorAll('[data-recommendation-id]'), card => card.getAttribute('data-recommendation-id'));
-  return { ...mounted, view, region, grid, show, current };
+  return { ...mounted, view, region, grid, show, current, order };
 }
 
 describe('recommendation rotation', () => {
+  it('counts a left card only when visible, including with reduced motion', () => {
+    reduced = true;
+    const { show, order, rerender, view } = fixture();
+    expect(order.featuredIds ?? []).toEqual([]);
+    hidden = true;
+    show(true);
+    expect(order.featuredIds ?? []).toEqual([]);
+    hidden = false;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(order.featuredIds).toEqual(['a']);
+    show(false);
+    rerender(view(items('d', 'b', 'c')));
+    expect(order.featuredIds).toEqual(['a']);
+    show(true);
+    expect(order.featuredIds).toEqual(['a', 'd']);
+  });
+
+  it('does not spend a turn on a push that ends offscreen', async () => {
+    const pool = items('a', 'b', 'c', 'd');
+    const { show, order, rerender, view } = fixture(pool.slice(0, 3), {
+      title: 'Today', label: 'Shuffle', candidates: pool,
+      onChange: ids => rerender(view(selectPluginRecommendationBatch(pool, ids))),
+    });
+    show(true);
+    await advance(6_000);
+    show(false);
+    await advance(960);
+    expect(order.featuredIds).toEqual(['a']);
+    show(true);
+    expect(order.featuredIds).toEqual(['a', 'b']);
+  });
+
+  it.each([4, 6])('refills an installed lead with an unfeatured pick out of %i candidates', async size => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const pool = items('a', 'b', 'c', 'd', 'e', 'f').slice(0, size);
+    const onChange = vi.fn<(ids: string[]) => void>();
+    const { show, order, current, rerender, view } = fixture(pool.slice(0, 3), {
+      title: 'Today', label: 'Shuffle', candidates: pool, onChange,
+    });
+    onChange.mockImplementationOnce(ids => rerender(view(selectPluginRecommendationBatch(pool, ids))));
+    show(true);
+    await advance(6_960);
+    expect(current()).toEqual(['b', 'c', 'd']);
+    pool.splice(1, 1);
+    rerender(view(selectPluginRecommendationBatch(pool, order.ids)));
+    expect(onChange).toHaveBeenCalledTimes(2);
+    rerender(view(selectPluginRecommendationBatch(pool, onChange.mock.lastCall![0])));
+    const filled = current();
+    expect(filled[0]).not.toBe('a');
+    expect(filled).not.toContain('b');
+    expect(new Set(filled).size).toBe(3);
+    if (size === 6) expect(filled.slice(1)).toEqual(['c', 'd']);
+    expect(order.featuredIds).toEqual(['a', filled[0]]);
+    rerender(view(selectPluginRecommendationBatch(pool, order.ids)));
+    expect(current()).toEqual(filled);
+  });
+
+  it('remixes six picks after the first two disjoint batches without repeating the lead', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const pool = items('a', 'b', 'c', 'd', 'e', 'f');
+    const batches: string[][] = [];
+    const { current, show, view, rerender } = fixture(pool.slice(0, 3), {
+      title: 'Today', label: 'Shuffle', candidates: pool,
+      onChange: ids => rerender(view(selectPluginRecommendationBatch(pool, ids))),
+    });
+    show(true);
+    for (let i = 0; i < pool.length; i++) {
+      if (i) fireEvent.click(screen.getByRole('button', { name: 'Shuffle' }));
+      batches.push(current().map(id => id!));
+    }
+    expect(new Set(batches.slice(0, 2).flat()).size).toBe(6);
+    expect(new Set(batches.map(batch => batch[0])).size).toBe(6);
+    expect(new Set(batches.map(batch => batch.toSorted().join(''))).size).toBeGreaterThan(2);
+    for (const [i, batch] of batches.slice(1).entries()) {
+      expect(batch.filter(id => batches[i]!.includes(id)).length).toBeLessThanOrEqual(1);
+    }
+  });
+
   it('keeps rotating when the window loses focus while the recommendations stay visible', async () => {
     const { show, current } = fixture();
     show(true);
@@ -156,17 +234,28 @@ describe('recommendation rotation', () => {
     expect(current()).toEqual(['b', 'c', 'a']);
   });
 
-  it('automatically refreshes the batch only after three completed pushes', async () => {
+  it('introduces one new pick on each push and features the entire pool before repeating', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
-    const onChange = vi.fn();
-    const { show } = fixture(items('a', 'b', 'c'), {
-      title: 'Today', label: 'Shuffle', candidates: items('a', 'b', 'c', 'd'), onChange,
+    const pool = items('a', 'b', 'c', 'd', 'e', 'f', 'g');
+    const { show, grid, current, rerender, view } = fixture(pool.slice(0, 3), {
+      title: 'Today', label: 'Shuffle', candidates: pool,
+      onChange: ids => rerender(view(selectPluginRecommendationBatch(pool, ids))),
     });
     show(true);
-    await advance(3 * (6_000 + 960) - 1);
-    expect(onChange).not.toHaveBeenCalled();
-    await advance(1);
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(['d', 'a', 'b']);
+    await advance(6_000);
+    expect(current()).toEqual(['b', 'c', 'd']);
+    expect(grid.querySelectorAll('[data-recommendation-layer="outgoing"]')).toHaveLength(3);
+    await advance(960);
+    expect(grid.querySelectorAll('[data-recommendation-layer="outgoing"]')).toHaveLength(0);
+    const featured = ['a', 'b'];
+    for (let i = 2; i < pool.length; i++) {
+      const previous = current();
+      await advance(6_960);
+      expect(current().slice(0, 2)).toEqual(previous.slice(1));
+      expect(previous).not.toContain(current()[2]);
+      featured.push(current()[0]!);
+    }
+    expect(new Set(featured)).toEqual(new Set(pool.map(item => item.pluginId)));
   });
 
   it('selects unseen picks before repeating visible picks when shuffling', () => {
@@ -182,7 +271,7 @@ describe('recommendation rotation', () => {
     const pool = items('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i');
     const seenBatches: string[][] = [];
     let activeBatch = ['a', 'b', 'c'];
-    const { rerender, view, current } = fixture(selectPluginRecommendationBatch(pool, activeBatch), {
+    const { rerender, view, current, show } = fixture(selectPluginRecommendationBatch(pool, activeBatch), {
       title: 'Today',
       label: 'Shuffle',
       candidates: pool,
@@ -191,6 +280,7 @@ describe('recommendation rotation', () => {
         activeBatch = ids;
       },
     });
+    show(true);
     const button = screen.getByRole('button', { name: 'Shuffle' });
 
     fireEvent.click(button);
@@ -203,33 +293,53 @@ describe('recommendation rotation', () => {
 
     fireEvent.click(button);
     rerender(view(selectPluginRecommendationBatch(pool, activeBatch)));
-    expect(current()).toEqual(['a', 'b', 'c']);
-    expect(seenBatches).toEqual([['d', 'e', 'f'], ['g', 'h', 'i'], ['a', 'b', 'c']]);
+    expect(current()).toEqual(['b', 'a', 'c']);
+    expect(seenBatches).toEqual([['d', 'e', 'f'], ['g', 'h', 'i'], ['b', 'a', 'c']]);
   });
 
   it('prioritizes unseen candidates, refills from non-current seen picks, and ignores stale seen ids', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
     const pool = items('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h');
-    const first = shufflePluginRecommendationBatch(pool, ['a', 'b', 'c'], ['a', 'b', 'c', 'stale-id']);
+    const first = shufflePluginRecommendationBatch(pool, { ids: ['a', 'b', 'c'], seenIds: ['a', 'b', 'c', 'stale-id'] });
     expect(first.ids).toEqual(['d', 'e', 'f']);
     expect(first.seenIds).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
 
-    const second = shufflePluginRecommendationBatch(pool, first.ids, first.seenIds);
+    const second = shufflePluginRecommendationBatch(pool, first);
     expect(second.ids).toEqual(['g', 'h', 'a']);
     expect(second.seenIds).toEqual(['g', 'h', 'a']);
     expect(second.ids.some(id => first.ids.includes(id))).toBe(false);
 
-    const third = shufflePluginRecommendationBatch(pool, second.ids, second.seenIds);
+    const third = shufflePluginRecommendationBatch(pool, second);
     expect(third.ids).toEqual(['b', 'c', 'd']);
     expect(third.ids.some(id => second.ids.includes(id))).toBe(false);
 
     const fivePool = items('a', 'b', 'c', 'd', 'e');
-    const fiveNext = shufflePluginRecommendationBatch(fivePool, ['a', 'b', 'c'], ['a', 'b', 'c']);
+    const fiveNext = shufflePluginRecommendationBatch(fivePool, { ids: ['a', 'b', 'c'] });
     expect(fiveNext.ids).toEqual(['d', 'e', 'a']);
 
     const duplicatedPool = items('a', 'a', 'b', 'c', 'd', 'd', 'e', 'f');
-    const deduped = shufflePluginRecommendationBatch(duplicatedPool, ['a', 'b', 'c']);
+    const deduped = shufflePluginRecommendationBatch(duplicatedPool, { ids: ['a', 'b', 'c'] });
     expect(deduped.ids).toEqual(['d', 'e', 'f']);
+  });
+
+  it.each([3, 4, 5, 6, 12])('shares left-card turns across automatic and manual changes with %i picks', size => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.32);
+    const pool = items(...Array.from({ length: size }, (_, i) => String(i)));
+    let batch = shufflePluginRecommendationBatch(pool, { ids: [] });
+    for (let round = 0; round < 2; round++) {
+      const featured = new Set<string>();
+      for (let i = 0; i < size; i++) {
+        const previous = batch.ids;
+        featured.add(previous[0]!);
+        batch.featuredIds.push(previous[0]!);
+        const mode = i % 2 ? 'shuffle' : 'advance';
+        batch = shufflePluginRecommendationBatch(pool, batch, mode);
+        expect(new Set(batch.ids).size).toBe(3);
+        expect(batch.ids[0]).not.toBe(previous[0]);
+        if (size > 3) expect(batch.ids.some(id => !previous.includes(id))).toBe(true);
+      }
+      expect(featured.size).toBe(size);
+    }
   });
 
   it.each([0, 1])('keeps shuffle focus only for keyboard activation (detail=%i)', detail => {
@@ -355,6 +465,28 @@ describe('recommendation rotation', () => {
     expect(harness.current()).toEqual(['a', 'b', 'c']);
     await advance(1);
     expect(harness.current()).toEqual(['b', 'c', 'a']);
+  });
+
+  it.each(['busy', 'downloading'])('shuffles once after re-entering the market while %s', reason => {
+    reduced = true;
+    const pool = items('a', 'b', 'c', 'd', 'e', 'f');
+    const onChange = vi.fn<(ids: string[]) => void>();
+    const { current, order, rerender, view } = fixture(pool.slice(0, 3), {
+      title: 'Today', label: 'Shuffle', candidates: pool, onChange,
+    });
+    rerender(view(undefined, false, false));
+    order.shuffleOnEntry = true;
+    if (reason === 'downloading') progress.set('b', { download: { phase: 'downloading' } });
+    rerender(view(undefined, reason === 'busy'));
+    expect(current()).toEqual(['a', 'b', 'c']);
+    expect(onChange).not.toHaveBeenCalled();
+
+    progress.clear();
+    rerender(view());
+    expect(onChange).toHaveBeenCalledTimes(1);
+    rerender(view(selectPluginRecommendationBatch(pool, onChange.mock.lastCall![0])));
+    expect(new Set(current())).toEqual(new Set(['d', 'e', 'f']));
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it('stays still when reduced motion is preferred', async () => {

@@ -1,3 +1,4 @@
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const readClaudeApiKey = vi.fn<() => string | null>(() => null);
@@ -50,6 +51,24 @@ describe('resolveRemoteClaudeRoute — 默认路由(未显式选供应商)', () 
 });
 
 describe('resolveRemoteClaudeRoute — 显式供应商', () => {
+  it('Open Design 远程 Claude Code 追加 /v1/messages 后只有一个版本前缀', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'open-design')!;
+    const provider = buildUserProvider({
+      id: 'od',
+      name: preset.name,
+      runtimes: {
+        'claude-code': { ...preset.runtimes['claude-code']!, catalogPresetId: preset.id, models: [] },
+      },
+    }, { presets: [preset] });
+    resolveProviderRouteDecision.mockResolvedValue({
+      providerId: provider.id,
+      routing: provider.routing['claude-code'],
+      decision: { headerOverride: { 'x-api-key': 'k-user' } },
+    });
+    const route = await resolveRemoteClaudeRoute({ providerId: provider.id, model: 'test' });
+    expect(`${route!.endpoint}/v1/messages`).toBe('https://amr-link.open-design.ai/v1/messages');
+  });
+
   it('显式 xd 网关 → null(维持网关远端路径)', async () => {
     expect(await resolveRemoteClaudeRoute({ providerId: 'xd', model: 'deepseek-v4-flash' })).toBeNull();
     expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
@@ -204,6 +223,24 @@ describe('resolveRemoteClaudeRoute — 远端无法表达的能力 → 明确报
       decision: null,
     });
     await expect(resolveRemoteClaudeRoute({ providerId: 'partner-gw', model: 'm' })).rejects.toThrow(
+      /REMOTE_PROVIDER_UNSUPPORTED/,
+    );
+  });
+
+  it('rejects routes whose custom headers are unreadable even when an API key decision exists', async () => {
+    resolveProviderRouteDecision.mockResolvedValue({
+      providerId: 'broken-headers',
+      routing: {
+        upstream: 'https://partner.example/v1',
+        authStrategy: 'api-key-header',
+        headerOverrideState: 'unknown',
+      },
+      decision: {
+        upstreamOverride: 'https://partner.example/v1',
+        headerOverride: { 'x-api-key': 'invalid-readable-key' },
+      },
+    });
+    await expect(resolveRemoteClaudeRoute({ providerId: 'broken-headers', model: 'm' })).rejects.toThrow(
       /REMOTE_PROVIDER_UNSUPPORTED/,
     );
   });

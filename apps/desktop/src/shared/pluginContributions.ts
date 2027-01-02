@@ -65,12 +65,15 @@ export interface MyPluginView {
   iconUrl: string | null;
   updatedAt: string;
   market: {
+    name?: string;
     state: 'available' | 'not_listed' | 'disabled' | 'archived' | 'release_unavailable';
     version: string | null;
     releaseId: string | null;
     reason: string | null;
   };
   latestSubmission: ContributionReleaseView | null;
+  listingRevision?: string;
+  delistRequest?: { status: 'pending' | 'rejected'; decisionReason?: string };
   actions: { submitUpdate: boolean; viewMarket: boolean };
   localInstanceId: string | null;
   localVersion?: string | null;
@@ -122,6 +125,7 @@ export interface PluginContributionsApi {
   submit(preparedId: string): Promise<ContributionTransferView>;
   status(localId: string): Promise<ContributionTransferView>;
   cancel(localId: string): Promise<void>;
+  delist?(input: import('./pluginContributionContract').DelistRequest): Promise<{ status: 'pending' | 'approved' | 'rejected'; version: string; eventId: string; submittedAt: string }>;
   cancelReview(
     pluginId: string,
     release: { releaseId: string; sha256: string; revision: string },

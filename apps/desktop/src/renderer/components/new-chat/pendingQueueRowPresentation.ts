@@ -2,7 +2,13 @@ import { isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import { forwardedRequestDisplayText, isHookSchedulerOrigin } from '@cindy/maker-shared/message-source';
 import i18n from '@/i18n';
 import { isOrcaAutoBridgeBatch } from '@/lib/messageAutomationOrigin';
-import { isHiddenPendingQueueClientId, queueItemVisibleSource, queueItemVisibleText } from '@cindy/maker-shared/queue';
+import {
+  buildQueueRowPresentation,
+  isHiddenPendingQueueClientId,
+  queueItemVisibleSource,
+  queueItemVisibleText,
+  type QueueRowPresentation,
+} from '@cindy/maker-shared/queue';
 import { UI_ACTION_TRIGGER_PREFIX, type QueuedMessage } from '@/lib/makerChatStore';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { canEditQueuedMessage } from '../../../shared/agentInputQueue';
@@ -87,4 +93,81 @@ export function resolvePendingQueueEditSubmission(
   visibleText: string,
 ): string | null {
   return visibleText === getPendingQueueRowPresentation(entry).displayText ? null : visibleText;
+}
+
+export interface PendingQueueRowAvailabilityInput {
+  entry: QueuedMessage;
+  index: number;
+  count: number;
+  steeringClientIds: readonly string[];
+  editLocks: readonly string[];
+  interactionLocks: readonly string[];
+  readOnly?: boolean;
+  readOnlyReason?: string | null;
+}
+
+export interface PendingQueueRowAvailabilityResult {
+  sending: boolean;
+  availability: QueueRowPresentation;
+  canEdit: boolean;
+}
+
+export function resolvePendingQueueRowAvailability({
+  entry,
+  index,
+  count,
+  steeringClientIds,
+  editLocks,
+  interactionLocks,
+  readOnly,
+  readOnlyReason,
+}: PendingQueueRowAvailabilityInput): PendingQueueRowAvailabilityResult {
+  const sending = Boolean(entry.isPendingEnqueue || steeringClientIds.includes(entry.clientId));
+  const availability = buildQueueRowPresentation({
+    item: entry,
+    originalIndex: index,
+    queueLength: count,
+    busy: sending,
+    readOnlyReason: readOnly ? (readOnlyReason ?? 'read-only') : null,
+    projection: {
+      steeringQueueClientIds: steeringClientIds,
+      queueEditLocks: editLocks,
+      queueInteractionLocks: interactionLocks,
+    },
+  });
+  return {
+    sending,
+    availability,
+    canEdit: !entry.remoteDelivery && !availability.actions.edit.disabled,
+  };
+}
+
+export interface EditableQueuedMessageState {
+  steeringClientIds: readonly string[];
+  editLocks: readonly string[];
+  interactionLocks: readonly string[];
+  readOnly?: boolean;
+  editingClientId?: string | null;
+}
+
+export function findLatestEditableQueuedMessage(
+  queue: readonly QueuedMessage[],
+  state: EditableQueuedMessageState,
+): QueuedMessage | null {
+  const visibleQueue = queue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId));
+  for (let index = visibleQueue.length - 1; index >= 0; index -= 1) {
+    const entry = visibleQueue[index];
+    if (!entry || entry.clientId === state.editingClientId) continue;
+    const { canEdit } = resolvePendingQueueRowAvailability({
+      entry,
+      index,
+      count: visibleQueue.length,
+      steeringClientIds: state.steeringClientIds,
+      editLocks: state.editLocks,
+      interactionLocks: state.interactionLocks,
+      readOnly: state.readOnly,
+    });
+    if (canEdit) return entry;
+  }
+  return null;
 }

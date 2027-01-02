@@ -56,6 +56,7 @@ export class WindowsQuotaPanel {
       if (this.window === win) {
         this.pinned = false;
         this.window = null;
+        if (!this.preview) this.clearHover();
       }
     },
     onBeforeShow: win => this.position(win),
@@ -83,7 +84,10 @@ export class WindowsQuotaPanel {
       }
     },
     onUnavailable: () => {
-      if (this.preview) this.dismiss();
+      const wasPreview = this.preview;
+      this.clearHover();
+      this.openAnchor = undefined;
+      if (wasPreview) this.controller.hideWithOwner();
       else focusMainWindow();
     },
   });
@@ -143,12 +147,16 @@ export class WindowsQuotaPanel {
 
   leaveTray(): void {
     this.cancelPendingHover();
-    if (this.preview && !this.window?.isVisible()) this.dismiss();
+    if (this.preview && !this.isLiveVisible()) this.dismiss();
   }
 
   private cancelPendingHover(): void {
     clearTimeout(this.pendingHover);
     this.pendingHover = undefined;
+  }
+
+  private isLiveVisible(win: BrowserWindow | null = this.window): win is BrowserWindow {
+    return Boolean(win && !win.isDestroyed() && win.isVisible());
   }
 
   private showHover(anchor: Rectangle): void {
@@ -158,11 +166,12 @@ export class WindowsQuotaPanel {
   }
 
   private watchHover(anchor?: Rectangle): void {
+    clearInterval(this.hoverWatch);
     let outsideSince = 0;
     this.hoverWatch = setInterval(() => {
       const cursor = screen.getCursorScreenPoint();
       const win = this.window;
-      if ((anchor && this.contains(anchor, cursor)) || (win?.isVisible() && this.contains(win.getBounds(), cursor))) {
+      if ((anchor && this.contains(anchor, cursor)) || (this.isLiveVisible(win) && this.contains(win.getBounds(), cursor))) {
         outsideSince = 0;
       } else if (!outsideSince) outsideSince = Date.now();
       else if (Date.now() - outsideSince >= 350) this.dismiss();
@@ -195,11 +204,18 @@ export class WindowsQuotaPanel {
 
   toggle(anchor?: Rectangle): void {
     if (!this.panel.settings.enabled) return;
-    if (this.active || this.window?.isVisible()) this.dismiss();
+    if (this.active || this.isLiveVisible()) this.dismiss();
     else this.open(anchor);
   }
 
   private present(anchor?: Rectangle): void {
+    const owner = this.owner();
+    if (!owner || owner.isDestroyed()) {
+      this.clearHover();
+      this.openAnchor = undefined;
+      focusMainWindow();
+      return;
+    }
     this.anchor = anchor;
     if (anchor?.width && anchor.height) {
       this.openAnchor = anchor;
@@ -207,9 +223,7 @@ export class WindowsQuotaPanel {
       const cursor = screen.getCursorScreenPoint();
       this.openAnchor = { x: cursor.x, y: cursor.y, width: 0, height: 0 };
     }
-    const owner = this.owner();
-    if (owner && !owner.isDestroyed()) this.controller.open(owner.webContents);
-    else focusMainWindow();
+    this.controller.open(owner.webContents);
   }
 
   dispose(): void {
@@ -287,15 +301,17 @@ export class WindowsQuotaPanel {
       this.controller.resetPresentation();
     });
     win.on('blur', () => {
-      if (!this.pinned && win.isVisible() && !win.isFocused()) this.controller.hideWithOwner();
+      if (!this.pinned && this.isLiveVisible(win) && !win.isFocused()) this.controller.hideWithOwner();
     });
     win.on('closed', () => {
       if (this.window === win) {
+        const wasActive = this.active;
         this.window = null;
         this.pinned = false;
         this.clearHover();
         this.openAnchor = undefined;
         this.active = false;
+        if (wasActive) this.panel.handle({ type: 'panel', open: false });
       }
     });
     win.webContents.on('before-input-event', (event, input) => {

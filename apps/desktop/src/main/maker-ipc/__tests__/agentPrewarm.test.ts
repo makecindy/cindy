@@ -283,4 +283,262 @@ describe('Agent prewarm lifecycle', () => {
     prewarmer.markUsed('racing');
     expect(stillUnused()).toBe(false);
   });
+
+  it('prunes externally closed warm entries before evicting a live prewarmed runtime', async () => {
+    const { prewarmer, closeIfUnused, closedRuntimes, timers } = harness({ maxWarm: 2 });
+    await prewarmer.request('a', {});
+    await prewarmer.request('b', {});
+    closedRuntimes.add('b');
+
+    await expect(prewarmer.request('c', {})).resolves.toBe('started');
+    expect(closeIfUnused).not.toHaveBeenCalled();
+    expect(prewarmer.warmSessionIds()).toEqual(['a', 'c']);
+    expect(timers.size).toBe(2);
+  });
+
+  it('forgets a closed session immediately and cancels its idle timer', async () => {
+    const { prewarmer, closeIfUnused, fireAll, timers } = harness({ maxWarm: 2 });
+    await prewarmer.request('a', {});
+    await prewarmer.request('b', {});
+    expect(timers.size).toBe(2);
+
+    prewarmer.forget('a');
+    expect(prewarmer.warmSessionIds()).toEqual(['b']);
+    expect(timers.size).toBe(1);
+
+    fireAll();
+    await Promise.resolve();
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['b']);
+  });
+
+  it('invalidates in-flight starts on reset without blocking new capacity or leaking timers', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes, timers } = harness({ maxWarm: 2 });
+    const pendingStarts = new Map<string, (started: boolean) => void>();
+    start
+      .mockImplementationOnce((id) => new Promise<boolean>((resolve) => {
+        pendingStarts.set(id, (started) => {
+          if (started) liveRuntimes.add(id);
+          resolve(started);
+        });
+      }))
+      .mockImplementationOnce((id) => new Promise<boolean>((resolve) => {
+        pendingStarts.set(id, (started) => {
+          if (started) liveRuntimes.add(id);
+          resolve(started);
+        });
+      }));
+
+    const staleA = prewarmer.request('a', { epoch: 1 });
+    const staleB = prewarmer.request('b', { epoch: 1 });
+    prewarmer.reset();
+
+    await expect(prewarmer.request('c', { epoch: 2 })).resolves.toBe('started');
+    await expect(prewarmer.request('a', { epoch: 2 })).resolves.toBe('started');
+    expect(start).toHaveBeenCalledTimes(4);
+    expect(prewarmer.warmSessionIds()).toEqual(['c', 'a']);
+    expect(timers.size).toBe(2);
+
+    const releaseChecks: Array<{ id: string; stillUnused: boolean }> = [];
+    closeIfUnused.mockImplementation(async (id, check) => {
+      releaseChecks.push({ id, stillUnused: check() });
+    });
+
+    pendingStarts.get('a')!(true);
+    pendingStarts.get('b')!(true);
+    await expect(staleA).resolves.toBe('skipped');
+    await expect(staleB).resolves.toBe('skipped');
+    await Promise.resolve();
+
+    expect(prewarmer.warmSessionIds()).toEqual(['c', 'a']);
+    expect(timers.size).toBe(2);
+    expect(releaseChecks).toEqual([{ id: 'b', stillUnused: true }]);
+  });
+
+  it('does not close a session whose stale pre-reset start settles after markUsed in the new epoch', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes, timers } = harness({ maxWarm: 2 });
+    let finishStale!: (started: boolean) => void;
+    start.mockImplementationOnce((id) => new Promise<boolean>((resolve) => {
+      finishStale = (started) => {
+        if (started) liveRuntimes.add(id);
+        resolve(started);
+      };
+    }));
+
+    const stale = prewarmer.request('reused', {});
+    prewarmer.reset();
+    prewarmer.markUsed('reused');
+
+    finishStale(true);
+    await stale;
+    await Promise.resolve();
+
+    expect(closeIfUnused).not.toHaveBeenCalled();
+    expect(prewarmer.warmSessionIds()).toEqual([]);
+    expect(timers.size).toBe(0);
+  });
+
+  it('invalidates in-flight releases on reset and isolates overlapping release tokens', async () => {
+    const { prewarmer, closeIfUnused, closedRuntimes, fireAll } = harness({ maxWarm: 2 });
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    let firstStillUnused!: () => boolean;
+    let secondStillUnused!: () => boolean;
+    closeIfUnused
+      .mockImplementationOnce(async (_id, check) => {
+        firstStillUnused = check;
+        await new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        });
+      })
+      .mockImplementationOnce(async (_id, check) => {
+        secondStillUnused = check;
+        await new Promise<void>((resolve) => {
+          finishSecond = resolve;
+        });
+      });
+
+    await prewarmer.request('a', {});
+    fireAll();
+    expect(firstStillUnused()).toBe(true);
+
+    closedRuntimes.add('a');
+    await prewarmer.request('a', {});
+    closedRuntimes.delete('a');
+    fireAll();
+    expect(firstStillUnused()).toBe(false);
+    expect(secondStillUnused()).toBe(true);
+
+    finishFirst();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(secondStillUnused()).toBe(true);
+
+    prewarmer.reset();
+    expect(secondStillUnused()).toBe(false);
+    finishSecond();
+    await Promise.resolve();
+  });
+
+  it('reclaims a stale pre-reset start when a serialized replacement skips because the runtime is already live', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes, timers } = harness({ maxWarm: 2 });
+    let lockChain = Promise.resolve();
+    const withLock = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = lockChain.then(fn, fn);
+      lockChain = next.then(() => {}, () => {});
+      return next;
+    };
+    let finishStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      finishStale = resolve;
+    });
+    start.mockImplementation((id) => withLock(async () => {
+      if (liveRuntimes.has(id)) return false;
+      if (start.mock.calls.length === 1) await staleGate;
+      liveRuntimes.add(id);
+      return true;
+    }));
+    closeIfUnused.mockImplementation((id, stillUnused) => withLock(async () => {
+      if (!stillUnused()) return;
+      liveRuntimes.delete(id);
+    }));
+
+    const stale = prewarmer.request('locked', { epoch: 1 });
+    prewarmer.reset();
+    const replacement = prewarmer.request('locked', { epoch: 2 });
+
+    finishStale();
+    await expect(stale).resolves.toBe('skipped');
+    await expect(replacement).resolves.toBe('skipped');
+    await lockChain;
+
+    expect(closeIfUnused).toHaveBeenCalledTimes(1);
+    expect(closeIfUnused.mock.calls[0]?.[0]).toBe('locked');
+    expect(liveRuntimes.has('locked')).toBe(false);
+    expect(prewarmer.warmSessionIds()).toEqual([]);
+    expect(timers.size).toBe(0);
+  });
+
+  it('reclaims a stale start if the replacement request throws, unless marked used first', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes } = harness({ maxWarm: 2 });
+    let finishStale!: (started: boolean) => void;
+    let rejectReplacement!: (error: Error) => void;
+    start
+      .mockImplementationOnce((id) => new Promise<boolean>((resolve) => {
+        finishStale = (started) => {
+          if (started) liveRuntimes.add(id);
+          resolve(started);
+        };
+      }))
+      .mockImplementationOnce(() => new Promise<boolean>((_resolve, reject) => {
+        rejectReplacement = reject;
+      }));
+
+    const stale = prewarmer.request('a', {});
+    prewarmer.reset();
+    const replacement = prewarmer.request('a', {});
+
+    finishStale(true);
+    await expect(stale).resolves.toBe('skipped');
+    expect(closeIfUnused).not.toHaveBeenCalled();
+
+    rejectReplacement(new Error('replacement failed'));
+    await expect(replacement).resolves.toBe('skipped');
+    await Promise.resolve();
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['a']);
+
+    const { prewarmer: p2, start: start2, closeIfUnused: close2, liveRuntimes: live2 } = harness({ maxWarm: 2 });
+    let finishStale2!: (started: boolean) => void;
+    let finishReplacement2!: (started: boolean) => void;
+    start2
+      .mockImplementationOnce((id) => new Promise<boolean>((resolve) => {
+        finishStale2 = (started) => {
+          if (started) live2.add(id);
+          resolve(started);
+        };
+      }))
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+        finishReplacement2 = resolve;
+      }));
+
+    const stale2 = p2.request('b', {});
+    p2.reset();
+    const replacement2 = p2.request('b', {});
+    finishStale2(true);
+    await expect(stale2).resolves.toBe('skipped');
+    p2.markUsed('b');
+    finishReplacement2(false);
+    await expect(replacement2).resolves.toBe('skipped');
+    await Promise.resolve();
+    expect(close2).not.toHaveBeenCalled();
+  });
+
+  it('forwards deferred stale reclamation across chained resets until a replacement skips or arms', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes, closedRuntimes } = harness({ maxWarm: 2 });
+    const resolvers: Array<(started: boolean) => void> = [];
+    start.mockImplementation((id) => new Promise<boolean>((resolve) => {
+      resolvers.push((started) => {
+        if (started) liveRuntimes.add(id);
+        resolve(started);
+      });
+    }));
+
+    const first = prewarmer.request('chained', { epoch: 1 });
+    prewarmer.reset();
+    const second = prewarmer.request('chained', { epoch: 2 });
+    resolvers[0]!(true);
+    await expect(first).resolves.toBe('skipped');
+
+    prewarmer.reset();
+    closedRuntimes.add('chained');
+    const third = prewarmer.request('chained', { epoch: 3 });
+    closedRuntimes.delete('chained');
+    resolvers[1]!(false);
+    await expect(second).resolves.toBe('skipped');
+    expect(closeIfUnused).not.toHaveBeenCalled();
+
+    resolvers[2]!(false);
+    await expect(third).resolves.toBe('skipped');
+    await Promise.resolve();
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['chained']);
+  });
 });

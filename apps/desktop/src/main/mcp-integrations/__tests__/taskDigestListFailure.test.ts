@@ -48,9 +48,9 @@ function setup(options: {
 }) {
   const sqlite = new Database(':memory:');
   databases.push(sqlite);
-  sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
+  sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER)');
   for (const [role, at, content = '{}'] of options.messages ?? [['user', 100], ['error', 105]]) {
-    sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL)').run('task', role, content, at);
+    sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, NULL, ?, NULL)').run('task', role, content, at);
   }
   state.db = drizzle(sqlite);
   const startedAt = options.startedAt ?? 100;

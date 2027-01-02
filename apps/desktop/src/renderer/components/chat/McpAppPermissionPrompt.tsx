@@ -17,7 +17,7 @@ export function McpAppPermissionPrompt({
   const permissions = useSyncExternalStore(
     (cb) => makerChatStore.subscribe(sessionId, cb),
     () => makerChatStore.getSnapshot(sessionId).pendingAppPermissions ?? EMPTY,
-  ).filter((permission) => !clientId || permission.mcpApp.clientId === clientId);
+  ).filter((permission) => !permission.submitting && (!clientId || permission.mcpApp.clientId === clientId));
   if (!permissions.length) return null;
   return (
     <section
@@ -59,7 +59,6 @@ export function McpAppPermissionPrompt({
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
-              disabled={permission.submitting}
               onClick={() =>
                 makerChatStore.respondToPermission(
                   sessionId,
@@ -74,8 +73,7 @@ export function McpAppPermissionPrompt({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={permission.submitting}
-                onClick={() =>
+                  onClick={() =>
                   makerChatStore.respondToPermission(
                     sessionId,
                     { behavior: 'allow', updatedPermissions: permission.suggestions },
@@ -89,7 +87,6 @@ export function McpAppPermissionPrompt({
             <Button
               size="sm"
               variant="secondary"
-              disabled={permission.submitting}
               onClick={() =>
                 makerChatStore.respondToPermission(
                   sessionId,

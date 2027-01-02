@@ -1,6 +1,12 @@
-import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import {
+  AcpActionRequiredError,
+  AgentStartupCleanupPendingError,
+  AgentStartupStoppedError,
+  SESSION_CLOSED_MID_TURN_MESSAGE,
+} from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator';
+import { classifyCodexError, newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
 import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
 import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events';
@@ -45,6 +51,7 @@ it.each([
   [`HTTP 429: ${gatewayBody}`, switchTo('usage-limit')],
   ['400: upstream connection reset', switchTo('failed')],
   [`Connection reset after 400: ${gatewayBody}`, switchTo('failed')],
+  ['invalid_authentication_error: The API Key appears to be invalid or may have expired', switchTo('auth')],
 ] as const)('settles one Pi failure and routes it by cause (%s)', async (errorMessage, expected) => {
   const ctx = createPiTranslateContext(createConsoleLogger());
   const queue = createAsyncQueue<AgentEvent>();
@@ -69,7 +76,43 @@ it.each([
   }
 });
 
+it('switches source when Codex reports the selected model missing with HTTP 400', async () => {
+  const ctx = { rt: newCodexRuntimeState(), log: createConsoleLogger() };
+  const queue = createAsyncQueue<AgentEvent>();
+  translateErrorNotification({
+    threadId: 't1',
+    turnId: 'turn-1',
+    willRetry: false,
+    error: { message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}' },
+  }, queue, ctx);
+  queue.end();
+  const decisions = [];
+  for await (const event of queue) {
+    const data = event.data as { isTerminal?: unknown; reason?: unknown; errorStatus?: unknown } | null;
+    if (event.type === 'error' && data?.isTerminal === true) {
+      expect(data).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
+      decisions.push(decideProviderGroupFailure(providerGroupFailureSignals(data), 'run'));
+    }
+  }
+  expect(decisions).toEqual([switchTo('failed')]);
+});
+
 describe('decideProviderGroupFailure — the account on that computer', () => {
+  it.each([
+    ['invalid_request_error: The API Key appears to be invalid or may have expired', 'failed'],
+    ['other_invalid_authentication_error: The API Key appears to be invalid or may have expired', 'failed'],
+  ])('classifies unstructured provider errors by their exact type (%s)', (message, cause) => {
+    expect(decideProviderGroupFailure({ message }, 'run')).toEqual(switchTo(cause));
+  });
+
+  it.each([
+    { sdkError: 'invalid_authentication_error', message: 'The API Key appears to be invalid or may have expired' },
+    { message: '{"error":{"type":"invalid_authentication_error","message":"The API Key appears to be invalid or may have expired"}}' },
+  ])('recognizes the provider authentication error type without an HTTP status', signals => {
+    expect(decideProviderGroupFailure(signals, 'run')).toEqual(switchTo('auth'));
+    expect(decideProviderGroupFailure({ ...signals, errorStatus: 503 }, 'run')).toEqual(switchTo('failed'));
+  });
+
   it.each([
     'Check settings',
     'Check quota or usage limit settings',
@@ -92,6 +135,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     ['legacy quota text', { message: 'quota exhausted' }, switchTo('usage-limit')],
     ['usage limit (Claude tag)', { sdkError: 'rate_limit' }, switchTo('usage-limit')],
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
+    ['structured payment required', classifyCodexError({ message: '{"code":"400"}', codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 402 } } as never }).data, switchTo('usage-limit')],
     ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
     ['billing depleted', { sdkError: 'billing_error' }, switchTo('usage-limit')],
     ['confirmed Codex request budget', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }, switchTo('usage-limit')],
@@ -221,6 +265,7 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
     ['content policy', { codexErrorInfo: 'cyberPolicy', message: 'x' }, 'policy'],
     ['Codex misalignment policy', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Policy violation' }, 'policy'],
     ['translator safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Blocked' }, 'policy'],
+    ['ACP policy refusal reason', { reason: 'acp-policy-refusal', message: 'Guest turn declined' }, 'policy'],
     ['Anthropic content filtering policy text', { errorStatus: 403, message: 'Output blocked by content filtering policy' }, 'policy'],
     ['OpenAI safety_violation JSON', { message: '{"error":{"code":"safety_violation","message":"Blocked"}}' }, 'policy'],
     ['shared provider scope', { message: 'unexpected status 403 Forbidden: [SHARED_PROVIDER_SCOPE_DENIED] This request is outside the provider shared with you.' }, 'policy'],
@@ -304,6 +349,50 @@ describe('providerGroupFailureSignals', () => {
     expect(providerGroupFailureSignals('boom')).toEqual({ message: 'boom' });
     expect(providerGroupFailureSignals({ sdkError: 'rate_limit' })).toEqual({ sdkError: 'rate_limit' });
     expect(providerGroupFailureSignals(null)).toEqual({});
+  });
+
+  it('extracts acp-action-required from bare, wrapped, and cross-module error chains', () => {
+    const actionError = new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: '[SUBSCRIPTION_ACCOUNT_LIMITED] Configure plugin settings',
+    });
+    const crossModule = Object.assign(new Error('HTTP 529 overloaded_error'), { name: 'AcpActionRequiredError' });
+    const stopped = new AgentStartupStoppedError(actionError);
+    const cleanupPending = new AgentStartupCleanupPendingError('cleanup pending', {
+      cause: actionError,
+      whenStopped: Promise.resolve(),
+    });
+    const nested = new Error('[REMOTE_AGENT_OFFLINE] wrapper', { cause: stopped });
+
+    for (const err of [actionError, crossModule, stopped, cleanupPending, nested]) {
+      const signals = providerGroupFailureSignals(err);
+      expect(signals).toEqual({ message: 'acp-action-required', reason: 'acp-action-required' });
+      for (const phase of PHASES) {
+        expect(decideProviderGroupFailure(signals, phase)).toEqual(stay('action-required'));
+      }
+    }
+  });
+});
+
+describe('decideProviderGroupFailure — acp-action-required never switches or cools', () => {
+  it.each([
+    ['subscription limited bracket code', { reason: 'acp-action-required', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] Please verify settings' }],
+    ['subscription login bracket code', { reason: 'acp-action-required', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Reconnect plugin' }],
+    ['subscription unavailable bracket code', { reason: 'acp-action-required', message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Open plugin settings' }],
+    ['remote offline bracket code', { reason: 'acp-action-required', message: '[REMOTE_AGENT_OFFLINE] Check plugin' }],
+    ['overload and quota prose with HTTP status', { reason: 'acp-action-required', errorStatus: 529, message: 'HTTP 529 overloaded_error quota exceeded unauthorized' }],
+    ['billing depletion prose', { reason: 'acp-action-required', errorStatus: 429, message: 'credit balance is too low; resets in 5 minutes' }],
+  ] as const)('stays without switching for %s across all phases', (_label, signals) => {
+    for (const phase of PHASES) {
+      const decision = decideProviderGroupFailure(signals, phase);
+      expect(decision).toEqual(stay('action-required'));
+      const described = describeProviderGroupFailure(signals, decision);
+      expect(described).not.toHaveProperty('code');
+      expect(described).toMatchObject({ action: 'stay', why: 'action-required', reason: 'acp-action-required' });
+    }
+    expect(mixedPoolRecoveryDisposition(signals, false, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition(signals, false, true)).toBeNull();
+    expect(mixedPoolRecoveryDisposition(signals, true, true)).toBeNull();
   });
 });
 

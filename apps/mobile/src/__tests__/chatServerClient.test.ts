@@ -858,6 +858,17 @@ describe('direct Chat Server client', () => {
     expect(request.mock.calls.map(call => call[0])).toEqual(['/conversations?limit=100', `/conversations?limit=100&after=${id(100)}`]);
     expect(chatRoomRow(groups[0]).host.deviceId).toBe('');
   });
+  it('rejects a cyclic group list instead of paging forever', async () => {
+    const first = Array.from({ length: 100 }, (_, n) => room(n + 1));
+    const second = Array.from({ length: 100 }, (_, n) => room(101 + n));
+    let reads = 0;
+    const request = vi.fn(async () => {
+      if (++reads > 5) throw new Error('CHAT_LIST_PAGE_LOOP');
+      return reads % 2 ? first : second;
+    });
+    await expect(createChatServerClient(request as never).list()).rejects.toThrow('INVALID_CHAT_PAGE');
+    expect(reads).toBe(3);
+  });
   it('keeps empty success distinct from denied/failed list reads', async () => {
     const request = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(Object.assign(new Error('FORBIDDEN'), { status: 403 }));
     const client = createChatServerClient(request);
@@ -878,6 +889,21 @@ describe('direct Chat Server client', () => {
     expect(view.messages).toHaveLength(101);
     expect(view.messages[0]).toMatchObject({ content: '100', authorKind: 'user', isSelf: false });
     expect(view.members[0].actorKind).toBe('human');
+  });
+  it('continues a reading page from its newest sequence when the server lists newest first and from its oldest for older pages', async () => {
+    const messages = Array.from({ length: 50 }, (_, n) => message(250 - n));
+    const request = vi.fn(async (path: string) => {
+      if (path.includes('/messages?')) return messages;
+      if (path.includes('/plans')) return [];
+      if (path.includes('/execution-failures?')) return [];
+      throw new Error(`unexpected route: ${path}`);
+    });
+    const client = createChatServerClient(request as never);
+    const page: ChatPage = { snapshot: snapshot(), messages: [], before: null };
+    const forward = await client.readingPage(id(1), page, '200', 'after');
+    expect(forward.next).toBe(messages[0]!.seq);
+    const backward = await client.readingPage(id(1), page, '300', 'before');
+    expect(backward.next).toBe(messages.at(-1)!.seq);
   });
   it('preserves public, preset and emoji avatars while rejecting private or credentialed addresses', () => {
     const data = snapshot();
@@ -901,6 +927,21 @@ describe('direct Chat Server client', () => {
     await expect(client.media(id(1), id(2))).rejects.toThrow('INVALID_CHAT_URL');
     expect(request).toHaveBeenCalledTimes(3);
   });
+  it('round trips a plugin-only post and keeps the topic caption separate from the card', async () => {
+    const request = vi.fn().mockResolvedValue({ id: id(9) });
+    const client = createChatServerClient(request);
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+    const input = { clientId: 'card-group', text: '', pluginCard, mentions: { all: false, botIds: [] } };
+    await client.send(id(1), input);
+    const body = request.mock.calls[0]![2];
+    expect(body.content).toEqual([pluginCard]);
+    const view = chatGroupView({ snapshot: snapshot(), messages: [{ ...message(9), content: body.content }], before: null }, id(10));
+    expect(view.messages[0]).toMatchObject({ pluginCard, content: pluginCard.fallback });
+    await client.send(id(1), { ...input, clientId: 'card-topic', threadRootId: id(9), text: 'Try this' });
+    expect(request.mock.calls.at(-1)![2]).toMatchObject({ threadRootId: id(9), content: [{ type: 'text', text: 'Try this' }, pluginCard] });
+  });
+
   it('sends text with the original operation ID and never registers an executor', async () => {
     const request = vi.fn().mockResolvedValue({ id: id(9) });
     const client = createChatServerClient(request);
@@ -1457,6 +1498,45 @@ it('projects authoritative reply counts, distinct responders, unread mentions an
   expect(chatGroupView({ snapshot: { ...s, reads: undefined }, messages: [root], before: null }, id(11)).messages[0].threadUnread).toBeUndefined();
   expect(chatGroupView({ snapshot: s, messages: [share], before: null, threadSources: { [reply.id]: null } }, id(11)).messages[0])
     .toMatchObject({ content: '', threadShare: { status: 'unavailable', content: '', attachments: [] } });
+});
+
+it('refreshes a reading-window root without a preview after its only loaded reply is deleted', async () => {
+  const root = { ...message(20), seq: '20', replyCount: 2 };
+  const latest = { ...message(201), seq: '201', threadRootId: root.id, authorId: id(12), author: { kind: 'human' as const, name: 'Bob' } };
+  const main = (n: number) => n === 20 ? root : { ...message(n), seq: String(n) };
+  const snapshotMessages = [latest, ...Array.from({ length: 99 }, (_, i) => main(200 - i))];
+  let rootReplyCount = 2;
+  const request = vi.fn(async (path: string) => {
+    if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+    if (path.endsWith('/snapshot')) return { ...snapshot(), cursor: '201', messages: snapshotMessages };
+    if (path.endsWith('/plans')) return [];
+    if (path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+    if (path.includes('/messages?')) {
+      const query = new URLSearchParams(path.split('?')[1]);
+      if (query.get('limit') === '1' && query.get('before') === '21') return [{ ...root, replyCount: rootReplyCount }];
+      const after = query.get('after');
+      if (after !== null) return Array.from({ length: 50 }, (_, i) => main(Number(after) + 1 + i));
+      if (query.get('before') !== null) return [];
+      return Array.from({ length: 100 }, (_, i) => main(200 - i));
+    }
+    throw new Error(path);
+  });
+  let saved: ChatHistoryState | undefined;
+  const history = createChatHistory({ api: request as any, current: () => true, newGeneration: () => 'reading',
+    store: { read: async () => saved, write: async (_, state) => { saved = state ?? undefined; } } });
+  const client = createChatServerClient(request as any, undefined, async () => history);
+  const page = await client.load(id(1));
+  const reading = await client.readingPage(id(1), page, '19', 'after');
+  expect(chatGroupView(reading.page, id(11)).messages[0]).toMatchObject({ id: root.id, replyCount: 2,
+    threadPreview: { replies: [{ id: latest.id }], responders: [{ id: latest.id }] } });
+  const shownIds = reading.page.messages.map(item => item.id);
+  rootReplyCount = 1;
+  await client.receiveChanges(id(1), { cursor: '202', changes: [{ type: 'message.deleted', entityId: latest.id,
+    data: { message: { ...latest, deleted: true }, threadRootId: root.id } }] }, '201');
+  const reloaded = await client.load(id(1), undefined, undefined, 0, undefined, { previous: page, skipMetadata: true, shownMessageIds: shownIds });
+  const replacement = chatGroupView(reloaded, id(11)).messageUpdates?.find(item => item.id === root.id);
+  expect(replacement).toMatchObject({ replyCount: 1 });
+  expect(replacement?.threadPreview).toBeUndefined();
 });
 
 it('changes explicit following without advancing the existing read cursor', async () => {
@@ -2566,6 +2646,8 @@ describe('topic mode projection, optional title send, and delete capability', ()
 
     const beforeRateLimit = Date.now();
     expect(chatRateLimitDeadline(Object.assign(new Error('429'), { status: 429, code: 'SLOWMODE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBeUndefined();
+    expect(chatRateLimitDeadline(Object.assign(new Error('Request failed: SLOWMODE_LIMITED'), { status: 429, code: 'HTTP_429', retryAt: beforeRateLimit + 30_000 }))).toBeUndefined();
+    expect(chatRateLimitDeadline(Object.assign(new Error('SLOWMODE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBe(beforeRateLimit + 30_000);
     expect(chatRateLimitDeadline(Object.assign(new Error('429'), { status: 429, code: 'RATE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBe(beforeRateLimit + 30_000);
 
     let caps: Record<string, number> = {};
@@ -2584,6 +2666,24 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsSlowmode: true, supportsTopicLock: true });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
+
+    await expect(newClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '新名称' }, 'op-rn-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+    caps = { groupSlowmode: 1, groupTopicLock: 1, groupTopicRename: 1 };
+    const renameClient = createChatServerClient(request as never);
+    await expect(renameClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '   ' }, 'op-rn-empty')).rejects.toThrow('TOPIC_TITLE_REQUIRED');
+    await renameClient.manageGroup(id(1), adminId, { type: 'renameTopic', messageId: id(23), title: '  2026-正式合同  ' }, 'op-rn-2');
+    expect(renameClient.lifecycleCapabilities()).toMatchObject({ supportsTopicRename: true });
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/title`, 'PATCH', { title: '2026-正式合同', operationId: 'op-rn-2' }, adminId);
+
+    const renameView = chatGroupView(
+      { snapshot: snap, messages: [lockedRoot, switchMsg, oldMsg], before: null },
+      adminId,
+      [],
+      'group',
+      { supportsTopicRename: true },
+    );
+    expect(renameView.messages.find(m => m.id === id(23))?.canRenameTopic).toBe(true);
+    expect(renameView.messages.find(m => m.id === id(22))?.canRenameTopic).toBeUndefined();
   });
 
   it('supports join control capabilities, request-to-join, join request management, and canInviteBots gating', async () => {
@@ -2677,5 +2777,85 @@ describe('topic mode projection, optional title send, and delete capability', ()
     );
     await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
     await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
+  });
+
+  it('coalesces capabilities with in-flight and cached /me reads, probes companion profiles concurrently in order, and reuses prefetched roster activity', async () => {
+    const selfId = id(91);
+    const botIds = [id(92), id(93), id(94), id(95), id(96)];
+    let releaseMe!: (value: unknown) => void;
+    let activeProfiles = 0;
+    let maxProfiles = 0;
+    let meCalls = 0;
+    let execCalls = 0;
+    let planCalls = 0;
+    const profileGates: Array<() => void> = [];
+    const request = vi.fn(async (path: string) => {
+      if (path === '/me') {
+        meCalls += 1;
+        return await new Promise(resolve => { releaseMe = resolve; });
+      }
+      if (path.startsWith('/preferences?key=companion.profile.v1')) {
+        activeProfiles += 1;
+        maxProfiles = Math.max(maxProfiles, activeProfiles);
+        await new Promise<void>(resolve => {
+          profileGates.push(resolve);
+          if (profileGates.length === 4 || maxProfiles >= 4) {
+            while (profileGates.length) profileGates.shift()!();
+          }
+        });
+        activeProfiles -= 1;
+        return [{ key: 'companion.profile.v1', value: { templateId: 'cindy' }, revision: 1 }];
+      }
+      if (path === `/conversations/${id(1)}/executions`) {
+        execCalls += 1;
+        return [{ id: id(50), epoch: 1, source_message_id: id(51), bot_id: botIds[0], requester_id: selfId, status: 'needs_input' }];
+      }
+      if (path === `/conversations/${id(1)}/plans`) {
+        planCalls += 1;
+        return [];
+      }
+      return [];
+    });
+    const sharedIdentity = { request: request as never };
+    const clientA = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity);
+    const clientB = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity);
+
+    const capsFirst = clientB.capabilities();
+    const meSecond = clientA.me();
+    releaseMe({ actor: { id: selfId, kind: 'human' }, capabilities: { companionHome: true, companionDeleteDisposition: 1 } });
+    const [caps, resolvedSelf] = await Promise.all([capsFirst, meSecond]);
+    expect(resolvedSelf).toBe(selfId);
+    expect(caps).toEqual({ companionHome: true, companionDeleteDisposition: true });
+    await expect(clientB.capabilities()).resolves.toEqual({ companionHome: true, companionDeleteDisposition: true });
+    expect(meCalls).toBe(1);
+
+    const sharedIdentity2 = { request: request as never };
+    const clientC = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity2);
+    const clientD = createChatServerClient(request as never, undefined, async () => ({} as never), undefined, sharedIdentity2);
+    const meFirst = clientC.me();
+    const capsSecond = clientD.capabilities();
+    releaseMe({ actor: { id: selfId, kind: 'human' }, capabilities: { companionHome: true, companionDeleteDisposition: 1 } });
+    await Promise.all([meFirst, capsSecond]);
+    expect(meCalls).toBe(2);
+
+    const actors = botIds.map((botId, index) => ({
+      id: botId,
+      kind: 'bot' as const,
+      name: `Bot ${index}`,
+      externalId: `bot-${index}`,
+      ownerActorId: selfId,
+      homeDeviceId: null,
+      avatar: null,
+    }));
+    const cindyIds = await clientA.cindyCompanionIds(actors);
+    expect(cindyIds).toEqual(actors.map(actor => actor.externalId));
+    expect(maxProfiles).toBeGreaterThan(1);
+    expect(maxProfiles).toBeLessThanOrEqual(4);
+
+    const prefetched = clientA.prefetchRosterActivity(id(1));
+    const activity = await clientA.rosterActivity(id(1), snapshot(), prefetched);
+    expect(activity?.phase).toBe('needs-interaction');
+    expect(execCalls).toBe(1);
+    expect(planCalls).toBe(1);
   });
 });

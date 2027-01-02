@@ -10,6 +10,7 @@ import {
 } from '@/cindy-brain/ghostCardGallery';
 import type { GhostCardEntry, GhostCardSnapshot } from '@/cindy-brain/ghostCardStore';
 import { GHOST_CARD_SPAWN_SEP } from '../../shared/ghost';
+import { rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../shared/remoteMediaUrl';
 
 function media(char: string, ext = 'png'): string {
   return `cindy-media://blobs/${char.repeat(64)}.${ext}`;
@@ -37,6 +38,9 @@ describe('ghost card conversation gallery projection', () => {
         <img src="https://example.com/not-managed.png">
       `),
     ).toEqual([normal]);
+    const remote = rewriteToRemoteMedia(normal, 'host');
+    expect(extractGhostCardGallerySrcs(`<img src="${toRemoteMediaPreviewUrl(remote)}"><img src="${rewriteToRemoteMedia(media('9', 'mp4'), 'host')}">`))
+      .toEqual([remote]);
   });
 
   it('reuses one sorted index within a synchronous projection and releases it after the batch', async () => {

@@ -16,6 +16,7 @@ import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/own
 import type { BotImTransportInstance } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
 import { claimIMessageGroup, readBotImConnection, secretKeyPrefixFor } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { cancelFeishuConnectionRegistration } from '../../../desktop/src/main/im/shared/botImFeishuRegistration.js';
+import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { setTelegramGroupActivation } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -25,6 +26,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { BotImConnectionRecord } from '../../../desktop/src/shared/botImConnection.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createCompanionImCleanup } from '../agent/companionImCleanupCore.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createHostWriteAdmission, createProfileHoldNotifier } from '../agent/profile-hold.js';
 import {
@@ -706,7 +708,7 @@ test('teammate add, list, Discord channel access, groups, rollback, and remove p
   assert.throws(() => tgHandle.check(), /IM_RETIRED/);
 });
 
-test('iMessage config updates held listeners, rolls back failed updates, and rejects unheld listeners', async t => {
+test('iMessage config updates held listeners, rolls back failed updates, and recovers retired listeners', async t => {
   const driver: TransportDriver = {};
   const f = await createFixture(t, { driver });
   const win = await f.openWindow();
@@ -733,13 +735,72 @@ test('iMessage config updates held listeners, rolls back failed updates, and rej
   driver.failIMessageUpdate = false;
 
   await f.customRuntime!.retire();
-  assert.equal((await win.fail('botImConnection:update-imessage-config', [{
+  const recovered = await win.ok<{ connections: Array<{ id: string }> }>('botImConnection:update-imessage-config', [{
     id: added.connection.id,
     config: { serverUrl: 'http://192.168.1.5:1234', ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550103'], listenHost: '127.0.0.1', listenPort: 4324 },
-  }])).data.error.code, 'UNSUPPORTED_CAPABILITY');
+  }]);
+  assert.equal(recovered.connections.length, 1);
+  assert.equal(f.transports.length, 2);
+  assert.equal(f.transports[1]!.inited, 1);
 });
 
-test('group activation commits only through the live session, reads back the stored mode and refuses a writer lost before commit', async t => {
+for (const change of ['choosing who replies on a personal bot', 'saving iMessage settings'] as const) {
+  test('deleting a companion while ' + change + ' never waits forever for that change', async t => {
+    const f = await createFixture(t);
+    const win = await f.openWindow();
+    const config = { serverUrl: 'http://192.168.1.2:1234', ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550100'],
+      listenHost: '127.0.0.1', listenPort: 4321 };
+    const { connection } = await win.ok<{ connection: { id: string } }>('botImConnection:add', [{ botId: BOT_ID, channel: 'imessage', password: 'secret-password', ...config }]);
+    const cleanup = createCompanionImCleanup({ profileDir: f.profile, ownerId: () => 'unused', ownerRoot: () => f.ownerRoot,
+      credentials: { encrypt: value => value, decrypt: value => value }, archiveLanes: async () => [], purgeSecrets() {}, log: { warn() {} } });
+    let changing!: Promise<Response>;
+    await withBotProfileLocks([BOT_ID], async () => {
+      changing = change === 'saving iMessage settings'
+        ? win.call('botImConnection:update-imessage-config', [{ id: connection.id, config: { ...config, listenPort: 4322 } }])
+        : win.call('imPersonalChannel:set-companion', [{ channel: 'telegram', companionBotId: BOT_ID }]);
+      // real-wait: give the settings change time to reach the lock this delete is holding
+      await new Promise(resolve => setTimeout(resolve, 500));
+      await Promise.race([cleanup.cleanupForBot(BOT_ID, () => {}),
+        // real-wait: a blocked delete must fail here instead of hanging the whole file
+        new Promise((_, reject) => { setTimeout(reject, 5_000, new Error('the delete is stuck behind the settings change')).unref(); })]);
+      assert.equal(readBotImConnection(connection.id), null);
+    });
+    const response = await changing;
+    if (change === 'saving iMessage settings') assert.match(JSON.stringify(await response.json()), /CONNECTION_NOT_FOUND/);
+    else assert.equal(response.status, 200, 'the companion still exists here, so the choice is saved after the cleanup');
+    assert.equal(readBotImConnection(connection.id), null);
+  });
+}
+
+test('iMessage connections recover their held listener and config updates after session retirement', async t => {
+  const driver: TransportDriver = {};
+  const f = await createFixture(t, { driver });
+  const win = await f.openWindow();
+
+  const added = await win.ok<{ connection: { id: string } }>('botImConnection:add', [{
+    botId: BOT_ID, channel: 'imessage', serverUrl: 'http://192.168.1.2:1234', password: 'secret-password',
+    ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550100'], listenHost: '127.0.0.1', listenPort: 4321,
+  }]);
+  assert.equal(f.transports.length, 1);
+
+  await f.customRuntime!.retire();
+  assert.equal(f.transports[0]!.disposed, 1);
+  (f.state as unknown as { replaceRuntime(): unknown }).replaceRuntime();
+
+  const groups = await win.ok<{ connectionId: string; groups: Array<{ chatId: string }> }>('botImConnection:list-groups', [{ id: added.connection.id }]);
+  assert.equal(groups.groups[0]?.chatId, 'iMessage;+;chat-group-1');
+  assert.equal(f.transports.length, 2);
+  assert.equal(f.transports[1]!.inited, 1);
+
+  const updated = await win.ok<{ connections: Array<{ id: string }> }>('botImConnection:update-imessage-config', [{
+    id: added.connection.id,
+    config: { serverUrl: 'http://192.168.1.3:1234', ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550101'], listenHost: '127.0.0.1', listenPort: 4322 },
+  }]);
+  assert.equal(updated.connections.length, 1);
+  assert.equal(f.transports.length, 2);
+});
+
+test('group activation commits only through the live session, reads back the stored mode, refuses a writer lost before commit, and recovers after hold', async t => {
   const driver: TransportDriver = {};
   const f = await createFixture(t, { driver });
   const win = await f.openWindow();
@@ -797,10 +858,12 @@ test('group activation commits only through the live session, reads back the sto
 
   f.state.held = false;
   f.state.generation += 1;
-  const notLive = await win.fail(set, [{ id: im, chatId: chat, mode: 'always' }]);
-  assert.equal(notLive.data.error.code, 'PRECONDITION_FAILED');
-  assert.match(notLive.data.error.message, /IM_CONNECTION_NOT_LIVE/);
-  assert.deepEqual(fs.readFileSync(ledgerFile), before);
+  const recovered = await win.ok<Groups>(set, [{ id: im, chatId: chat, mode: 'always' }]);
+  assert.equal(recovered.groups[0]?.activation, 'always');
+  assert.equal(readBotImConnection(im)!.iMessageGroupRoutes![chat]!.replyMode, 'always');
+  assert.equal(f.transports.length, 4);
+  assert.deepEqual(f.transports.slice(2).map(handle => handle.record.channel).sort(), ['imessage', 'telegram']);
+  assert.ok(f.transports.slice(2).every(handle => handle.inited === 1));
 });
 
 test('personal bot adoption carries activation, rolls back on failure, and separates post-commit delivery from writes', async t => {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { UNTRUSTED_REPOSITORY_HINT } from '../../worktree/errorClassifier.js';
 import type { WorktreeMeta } from '../../worktree/types.js';
 import {
   prepareHandoffWorktree,
@@ -104,6 +105,18 @@ describe('resolveHandoffBaseRepo', () => {
     const res = await resolveHandoffBaseRepo(deps, undefined, WT);
     expect(res.baseRepo).toBeNull();
     if (res.baseRepo === null) expect(res.message).toContain('未登记');
+  });
+
+  it('仓库属于其他系统账号且未确认信任 → 说明要在那台电脑上确认', async () => {
+    const deps = makeDeps({
+      detectCwd: vi.fn(async () => ({
+        isGitRepo: false, isInsideWorktree: false, gitInstalled: true, dubiousOwnership: true as const,
+      })),
+    });
+    await expect(resolveHandoffBaseRepo(deps, undefined, BASE)).resolves.toEqual({
+      baseRepo: null, reason: 'untrusted-repository', message: UNTRUSTED_REPOSITORY_HINT,
+    });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
   });
 
   it('git 未装 / 非 git 仓库 → baseRepo=null', async () => {
@@ -273,6 +286,28 @@ describe('prepareHandoffWorktree', () => {
     const res = await prepareHandoffWorktree(deps, undefined, BASE);
     expect(res).toMatchObject({ ok: false, message: 'git-crypt 未解锁' });
   });
+
+  it('createWorktree 失败 → 保留脱敏后的 Git 摘要与提示', async () => {
+    const deps = makeDeps({
+      createWorktree: vi.fn(async () => ({
+        ok: false as const,
+        error: {
+          kind: 'unknown' as const,
+          message: '操作失败',
+          rawStderr: 'fatal: unable to read sha1 file of /Users/alice/private/secret.ts token=secret123',
+          hint: '请检查仓库完整性或部分克隆远端连接后重试',
+        },
+      })),
+    });
+    const res = await prepareHandoffWorktree(deps, undefined, BASE);
+    expect(res.ok).toBe(false);
+    const message = res.ok === false ? res.message : '';
+    expect(message).toContain('操作失败');
+    expect(message).toContain('fatal: unable to read sha1 file of <path>');
+    expect(message).toContain('请检查仓库完整性或部分克隆远端连接后重试');
+    expect(message).not.toContain('/Users/alice/private/secret.ts');
+    expect(message).not.toContain('secret123');
+  });
 });
 
 describe('shouldRecycleHandoffWorktreeOnFailure', () => {
@@ -313,10 +348,35 @@ describe('prepareTaskWorktree', () => {
     expect((res as { staleBaseReason?: string }).staleBaseReason).toBe(expected);
   });
 
+  it('rejects a different profile on an existing worktree and passes the requested ID on creation', async () => {
+    const input = { sessionId: 'task-1', caller, sparseProfile: 'docs', baseRef: 'release' };
+    const existing = makeDeps({ getForSession: () => meta() });
+    expect(await prepareTaskWorktree(existing, input)).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(existing.createWorktree).not.toHaveBeenCalled();
+    const deps = makeDeps();
+    await prepareTaskWorktree(deps, input);
+    expect(deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: 'release', sparseProfile: 'docs' }));
+  });
+
   it('returns the existing binding instead of creating a second worktree', async () => {
     const deps = makeDeps({ getForSession: vi.fn(() => meta({ sessionId: 'task-1' })) });
     const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
     expect(res).toMatchObject({ ok: true, created: false, meta: { path: WT } });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mismatched explicit repoDir or baseRef on an existing worktree even when sparseProfile is omitted', async () => {
+    const otherRepo = path.resolve('/repo-other');
+    const deps = makeDeps({
+      getForSession: vi.fn(() => meta({ sessionId: 'task-1', baseRepo: BASE, sourceBranch: 'refs/remotes/origin/main' })),
+      detectCwd: vi.fn(async (cwd: string) => ({ isGitRepo: true, isInsideWorktree: false, gitInstalled: true, repoRoot: cwd })),
+    });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: otherRepo }))
+      .toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: BASE, baseRef: 'qa-base-alpha' }))
+      .toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: BASE, baseRef: 'origin/main' }))
+      .toMatchObject({ ok: true, created: false, meta: { path: WT } });
     expect(deps.createWorktree).not.toHaveBeenCalled();
   });
 

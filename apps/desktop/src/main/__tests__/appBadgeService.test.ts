@@ -14,7 +14,7 @@ const onSessionAttentionMarked = vi.fn();
 const onSessionAttentionCleared = vi.fn();
 const webContentsSend = vi.fn();
 const originalPlatform = process.platform;
-const mainWebContents = {};
+const mainWebContents = { isFocused: () => windowFocused };
 let windowReady = true;
 let windowFocused = false;
 const assertTrustedAppRendererEvent = vi.fn();
@@ -666,6 +666,29 @@ describe('appBadgeService', () => {
     expect(listed).toEqual(['s-manual']);
   });
 
+  it('broadcasts marked event before onSessionManualUnreadMarked publishes activity and avoids duplicate sends', async () => {
+    const order: string[] = [];
+    const service = await freshService('darwin', {
+      onSessionManualUnreadMarked: async (_sessionId, onMarked) => {
+        const result = { marked: true, completionToken: 'manual:tok-order' };
+        onMarked?.(result);
+        order.push('publish-activity');
+        return result;
+      },
+    });
+    webContentsSend.mockImplementation((channel: string) => {
+      if (channel === service.SESSION_ATTENTION_MARKED_CHANNEL) order.push('broadcast-marked');
+    });
+
+    const accepted = await registeredHandlers.get('notification:mark-session-unread')?.({}, 's-order');
+    expect(accepted).toEqual({ marked: true, completionToken: 'manual:tok-order' });
+    expect(order).toEqual(['broadcast-marked', 'publish-activity']);
+    expect(service.hasSessionAttention('s-order')).toBe(true);
+    expect(
+      webContentsSend.mock.calls.filter(([ch]) => ch === service.SESSION_ATTENTION_MARKED_CHANNEL),
+    ).toHaveLength(1);
+  });
+
   it('clear IPC with stale expectedCompletionToken does not clear badge or broadcast cleared', async () => {
     const onClear = vi.fn().mockReturnValue(false);
     const service = await freshService('darwin', { onSessionAttentionCleared: onClear });
@@ -708,4 +731,58 @@ describe('appBadgeService', () => {
       fromRemote: true,
     });
   });
+});
+
+it('retires Windows completions only after a trusted local read succeeds', async () => {
+  const dismiss = vi.fn();
+  const confirm = vi.fn(() => ({ cleared: true }));
+  await freshService('win32', { onSessionAttentionCleared: confirm, dismissReadCompletions: dismiss });
+  windowFocused = true;
+  const channel = 'notification:clear-session-attention';
+  const clear = (options?: { dismissReadCompletions?: boolean }) =>
+    registeredHandlers.get(channel)!({ sender: mainWebContents }, 'local', 'passive', undefined, options);
+  const { runDeviceLinkInvokeContext } = await import('../device-link/invoke-context.js');
+  await runDeviceLinkInvokeContext(
+    { channel, controllerDeviceId: 'phone' },
+    () => clear({ dismissReadCompletions: true }),
+  );
+  confirm.mockReturnValueOnce({ cleared: false });
+  await clear({ dismissReadCompletions: true });
+  assertTrustedAppRendererEvent.mockImplementationOnce(() => { throw new Error('untrusted'); });
+  await expect(clear({ dismissReadCompletions: true })).rejects.toThrow('untrusted');
+  await clear();
+  expect(dismiss).not.toHaveBeenCalled();
+  await clear({ dismissReadCompletions: true });
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith('local');
+});
+
+it('keeps Windows completions on background passive clears until the sender regains focus', async () => {
+  const dismiss = vi.fn();
+  const confirm = vi.fn(() => ({ cleared: true }));
+  await freshService('win32', { onSessionAttentionCleared: confirm, dismissReadCompletions: dismiss });
+  const clear = registeredHandlers.get('notification:clear-session-attention')!;
+  await clear({ sender: mainWebContents }, 'shown', 'passive', undefined, { dismissReadCompletions: true });
+  expect(confirm).toHaveBeenCalledWith('shown', 'passive');
+  expect(dismiss).not.toHaveBeenCalled();
+  windowFocused = true;
+  await clear({ sender: mainWebContents }, 'shown', 'passive', undefined, { dismissReadCompletions: true });
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith('shown');
+});
+
+it('keeps unread Windows completions when automatic explicit clears run even while the window is focused', async () => {
+  const dismiss = vi.fn();
+  const confirm = vi.fn(() => ({ cleared: true }));
+  await freshService('win32', { onSessionAttentionCleared: confirm, dismissReadCompletions: dismiss });
+  const clear = registeredHandlers.get('notification:clear-session-attention')!;
+  await clear({ sender: mainWebContents }, 'unread-error-session', 'explicit');
+  expect(confirm).toHaveBeenCalledWith('unread-error-session', 'explicit');
+  expect(dismiss).not.toHaveBeenCalled();
+  windowFocused = true;
+  await clear({ sender: mainWebContents }, 'unread-error-session', 'explicit');
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(dismiss).not.toHaveBeenCalled();
+  await clear({ sender: mainWebContents }, 'unread-error-session', 'explicit', undefined, { dismissReadCompletions: false });
+  expect(dismiss).not.toHaveBeenCalled();
+  await clear({ sender: mainWebContents }, 'unread-error-session', 'explicit', undefined, 'dismiss');
+  expect(dismiss).not.toHaveBeenCalled();
 });

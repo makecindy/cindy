@@ -4,7 +4,7 @@ import WebSocket from 'ws';
 import {
   API, MAX_FRAME_BYTES, MAX_CONTROL_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, decodeDatagrams, encodeDatagrams, enrollmentPayload, transportModePayload,
   guestRequestPath, delegationVisibleTo, delegationPrincipalMatches, delegationPayload, stripTrailingSlashes,
-  MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
+  INSTANCE_HEADER, RECONNECT_NOTICE, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
   DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
   AgentNetClockOffsetStore, extractDateHeader, sharedAgentNetClockOffsets,
@@ -223,10 +223,10 @@ export class AgentNetClient {
   header(method: string, path: string, body: string | Uint8Array = '', now = this.proofNow()): string {
     return this.delegation ? guestAuthorization(this.identity, this.delegation, method, path, body, now) : authorization(this.identity, this.certificate, method, path, body, now);
   }
-  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; retryClockSkew?: boolean }): Promise<T> {
+  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; retryClockSkew?: boolean; rebuildInput?: () => unknown }): Promise<T> {
     return this.requestWithClockRetry<T>(method, resource, input, options, options?.retryClockSkew === false);
   }
-  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal; retryClockSkew?: boolean } | undefined, retriedClockSkew: boolean): Promise<T> {
+  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal; retryClockSkew?: boolean; rebuildInput?: () => unknown } | undefined, retriedClockSkew: boolean): Promise<T> {
     const path = this.path(resource);
     const body = input === undefined ? '' : JSON.stringify(input);
     const signedOffset = this.clockOffsetMs();
@@ -259,7 +259,9 @@ export class AgentNetClient {
       const result = await readTransport(() => response.json(), response.status, retryAt) as { error?: { code?: string } };
       if (!response.ok) {
         const code = result.error?.code ?? 'AGENT_NET_REQUEST_FAILED';
-        if (!retriedClockSkew && response.status === 401 && code === 'PROOF_INVALID' && clockAdjusted) {
+        const clockSkewDenied = response.status === 401 && code === 'PROOF_INVALID'
+          || response.status === 403 && code === 'GRANT_INVALID' && Boolean(options?.rebuildInput);
+        if (!retriedClockSkew && clockAdjusted && clockSkewDenied) {
           shouldRetryClockSkew = true;
         } else {
           throw new AgentNetClientError(response.status, code, retryAt);
@@ -269,7 +271,7 @@ export class AgentNetClient {
       }
     } finally { clearTimeout(timer); options?.signal?.removeEventListener('abort', abort); }
     if (shouldRetryClockSkew) {
-      return this.requestWithClockRetry<T>(method, resource, input, options, true);
+      return this.requestWithClockRetry<T>(method, resource, options?.rebuildInput ? options.rebuildInput() : input, options, true);
     }
     throw new AgentNetClientError(401, 'PROOF_INVALID');
   }
@@ -299,8 +301,8 @@ export class AgentNetClient {
     return !!c && c.issuedAt <= Date.now() + 30_000 && verifyCertificate(this.rootPublicKey, c, c.issuedAt)
       && c.networkId === this.certificate.networkId && c.subject === this.certificate.subject;
   }
-  async connect(): Promise<AgentNetUplink> {
-    return this.connectWithClockRetry(false);
+  async connect(options: { instance?: string } = {}): Promise<AgentNetUplink> {
+    return this.connectWithClockRetry(options.instance, false);
   }
   private async probeClockOffsetFromInfo(signedOffset: number): Promise<boolean> {
     const controller = new AbortController();
@@ -320,7 +322,7 @@ export class AgentNetClient {
       clearTimeout(timer);
     }
   }
-  private async connectWithClockRetry(retriedClockSkew: boolean): Promise<AgentNetUplink> {
+  private async connectWithClockRetry(instance: string | undefined, retriedClockSkew: boolean): Promise<AgentNetUplink> {
     const path = this.path('/ws');
     const signedOffset = this.clockOffsetMs();
     let sawDateHeader = false;
@@ -339,7 +341,7 @@ export class AgentNetClient {
       }, (headers) => {
         const date = extractDateHeader(headers);
         if (date) this.syncClockOffsetFromDate(date, signedOffset);
-      });
+      }, instance);
     } catch (error) {
       if (!retriedClockSkew && error instanceof Error && error.message === 'AGENT_NET_UPGRADE_401') {
         let clockAdjusted = this.clockOffsets.hasDiverged(this.base, signedOffset);
@@ -347,7 +349,7 @@ export class AgentNetClient {
           clockAdjusted = await this.probeClockOffsetFromInfo(signedOffset);
         }
         if (clockAdjusted) {
-          return this.connectWithClockRetry(true);
+          return this.connectWithClockRetry(instance, true);
         }
       }
       throw error;
@@ -1192,9 +1194,12 @@ export class AgentNetUplink extends EventEmitter {
   delegations: Delegation[] = [];
   delegationRequests: DelegationRequest[] = [];
   udp: UdpRelayCredentials | null = null;
+  reconnectRequested = false;
   private receiver: ((deviceId: string, packet: Uint8Array) => void) | null = null;
   private pending: Array<[string, Uint8Array]> = [];
   private pendingBytes = 0;
+  private datagramGuard?: (deviceId: string) => boolean;
+  setDatagramGuard(guard: (deviceId: string) => boolean): void { this.datagramGuard = guard; }
   private queues = new Map<string, Uint8Array[]>();
   private queuedBytes = 0;
   private scheduled = false;
@@ -1221,9 +1226,11 @@ export class AgentNetUplink extends EventEmitter {
     factory?: AgentNetClientTransport['createWebSocket'],
     onUnexpectedResponse?: (statusCode: number | undefined, headers?: Record<string, string | string[] | undefined>) => void,
     onUpgradeResponse?: (headers?: Record<string, string | string[] | undefined>) => void,
+    instance?: string,
   ): Promise<AgentNetUplink> {
     const askUdp = udpCredentialsAllowed(url);
-    const socketOptions = { headers: { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) },
+    const socketOptions = { headers: { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}),
+      ...(instance ? { [INSTANCE_HEADER]: instance } : {}) },
       maxPayload: MAX_CONTROL_BYTES };
     const ws = factory ? await factory(url, socketOptions) : new WebSocket(url, socketOptions);
     const uplink = new AgentNetUplink(ws);
@@ -1270,6 +1277,11 @@ export class AgentNetUplink extends EventEmitter {
         }
         try {
           const message = JSON.parse(bytes.toString('utf8')) as { type: string; deviceId: string; devices: DeviceView[]; delegations?: Delegation[]; delegationRequests?: DelegationRequest[]; protocolVersion?: number; notifications?: boolean };
+          if (message.type === RECONNECT_NOTICE && established) {
+            uplink.reconnectRequested = true;
+            uplink.emit('reconnect');
+            return;
+          }
           if (!['hello', 'directory'].includes(message.type) || !Array.isArray(message.devices)) throw new Error('INVALID_CONTROL');
           if (!Array.isArray(message.delegations)) throw new Error('INVALID_CONTROL');
           const requests = message.delegationRequests ?? [];
@@ -1303,7 +1315,8 @@ export class AgentNetUplink extends EventEmitter {
       for (const [target, packets] of queues) {
         let batch: Uint8Array[] = []; let size = 2 + Buffer.byteLength(target);
         const flush = () => {
-          if (batch.length && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount <= 1024 * 1024) {
+          if (batch.length && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount <= 1024 * 1024
+            && this.datagramGuard?.(target) !== false) {
             try { this.ws.send(encodeDatagrams(target, batch)); this.sent += batch.length; } catch { }
           }
           batch = []; size = 2 + Buffer.byteLength(target);

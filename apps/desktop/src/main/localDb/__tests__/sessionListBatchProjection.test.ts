@@ -32,6 +32,7 @@ import {
   resetTaskMoveFenceForTest,
 } from '../../task-migration/moveFence';
 import { configureUserDataDir } from '../../userDataPath';
+import { readRemoteTaskPage } from '../ipc/remoteTaskPage';
 import { setSessionRuntimeProjector } from '../mapper';
 import type { sessions } from '../schema';
 import {
@@ -389,5 +390,67 @@ describe('session list batch projection', () => {
     const second = projectSessionListRows(rows);
     expect(second[0]?.modelGroupBinding?.routeName).toBe('V2');
     expect(second[1]?.modelGroupBinding?.routeName).toBe('V2');
+  });
+
+  it('batches sync disk reads inside readRemoteTaskPage instead of reading per row', async () => {
+    writeModelGroupsConfig({
+      routes: [
+        {
+          id: 'route-page',
+          name: 'Page Route',
+          strategy: 'order',
+          candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5' }],
+        },
+      ],
+    });
+    const pickedKey = modelGroupCandidateKey({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-5',
+    });
+    expect(
+      bindModelGroupSession('page-0', { type: 'route', id: 'route-page' }, pickedKey, 1000),
+    ).toBe(true);
+    expect(
+      bindModelGroupSession('page-1', { type: 'route', id: 'route-page' }, pickedKey, 1000),
+    ).toBe(true);
+
+    const observedBatchFlags: boolean[] = [];
+    setSessionRuntimeProjector((session) => {
+      observedBatchFlags.push(isInSyncReadBatch());
+      const binding = peekModelGroupSessionBinding(session.id);
+      if (!binding) return {};
+      const modelGroup = projectModelGroupSessionListBinding({
+        binding,
+        config: readModelGroupsConfigForSelected(),
+        current: session,
+        readTaskAccount: () => undefined,
+      });
+      return modelGroup.modelGroupBinding ? modelGroup : {};
+    });
+
+    const rows = Array.from({ length: 20 }, (_, i) => makeListRow(`page-${i}`));
+    const statSpy = vi.spyOn(fs, 'statSync');
+
+    const page = await readRemoteTaskPage({
+      limit: 20,
+      includePinned: false,
+      read: async () => rows,
+      assertCurrent: () => {},
+    });
+
+    expect(page.sessions).toHaveLength(20);
+    expect(page.sessions[0]?.modelGroupBinding?.routeName).toBe('Page Route');
+    expect(observedBatchFlags).toHaveLength(20);
+    expect(observedBatchFlags.every(Boolean)).toBe(true);
+
+    const moveStats = statSpy.mock.calls.filter(([target]) =>
+      String(target).endsWith(path.join('task-copies', 'records')),
+    );
+    const modelGroupStats = statSpy.mock.calls.filter(([target]) =>
+      String(target).endsWith('model-groups.json'),
+    );
+    expect(moveStats.length).toBe(1);
+    expect(modelGroupStats.length).toBe(1);
   });
 });

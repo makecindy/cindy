@@ -25,7 +25,7 @@ function valid(value: unknown): value is AgentNetSharingInvitation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const r = value as AgentNetSharingInvitation;
   const id = (v: unknown): v is string => typeof v === 'string' && ID_PATTERN.test(v);
-  return Object.keys(r).length === 8 && (r.v === 2 || r.v === 3 && typeof r.networkId === 'string' && r.networkId.startsWith('private:')) && (r.kind === 'shared-task' || r.kind === 'provider-share')
+  return Object.keys(r).length === 8 && (r.v === 2 || r.v === 3 && typeof r.networkId === 'string' && r.networkId.startsWith('private:')) && (r.kind === 'shared-task' || r.kind === 'provider-share' || r.kind === 'device-share')
     && typeof r.invitation === 'string' && /^[A-Za-z0-9_-]{43}$/.test(r.invitation) && id(r.networkId) && id(r.resourceId)
     && id(r.hostDeviceId) && typeof r.rootPublicKey === 'string' && KEY_PATTERN.test(r.rootPublicKey)
     && /[AEIMQUYcgkosw048]$/.test(r.rootPublicKey) && (r.region === 'cn' || r.region === 'global');
@@ -53,7 +53,7 @@ export function parseAgentNetSharingInvitation(input: string, expectedKind?: Gra
     if (/^cindy(?:cn|dev)?:\/\//.test(trimmed)) url = new URL(trimmed);
     else {
       const links = trimmed.match(/https?:\/\/[^\s<>"'，。！？、（）「」“”‘’\[\])]+/g)?.filter(value => {
-        try { return /\/api\/agent-net\/(shared-task|provider-share)\/join$/.test(new URL(value.replace(/[.,;!?]+$/, '')).pathname); }
+        try { return /\/api\/agent-net\/(shared-task|provider-share|device-share)\/join$/.test(new URL(value.replace(/[.,;!?]+$/, '')).pathname); }
         catch { return false; }
       });
       if (links?.length !== 1) return null;
@@ -65,10 +65,11 @@ export function parseAgentNetSharingInvitation(input: string, expectedKind?: Gra
       if (url.hash || url.port || [...url.searchParams.keys()].some(key => key !== 'invitation' && key !== 'server')
         || url.searchParams.getAll('invitation').length !== 1 || url.searchParams.getAll('server').length !== 1) return null;
       if ((url.host === 'shared-task' && url.pathname === '/join') || (url.host === 'shared-session' && !url.pathname)) kind = 'shared-task';
+      else if (url.host === 'device-share' && url.pathname === '/join') kind = 'device-share';
       else if (url.host === 'provider-share' && url.pathname === '/join') kind = 'provider-share'; else return null;
       encoded = url.searchParams.get('invitation')!; base = server(url.searchParams.get('server')!);
     } else {
-      const match = /\/api\/agent-net\/(shared-task|provider-share)\/join$/.exec(url.pathname);
+      const match = /\/api\/agent-net\/(shared-task|provider-share|device-share)\/join$/.exec(url.pathname);
       if (!match || url.search) return null;
       kind = match[1] as GrantKind;
       const [value, hint, extra] = url.hash.slice(1).split('?');

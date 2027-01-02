@@ -1,5 +1,6 @@
 import { parseAuthSessionRecord, accountVaultKey } from '@cindy/auth-client';
 import { removeLoggedOutVaultAccount } from '../../../desktop/src/main/authAccountLogoutPolicy.js';
+import { clearUnreadableLoginBackups } from './unreadable-login-recovery.ts';
 
 import {
   AUTH_SESSION_KEY,
@@ -116,5 +117,6 @@ export async function logoutHostSession(deps) {
   for (const key of [LEGACY_RESOURCE_REFRESH_TOKEN_KEY, LEGACY_ACCOUNT_REFRESH_TOKEN_KEY, LEGACY_REFRESH_TOKEN_KEY]) {
     deps.store.remove(key);
   }
+  clearUnreadableLoginBackups(deps.store);
   return { signedOut: true, serverRevoked, ...(detail ? { detail } : {}) };
 }

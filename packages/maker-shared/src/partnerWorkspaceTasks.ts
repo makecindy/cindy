@@ -1,5 +1,6 @@
 import { isTaskListSession, type TaskListSessionIdentity } from './sessionIdentity';
 import {
+  isTeammateChannelTask,
   isTeammateOwnInboxTask,
   taskInboxSection,
   taskSnoozeUntil,
@@ -16,7 +17,7 @@ export interface PartnerTaskSessionLike extends TaskInboxState, TaskListSessionI
   deviceLinkDeviceId?: string | null;
   orcaRole?: string | null;
   source?: unknown;
-  companion?: { id?: string; role?: unknown; taskProjectDir?: string } | null;
+  companion?: { id?: string; role?: unknown; taskProjectDir?: string; channel?: string } | null;
   projectDir?: string | null;
   workingDir?: string | null;
   interruptedTurnStartedAt?: string | number | null;
@@ -40,7 +41,6 @@ export interface PartnerTaskSignals {
   groupAssistant?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   autoRuns?: readonly AutoRunTiming[];
-  autoRunStartedAtMs?: number;
 }
 
 export interface PartnerTaskInput<T extends PartnerTaskSessionLike> {
@@ -67,6 +67,7 @@ export interface PartnerTasksSummary<T extends PartnerTaskSessionLike> {
   working: ClassifiedPartnerTask<T>[];
   snoozed: ClassifiedPartnerTask<T>[];
   archived: ClassifiedPartnerTask<T>[];
+  channelTasks: ClassifiedPartnerTask<T>[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -135,11 +136,22 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
       projectMuted: signals.projectMuted,
       turnInboxPolicy: signals.turnInboxPolicy,
       autoRuns: signals.autoRuns,
-      autoRunStartedAtMs: signals.autoRunStartedAtMs,
     },
     nowMs,
   );
   if (inboxSection === null) {
+    if (session.status === 'active' && isTeammateChannelTask(session) && Boolean(session.pinnedAt)) {
+      return {
+        session,
+        status: 'pending',
+        bucket: 'inbox',
+        inboxSection: 'inbox',
+        unreadDone: unreadRaw,
+        isRunning: false,
+        isSidebarTask: true,
+        activityAtMs: safeActivityAtMs,
+      };
+    }
     return {
       session,
       status: null,
@@ -242,6 +254,9 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     ? archived.slice(0, historyLimit)
     : archived;
   const allTasks = [...inbox, ...working, ...snoozed, ...recentArchived, ...unsectioned];
+  const channelTasks = allTasks
+    .filter((item) => item.session.status === 'active' && isTeammateChannelTask(item.session))
+    .sort((a, b) => b.activityAtMs - a.activityAtMs);
   const sidebarTasks = [...inbox, ...working]
     .filter((item) => item.isSidebarTask)
     .sort(comparePartnerActiveTasks);
@@ -271,6 +286,7 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     working,
     snoozed,
     archived: recentArchived,
+    channelTasks,
     inboxCount: inbox.length,
     workingCount: working.length,
     snoozedCount: snoozed.length,

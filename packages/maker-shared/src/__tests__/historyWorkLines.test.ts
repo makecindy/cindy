@@ -26,6 +26,16 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
+  it('does not split emoji when truncating tool names or thinking summaries', () => {
+    const toolName = `${'a'.repeat(298)}😀tail`;
+    const [toolLine] = projectHistoryWorkLines([tool(toolName, {})], false);
+    expect(toolLine).toMatchObject({ kind: 'tool', toolName: `${'a'.repeat(298)}…` });
+
+    const summary = `${'b'.repeat(158)}😀tail`;
+    const [thinkingLine] = projectHistoryWorkLines([row('thinking', summary)], false);
+    expect(thinkingLine).toMatchObject({ kind: 'thinking', text: `${'b'.repeat(158)}…`, truncated: true });
+  });
+
   it('keeps opaque ACP titles and beat levels without inventing file paths or command input', () => {
     const title = 'File ../../fixtures/example.js';
     const kinds = ['read', 'edit', 'search', 'execute'];

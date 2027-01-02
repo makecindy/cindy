@@ -42,6 +42,7 @@ export function TaskRemoteDesktopButton({
         });
   const reveal = () => {
     if (availability.retryable) availability.retry();
+    else if (!busy) availability.prepare();
   };
   return (
     <Tip

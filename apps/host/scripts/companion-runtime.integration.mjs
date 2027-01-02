@@ -37,6 +37,7 @@ import { configureHostOwner } from '../src/agent/claude-auth.mjs';
 import { createHostCompanionEntry } from '../src/agent/companion-entry.ts';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile,
   subscribeHostCompanionAuth } from '../src/agent/companion-assembly.ts';
+import { installHostCompanionPackages } from '../src/agent/companion-packages.ts';
 import { createHostCompanionStart } from '../src/agent/companion-start.ts';
 import { createHostToolService } from '../src/agent/host-tools.ts';
 import { createHostConfirmations } from '../src/host-confirmations.ts';
@@ -388,6 +389,18 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   });
   await scheduler.start({ maker, getDb: () => db.drizzle });
   const engine = scheduler.mcp.getScheduler();
+  installHostCompanionPackages(home, {
+    readOwnerStamp: () => ({ dataOwnerId: owner, ownerGeneration: 1 }),
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => input.profileHoldGeneration(),
+    assertWritable: () => assert.ok(current && !input.profileHoldReason()),
+    log,
+  }, {
+    memory: () => null,
+    automationLoader: () => scheduler.companionAutomationLoader,
+    automationScheduler: () => scheduler.companionAutomationScheduler,
+    credentials: () => null, readCredentials: () => null, isHandedOver: () => true, async resumeImports() {},
+  });
   const enqueueMobile = (id, item, options) => createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot,
     enqueue: createHostCompanionUserInput({ readSession, runtime: () => assembly?.runtime() ?? null, enqueue: input.enqueue }) })(id, item, options);
   const entry = createHostCompanionEntry({ request, selfDeviceId: () => 'node-fixture',

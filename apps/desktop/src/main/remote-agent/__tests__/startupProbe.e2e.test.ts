@@ -176,7 +176,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       const agent = new CodexAgent(codexDeps(path.join(root, `home-${optimized}-${delayMs}-${batched}`)));
       const counts: Record<string, number> = {};
       let startupStats: StartupExecServerStats | undefined;
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         startHosted: input => agent.startSession(hostedStartOptions(input)),
         isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true,
@@ -276,7 +276,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
           batched ? originalBatch(deps) : { request: () => false, response: () => false, finish() {}, beginWindow() {} });
         const agent = new CodexAgent(codexDeps(path.join(root, `batch-home-${index}`)));
         let startupStats: StartupExecServerStats | undefined;
-        const host = createRemoteAgentHost({
+        const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
           isAgentAvailable: () => true,
           startHosted: input => agent.startSession(hostedStartOptions(input)),
           isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true,

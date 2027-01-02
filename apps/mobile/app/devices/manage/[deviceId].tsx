@@ -53,6 +53,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
+import { useSlowDeviceIds } from '@/device-link/useSlowDeviceIds';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
 import {
@@ -70,6 +71,7 @@ import {
 } from '@/platform/chrome';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { deviceInformationCardBorder } from '@/device-link/deviceInformationStyles';
 import { useTheme, useThemedStyles, iconSize, iconStroke, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
@@ -114,7 +116,9 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { status: linkStatus, getPresenceAvailability, getDeviceConnections } = useDeviceLink(deviceId);
+  const { status: linkStatus, getPresenceAvailability, getDeviceConnections, isDeviceConnectionSlow } = useDeviceLink(deviceId);
+  const shownIds = useMemo(() => [deviceId], [deviceId]);
+  const connectionSlow = useSlowDeviceIds(shownIds, isDeviceConnectionSlow).has(deviceId);
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
@@ -303,6 +307,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const powerLabel = liveStatus ? formatPowerStatus(liveStatus.onBattery, t) : null;
   const statusText = device?.online
     ? idleLabel ?? presentation?.statusLabel ?? t('devices.management.currentlyOnline')
+    : presentation?.state === 'offline' && connectionSlow ? t('deviceLink.slow.title')
     : presentation?.state === 'offline'
       ? `${presentation.statusLabel} · ${presentation.statusDetail}`
       : presentation?.statusLabel ?? unknown;
@@ -895,7 +900,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {liveSection}
 
-          <SettingsGroup title={t('devices.management.systemSection')}>
+          <SettingsGroup cardStyle={styles.cardBorder} title={t('devices.management.systemSection')}>
             <DeviceAppVersionRow
               appVersion={device.appVersion ?? unknown}
               eligible={monitoring.updateEligible}
@@ -926,7 +931,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           </SettingsGroup>
 
           {canOpen ? (
-            <SettingsGroup title={t('devices.management.manageSection')}>
+            <SettingsGroup cardStyle={styles.cardBorder} title={t('devices.management.manageSection')}>
               <ActionInfoRow
                 accessibilityLabel={t('remoteTerminal.title')}
                 chevron
@@ -968,7 +973,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {powerActionsPlacement === 'bottom' ? powerActionsProp : null}
 
-          <SettingsGroup>
+          <SettingsGroup cardStyle={styles.cardBorder}>
             <ActionInfoRow
               accessibilityLabel={t('devices.management.iconEditor.edit')}
               chevron
@@ -991,7 +996,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             />
           </SettingsGroup>
 
-          <SettingsGroup>
+          <SettingsGroup cardStyle={styles.cardBorder}>
             <ActionInfoRow
               accessibilityLabel={t('devices.management.deleteDevice')}
               chevron={false}
@@ -1067,12 +1072,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.lg,
   },
+  cardBorder: deviceInformationCardBorder(colors),
   glyphTile: {
     alignItems: 'center',
     backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
+    ...deviceInformationCardBorder(colors),
     height: 56,
     justifyContent: 'center',
     width: 56,

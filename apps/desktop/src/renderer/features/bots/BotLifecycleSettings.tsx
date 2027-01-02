@@ -174,8 +174,10 @@ export function BotLifecycleSettings({
               <SearchInput
                 ariaLabel={t('bots.historySearch.title')}
                 value={query}
-                onChange={setQuery}
-                onClear={clearHistorySearch}
+                onChange={(nextQuery) => {
+                  setQuery(nextQuery);
+                  if (!nextQuery.trim()) clearHistorySearch();
+                }}
                 placeholder={t('bots.historySearch.search')}
                 className="min-w-0 flex-1"
               />

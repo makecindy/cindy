@@ -12,7 +12,7 @@ import { isPluginTaskAgentDeviceId, isPluginTaskPermissionMode, type PluginTaskP
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { getActiveDataOwnerPushStamp, activeOwnerScopeKey } from '../appSessionState.js';
-import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachments.js';
+import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachmentsCore.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 
 export interface PluginTargetTerminal {
@@ -81,12 +81,31 @@ export interface PluginTargetAdapter {
   withdraw(taskId: string, clientId: string, guard: () => void): Promise<void>;
   deliverySettled?(taskId: string, clientId: string, guard: () => void): Promise<boolean>;
   prepareInvocation?(pluginId: string, id: string, parentId?: string, operation?: string, sessionId?: string): string;
-  acceptInvocation?(pluginId: string, id: string): void;
+  acceptInvocation?(pluginId: string, id: string, operationId?: string): void;
   scheduleAutoTitle?(pluginId: string, taskId: string, text: string, placeholderText: string): void;
 }
 const fail = (code: string): never => {
   throw Object.assign(new Error(code), { code });
 };
+const PLUGIN_TARGET_AUTHORIZATION_ERROR_CODES = new Set([
+  'PERMISSION_DENIED',
+  'TARGET_UNAVAILABLE',
+  'TASK_NOT_FOUND',
+  'TASK_BUSY',
+  'HOST_NOT_READY',
+  'UNSUPPORTED_CAPABILITY',
+  'INVALID_PARAMS',
+  'INVALID_REQUEST',
+  'NOT_FOUND',
+  'PRECONDITION_FAILED',
+  'ROUTE_UNAVAILABLE',
+]);
+export function isPluginTargetDeliveryAuthorizationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if ((error as { name?: unknown }).name === 'AcceptedCallbackDispatchCancelled') return true;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && PLUGIN_TARGET_AUTHORIZATION_ERROR_CODES.has(code);
+}
 const keyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200 && !value.includes('\0');
 const validTaskScope = (task: unknown): task is string =>
@@ -332,7 +351,7 @@ export class PluginTargetSlot {
         );
         authorized();
         if (receipt.invocationId) {
-          try { adapter.acceptInvocation?.(pluginId, receipt.invocationId); } catch { }
+          try { adapter.acceptInvocation?.(pluginId, receipt.invocationId, receipt.id.slice('plugin-target:'.length)); } catch { }
         }
         await store.accept(receipt.id, actualDelivery, worktreeStatus.worktreeBaseStaleReason);
         authorized();

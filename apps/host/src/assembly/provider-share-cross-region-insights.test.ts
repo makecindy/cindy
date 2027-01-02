@@ -480,6 +480,11 @@ test('cross-region insights reads quota and usage over the existing cross-region
   assert.equal(h.relay.guestConnections, connectionsBefore);
   assert.equal(h.sameRegionCalls.length, 0);
 
+  const reshare = { version: 1, includeUsage: false, reshareKey: 'ab'.repeat(16) };
+  const relayed = await h.routedInvoke(`share:${CROSS_SHARE_ID}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [reshare]);
+  assert.equal(relayed.ok, true);
+  assert.deepEqual(h.ownerA.invokes[2]!.args, [reshare]);
+
   const sameResult = await routedReads(docReg, 'insights')!.prepare(
     { action: 'insights', shareId: SAME_SHARE_ID, includeUsage: false },
     scope,
@@ -525,6 +530,12 @@ test('strictly rejects non-insights channels, malformed args, and same-region sh
     h.insightsAssembly.invoke(`share:${CROSS_SHARE_ID}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [{ version: 1, includeUsage: false, extra: true }]),
     /INVALID_PARAMS/,
   );
+  for (const invalid of [
+    { version: 1, includeUsage: true, reshareKey: 'ab'.repeat(16) },
+    { version: 1, includeUsage: false, reshareKey: 'AB'.repeat(16) },
+  ]) {
+    await assert.rejects(h.insightsAssembly.invoke(`share:${CROSS_SHARE_ID}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [invalid]), /INVALID_PARAMS/);
+  }
   await assert.rejects(
     h.insightsAssembly.invoke(`share:${SAME_SHARE_ID}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [{ version: 1, includeUsage: false }]),
     /PERMISSION_DENIED/,

@@ -66,7 +66,7 @@
 
 ```js
 const result = await cindy.host.call('cindy_helper', 'list_sessions', { limit: 10 });
-const schedules = await cindy.host.call('cindy_scheduler', 'schedule_list', {});
+const schedules = await cindy.host.call('cindy_scheduler', 'schedule_list', { limit: 10 });
 // archive_sessions 的参数与 Host 业务处理和 Agent 工具一致。
 const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
   session_ids: [selectedSessionId]
@@ -74,6 +74,8 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 ```
 
 返回值是原始 MCP 工具结果，包括 `content`、`isError` 和工具提供的其它字段；不添加 `data` 包装。可解析文本内容中的 JSON，但须先检查错误。接口不存在时提示宿主不支持；不要改用插件读写宿主文件。
+
+插件调用 `schedule_list` 时，传 `limit`（1–50）或 `offset`（从 0 开始）启用分页。每台电脑先筛选，再按创建时间倒序、id 升序返回摘要。解析结果后，查看与 `data` 同级的 `page.total` 和 `page.hasMore`，有下一页时保持筛选条件，将 `page.nextOffset` 作为 `offset`。跨电脑查询的每个成功分组都有自己的 `page`，可按该组的 `deviceId` 续查。用 `schedule_get` 按 id 取完整定义，或传 `compact: false` 读取整页完整字段。为兼容已有插件，插件省略两个分页参数时仍返回全部匹配记录，默认含正文。模型调用默认每台电脑返回 10 条摘要。
 
 需要目标任务的工具必须显式传目标参数（例如 `session_id` 或 `target_session_id`，以工具定义为准）。缺少目标时按工具返回参数错误或 `NO_SESSION_CONTEXT`，宿主不会替插件挑选任务。参数、设备寻址与返回结构均沿用对应 Agent 工具，可查该版本的 `list_tools` / `tool_schema`。插件能见的范围与普通用户任务一致，包含工具本身支持的跨设备范围。
 
@@ -92,6 +94,14 @@ const page = await cindy.host.call('lifecycle', 'original', {
   token: msg.data.retained.token, offset: 0, limit: 20000
 });
 // content[0].text 是 { ok, text, nextOffset, chars }；nextOffset 为 null 表示读完。
+
+const verified = await cindy.host.call('lifecycle', 'verify', {
+  checks: [{ token: msg.data.retained[0].token, sha256: expectedUtf8Sha256Hex }]
+});
+// content[0].text 是 { ok, results: [{ token, status, chars }] }；
+// status 为 match / mismatch / unavailable / deferred，单次最多 512 项。
+// 单次调用不能混用多个伙伴交付或会话的别名；original 与 verify 共用同一个伙伴访问判定，
+// 在读盘前和唯一一次异步等待后各整体求值一次，两次结果不一致即整批 PERMISSION_DENIED。
 ```
 
 只有声明对应控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、且当前任务
@@ -187,6 +197,10 @@ const snapshot = JSON.parse(result.content[0].text);
 已识别订阅的缓存缺失时额度为 `unavailable`，已过期为 `stale`。按量线路通常为 `quota: null`。
 有多个候选且无法确定实际线路的组返回 `unknown`。插件应把这些状态保留为未知或过期。
 宿主只读取当前账号已有缓存，沿用分享可见性。结果不含账号标签、凭证、设备指纹或地址。
+Node Host 同样支持此槽位，供应商设置尚未加载时返回 `HOST_NOT_READY`。订阅额度只回答默认登录；
+其他账号、其他电脑、收到的分享、个人余额和按量余额返回 `unknown`、`unavailable` 或 `quota: null`，窗口不带 `capacity`。
+查询不会让 Node Host 重新检查账号。账号还没读过、也没有保存过登录记录，正在登录，重新登录后还没确认，或上次检查失败时，`accessKind` 和 `billingMode` 为 `unknown`，
+此时的 `connected: false` 不代表未连接。
 旧宿主若拒绝此槽位，按不支持处理。
 
 ## 项目、任务和应用默认模型

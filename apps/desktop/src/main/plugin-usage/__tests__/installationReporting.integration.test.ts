@@ -47,6 +47,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 interface LoopbackFixture {
   endpoint: string;
   legacyEndpoint?: string;
+  legacy?: Omit<LoopbackFixture, 'legacy' | 'legacyEndpoint'>;
   clientToken: string;
   platformToken: string;
   subject: string;
@@ -83,7 +84,7 @@ it.runIf(Boolean(fixture))('sends from the default Desktop queue using in-memory
   let loseResponse = false;
   let holdSend = false;
   let inFlight: AbortSignal | undefined;
-  const operations = '/api/plugins/usage/operations';
+  const operations = '/api/plugins/usage/batch';
   profile.net.mockReset().mockImplementation(async (url, init) => {
     const target = new URL(String(url));
     expect(target.origin).toBe(endpoint);
@@ -100,7 +101,7 @@ it.runIf(Boolean(fixture))('sends from the default Desktop queue using in-memory
     requests.push(target.pathname);
     const response = await fetch(url, init);
     if (target.pathname === operations) {
-      bodies.push(JSON.parse(String(init?.body)).events);
+      bodies.push(JSON.parse(String(init?.body)).items);
       receipts.push(await response.clone().json());
       if (loseResponse) {
         loseResponse = false;
@@ -187,12 +188,10 @@ it.runIf(Boolean(fixture))('sends from the default Desktop queue using in-memory
       reporter.report(identity, { kind: 'install', installSource: 'market_list' });
       expect(requests).toHaveLength(2);
       await waitForReceipts(1);
-      await waitForReceipts(2);
     });
     expect(receipts[0]?.rejected).toEqual([]);
-    expect(receipts[0]?.accepted).toHaveLength(5);
-    expect(receipts[1]?.accepted).toHaveLength(1);
-    expect(requests.slice(2)).toEqual(['/api/plugins/usage/capabilities', operations, operations]);
+    expect(receipts[0]?.accepted).toHaveLength(6);
+    expect(requests.slice(2)).toEqual(['/api/plugins/usage/capabilities', operations]);
     const growth = await read();
     expect(growth.installs).toEqual({ state: 'exact', value: '6' });
     expect(growth.installAttribution.agent.proactiveNewInstalls).toEqual({ state: 'exact', value: '1' });
@@ -202,11 +201,11 @@ it.runIf(Boolean(fixture))('sends from the default Desktop queue using in-memory
 
     changeSwitch(false);
     capturePluginInstallationReporter()!.report(identity, install);
-    await noTraffic(5);
+    await noTraffic(4);
     capturePluginInstallationReporter()!.report(identity, install);
     changeSwitch(true);
-    expect(receipts).toHaveLength(2);
-    await waitForReceipts(3);
+    expect(receipts).toHaveLength(1);
+    await waitForReceipts(2);
     expect((await read()).installs).toEqual({ state: 'exact', value: '7' });
 
     const requestCount = requests.length;
@@ -254,12 +253,12 @@ it.runIf(Boolean(fixture))('sends from the default Desktop queue using in-memory
     loseResponse = true;
     await withoutSettingsFileReads(async () => {
       capturePluginInstallationReporter()!.report(identity, { kind: 'install', installAttribution: dimensions[1] });
-      await waitForReceipts(4);
-      await waitForReceipts(5, 61_000);
+      await waitForReceipts(3);
+      await waitForReceipts(4, 33_001);
     });
-    expect(receipts[3]?.accepted).toHaveLength(1);
-    expect(receipts[4]?.duplicate).toEqual(receipts[3]?.accepted);
-    expect(bodies[4]).toEqual(bodies[3]);
+    expect(receipts[2]?.accepted).toHaveLength(1);
+    expect(receipts[3]?.duplicate).toEqual(receipts[2]?.accepted);
+    expect(bodies[3]).toEqual(bodies[2]);
     const finalGrowth = await read();
     expect(finalGrowth.installs).toEqual({ state: 'exact', value: '8' });
     expect(finalGrowth.installAttribution.agent.proactiveNewInstalls).toEqual({ state: 'exact', value: '2' });
@@ -269,8 +268,9 @@ it.runIf(Boolean(fixture))('sends from the default Desktop queue using in-memory
   }
 }, 15_000);
 
-it.runIf(Boolean(fixture?.legacyEndpoint))('uses the original receipt with verified legacy consent and an old server', async () => {
-  const { legacyEndpoint, clientToken, platformToken, subject, pluginId, releaseId } = fixture!;
+it.runIf(Boolean(fixture?.legacyEndpoint || fixture?.legacy))('uses the original receipt with verified legacy consent and an old server', async () => {
+  const legacy = fixture!.legacy ?? { ...fixture!, endpoint: fixture!.legacyEndpoint };
+  const { endpoint: legacyEndpoint, clientToken, platformToken, subject, pluginId, releaseId } = legacy;
   if (!legacyEndpoint) throw new Error('Missing legacy loopback endpoint');
   expect(legacyEndpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   Object.assign(profile, { dir: fs.mkdtempSync(join(tmpdir(), 'cindy-install-legacy-')), endpoint: legacyEndpoint, subject, token: clientToken });

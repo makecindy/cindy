@@ -19,9 +19,9 @@ it.each(['hermes', 'openclaw'] as const)('uses native %s pause/resume with only 
   vi.stubEnv('HTTP_PROXY', 'https://fake-unselected-proxy.invalid');
   const sourceBin = path.join(state, 'source-bin');
   await fs.mkdir(sourceBin);
-  await fs.writeFile(path.join(sourceBin, kind), `#!${process.execPath}\nprocess.exit(99);`, { mode: 0o700 });
+  await fs.writeFile(path.join(sourceBin, kind), `#!/bin/sh\nexit 99\n`, { mode: 0o700 });
   const selected = { PATH: sourceBin, COMSPEC: path.join(sourceBin, 'fake-cmd.exe'), SOURCE_API_KEY: 'fake-selected-source-key', HTTPS_PROXY: 'https://fake-selected-proxy.invalid' };
-  const script = `#!${process.execPath}
+  const script = `
 const fs = require('node:fs'), path = require('node:path');
 if (process.env.CINDY_UNRELATED_PAT || process.env.HTTP_PROXY || process.env.SOURCE_API_KEY !== 'fake-selected-source-key'
   || process.env.HTTPS_PROXY !== 'https://fake-selected-proxy.invalid' || process.env.PATH !== ${JSON.stringify(sourceBin)}
@@ -35,11 +35,11 @@ if (process.argv[2] !== 'cron' || !job) process.exit(2);
 job.enabled = ['resume', 'enable'].includes(process.argv[3]);
 fs.writeFileSync(file, JSON.stringify(data));
 `;
+  await fs.writeFile(path.join(bin, `${kind}.cjs`), script);
   if (process.platform === 'win32') {
-    await fs.writeFile(path.join(bin, `${kind}.cjs`), script);
     await fs.writeFile(path.join(bin, `${kind}.cmd`), `@echo off\r\n"${process.execPath}" "%~dp0${kind}.cjs" %*\r\n`);
   } else {
-    await fs.writeFile(path.join(bin, kind), script, { mode: 0o700 });
+    await fs.writeFile(path.join(bin, kind), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
   }
   const readers = { home: root, env: { ...process.env, PATH: bin }, readCronDatabase: async () => [] };
   const [source] = await discoverImportSources(readers);
@@ -60,7 +60,8 @@ it.skipIf(process.platform === 'win32')('terminates an in-flight source CLI and 
   await fs.writeFile(path.join(state, 'config.yaml'), 'name: Fixture');
   const file = path.join(state, 'cron/jobs.json'); const started = path.join(state, 'started.json');
   await fs.writeFile(file, JSON.stringify({ jobs: [{ id: 'fixture', name: 'Reminder', prompt: 'Take a break', schedule: { kind: 'interval', minutes: 60 }, enabled: true }] }));
-  await fs.writeFile(path.join(bin, 'hermes'), `#!${process.execPath}
+  await fs.writeFile(path.join(bin, 'hermes'), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
+  await fs.writeFile(path.join(bin, 'hermes.cjs'), `
 const fs = require('node:fs'), path = require('node:path'), { spawn } = require('node:child_process');
 const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
 fs.writeFileSync(path.join(process.env.HERMES_HOME, 'started.json'), JSON.stringify([process.pid, child.pid]));
@@ -69,7 +70,7 @@ setTimeout(() => {
   const data = JSON.parse(fs.readFileSync(file, 'utf8')); data.jobs[0].enabled = false;
   fs.writeFileSync(file, JSON.stringify(data));
 }, 10000);
-`, { mode: 0o700 });
+`);
   const readers = { home: root, env: {}, readCronDatabase: async () => [] };
   const [source] = await discoverImportSources(readers);
   const snapshot = await inspectImportSource(source!, readers); const item = snapshot.items.find(row => row.automation)!;

@@ -77,10 +77,14 @@ export interface ImColdSettingsLaneRuntime {
   recovery(): ImColdSettingsLaneRecovery | null;
   detachInteractions(sessionId: string): void;
   onSessionClosed(sessionId: string): void;
+  capturePendingSwitch?(sessionId: string): Promise<unknown>;
+  clearPendingSwitch?(sessionId: string, captured: unknown): Promise<boolean>;
+  onPendingSwitchCleared?(sessionId: string): void;
   withSessionLock?: typeof withSessionRestartLock;
 }
 
 export interface ImColdSettingsScope {
+  readCompanionRoute?(config: Record<string, unknown>): Promise<import('../../../desktop/src/shared/botModelChain.js').BotModelRoute | null>;
   readonly profileDir: string;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
@@ -288,7 +292,11 @@ async function readLatestActivity(db: DrizzleDb, sessionId: string) {
 
 async function readLaneActivity(db: DrizzleDb, sessionId: string) {
   const messageRowid = sql<number>`rowid`;
-  const visible = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt));
+  const visible = and(
+    eq(messages.sessionId, sessionId),
+    sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`,
+    isNull(messages.rewindAt),
+  );
   const [session] = await db
     .select({ clearedAt: sessions.clearedAt })
     .from(sessions)
@@ -297,7 +305,11 @@ async function readLaneActivity(db: DrizzleDb, sessionId: string) {
   const [rebuild] = await db
     .select({ createdAt: messages.createdAt })
     .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      sql`${messages.role} IN ('context_rebuild', 'agent_switch')`,
+      eq(messages.role, 'context_rebuild'),
+    ))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   const latest = await readLatestActivity(db, sessionId);
@@ -736,12 +748,18 @@ export function createImColdSettingsCore() {
               assertRebuildCurrent();
             };
             assertActive();
+            const pendingSwitch = await laneRuntime.capturePendingSwitch?.(targetId);
+            assertActive();
             await stopPending;
             assertActive();
             await laneRuntime.pauseGoalForExplicitStop(targetId);
             assertActive();
             laneRuntime.detachInteractions(targetId);
             await recovery.prepareNativeSessionRecovery(targetId, null, assertActive, combined);
+            assertActive();
+            if (pendingSwitch !== undefined && await laneRuntime.clearPendingSwitch?.(targetId, pendingSwitch)) {
+              laneRuntime.onPendingSwitchCleared?.(targetId);
+            }
           },
           onClosed: targetId => {
             laneRuntime.onSessionClosed(targetId);

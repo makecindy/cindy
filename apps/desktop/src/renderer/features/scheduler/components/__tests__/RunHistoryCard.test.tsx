@@ -38,7 +38,13 @@ vi.mock('../../hooks/useProjectLabel', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, options?: { id?: string; name?: string }) => options?.id || options?.name ? `${key} ${options.id ?? options.name}` : key, i18n: { exists: () => true } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { id?: string; name?: string; details?: string }) => {
+      if (options?.details) return `${key} ${options.details}`;
+      return options?.id || options?.name ? `${key} ${options.id ?? options.name}` : key;
+    },
+    i18n: { exists: () => true },
+  }),
 }));
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
@@ -320,6 +326,14 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.queryByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeNull();
     expect(screen.getByText('scheduler.runs.status.skipped')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.text')).toBeNull();
+  });
+
+  it('preserves explicit Codex model access denial in failed run history', () => {
+    renderRun({ id: 'run-denial', scheduleId: 'schedule-1', firedAt: 1, status: 'failed',
+      errorMsg: '[MODEL_SELECTION_UNAVAILABLE] Access denied: this connection cannot access the selected model. Choose another available model and retry.' });
+    expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' }));
+    expect(vi.mocked(prefillErrorDiagnosisDraft).mock.calls.at(-1)?.[0]).toContain('category: model-access-denied');
   });
 
   it.each(['', 'scheduled task auto-resume failed: '])('shows switch guidance with expandable diagnostics in failed run history (%s)', (prefix) => {

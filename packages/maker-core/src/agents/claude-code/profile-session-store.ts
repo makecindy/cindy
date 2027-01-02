@@ -1,12 +1,12 @@
-import { createReadStream, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import path from "node:path";
-import readline from "node:readline";
 import type {
   SessionStore,
   SessionKey,
   SessionStoreEntry,
 } from "@anthropic-ai/claude-agent-sdk";
 import { findClaudeSessionJsonl } from "./claude-projects-fs.js";
+import { forEachHandleLine } from "./jsonl-file-stream.js";
 
 export async function claudeProfileSessionStore(
   projectsRoot: string,
@@ -40,27 +40,38 @@ export async function claudeProfileSessionStore(
   return {
     async load(key) {
       const file = filename(key);
+      let handle: fs.FileHandle;
       try {
-        await fs.access(file);
+        handle = await fs.open(file, "r");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw error;
       }
       const entries: SessionStoreEntry[] = [];
-      const stream = createReadStream(file, { encoding: "utf8" });
-      const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
       try {
-        for await (const line of lines) {
-          if (!line.trim()) continue;
-          entries.push(JSON.parse(line) as SessionStoreEntry);
+        let malformedTailError: unknown;
+        const passSummary = await forEachHandleLine(
+          handle,
+          (rawLine, _index, isLast) => {
+            const line = rawLine.toString("utf8");
+            if (!line.trim()) return;
+            try {
+              entries.push(JSON.parse(line) as SessionStoreEntry);
+            } catch (error) {
+              if (isLast && error instanceof SyntaxError) {
+                malformedTailError = error;
+                return;
+              }
+              throw error;
+            }
+          },
+        );
+        if (malformedTailError !== undefined && passSummary.hadTrailingNewline) {
+          throw malformedTailError;
         }
         return entries;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw error;
       } finally {
-        lines.close();
-        stream.destroy();
+        await handle.close();
       }
     },
     async append(key, entries) {

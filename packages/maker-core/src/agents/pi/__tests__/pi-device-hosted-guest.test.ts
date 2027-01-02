@@ -327,6 +327,23 @@ describe('Pi device-hosted guest sessions', () => {
     return JSON.parse(readFileSync(env.CINDY_PI_SUBAGENT_RUNTIME_FILE!, 'utf8')).modelRoutes;
   }
 
+  it.each([
+    { guest: true, window: 262_144 },
+    { guest: false, window: 524_288 },
+  ])('writes the session-specific runtime model window (guest=$guest)', async ({ guest, window }) => {
+    const { deps } = providerDeps();
+    deps.resolveModelContextLimit = (_provider, _model, options) => options?.hostedGuest ? 262_144 : 524_288;
+    const { handle, configHome } = await start(guest, { providerId: 'byom-a', model: 'model-a', deps });
+    try {
+      const models = JSON.parse(readFileSync(path.join(configHome, 'models.json'), 'utf8'));
+      expect(models.providers['byom-a'].models).toContainEqual(expect.objectContaining({
+        id: 'model-a', contextWindow: window,
+      }));
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps a guest on the shared provider: models.json, subagent routes, proxy tokens and keys', async () => {
     const { deps, registered } = providerDeps();
     const { handle, env, configHome } = await start(true, { providerId: 'byom-a', model: 'model-a', deps });

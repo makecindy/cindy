@@ -231,7 +231,7 @@ it.each([
     availability: { state: 'available' }, models, permissionModes: [], defaultPermissionMode: 'ask', deviceId: 'device-studio',
   };
   expect(leadDefaultFromDraft({
-    pluginEngine: { engine, modelId: 'saved', permissionMode: 'ask', effort: null }, agent: 'codex',
+    pluginEngine: { engine, modelId: 'saved', permissionMode: 'ask', effort: null, fastMode: false }, agent: 'codex',
   })).toEqual({ model: { agent: 'acp', model, providerId, effort: '' }, agentDeviceId: 'device-studio' });
 });
 

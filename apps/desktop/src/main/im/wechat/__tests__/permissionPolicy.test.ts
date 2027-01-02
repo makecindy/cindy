@@ -4,7 +4,7 @@ import { createWechatTurnPermissionPolicy } from '../permissionPolicy';
 
 describe('personal WeChat turn permission policy', () => {
   it('forces destructive shell and wrapped MCP actions through Desktop', () => {
-    const policy = createWechatTurnPermissionPolicy('task-1');
+    const policy = createWechatTurnPermissionPolicy('task-1')!;
 
     expect(policy.origin).toEqual({
       kind: 'im',
@@ -12,11 +12,8 @@ describe('personal WeChat turn permission policy', () => {
       taskId: 'task-1',
     });
     expect(policy.autoReviewContext).toEqual({ requesterAuthority: 'unknown', source: 'direct' });
-    expect(createWechatTurnPermissionPolicy('task-owner', { isOwner: true }).autoReviewContext).toEqual({
-      requesterAuthority: 'owner',
-      source: 'direct',
-    });
-    expect(createWechatTurnPermissionPolicy('task-guest', { isOwner: false }).autoReviewContext).toEqual({
+    expect(createWechatTurnPermissionPolicy('task-owner', { isOwner: true })).toBeUndefined();
+    expect(createWechatTurnPermissionPolicy('task-guest', { isOwner: false })?.autoReviewContext).toEqual({
       requesterAuthority: 'guest',
       source: 'direct',
     });
@@ -66,7 +63,7 @@ describe('personal WeChat turn permission policy', () => {
   });
 
   it('keeps read-only calls automatic but treats opaque Codex writes conservatively', () => {
-    const policy = createWechatTurnPermissionPolicy('task-2');
+    const policy = createWechatTurnPermissionPolicy('task-2')!;
 
     expect(policy.forceConfirmToolCall('Read', { path: 'README.md' })).toBe(false);
     expect(policy.forceConfirmToolCall('write', { path: 'notes.md', content: 'safe' })).toBe(false);

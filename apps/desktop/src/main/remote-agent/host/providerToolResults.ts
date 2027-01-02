@@ -141,8 +141,8 @@ export function createProviderToolResultsInterceptor(
     let realDir: string;
     let realFile: string;
     try {
-      const realConfigDir = await fsp.realpath(matched.configDir);
-      const expectedDir = path.join(realConfigDir, 'projects', matched.projectDirName, matched.sessionDirName, 'tool-results');
+      const realProjectsRoot = await fsp.realpath(matched.projectsRoot);
+      const expectedDir = path.join(realProjectsRoot, matched.projectDirName, matched.sessionDirName, 'tool-results');
       realDir = await fsp.realpath(expectedDir);
       if (path.relative(expectedDir, realDir) !== '') {
         return jsonRpcResponse(

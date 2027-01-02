@@ -9,7 +9,7 @@ desktop、mobile 及共享 packages；服务端位于独立仓库，不在本仓
 
 ## 开始之前
 
-- 先阅读 [README.zh-CN.md](README.zh-CN.md) 的安装说明，以及适用的
+- 先阅读 [README.zh-CN.md](README.zh-CN.md) 的安装说明、下方的「我们看重什么样的改动」，以及适用的
   [工程规则](AGENTS.md)。`AGENTS.md` 是工程命令与基线约束入口，不是本指南的替代品。
 - 参与社区时请遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；普通使用问题见
   [`SUPPORT.md`](SUPPORT.md)。
@@ -52,9 +52,19 @@ Git LFS 和依赖安装。
 
 Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根 `package.json` 及各工作区 `package.json` 中，核心检查命令摘要见 [AGENTS.md](AGENTS.md)。PR 中必须写明实际执行的命令和结果；未执行的高相关验证必须说明原因。
 
+## 我们看重什么样的改动
+
+我们非常珍惜每位贡献者投入的时间，也希望在动手之前把取舍标准讲清楚，减少不必要的往返（开发与审阅细则见 [开发工作流](docs/dev-rules/development-workflow.md)）：
+
+- **先想清楚必要性和最小解法**：提 PR 前不妨先问自己三个问题——不做是不是也能实现？能不能复用现有能力、用更轻的改动解决？这个变化对大多数用户是否同样自然？Cindy 面向大众用户，合入判断看的是用户价值与长期维护成本是否平衡，而不是改动量、测试数或迭代轮次。
+- **把核心留给通用能力，把个性与垂直场景留给生态**：新增通道、设置项、依赖或常驻开销应与收益相称。垂直能力、个性外观与趣味点缀做成插件、主题或 Skill 往往更灵活，也更容易被用户按需选择（分工见 [核心产品原则](docs/product-rules/core-product-principles.md)）。
+- **早对齐、少折腾**：如果某个方向整体维护成本偏高，或者为了追求「完整」不断叠加适配与复杂度、导致大改动中只有一小部分核心收益，我们会坦诚说明原因并尽早收口，必要时直接关闭 PR，避免你在一个不太可能合入的方向上持续耗费精力。如果里面包含独立、清晰的高价值小改进，非常欢迎拆成小 PR 单独提交。
+- **尊重既有上下文与共同约定**：修改已有交互前，建议先翻一下相关文件的 git 历史和近期同类 PR，了解背后的权衡；涉及界面变化时，请附上改前/改后的浅色与深色真实截图，方便大家直观评审。产品原则与 [`DESIGN.md`](docs/design-rules/DESIGN.md) 是全仓共同约定，若需要调整请先独立讨论达成共识，不要在功能或修复 PR 里顺带改写。
+- **首次外部贡献的审阅与 CI 节奏**：为把公共 CI 资源留给已经对齐方向的改动，首次外部贡献者的 PR 会在维护者确认方向和实现合适后安排运行完整 CI。推送更新并完成本地验证后即可直接请求复审，不必干等 `action_required`。
+
 ## 提交 Pull Request
 
-1. 从最新的 `main` 创建短生命周期分支，保持一个 PR 只解决一个清晰的问题。
+1. 从最新的 `main` 创建短生命周期分支，修改既有行为前先看相关 git 历史与同类 PR，保持一个 PR 聚焦一个清晰的问题。
 2. PR 标题使用 `<type>(<scope>): <简短描述>`，例如
    `docs(readme): clarify local mode`。可用 type 见
    [PR 模板](.github/PULL_REQUEST_TEMPLATE.md)。
@@ -65,7 +75,7 @@ Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根
    `Allow edits and access to secrets by maintainers`；开启后，拥有上游仓库 push 权限的维护者
    也能编辑 Fork 中的 workflow，可能暴露 Actions secrets 或取得其他分支的访问权限。
    请仅在接受这一权限范围时开启。
-6. 等待 CI 和 review；不要直接向 `main` 推送。
+6. 等待 review 与 CI（首次外部贡献者的 PR 会在审查确认方向与实现合适后放行完整 CI，完成本地验证即可请求复审）；不要直接向 `main` 推送。
 
 改动附带的排错结论、不变量或回归边界，优先固化为自动化测试、类型约束或静态检查（例如 `scripts/check-engineering-guards.mjs`），而不只留在 PR 讨论或散落文档里。
 

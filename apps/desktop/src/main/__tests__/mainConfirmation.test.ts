@@ -77,6 +77,7 @@ import {
   isMainConfirmationHostWindow,
   isMainConfirmationHostWindowUrl,
   registerMainConfirmationIpc,
+  showNoticeInWindow,
 } from '../mainConfirmation.js';
 
 function createWindowFixture(options: {
@@ -183,6 +184,22 @@ describe('mainConfirmation unified window confirmation layer', () => {
     emitReady(true, true);
     fixture.raw.emit('close');
     expect(isMainConfirmationHostReady(fixture.win)).toBe(false);
+  });
+
+  it('sends a passing notice only to a window that can show it and expects no answer', () => {
+    const fixture = createWindowFixture({ id: 62 });
+    expect(showNoticeInWindow(fixture.win, 'Not switched')).toBe(false);
+    expect(showNoticeInWindow(null, 'Not switched')).toBe(false);
+    for (const listener of state.listeners.get(MAIN_CONFIRMATION_READY_CHANNEL) ?? [])
+      listener({ sender: fixture.contents, trusted: true }, true);
+    state.boundaryPending = true;
+    expect(showNoticeInWindow(fixture.win, 'Not switched')).toBe(false);
+    state.boundaryPending = false;
+    expect(fixture.sent).toEqual([]);
+    expect(showNoticeInWindow(fixture.win, 'Not switched')).toBe(true);
+    const request = fixture.lastRequest()!;
+    expect(request).toMatchObject({ title: 'Not switched', notice: true });
+    expect(answer(62, request.requestId, 'confirm')).toBe(false);
   });
 
   it('distinguishes confirmation-host windows from auxiliary and loading windows', () => {

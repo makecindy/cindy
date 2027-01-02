@@ -838,4 +838,34 @@ describe('scheduled Cindy group delivery', () => {
     expect(postScheduledGroupMessage).not.toHaveBeenCalled();
     expect(err).toBeTruthy();
   });
+
+  it('forwards scheduled turn context for automatic group attachment uploads', async () => {
+    const schedule = baseSchedule();
+    const service = mockService();
+    resolveSessionGroupBinding.mockReturnValue({ groupId: GROUP_ID, sender: 'assistant' });
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-with-turn',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    const turn = {
+      sessionId: 'group-session',
+      workingDir: '/tmp/workspace',
+      inputClientId: 'input-1',
+      turnStartedAt: 123456,
+    };
+    expect(await delivery.finish('每日报告已生成', false, turn)).toBeUndefined();
+    expect(postScheduledGroupMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: GROUP_ID,
+        actorId: ASSISTANT_ACTOR_ID,
+        text: '每日报告已生成',
+        operationId: 'schedule-group:run-with-turn',
+        turn,
+      }),
+    );
+  });
 });

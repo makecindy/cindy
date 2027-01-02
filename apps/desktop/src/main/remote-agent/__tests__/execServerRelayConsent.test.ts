@@ -35,12 +35,12 @@ import { AppServerClient, AppServerRequestTimeoutError } from '../../../../../..
 import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { RemoteAgentPoller, type RemoteAgentInvoke } from '../controller/poller';
-import { parseRemoteAgentRequest } from '@cindy/device-link';
+import { parseRemoteAgentRequest, type RemoteAgentPushFrame } from '@cindy/device-link';
 import { TunnelLinkActivity } from '../host/linkActivity';
 import { ExecServerRelay, execServerActions, mapExecServerParams } from '../controller/execServerRelay';
 import type { ManagedSkillOverlay } from '../controller/managedSkillOverlay';
 import { RemoteExecutor } from '../executor/executor';
-import { ExecutorGate, type ExecutorAction, type ExecutorGateDecision } from '../executor/gate';
+import { ExecutorGate, type ExecutorAction, type ExecutorGateDecision, type ExecutorGateMode } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
 
 let root: string;
@@ -449,6 +449,91 @@ describe('exec-server relay with confirmation on this computer', () => {
     pending[0].answer(true);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(sentIds()).toEqual([]);
+  });
+});
+
+describe('exec-server relay message forwarding', () => {
+  const info = { id: 2, method: 'environment/info', params: null };
+
+  function forwarding(mode: ExecutorGateMode = 'normal') {
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const answers: Array<(allowed: boolean) => void> = [];
+    const executor = new RemoteExecutor({
+      workspace, gate: new ExecutorGate(workspace, mode), rgPath: 'unused',
+      confirm: () => new Promise<boolean>((resolve) => { answers.push(resolve); }),
+    });
+    const frames: RemoteAgentPushFrame[] = [];
+    const confirmations: Array<Promise<boolean>> = [];
+    const relay = new ExecServerRelay({
+      codexPath: 'codex', cwd: root, workspace,
+      authorize: (action) => executor.check(action),
+      confirm: (...args) => {
+        const confirmation = executor.confirm(...args);
+        confirmations.push(confirmation);
+        return confirmation;
+      },
+      push: async (batch) => { frames.push(...batch); },
+    });
+    const raw = (data: string) => relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data });
+    relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+    return { raw, frames, answers, confirmations, close: async () => { relay.close(); await executor.close(); } };
+  }
+
+  describe.each(['normal', 'plan', 'readonly'] as const)('in %s mode', (mode) => {
+    it.each([
+      ['more than one message', [info, { ...info, id: 3 }].map((item) => JSON.stringify(item)).join('\n')],
+      ['text that is not JSON', 'not json'],
+      ['a list', JSON.stringify([info])],
+      ['a bare value', '1'],
+      ['null', 'null'],
+      ['an object without a method or a reply', JSON.stringify({ id: 2, params: {} })],
+      ['a reply without an id', JSON.stringify({ result: {} })],
+      ['a reply with both a result and an error', JSON.stringify({ id: 2, result: {}, error: {} })],
+      ['a method that is not text', JSON.stringify({ id: 2, method: 1 })],
+      ['a request with an unusable id', JSON.stringify({ ...info, id: null })],
+      ['an unexpected notification', JSON.stringify({ method: 'environment/info', params: null })],
+    ])('closes the connection instead of forwarding %s', async (_label, data) => {
+      const { raw, frames, answers, close } = forwarding(mode);
+      try {
+        raw(data);
+        raw(JSON.stringify(info));
+        await vi.waitFor(() => expect(frames).toEqual([{ connId: 'c1', kind: 'close' }]));
+        expect(spawned.lines).toEqual([]);
+        expect(answers).toEqual([]);
+      } finally { await close(); }
+    });
+
+    it('forwards requests, the initialized notification and replies as one line each', async () => {
+      const { raw, frames, close } = forwarding(mode);
+      const messages = [
+        { id: 1, method: 'initialize', params: { clientName: 'codex' } },
+        { method: 'initialized', params: {} },
+        { ...info, trace: { traceparent: 'fixture' } },
+        { id: 'text-id', method: 'fs/getMetadata', params: { path: path.join(root, 'line\nbreak.txt') } },
+        { id: 1, result: { decision: { type: 'deny', reason: 'fixture' } } },
+        { id: 2, result: null },
+        { id: 3, error: { code: -32603, message: 'fixture' } },
+      ];
+      try {
+        for (const message of messages) raw(JSON.stringify(message, null, 2));
+        expect(spawned.lines).toEqual(messages.map((message) => JSON.stringify(message)));
+        expect(frames).toEqual([]);
+      } finally { await close(); }
+    });
+  });
+
+  it('drops a request that is waiting for confirmation when the connection is closed', async () => {
+    const { raw, frames, answers, confirmations, close } = forwarding();
+    try {
+      raw(JSON.stringify({ id: 1, method: 'fs/writeFile', params: { path: path.join(root, '..', 'outside.txt'), dataBase64: '' } }));
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      raw('not json');
+      answers[0](true);
+      await vi.waitFor(() => expect(frames).toEqual([{ connId: 'c1', kind: 'close' }]));
+      await Promise.all(confirmations);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(spawned.lines).toEqual([]);
+    } finally { await close(); }
   });
 });
 

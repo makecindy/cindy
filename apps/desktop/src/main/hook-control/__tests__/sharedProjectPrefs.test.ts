@@ -281,17 +281,26 @@ describe('sharedProjectPrefs', () => {
 
   it('旧版全局默认只在升级后第一次启动时清一次', () => {
     const reset = vi.fn();
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, reset })).toBe(true);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(true);
     expect(reset).toHaveBeenCalledTimes(1);
 
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, reset })).toBe(false);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(false);
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('设置文件暂时读不了时不算清过, 下次启动读到了再清', () => {
+    const reset = vi.fn();
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => false, isUnreadable: () => true, reset })).toBe(false);
+    expect(reset).not.toHaveBeenCalled();
+
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(true);
     expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('从没改过全局默认的电脑不重置, 之后写入的值也不会被清', () => {
     const reset = vi.fn();
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => false, reset })).toBe(false);
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, reset })).toBe(false);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => false, isUnreadable: () => false, reset })).toBe(false);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(false);
     expect(reset).not.toHaveBeenCalled();
   });
 
@@ -342,5 +351,23 @@ describe('sharedProjectPrefs', () => {
     setSharedProjectPref('old-name', { model: 'm1' });
     moveWorkspacePrefsToRenamed([{ from: 'old-name', to: 'new-name' }]);
     expect(listSharedProjectPrefs().map((row) => [row.workspace, row.model])).toEqual([['new-name', 'm1']]);
+  });
+
+  it('worktreeMode stays local-only, survives rename, and clears back to blank when reset', () => {
+    setSharedProjectPref('p4repo', { worktreeMode: 'direct' });
+    expect(getSharedProjectPref('p4repo').worktreeMode).toBe('direct');
+    expect(listSharedProjectPrefs()).toEqual([
+      expect.objectContaining({ workspace: 'p4repo', worktreeMode: 'direct' }),
+    ]);
+    expect(projectSharedOntoChannel('feishu', [null])).toBe(false);
+    expect(listWorkspacePrefs('feishu')).toEqual([]);
+
+    moveWorkspacePrefsToRenamed([{ from: 'p4repo', to: 'p4repo-renamed' }]);
+    expect(getSharedProjectPref('p4repo-renamed').worktreeMode).toBe('direct');
+    expect(getSharedProjectPref('p4repo').worktreeMode).toBeUndefined();
+
+    setSharedProjectPref('p4repo-renamed', { worktreeMode: null });
+    expect(getSharedProjectPref('p4repo-renamed').worktreeMode).toBeUndefined();
+    expect(listSharedProjectPrefs()).toEqual([]);
   });
 });

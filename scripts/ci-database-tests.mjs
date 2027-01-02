@@ -31,16 +31,47 @@ const INFRASTRUCTURE = new Set([
   'scripts/shared/node-webstorage.mjs',
 ]);
 
+function cindyPackageDirs(root) {
+  const packagesDir = path.join(root, 'packages');
+  const dirs = new Map();
+  if (!fs.existsSync(packagesDir)) return dirs;
+  for (const dir of fs.readdirSync(packagesDir)) {
+    const pkgFile = path.join(packagesDir, dir, 'package.json');
+    if (!fs.existsSync(pkgFile)) continue;
+    const { name } = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+    if (typeof name === 'string' && name.startsWith('@cindy/')) {
+      dirs.set(name, `packages/${dir}/`);
+    }
+  }
+  return dirs;
+}
+
+function matchesPackageEntrypoint(file, entrypoints) {
+  if (!file.startsWith('packages/')) return false;
+  const parts = file.split('/');
+  return parts.length >= 2 && entrypoints.has(`${parts[0]}/${parts[1]}/`);
+}
+
 export function databaseEntrypoints(allFiles, root = ROOT) {
   const known = new Set(allFiles);
   const entrypoints = new Set();
-  const specifier = /(?:\bfrom|\bimport|\brequire\(|\bmock\()\s*\(?\s*['"](\.[^'"]*)['"]/g;
-  for (const test of selectFilesForTier(DESKTOP, DESKTOP.tiers.db, allFiles)) {
-    const source = fs.readFileSync(path.join(root, test), 'utf8');
-    for (const match of source.matchAll(specifier)) {
-      const target = path.posix.join(path.posix.dirname(test), match[1].replace(/\.[cm]?js$/, ''));
-      const resolved = [`${target}.ts`, `${target}.tsx`, `${target}/index.ts`, target].find(file => known.has(file));
+  const packageDirs = cindyPackageDirs(root);
+  const relativeSpecifier = /(?:\bfrom|\bimport|\brequire\(|\bmock\()\s*\(?\s*['"](\.[^'"]*)['"]/g;
+  const packageSpecifier = /(?:\bfrom|\bimport|\brequire\(|\bmock\()\s*\(?\s*['"](@cindy\/[^/'"]+)(?:\/[^'"]*)?['"]/g;
+  const localDbSources = allFiles.filter(file =>
+    /^apps\/desktop\/src\/main\/localDb\/.*\.[cm]?[jt]sx?$/.test(file)
+    && !/(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file));
+  for (const file of new Set([...selectFilesForTier(DESKTOP, DESKTOP.tiers.db, allFiles), ...localDbSources])) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const match of source.matchAll(relativeSpecifier)) {
+      const raw = path.posix.join(path.posix.dirname(file), match[1]);
+      const target = path.posix.join(path.posix.dirname(file), match[1].replace(/\.[cm]?js$/, ''));
+      const resolved = [`${target}.ts`, `${target}.tsx`, `${target}.mts`, `${target}/index.ts`, target, raw].find(candidate => known.has(candidate));
       if (resolved) entrypoints.add(resolved);
+    }
+    for (const match of source.matchAll(packageSpecifier)) {
+      const dir = packageDirs.get(match[1]);
+      if (dir) entrypoints.add(dir);
     }
   }
   return entrypoints;
@@ -48,6 +79,7 @@ export function databaseEntrypoints(allFiles, root = ROOT) {
 
 export function needsDatabaseTests(files, entrypoints = new Set()) {
   return files.some(file => INFRASTRUCTURE.has(file) || entrypoints.has(file)
+    || matchesPackageEntrypoint(file, entrypoints)
     || /^apps\/desktop\/(?:drizzle\/|native\/sqlite-vec\/|src\/main\/localDb\/|src\/test\/vitest\/|vitest\.config\.)/.test(file)
     || /^apps\/desktop\/src\/main\/scheduler-host\//.test(file)
     || /^apps\/desktop\/scripts\/validate-migrations\.mjs$/.test(file)
@@ -85,6 +117,7 @@ export function databaseTestRuns(root, allFiles, reportDir, changedFiles) {
     file.startsWith(`${DESKTOP.cwd}/src/`) && /\.[cm]?[jt]sx?$/.test(file)
     && needsDatabaseTests([file], entrypoints));
   const fullDb = !changedFiles || relatedFiles.some(file => !allFiles.includes(file))
+    || changedFiles.some(file => matchesPackageEntrypoint(file, entrypoints))
     || changedFiles.some(file => file.startsWith(`${DESKTOP.cwd}/src/`)
       && needsDatabaseTests([file], entrypoints)
       && (file.includes('/fixtures/') || !/\.[cm]?[jt]sx?$/.test(file)));

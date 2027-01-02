@@ -77,6 +77,8 @@ it.each(['codex', 'claude-code'] as const)('keeps one choice entry per harness w
       const supported = agentKind === 'claude-code' || agentKind === 'pi';
       const { tools } = await client.listTools();
       const asyncQuestion = tools.find((t) => t.name === 'ask_user_question_async');
+      const discoveryDescription = tools.find((t) => t.name === 'list_tools')?.description;
+      expect(discoveryDescription?.includes('call manage_user_questions directly')).toBe(agentKind === 'codex');
       expect(asyncQuestion !== undefined).toBe(supported);
       expect(asyncQuestion?._meta?.['anthropic/alwaysLoad']).toBe(agentKind === 'claude-code' ? true : undefined);
       expect(tools.filter((t) => t._meta?.['anthropic/alwaysLoad'] === true).map((t) => t.name))

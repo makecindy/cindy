@@ -1,15 +1,16 @@
 import { Children, createContext, isValidElement, useContext, type ReactNode } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { NativeSwitch } from '@/platform/chrome';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
 import { DisclosureItem } from './listDisclosureTransition';
 
-export const useSettingsRowStyles = () => useThemedStyles(makeSettingsRowStyles);
+export const useSettingsRowStyles = () => useReadingThemedStyles(makeSettingsRowStyles);
 export const SettingsCardFill = createContext<string | undefined>(undefined);
 
 export type SettingsGroupMessage = { text: string; testID?: string } | null | undefined | false;
@@ -23,6 +24,7 @@ export type SettingsGroupFooterAction = {
 };
 
 export function SettingsGroup({
+  cardStyle,
   children,
   footer,
   footerAction,
@@ -32,6 +34,7 @@ export function SettingsGroup({
   title,
   titleAccessory,
 }: {
+  cardStyle?: ViewStyle;
   children: ReactNode;
   footer?: string | null;
   footerAction?: SettingsGroupFooterAction | null;
@@ -53,7 +56,7 @@ export function SettingsGroup({
         </View>
       ) : null}
       {rows.length > 0 ? (
-        <DisclosureItem style={[styles.card, cardFill && { backgroundColor: cardFill }]}>
+        <DisclosureItem style={[styles.card, cardStyle, cardFill && { backgroundColor: cardFill }]}>
           {rows.map((row, index) => (
             <DisclosureItem exit key={isValidElement(row) && row.key != null ? row.key : index}>
               {index > 0 ? <View style={styles.divider} /> : null}
@@ -113,12 +116,14 @@ function SettingsGroupFooter({
 }
 
 export function ChoicePickerRow({
+  disabled = false,
   expanded,
   label,
   onPress,
   testID,
   value,
 }: {
+  disabled?: boolean;
   expanded: boolean;
   label: string;
   onPress(): void;
@@ -132,9 +137,10 @@ export function ChoicePickerRow({
     <Pressable
       accessibilityLabel={`${label}: ${value}`}
       accessibilityRole="button"
-      accessibilityState={{ expanded }}
+      accessibilityState={disabled ? { disabled, expanded } : { expanded }}
+      disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.row, (pressed || disabled) && styles.pressed]}
       testID={testID}
     >
       <View style={styles.rowLine}>

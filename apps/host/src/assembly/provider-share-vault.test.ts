@@ -748,6 +748,24 @@ for (const version of [2, 3] as const) {
   });
 }
 
+test('the route view tells where a share, a new link and every readable list belong, by the identity the desktop records', t => {
+  const { f, routeView, network, route, save } = routeFixture(t);
+  const legacy = '["legacy","global"]', encrypted = JSON.stringify([2, 'public:test', root.signingKey, 'global']);
+  const list = '/api/device-link/provider-shares';
+  assert.deepEqual([routeView.source(share), routeView.nextSource()], [legacy, legacy]);
+  assert.deepEqual(routeView.lists(base), [{ source: legacy, key: list + ':legacy:' + base }]);
+  save(2, share, 'm');
+  network.member = () => ({ base, rootPublicKey: root.signingKey, certificate: { networkId: 'public:test' } }) as AgentNetClient;
+  assert.deepEqual([routeView.source(share), routeView.source('other'), routeView.nextSource()], [encrypted, legacy, legacy]);
+  network.service = () => ({ ...route(2), resourceId: 'pending-resource' });
+  assert.equal(routeView.nextSource(), encrypted);
+  assert.deepEqual(routeView.lists(base).map(item => item.source), [encrypted, legacy]);
+  network.allowLegacy = () => false;
+  assert.deepEqual(routeView.lists(base), [{ source: encrypted, key: list + JSON.stringify([2, base, 'public:test', root.signingKey]) }]);
+  f.state.held = true;
+  for (const read of [() => routeView.source(share), () => routeView.nextSource(), () => routeView.lists(base)]) assert.throws(read);
+});
+
 for (const reason of ['hold', 'retired', 'aborted', 'handover', 'logout', 'account', 'ABA', 'device', 'codec', 'signal'] as const) {
   test('the retained route view closes for ' + reason, async t => {
     const { f, routeView, gate } = routeFixture(t);

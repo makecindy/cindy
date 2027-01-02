@@ -257,7 +257,6 @@ export function parsePorcelainV2Status(stdout: string, baseScope: ReviewScope): 
 
 const OPERATION_MARKERS: Array<{ name: string; kind: GitOperationKind }> = [
   { name: 'MERGE_HEAD', kind: 'merge' },
-  { name: 'REBASE_HEAD', kind: 'rebase' },
   { name: 'rebase-merge', kind: 'rebase' },
   { name: 'rebase-apply', kind: 'rebase' },
   { name: 'CHERRY_PICK_HEAD', kind: 'cherry-pick' },
@@ -477,6 +476,8 @@ export async function readStatus(scope: ReviewScope): Promise<ReviewStatus> {
   const { stdout } = await runGit(['status', '--porcelain=2', '-z', '--branch', '--renames', '--untracked-files=all', '--ignore-submodules=none'], {
     cwd: scope.repoRoot,
     maxStdoutBytes: STATUS_MAX_STDOUT_BYTES,
+    settleAfterExit: true,
+    keepStdoutLimitAfterExit: true,
   });
   const status = parsePorcelainV2Status(stdout, scope);
   status.inProgress = scope.source === 'remote' ? [] : await readInProgressState(scope.repoRoot);

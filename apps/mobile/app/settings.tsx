@@ -2,6 +2,7 @@ import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
+import { HEADER_HIDDEN_OPTIONS } from '@/platform/stackScreenOptions';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   Alert,
@@ -55,6 +56,7 @@ import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { floatingTopRow } from '@/platform/windowGeometry';
 import { isPushSupported } from '@/notifications/pushNotifications';
+import { NewTaskPermissionSettings } from '@/settings/NewTaskPermissionSettings';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { SheetModal } from '@/session/SheetModal';
@@ -68,6 +70,10 @@ import {
   SettingsCardFill,
 } from '@/session/SettingsGroupRows';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
+import {
+  formatVoiceKeyboardEntryStatus,
+  useVoiceKeyboardStatus,
+} from '@/voice-keyboard/useVoiceKeyboardStatus';
 import { isHandheldModeSupported, useHandheldSettings } from '@/handheld/handheldMode';
 import { confirmLogout } from '@/session/confirmLogout';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -283,6 +289,11 @@ export default function SettingsScreen() {
     else push('/settings/voice');
   }, [push, split]);
 
+  const { status: voiceKeyboardStatus } = useVoiceKeyboardStatus();
+  const openVoiceKeyboardSettings = useCallback(() => {
+    push('/settings/voice-keyboard');
+  }, [push]);
+
   const handheldSupported = isHandheldModeSupported();
   const handheld = useHandheldSettings();
   const openHandheldSettings = useCallback(() => {
@@ -349,6 +360,15 @@ export default function SettingsScreen() {
             testID="settings.voice.row"
             {...categoryRow('voice')}
           />
+          {voiceKeyboardStatus.available ? (
+            <ActionInfoRow
+              accessibilityLabel={t('settings.voiceKeyboard.openAccessibility')}
+              label={t('settings.voiceKeyboard.label')}
+              onPress={openVoiceKeyboardSettings}
+              testID="settings.voiceKeyboard.row"
+              value={formatVoiceKeyboardEntryStatus(voiceKeyboardStatus, t)}
+            />
+          ) : null}
           {handheldSupported ? (
             <ActionInfoRow
               accessibilityLabel={t('settings.handheld.openAccessibility')}
@@ -411,6 +431,8 @@ export default function SettingsScreen() {
             </NativePullDownMenu>
           ) : null}
         </SettingsGroup>
+
+        <NewTaskPermissionSettings />
 
         <PromptRecommendationSettings />
 
@@ -563,7 +585,7 @@ export default function SettingsScreen() {
     const sideEdges = simpleScrollScreenSafeAreaEdges();
     return (
       <SafeAreaView edges={sideEdges ? ['top', ...sideEdges] : undefined} style={styles.safeArea} testID="settings.screen">
-        <Stack.Screen options={{ headerShown: false }} />
+        <Stack.Screen options={HEADER_HIDDEN_OPTIONS} />
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
           <View style={[styles.split, splitTopInset > 0 && { paddingTop: splitTopInset }]}>

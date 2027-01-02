@@ -23,6 +23,7 @@ import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushSta
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import {
@@ -124,6 +125,7 @@ async function createHarness(t) {
         return readDefaultSubscriptionPoolView(providerId, { ...options, readTask: async id => subscriptionTasks.get(id) });
       },
       readPluginEnginePool: readPluginEnginePoolSnapshot,
+      assertWritable: () => { if (queue.isHeldForDesktop()) throwIpcError('PRECONDITION_FAILED', 'Fixture Desktop owns the profile'); },
     }),
   });
 
@@ -243,22 +245,22 @@ test('subscription reads use the Host owner store and write nothing', { timeout:
   assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
 });
 
-test('unsupported subscription actions are typed and zero-write, including while held', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('refused subscription actions are typed and zero-write while held', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
   await seedSubscriptionStore(h.profileDir);
   const before = h.fingerprint();
   h.holdForDesktop();
   assert.equal(h.held(), true);
 
-  for (const request of [
-    { action: 'discover-logins', providerId: 'anthropic' },
-    { action: 'pick-login', providerId: 'anthropic' },
-    { action: 'attach-login', providerId: 'anthropic', receipt: '00000000-0000-0000-0000-000000000000' },
-    { action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true },
-    { action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'fixture-login' },
+  for (const [code, request] of [
+    ['UNSUPPORTED_CAPABILITY', { action: 'discover-logins', providerId: 'anthropic' }],
+    ['UNSUPPORTED_CAPABILITY', { action: 'pick-login', providerId: 'anthropic' }],
+    ['UNSUPPORTED_CAPABILITY', { action: 'attach-login', providerId: 'anthropic', receipt: '00000000-0000-0000-0000-000000000000' }],
+    ['PRECONDITION_FAILED', { action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true }],
+    ['PRECONDITION_FAILED', { action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'fixture-login' }],
   ]) {
     await assert.rejects(h.invokeSubscription(request), error => {
-      assert.equal(error.code, 'UNSUPPORTED_CAPABILITY');
+      assert.equal(error.code, code);
       return true;
     });
   }

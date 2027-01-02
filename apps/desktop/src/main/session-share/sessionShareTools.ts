@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { LiziMcpSessionContext, SessionShareCallbacks } from '@cindy/mcps';
 import { GHOST_HANDOFF_MAX_BYTES_PER_FILE, type GhostHandoffFile } from '../../shared/ghost.js';
 import { readBoundedFileNoFollow, readToLength } from '../utils/readBoundedFile.js';
-import type { SessionShareExportOptions, SessionShareExportOutcome } from './sessionShareExport.js';
+import type { SessionShareExportOptions, SessionShareExportOutcome, SessionShareExportTarget } from './sessionShareExport.js';
 import type { CommitShareImportOptions, CommitShareImportResult, InspectResult } from './sessionShareImport.js';
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
@@ -102,7 +102,7 @@ export function createSessionShareToolCallbacks(ports: {
   inspectShare(filePath: string, approvedBytes?: Buffer): Promise<InspectResult>;
   commitShare(options: CommitShareImportOptions, assertCurrent: () => void): Promise<CommitShareImportResult>;
   cancelDraft(draftId: string): void;
-  chooseExportPath(sessionId: string): Promise<string | null>;
+  chooseExportPath(sessionId: string): Promise<SessionShareExportTarget | null>;
   presetExportDestination(sessionId: string): Promise<{ directory: string; fileName: string } | null>;
   openImportWizard(filePath: string): void;
   handoff(): {
@@ -122,9 +122,9 @@ export function createSessionShareToolCallbacks(ports: {
     const hints: Record<string, string> = {
       HANDOFF_UNAVAILABLE: 'Obtain a new file through the existing authorized handoff flow.',
       HANDOFF_TOO_LARGE: 'The package exceeds the existing 64 MiB handoff limit. Export without media or use the native export UI.',
-      SHARE_CONFLICT: 'The package conflicts with an existing task. Replace it only when the owner intends to overwrite.',
+      SHARE_CONFLICT: 'The package conflicts with an existing task. Replace it only when the task owner intends to overwrite.',
       PERMISSION_DENIED: 'The caller or account changed. Check the current task state before retrying.',
-      EXPORT_DIRECTORY_UNAVAILABLE: 'The export folder set in Settings → Storage could not be written. Ask the owner to check or change it there.',
+      EXPORT_DIRECTORY_UNAVAILABLE: 'The export folder set in Settings → Storage could not be written. Ask the user to check or change it there.',
     };
     return { ok: false as const, errorCode, message: hints[errorCode] ?? `Native task transfer failed (${errorCode}). Check the source and current task state before retrying.` };
   };
@@ -139,7 +139,7 @@ export function createSessionShareToolCallbacks(ports: {
         const scope = await ports.capture(context);
         scope.assertCurrent();
         if (context.remoteHostId || params.sessionId.includes('::')) throw new Error('UNSUPPORTED_CAPABILITY');
-        let targetPath: string | null;
+        let target: Pick<SessionShareExportOptions, 'targetPath' | 'targetIdentity'> | null;
         const preset = scope.pluginId ? null : await ports.presetExportDestination(params.sessionId);
         scope.assertCurrent();
         if (preset && !sameRealPathExactCase(await fs.realpath(preset.directory).catch(() => ''), preset.directory)) {
@@ -147,11 +147,12 @@ export function createSessionShareToolCallbacks(ports: {
         }
         if (scope.pluginId || preset) {
           temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-export-')));
-          targetPath = path.join(temporary, 'task.cshare');
-        } else targetPath = await ports.chooseExportPath(params.sessionId);
+          target = { targetPath: path.join(temporary, 'task.cshare') };
+        } else target = await ports.chooseExportPath(params.sessionId);
         scope.assertCurrent();
-        if (!targetPath) return { ok: true, scope: 'local', status: 'canceled' };
-        const result = await ports.exportShare({ sessionId: params.sessionId, targetPath, excludeMedia: params.excludeMedia });
+        if (!target) return { ok: true, scope: 'local', status: 'canceled' };
+        const { targetPath } = target;
+        const result = await ports.exportShare({ sessionId: params.sessionId, ...target, excludeMedia: params.excludeMedia });
         scope.assertCurrent();
         if (result.status === 'oversize') return { ok: true, scope: 'local', status: 'oversize',
           total_bytes: result.totalBytes, media_bytes: result.mediaBytes, limit_bytes: result.limitBytes };

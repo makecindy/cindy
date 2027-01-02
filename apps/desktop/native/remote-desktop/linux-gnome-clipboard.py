@@ -191,6 +191,7 @@ class GnomeClipboardSession:
         self.epoch = str(secrets.randbelow(900_000_000_000) + 100_000_000_000)
         self.generation = 1
         self.owner_events = 0
+        self.transfers = 0
         self.active_writes = {}
 
     def version_token(self):
@@ -271,6 +272,8 @@ class GnomeClipboardSession:
                     finished.append((serial, fd, False))
         for serial, fd, ok in finished:
             self.active_writes.pop(serial, None)
+            if ok:
+                self.transfers += 1
             try:
                 os.close(fd)
             except OSError:
@@ -444,11 +447,88 @@ class GnomeClipboardSession:
             raise ClipboardError("DESKTOP_CLIPBOARD_WRITE_FAILED")
         if self.generation == before_generation:
             self.generation += 1
-        self.pump(0.03)
+        self.drain_eager_reads()
         self.assert_unlocked()
         if not self.session_is_owner:
             raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
-        return {"ok": True, "version": self.version_token()}
+        return {
+            "ok": True,
+            "version": self.version_token(),
+            "transfers": self.transfers,
+        }
+
+    def drain_eager_reads(self):
+        seen = self.transfers
+        quiet_since = time.monotonic()
+        limit = quiet_since + 0.15
+        while not self.closed and self.session_is_owner:
+            now = time.monotonic()
+            if now >= limit:
+                break
+            self.backend.pump_events()
+            self.step_writes()
+            if self.transfers != seen:
+                seen = self.transfers
+                quiet_since = time.monotonic()
+                continue
+            if not self.active_writes and (now - quiet_since) >= 0.03:
+                break
+            self.pump(min(0.01, max(0.0, limit - now)))
+
+    def handle_transfers(self):
+        self.assert_unlocked()
+        if not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        before = self.transfers
+        self.backend.pump_events()
+        self.step_writes()
+        if self.transfers != before or self.active_writes:
+            self.drain_eager_reads()
+        self.assert_unlocked()
+        if not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        return {"transfers": self.transfers}
+
+    def handle_wait_transfer(self, after, timeout_ms):
+        if (
+            isinstance(after, bool)
+            or not isinstance(after, int)
+            or after < 0
+            or isinstance(timeout_ms, bool)
+            or not isinstance(timeout_ms, int)
+            or timeout_ms < 0
+            or timeout_ms > 5000
+        ):
+            raise ClipboardError("DESKTOP_CLIPBOARD_UNAVAILABLE")
+        self.assert_unlocked()
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        while not self.closed and self.session_is_owner and self.transfers <= after:
+            self.backend.pump_events()
+            self.step_writes()
+            if self.transfers > after:
+                break
+            left = deadline - time.monotonic()
+            if left <= 0 and not self.active_writes:
+                break
+            self.pump(min(left, 0.01) if left > 0 else 0.01)
+        self.assert_unlocked()
+        if self.transfers <= after and not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        return {"transferred": self.transfers > after, "transfers": self.transfers}
+
+    def handle_clear(self, version):
+        self.assert_unlocked()
+        if version != self.version_token() or not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        if not self.backend.unset_selection():
+            raise ClipboardError("DESKTOP_CLIPBOARD_WRITE_FAILED")
+        deadline = time.monotonic() + 0.5
+        while self.session_is_owner and time.monotonic() < deadline and not self.closed:
+            self.pump(0.01)
+        self.assert_unlocked()
+        if self.session_is_owner or self.owner_types:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        return {"version": self.version_token()}
 
     def handle_request(self, payload):
         req_id = payload.get("id")
@@ -460,6 +540,14 @@ class GnomeClipboardSession:
                 result = self.handle_read()
             elif op == "write":
                 result = self.handle_write(payload.get("content"))
+            elif op == "transfers":
+                result = self.handle_transfers()
+            elif op == "waitTransfer":
+                result = self.handle_wait_transfer(
+                    payload.get("after"), payload.get("timeoutMs")
+                )
+            elif op == "clear":
+                result = self.handle_clear(payload.get("version"))
             else:
                 raise ClipboardError("DESKTOP_CLIPBOARD_UNAVAILABLE")
             return {"id": req_id, **result}
@@ -594,13 +682,19 @@ class GioMutterBackend:
         )
 
     def set_selection(self, mime_types):
+        return self._set_selection({"mime-types": self.GLib.Variant("as", mime_types)})
+
+    def unset_selection(self):
+        return self._set_selection({})
+
+    def _set_selection(self, options):
         try:
             self._call(
                 RD_NAME,
                 self.session_path,
                 RD_SESSION,
                 "SetSelection",
-                self.GLib.Variant("(a{sv})", ({"mime-types": self.GLib.Variant("as", mime_types)},)),
+                self.GLib.Variant("(a{sv})", (options,)),
                 None,
             )
             return True

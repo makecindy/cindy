@@ -107,6 +107,11 @@ afterEach(async () => {
   sdk.create.mockClear();
 });
 
+it('exposes Feishu card setup identity for legacy credentials without a service key', async () => {
+  const im = await connect(makeHost(''), { shouldAnnounceLifecycle: () => false });
+  expect(im.getCardSetupApp()).toEqual({ appId: 'cli_shared_bot', service: 'feishu' });
+});
+
 describe('Feishu automatic replies', () => {
   it.each([[true, true], [true, false], [false, true], [false, false]])(
     'keeps reactions=%s independent of progressCard=%s',

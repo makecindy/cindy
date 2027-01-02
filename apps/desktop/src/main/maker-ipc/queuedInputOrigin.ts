@@ -217,6 +217,25 @@ export function queuedDeviceInputOrigin(item: AgentInputQueuedMessage): DeviceIn
   return item.localRendererInput === true ? 'local' : 'unknown';
 }
 
+export const QUEUED_EXECUTION_SOURCE = Symbol('queued-execution-source');
+export interface QueuedExecutionSource {
+  readonly originKind?: string;
+  readonly autoResume: boolean;
+  readonly sourcePlugin: boolean;
+  readonly forwardedRequest: boolean;
+}
+
+export function queuedExecutionSource(item: AgentInputQueuedMessage): QueuedExecutionSource {
+  return {
+    originKind: item.origin?.kind,
+    autoResume: item.autoResume === true,
+    sourcePlugin: Boolean(item.sourcePlugin),
+    forwardedRequest: item.autoReviewUserText
+      ? typeof item.autoReviewUserText === 'object'
+      : item.origin?.kind === 'session',
+  };
+}
+
 export function stampTrustedDeviceLinkQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,

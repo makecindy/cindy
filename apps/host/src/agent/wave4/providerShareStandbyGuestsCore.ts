@@ -84,7 +84,7 @@ function validated(data: Preparation, peer: ReturnType<typeof guest>, owner: str
 }
 
 export function createStandbyGuestsCore(scope: StandbyGuestsScope, live: () => StandbyGuestsScope | null,
-  leases: () => StandbyLeases, now: () => number) {
+  leases: () => StandbyLeases, now: () => number, mono: () => number = now) {
   const { owner, device, endpoint, signal } = scope;
   const backoff = createStandbySyncBackoff({ now, maxEntries: STANDBY_PREPARE_BACKOFF_MAX_ENTRIES });
   const flights = new Map<string, Promise<void>>();
@@ -173,7 +173,9 @@ export function createStandbyGuestsCore(scope: StandbyGuestsScope, live: () => S
         throw error;
       }
       stable();
-      const { joinedAt, jobs } = validated(response, parsed, ownerDeviceId, device, now());
+      const receivedWall = now();
+      const receivedMono = mono();
+      const { joinedAt, jobs } = validated(response, parsed, ownerDeviceId, device, receivedWall);
       const cleanup = member && (member.pendingCleanup || member.joinedAt !== joinedAt);
       if (cleanup) {
         await save({ joinedAt: joinedAt ?? member.joinedAt, pendingCleanup: true });
@@ -196,8 +198,10 @@ export function createStandbyGuestsCore(scope: StandbyGuestsScope, live: () => S
         const prior = previous.find(item => item.sessionId === id);
         requireValue(!row || (row.availability && row.nonce === prior?.nonce && row.generation === job.approval.generation));
         requireValue(row || !prior || cleanup || (prior.availability && prior.generation !== job.approval.generation));
-        requireValue(job.approval.expiresAt > now());
-        await port.applyAvailability(ownerDeviceId, job.request, job.approval, bound);
+        const wall = now();
+        const left = Math.min(job.approval.expiresAt - wall, receivedMono + job.approval.expiresAt - receivedWall - mono());
+        requireValue(Math.floor(left) > 0);
+        await port.applyAvailability(ownerDeviceId, job.request, { ...job.approval, expiresAt: wall + Math.floor(left) }, bound);
         stable();
       }
       backoff.success(key);
@@ -212,6 +216,7 @@ export function createStandbyGuestsCore(scope: StandbyGuestsScope, live: () => S
     assertLive(guard);
     const active = new Set(leases().leases().filter(row => row.availability).map(row => row.peer));
     const pending = new Set<string>();
+    let incomplete = false;
     let failure: { error: unknown } | undefined;
     try {
       for (const peer of scope.pending()) if (!active.has(peer)) pending.add(peer);
@@ -221,12 +226,14 @@ export function createStandbyGuestsCore(scope: StandbyGuestsScope, live: () => S
       catch (error) {
         assertLive(guard);
         if (error instanceof ProviderShareScopeChangedError) throw error;
+        incomplete = true;
       }
     };
     for (const peer of active) await sync(peer, 'live');
     assertLive(guard);
     if (failure) throw failure.error;
     for (const peer of pending) await sync(peer, 'cleanup');
+    return !incomplete;
   }
 
   async function send(task: Readonly<Task>, guard: Guard, action: 'accept' | 'complete', executionId?: string) {

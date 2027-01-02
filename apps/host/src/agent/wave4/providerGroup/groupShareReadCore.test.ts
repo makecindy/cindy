@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ProviderShareReceived } from '@cindy/device-link';
-import type { HostShareDirectory, ShareGuestAccess } from '../../provider-share-directory.js';
+import type { HostShareDirectory, ShareGuestAccess, ShareReadGuard } from '../../provider-share-directory.js';
 import { createGroupShareRead, type GroupShareReadGuest } from './groupShareReadCore.js';
 import { isRemoteShareLinkCreate, refuseApprovalWatch, refuseUntilShareCutover } from './groupCutoverGuardCore.js';
 
@@ -145,7 +145,7 @@ test('creating a share link on another computer is refused before any request le
   assert.throws(() => refuseApprovalWatch(), /UNSUPPORTED_CAPABILITY/);
 });
 
-test('borrowed mode never calls open, start or stop, cleans up only its own listeners, and fails closed on retired handles including in-flight catalog reads', async () => {
+test('borrowed mode never calls open, start or stop, cleans up only its own listeners, and fails closed on retired handles including reads in flight', async () => {
   const guestListeners = new Set<(changed: boolean) => void>();
   const runtimeListeners = new Set<() => void>();
   const state = {
@@ -156,7 +156,7 @@ test('borrowed mode never calls open, start or stop, cleans up only its own list
     stops: 0,
     refreshes: [] as string[],
     rows: [row('s1')],
-    releaseCatalog: null as null | (() => void),
+    releases: [] as Array<() => void>,
   };
   const guest: GroupShareReadGuest = {
     start() { state.starts++; },
@@ -174,7 +174,13 @@ test('borrowed mode never calls open, start or stop, cleans up only its own list
       refresh: async reason => { state.refreshes.push(reason); },
     },
   };
-  const directory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'> = {
+  async function heldRead(shareId: string, guard: ShareReadGuard) {
+    guard.assertCurrent();
+    guard.captured?.(directory.captureShareGuestAccess(shareId));
+    await new Promise<void>(resolve => { state.releases.push(resolve); });
+    return { ok: true as const, result: { providers: [] } };
+  }
+  const directory: HostShareDirectory = {
     captureShareGuestAccess(shareId: string): ShareGuestAccess {
       return {
         shareId,
@@ -186,12 +192,8 @@ test('borrowed mode never calls open, start or stop, cleans up only its own list
         assertCurrent() {},
       };
     },
-    async readCatalog(shareId, _args, guard) {
-      guard.assertCurrent();
-      guard.captured?.(directory.captureShareGuestAccess(shareId));
-      await new Promise<void>(resolve => { state.releaseCatalog = resolve; });
-      return { ok: true, result: { providers: [] } };
-    },
+    readCatalog: (shareId, _args, guard) => heldRead(shareId, guard),
+    readModelSource: (shareId, _channel, _args, guard) => heldRead(shareId, guard),
   };
   const openView = () => createGroupShareRead({
     scopeKey: () => state.key,
@@ -220,16 +222,20 @@ test('borrowed mode never calls open, start or stop, cleans up only its own list
   assert.deepEqual([state.opens, state.starts, state.stops], [0, 0, 0]);
 
   const shares1 = view1.ports.receivedShares()!;
-  const dir1 = view1.ports.shareDirectory()!;
-  assert.equal(view1.directory(), dir1);
-  let capturedFromCatalog: ShareGuestAccess | null = null;
-  const inFlight = dir1.readCatalog('s1', [{ capabilities: ['provider-group'] }], {
+  const dir1 = view1.directory()!;
+  assert.equal(view1.ports.shareDirectory(), dir1);
+  const captured: ShareGuestAccess[] = [];
+  const guard: ShareReadGuard = {
     signal: new AbortController().signal,
     assertCurrent: () => {},
-    captured(access) { capturedFromCatalog = access; },
-  });
+    captured(access) { captured.push(access); },
+  };
+  const inFlight = [
+    dir1.readCatalog('s1', [{ capabilities: ['provider-group'] }], guard),
+    dir1.readModelSource('s1', 'maker:get-capabilities', ['codex'], guard),
+  ];
   await settle();
-  assert.ok(capturedFromCatalog);
+  assert.equal(captured.length, 2);
   view1Events = 0;
   view2Events = 0;
 
@@ -237,9 +243,9 @@ test('borrowed mode never calls open, start or stop, cleans up only its own list
   assert.equal(state.stops, 0, 'closing view1 never stops the borrowed guest');
   assert.equal(guestListeners.size, 1, 'closing view1 removes only its own guest listener');
   assert.equal(runtimeListeners.size, 1, 'closing view1 removes only its own lifecycle listener');
-  assert.throws(() => capturedFromCatalog!.assertCurrent(), /PRECONDITION_FAILED/);
-  state.releaseCatalog?.();
-  await assert.rejects(() => inFlight, /PRECONDITION_FAILED/, 'in-flight catalog read settling after close fails closed');
+  for (const access of captured) assert.throws(() => access.assertCurrent(), /PRECONDITION_FAILED/);
+  for (const release of state.releases) release();
+  for (const read of inFlight) await assert.rejects(read, /PRECONDITION_FAILED/, 'a read in flight settling after close fails closed');
 
   assert.deepEqual(shares1.list(), []);
   assert.equal(Number.isNaN(shares1.accessEpoch('s1')), true);

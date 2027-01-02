@@ -182,6 +182,7 @@ export function clearWritableDirectoryPickerGrantsForTesting(): void {
 export const DOCUMENT_LIFETIME_CONTROL = 'internal:document-lifetime';
 export const DOCUMENT_LIFETIME_MS = 120_000;
 export const PICKER_GRANT_TTL_MS = GRANT_TTL_MS;
+export const CROSS_PROCESS_CLOCK_SKEW_MS = 2_000;
 export const requiresDocumentConnection = (channel: string) => HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(channel);
 export const requiresDocumentLifetime = (channel: string) => HOST_IPC_DOCUMENT_POLICY.requiresDocumentLifetime(channel);
 

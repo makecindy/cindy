@@ -107,7 +107,7 @@ describe('AppShortcutStore', () => {
   it.each(['win32', 'darwin'])('preserves a saved main-window binding across restart and reset on %s', (platform) => {
     const id = 'show-main-window';
     const custom = combo('F17');
-    const platformDefault = combo('KeyC', { alt: true, ctrl: platform === 'win32', meta: platform === 'darwin' });
+    const defaults = platform === 'win32' ? [combo('KeyC', { alt: true, ctrl: true })] : [];
     fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: { [id]: custom } }));
     const store = makeStore(platform);
     expect(store.getEffectiveCombos(id)).toEqual([custom]);
@@ -115,7 +115,22 @@ describe('AppShortcutStore', () => {
     const reopened = makeStore(platform);
     expect(reopened.getEffectiveCombos(id)).toEqual([]);
     expect(reopened.clearOverride(id)).toBeNull();
-    expect(makeStore(platform).getEffectiveCombos(id)).toEqual([platformDefault]);
+    expect(makeStore(platform).getEffectiveCombos(id)).toEqual(defaults);
+  });
+
+  it('leaves the macOS inspector shortcut free on upgrade unless it was explicitly saved', () => {
+    const id = 'show-main-window';
+    const inspector = combo('KeyC', { alt: true, meta: true });
+    const other = { 'region-screenshot': combo('F18') };
+    fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: other }));
+    const store = makeStore('darwin');
+    expect(store.getEffectiveCombos(id)).toEqual([]);
+    expect(store.setOverride(id, inspector)).toBeNull();
+    const reopened = makeStore('darwin');
+    expect(reopened.getEffectiveCombos(id)).toEqual([inspector]);
+    expect(reopened.clearOverride(id)).toBeNull();
+    expect(makeStore('darwin').getEffectiveCombos(id)).toEqual([]);
+    expect(makeStore('darwin').getOverrides()).toEqual(other);
   });
 
   it('reloads both Windows Buddy keys and rejects another action taking either binding', () => {
