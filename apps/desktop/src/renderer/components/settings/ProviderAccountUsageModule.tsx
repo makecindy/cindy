@@ -19,6 +19,8 @@ import {
   isBailianPersonalProviderView,
   isQianfanPersonalProviderView,
   isBailianCodingProviderView,
+  isOpenDesignUsageProvider,
+  OPEN_DESIGN_CONSOLE_USAGE_URL,
 } from '../../lib/providerAccountUsageView';
 import { isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
@@ -130,7 +132,31 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
   }
   const dashboardAgent = PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => card && selectUsageCard(provider, !reader, canConnectQianfan, agent) === card);
   const dashboardUrl = usage.result?.dashboardUrl ?? (dashboardAgent ? getProviderAccountUsageDashboardUrlView(provider, dashboardAgent) : undefined);
-  if (!card) return null;
+  if (!card) {
+    if (isOpenDesignUsageProvider(provider)) {
+      return (
+        <div
+          data-testid="provider-usage-module"
+          data-slot="provider-account-usage"
+          className="border-t px-1 py-2"
+          style={{ borderColor: 'var(--settings-theme-card-border)' }}
+        >
+          <div className="px-1 py-1">
+            <Button
+              data-settings-search-action="Open the Open Design console usage page"
+              variant="secondary"
+              tone="quiet"
+              size="sm"
+              onClick={() => void pageApi.openExternal(OPEN_DESIGN_CONSOLE_USAGE_URL)}
+            >
+              {t('providerAccountUsage.openDesign.usage')}
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
   if ((minimax || vercel) && usage.result?.status === 'unsupported') return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
   const balanceFetchedAt = snapshot && (snapshot.kind === 'deepseek-balance' || snapshot.kind === 'vercel-gateway-credits') ? new Date(snapshot.fetchedAt) : null;

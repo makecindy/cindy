@@ -81,3 +81,19 @@ export function isBailianCodingProviderView(provider: ProviderView | undefined |
 export function isMimoTokenPlanProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
   return isMimoTokenPlanUsageProviderView(provider, agent);
 }
+
+export const OPEN_DESIGN_CONSOLE_USAGE_URL = 'https://open-design.ai/cloud/dashboard';
+
+export function isOpenDesignUsageProvider(provider: ProviderView | undefined | null): boolean {
+  if (!provider) return false;
+  if (provider.id === 'open-design') return true;
+  return Object.values(provider.routing ?? {}).some((route) => {
+    if (!route) return false;
+    if (route.catalogPresetId === 'open-design') return true;
+    try {
+      return new URL(route.upstream).hostname.endsWith('open-design.ai');
+    } catch {
+      return false;
+    }
+  });
+}
