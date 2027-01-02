@@ -5,10 +5,12 @@ import path from 'node:path';
 import { readImRuntimePorts } from './runtimePorts.js';
 import { sniffMediaMime } from '../../cindy-media/sniffMediaMime';
 import {
+  isUnsafeLocalTaskImagePath,
   localTaskImagePath,
   taskImageReferences,
   rewriteTaskImageReferences,
 } from '../../cindy-media/taskImageMarkdown';
+import { resolveRealpathWithPercentFallback } from '../../percentEncodedPathCore.js';
 
 type TaskImageReferenceLike = ReturnType<typeof taskImageReferences>[number];
 
@@ -19,7 +21,7 @@ interface LocalMarkdownImageDeps {
   realpath(value: string): Promise<string>;
   stat(value: string): Promise<{ isFile(): boolean; size: number }>;
   readFile(value: string): Promise<Uint8Array>;
-  materialize(sessionId: string, text: string): Promise<string>;
+  materialize(sessionId: string, text: string, options?: { skipUrls?: ReadonlySet<string> }): Promise<string>;
   resolveMediaUrl(url: string): { absPath: string };
 }
 
@@ -27,7 +29,7 @@ const defaultDeps: LocalMarkdownImageDeps = {
   realpath: (value) => fs.realpath(value),
   stat: (value) => fs.stat(value),
   readFile: (value) => fs.readFile(value),
-  materialize: (sessionId, text) => readImRuntimePorts().materializeTaskImageText(sessionId, text),
+  materialize: (sessionId, text, options) => readImRuntimePorts().materializeTaskImageText(sessionId, text, options),
   resolveMediaUrl: (url) => ({ absPath: readImRuntimePorts().resolveImageUrl(url) }),
 };
 
@@ -56,13 +58,57 @@ export async function materializeLocalMarkdownImages(
     maxImageBytes?: number;
     existingAbsPaths?: string[];
     separateUnsentCount?: boolean;
+    skipAbsPath?: (absPath: string, sourceUrl: string) => boolean;
   },
   deps: LocalMarkdownImageDeps = defaultDeps,
 ): Promise<MaterializedLocalMarkdownImages> {
-  const sourceText = await deps.materialize(params.sessionId, params.text);
+  const skippedBeforeMaterialize = new Set<string>();
+  if (params.skipAbsPath) {
+    for (const match of taskImageReferences(params.text)) {
+      const rawTarget = match.url;
+      const local = localTaskImagePath(rawTarget);
+      if (local) {
+        let skipped = params.skipAbsPath(local, rawTarget);
+        if (!skipped && !isUnsafeLocalTaskImagePath(local)) {
+          const resolved = await resolveRealpathWithPercentFallback(local, {
+            validateFallback: (candidate) => !isUnsafeLocalTaskImagePath(candidate),
+            realpathFn: deps.realpath,
+          });
+          if (resolved.ok) {
+            skipped =
+              params.skipAbsPath(resolved.absPath, rawTarget) ||
+              params.skipAbsPath(resolved.realPath, rawTarget);
+          }
+        }
+        if (skipped) skippedBeforeMaterialize.add(rawTarget);
+        continue;
+      }
+      if (isManagedImageTarget(rawTarget)) {
+        if (params.skipAbsPath(rawTarget, rawTarget)) {
+          skippedBeforeMaterialize.add(rawTarget);
+          continue;
+        }
+        try {
+          const { absPath } = deps.resolveMediaUrl(rawTarget);
+          if (params.skipAbsPath(absPath, rawTarget)) {
+            skippedBeforeMaterialize.add(rawTarget);
+            continue;
+          }
+          const sourceReal = await deps.realpath(absPath);
+          if (params.skipAbsPath(sourceReal, rawTarget)) {
+            skippedBeforeMaterialize.add(rawTarget);
+          }
+        } catch {
+        }
+      }
+    }
+  }
+  const sourceText = skippedBeforeMaterialize.size > 0
+    ? await deps.materialize(params.sessionId, params.text, { skipUrls: skippedBeforeMaterialize })
+    : await deps.materialize(params.sessionId, params.text);
   const matches = taskImageReferences(sourceText);
   if (matches.length === 0) {
-    return { absPaths: [], text: params.text, ...(params.separateUnsentCount ? { unsentImages: 0 } : {}) };
+    return { absPaths: [], text: sourceText, ...(params.separateUnsentCount ? { unsentImages: 0 } : {}) };
   }
 
   const maxImages = Math.max(0, params.maxImages ?? DEFAULT_MAX_IMAGES);
@@ -90,13 +136,26 @@ export async function materializeLocalMarkdownImages(
     const local = localTaskImagePath(rawTarget);
     if (!managed && !local) continue;
     replacements.set(rawTarget, rawTarget);
+    if (skippedBeforeMaterialize.has(rawTarget)) continue;
     failedImages.set(rawTarget, local ? imageKey(local) : rawTarget);
     if (local) continue;
 
+    if (params.skipAbsPath?.(rawTarget, rawTarget)) {
+      failedImages.delete(rawTarget);
+      continue;
+    }
     try {
       const { absPath } = deps.resolveMediaUrl(rawTarget);
+      if (params.skipAbsPath?.(absPath, rawTarget)) {
+        failedImages.delete(rawTarget);
+        continue;
+      }
       failedImages.set(rawTarget, imageKey(absPath));
       const sourceReal = await deps.realpath(absPath);
+      if (params.skipAbsPath?.(sourceReal, rawTarget)) {
+        failedImages.delete(rawTarget);
+        continue;
+      }
       const dedupeKey = pathKey(sourceReal);
       failedImages.set(rawTarget, dedupeKey);
       const existing = materializedByRealPath.get(dedupeKey);
