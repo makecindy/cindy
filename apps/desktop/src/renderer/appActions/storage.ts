@@ -9,9 +9,8 @@ import { awaitSlimmingRestart, isSlimmingSpaceInsufficient } from '@/lib/databas
 import { cleanableMediaBytes, cleanScannedMedia, isLocalProtectionUnavailable, scanMediaStorage } from '@/lib/mediaStorageCleanup';
 import { cleanSafeWorktrees, recoverRemoteWorktree } from '@/lib/worktreeStorageActions';
 import { readWorktreeOverview } from '@/lib/worktreeStorageReads';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, electron as api, requireApplied, unavailable } from './error';
 
-const api = () => window.electronAPI;
 const MAX_WORKTREE_PAGES = 50;
 
 function sameOwner(): () => boolean {

@@ -8,10 +8,9 @@ import { isDataOwnerGenerationCurrent, getDataOwnerGeneration, type DataOwnerGen
 import { i18n } from '@/i18n';
 import { toast } from '@/lib/toast';
 import { hostProfileHoldI18nKey, mapIpcErrorToI18nKey } from '@/utils/ipcError';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, electron as api, requireApplied, unavailable } from './error';
 
 const LEAVE_DELAY_MS = 3_000;
-const api = () => window.electronAPI;
 
 function signedIn(): AccountActions {
   const account = getAccountActions();

@@ -20,34 +20,44 @@ import type { ProviderShareMemberTokenLimit, ProviderShareMemberTokenLimitView }
 import { normalizeProviderShareMemberNote, providerShareMemberName } from '../../shared/providerShareMemberNote';
 import type { ProviderShareCustodyView } from '../../shared/providerShareCustody';
 import type { RemoteAgentLimits } from '../../shared/remoteAgentLimits';
-import { disconnectProvider, supportsBuiltinConnectionManagement } from '@/components/settings/providerDisconnect';
+import { disconnectProvider as rawDisconnectProvider, supportsBuiltinConnectionManagement } from '@/components/settings/providerDisconnect';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { refreshModelGroups, saveModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { refreshModelGroups, saveModelGroups as rawSaveModelGroups } from '@/features/model-groups/modelGroupsClient';
 import {
   patchModelRouteCandidate, patchSourceRouteSources, setModelRouteReserve, setSourceRouteReserve,
 } from '@/features/model-groups/routeSettingsPatch';
-import { providerShareManagementCommand } from '@/features/provider-group/providerManagement';
-import { decideProviderShareRequest } from '@/features/provider-share/decideProviderShareRequest';
+import { providerShareManagementCommand as rawProviderShareManagementCommand } from '@/features/provider-group/providerManagement';
+import { decideProviderShareRequest as rawDecideProviderShareRequest } from '@/features/provider-share/decideProviderShareRequest';
 import { providerShareAgentDeviceId, providerShareGate } from '@/features/provider-share/providerShareFormat';
 import { refreshProviderShareReceived } from '@/features/provider-share/providerShareStore';
-import { loadReceivedShareNote, saveReceivedShareNote } from '@/features/provider-share/receivedShareNotes';
-import { clearSavedApiKey } from '@/hooks/useApiKey';
+import { loadReceivedShareNote, saveReceivedShareNote as rawSaveReceivedShareNote } from '@/features/provider-share/receivedShareNotes';
+import { clearSavedApiKey as rawClearSavedApiKey } from '@/hooks/useApiKey';
 import { toControllableDevices } from '@/hooks/useControllableDevices';
 import { prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
-import { connectLocalOllama, stopOllamaDownload } from '@/lib/localOllama';
+import { connectLocalOllama as rawConnectLocalOllama, stopOllamaDownload } from '@/lib/localOllama';
 import { runLocationCandidates } from '@/lib/providerRunLocation';
-import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
-import { editModelEngineOverrides } from '@/state/modelEnginePrefs';
-import { setProviderModelThinking } from '@/state/providerModelMemory';
+import { retryProviderShareCatalog as rawRetryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
+import { editModelEngineOverrides as rawEditModelEngineOverrides } from '@/state/modelEnginePrefs';
+import { setProviderModelThinking as rawSetProviderModelThinking } from '@/state/providerModelMemory';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, pinAccount, requireApplied, unavailable } from './error';
+import { AppActionError, electron as api, guarded, pinAccount, requireApplied, unavailable } from './error';
+
+const saveModelGroups = guarded(rawSaveModelGroups);
+const providerShareManagementCommand = guarded(rawProviderShareManagementCommand);
+const clearSavedApiKey = guarded(rawClearSavedApiKey);
+const editModelEngineOverrides = guarded(rawEditModelEngineOverrides);
+const disconnectProvider = guarded(rawDisconnectProvider);
+const decideProviderShareRequest = guarded(rawDecideProviderShareRequest);
+const saveReceivedShareNote = guarded(rawSaveReceivedShareNote);
+const setProviderModelThinking = guarded(rawSetProviderModelThinking);
+const connectLocalOllama = guarded(rawConnectLocalOllama);
+const retryProviderShareCatalog = guarded(rawRetryProviderShareCatalog);
 
 const START_WAIT_MS = 2_500;
 
 let localImports = new Map<string, LocalProviderImportItem>();
 
-const api = () => window.electronAPI;
-const maker = () => window.electronAPI.maker;
+const maker = () => api().maker;
 
 async function discardLocalImports(): Promise<void> {
   const ids = [...localImports.keys()];

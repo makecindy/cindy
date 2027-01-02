@@ -25,9 +25,8 @@ import {
   setRemoteConnectionV2Enabled,
 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, electron as api, requireApplied, unavailable } from './error';
 
-const api = () => window.electronAPI;
 const link = () => api().deviceLink;
 
 async function readRemoteControl() {

@@ -1,7 +1,7 @@
 import { APP_ACTIONS } from '../../shared/appActions';
 import { i18n } from '@/i18n';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
-import { AppActionError, isSignedIn } from './error';
+import { AppActionError, isSignedIn, trackRun } from './error';
 import { desktopHandlers } from './desktop';
 import { mediaHandlers } from './media';
 import { storageHandlers } from './storage';
@@ -50,6 +50,7 @@ export async function runAppAction(request: { id: string; args: unknown } | unde
   const handler = request && Object.hasOwn(appActionHandlers, request.id) ? appActionHandlers[request.id] : undefined;
   const parsed = definition?.input.safeParse(request?.args);
   if (!definition || !handler || !parsed?.success) return { ok: false as const, code: 'ACTION_UNAVAILABLE' };
+  const release = trackRun();
   try {
     const result = plain(await handler(parsed.data));
     return { ok: true as const, ...(result === undefined ? {} : { result }) };
@@ -60,5 +61,7 @@ export async function runAppAction(request: { id: string; args: unknown } | unde
     if (ipc.code === 'PERMISSION_DENIED' && !isSignedIn()) return { ok: false as const, code: 'AUTH_REQUIRED', message: '请先登录 Cindy。' };
     const key = mapIpcErrorToI18nKey(error);
     return { ok: false as const, code: ipc.code, ...(i18n.exists(key) ? { message: i18n.t(key).slice(0, 1000) } : {}) };
+  } finally {
+    release();
   }
 }

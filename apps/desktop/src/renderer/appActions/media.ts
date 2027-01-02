@@ -21,9 +21,8 @@ import { saveLspMode } from '@/lib/lspModeStore';
 import { saveSilentEncryptedRetry } from '@/lib/silentEncryptedRetryStore';
 import { readUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
 import { voiceModelNeedsDownload } from '@/lib/voiceModels';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, electron as api, requireApplied, unavailable } from './error';
 
-const api = () => window.electronAPI;
 const same = (left: string, right: string) => left.trim().toLowerCase() === right.trim().toLowerCase();
 
 function matches(patch: object, saved: object): boolean {

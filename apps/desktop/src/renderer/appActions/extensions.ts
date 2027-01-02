@@ -35,13 +35,12 @@ import {
 } from '@/lib/discordChannelAccess';
 import { unbindFeishuBot } from '@/lib/feishuBotUnbind';
 import { requestMcpServerEdit } from '@/lib/mcpEditRequest';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, electron as api, requireApplied, unavailable } from './error';
 
 type Args<Id extends keyof typeof extensionsActions> = AppActionArgs<(typeof extensionsActions)[Id]>;
 type RouteInput = NonNullable<Args<'im-defaults.update'>['route']>;
 type PersonalBot = Args<'personal-bots.disconnect'>['channel'];
 
-const api = () => window.electronAPI;
 const missing = (code: string, message: string): never => { throw new AppActionError(code, message); };
 
 function stillSameAccount(): () => boolean {

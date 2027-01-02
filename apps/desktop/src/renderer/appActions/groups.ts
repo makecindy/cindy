@@ -49,12 +49,12 @@ import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, electron, requireApplied, unavailable } from './error';
 
 type GroupUpdate = Extract<ChatGroupAction, { type: 'update' }>;
 type GroupChange = Partial<Omit<GroupUpdate, 'type' | 'expectedRevision'>>;
 
-const maker = () => window.electronAPI.maker;
+const maker = () => electron().maker;
 const server = () => maker().chatServer;
 
 function owner(): string {
