@@ -837,7 +837,16 @@ export function clearCustomMcpTokenState(mcpId: string): void {
     const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
     const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
     const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId));
-    if (scopedKey) customMcpTokenReadOverrides.delete(scopedKey);
+    if (scopedKey) {
+      const override = customMcpTokenReadOverrides.get(scopedKey);
+      if (override) {
+        customMcpTokenReadOverrides.set(scopedKey, {
+          value: override.value,
+          committedValue: override.value,
+          committed: true,
+        });
+      }
+    }
     if (pendingScopedKey) removePendingCustomMcpToken(pendingScopedKey);
     if (backupScopedKey) removePendingCustomMcpToken(backupScopedKey);
   } catch {
@@ -883,7 +892,10 @@ export function resolvePendingCustomMcpTokens(
     if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
     if (!applyCustomMcpTokenPayload(scopedKey, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
     const override = customMcpTokenReadOverrides.get(scopedKey);
-    if (override) override.committed = true;
+    if (override) {
+      override.committed = true;
+      override.committedValue = chosen.action === 'write' ? chosen.token : null;
+    }
     try {
       removePendingCustomMcpToken(pendingScopedKey);
     } catch {

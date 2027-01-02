@@ -362,7 +362,10 @@ export function createHostPluginGateway(options: GatewayOptions) {
       if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       if (!applyCustomMcpTokenPayload(key, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       const override = customMcpTokenReadOverrides.get(key);
-      if (override) override.committed = true;
+      if (override) {
+        override.committed = true;
+        override.committedValue = chosen.action === 'write' ? chosen.token : null;
+      }
       dropPendingRecord(customMcpTokenPendingKey(config.id));
       if (backupExists) dropPendingRecord(customMcpTokenBackupKey(config.id));
     }
@@ -686,7 +689,15 @@ export function createHostPluginGateway(options: GatewayOptions) {
       readCustomMcpToken,
       hasPendingCustomMcpToken: (id: string) => credentialExists(customMcpTokenPendingKey(id)) || credentialExists(customMcpTokenBackupKey(id)),
       clearCustomMcpTokenState: (id: string) => {
-        customMcpTokenReadOverrides.delete(customMcpTokenKey(id));
+        const key = customMcpTokenKey(id);
+        const override = customMcpTokenReadOverrides.get(key);
+        if (override) {
+          customMcpTokenReadOverrides.set(key, {
+            value: override.value,
+            committedValue: override.value,
+            committed: true,
+          });
+        }
         dropPendingRecord(customMcpTokenPendingKey(id));
         dropPendingRecord(customMcpTokenBackupKey(id));
       },
