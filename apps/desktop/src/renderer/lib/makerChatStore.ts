@@ -64,9 +64,11 @@ import {
   HistoryViewController,
   classifyHistoryPrefetchError,
   createHistoryPrefetchNegativeCache,
+  displayedHistorySnapshot,
   extractRemoteHistoryError,
   historyAfter,
   historyDetailRevision,
+  historyLoadedItems,
   historyViewErrorCode,
   isHistoryViewUnavailable,
   mapHistoryViewMessages,
@@ -21763,8 +21765,61 @@ function mirrorSessionFields(
   }
 }
 
+export interface MakerChatMemoryStats {
+  sessions: number;
+  activeSessions: number;
+  historyViews: number;
+  historyItems: number;
+  messages: number;
+  messageChars: number;
+}
+
+export function countHistoryViewSnapshotItems<
+  T extends import('@cindy/maker-shared/message-window').HistoryMessageSource,
+>(
+  snapshot: import('@cindy/maker-shared/message-window').HistoryViewSnapshot<T>,
+): number {
+  let count = 0;
+  const displayed = displayedHistorySnapshot(snapshot);
+  for (const leaf of historyViewLeaves(historyLoadedItems(displayed))) {
+    count += leaf.type === 'messages' ? leaf.messages.length : 1;
+  }
+  for (const detail of displayed.details.values()) {
+    count += detail.messages.length;
+  }
+  return count;
+}
+
+function getMemoryStats(): MakerChatMemoryStats {
+  let messages = 0;
+  let messageChars = 0;
+  for (const state of sessions.values()) {
+    messages += state.messages.length;
+    for (const message of state.messages) {
+      messageChars += _messageCharacters(message);
+    }
+  }
+  let historyViews = 0;
+  let historyItems = 0;
+  for (const entry of remoteHistoryViews.values()) {
+    const view = entry.view;
+    if (!view) continue;
+    historyViews += 1;
+    historyItems += countHistoryViewSnapshotItems(view.getSnapshot());
+  }
+  return {
+    sessions: sessions.size,
+    activeSessions: _activeViewSessions.size,
+    historyViews,
+    historyItems,
+    messages,
+    messageChars,
+  };
+}
+
 export const makerChatStore = {
   isInitialHistoryLoading: (sessionId: string) => _historyFetchInFlight.has(sessionId),
+  getMemoryStats,
   initGlobalListeners,
   subscribe,
   subscribeToMessageRemovals,
