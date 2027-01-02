@@ -64,6 +64,8 @@ export function createProcessMonitorSampler(
   const now = deps.now ?? Date.now;
 
   let cachedSnapshot: OsProcessSnapshot = { rows: [], childrenByParent: new Map() };
+  const sampledExecutions = new Map<number, string>();
+  let snapshotStartedAtMs = Number.NEGATIVE_INFINITY;
   let cachedAtMs = Number.NEGATIVE_INFINITY;
   let scanInFlight: Promise<void> | null = null;
   const prevCpuTimes = new Map<
@@ -98,6 +100,7 @@ export function createProcessMonitorSampler(
 
   function onSnapshotRefreshed(snapshot: OsProcessSnapshot, atMs: number): void {
     cachedSnapshot = snapshot;
+    sampledExecutions.clear();
     cachedAtMs = atMs;
     const alive = new Set<number>();
     for (const row of snapshot.rows) {
@@ -127,11 +130,13 @@ export function createProcessMonitorSampler(
   }
 
   async function refreshSnapshotIfStale(): Promise<void> {
-    if (now() - cachedAtMs < osScanIntervalMs) return;
+    const startedAtMs = now();
+    if (startedAtMs - cachedAtMs < osScanIntervalMs) return;
     if (!scanInFlight) {
       scanInFlight = deps
         .scanOsProcesses()
         .then((snapshot) => {
+          snapshotStartedAtMs = startedAtMs;
           onSnapshotRefreshed(snapshot, now());
         })
         .catch((err) => {
@@ -170,14 +175,21 @@ export function createProcessMonitorSampler(
     for (const row of rows) {
       if (row.ppid !== deps.selfPid) continue;
       const registration = deps.resolveAgentProcessRegistration?.(row.pid, 'sample') ?? null;
-      const localKind = localWindowsAgentKind(row, registration, localProcesses);
+      const sampledInstance = sampledExecutions.get(row.pid);
+      if (sampledInstance && sampledInstance !== registration?.instanceId) continue;
+      const execution = registration?.role === 'task-executor' ? registration : null;
+      if (execution) {
+        if (!execution.sessionId || execution.registeredAtMs == null || execution.registeredAtMs > snapshotStartedAtMs) continue;
+        sampledExecutions.set(row.pid, execution.instanceId);
+      }
+      const localKind = execution ? null : localWindowsAgentKind(row, registration, localProcesses);
       const kind: MonitoredAgentKind | null =
-        localKind ?? deps.classify(row.cmdLineLower) ??
+        execution?.kind ?? localKind ?? deps.classify(row.cmdLineLower) ??
         (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null);
       if (!kind) continue;
       const registrationMatchesKind = registration?.kind === kind;
       const registeredRole = registrationMatchesKind ? registration.role : null;
-      const agentRole = kind === 'codex' ? registeredRole : null;
+      const agentRole = kind === 'codex' && registeredRole !== 'task-executor' ? registeredRole : null;
       let cpuPercent = 0;
       let memoryKb = 0;
       let processCount = 0;

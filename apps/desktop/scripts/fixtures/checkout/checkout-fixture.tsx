@@ -27,6 +27,7 @@ function Page({
         <div
           className={`flex items-center gap-2${switching ? ' justify-end' : ''}`}
           data-testid="checkout-controls-row"
+          data-worktree-default={enabled}
         >
           <Button size="sm" variant="secondary" className="h-[30px]" data-testid="checkout-project">
             1-basic
@@ -111,7 +112,7 @@ void mountPage({
               updated: 3,
             })
           : forbid('worktreeSyncBranch'),
-      worktreeCheckout: async (req: { action: string; branch?: string }) => {
+      worktreeCheckout: async (req: { action: string; branch?: string; strategy?: string }) => {
         if (ctx.case === 'recover-busy' && req.action === 'restore') return new Promise(() => {});
         if (['recover-missing', 'recover-changed'].includes(ctx.case) && req.action === 'restore') {
           saved = false;
@@ -143,7 +144,7 @@ void mountPage({
                   id: 'fixture-receipt',
                   from: 'main',
                   to: current,
-                  strategy: ctx.case === 'stashed' ? 'stash' : 'carry',
+                  strategy: req.strategy,
                   hadChanges: ['carried', 'stashed'].includes(ctx.case),
                   ...(ctx.case === 'fetched' ? { fetchedCommits: 3 } : {}),
                   sessions: ['success', 'saved', 'undone'].includes(ctx.case)

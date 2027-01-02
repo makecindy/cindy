@@ -151,9 +151,9 @@ describe('rewind draft attachment wiring', () => {
 
   it('rewind prefill writes text plus attachments to the composer draft', () => {
     expect(userMessageSrc).toMatch(
-      /buildRewindDraftAttachments\(\{\s*images:\s*draftImages,\s*files\s*\}\)/,
+      /buildRewindDraftAttachments\(\{\s*images:\s*draftImages,\s*files,\s*remoteDeviceId\s*\}\)/,
     );
-    expect(userMessageSrc).toMatch(/startRewindSourceProbe\(images\)[\s\S]{0,80}setRewindOpen\(true\)/);
+    expect(userMessageSrc).toMatch(/startRewindSourceProbe\(images,\s*undefined,\s*remoteDeviceId\)[\s\S]{0,80}setRewindOpen\(true\)/);
     expect(userMessageSrc).toMatch(/probe\.imagesForDraft\(\)/);
     expect(userMessageSrc).not.toMatch(/dropMissingAnnotationSources\([^)]*\)\.then/);
     expect(userMessageSrc).toMatch(

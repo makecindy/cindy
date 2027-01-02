@@ -78,20 +78,28 @@ export interface DispatchOrcaInterAgentMessageParams {
   rawContent: string;
   source: OrcaInterAgentMessageSource;
   senderLabel: string;
+  senderSessionId?: string;
   workerId?: string;
   reportClientId?: string;
   initialTaskClientId?: string;
   senderMessageClientId?: string;
   queueNoticeIfCurrent?: () => boolean;
   autoBridge?: true;
-  followUpEvent?: { agentText: string };
+  followUpEvent?: { agentText: string; preserveTools?: true };
   verifyQueueNotice?: () => Promise<boolean>;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   delivery?: 'queue' | 'steer';
   peerDelivery?: true;
   peerDeliveryMeta?: Omit<
     OrcaPeerDelivery,
-    'peerRole' | 'steerState' | 'steerMessageUuid' | 'steerSessionInstanceId' | 'steerTurnGeneration'
+    | 'peerRole'
+    | 'steerState'
+    | 'deliveryState'
+    | 'reclaimedUnconsumedSteer'
+    | 'reclaimedSteerUuid'
+    | 'steerMessageUuid'
+    | 'steerSessionInstanceId'
+    | 'steerTurnGeneration'
   >;
   silent?: boolean;
   imagePaths?: string[];
@@ -172,6 +180,7 @@ export interface OrcaInterAgentSendToSessionInternalParams {
   onAcceptedRollback?: () => void | Promise<void>;
   onAcceptedCommit?: () => void | Promise<void>;
   origin?: AgentInputQueuedMessage['origin'];
+  orcaPeerDelivery?: OrcaPeerDelivery;
   userMessage?: UserMessage;
 }
 
@@ -195,6 +204,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     rollback: () => void | Promise<void>;
   } | undefined;
   onDirectInputDispatched?: (sessionId: string, interruptedAckAt: number) => void | Promise<void>;
+  onDirectSendSettled?: (sessionId: string) => void;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   createId: () => string;
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
@@ -626,7 +636,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       });
       if (params.followUpEvent) {
         queued.durableDelivery = true;
-        queued.toolsDisabled = true;
+        if (params.followUpEvent.preserveTools !== true) {
+          queued.toolsDisabled = true;
+        }
       } else if (peerCollabActive) {
         queued.orcaPeerDelivery = peerDeliveryPayload();
       } else if (params.source === 'worker' && params.workerId) {
@@ -847,6 +859,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
+          ...(params.peerDelivery === true ? { orcaPeerDelivery: peerDeliveryPayload() } : {}),
           ...(userMessage !== undefined ? { userMessage } : {}),
         });
         if (result.ok) {
@@ -1181,8 +1194,9 @@ async function resolveOrcaWorkerRole<TSessionMeta>(
 
 async function resolveOrcaSenderSessionId<TSessionMeta>(
   deps: OrcaInterAgentDispatcherDeps<TSessionMeta>,
-  params: Pick<DispatchOrcaInterAgentMessageParams, 'source' | 'workerId'>,
+  params: Pick<DispatchOrcaInterAgentMessageParams, 'source' | 'workerId' | 'senderSessionId'>,
 ): Promise<string | undefined> {
+  if (params.senderSessionId?.trim()) return params.senderSessionId.trim();
   if (!params.workerId || !deps.resolveWorkerSessionLink) return undefined;
   try {
     const link = await deps.resolveWorkerSessionLink(params.workerId);
@@ -1242,29 +1256,33 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   const result = await resolveCollabDispatchResult(
     async () => {
       params.onSendAttempt();
-      const sendResult = await session.send(outgoingMessage, {
-        planMode: false,
-        throwOnStartFailure: true,
-        [AUTO_REVIEW_SOURCE_CONTENT]: '',
-        [AUTO_REVIEW_USER_INTENT]: humanIntent,
-        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
-        onAccepted: async () => {
-          await deps.createDbMessage(session.id, {
-            clientId,
-            role: 'user',
-            content: dbContent,
-            agentMeta: { ...(origin ? { origin } : {}), autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' },
-          });
-          await deps.beginDirectTurnChangeSet(session.id, clientId);
-          turnChangeSetStarted = true;
-          await runAcceptedCallback(onAccepted, session.id, clientId, deps.log ?? defaultLog);
-        },
-      });
-      rejected = !sendResult.accepted;
-      if (sendResult.accepted) rosterNote?.accept();
-      if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
-      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
-      return sendResult;
+      try {
+        const sendResult = await session.send(outgoingMessage, {
+          planMode: false,
+          throwOnStartFailure: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+          [AUTO_REVIEW_USER_INTENT]: humanIntent,
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          onAccepted: async () => {
+            await deps.createDbMessage(session.id, {
+              clientId,
+              role: 'user',
+              content: dbContent,
+              agentMeta: { ...(origin ? { origin } : {}), autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' },
+            });
+            await deps.beginDirectTurnChangeSet(session.id, clientId);
+            turnChangeSetStarted = true;
+            await runAcceptedCallback(onAccepted, session.id, clientId, deps.log ?? defaultLog);
+          },
+        });
+        rejected = !sendResult.accepted;
+        if (sendResult.accepted) rosterNote?.accept();
+        if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
+        if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
+        return sendResult;
+      } finally {
+        deps.onDirectSendSettled?.(session.id);
+      }
     },
     { source, context },
   );

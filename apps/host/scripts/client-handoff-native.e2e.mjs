@@ -598,7 +598,7 @@ try {
   if (kind === "codex")
     runtime = createHostCodexRuntime({
       profileDir: profile,
-      binaryPath: binary,
+      binaryPath: () => binary,
       config,
       modelAccess,
       mcp,
@@ -611,10 +611,10 @@ try {
     providerConfig: config,
     gateway: modelAccess.gateway,
     ...(kind === "codex"
-      ? { codexBinaryPath: binary }
+      ? { codexBinaryPath: () => binary }
       : kind === "pi"
         ? { piBinaryPath: binary }
-        : { binaryPath: binary }),
+        : { binaryPath: () => binary }),
     codexRuntime: runtime,
     mcpRuntime: mcp,
     mcpProviders: browserFixture?.providers ?? [],

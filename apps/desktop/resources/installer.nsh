@@ -117,6 +117,26 @@
       SetErrorLevel 1602
       Quit
     ${EndIf}
+    StrCpy $R0 "$INSTDIR"
+    ${Do}
+      StrCpy $R1 $R0 1 -1
+      ${If} $R1 == "\"
+      ${OrIf} $R1 == "/"
+        StrCpy $R0 $R0 -1
+      ${Else}
+        ${ExitDo}
+      ${EndIf}
+    ${Loop}
+    StrLen $R1 $R0
+    StrCpy $R2 $R0 1 -1
+    ${If} $R1 <= 2
+    ${OrIf} $R2 == ":"
+      Abort `Refusing to remove unsafe installation directory: "$INSTDIR".`
+    ${EndIf}
+    ${IfNot} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+    ${AndIfNot} ${FileExists} "$R0\resources\app.asar"
+      Abort `Refusing to remove directory without a ${PRODUCT_FILENAME} installation: "$INSTDIR".`
+    ${EndIf}
     ${If} ${isUpdated}
       CreateDirectory "$PLUGINSDIR\old-install"
       Push ""

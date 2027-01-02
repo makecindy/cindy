@@ -46,6 +46,7 @@ export interface ComposerEffortShortcut {
   canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   compactLabelOf?: (effort: Effort) => string;
+  descriptionOf?: (effort: Effort) => string | null;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   speed: EffortQuickMenuSpeed | null;
   hint?: string | null;
@@ -206,6 +207,7 @@ export function ComposerEffortTrigger({
           unselectedLabel={rawShortcut.unselectedLabel ?? null}
           canCommitCurrent={rawShortcut.canCommitCurrent}
           labelOf={rawShortcut.labelOf}
+          descriptionOf={rawShortcut.descriptionOf}
           onEffortChange={rawShortcut.onEffortChange}
           speed={rawShortcut.speed}
           hint={rawShortcut.hint ?? null}

@@ -21,23 +21,19 @@ import {
 } from '../../../shared/botGroupChat';
 import { botGroupMemberBaseName, botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
-export const BOT_GROUP_SIDEBAR_SESSION_PREFIX = 'bot-group:';
+import {
+  BOT_GROUP_SIDEBAR_SESSION_PREFIX,
+  botGroupSidebarSessionId,
+  groupIdFromBotGroupSidebarSessionId,
+  isBotGroupSidebarSessionId,
+} from './botGroupSidebarSessionId';
 
-export function botGroupSidebarSessionId(groupId: string): string {
-  return `${BOT_GROUP_SIDEBAR_SESSION_PREFIX}${groupId}`;
-}
-
-export function isBotGroupSidebarSessionId(sessionId: string | null | undefined): boolean {
-  return typeof sessionId === 'string' && sessionId.startsWith(BOT_GROUP_SIDEBAR_SESSION_PREFIX);
-}
-
-export function groupIdFromBotGroupSidebarSessionId(
-  sessionId: string | null | undefined,
-): string | null {
-  if (!isBotGroupSidebarSessionId(sessionId)) return null;
-  const id = sessionId!.slice(BOT_GROUP_SIDEBAR_SESSION_PREFIX.length);
-  return id || null;
-}
+export {
+  BOT_GROUP_SIDEBAR_SESSION_PREFIX,
+  botGroupSidebarSessionId,
+  groupIdFromBotGroupSidebarSessionId,
+  isBotGroupSidebarSessionId,
+};
 
 export interface GroupThreadTabState {
   groupId: string;
@@ -46,6 +42,7 @@ export interface GroupThreadTabState {
   focusMessageId?: string;
   focusNonce?: number;
   focusMentionNonce?: number;
+  consumedFocusNonce?: number;
 }
 
 export interface GroupThreadListTabState {
@@ -78,6 +75,9 @@ export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
       : {}),
     ...(typeof obj.focusNonce === 'number' && Number.isFinite(obj.focusNonce)
       ? { focusNonce: obj.focusNonce }
+      : {}),
+    ...(typeof obj.consumedFocusNonce === 'number' && obj.consumedFocusNonce === obj.focusNonce
+      ? { consumedFocusNonce: obj.consumedFocusNonce }
       : {}),
     ...(typeof obj.focusMentionNonce === 'number' && Number.isFinite(obj.focusMentionNonce) ? { focusMentionNonce: obj.focusMentionNonce } : {}),
   };

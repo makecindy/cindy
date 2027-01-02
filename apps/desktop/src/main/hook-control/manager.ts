@@ -43,6 +43,7 @@ import {
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_PROVIDER_DINGTALK,
+  HOOK_FEATURE_PROVIDER_TAPTAP,
   HOOK_FEATURE_PROVIDER_X,
   HOOK_FEATURE_SESSION_PICKER,
   HOOK_FEATURE_SESSION_NEW,
@@ -65,6 +66,7 @@ import {
   makePrefsGet,
   makePrefsSet,
   makeProviderBindCancel,
+  makeProviderBindConfirm,
   makeProviderBindRevoke,
   makeProviderBindSelect,
   PROVIDER_BIND_SELECT_TIMEOUT_MS,
@@ -141,6 +143,7 @@ import {
   feishuLaneIdentityOf,
   providerForExternalKey,
   providerForTaskDispatch,
+  taptapLaneIdentityOf,
   wecomLaneIdentityOf,
 } from './providerRouting.js';
 export { providerForExternalKey, providerForTaskDispatch } from './providerRouting.js';
@@ -183,6 +186,7 @@ export interface HookControlManagerDeps {
   explicitWecomBinding?: boolean;
   getDingtalkUrl?: () => string;
   explicitDingtalkBinding?: boolean;
+  getTaptapUrl?: () => string;
   getAuthToken: () => Promise<string | null>;
   refreshAuthToken: () => Promise<boolean>;
   deviceInfo: () => { deviceId: string; deviceName: string };
@@ -252,6 +256,7 @@ export interface HookControlManager {
   providerBindingIsCurrent(provider: NeutralHookProvider): boolean;
   providerBindStart(provider: NeutralHookProvider, scopeId?: string): boolean;
   providerBindCancel(provider: NeutralHookProvider): boolean;
+  providerBindConfirm(provider: NeutralHookProvider, attemptId: string, principalId: string): boolean;
   providerBindRevoke(provider: NeutralHookProvider, bindingId?: string): boolean;
   providerBindSelect(provider: NeutralHookProvider, bindingId?: string): Promise<void>;
   openProviderAction(
@@ -339,6 +344,8 @@ export class HookNotConnectedError extends Error {
             ? 'wecom provider connection is not connected'
             : provider === 'dingtalk'
             ? 'dingtalk provider connection is not connected'
+            : provider === 'taptap'
+            ? 'taptap provider connection is not connected'
             : provider === 'slack'
             ? 'slack hook connection is not connected'
             : 'hook connection is not connected',
@@ -361,6 +368,8 @@ export function hookNotConnectedIpcMessage(provider: HookProvider | null): strin
         ? 'WeCom provider is not connected'
         : provider === 'dingtalk'
         ? 'DingTalk provider is not connected'
+        : provider === 'taptap'
+        ? 'TapTap provider is not connected'
         : provider === 'slack'
         ? 'slack hook is not connected'
         : 'hook is not connected';
@@ -406,6 +415,7 @@ function toViewStatus(s: HookTransportStatus | null, enabled: boolean): HookConn
 type ProviderBindRequest =
   | { kind: 'start'; requestId: string }
   | { kind: 'cancel'; requestId: string; attemptId: string }
+  | { kind: 'confirm'; requestId: string; attemptId: string }
   | { kind: 'revoke'; requestId: string; bindingId: string };
 
 export type NeutralHookProvider = Exclude<ClientHookProvider, 'slack'>;
@@ -419,6 +429,7 @@ function defaultWorkspaceOf(
     | 'discordDefaultWorkspace'
     | 'wecomDefaultWorkspace'
     | 'dingtalkDefaultWorkspace'
+    | 'taptapDefaultWorkspace'
   >,
   provider: HookProvider | undefined,
 ): string | null {
@@ -428,6 +439,7 @@ function defaultWorkspaceOf(
   if (provider === 'discord') return config.discordDefaultWorkspace;
   if (provider === 'wecom') return config.wecomDefaultWorkspace;
   if (provider === 'dingtalk') return config.dingtalkDefaultWorkspace;
+  if (provider === 'taptap') return config.taptapDefaultWorkspace;
   return null;
 }
 
@@ -546,7 +558,7 @@ function uploadFor(
   download?: Pick<HookControlManagerDeps, 'getAuthToken' | 'resolveTelegramDispatcher'>,
 ) {
   const { provider } = lane.config;
-  if (provider === 'x') return;
+  if (provider === 'x' || provider === 'taptap') return;
   const features = lane.serverFeatures;
   if (!transport.sendBinary || !features.includes(provider === 'telegram' ? TELEGRAM_UPLOAD_FEATURE : ATTACHMENT_UPLOAD_FEATURE)) return;
   const current = () => lane.transport === transport && lane.serverFeatures === features
@@ -582,6 +594,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     explicitWecomBinding = false,
     getDingtalkUrl = () => '',
     explicitDingtalkBinding = false,
+    getTaptapUrl = () => '',
     getAuthToken,
     refreshAuthToken,
     deviceInfo,
@@ -1042,6 +1055,57 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     autoOpenConnectUrl: false,
   };
 
+  const taptapProviderFeatures = [
+    HOOK_FEATURE_PROVIDER_BIND,
+    HOOK_FEATURE_PROVIDER_PREFS,
+    HOOK_FEATURE_PROVIDER_TAPTAP,
+  ] as const;
+
+  const taptapConfig: NeutralProviderConfig = {
+    provider: 'taptap',
+    label: 'TapTap',
+    getUrl: getTaptapUrl,
+    notConfiguredError: 'TapTap service endpoint is not configured',
+    requiredFeatures: taptapProviderFeatures,
+    helloFeatures: taptapProviderFeatures,
+    isEnabled: () => store.get().taptapEnabled,
+    setEnabled: (enabled) => {
+      store.setProviderEnabled('taptap', enabled);
+    },
+    restoreCachedBinding: () => {
+      const cached = store.get().taptapBindingCache;
+      if (cached === null) return null;
+      return {
+        provider: 'taptap',
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: cached.bindingId,
+        principalId: cached.principalId,
+        principalName: cached.principalName,
+        scopeId: cached.scopeId,
+        scopeName: cached.scopeName,
+        connectUrl: null,
+        bindCode: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      };
+    },
+    writeBindingCache: (entry) => {
+      store.setProviderBindingCache('taptap', entry);
+    },
+    normalizePendingPayload: (payload) => {
+      if (payload.bindCode === null || payload.bindCode === undefined) {
+        throw new Error('TapTap binding attempt carries no bind code');
+      }
+      return withoutBindCodeOnlyLinks(payload);
+    },
+    normalizeBindingPayload: withoutBindCodeOnlyLinks,
+    actionUrl: () => null,
+    autoOpenConnectUrl: false,
+  };
+
   function createNeutralLane(config: NeutralProviderConfig): NeutralProviderLane {
     return {
       config,
@@ -1075,8 +1139,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   const discordLane = createNeutralLane(discordConfig);
   const wecomLane = createNeutralLane(wecomConfig);
   const dingtalkLane = createNeutralLane(dingtalkConfig);
+  const taptapLane = createNeutralLane(taptapConfig);
   restoreFeishuBindings();
-  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane, feishuLane, discordLane, wecomLane, dingtalkLane];
+  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane, feishuLane, discordLane, wecomLane, dingtalkLane, taptapLane];
   const laneByProvider = new Map<NeutralHookProvider, NeutralProviderLane>(
     lanes.map((lane) => [lane.config.provider, lane]),
   );
@@ -1125,7 +1190,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
 
   function usesBindCodeOnlyBinding(provider: NeutralHookProvider): boolean {
     return (provider === 'discord' && explicitDiscordBinding) || (provider === 'wecom' && explicitWecomBinding) ||
-      (provider === 'dingtalk' && explicitDingtalkBinding);
+      (provider === 'dingtalk' && explicitDingtalkBinding) || provider === 'taptap';
   }
 
   function usesExplicitBinding(provider: NeutralHookProvider): boolean {
@@ -1603,7 +1668,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       defaultWorkspace: defaultWorkspaceOf(store.get(), lane.config.provider),
       companionBotId: lane.config.provider === 'x'
         ? store.get().xCompanionBotId ?? null
-        : store.get().companionBotIds?.[lane.config.provider as 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk'] ?? null,
+        : store.get().companionBotIds?.[lane.config.provider as 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap'] ?? null,
     };
   }
 
@@ -1630,6 +1695,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       discord: laneView(discordLane),
       wecom: laneView(wecomLane),
       dingtalk: laneView(dingtalkLane),
+      taptap: laneView(taptapLane),
     };
   }
 
@@ -1763,7 +1829,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         view.principalId &&
         view.scopeId &&
         (view.scopeName || lane.config.provider === 'discord' || lane.config.provider === 'wecom' ||
-          lane.config.provider === 'dingtalk')
+          lane.config.provider === 'dingtalk' || lane.config.provider === 'taptap')
       ) {
         lane.config.writeBindingCache({
           bindingId: view.bindingId,
@@ -1815,6 +1881,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         if (payload.state === 'confirmed') return ownsCurrentAttempt;
         return ownsCurrentAttempt && payload.attemptId === request.attemptId;
       }
+      if (request.kind === 'confirm') {
+        return payload.state === 'confirmed' ||
+          (lane.binding?.state === 'awaiting_confirmation' && payload.attemptId === request.attemptId);
+      }
       if (isProviderAttemptState(payload.state)) {
         log.warn(`${lane.config.label} revoke failure kept the confirmed binding`);
         return false;
@@ -1831,6 +1901,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
 
     const current = lane.binding;
+    if (lane.config.provider === 'taptap' && payload.state === 'awaiting_confirmation' && payload.attemptId !== null &&
+        !(current !== null && (current.state === 'pending' || current.state === 'awaiting_confirmation' ||
+          current.state === 'confirmed' || current.reason === 'cancelled'))) {
+      return true;
+    }
     if (usesBindCodeOnlyBinding(lane.config.provider) &&
         current?.state === 'failed' && current.reason === 'connection-changed' && current.attemptId !== null) {
       return payload.state === 'none' || (lane.awaitingStateSnapshot &&
@@ -2574,7 +2649,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             if (live?.key !== key || live.generation !== bound.generation) throw new Error('CARD_ROUTE_CHANGED');
           };
           const transmit = (frame: HookMessage) => { assertCurrent(); return lane.transport?.send(frame) ?? false; };
-          return { route, assertCurrent, botName: binding.scopeName ?? undefined, bindingGeneration: bound.generation, caller: requestId => ({ route, requestId, assertCurrent, apply: (_row, req) => {
+          return { connectionId: connection, route, assertCurrent, botName: binding.scopeName ?? undefined, bindingGeneration: bound.generation, caller: requestId => ({ route, requestId, assertCurrent, apply: (_row, req) => {
             assertCurrent();
             if (!lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_CARDS) ||
                 (req.op === 'create' && !lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_BOUND_CARD))) throw new Error('CARD_SCHEDULE_UNSUPPORTED');
@@ -3084,6 +3159,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           lane.binding?.state !== 'confirmed' ||
           lane.binding.scopeId !== dingtalkIdentity.scopeId ||
           lane.binding.principalId !== dingtalkIdentity.staffId);
+      const taptapIdentity =
+        provider === 'taptap' ? taptapLaneIdentityOf(msg.payload.externalKey) : null;
+      const taptapBindingMismatch =
+        provider === 'taptap' &&
+        (taptapIdentity === null ||
+          lane === null ||
+          lane.awaitingStateSnapshot ||
+          lane.binding?.state !== 'confirmed' ||
+          lane.binding.scopeId !== taptapIdentity.botId ||
+          lane.binding.principalId !== taptapIdentity.userId);
       log.info(
         `task.dispatch received: requestId=${msg.payload.requestId} provider=${provider ?? 'unknown'} sessionId=${msg.payload.sessionId ?? '(new/bound)'}`,
       );
@@ -3094,7 +3179,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         feishuBindingMismatch ||
         discordBindingMismatch ||
         wecomBindingMismatch ||
-        dingtalkBindingMismatch
+        dingtalkBindingMismatch ||
+        taptapBindingMismatch
       ) {
         log.warn(
           `task.dispatch rejected for unsupported or mismatched provider: requestId=${msg.payload.requestId}`,
@@ -3186,7 +3272,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearAutoBindDefer();
     pendingSlackUnlinks.clear();
     uncertainCommunicationRemovals.clear();
-    if (transport === null) return;
+    if (transport === null) {
+      status = null;
+      lastError = null;
+      return;
+    }
     const t = transport;
     transport = null;
     status = null;
@@ -3259,10 +3349,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     ) {
       return;
     }
+    const url = store.effectiveUrl().trim();
+    if (url.length === 0) {
+      status = 'error';
+      lastError = 'Slack service endpoint is not configured';
+      notifyStatus(toView());
+      return;
+    }
     serverWelcomeReceived = false;
     let created: HookTransport | null = null;
     created = createTransport({
-      url: store.effectiveUrl(),
+      url,
       getAuthToken,
       refreshAuthToken,
       buildHello: () => buildHello(SLACK_HELLO_FEATURES, true),
@@ -3905,6 +4002,28 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         };
         notifyStatus(toView());
       }
+      return sent;
+    },
+    providerBindConfirm(provider, attemptId, principalId) {
+      const lane = laneByProvider.get(provider);
+      const current = lane?.binding;
+      if (
+        lane === undefined ||
+        current?.state !== 'awaiting_confirmation' ||
+        !current.actions.includes('confirm') ||
+        current.attemptId !== attemptId ||
+        current.principalId !== principalId ||
+        lane.transport === null ||
+        lane.status !== 'connected' ||
+        !laneCapabilityReady(lane)
+      ) {
+        return false;
+      }
+      const requestId = randomUUID();
+      const sent = lane.transport.send(
+        makeProviderBindConfirm({ requestId, provider: lane.config.provider, attemptId, principalId }),
+      );
+      if (sent) lane.bindRequest = { kind: 'confirm', requestId, attemptId };
       return sent;
     },
     providerBindRevoke(provider, selectedBindingId) {

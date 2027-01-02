@@ -573,6 +573,21 @@ it('applies group notification settings to macOS Dock badge and sidebar navigati
   check(0);
 });
 
+it('counts a companion on another computer for a topic reply and keeps its main chat read on the island', () => {
+  const setCompanionChats = vi.fn(async (_input: AgentIslandCompanionChatsInput) => undefined);
+  vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish, agentIsland: { setCompanionChats, onCompanionChatRead: () => () => {} } });
+  const remote = (topicUnreadCount: number) => [{ id: 'writer', deviceId: 'mini', deviceName: 'Mini', name: 'Writer', avatar: '', avatarColor: '',
+    description: '', preview: '', activityAt: 1, sessionId: 'remote-chat', online: true, lastReplyAt: 1, readAt: 1, hostReadAt: 1, unreadCount: 0, topicUnreadCount }];
+  botState.remote = remote(2);
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  expect(navigation.result.current.teammates).toBe(1);
+  expect(setCompanionChats.mock.lastCall![0].chats).toEqual([expect.objectContaining({ sessionId: 'remote-chat', unread: false })]);
+  botState.remote = remote(0);
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(navigation.result.current.teammates).toBe(0);
+});
+
 it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and navigation without replaying alerts on unmute', (platform) => {
   vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const group = { id: 'group', archived: false, notificationMode: 'all', lastReplyAt: 100 };

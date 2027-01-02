@@ -628,6 +628,9 @@
       "member": "Membro"
     },
     "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+    "payloadTooLarge": "A lista de visibilidade excede 512 KiB. Remova algumas entradas e tente novamente.",
+    "previousPage": "Página anterior",
+    "nextPage": "Página seguinte",
     "search": "Pesquise departamentos, nomes de membros ou e-mails",
     "remove": "Remover {{name}}",
     "addEmail": "Adicionar por e-mail {{email}}",

@@ -8,11 +8,13 @@ import {
   parseWebTunnelAuthorizeReply,
   webTunnelAddress,
   webTunnelErrorCode,
+  webTunnelOrigin,
   type WebTunnelAddress,
+  type WebTunnelAuthorizeReply,
   type WebTunnelErrorCode,
   type WebTunnelRequest,
 } from '@cindy/device-link';
-import type { RemoteWebPageTarget } from '../../shared/remoteWebPage.js';
+import type { RemoteWebPage, RemoteWebPageTarget } from '../../shared/remoteWebPage.js';
 import { TunnelSocket } from './tunnelSocket.js';
 import { createWebProxy } from './webProxy.js';
 
@@ -23,7 +25,7 @@ const EXPIRED_PAGE_MS = 5 * 60_000;
 const FALLBACK_COOKIE_HEADER_RESERVE_BYTES = 8 * 1024;
 const ID = /^[A-Za-z0-9._:-]{1,256}$/;
 const ENDED = new Set<WebTunnelErrorCode>([
-  'WEB_TUNNEL_CLOSED', 'WEB_TUNNEL_TASK_UNAVAILABLE', 'WEB_TUNNEL_PORT_BLOCKED', 'WEB_TUNNEL_RUNS_ELSEWHERE', 'WEB_TUNNEL_UNAVAILABLE',
+  'WEB_TUNNEL_CLOSED', 'WEB_TUNNEL_NOT_IN_TASK', 'WEB_TUNNEL_TASK_UNAVAILABLE', 'WEB_TUNNEL_PORT_BLOCKED', 'WEB_TUNNEL_RUNS_ELSEWHERE', 'WEB_TUNNEL_UNAVAILABLE',
 ]);
 
 type InvokeResult = { ok: true; result: unknown } | { ok: false; error?: { code: string; message?: string } };
@@ -52,18 +54,35 @@ interface Gateway {
   deviceId: string;
   origin: string;
   lastUsed: number;
+  grant(): string;
   setGrant(grantId: string): void;
-  issue(path: string): string;
+  issue(path: string): RemoteWebPage;
   end(reason: string, releaseGrant?: boolean): Promise<void>;
 }
 
-function parseTarget(raw: unknown): { deviceId: string; sessionId: string; address: WebTunnelAddress; path: string } {
+interface LinkedPages {
+  origins: Map<string, string>;
+  members: Gateway[];
+}
+
+interface GatewayStart {
+  key: string;
+  owner: string;
+  deviceId: string;
+  sessionId: string;
+  address: WebTunnelAddress;
+  grantId: string;
+  pluginPreview: boolean;
+  linked?: { pages: LinkedPages; embedded: boolean };
+}
+
+function parseTarget(raw: unknown): { deviceId: string; sessionId: string; address: WebTunnelAddress; path: string; pluginPreview: boolean } {
   const value = raw as Partial<RemoteWebPageTarget> | null;
   const address = webTunnelAddress(value?.url);
   if (!value || !address || ![value.deviceId, value.sessionId].every((id) => typeof id === 'string' && ID.test(id)))
     throw new WebGatewayError('INVALID_TARGET', 'not a local web address of a remote task');
   const url = new URL(value.url!);
-  return { deviceId: value.deviceId!, sessionId: value.sessionId!, address, path: url.pathname + url.search + url.hash };
+  return { deviceId: value.deviceId!, sessionId: value.sessionId!, address, path: url.pathname + url.search + url.hash, pluginPreview: value.pluginPreview === true };
 }
 
 function escapeHtml(text: string): string {
@@ -117,8 +136,10 @@ export function createWebGateways(ports: WebGatewayPorts) {
   const pagesOf = (deviceId: string) =>
     [...gateways.values()].filter((gateway) => gateway.deviceId === deviceId).sort((a, b) => a.lastUsed - b.lastUsed);
 
-  async function authorize(deviceId: string, sessionId: string, address: WebTunnelAddress): Promise<string> {
-    const request = { action: 'authorize', sessionId, ...address } as const;
+  async function authorize(deviceId: string, sessionId: string, address: WebTunnelAddress, pluginPreview: boolean): Promise<WebTunnelAuthorizeReply> {
+    const request: WebTunnelRequest = {
+      action: 'authorize', sessionId, ...address, ...(pluginPreview ? { pluginPreview: true as const } : {}),
+    };
     const reply = parseWebTunnelAuthorizeReply(await call(deviceId, request).catch(async (error: unknown) => {
       const oldest = pagesOf(deviceId)[0];
       if (!oldest || !(error instanceof WebGatewayError) || error.code !== 'WEB_TUNNEL_LIMIT') throw error;
@@ -126,18 +147,22 @@ export function createWebGateways(ports: WebGatewayPorts) {
       return call(deviceId, request);
     }));
     if (!reply) throw new WebGatewayError('LINK_FAILED', 'unexpected authorize reply');
-    return reply.grantId;
+    if (pluginPreview && !reply.linkedOrigins) {
+      throw new WebGatewayError('CHANNEL_NOT_ALLOWED', 'the other computer does not offer plugin previews');
+    }
+    return reply;
   }
 
-  async function start(key: string, owner: string, deviceId: string, address: WebTunnelAddress, firstGrant: string): Promise<Gateway> {
+  async function start({ key, owner, deviceId, sessionId, address, grantId: firstGrant, pluginPreview, linked }: GatewayStart): Promise<Gateway> {
     const cookie = createGatewayCookie();
     const tokens = new Map<string, { path: string; expires: number }>();
     const upgraded = new Set<Duplex>();
     const tunnels = new Set<TunnelSocket>();
-    const remoteOrigin = `http://${address.host}${address.port === 80 ? '' : `:${address.port}`}`;
+    const remoteOrigin = webTunnelOrigin(address);
     const name = `cindy-${randomBytes(8).toString('hex')}.localhost`;
-    const isolatedCookies = await ports.resolvesToLoopback(name).catch(() => false);
+    const isolatedCookies = linked !== undefined || await ports.resolvesToLoopback(name).catch(() => false);
     let grantId = firstGrant;
+    let renewing: Promise<string> | null = null;
     let ended = false;
     let offLinkClosed: () => void = () => undefined;
     let sweep: ReturnType<typeof setInterval> | undefined;
@@ -155,11 +180,28 @@ export function createWebGateways(ports: WebGatewayPorts) {
       }
     };
 
+    const renewGrant = (stale: string): Promise<string> => {
+      if (grantId !== stale) return Promise.resolve(grantId);
+      renewing ??= authorize(deviceId, sessionId, address, pluginPreview)
+        .then((reply) => { grantId = reply.grantId; return grantId; })
+        .finally(() => { renewing = null; });
+      return renewing;
+    };
+
+    const send = async (request: WebTunnelRequest): Promise<unknown> => {
+      try {
+        return await call(deviceId, request);
+      } catch (error) {
+        if (!pluginPreview || request.action !== 'open' || !(error instanceof WebGatewayError) || error.code !== 'WEB_TUNNEL_CLOSED') throw error;
+        return call(deviceId, { ...request, grantId: await renewGrant(request.grantId) });
+      }
+    };
+
     const connect = () => {
       const socket = new TunnelSocket(async (request) => {
         if (request.action !== 'close' && !current()) throw new WebGatewayError('WEB_TUNNEL_CLOSED', 'the page is closed');
         try {
-          return await call(deviceId, request);
+          return await send(request);
         } catch (error) {
           if (request.action === 'open' && error instanceof WebGatewayError && ENDED.has(error.code as WebTunnelErrorCode)) void gateway.end('ended-by-target');
           throw error;
@@ -176,8 +218,15 @@ export function createWebGateways(ports: WebGatewayPorts) {
       res.end(navigation && req.method !== 'HEAD' ? pageHtml(ports.page(kind)) : undefined);
     };
 
-    const proxy = createWebProxy(connect, () => ({ remoteOrigin, localOrigin: gateway.origin, gatewayCookie: cookie.name, isolatedCookies }), {
-      failed: (_error, req, res) => { if (ended) show('expired', 410, req, res); else show('unreachable', 502, req, res); },
+    const proxy = createWebProxy(connect, () => ({
+      remoteOrigin, localOrigin: gateway.origin, gatewayCookie: cookie.name, isolatedCookies,
+      ...(linked ? { linkedOrigins: linked.pages.origins } : {}),
+    }), {
+      failed: (_error, req, res) => {
+        if (ended) show('expired', 410, req, res);
+        else if (pluginPreview && req.headers.accept?.includes('text/event-stream')) res.destroy();
+        else show('unreachable', 502, req, res);
+      },
       movedAway: (req, res) => show('moved', 502, req, res),
     });
 
@@ -189,6 +238,13 @@ export function createWebGateways(ports: WebGatewayPorts) {
       const site = req.headers['sec-fetch-site'];
       return site === undefined || site === 'none' || site === 'same-origin';
     };
+    const embeddedByPage = (req: http.IncomingMessage) => {
+      const { host, origin } = req.headers;
+      return host === gateway.origin.slice('http://'.length)
+        && (origin === undefined || origin === 'null' || [...linked!.pages.origins.values()].includes(origin));
+    };
+    const reachable = linked?.embedded ? embeddedByPage : sameOrigin;
+    const admitted = linked?.embedded ? () => true : hasCookie;
 
     const maxHeaderSize = http.maxHeaderSize + (isolatedCookies ? 0 : FALLBACK_COOKIE_HEADER_RESERVE_BYTES);
     const server = http.createServer({ requestTimeout: 0, maxHeaderSize }, (req, res) => {
@@ -196,8 +252,8 @@ export function createWebGateways(ports: WebGatewayPorts) {
         res.writeHead(status, { 'Cache-Control': 'no-store' });
         res.end();
       };
-      if (!sameOrigin(req)) return deny(403);
-      if (req.url?.startsWith(OPEN_PATH)) {
+      if (!reachable(req)) return deny(403);
+      if (!linked?.embedded && req.url?.startsWith(OPEN_PATH)) {
         const token = req.url.slice(OPEN_PATH.length);
         const issued = tokens.get(token);
         tokens.delete(token);
@@ -210,14 +266,14 @@ export function createWebGateways(ports: WebGatewayPorts) {
         res.end();
         return;
       }
-      if (!hasCookie(req)) return deny(403);
+      if (!admitted(req)) return deny(403);
       if (!current()) return show('expired', 410, req, res);
       touch();
       proxy.forward(req, res);
     });
     server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
       socket.on('error', () => socket.destroy());
-      if (!sameOrigin(req) || req.headers.origin === undefined || !hasCookie(req) || !current()) {
+      if (!reachable(req) || req.headers.origin === undefined || !admitted(req) || !current()) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         return;
       }
@@ -232,12 +288,13 @@ export function createWebGateways(ports: WebGatewayPorts) {
       deviceId,
       origin: '',
       lastUsed: now(),
+      grant: () => grantId,
       setGrant(next) { grantId = next; },
       issue(path) {
         for (const [token, issued] of tokens) if (issued.expires < now()) tokens.delete(token);
         const token = randomBytes(24).toString('hex');
         tokens.set(token, { path, expires: now() + TOKEN_MS });
-        return `${gateway.origin}${OPEN_PATH}${token}`;
+        return { url: `${gateway.origin}${OPEN_PATH}${token}`, pageUrl: gateway.origin + path };
       },
       async end(reason, releaseGrant = true) {
         if (ended) return;
@@ -255,7 +312,9 @@ export function createWebGateways(ports: WebGatewayPorts) {
         }, EXPIRED_PAGE_MS);
         stop.unref?.();
         ports.log.info(`web page of ${deviceId.slice(0, 8)} closed (${reason}); ${gateways.size} open`);
-        if (releaseGrant && ports.owner() === owner) await ports.invoke(deviceId, { action: 'release', grantId }).catch(() => undefined);
+        await Promise.all((linked?.pages.members ?? []).map((member) => member.end(reason, releaseGrant)));
+        if (releaseGrant && ports.owner() === owner && ![...gateways.values()].some((other) => other.grant() === grantId))
+          await ports.invoke(deviceId, { action: 'release', grantId }).catch(() => undefined);
       },
     };
 
@@ -269,28 +328,55 @@ export function createWebGateways(ports: WebGatewayPorts) {
     server.on('error', () => void gateway.end('server-failed'));
     server.unref();
     gateway.origin = `http://${isolatedCookies ? name : '127.0.0.1'}:${(server.address() as AddressInfo).port}`;
-    offLinkClosed = ports.onLinkClosed(deviceId, () => void gateway.end('link-closed', false));
+    const dropTunnels = () => { for (const tunnel of [...tunnels]) tunnel.destroy(); };
+    offLinkClosed = ports.onLinkClosed(deviceId, pluginPreview ? dropTunnels : () => void gateway.end('link-closed', false));
     sweep = setInterval(() => {
+      if (linked && tunnels.size) for (const member of linked.pages.members) member.lastUsed = now();
       if (current() && now() - gateway.lastUsed > WEB_TUNNEL_IDLE_MS) void gateway.end('idle');
     }, SWEEP_MS);
     sweep.unref?.();
     while (pagesOf(deviceId).length >= WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER) await pagesOf(deviceId)[0]!.end('replaced');
     gateways.set(key, gateway);
+    linked?.pages.origins.set(remoteOrigin, gateway.origin);
+    linked?.pages.members.push(gateway);
     ports.log.info(`web page of ${deviceId.slice(0, 8)} opened; ${gateways.size} open`);
     return gateway;
   }
 
-  async function open(raw: unknown): Promise<{ url: string }> {
+  async function startLinked(page: GatewayStart, embedded: ReadonlyArray<Pick<GatewayStart, 'key' | 'address' | 'grantId'>>): Promise<Gateway> {
+    const pages: LinkedPages = { origins: new Map(), members: [] };
+    try {
+      const gateway = await start({ ...page, linked: { pages, embedded: false } });
+      for (const part of embedded) await start({ ...page, ...part, linked: { pages, embedded: true } });
+      return gateway;
+    } catch (error) {
+      await pages.members[0]?.end('start-failed');
+      throw error;
+    }
+  }
+
+  async function open(raw: unknown): Promise<RemoteWebPage> {
     const target = parseTarget(raw);
+    const { deviceId, sessionId, address, pluginPreview } = target;
     const owner = ports.owner();
     if (!owner) throw new WebGatewayError('WEB_TUNNEL_UNAVAILABLE', 'signed out');
-    ports.assertTarget(target.deviceId);
-    const key = JSON.stringify([owner, target.deviceId, target.sessionId, target.address.host, target.address.port]);
-    const grantId = await authorize(target.deviceId, target.sessionId, target.address);
+    ports.assertTarget(deviceId);
+    const { grantId, linkedOrigins = [] } = await authorize(deviceId, sessionId, address, pluginPreview);
+    const pageKey = [owner, deviceId, sessionId, address.host, address.port, pluginPreview, ...linkedOrigins];
+    const key = JSON.stringify(pageKey);
+    const embedded: Array<Pick<GatewayStart, 'key' | 'address' | 'grantId'>> = [];
+    for (const origin of linkedOrigins) {
+      const part = webTunnelAddress(origin)!;
+      embedded.push({ key: JSON.stringify([...pageKey, { embedded: origin }]), address: part, grantId: (await authorize(deviceId, sessionId, part, pluginPreview)).grantId });
+    }
     let gateway = gateways.get(key);
-    if (gateway) gateway.setGrant(grantId);
-    else {
-      const run = starting.get(key) ?? start(key, owner, target.deviceId, target.address, grantId).finally(() => starting.delete(key));
+    if (gateway) {
+      gateway.setGrant(grantId);
+      for (const part of embedded) gateways.get(part.key)?.setGrant(part.grantId);
+    } else {
+      const page: GatewayStart = { key, owner, deviceId, sessionId, address, grantId, pluginPreview };
+      const run = starting.get(key)
+        ?? (embedded.length ? startLinked(page, embedded) : start(page)).finally(() => starting.delete(key));
       starting.set(key, run);
       gateway = await run;
     }
@@ -298,8 +384,8 @@ export function createWebGateways(ports: WebGatewayPorts) {
       void gateway.end('access-ended');
       throw new WebGatewayError('WEB_TUNNEL_CLOSED', 'the account changed');
     }
-    ports.assertTarget(target.deviceId);
-    return { url: gateway.issue(target.path) };
+    ports.assertTarget(deviceId);
+    return gateway.issue(target.path);
   }
 
   return {

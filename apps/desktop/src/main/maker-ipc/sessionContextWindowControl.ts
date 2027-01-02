@@ -16,6 +16,35 @@ export type RemoteContextWindowCatalogReader = (
   deviceId: string,
 ) => Promise<{ views: Pick<Catalog, 'providers'>['providers'] }>;
 
+export function resolveRequestedSessionContextWindowProviderId(input: {
+  requestedRoute: { agent?: AgentKind | null; providerId?: string | null; model?: string | null } | null;
+  savedAgent: AgentKind;
+  savedModel: string | null;
+  liveProviderId: string | null;
+  savedProviderId: string | null;
+}): string | null {
+  const currentProviderId = input.liveProviderId ?? input.savedProviderId ?? null;
+  if (!input.requestedRoute) return currentProviderId;
+  if (input.requestedRoute.providerId) return input.requestedRoute.providerId;
+  if (input.requestedRoute.agent === input.savedAgent && input.requestedRoute.model === input.savedModel) {
+    return currentProviderId;
+  }
+  return null;
+}
+
+export function resolveSessionContextWindowBoundsAcrossCatalogs(input: {
+  catalogs: readonly (() => Pick<Catalog, 'providers'>)[];
+  resolve: (catalog: Pick<Catalog, 'providers'>) => SessionContextWindowBounds;
+}): SessionContextWindowBounds {
+  let last: SessionContextWindowBounds | null = null;
+  for (const getCatalog of input.catalogs) {
+    const bounds = input.resolve(getCatalog());
+    if (bounds.defaultWindow !== null || bounds.maxWindow !== null) return bounds;
+    last = bounds;
+  }
+  return last!;
+}
+
 export function resolveSessionContextWindowCompactionPercent(input: {
   agentDeviceId?: string | null;
   agent: AgentKind;

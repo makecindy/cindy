@@ -1,6 +1,7 @@
 import { createLogger } from '../logger.js';
 import { connectLoopback } from './connectLoopback.js';
 import { isOwnLoopbackPort } from './ownLoopbackPorts.js';
+import { pluginPreviewAddresses } from './pluginPreviewAddresses.js';
 import { createWebTunnelTarget, type WebTunnelTarget } from './webTunnelTarget.js';
 import { readWebTunnelTask, taskMentionsWebAddress } from './webTunnelTask.js';
 
@@ -15,6 +16,7 @@ export function createDesktopWebTunnelTarget(direct: (deviceId: string) => boole
   target = createWebTunnelTarget({
     task: (sessionId) => readWebTunnelTask(sessionId),
     mentions: (sessionId, address) => taskMentionsWebAddress(sessionId, address),
+    preview: (sessionId, address) => pluginPreviewAddresses.find(sessionId, address),
     ownPort: isOwnLoopbackPort,
     relayed: (controller) => !direct(controller),
     connect: connectLoopback,

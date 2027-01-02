@@ -9,16 +9,13 @@ export class TypescriptLauncher implements LanguageServerLauncher {
   constructor(private readonly logger: LiziMcpLogger) {}
 
   async launch(workdir: string, installer: NpmInstaller): Promise<LspServerProcess> {
+    const nodeExecutable = await installer.resolveNodeExecutable();
     const cliPath = await installer.ensureTypescriptLanguageServer(workdir);
-    const env = {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-    };
     const proc = new LspServerProcess({
-      command: process.execPath,
+      command: nodeExecutable,
       args: [cliPath, '--stdio'],
       cwd: workdir,
-      env,
+      env: installer.buildChildEnv(nodeExecutable),
       logger: this.logger,
     });
     proc.spawn();

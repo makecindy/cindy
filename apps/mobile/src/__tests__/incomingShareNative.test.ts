@@ -15,6 +15,8 @@ const native = vi.hoisted(() => ({
   discardSnapshot: vi.fn(),
   completeDiscardSnapshotAsync: vi.fn(),
   rejectUnreadableSnapshot: vi.fn(),
+  cancelPendingImports: vi.fn(),
+  consumeOpenFileFailure: vi.fn(),
   getShareContainerUri: vi.fn(),
   addListener: vi.fn(),
 }));
@@ -65,6 +67,7 @@ import {
   clearSharedPayloadsAsync,
   discardSharedPayloads,
   rejectUnreadableSharedPayloads,
+  cancelPendingSharedPayloads,
 } from '@/session/incomingShareNative';
 
 beforeEach(() => {
@@ -695,3 +698,26 @@ it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
     }
   },
 );
+
+it('forwards cancelPendingSharedPayloads when native module supports it and consumes stale open-file failure notices on older builds', () => {
+  cancelPendingSharedPayloads();
+  expect(native.cancelPendingImports).toHaveBeenCalledOnce();
+  expect(native.consumeOpenFileFailure).not.toHaveBeenCalled();
+
+  const savedCancel = native.cancelPendingImports;
+  const savedConsume = native.consumeOpenFileFailure;
+  (native as { cancelPendingImports?: () => void }).cancelPendingImports = undefined;
+  try {
+    expect(() => cancelPendingSharedPayloads()).not.toThrow();
+    expect(native.consumeOpenFileFailure).toHaveBeenCalledOnce();
+
+    native.consumeOpenFileFailure.mockImplementationOnce(() => { throw new Error('bridge busy'); });
+    expect(() => cancelPendingSharedPayloads()).not.toThrow();
+
+    (native as { consumeOpenFileFailure?: () => boolean }).consumeOpenFileFailure = undefined;
+    expect(() => cancelPendingSharedPayloads()).not.toThrow();
+  } finally {
+    native.cancelPendingImports = savedCancel;
+    native.consumeOpenFileFailure = savedConsume;
+  }
+});

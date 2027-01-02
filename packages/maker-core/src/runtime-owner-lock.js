@@ -1,5 +1,7 @@
 export function isSqliteLockContention(error) {
   if (!error || typeof error !== 'object') return false;
+  const errcode = 'errcode' in error && typeof error.errcode === 'number' ? error.errcode & 255 : undefined;
+  if (errcode === 5 || errcode === 6) return true;
   const code = 'code' in error ? String(error.code) : '';
   if ([
     'SQLITE_BUSY',

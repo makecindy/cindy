@@ -92,7 +92,7 @@ export function ComposerPullThroughScrollView({ bridge, ref, ...props }: PullThr
       .enabled(attach)
       .onTouchesDown((touches, manager) => {
         'worklet';
-        phase.value = PHASE_IDLE;
+        end(NaN, false);
         if (touches.numberOfTouches !== 1 || !armed.value) {
           manager.fail();
           return;

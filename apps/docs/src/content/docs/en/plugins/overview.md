@@ -12,8 +12,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-27
-verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
+verified: 2026-12-29
+verifiedRevision: e094eb4403b67a0498009d766c9f9a295cf2b722
 ---
 
 1. Open **Plugins** in the sidebar, then open the plugin marketplace. Browse by category, combine it with the official or community filter, or search by service name. Review the permissions on the plugin’s detail page and install it.
@@ -31,7 +31,7 @@ On the computer that runs the tools, open **Settings → External tools**. Add o
 
 When publishing a plugin on desktop or editing **Visibility** in a published plugin’s details, choose **Specific departments and members**. If you already have a selection, click **Add**. Choose **Import emails** and paste the addresses or select a CSV or XLSX file up to 1 MB. Only the first worksheet is read. If the file has multiple columns, name the target column **Email**.
 
-Review the new addresses and any skipped entries. You can have up to 500 email addresses in total. Click **Add emails** to keep your existing selections and add the new addresses. Confirm the selection, then save or confirm publication. Members who join the organization later with these addresses will also see the plugin.
+Review the new addresses and any skipped entries. Use the page controls to review long lists. The limit is 5,000 unique addresses, including those already selected. Click **Add emails** to keep your existing selections and add the new addresses. Confirm the selection, then save or confirm publication. Members who join the organization later with these addresses will also see the plugin.
 
 ## Ask Cindy to uninstall a plugin
 

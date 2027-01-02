@@ -81,6 +81,7 @@ export function ErrorTailErrorBanner({
   providerGroupSwitch,
   errorText,
   savedInterruptedReply,
+  failedInputHasAttachments,
   onContinue,
   onCompactAndRecover,
   onDismiss,
@@ -92,6 +93,8 @@ export function ErrorTailErrorBanner({
   modelId,
   pendingModelId,
   providerId,
+  contextTokens,
+  contextWindow,
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
@@ -121,6 +124,7 @@ export function ErrorTailErrorBanner({
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   savedInterruptedReply?: boolean;
+  failedInputHasAttachments?: boolean;
   onChooseComputer?: () => void;
   modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
@@ -135,6 +139,8 @@ export function ErrorTailErrorBanner({
   modelId?: string;
   pendingModelId?: string;
   providerId?: string | null;
+  contextTokens?: number;
+  contextWindow?: number;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
@@ -188,6 +194,7 @@ export function ErrorTailErrorBanner({
       failureId={failureId}
       pendingModelSwitch={pendingModelSwitch}
       savedInterruptedReply={savedInterruptedReply}
+      failedInputHasAttachments={failedInputHasAttachments}
       retryAsContinuation
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
@@ -211,6 +218,8 @@ export function ErrorTailErrorBanner({
       modelId={modelId}
       pendingModelId={pendingModelId}
       providerId={providerId}
+      contextTokens={contextTokens}
+      contextWindow={contextWindow}
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}
       errorSourceProviderId={errorSourceProviderId}

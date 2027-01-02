@@ -18,10 +18,19 @@ interface CopyAsImageBlockProps {
 function originalCellText(cell: HTMLElement): string {
   const original = cell.getAttribute('data-cindy-original-cell');
   if (original !== null) return original;
-  if (!cell.querySelector('[data-cindy-message-addition]')) return cell.innerText ?? cell.textContent ?? '';
+  if (!cell.querySelector('[data-cindy-message-addition], .katex')) return cell.innerText ?? cell.textContent ?? '';
   const copy = cell.cloneNode(true) as HTMLElement;
   copy.querySelectorAll('[data-cindy-message-addition]').forEach(node => node.remove());
-  copy.querySelectorAll('br').forEach(node => node.replaceWith(' '));
+  copy.querySelectorAll('.katex').forEach((node) => {
+    const tex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+    if (tex) node.replaceWith(tex);
+    else node.querySelectorAll('.katex-mathml').forEach(mathml => mathml.remove());
+  });
+  copy.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
+  copy.querySelectorAll('p, div, li, blockquote, pre, h1, h2, h3, h4, h5, h6').forEach((node) => {
+    node.before('\n');
+    node.after('\n');
+  });
   return copy.textContent ?? '';
 }
 

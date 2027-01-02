@@ -624,6 +624,9 @@
       "member": "寻常之众"
     },
     "tooMany": "{{kind}}至多 {{max}} 项，今有 {{count}} 项，请先删之。",
+    "payloadTooLarge": "所选逾 512 KiB，请删减再试。",
+    "previousPage": "前页",
+    "nextPage": "后页",
     "search": "寻部、人名或邮址",
     "remove": "除 {{name}}",
     "addEmail": "以邮址添 {{email}}",

@@ -42,7 +42,11 @@ function inheritsPath(policy: Record<string, unknown>): boolean {
     && (includeOnly.length === 0 || includeOnly.some(matchesPath));
 }
 
-export function localStartEnvironment(params: unknown, localEnv: NodeJS.ProcessEnv): { params: Record<string, unknown>; dropped: number } {
+export function localStartEnvironment(
+  params: unknown,
+  localEnv: NodeJS.ProcessEnv,
+  localLimits: Readonly<Record<string, string>> = {},
+): { params: Record<string, unknown>; dropped: number } {
   const record = asRecord(params) ?? {};
   const policy = asRecord(record.envPolicy) ?? LOCAL_BASE_POLICY;
   const env = keptVariables(record.env);
@@ -51,7 +55,7 @@ export function localStartEnvironment(params: unknown, localEnv: NodeJS.ProcessE
   return {
     params: {
       ...record,
-      env: { ...env.kept, ...(localPath && !inheritsPath(policy) ? { [localPath[0]]: localPath[1] } : {}) },
+      env: { ...env.kept, ...(localPath && !inheritsPath(policy) ? { [localPath[0]]: localPath[1] } : {}), ...localLimits },
       envPolicy: { ...policy, set: set.kept },
     },
     dropped: env.dropped + set.dropped,

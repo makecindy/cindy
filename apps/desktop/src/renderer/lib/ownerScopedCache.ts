@@ -20,6 +20,7 @@ export interface OwnerScopedLruCache<K, V> {
     apiToken?: object,
   ): void;
   clear(owner?: DataOwnerGeneration, apiToken?: object): void;
+  isEmpty(owner?: DataOwnerGeneration, apiToken?: object): boolean;
 }
 
 const FALLBACK_API_TOKEN = {};
@@ -95,6 +96,9 @@ export function createOwnerScopedLruCache<K, V>(maxEntries = 128): OwnerScopedLr
     },
     clear(owner = getDataOwnerGeneration(), apiToken) {
       scopeOf(owner, apiToken)?.clear();
+    },
+    isEmpty(owner = getDataOwnerGeneration(), apiToken) {
+      return !scopeOf(owner, apiToken)?.size;
     },
   };
 }

@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createCheckoutService } from '../checkout';
+import { hasDirtySubmodule } from '../checkoutCore';
 import { GitExecError } from '../gitExec';
+import { DEFAULT_GIT_MAX_BUFFER, GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 
 const mocks = vi.hoisted(() => ({
   gitExec: vi.fn(),
@@ -82,6 +84,27 @@ function stubBasicGit(
     return { stdout: '', stderr: '' };
   });
 }
+
+it('accepts a porcelain-v2 status listing larger than the default git output cap', async () => {
+  const repo = makeRepoDir();
+  const entry = '1 .M N... 100644 100644 100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 file.txt\n';
+  const largePorcelain = entry.repeat(160_000);
+  expect(Buffer.byteLength(largePorcelain)).toBeGreaterThan(DEFAULT_GIT_MAX_BUFFER);
+  const exec = vi.fn(async (args: readonly string[], _cwd: string, opts: { maxBuffer?: number }) => {
+    if (Buffer.byteLength(largePorcelain) > (opts.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER)) {
+      throw new GitExecError({
+        args,
+        exitCode: null,
+        stdout: '',
+        stderr: 'Git output exceeded maxBuffer',
+        cause: Object.assign(new Error('maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }),
+      });
+    }
+    return { stdout: largePorcelain };
+  });
+  await expect(hasDirtySubmodule(repo, exec, { timeoutMs: 25_000, extraEnv: {} })).resolves.toBe(false);
+  expect(exec.mock.calls[0]?.[2]?.maxBuffer).toBe(GIT_LISTING_MAX_BUFFER);
+});
 
 it('uses wider 25s scan timeout for full-tree scans and no read timeout for stash create', async () => {
   const repo = makeRepoDir();

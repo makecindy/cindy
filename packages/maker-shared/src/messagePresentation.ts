@@ -1,3 +1,4 @@
+import { isAcpUnreadableMediaRejectionMessage } from './errorRedaction.js';
 import { readAcpToolPresentation } from './messageNormalize.js';
 import {
   formatDuration,
@@ -21,6 +22,12 @@ import {
   presentationText,
   type PresentationLocalizer,
 } from './presentationLocalization';
+
+export function shouldExplainUnreadableAcpMedia(message: string, reason?: string | null): boolean {
+  if (reason && reason !== 'acp-request-failed') return false;
+  const detail = message.replace(/^ACP session\/prompt failed \(-?\d+\): /, '');
+  return (detail !== message || reason === 'acp-request-failed') && isAcpUnreadableMediaRejectionMessage(detail);
+}
 
 export type MessageFoldHeaderChevronPosition = 'leading' | 'trailing';
 

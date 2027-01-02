@@ -3,6 +3,7 @@ import type {
   HookPrefsView,
   HookWorkspacePrefs,
 } from '../../shared/hookControlIpc.js';
+import { rowsForCurrentTeams } from './prefsChannelBinding.js';
 import {
   isWorkspacePrefsMirrorCandidateCurrent,
   listWorkspacePrefs,
@@ -76,17 +77,13 @@ export function createWorkspacePrefsMirror(
         if (!remote.bound) return;
 
         let restart = false;
-        const currentPrefs = remote.prefs.filter((row) =>
-          deps.isMirrorTargetCurrent(channel, row.teamId ?? null),
-        );
         const before = listWorkspacePrefs(channel);
-        const preservedPrefs = before.filter(
-          (row) => !deps.isMirrorTargetCurrent(channel, row.teamId ?? null),
+        const incoming = rowsForCurrentTeams(
+          (teamId) => deps.isMirrorTargetCurrent(channel, teamId),
+          remote.prefs,
+          before,
         );
-        for (const candidate of reconcileWorkspacePrefsForMirror(channel, [
-          ...currentPrefs,
-          ...preservedPrefs,
-        ])) {
+        for (const candidate of reconcileWorkspacePrefsForMirror(channel, incoming)) {
           const teamId = candidate.prefs.teamId ?? null;
           if (
             requestedGeneration !== triggerGeneration(channel) ||

@@ -5,7 +5,15 @@ import type { ProviderShareReceived } from '@cindy/device-link';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ProviderShareReceivedSnapshot } from '../../../../shared/providerShare';
+import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { resetProviderShareStoreForTests, useProviderShareReceived } from '../providerShareStore';
+import { useControlledShareIds } from '../useControlledShareIds';
+
+const engines = vi.hoisted(() => ({
+  interested: false,
+  markStale: vi.fn(),
+  prefetch: vi.fn(async () => undefined),
+}));
 
 vi.mock('@/lib/remoteCatalogSnapshot', () => ({
   refreshRemoteCatalogSnapshot: vi.fn(async () => undefined),
@@ -19,9 +27,9 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
 vi.mock('@/hooks/useAgentCapabilities', () => ({ hasDeviceCapabilitiesInterest: () => false }));
 vi.mock('@/hooks/usePluginEngines', () => ({
   evictRemotePluginEngines: vi.fn(),
-  hasRemotePluginEngineInterest: () => false,
-  markRemotePluginEnginesStale: vi.fn(),
-  prefetchRemotePluginEngines: vi.fn(async () => undefined),
+  hasRemotePluginEngineInterest: () => engines.interested,
+  markRemotePluginEnginesStale: engines.markStale,
+  prefetchRemotePluginEngines: engines.prefetch,
 }));
 
 const share: ProviderShareReceived = {
@@ -49,6 +57,9 @@ beforeEach(() => {
   current = share;
   pushReceived = undefined;
   command.mockClear();
+  engines.interested = false;
+  engines.markStale.mockClear();
+  engines.prefetch.mockClear();
   Object.assign(window, {
     electronAPI: {
       providerShare: {
@@ -64,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
   resetProviderShareStoreForTests();
   setDataOwnerGeneration(null);
 });
@@ -100,5 +112,61 @@ describe('provider share received store', () => {
     await waitFor(() => expect(result.current.received[0]?.status).toBe('paused'));
     expect(result.current).not.toBe(settled);
     expect(renders).toBeGreaterThan(rendersBefore);
+  });
+
+  async function setHidden(hidden: boolean): Promise<void> {
+    await act(async () => {
+      if (hidden) document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true');
+      else document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
+      await Promise.resolve();
+    });
+  }
+
+  it('rereads shared plugin engines once after hidden repeats instead of on each one', async () => {
+    current = { ...share, providerId: 'acp-plugin:local.demo:demo' };
+    engines.interested = true;
+    const { result } = renderHook(() => useProviderShareReceived());
+    await waitFor(() => expect(result.current.received).toHaveLength(1));
+    await waitFor(() => expect(pushReceived).toBeTypeOf('function'));
+    engines.prefetch.mockClear();
+
+    await push();
+    expect(engines.prefetch).toHaveBeenCalledTimes(1);
+
+    await setHidden(true);
+    engines.markStale.mockClear();
+    await push();
+    await push();
+    await push();
+    expect(engines.prefetch).toHaveBeenCalledTimes(1);
+    expect(engines.markStale).not.toHaveBeenCalled();
+
+    await setHidden(false);
+    expect(engines.prefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks the task computer for its shared sources once after hidden repeats', async () => {
+    const invoke = vi.fn(async () => ({ shares: [], ready: true }));
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    const { result } = renderHook(() => {
+      const received = useProviderShareReceived();
+      return { received, ids: useControlledShareIds('task-host', received.received) };
+    });
+    await waitFor(() => expect(result.current.received.received).toHaveLength(1));
+    await waitFor(() => expect(invoke).toHaveBeenCalled());
+    await waitFor(() => expect(pushReceived).toBeTypeOf('function'));
+    invoke.mockClear();
+
+    await push();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await setHidden(true);
+    await push();
+    await push();
+    await push();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await setHidden(false);
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 });

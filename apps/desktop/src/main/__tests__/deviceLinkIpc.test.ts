@@ -212,6 +212,8 @@ import {
 } from '../device-link/settings-store.desktop';
 import { __testing as refcountTesting } from '../device-link/subscriptionRefcount';
 import { setSelfHostedRelaySource } from '../device-link/selfHostedRelayRouting';
+import { parseLocalSourceMissing } from '../../shared/attachmentSafety';
+import { extractIpcError } from '../../shared/ipcError';
 import {
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
@@ -1926,6 +1928,15 @@ describe('device-link controller handlers', () => {
     const deps = makeDeps({ invoke, rewriteOutboundMedia: vi.fn().mockRejectedValue(error) });
     await expect(handleInvoke(deps, 'dev-2', 'maker:send', ['s', {}])).rejects.toBe(error);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('does not let the other computer report a file as missing from this one', async () => {
+    const deps = makeDeps({ invoke: vi.fn().mockResolvedValue({ ok: false, error: {
+      code: 'IPC_ERROR', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (source_missing:0)',
+    } }) });
+    const error = await handleInvoke(deps, 'dev-2', 'maker:input:enqueue', ['s', {}]).catch((failure) => failure);
+    expect(extractIpcError(error)?.code).toBe('DEVICE_LINK_MEDIA_TRANSFER_FAILED');
+    expect(parseLocalSourceMissing(extractIpcError(error))).toBeNull();
   });
 
   it('invoke:出方向改写成功 → 改写后的 args 才发给 invoke', async () => {

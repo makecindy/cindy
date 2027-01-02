@@ -1017,6 +1017,15 @@ describe('selected plugin host', () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));
     fireEvent.click(screen.getByText('Uninstall'));
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'settings.ghosts.remote.uninstallOn',
+        description: 'settings.ghosts.uninstallConfirm.description',
+        confirmText: 'settings.ghosts.remote.uninstall',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
     await waitFor(() =>
       expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(true),
     );
@@ -1872,7 +1881,7 @@ it.each([[120, 50], [-50, 0]])('switches a remote source without forcing an unpi
   fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  expect(sourceChoice('settings.ghosts.market.publisherKind.official').getAttribute('aria-checked')).toBe('true');
+  expect(sourceChoice('settings.ghosts.page.filterAll').getAttribute('aria-checked')).toBe('true');
   const option = sourceChoice('settings.ghosts.market.publisherKind.community');
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));

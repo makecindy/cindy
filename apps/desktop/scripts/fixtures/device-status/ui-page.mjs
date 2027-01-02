@@ -223,6 +223,8 @@ export default {
     'relay-down': { about: 'The relay is unreachable; direct connections stay' },
     'self-off': { about: 'This computer does not accept remote control' },
     'self-permission': { about: 'This computer lacks system permissions' },
+    'self-windows-persistent': { about: 'Windows lock screen approval survives restarts and routine updates' },
+    'self-windows-session': { about: 'Windows lock screen approval lasts only for this session' },
     'self-removed': { about: 'This computer was removed from the account' },
     'self-twin': { about: 'Another computer has the same identity' },
     ...Object.fromEntries(Object.entries(UPDATE_PHASES).map(([name, about]) => [name, { about }])),
@@ -242,6 +244,10 @@ export default {
   },
   async check(page, ui) {
     assert.equal(await page.getByRole('dialog').count(), 1);
+    if (ui.case === 'self-windows-persistent' || ui.case === 'self-windows-session') {
+      const hint = ui.case === 'self-windows-persistent' ? 'remoteDesktop.windowsPersistentReady' : 'statusDevices.self.lock.ready';
+      await detail(page, 'this-device').getByText(await ui.t(hint), { exact: true }).waitFor();
+    }
     await ui.capture('open');
     await STEPS[ui.case]?.(page, ui);
   },

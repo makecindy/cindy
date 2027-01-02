@@ -149,3 +149,31 @@ index 1ab473e..fb16071 100644
  }
  
  //# sourceMappingURL=ensureSimulatorAppRunning.js.map
+diff --git a/build/src/utils/glob.js b/build/src/utils/glob.js
+--- a/build/src/utils/glob.js
++++ b/build/src/utils/glob.js
+@@ -30,19 +30,7 @@
+ const everyMatchAsync = _glob().glob;
+-function anyMatchAsync(pattern, options) {
+-    return new Promise((resolve, reject)=>{
+-        const controller = new AbortController();
+-        (0, _glob().globStream)(pattern, {
+-            ...options,
+-            signal: controller.signal
+-        }).on('error', (error)=>{
+-            if (!controller.signal.aborted) {
+-                reject(error);
+-            }
+-        }).once('end', ()=>resolve([])).once('data', (file)=>{
+-            controller.abort();
+-            resolve([
+-                file
+-            ]);
+-        });
+-    });
++async function anyMatchAsync(pattern, options) {
++    for await (const file of _glob().globIterate(pattern, options)) {
++        return [file];
++    }
++    return [];
+ }

@@ -120,6 +120,7 @@ function getRegisteredWorktreeRejection(
   meta: WorktreeMeta | null | undefined,
   expectedBaseRepo?: string,
   expectedOwnerScope?: string | null,
+  expectedSparseProfile?: string,
 ): string | null {
   if (!meta || !meta.path || meta.backgroundCheckoutPending || meta.quarantinePath) {
     return '该任务的 worktree 尚未完成检出或正待清理，无法自动复用。';
@@ -129,6 +130,9 @@ function getRegisteredWorktreeRejection(
     (!meta.baseRepo || normalizeRepoPath(meta.baseRepo) !== normalizeRepoPath(expectedBaseRepo))
   ) {
     return '该任务的已登记 worktree 与当前项目不匹配，无法自动复用。';
+  }
+  if (expectedSparseProfile !== undefined && meta.sparseProfile !== expectedSparseProfile) {
+    return '该任务的已登记 worktree 与所选稀疏检出档位不匹配，无法自动复用。';
   }
   if (
     expectedOwnerScope &&
@@ -144,8 +148,9 @@ function isUsableRegisteredWorktree(
   meta: WorktreeMeta | null | undefined,
   expectedBaseRepo?: string,
   expectedOwnerScope?: string | null,
+  expectedSparseProfile?: string,
 ): meta is WorktreeMeta {
-  return getRegisteredWorktreeRejection(meta, expectedBaseRepo, expectedOwnerScope) === null;
+  return getRegisteredWorktreeRejection(meta, expectedBaseRepo, expectedOwnerScope, expectedSparseProfile) === null;
 }
 
 function isSameProgress(
@@ -612,6 +617,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             candidate,
             input.baseRepo,
             ports.getOwnerScopeKey(),
+            input.sparseProfile,
           );
           if (rejection) {
             return {
@@ -647,6 +653,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
                   workingDir: input.workingDir,
                   ...(input.dispatcherSessionId ? { dispatcherSessionId: input.dispatcherSessionId } : {}),
                   ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
+                  ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
                   ...(candidate.name ? { name: candidate.name } : {}),
                   status: 'failed',
                   startedAt: now(),
@@ -924,6 +931,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             candidate,
             entry.baseRepo,
             entry.ownerScopeKey ?? ports.getOwnerScopeKey(),
+            entry.sparseProfile,
           );
           if (rejection) {
             if (stillCurrent()) {
@@ -1118,6 +1126,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               candidate,
               entry.baseRepo,
               entry.ownerScopeKey ?? ownerScope,
+              entry.sparseProfile,
             )
               ? candidate
               : null;

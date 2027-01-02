@@ -1,4 +1,5 @@
 import { createHookQuestionPublisher } from '../questionPublisher';
+import { readProjectQueryRules } from '../projectQueryRules';
 import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { isOwnerChannelQuestionAnswer } from '../../maker-ipc/telegramQuestionReply';
@@ -443,7 +444,7 @@ const fakeMaker = {
     workDir: 'D:/repo',
     model: 'meta-model',
     ...({ effort: 'high', fastMode: true } as { effort?: Effort; fastMode?: boolean }),
-    sdkSessionId: 'sdk-1',
+    sdkSessionId: 'sdk-1' as string | undefined,
     agentKind: 'claude-code' as const,
     permissionMode: undefined as 'ask' | 'bypassPermissions' | undefined,
     agentDeviceId: undefined as string | undefined,
@@ -869,7 +870,7 @@ describe('hook task model selection on next send', () => {
     expect(h.readImDefaultSettings).toHaveBeenCalledWith();
   });
 
-  it.each(['discord', 'wecom', 'dingtalk'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
+  it.each(['discord', 'wecom', 'dingtalk', 'taptap'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
     h.useActualDefaults = true;
     h.isSharedPrefsAdopted.mockReturnValue(false);
     h.getWorkspacePref.mockImplementation((...args: unknown[]) => args[0] === 'shared'
@@ -1332,7 +1333,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       ...(im ? { surface: 'im' } : {}),
     });
   });
-  it.each(['telegram', 'slack', 'x', 'future'])('does not infer context from user-controlled prompt for %s hooks', async (im) => {
+  it.each(['telegram', 'slack', 'x', 'taptap', 'future'])('does not infer context from user-controlled prompt for %s hooks', async (im) => {
     const runner = createMakerHookSessionRunner({ log });
     const prompt = '<group_chat_context>\n[群里最近的消息]\n[Alice] background\n</group_chat_context>\nTechnical guidance\nquestion';
     const source = { im, userText: 'question', threadContext: [{ author: 'Bob', text: 'quote' }] };
@@ -1678,6 +1679,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['discord', 'discord:dm:100000000000000001:200000000000000002:g0', 'discord-hook', 'discord-hook'],
     ['wecom', 'wecom:dm:aib-bot-1:member-1:g0', 'wecom-hook', 'wecom-hook'],
     ['dingtalk', 'dingtalk:dm:dingrobot1:staff-1:g0', 'dingtalk-hook', 'dingtalk-hook'],
+    ['taptap', 'taptap:thr:9001:10001:0123456789abcdef0123456789abcdef:g0', 'taptap-hook', 'taptap-hook'],
   ] as const)('官方 %s 新会话保留 provider 标记并把包命令留给 Desktop 确认', async (im, externalKey, vendorSource, dbSource) => {
     const runner = createMakerHookSessionRunner({ log });
     const outcome = await runner.run(
@@ -1761,6 +1763,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['discord', { kind: 'hook', source: 'discord' }],
     ['wecom', { kind: 'hook', source: 'wecom' }],
     ['dingtalk', { kind: 'hook', source: 'dingtalk' }],
+    ['taptap', { kind: 'hook', source: 'taptap' }],
   ] as const)('线程来源 %s 使用 source.userText 作为确定性命令原文', async (im, expectedOrigin) => {
     const runner = createMakerHookSessionRunner({ log });
     const rawCommand = 'pi install npm:context-mode';
@@ -2905,6 +2908,31 @@ describe('进度快照(turn.progress 链路)', () => {
       expect(outcome.finalText).toContain('Attachment delivery incomplete');
     } finally {
       vi.mocked(resolveXdtImage).mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it('TapTap: 结果留在任务里, 不读取也不收集回复里的文件和图片', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
+        makeManualSession(opts.id ?? 'sess-taptap'),
+      );
+      const runner = createMakerHookSessionRunner({ log });
+      const p = runner.run(baseReq({ source: { im: 'taptap', channelName: '帖子 321', userText: '改地图' } }));
+      await flush();
+      const cb = h.eventCbs.get('sess-new')!;
+
+      cb({ type: 'text', data: { text: '地图已改好 ![预览](xdt-image://map.png)', isFinal: true } });
+      cb({ type: 'done', data: null });
+
+      const outcome = await p;
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('地图已改好');
+      expect(outcome.finalText).not.toContain('Attachment delivery incomplete');
+      expect(outcome.attachments).toBeUndefined();
+      expect(resolveXdtImage).not.toHaveBeenCalled();
+    } finally {
       vi.useRealTimers();
     }
   });
@@ -4873,6 +4901,51 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
       await expect(pending).resolves.toMatchObject({ answers: { 'Any constraints?': 'Keep it short' } });
       if (mode === 'blocking') { h.eventCbs.get('sess-new')!({ type: 'done', data: null }); await run; }
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['permission', { kind: 'permission', requestId: 'int-permission', toolName: 'Bash', input: { command: 'rm -rf build' } },
+      { kind: 'permission', behavior: 'allow' }],
+    ['question', { kind: 'ask_user_question', requestId: 'int-question', questions: [{ question: '改哪张地图?', options: [{ label: '沙漠' }] }] },
+      { kind: 'ask_user_question', answers: { '改哪张地图?': '沙漠' } }],
+    ['plan', { kind: 'plan_review', requestId: 'int-plan', plan: '先改地图, 再试玩' },
+      { kind: 'plan_review', behavior: 'allow' }],
+  ] as const)('TapTap 任务的 %s 只在电脑上等本人处理, 不走渠道卡片也不会超时代答', async (_name, request, decision) => {
+    vi.useFakeTimers();
+    try {
+      const session = makeInteractiveSession('sess-new');
+      const shown = vi.fn();
+      let answer!: (value: import('@cindy/maker-core').InteractionDecision) => void;
+      installDesktopInteractionHandler(session, (req) => {
+        shown(req);
+        return new Promise(resolve => { answer = resolve; });
+      }, undefined, (_id, value) => answer(value));
+      fakeMaker.createSession.mockResolvedValueOnce(session);
+      const onInteraction = vi.fn();
+      const onInteractionCancel = vi.fn();
+      const onQuestion = vi.fn(async () => undefined);
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'taptap', channelName: '帖子 321', userText: '改地图' },
+        onInteraction, onInteractionCancel, onQuestion,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      const settled = vi.fn();
+      const pending = h.interactionListeners.get('sess-new')!(request);
+      void pending.then(settled);
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(shown).toHaveBeenCalledOnce();
+      expect(shown).toHaveBeenCalledWith(expect.objectContaining({ kind: request.kind, requestId: request.requestId }));
+      expect(settled).not.toHaveBeenCalled();
+      answer(decision as import('@cindy/maker-core').InteractionDecision);
+      await expect(pending).resolves.toMatchObject(decision);
+      expect(onInteraction).not.toHaveBeenCalled();
+      expect(onInteractionCancel).not.toHaveBeenCalled();
+      expect(onQuestion).not.toHaveBeenCalled();
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      expect((await run).status).toBe('ok');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('等授权期间过程区挂一行状态, 决策回流后摘掉', async () => {
@@ -7187,7 +7260,7 @@ describe('official hook external-IM cindy-ui degradation', () => {
     { seq: 6, op: 'create', id: 'link', kind: 'button', props: { label: '打开看板', open: 'https://example.com/board' } },
   ].map((op) => JSON.stringify(op)).join('\n') + '\n```';
 
-  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const)(
+  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap', 'x'] as const)(
     'degrades cindy-ui final replies for official %s while keeping native session events intact',
     async (im) => {
       const manual = makeManualSession('sess-new');
@@ -8025,6 +8098,124 @@ describe('on-demand official project runner', () => {
     expect(projectAccess.prepare).not.toHaveBeenCalled();
   });
 
+  it.each(['pi', 'claude-code', 'codex', 'shared-claude'] as const)(
+    'sends the authorized root rules once in the first query (%s)',
+    async (route) => {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-rules-')));
+      const originalAgent = h.resolvedConfig.agentKind;
+      try {
+        const repo = path.join(root, 'repo');
+        const scratch = path.join(root, 'scratch');
+        await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir)));
+        const marker = 'ROOT_RULE_28424_FIRST_QUERY_63D5F9';
+        await Promise.all([
+          fs.writeFile(path.join(repo, 'AGENTS.md'), marker),
+          fs.writeFile(path.join(root, 'AGENTS.md'), 'ANCESTOR_RULE_28424_A0C7'),
+          fs.writeFile(path.join(repo, 'CLAUDE.md'), 'OTHER_RULE_28424_F68E'),
+        ]);
+        const agentKind = route === 'shared-claude' ? 'claude-code' : route;
+        Object.assign(h.resolvedConfig, { agentKind });
+        if (route === 'shared-claude') {
+          h.useActualDefaults = true;
+          h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+          h.readImDefaultSettings.mockReturnValue({
+            agentKind, agents: {
+              'claude-code': { providerId: 'owner-provider', model: 'test-model', effort: 'high', agentDeviceId: 'provider-share:owner' },
+            },
+          });
+        }
+        const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+        querySession(false, scratch);
+        const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+          workingDir: repo, projectAccess, ...(route === 'shared-claude' ? {} : { agentKind }),
+        }));
+
+        expect(result.status).toBe('ok');
+        expect(fakeMaker.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          agentKind, workingDir: scratch, projectDir: repo, extraDirs: [repo], readOnlyTools: true,
+          ...(route === 'shared-claude' ? { agentDeviceId: 'provider-share:owner' } : {}),
+        }));
+        expect(projectAccess.prepare).not.toHaveBeenCalled();
+        const session = await fakeMaker.createSession.mock.results[0].value;
+        expect(session.send).toHaveBeenCalledOnce();
+        const input = JSON.stringify(session.send.mock.calls[0][0]);
+        expect(input.split(marker)).toHaveLength(2);
+        expect(input).not.toMatch(/ANCESTOR_RULE_28424|OTHER_RULE_28424/);
+        expect(JSON.stringify(fakeMaker.createSession.mock.calls)).not.toContain(marker);
+        expect(JSON.stringify(h.createMessage.mock.calls)).not.toContain(marker);
+      } finally {
+        h.resolvedConfig.agentKind = originalAgent;
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    'missing', 'unreadable', 'io error', 'saving', 'oversized', 'hard-linked',
+    ...(process.platform === 'win32' ? [] : ['symlinked', 'redirected root'] as const),
+  ] as const)(
+    'continues the first query when the rules are %s',
+    async (state) => {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-rules-unavailable-')));
+      const marker = 'UNAVAILABLE_RULE_28424_69CF';
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, 'scratch');
+      const rules = path.join(repo, 'AGENTS.md');
+      const open = fs.open.bind(fs);
+      const openRules = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+        if (file === rules && (state === 'unreadable' || state === 'io error')) {
+          throw Object.assign(new Error(`Could not read ${rules} (${marker})`), {
+            code: state === 'unreadable' ? 'EACCES' : 'EIO',
+          });
+        }
+        if (file === rules && state === 'redirected root') {
+          await fs.rename(repo, path.join(root, 'original-repo'));
+          await fs.symlink(root, repo);
+        }
+        const handle = await open(file, flags, mode);
+        if (file === rules && state === 'saving') {
+          const stat = handle.stat.bind(handle);
+          vi.spyOn(handle, 'stat').mockImplementationOnce(async (...args) => {
+            const initial = await stat(...args);
+            await fs.appendFile(rules, 'Updated while reading');
+            return initial;
+          });
+        }
+        return handle;
+      });
+      try {
+        await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir)));
+        const outside = path.join(root, 'AGENTS.md');
+        await fs.writeFile(outside, marker);
+        if (state === 'hard-linked') await fs.link(outside, rules);
+        else if (state === 'symlinked') await fs.symlink(outside, rules);
+        else if (state !== 'missing') {
+          await fs.writeFile(rules, state === 'oversized' ? marker.repeat(2048) : marker);
+        }
+        const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+        querySession(false, scratch);
+        const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: repo, projectAccess }));
+
+        expect(result.status).toBe('ok');
+        expect(fakeMaker.createSession).toHaveBeenCalledOnce();
+        expect(projectAccess.prepare).not.toHaveBeenCalled();
+        expect(openRules.mock.calls.filter(([file]) => file === rules)).toHaveLength(1);
+        const session = await fakeMaker.createSession.mock.results[0].value;
+        expect(session.send).toHaveBeenCalledOnce();
+        expect(JSON.stringify(session.send.mock.calls[0][0])).toContain('Read the authorized project');
+        expect(JSON.stringify(session.send.mock.calls[0][0])).not.toContain(marker);
+        if (state === 'unreadable' || state === 'io error') await readProjectQueryRules(repo, log);
+        const warnings = log.warn.mock.calls.map(([message]) => String(message))
+          .filter((message) => message.startsWith('hook project query rules unavailable'));
+        expect(warnings).toEqual(state === 'unreadable' ? ['hook project query rules unavailable stage=read-file code=EACCES']
+          : state === 'io error' ? ['hook project query rules unavailable stage=read-file code=EIO'] : []);
+      } finally {
+        openRules.mockRestore();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([false, true])('starts a group with explicit project full access in an isolated checkout (shared provider %s)', async shared => {
     h.useActualDefaults = true;
     h.getWorkspacePref.mockReturnValue(fullAccess);
@@ -8220,17 +8411,63 @@ describe('on-demand official project runner', () => {
     }));
   });
 
+  afterEach(async () => {
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshot).mockReset().mockResolvedValue(null);
+    vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValue(null);
+  });
+
   async function persistedQuery(permissionMode?: 'ask' | 'bypassPermissions') {
-    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     const workDir = 'D:/dialogue/2026-01-01/sess-new';
     const row = {
       status: 'active', workingDir: workDir, workspaceKind: 'project', projectDir: 'D:/repo',
       title: null, userSendAt: null, providerId: null, permissionMode,
     };
     vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce(row);
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce(row);
     fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir, permissionMode });
     return row;
   }
+
+  it.each([
+    { state: 'new draft', sdkSessionId: null, startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'prewarmed draft', sdkSessionId: 'prewarmed-sdk', startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'previously started turn', sdkSessionId: null, startedAt: 123, endedAt: null, loadsRules: false },
+    { state: 'previously completed turn', sdkSessionId: null, startedAt: null, endedAt: 123, loadsRules: false },
+  ])('uses dispatch history to decide whether to load rules ($state)', async ({ sdkSessionId, startedAt, endedAt, loadsRules }) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-draft-rules-')));
+    try {
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, '2026-01-01', 'sess-new');
+      await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir, { recursive: true })));
+      const marker = 'DRAFT_ROOT_RULE_28424_3D2C';
+      await fs.writeFile(path.join(repo, 'AGENTS.md'), marker);
+      const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+        status: 'active', workingDir: scratch, workspaceKind: 'project', projectDir: repo,
+        title: null, userSendAt: 1, providerId: null, sdkSessionId, clearedAt: null,
+        activeTurnStartedAt: startedAt, lastTurnEndedAt: endedAt,
+      });
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        ...await fakeMaker.getSessionMeta(), workDir: scratch, sdkSessionId: sdkSessionId ?? undefined,
+      });
+      const projectAccess = { ...access(), root: repo, scratch: vi.fn(async () => scratch) };
+      querySession(false, scratch);
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, workingDir: repo, projectAccess }));
+
+      expect(result.status).toBe('ok');
+      expect(projectAccess.scratch).not.toHaveBeenCalled();
+      expect(projectAccess.prepare).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).toHaveBeenCalledOnce();
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      expect(session.send).toHaveBeenCalledOnce();
+      const input = JSON.stringify(session.send.mock.calls[0][0]);
+      expect(input.split(marker)).toHaveLength(loadsRules ? 2 : 1);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('keeps a more restrictive task read only despite full project access', async () => {
     h.getWorkspacePref.mockReturnValue(fullAccess);
@@ -8252,7 +8489,7 @@ describe('on-demand official project runner', () => {
     try {
       h.getWorkspacePref.mockReturnValue(fullAccess);
       const row = await persistedQuery('bypassPermissions');
-      vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ ...row, permissionMode: downgraded ? 'ask' : 'bypassPermissions' });
+      vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValueOnce({ ...row, permissionMode: downgraded ? 'ask' : 'bypassPermissions' });
       const checkout = 'D:/repo/.cindy-worktrees/feature';
       if (!downgraded) fakeMaker.createSession.mockImplementationOnce(async () => ({ ...makeFakeSession('sess-new'), workDir: checkout }));
       const run = createMakerHookSessionRunner({ log }).run(baseReq({ ...group, isNew: false, workingDir: projectAccess.root, projectAccess }));
@@ -8385,6 +8622,243 @@ describe('on-demand official project runner', () => {
     } finally {
       dbAccount.current = previous;
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('closes an idle ordinary live session on the old directory after prepare before binding the worktree', async () => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const staleLive = {
+      ...makeFakeSession('sess-new'),
+      workDir: 'D:/dialogue/2026-01-01/sess-new',
+      imProjectQuery: undefined,
+    };
+    const events: string[] = [];
+    const closeSessionIfCurrent = vi.fn(async () => {
+      events.push('close');
+      return 'closed' as const;
+    });
+    (fakeMaker as unknown as { closeSessionIfCurrent?: typeof closeSessionIfCurrent }).closeSessionIfCurrent = closeSessionIfCurrent;
+    projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      fakeMaker.getSession.mockReturnValue(staleLive);
+      return () => {
+        events.push('release');
+      };
+    });
+    run.mockImplementationOnce(async () => {
+      events.push('bind');
+      return { changes: 1 };
+    });
+    try {
+      querySession(true);
+      const row = await persistedQuery();
+      vi.mocked(getSessionRowSnapshotStrict).mockResolvedValue(row);
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+      expect(result).toMatchObject({ status: 'ok' });
+      expect(closeSessionIfCurrent).toHaveBeenCalledWith(staleLive, 'runtime-refresh', { onlyIfIdle: true });
+      expect(events.slice(0, 2)).toEqual(['close', 'bind']);
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        id: 'sess-new',
+        workingDir: 'D:/repo/.cindy-worktrees/feature',
+        resumeSessionId: undefined,
+      }));
+    } finally {
+      delete (fakeMaker as unknown as { closeSessionIfCurrent?: unknown }).closeSessionIfCurrent;
+      fakeMaker.getSession.mockReturnValue(undefined);
+      vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValue(null);
+      dbAccount.current = previous;
+    }
+  });
+
+  it('cleans up prepared worktree and returns busy when a live session on the old directory cannot close', async () => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const busyLive = {
+      ...makeFakeSession('sess-new'),
+      workDir: 'D:/dialogue/2026-01-01/sess-new',
+      imProjectQuery: undefined,
+    };
+    const closeSessionIfCurrent = vi.fn(async () => undefined as 'closed' | undefined);
+    (fakeMaker as unknown as { closeSessionIfCurrent?: typeof closeSessionIfCurrent }).closeSessionIfCurrent = closeSessionIfCurrent;
+    projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      fakeMaker.getSession.mockReturnValue(busyLive);
+      return () => {};
+    });
+    try {
+      querySession(true);
+      await persistedQuery();
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+      expect(result).toMatchObject({ status: 'error', errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH });
+      expect(closeSessionIfCurrent).toHaveBeenCalledWith(busyLive, 'runtime-refresh', { onlyIfIdle: true });
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(set).not.toHaveBeenCalled();
+      expect(projectAccess.activated).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (fakeMaker as unknown as { closeSessionIfCurrent?: unknown }).closeSessionIfCurrent;
+      fakeMaker.getSession.mockReturnValue(undefined);
+      vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValue(null);
+      dbAccount.current = previous;
+    }
+  });
+
+  it('refreshes switched route after reacquire and aborts without closing if workspace changed during prepare', async () => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const closeSessionIfCurrent = vi.fn(async () => 'closed' as 'closed' | undefined);
+    (fakeMaker as unknown as { closeSessionIfCurrent?: typeof closeSessionIfCurrent }).closeSessionIfCurrent = closeSessionIfCurrent;
+    try {
+      const projectAccess = access();
+      const cleanup = vi.fn(async () => {});
+      const switchedLive = {
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/dialogue/2026-01-01/sess-new',
+        agentKind: 'codex',
+        imProjectQuery: undefined,
+      };
+      projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+      h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+        fakeMaker.getSession.mockReturnValue(switchedLive);
+        vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValue({
+          status: 'active',
+          workingDir: 'D:/dialogue/2026-01-01/sess-new',
+          workspaceKind: 'project',
+          projectDir: 'D:/repo',
+          title: null,
+          userSendAt: null,
+          agentKind: 'codex',
+          model: 'gpt-5.4',
+          effort: 'xhigh',
+          fastMode: true,
+          providerId: 'openai',
+        });
+        return () => {};
+      });
+      closeSessionIfCurrent.mockResolvedValueOnce('closed');
+      querySession(true);
+      await persistedQuery();
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+      const okResult = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+      expect(okResult).toMatchObject({ status: 'ok' });
+      expect(closeSessionIfCurrent).toHaveBeenCalledWith(switchedLive, 'runtime-refresh', { onlyIfIdle: true });
+      expect(fakeMaker.createSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        id: 'sess-new',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        effort: 'xhigh',
+        fastMode: true,
+        providerId: 'openai',
+        workingDir: 'D:/repo/.cindy-worktrees/feature',
+        resumeSessionId: undefined,
+      }));
+
+      fakeMaker.getSession.mockReturnValue(undefined);
+      closeSessionIfCurrent.mockClear();
+      set.mockClear();
+      const conflictAccess = access();
+      const conflictCleanup = vi.fn(async () => {});
+      const promotedLive = {
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/repo/.cindy-worktrees/other',
+        imProjectQuery: undefined,
+      };
+      conflictAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup: conflictCleanup });
+      h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+        fakeMaker.getSession.mockReturnValue(promotedLive);
+        vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValueOnce({
+          status: 'active',
+          workingDir: 'D:/repo/.cindy-worktrees/other',
+          worktreePath: 'D:/repo/.cindy-worktrees/other',
+          workspaceKind: 'project',
+          projectDir: 'D:/repo',
+          title: null,
+          userSendAt: null,
+          providerId: null,
+        });
+        return () => {};
+      });
+      querySession(true);
+      await persistedQuery();
+      await expect(createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: conflictAccess.root, projectAccess: conflictAccess })))
+        .rejects.toThrow();
+      expect(closeSessionIfCurrent).not.toHaveBeenCalled();
+      expect(conflictCleanup).toHaveBeenCalledTimes(1);
+      expect(set).not.toHaveBeenCalled();
+
+      fakeMaker.getSession.mockReturnValue(undefined);
+      closeSessionIfCurrent.mockClear();
+      set.mockClear();
+      const postCloseAccess = access();
+      const postCloseCleanup = vi.fn(async () => {});
+      const postCloseLive = {
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/dialogue/2026-01-01/sess-new',
+        imProjectQuery: undefined,
+      };
+      postCloseAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup: postCloseCleanup });
+      h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+        fakeMaker.getSession.mockReturnValue(postCloseLive);
+        vi.mocked(getSessionRowSnapshotStrict)
+          .mockReset()
+          .mockResolvedValueOnce({
+            status: 'active',
+            workingDir: 'D:/dialogue/2026-01-01/sess-new',
+            workspaceKind: 'project',
+            projectDir: 'D:/repo',
+            title: null,
+            userSendAt: null,
+            permissionMode: 'bypassPermissions',
+            providerId: null,
+          })
+          .mockResolvedValueOnce({
+            status: 'active',
+            workingDir: null,
+            workspaceKind: 'project',
+            projectDir: 'D:/repo',
+            title: null,
+            userSendAt: null,
+            permissionMode: 'bypassPermissions',
+            providerId: null,
+          });
+        return () => {};
+      });
+      closeSessionIfCurrent.mockResolvedValueOnce('closed');
+      querySession(true);
+      await persistedQuery('bypassPermissions');
+      await expect(createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: postCloseAccess.root, projectAccess: postCloseAccess })))
+        .rejects.toThrow();
+      expect(closeSessionIfCurrent).toHaveBeenCalledTimes(1);
+      expect(postCloseCleanup).toHaveBeenCalledTimes(1);
+      expect(set).not.toHaveBeenCalled();
+      expect(postCloseAccess.activated).not.toHaveBeenCalled();
+    } finally {
+      delete (fakeMaker as unknown as { closeSessionIfCurrent?: unknown }).closeSessionIfCurrent;
+      fakeMaker.getSession.mockReturnValue(undefined);
+      vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValue(null);
+      dbAccount.current = previous;
     }
   });
 });

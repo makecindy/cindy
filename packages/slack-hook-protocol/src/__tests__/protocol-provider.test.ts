@@ -6,6 +6,7 @@ import {
   HOOK_FEATURE_PROVIDER_DISCORD,
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
+  HOOK_FEATURE_PROVIDER_TAPTAP,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_PROVIDER_X,
@@ -14,6 +15,7 @@ import {
   PROVIDER_BIND_STATES,
   makeBindStart,
   makeProviderBindCancel,
+  makeProviderBindConfirm,
   makeProviderBindRevoke,
   makeProviderBindSelect,
   makeProviderBindSelection,
@@ -129,10 +131,11 @@ describe('provider feature negotiation constants', () => {
     expect(HOOK_FEATURE_PROVIDER_DISCORD).toBe('provider:discord');
     expect(HOOK_FEATURE_PROVIDER_WECOM).toBe('provider:wecom');
     expect(HOOK_FEATURE_PROVIDER_DINGTALK).toBe('provider:dingtalk');
+    expect(HOOK_FEATURE_PROVIDER_TAPTAP).toBe('provider:taptap');
   });
 
-  it('keeps HOOK_PROVIDERS append-only with dingtalk last', () => {
-    expect(HOOK_PROVIDERS).toEqual(['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk']);
+  it('keeps HOOK_PROVIDERS append-only with taptap last', () => {
+    expect(HOOK_PROVIDERS).toEqual(['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap']);
   });
 
   it('does not alter the legacy Slack bind.start payload', () => {
@@ -365,6 +368,71 @@ describe('provider.bind frames', () => {
         requestId: 'prefs-d-1',
         provider: 'dingtalk',
         bindingId: 'binding-d',
+        scopeId: null,
+      }),
+    );
+  });
+
+  it('round-trips the taptap bind code, the candidate to confirm and the confirmation', () => {
+    const taptapPending: ProviderBindStatusPayload = {
+      ...PENDING,
+      provider: 'taptap',
+      scopeId: '9001',
+      scopeName: null,
+      connectUrl: null,
+      bindCode: 'K7Q4-M2XD',
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    roundTrip(makeProviderBindStart({ requestId: 'request-t-1', provider: 'taptap' }));
+    roundTrip(makeProviderBindUpdate(taptapPending));
+    expectReject(
+      { ...makeProviderBindUpdate(taptapPending), payload: { ...taptapPending, bindCode: null } },
+      'connectUrl must be a safe HTTPS URL when state is pending',
+    );
+    roundTrip(
+      makeProviderBindUpdate({
+        ...taptapPending,
+        state: 'awaiting_confirmation',
+        bindCode: null,
+        principalId: '700000001',
+        principalName: 'Example Player',
+        actions: ['confirm', 'cancel'],
+      }),
+    );
+    const confirm = makeProviderBindConfirm({
+      requestId: 'request-t-2',
+      provider: 'taptap',
+      attemptId: 'attempt-1',
+      principalId: '700000001',
+    });
+    roundTrip(confirm);
+    for (const field of ['requestId', 'attemptId', 'principalId'] as const) {
+      expectReject(
+        { ...confirm, payload: { ...confirm.payload, [field]: '' } },
+        `provider.bind.confirm.${field} must be a non-empty string`,
+      );
+    }
+    expectReject(
+      { ...confirm, payload: { ...confirm.payload, provider: 'matrix' } },
+      'provider.bind.confirm.provider',
+    );
+    roundTrip(
+      makeProviderBindState({
+        ...CONFIRMED,
+        provider: 'taptap',
+        principalId: '700000001',
+        principalName: 'Example Player',
+        scopeId: '9001',
+        scopeName: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+    );
+    roundTrip(
+      makeProviderPrefsGet({
+        requestId: 'prefs-t-1',
+        provider: 'taptap',
+        bindingId: 'binding-t',
         scopeId: null,
       }),
     );

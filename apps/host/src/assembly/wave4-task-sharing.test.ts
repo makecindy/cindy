@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { SHARED_TASK_CAPABILITY } from '@cindy/device-link';
+import { SHARED_TASK_CAPABILITY, sharedTaskGuestPeer } from '@cindy/device-link';
 import { Maker } from '@cindy/maker-core';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
@@ -16,6 +16,7 @@ import {
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { assertSharedTaskInvoke, captureSharedTaskPeer, sharedTaskOwnedQueueReferences } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
@@ -447,7 +448,7 @@ async function fixture(context: TestContext, options: { attached?: boolean } = {
   const doc = { id: randomUUID(), signal: docAbort.signal };
   return {
     root, profile, ownerDir, workDir, storage, settings, proxy, doc, docAbort, db: opened.db, client, lease,
-    baseUrl, token, state, interactionBroker, second, service, pluginEntries,
+    baseUrl, token, state, interactionBroker, second, service, pluginEntries, queue,
   };
 }
 
@@ -695,6 +696,50 @@ test('wave4-task-sharing and wave4-plugin-confirmations mount simultaneously wit
     f.proxy.invoke(formResolveEntry, [{ requestId: 'unknown-form', answer: { status: 'cancelled' } }], f.doc),
     /AbortError|aborted|PRECONDITION_FAILED|PERMISSION_DENIED/,
   );
+});
+
+test('attached profile lets a member edit and withdraw only their own queued shared task message', async t => {
+  const f = await fixture(t, { attached: true });
+  const opened = await f.proxy.invoke(byChannel('maker:shared-task'), [{ action: 'open', sessionId: 'lead-http' }], f.doc) as { sharedTaskId: string };
+  const snapshot = f.state.snapshots.find(item => item.sharedTaskId === opened.sharedTaskId)!;
+  const members = ['one', 'two'].map(name => ({
+    memberId: `member-${name}`, accountId: `account-${name}`, displayName: name, status: 'joined',
+    version: 1, joinedAt: 1000, deviceIds: [`device-${name}`],
+  }));
+  snapshot.guests.push(...members);
+  snapshot.revision += 1;
+  await f.proxy.invoke(byChannel('maker:shared-task'), [{ action: 'state', sessionId: 'lead-http' }], f.doc);
+  const [one, two] = members.map(member => {
+    const controllerDeviceId = sharedTaskGuestPeer(opened.sharedTaskId, member.memberId, member.deviceIds[0]!);
+    const capture = captureSharedTaskPeer(controllerDeviceId);
+    assert.ok(capture);
+    return {
+      capture,
+      invoke: <T>(channel: string, args: unknown[], run: () => T) => {
+        assertSharedTaskInvoke(capture, { channel, args });
+        return runDeviceLinkInvokeContext({ controllerDeviceId, controllerPlatform: 'darwin', channel, sharedTask: capture }, run);
+      },
+    };
+  });
+  const id = 'lead-http';
+  await f.queue.ensureQueueRestored(id);
+  f.queue.setInteractionLock(id, 'hold', true);
+  const item = { clientId: 'mine', text: 'first text' };
+  await one!.invoke('maker:input:enqueue', [id, item], () => f.queue.enqueue(id, item, undefined, {}));
+  await f.queue.enqueue(id, { clientId: 'owner', text: 'owner text' });
+  assert.deepEqual(f.queue.projection(id).pendingQueue.map((row: { clientId: string; sharedTaskAuthor?: { memberId: string } }) =>
+    [row.clientId, row.sharedTaskAuthor?.memberId]), [['mine', 'member-one'], ['owner', undefined]]);
+
+  const unreachable = () => assert.fail('the request must be refused before it reaches the queue');
+  for (const [member, clientId] of [[two!, 'mine'], [one!, 'owner'], [one!, 'absent']] as const) {
+    assert.throws(() => member.invoke('maker:input:update-text', [id, clientId, 'changed'], unreachable), /PERMISSION_DENIED/);
+    assert.throws(() => member.invoke('maker:input:remove', [id, clientId], unreachable), /PERMISSION_DENIED/);
+    assert.deepEqual([...sharedTaskOwnedQueueReferences(member.capture, clientId)], []);
+  }
+  await one!.invoke('maker:input:update-text', [id, 'mine', 'second text'], () => f.queue.updateText(id, 'mine', 'second text'));
+  assert.equal(f.queue.projection(id).pendingQueue[0].text, 'second text');
+  await one!.invoke('maker:input:remove', [id, 'mine'], () => f.queue.remove(id, 'mine'));
+  assert.deepEqual(f.queue.projection(id).pendingQueue.map((row: { clientId: string }) => row.clientId), ['owner']);
 });
 
 function git(cwd: string, ...args: string[]) {

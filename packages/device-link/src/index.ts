@@ -101,6 +101,7 @@ export * from "./agentNetSwitch.js";
 export * from "./sshAccess.js";
 export * from "./sshTunnel.js";
 export * from "./webTunnel.js";
+export * from "./pluginPreview.js";
 export * from "./peerAppUpdate.js";
 export * from "./deviceRemoteSettings.js";
 export * from "./wol.js";

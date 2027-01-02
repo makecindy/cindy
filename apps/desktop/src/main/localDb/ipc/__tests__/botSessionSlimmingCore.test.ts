@@ -313,12 +313,31 @@ describeWithDb('botSessionSlimmingCore', () => {
         }
 
         const bigPayload = JSON.stringify({ output: 'z'.repeat(2048) });
+        const richPadding = '图'.repeat(3000);
+        const archivedImageUrl = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+        const archivedVideoUrl = `cindy-media://blobs/${'2'.repeat(64)}.mp4`;
+        const archivedAudioUrl = `cindy-media://blobs/${'3'.repeat(64)}.mp3`;
+        const richImagePayload = JSON.stringify({ ok: true, xdt_image_urls: [archivedImageUrl], output: richPadding });
+        const richVideoPayload = JSON.stringify({ ok: true, xdt_video_urls: [archivedVideoUrl], output: richPadding });
+        const richAudioPayload = JSON.stringify({ ok: true, xdt_audio_urls: [archivedAudioUrl], output: richPadding });
+        const richCardPayload = JSON.stringify({ ok: true, xdt_card_id: 'bot-card-1', output: richPadding });
         await client.exec(
           `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
            VALUES
              ('t1-u1', 'c-t1-u1', 'lane-thread-idle', 'user', '"hello"', ?),
-             ('t1-tr1', 'c-t1-tr1', 'lane-thread-idle', 'tool_result', ?, ?)`,
-          [staleAt, bigPayload, staleAt + 100],
+             ('t1-tr1', 'c-t1-tr1', 'lane-thread-idle', 'tool_result', ?, ?),
+             ('t1-img', 'c-t1-img', 'lane-thread-idle', 'tool_result', ?, ?),
+             ('t1-vid', 'c-t1-vid', 'lane-thread-idle', 'tool_result', ?, ?),
+             ('t1-aud', 'c-t1-aud', 'lane-thread-idle', 'tool_result', ?, ?),
+             ('t1-crd', 'c-t1-crd', 'lane-thread-idle', 'tool_result', ?, ?)`,
+          [
+            staleAt,
+            bigPayload, staleAt + 100,
+            richImagePayload, staleAt + 200,
+            richVideoPayload, staleAt + 300,
+            richAudioPayload, staleAt + 400,
+            richCardPayload, staleAt + 500,
+          ],
         );
 
         for (let i = 1; i <= 4; i += 1) {
@@ -343,7 +362,7 @@ describeWithDb('botSessionSlimmingCore', () => {
 
         expect(archived.map(item => item.sessionId).sort()).toEqual(['lane-digest-idle', 'lane-thread-idle']);
         const threadArchive = archived.find(item => item.sessionId === 'lane-thread-idle');
-        expect(threadArchive?.compactedRows).toBe(1);
+        expect(threadArchive?.compactedRows).toBe(5);
         expect(patched.some(p => p.sessionId === 'lane-thread-idle' && p.patch.status === 'archived')).toBe(true);
 
         const statuses = await client.query<{ id: string; status: string; linkArchivedAt: number | null }>(
@@ -362,12 +381,33 @@ describeWithDb('botSessionSlimmingCore', () => {
         expect(statusMap.get('lane-thread-running')?.status).toBe('active');
         expect(statusMap.get('lane-plan-open')?.status).toBe('active');
 
-        const compactedRow = await client.queryOne<{ content: string }>(
-          "SELECT content FROM messages WHERE id = 't1-tr1'",
+        const compactedRows = await client.query<{ id: string; content: string }>(
+          "SELECT id, content FROM messages WHERE session_id = 'lane-thread-idle' AND role = 'tool_result'",
         );
-        expect(JSON.parse(compactedRow!.content)).toMatchObject({
+        const compactedById = new Map(compactedRows.map((row) => [row.id, row.content]));
+        expect(JSON.parse(compactedById.get('t1-tr1')!)).toMatchObject({
           type: 'tool_result_compacted',
           version: 1,
+        });
+        expect(JSON.parse(compactedById.get('t1-img')!)).toMatchObject({
+          ok: true,
+          truncated: true,
+          xdt_image_urls: [archivedImageUrl],
+        });
+        expect(JSON.parse(compactedById.get('t1-vid')!)).toMatchObject({
+          ok: true,
+          truncated: true,
+          xdt_video_urls: [archivedVideoUrl],
+        });
+        expect(JSON.parse(compactedById.get('t1-aud')!)).toMatchObject({
+          ok: true,
+          truncated: true,
+          xdt_audio_urls: [archivedAudioUrl],
+        });
+        expect(JSON.parse(compactedById.get('t1-crd')!)).toMatchObject({
+          ok: true,
+          truncated: true,
+          xdt_card_id: 'bot-card-1',
         });
 
         const rotated = await rotateOversizedBotGroupMainLanes({

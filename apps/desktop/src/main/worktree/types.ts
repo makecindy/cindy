@@ -87,6 +87,10 @@ export interface DetectCwdResp {
   supportsCheckout?: boolean;
 }
 
+export interface DetectCwdResult extends DetectCwdResp {
+  dubiousOwnership?: true;
+}
+
 export interface ListBranchesReq {
   baseRepo: string;
 }

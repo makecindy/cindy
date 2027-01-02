@@ -53,7 +53,7 @@ async function read(readPositions: Record<string, number> = {}, mainReadAt: numb
   return readBotProfileProjection({ client, userDataDir: '/tmp', assertCurrent() {} }, profile!, 'main', mainReadAt, {
     isTurnRunning: id => running.has(id), readModelChain: async () => [],
     readTopicActivity: ids => readBotTopicActivity(store, ids, {
-      readPositions: new Map(Object.entries(readPositions)), isTurnRunning: id => running.has(id), assertCurrent() {},
+      readPositions: new Map(Object.entries(readPositions)), isTurnRunning: id => running.has(id), pendingItemIds: () => [], assertCurrent() {},
     }),
   });
 }
@@ -227,6 +227,89 @@ describe('topic unread projection', () => {
     expect(topicOf(await read({ 'thread:t1': 40 }), 't1')?.unreadCount).toBe(1);
   });
 
+  it('collects only missing topic positions and preserves previews and newer replies', async () => {
+    addTopic('historical'); addTopic('fresh');
+    say('historical', 40, 'old first'); say('historical', 50, 'old second');
+    say('fresh', 40, 'new reply');
+    const missingReadPositions = {};
+    const activity = await readBotTopicActivity(store, ['historical', 'fresh'], {
+      readPositions: new Map([['thread:fresh', 1]]),
+      isTurnRunning: id => running.has(id),
+      pendingItemIds: () => [],
+      assertCurrent() {},
+      missingReadPositions,
+    });
+    expect(missingReadPositions).toEqual({ 'thread:historical': 50 });
+    expect(activity.get('historical')).toEqual({ unreadCount: 0, lastMessagePreview: 'old second', lastMessageAt: 50 });
+    expect(activity.get('fresh')).toEqual({ unreadCount: 1, lastMessagePreview: 'new reply', lastMessageAt: 40 });
+  });
+
+  it('seeds an old topic before a live pending reply so its later confirmation stays unread', async () => {
+    addTopic('historical');
+    say('historical', 40, 'old reply');
+    say('historical', 50, 'pending reply', { agentMessageId: 'pending', samplingAttemptPending: { runtimeId: 'r' }, turnCompleted: true });
+    say('historical', 60, 'visible reply');
+    running.add('historical');
+    const missingReadPositions: Record<string, number> = {};
+    const pendingItemIds = ['pending'];
+    const initial = await readBotTopicActivity(store, ['historical'], {
+      readPositions: new Map(),
+      isTurnRunning: id => running.has(id),
+      pendingItemIds: id => id === 'historical' ? pendingItemIds : [],
+      assertCurrent() {},
+      missingReadPositions,
+    });
+
+    expect(missingReadPositions).toEqual({ 'thread:historical': 49 });
+    expect(initial.get('historical')).toMatchObject({ unreadCount: 0, lastMessageAt: 60 });
+    expect(await clampBotTopicReadAt(store, 'historical', 9_999, missingReadPositions['thread:historical']!, {
+      running: true, pendingItemIds,
+    })).toBe(49);
+
+    raw.exec(`UPDATE messages SET agent_meta = '{"samplingAttemptPending":false,"turnCompleted":true}' WHERE created_at = 50`);
+    running.delete('historical');
+    const settled = await readBotTopicActivity(store, ['historical'], {
+      readPositions: new Map(Object.entries(missingReadPositions)),
+      isTurnRunning: id => running.has(id),
+      pendingItemIds: () => [],
+      assertCurrent() {},
+    });
+    expect(settled.get('historical')?.unreadCount).toBe(2);
+  });
+
+  it('seeds before an unfinished reply while the topic is running', async () => {
+    addTopic('historical');
+    say('historical', 40, 'old reply');
+    say('historical', 50, 'unfinished reply', { agentMessageId: 'unfinished' });
+    say('historical', 60, 'visible reply');
+    running.add('historical');
+    const missingReadPositions: Record<string, number> = {};
+    await readBotTopicActivity(store, ['historical'], {
+      readPositions: new Map(),
+      isTurnRunning: id => running.has(id),
+      pendingItemIds: () => [],
+      assertCurrent() {},
+      missingReadPositions,
+    });
+    expect(missingReadPositions).toEqual({ 'thread:historical': 49 });
+  });
+
+  it('ignores a stale pending marker when the message is absent from the live pending roster', async () => {
+    addTopic('historical');
+    say('historical', 40, 'old reply');
+    say('historical', 50, 'stale pending reply', { agentMessageId: 'orphan', samplingAttemptPending: { runtimeId: 'old' } });
+    say('historical', 60, 'visible reply');
+    const missingReadPositions: Record<string, number> = {};
+    await readBotTopicActivity(store, ['historical'], {
+      readPositions: new Map(),
+      isTurnRunning: () => false,
+      pendingItemIds: () => [],
+      assertCurrent() {},
+      missingReadPositions,
+    });
+    expect(missingReadPositions).toEqual({ 'thread:historical': 60 });
+  });
+
   it.each([['same millisecond', 50], ['written with an earlier time', 45]])(
     'cannot see a later write %s as the read position', async (_name, at) => {
       addTopic('t1');
@@ -293,6 +376,17 @@ it('keeps companion positions when the window also reports more topics than the 
 
 it('takes the further topic position from either side and still ignores group positions', () => {
   const merged = mergeBotReadPositions(new Map([['bot', 5], ['thread:a', 10], ['thread:b', 40]]),
-    { bot: 9, 'thread:a': 30, 'thread:b': 20, 'thread:c': 7, 'group:g': 3 }, { bot: 6 });
+    { bot: 9, 'thread:a': 30, 'thread:b': 20, 'thread:c': 7, 'group:g': 3 }, { bot: 6, 'thread:a': 30 });
   expect(Object.fromEntries(merged)).toEqual({ bot: 6, 'thread:a': 30, 'thread:b': 40, 'thread:c': 7 });
+});
+
+it('keeps a restored topic cursor ahead of an automatic host seed but honors a real host acknowledgement', () => {
+  const restored = mergeBotReadPositions(new Map([['thread:restored', 1000]]), { 'thread:restored': 2000 }, {});
+  expect(restored.get('thread:restored')).toBe(1000);
+
+  const acknowledged = mergeBotReadPositions(new Map([['thread:restored', 1000]]), { 'thread:restored': 2000 }, { 'thread:restored': 2500 });
+  expect(acknowledged.get('thread:restored')).toBe(2500);
+
+  const missing = mergeBotReadPositions(new Map(), { 'thread:new': 2000 }, {});
+  expect(missing.get('thread:new')).toBe(2000);
 });

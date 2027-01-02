@@ -41,7 +41,7 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).not.toContain('interactive: boolean');
     expect(markdownRenderer).not.toContain('interactive={interactive}');
     expect(markdownRenderer).toContain(
-      "if (target.kind === 'code-reference' || (target.kind === 'local-candidate' && fromBarePath))",
+      "if (target.kind === 'code-reference' || (target.kind === 'local-candidate' && uncheckedBarePath))",
     );
     expect(markdownRenderer).toContain("if (target.kind !== 'resolved-local')");
     expect(markdownRenderer).not.toContain('function MarkdownCodeReference');
@@ -103,7 +103,7 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).toContain('remarkPreserveRawLocalDestinations');
     expect(markdownRenderer).toContain('normalizeMarkdownImageSrc(');
     const normalizeBlock = localPathResolver.match(
-      /export function normalizeMarkdownImageSrc[\s\S]*?return toLocalFileUrl/,
+      /export function normalizeMarkdownImageSrc[\s\S]*?return displayedUrl/,
     );
     expect(normalizeBlock).not.toBeNull();
     expect(normalizeBlock![0]).toContain("src.startsWith('cindy-remote-media://')");

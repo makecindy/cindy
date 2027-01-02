@@ -1,5 +1,6 @@
 import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, fsWatchTopic, isSharedTaskPeer, parseFsWatchTopic, parseSharedTaskPeer, isSharedTaskAttachment, type InvokePayload, type InvokeResultPayload, type SharedTaskQueueItem } from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
+import { isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import { editRuleFolder, isFileEditToolName } from '@cindy/maker-shared/permission-suggestion-scope';
 import { mcpAppOperationSchema } from '../mcp-apps/operations.js';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
@@ -159,7 +160,7 @@ function assertSharedTaskInteractionResolve(
   if (interaction?.hostOwnedConfirmation) deny();
   if (interaction?.toolName && (
     OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName)
-    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName)
+    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review', 'ghost_delist_plugin', 'ghost_reply_to_review', 'ghost_mark_review_read'].includes(interaction.toolName)
     || isCindyMemoryToolCall(interaction.toolName, undefined)
   )) deny();
   const decision = record(args[1]);
@@ -317,6 +318,11 @@ export function assertSharedTaskInvoke(
   } else {
     if (!capture.authorize(operation, queueItem ?? (typeof args[1] === 'string'
       ? readQueueItem?.(sessionId, args[1]) : undefined))) deny();
+    if (channel === 'maker:input:enqueue' || channel === 'maker:input:steer') {
+      const input = record(args[1]);
+      if (isAsyncQuestionReplyClientId(input?.clientId)
+        || isAsyncQuestionReplyClientId(record(input?.chatMessage)?.clientId)) deny();
+    }
     const existing = sharedTaskOwnedQueueReferences(capture, typeof args[1] === 'string' ? args[1] : record(args[1])?.clientId);
     assertSharedTaskReferences(args.slice(1), sessionId, 0, capture.author.sharedTaskId, existing);
   }

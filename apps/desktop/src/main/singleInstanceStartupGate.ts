@@ -3,6 +3,7 @@ export interface SingleInstanceStartupGateOptions {
   isPackaged: boolean;
   squirrelStartup?: boolean;
   acquireLock: () => boolean;
+  restartAfterLock?: () => boolean;
   onLockAcquired: () => void;
   onLockRejected: () => void;
   initStartupDiagnostics: () => void;
@@ -23,17 +24,19 @@ export function runSingleInstanceStartupGate(
 ): SingleInstanceStartupGateResult {
   const squirrelStartup = options.squirrelStartup === true;
   let singleInstanceRejected = false;
+  let restarting = false;
 
   if (!squirrelStartup && options.shouldRequestLock) {
     if (options.acquireLock()) {
-      options.onLockAcquired();
+      restarting = options.restartAfterLock?.() === true;
+      if (!restarting) options.onLockAcquired();
     } else {
       singleInstanceRejected = true;
       options.onLockRejected();
     }
   }
 
-  const canRunPrimaryLifecycle = !singleInstanceRejected && !squirrelStartup;
+  const canRunPrimaryLifecycle = !singleInstanceRejected && !restarting && !squirrelStartup;
 
   if (canRunPrimaryLifecycle) {
     options.initStartupDiagnostics();

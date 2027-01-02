@@ -21,6 +21,7 @@ import {
   createOSSClient,
   uploadToOSS,
 } from '../../../../scripts/shared/oss.mjs';
+import { packWithManagedHost } from './managed-host-digest.mjs';
 import { LINUX_STARTUP_PACKAGES } from './package-lib.mjs';
 
 export {
@@ -796,7 +797,8 @@ export function signMacAppWithIdentity(
   });
 }
 
-const NOTARYTOOL_TIMEOUT_MS = 1800000;
+const NOTARYTOOL_TIMEOUT_MS = 90 * 60_000;
+const NOTARYTOOL_MAX_OUTPUT = 32 * 1024 * 1024;
 
 function spawnOutputText(value) {
   if (Buffer.isBuffer(value)) return value.toString('utf8');
@@ -831,6 +833,7 @@ function runNotarytool(operation, args, identity, { spawnCommand, logger }) {
     result = spawnCommand('/usr/bin/xcrun', args, {
       encoding: 'utf8',
       timeout: NOTARYTOOL_TIMEOUT_MS,
+      maxBuffer: NOTARYTOOL_MAX_OUTPUT,
     });
   } catch (error) {
     const message = redactApplePassword(error?.message ?? error, identity.applePassword);
@@ -1056,6 +1059,49 @@ function ensureDmgbuild() {
   return bin;
 }
 
+export function macDmgWorkingSizeKb(appPath) {
+  const usedKb = Number.parseInt(execFileSync('/usr/bin/du', ['-sk', appPath], { encoding: 'utf8' }), 10);
+  if (!(usedKb > 0)) throw new Error(`读不出应用大小: ${appPath}`);
+  return usedKb * 2 + 256 * 1024;
+}
+
+function macAppEntries(dir, prefix = '') {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(dir, entry.name);
+    const name = `${prefix}${entry.name}`.normalize('NFC');
+    if (entry.isDirectory()) return [name, ...macAppEntries(file, `${name}/`)];
+    return entry.isFile() ? `${name} (${fs.lstatSync(file).size})` : name;
+  });
+}
+
+export function verifyMacDMG(appPath, dmgPath, execute = (cmd, args) => { execFileSync(cmd, args, { stdio: 'inherit' }); }) {
+  const mountDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-dmg-verify-'));
+  try {
+    execute('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mountDir, dmgPath]);
+    const packedApp = path.join(mountDir, path.basename(appPath));
+    const packed = new Set(macAppEntries(packedApp));
+    const missing = macAppEntries(appPath).filter((entry) => !packed.has(entry));
+    if (missing.length > 0) {
+      throw new Error(`DMG 里的应用缺 ${missing.length} 项或大小不对: ${missing.slice(0, 5).join(', ')}`);
+    }
+    execute('/usr/bin/codesign', ['--verify', '--deep', '--strict', packedApp]);
+  } finally {
+    for (const options of [[], ['-force']]) {
+      try {
+        execute('/usr/bin/hdiutil', ['detach', ...options, mountDir]);
+        break;
+      } catch (error) {
+        console.warn(`    WARN: 卸载 DMG 失败: ${error.message}`);
+      }
+    }
+    try {
+      fs.rmdirSync(mountDir);
+    } catch (error) {
+      console.warn(`    WARN: 挂载目录没有清掉: ${error.message}`);
+    }
+  }
+}
+
 /**
  * 生成带品牌安装界面的 UDZO DMG 并签名:Splash 风浅色背景(高清立绘 + CINDY
  * 字标 + 手写体 + 拖拽箭头,PDF 矢量高清)、app 居左 / Applications 软链居右、
@@ -1077,6 +1123,7 @@ export function createMacDMG(appPath, dmgPath, volumeName, identity) {
     `symlinks = {'Applications': '/Applications'}`,
     `background = ${py(backgroundPath)}`,
     `format = 'UDZO'`,
+    `size = '${macDmgWorkingSizeKb(appPath)}K'`,
     `window_rect = ((200, 140), (660, 460))`,
     `icon_size = 110`,
     `text_size = 13`,
@@ -1099,6 +1146,9 @@ export function createMacDMG(appPath, dmgPath, volumeName, identity) {
 
   console.log('    Signing DMG...');
   exec(`/usr/bin/codesign --force --timestamp --sign "${identity.signIdentity}" "${dmgPath}"`);
+
+  console.log('    Verifying DMG contents...');
+  verifyMacDMG(appPath, dmgPath);
 }
 
 export function fileEntry(role, filePath) {
@@ -1125,7 +1175,13 @@ export function verifyMacAppArch(appPath, arch) {
  * 或签名机解开的同一份内容。只在 Team ID 已烘焙进包且给了描述文件时才开 WebAuthn。
  * @returns {Array<{ role: string, name: string, sha256: string, size: number }>}
  */
-export function signAndPackMacApp({
+export function signAndPackMacApp({ managedHost, ...options }) {
+  const appPath = path.join(options.packagedDir, `${options.appName}.app`);
+  if (!fs.existsSync(appPath)) throw new Error(`${appPath} not found`);
+  return packWithManagedHost({ appPath, arch: options.arch, managedHost }, () => signAndPack(appPath, options));
+}
+
+function signAndPack(appPath, {
   packagedDir,
   appName,
   arch,
@@ -1134,8 +1190,6 @@ export function signAndPackMacApp({
   identity,
   webAuthnProvisioningProfile,
 }) {
-  const appPath = path.join(packagedDir, `${appName}.app`);
-  if (!fs.existsSync(appPath)) throw new Error(`${appPath} not found`);
   fs.mkdirSync(RELEASE_DIR, { recursive: true });
   const helperEntitlementsPath = path.join(RELEASE_DIR, 'build-helper.entitlements');
   const mainEntitlementsPath = path.join(RELEASE_DIR, 'build-main.entitlements');

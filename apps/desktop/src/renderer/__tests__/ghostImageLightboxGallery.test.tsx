@@ -11,6 +11,7 @@ import {
   type GalleryImage,
 } from '@/components/chat/ImageGalleryContext';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { buildRemoteMediaUrl, isRequestedRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
 afterEach(() => {
   cleanup();
@@ -95,4 +96,13 @@ describe('ImageLightbox gallery positioning', () => {
     expect(screen.queryByText('1 / 2')).toBeNull();
     expect(screen.queryByRole('button', { name: i18n.t('chat.media.nextImage') })).toBeNull();
   });
+});
+
+it('asks for the opened picture from another computer ahead of its thumbnails', () => {
+  const src = buildRemoteMediaUrl({ kind: 'device', deviceId: 'studio' }, blob('a'));
+  render(<ImageLightbox src={src} onClose={vi.fn()} />);
+  const shown = document.querySelector<HTMLImageElement>('img')!.src;
+  expect(isRequestedRemoteMediaUrl(src)).toBe(false);
+  expect(isRequestedRemoteMediaUrl(shown)).toBe(true);
+  expect(parseRemoteMediaUrl(shown)).toEqual(parseRemoteMediaUrl(src));
 });

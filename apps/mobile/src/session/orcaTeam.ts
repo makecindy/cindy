@@ -8,10 +8,17 @@ import {
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
 import {
+  buildOrcaEnableOptions,
+  formWireFields,
+  isAbsoluteOrcaWorkerDir,
+  type OrcaWorkerFormAgentKind,
+  type OrcaWorkerFormValue,
+} from '@/session/orcaEnableOptions';
+import {
   formatRemoteError,
   isDeviceUnresponsiveRemoteError,
+  isPeerAppNotRunningError,
   isTransientRemoteError,
-  withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
 import { isSubscriptionDirectRoute } from '@cindy/model-providers/classification';
 import { isLocalOnlyProviderForAgent } from '@cindy/model-providers/provider-identity';
@@ -24,33 +31,26 @@ import {
 import type { AgentKind } from '@cindy/model-providers/types';
 import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
+import { APP_NOT_RUNNING_MAX_RETRIES, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { i18n } from '@/i18n';
 import type {
   MobileMakerTransport,
   MobileOrcaEnableOptions,
 } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
-import { isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
+import { DeviceLinkError, isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
-export type { OrcaTeamWorker, OrcaCollaborationSettings, OrcaWorkerAgentKind, OrcaWorkerPermissionMode };
-export type OrcaWorkerFormAgentKind = OrcaWorkerAgentKind | 'acp';
-
-export interface OrcaWorkerFormValue {
-  role: string;
-  modelSelectionExplicit?: boolean;
-  modelGroup?: { id: string; name: string; effort?: string };
-  agent: OrcaWorkerFormAgentKind;
-  model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast'; fromRemoteDefault?: boolean } | null;
-  permissionMode: OrcaWorkerPermissionMode;
-  followPermissionDefault?: boolean;
-  initialTask: string;
-  executionDeviceId?: string;
-  remoteDirMode?: 'dialogue' | 'path';
-  remoteDir?: string;
-  agentDeviceId?: string | null;
-}
+export type {
+  OrcaTeamWorker,
+  OrcaCollaborationSettings,
+  OrcaWorkerAgentKind,
+  OrcaWorkerPermissionMode,
+  OrcaWorkerFormAgentKind,
+  OrcaWorkerFormValue,
+};
+export { isAbsoluteOrcaWorkerDir, buildOrcaEnableOptions };
 
 export function orcaWorkerAgentElsewhere(
   form: Pick<OrcaWorkerFormValue, 'agentDeviceId' | 'executionDeviceId'>,
@@ -76,10 +76,6 @@ export function parseOrcaExecutionDevices(value: unknown): OrcaExecutionDeviceVi
       ...(row.supportsModelGroup === true ? { supportsModelGroup: true } : {}),
     }];
   });
-}
-
-export function isAbsoluteOrcaWorkerDir(value: string): boolean {
-  return /^(\/|[a-zA-Z]:[\\/]|\\\\)/.test(value.trim());
 }
 
 export function orcaAgentKindForSession(session: Pick<RemoteSession, 'agentKind'>): OrcaWorkerAgentKind {
@@ -166,42 +162,6 @@ export function orcaWorkerProvidersForLead(
   });
 }
 
-function formWireFields(form: OrcaWorkerFormValue) {
-  if (form.executionDeviceId && form.remoteDirMode === 'path' && !isAbsoluteOrcaWorkerDir(form.remoteDir ?? '')) {
-    throw new Error('[INVALID_PARAMS] execution device working directory must be absolute');
-  }
-  const model = form.modelGroup?.effort && !form.executionDeviceId ? null : form.model;
-  return {
-    ...(model ? { model: model.id } : {}),
-    ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
-    ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
-    ...(model ? form.agent === 'acp' && model.fast ? { carriedFast: model.fast } : { fast: model.fast } : {}),
-    ...(model?.providerId ? { providerId: model.providerId } : {}),
-    ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
-    ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),
-    ...(form.executionDeviceId ? {
-      executionDeviceId: form.executionDeviceId,
-      ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),
-    } : {}),
-    ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
-  };
-}
-
-export function buildOrcaEnableOptions(
-  form: OrcaWorkerFormValue,
-  delegateTask?: string,
-): MobileOrcaEnableOptions {
-  const role = form.role.trim() || 'developer';
-  const task = delegateTask?.trim();
-  return {
-    workerAgent: form.agent,
-    role,
-    label: createWorkerLabel(role, []),
-    ...formWireFields(form),
-    ...(task ? { delegateTask: task } : {}),
-  };
-}
-
 const ORCA_ERROR_CODES = [
   'PLUGIN_ENGINE_CANNOT_LEAD',
   'WORKER_LIMIT_HARD_EXCEEDED',
@@ -257,6 +217,11 @@ const UNCONFIRMED_DISPATCH_ERROR_MARKERS = [
   'NETWORK_UNAVAILABLE',
   'Network request failed',
 ] as const;
+
+function isDefinitelyUnsentDeviceLinkError(error: unknown): boolean {
+  return error instanceof DeviceLinkError
+    && (error.inFlight === false || error.expiredBeforeDelivery === true);
+}
 
 export function isOrcaDispatchOutcomeUnconfirmed(error: unknown): boolean {
   if (isInFlightDeviceLinkError(error) || isAmbiguousTimeout(error)) return true;
@@ -376,6 +341,7 @@ async function probeCommittedWorker(
   predicate: (worker: OrcaTeamWorker) => boolean,
 ): Promise<OrcaTeamWorker | null> {
   const deadline = Date.now() + TIMEOUT_RECOVERY_DEADLINE_MS;
+  let appNotRunningFailures = 0;
   for (let attempt = 0; attempt < TIMEOUT_RECOVERY_ATTEMPTS; attempt += 1) {
     if (attempt > 0) await delay(TIMEOUT_RECOVERY_DELAY_MS);
     if (Date.now() >= deadline) return null;
@@ -384,6 +350,7 @@ async function probeCommittedWorker(
       if (match) return match;
     } catch (probeError) {
       if (!isTransientRemoteError(probeError)) return null;
+      if (isPeerAppNotRunningError(probeError) && ++appNotRunningFailures > APP_NOT_RUNNING_MAX_RETRIES) return null;
     }
   }
   return null;
@@ -400,10 +367,11 @@ export async function enableOrcaTeam(
     return { workerSessionId: typeof result?.workerSessionId === 'string' ? result.workerSessionId : null };
   } catch (error) {
     const alreadyExists = formatRemoteError(error).includes('ALREADY_EXISTS');
-    if (!alreadyExists && !isAmbiguousTimeout(error)) throw error;
+    if (!alreadyExists && (isDefinitelyUnsentDeviceLinkError(error) || !isOrcaDispatchOutcomeUnconfirmed(error))) throw error;
     const committed = await probeCommittedWorker(maker, leadSessionId, () => true);
     if (committed) return { workerSessionId: committed.sessionId };
-    throw error;
+    if (alreadyExists || isAmbiguousTimeout(error)) throw error;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] team start could not be confirmed', { cause: error });
   }
 }
 
@@ -427,14 +395,14 @@ export async function createOrcaWorker(
       });
       return typeof result?.workerSessionId === 'string' ? result.workerSessionId : null;
     } catch (error) {
-      if (!isAmbiguousTimeout(error)) throw error;
+      if (isDefinitelyUnsentDeviceLinkError(error) || !isOrcaDispatchOutcomeUnconfirmed(error)) throw error;
       const committed = await probeCommittedWorker(
         maker,
         leadSessionId,
         (worker) => worker.label?.toLowerCase() === label,
       );
       if (committed) return committed.sessionId;
-      throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation timed out and could not be confirmed');
+      throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation could not be confirmed', { cause: error });
     }
   };
   const allocated = existingWorkers

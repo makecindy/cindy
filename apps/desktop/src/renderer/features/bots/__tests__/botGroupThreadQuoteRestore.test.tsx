@@ -444,13 +444,14 @@ describe('BotGroupComposer thread reply quote restore', () => {
   });
 
   it('keeps quote B and mints a new clientId after reopen for a failed plugin-only reply', async () => {
+    const pluginId = 'c' + 'p'.repeat(24);
     const observed = { quote: null as BotGroupQuoteView | null };
     let setQuote!: (next: BotGroupQuoteView | null) => void;
     saveDraft(DRAFT_KEY, {
       text: null,
       attachments: [],
       botGroupQuote: QUOTE_A,
-      botGroupPlugin: { pluginId: 'plugin-1', name: 'Demo Plugin', organization: false, reference: 'https://example.invalid/plugin-1' },
+      botGroupPlugin: { pluginId, name: 'Demo Plugin', organization: false, reference: 'https://share.example/s/' + 's'.repeat(32) },
     });
     const sendReply = vi.fn<SendReplyFn>()
       .mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT' })
@@ -468,7 +469,8 @@ describe('BotGroupComposer thread reply quote restore', () => {
     await screen.findByRole('alert');
     const firstCall = sendReply.mock.calls[0]![0];
     expect(firstCall.quote).toEqual({ messageId: QUOTE_A.messageId });
-    expect(firstCall.text).toContain('https://example.invalid/plugin-1');
+    expect(firstCall.text).toBe('');
+    expect(firstCall.pluginCard).toMatchObject({ namespace: 'cindy.plugin', data: { pluginId, scope: 'public' } });
 
     act(() => { setQuote(QUOTE_B); });
     view.unmount();
@@ -486,7 +488,8 @@ describe('BotGroupComposer thread reply quote restore', () => {
     await waitFor(() => expect(sendReply).toHaveBeenCalledTimes(2));
     const secondCall = sendReply.mock.calls[1]![0];
     expect(secondCall.quote).toEqual({ messageId: QUOTE_B.messageId });
-    expect(secondCall.text).toContain('https://example.invalid/plugin-1');
+    expect(secondCall.text).toBe('');
+    expect(secondCall.pluginCard).toEqual(firstCall.pluginCard);
     expect(secondCall.attachments).toBeUndefined();
     expect(secondCall.clientId).not.toBe(firstCall.clientId);
   });

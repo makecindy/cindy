@@ -318,6 +318,7 @@ export interface DeviceManagementCardsProps {
   devicesOpen?: boolean;
   focusDeviceId?: string | null;
   focusRequestKey?: string | null;
+  onDismissDeviceFocus?: (requestKey: string) => void;
   onDeviceRemoved?: (deviceId: string) => void;
 }
 
@@ -331,6 +332,7 @@ export function DeviceManagementCards({
   devicesOpen = true,
   focusDeviceId,
   focusRequestKey,
+  onDismissDeviceFocus,
   onDeviceRemoved,
 }: DeviceManagementCardsProps) {
   const { t } = useTranslation();
@@ -489,22 +491,26 @@ export function DeviceManagementCards({
     else cardRefs.current.delete(deviceId);
   };
 
-  const handledFocusKeyRef = useRef<string | null>(null);
+  const openedFocusKeyRef = useRef<string | null>(null);
+  const scrolledFocusKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!focusDeviceId || !focusRequestKey) return;
-    if (handledFocusKeyRef.current === focusRequestKey) return;
-    const exists = allOthers.some((d) => d.deviceId === focusDeviceId) || standaloneById.has(focusDeviceId);
-    if (!exists) return;
-    if (offlineItems.some((item) => item.deviceId === focusDeviceId)) {
-      setShowAllOffline(true);
-    }
+    if (!focusDeviceId || !focusRequestKey || openedFocusKeyRef.current === focusRequestKey) return;
+    if (!nodeById.has(focusDeviceId) && !standaloneById.has(focusDeviceId)) return;
+    openedFocusKeyRef.current = focusRequestKey;
+    scrolledFocusKeyRef.current = null;
+    if (offlineItems.some((item) => item.deviceId === focusDeviceId)) setShowAllOffline(true);
     setSelectedId(focusDeviceId);
+  }, [focusDeviceId, focusRequestKey, nodeById, offlineItems, standaloneById]);
+
+  useEffect(() => {
+    if (!focusDeviceId || !focusRequestKey || openedFocusKeyRef.current !== focusRequestKey) return;
+    if (selectedId !== focusDeviceId || scrolledFocusKeyRef.current === focusRequestKey) return;
     let second = 0;
     const first = window.requestAnimationFrame(() => {
       second = window.requestAnimationFrame(() => {
         const el = cardRefs.current.get(focusDeviceId);
         if (!el) return;
-        handledFocusKeyRef.current = focusRequestKey;
+        scrolledFocusKeyRef.current = focusRequestKey;
         const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
         el.scrollIntoView?.({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
       });
@@ -513,7 +519,7 @@ export function DeviceManagementCards({
       window.cancelAnimationFrame(first);
       window.cancelAnimationFrame(second);
     };
-  }, [focusDeviceId, focusRequestKey, allOthers, offlineItems, standaloneById]);
+  }, [focusDeviceId, focusRequestKey, selectedId]);
 
   useEffect(() => {
     if (
@@ -570,10 +576,15 @@ export function DeviceManagementCards({
     [t],
   );
 
+  const closeDetails = () => {
+    if (focusRequestKey && selectedId === focusDeviceId) onDismissDeviceFocus?.(focusRequestKey);
+    setSelectedId(null);
+  };
+
   const startRename = (d: DeviceLinkDeviceView) => {
     if (selectedId !== null) {
       keepFocusOnDialogClose.current = true;
-      setSelectedId(null);
+      closeDetails();
     }
     setEditingId(d.deviceId);
     setEditingName(cloud?.baseName?.(d) ?? d.name);
@@ -1539,7 +1550,7 @@ export function DeviceManagementCards({
             <button
               type="button"
               aria-label={t('remoteDevice.statusModal.drawer.close')}
-              onClick={() => setSelectedId(null)}
+              onClick={closeDetails}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               <X size={15} aria-hidden />
@@ -2038,7 +2049,7 @@ export function DeviceManagementCards({
           <button
             type="button"
             aria-label={t('remoteDevice.statusModal.drawer.close')}
-            onClick={() => setSelectedId(null)}
+            onClick={closeDetails}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             <X size={15} aria-hidden />
@@ -2369,7 +2380,7 @@ export function DeviceManagementCards({
       <Dialog.Root
         open={detailDrawer !== null}
         onOpenChange={(open) => {
-          if (!open) setSelectedId(null);
+          if (!open) closeDetails();
         }}
       >
         <Dialog.Portal>

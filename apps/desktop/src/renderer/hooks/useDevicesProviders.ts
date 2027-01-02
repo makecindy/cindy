@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import type { ProviderView } from '@cindy/model-providers';
-
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import {
   getCachedDeviceProviders,
@@ -10,10 +8,8 @@ import {
   type DeviceProvidersPayload,
 } from './useDeviceProviders';
 
-export interface DeviceProvidersSnapshot {
+export interface DeviceProvidersSnapshot extends Pick<DeviceProvidersPayload, 'providers' | 'providerContinuity' | 'modelVisibilityOverrides'> {
   retained?: true;
-  providers: ProviderView[];
-  modelVisibilityOverrides?: Record<string, boolean>;
   loading: boolean;
   error: string | null;
 }
@@ -93,6 +89,7 @@ export function useDevicesProviders(
       const error = retainedThroughFailure ? null : failure;
       result.set(deviceId, {
         providers: display?.providers ?? [],
+        ...(display?.providerContinuity ? { providerContinuity: display.providerContinuity } : {}),
         ...(!cached && display ? { retained: true as const } : {}),
         ...(display?.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: display.modelVisibilityOverrides }

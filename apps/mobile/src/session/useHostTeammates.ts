@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';

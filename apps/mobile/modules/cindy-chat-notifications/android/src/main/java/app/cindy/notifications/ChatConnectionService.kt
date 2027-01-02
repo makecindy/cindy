@@ -47,7 +47,7 @@ class ChatConnectionService : Service() {
     internal fun configure(value: ChatConnection) {
       state.configure(value)
     }
-    fun clear() { state.clear() }
+    internal fun stop() { state.stop() }
     @Volatile private var appForegrounded: (() -> Unit)? = null
     internal fun onAppForegrounded() { appForegrounded?.invoke() }
     private const val TAG = "ChatConnectionService"
@@ -100,7 +100,7 @@ class ChatConnectionService : Service() {
       if (stopped) return
       refreshRequested?.invoke(false)
       val next = configuration
-      if (next == null) { stopSelf(); return }
+      if (next == null) { state.stopIfStartDelivered(); return }
       if (next != active) {
         if (failedAuthToken != null && failedAuthToken != next.token) failedAuthToken = null
         tasks.configure(next)
@@ -173,6 +173,7 @@ class ChatConnectionService : Service() {
       stopCleanly = { stopSelfCleanly(startId) },
       startRefresh = { handler.removeCallbacks(refresh); handler.post(refresh) },
     )
+    state.onStartDelivered { stopSelfCleanly(startId) }
     return START_NOT_STICKY
   }
   override fun onDestroy() {

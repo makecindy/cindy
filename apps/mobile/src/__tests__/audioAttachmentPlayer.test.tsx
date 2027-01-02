@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

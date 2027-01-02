@@ -282,18 +282,76 @@ function hasOddBackslashCount(count: number): boolean {
   return count % 2 === 1;
 }
 
-const TABLE_PIPE_ESCAPE = /\\(?=\|)/g;
+function tablePipeVisibleBackslashCount(backslashes: number): number {
+  return Math.floor((backslashes - 1) / 2);
+}
+
+function forEachTablePipeBackslashRun(
+  source: string,
+  visit: (runStart: number, runEnd: number) => void,
+): void {
+  if (!source.includes('|') || !source.includes('\\')) return;
+  let index = 0;
+  while (index < source.length) {
+    if (source[index] !== '\\') {
+      index++;
+      continue;
+    }
+    const runStart = index;
+    while (index < source.length && source[index] === '\\') index++;
+    if (index < source.length && source[index] === '|') {
+      visit(runStart, index);
+    }
+  }
+}
 
 function tableCellEditingText(source: string): string {
-  return source.replace(TABLE_PIPE_ESCAPE, '');
+  if (!source.includes('|') || !source.includes('\\')) return source;
+  let result = '';
+  let cursor = 0;
+  forEachTablePipeBackslashRun(source, (runStart, runEnd) => {
+    const visibleEnd = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    result += source.slice(cursor, visibleEnd);
+    cursor = runEnd;
+  });
+  return cursor === 0 ? source : result + source.slice(cursor);
+}
+
+function tableCellSourceText(text: string): string {
+  if (!text.includes('|')) return text;
+  let result = '';
+  let cursor = 0;
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === '\\') {
+      const runStart = index;
+      while (index < text.length && text[index] === '\\') index++;
+      if (index < text.length && text[index] === '|') {
+        const backslashes = text.slice(runStart, index);
+        result += text.slice(cursor, runStart) + backslashes + backslashes + '\\|';
+        index++;
+        cursor = index;
+      }
+      continue;
+    }
+    if (text[index] === '|') {
+      result += text.slice(cursor, index) + '\\|';
+      index++;
+      cursor = index;
+      continue;
+    }
+    index++;
+  }
+  return cursor === 0 ? text : result + text.slice(cursor);
 }
 
 function tableCellEditingOffset(source: string, offset: number): number {
   let result = offset;
-  for (const match of source.matchAll(TABLE_PIPE_ESCAPE)) {
-    if (match.index >= offset) break;
-    result--;
-  }
+  forEachTablePipeBackslashRun(source, (runStart, runEnd) => {
+    const hiddenFrom = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    if (hiddenFrom >= offset) return;
+    result -= Math.min(offset, runEnd) - hiddenFrom;
+  });
   return result;
 }
 
@@ -304,9 +362,10 @@ function collectCellInlineMarkerRanges(
   const tokens = matchInlineMarkdownTokens(text);
   const out: Array<{ from: number; to: number }> = [];
   const base = cell.contentFrom;
-  for (const match of text.matchAll(TABLE_PIPE_ESCAPE)) {
-    out.push({ from: base + match.index, to: base + match.index + 1 });
-  }
+  forEachTablePipeBackslashRun(text, (runStart, runEnd) => {
+    const hiddenFrom = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    out.push({ from: base + hiddenFrom, to: base + runEnd });
+  });
   for (const token of tokens) {
     if (token.kind === 'break') {
       out.push({ from: base + token.start, to: base + token.end });
@@ -985,7 +1044,7 @@ class MarkdownTableWidget extends WidgetType {
         needsFullSerialize = true;
         continue;
       }
-      const insert = escapeTableCell(nextText);
+      const insert = tableCellSourceText(nextText);
       if (insert === original.text) {
         if (!isComposingTableCell(cell)) {
           restoreSavedCellText(cell, original.text);
@@ -1166,7 +1225,7 @@ function readTableModelFromDom(root: Element, base: MarkdownTableModel): Markdow
     const row = Number(cell.dataset.row);
     const column = Number(cell.dataset.column);
     if (!Number.isInteger(row) || !Number.isInteger(column)) continue;
-    const text = getCellText(cell);
+    const text = tableCellSourceText(getCellText(cell));
     if (row === 0) {
       next.header[column] = { text };
     } else if (next.rows[row - 1]) {
@@ -1372,10 +1431,8 @@ function updateTableMenuItemStates(root: HTMLElement, cell: HTMLTableCellElement
 
 function toCommittedSelection(text: string, selection: { from: number; to: number }): { from: number; to: number } {
   const leading = text.length - text.trimStart().length;
-  const committed = escapeTableCell(text).trim();
-  const toCommitted = (offset: number) => tableCellEditingOffset(
-    committed, clamp(escapeTableCell(text.slice(0, offset)).length - leading, 0, committed.length),
-  );
+  const length = text.trim().length;
+  const toCommitted = (offset: number) => clamp(offset - leading, 0, length);
   return { from: toCommitted(selection.from), to: toCommitted(selection.to) };
 }
 

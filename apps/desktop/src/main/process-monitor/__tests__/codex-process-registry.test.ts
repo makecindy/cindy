@@ -1,15 +1,21 @@
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as probe from '../../utils/win32NativeProbe.js';
 import {
   _resetCodexProcessRegistryForTests,
+  listCodexProcessReapTargets,
+  listRegisteredAgentProcessRoots,
   listRegisteredLocalAgentProcesses,
+  listTaskExecutorProcesses,
   normalizeProcessExecutable,
   readInitialTaskHostIdentity,
   registerAgentProcess,
   registerCodexProcessRole,
   resolveAgentProcessRegistration,
   resolveCodexProcessRole,
+  trackTaskExecutionProcess,
 } from '../codex-process-registry.js';
 
 beforeEach(() => {
@@ -27,6 +33,36 @@ function mockProcessIdentity(result: probe.Win32NativeProcessIdentityResult) {
 }
 
 describe('codex process registry', () => {
+  it('tracks only live execution children without making them engine or cleanup targets', () => {
+    const child = (pid?: number) =>
+      Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null }) as ChildProcess;
+    const first = child(307);
+    const second = child(307);
+    trackTaskExecutionProcess(child(), 'codex', 'failed');
+    trackTaskExecutionProcess(first, 'codex', 'build');
+    const original = resolveAgentProcessRegistration(307, 'sample');
+    expect(original).toMatchObject({
+      kind: 'codex', role: 'task-executor', sessionId: 'build', registeredAtMs: expect.any(Number),
+    });
+    expect(listRegisteredLocalAgentProcesses()).toEqual([]);
+    expect(listCodexProcessReapTargets()).toEqual([]);
+    expect(resolveCodexProcessRole(307)).toBeNull();
+    const unregisterEngine = registerCodexProcessRole(308, 'task-host', undefined, 'a');
+    expect(listTaskExecutorProcesses()).toEqual([{ pid: 307, kind: 'codex' }]);
+    unregisterEngine();
+    first.emit('exit', 0, null);
+    expect(resolveAgentProcessRegistration(307)).toBeNull();
+    expect(listTaskExecutorProcesses()).toEqual([]);
+    trackTaskExecutionProcess(second, 'claude', 'test');
+    first.emit('close', 0, null);
+    const replacement = resolveAgentProcessRegistration(307);
+    expect(replacement).toMatchObject({ kind: 'claude', role: 'task-executor', sessionId: 'test' });
+    expect(replacement?.instanceId).not.toBe(original?.instanceId);
+    expect(listRegisteredLocalAgentProcesses()).toEqual([]);
+    second.emit('close', 1, null);
+    expect(resolveAgentProcessRegistration(307)).toBeNull();
+  });
+
   it('keeps the dedicated session and registration time, protecting shared hosts', () => {
     registerCodexProcessRole(102, 'task-host', undefined, 'a');
     expect(resolveAgentProcessRegistration(102)).not.toHaveProperty('registeredAtMs');
@@ -155,6 +191,24 @@ describe('codex process registry', () => {
     expect(listRegisteredLocalAgentProcesses()).toEqual([
       { pid: 301, kind: 'claude' },
       { pid: 304, kind: 'codex' },
+    ]);
+  });
+
+  it('列出所有登记的根进程时排除已退出的 codex 子进程句柄', () => {
+    mockProcessIdentity({ status: 'missing' });
+    registerAgentProcess(401, 'claude', 'task-host');
+    registerAgentProcess(402, 'pi', 'task-host');
+    registerAgentProcess(403, 'acp', 'task-host');
+    registerAgentProcess(404, 'claude', 'task-executor', 'task');
+    registerCodexProcessRole(405, 'task-host', { exitCode: null, signalCode: null } as never, 'task');
+    registerCodexProcessRole(406, 'task-host', { exitCode: 0, signalCode: null } as never, 'task');
+    registerCodexProcessRole(407, 'control-plane-service', { exitCode: null, signalCode: 'SIGTERM' } as never);
+    expect(listRegisteredAgentProcessRoots()).toEqual([
+      { pid: 401, kind: 'claude' },
+      { pid: 402, kind: 'pi' },
+      { pid: 403, kind: 'acp' },
+      { pid: 404, kind: 'claude' },
+      { pid: 405, kind: 'codex' },
     ]);
   });
 });

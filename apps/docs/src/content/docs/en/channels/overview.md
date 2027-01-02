@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/WechatBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuReplySettings.tsx"
@@ -70,6 +71,10 @@ If the error persists, open the task in the Cindy desktop app, click **Choose an
 ## Where can I find a Feishu topic startup error?
 
 Open the task for that topic in the Cindy desktop app and check its message history. If the task is already open, the error appears there as soon as it is saved. When Cindy has a reason it can share, such as a subscription usage limit, the topic reply and the task history both show it.
+
+## How do I turn off progress reminders in personal WeChat?
+
+Turn off **Long-running request reminders** in your personal WeChat settings to stop periodic “still working on it” messages. You’ll still see the typing indicator and receive replies, questions, approval requests, and completion or failure notices. Reminders are on by default.
 
 ## What if a queued WeChat message expires?
 

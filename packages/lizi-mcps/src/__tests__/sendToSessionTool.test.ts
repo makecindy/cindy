@@ -382,6 +382,36 @@ describe('send_to_session tool', () => {
     expect(firstParagraph).toContain('project_path');
   });
 
+  it('requires a valid sparse_profile on a new worktree and reports the selected profile while queued', async () => {
+    const { registry, sendToSession } = setup({ result: {
+      ok: true, targetSessionId: 'new', agentKind: 'codex', wakeKind: 'provisioning',
+      targetTitle: null, targetLastUserSendAt: null, worktreeStatus: 'provisioning', worktreeSparseProfile: 'docs',
+    } });
+    const call = async (extra: object) => parse(await registry.call('send_to_session', { message: 'Fix docs', sparse_profile: 'docs', ...extra }));
+    for (const args of [{}, { use_worktree: false }, { target_session_id: UUID, use_worktree: true }]) {
+      expect(await call(args)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    for (const sparse_profile of ['', '../docs', 'a'.repeat(65)]) {
+      expect(await call({ use_worktree: true, sparse_profile })).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    }
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(await call({ use_worktree: true })).toMatchObject({ ok: true, worktree_sparse_profile: 'docs', worktree_status: 'provisioning' });
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ useWorktree: true, sparseProfile: 'docs' }));
+  });
+
+  it('does not report a full checkout receipt as sparse when an idempotency key is reused', async () => {
+    const { registry, sendToSession } = setup({ result: {
+      ok: true, targetSessionId: 'existing', agentKind: 'codex', wakeKind: 'created',
+      targetTitle: null, targetLastUserSendAt: null, worktreePath: '/wt',
+    } });
+    const args = { message: 'Docs', use_worktree: true, idempotency_key: 'same-request' };
+    expect(parse(await registry.call('send_to_session', args))).toMatchObject({ ok: true });
+    expect(parse(await registry.call('send_to_session', { ...args, sparse_profile: 'docs' }))).toMatchObject({
+      ok: false, errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: 'existing' },
+    });
+    expect(sendToSession).toHaveBeenCalledOnce();
+  });
+
   it('create + use_worktree=true → host 收到 useWorktree=true, worktree_path 回显', async () => {
     const { registry, sendToSession } = setup({
       result: {
@@ -1587,7 +1617,7 @@ describe('send_to_session · sessionUrl receipt', () => {
         },
       ],
     });
-    expect(listSessionQueue).toHaveBeenCalledWith('target-1');
+    expect(listSessionQueue).toHaveBeenCalledWith('target-1', 'caller-1');
 
     const remoteQueued = parse(await registry.call('send_to_session', {
       target_session_id: 'studio::r-1',

@@ -39,7 +39,10 @@ vi.mock('react-i18next', () => ({
     t: (key: string, vars?: { name?: string }) => (vars?.name ? `${key}: ${vars.name}` : key),
   }),
 }));
-const reviewMock = vi.hoisted(() => ({ updates: [] as Array<{ unread: boolean; status: string }> }));
+const reviewMock = vi.hoisted(() => ({
+  updates: [] as Array<{ unread: boolean; status: string }>,
+  feedback: [] as Array<{ kind: 'reply' | 'review' }>,
+}));
 vi.mock('@/contexts/PluginReviewUpdatesContext', () => ({ usePluginReviewUpdates: () => reviewMock }));
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
   useGhostMainViews: () => ({
@@ -85,6 +88,7 @@ beforeEach(() => {
   authMock.owner = 'owner-1';
   installedMock.ghosts = [{ manifest: { id: 'bundled' } }];
   reviewMock.updates = [];
+  reviewMock.feedback = [];
   localStorage.removeItem('sidebar-navigation:apps:v1');
   navigationTesting.resetArrivals();
   setSidebarNavigationPrefs(OWNER, {
@@ -926,6 +930,13 @@ describe('Plugins joining the sidebar', () => {
     expect(getSidebarNavigationPrefs('owner-2').visible).toEqual(['automations']);
     expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['automations', 'plugins', 'search']);
   });
+});
+
+it.each(['reply', 'review'] as const)('shows the plugin sidebar dot only for author feedback (kind: %s)', kind => {
+  reviewMock.feedback = [{ kind }];
+  render(<Harness initialPath="/cc-agent/session-1" />);
+  const entry = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+  expect(Boolean(entry.querySelector('[class*="--card-status-done"]'))).toBe(kind === 'review');
 });
 
 it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the result tone for an unread %s event', status => {

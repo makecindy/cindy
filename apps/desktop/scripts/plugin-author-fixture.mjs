@@ -140,7 +140,7 @@ export async function packAuthorFixture({ manifest, main, html, assets = {} }, t
   await mkdir(path.dirname(htmlPath), { recursive: true });
   await writeFile(htmlPath, html);
   const packer = path.join(temporary, 'author-packer.cjs');
-  await build({ stdin: { contents: "export { packGhostDir, FORGE_GUIDE } from '../src/main/cindy-brain/forge.ts'; export { extractForgeGuideSection } from '../../../packages/cindy-tools/src/ghost/forgeGuideSections.ts';", resolveDir: scriptDir },
+  await build({ stdin: { contents: "export { packGhostDir } from '../src/main/cindy-brain/forge.ts'; export { FORGE_GUIDE } from '../src/shared/forgeGuide/forgeGuide.ts'; export { extractForgeGuideSection } from '../../../packages/cindy-tools/src/ghost/forgeGuideSections.ts';", resolveDir: scriptDir },
     bundle: true, platform: 'node', format: 'cjs', outfile: packer, external: ['electron'],
     plugins: [{ name: 'author-guide-raw', setup(builder) {
       builder.onResolve({ filter: /\?raw$/ }, args => ({ path: path.resolve(args.resolveDir, args.path.slice(0, -4)), namespace: 'raw' }));

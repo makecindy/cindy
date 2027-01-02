@@ -7,7 +7,7 @@ import {
   type ProviderPickerModel,
 } from '@cindy/device-link';
 
-import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useAuth } from '@/auth/AuthContext';
 import {
   getMobileAuthOwner,
@@ -674,6 +674,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
           : state?.status ?? (displayPayload ? 'ready' : device.canOpen ? 'loading' : 'error'),
         ...(offline ? { offline: true as const } : {}),
         providers: payload ? remoteAgentProviders(payload.providers) : [],
+        ...(payload?.providerContinuity ? { providerContinuity: payload.providerContinuity } : {}),
         ...(payload?.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: payload.modelVisibilityOverrides }
           : {}),

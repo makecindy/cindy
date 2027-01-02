@@ -12,7 +12,6 @@ import {
   createWorktree,
   discardPrecreatedWorktree,
   discardPrecreatedWorktreeByRecoveryKey,
-  detectCwd,
   getForSession,
   getRemovalPreview,
   listBranches,
@@ -23,7 +22,7 @@ import {
 } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readBranchSyncStatus, readOriginDefaultBranch, type BranchSyncReadOptions } from '../../../desktop/src/main/worktree/branchSync.js';
 import { readWorktreeBaseStatusFromMeta, refreshWorktreeBaseForSession } from '../../../desktop/src/main/worktree/baseRefreshCore.js';
-import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { detectCwdForHostRead } from '../../../desktop/src/main/worktree/detectCwd.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import {
@@ -491,12 +490,12 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       }
     },
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
-      const result = await detectCwd(cwd, options);
+      const result = await detectHostWorktreeForRead(cwd, options);
       return checkoutAdvice({ ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
     },
     async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
       const budget = createReadOnlyGitBudget(options);
-      const branches = await listBranches(baseRepo);
+      const branches = await listBranches(baseRepo, (args, cwd, opts) => readOnlyGitExec(args, cwd, budget, opts));
       const remoteDefaultBranch = await readOriginDefaultBranch(baseRepo, {
         readOnly: true,
         ...budget,
@@ -504,7 +503,13 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       return { ...branches, remoteDefaultBranch };
     },
     listSparseProfiles: (baseRepo: string) => listWorktreeSparseProfiles(baseRepo),
-    suggestName,
+    suggestName: (baseRepo: string, options?: ReadOnlyGitBudget) => {
+      const budget = createReadOnlyGitBudget(options);
+      return suggestName(baseRepo, {
+        exec: (args, cwd, opts) => readOnlyGitExec(args, cwd, budget, opts),
+        ignoreGitErrors: true,
+      });
+    },
     async getForSession(
       sessionId: string,
       owner: OwnerStampLike,

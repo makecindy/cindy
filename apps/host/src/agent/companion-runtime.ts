@@ -725,7 +725,7 @@ export function startHostCompanionRuntime(ports: {
             return api<T>(path, method, body, actorId);
           };
           assertCurrent();
-          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle);
+          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle, registry?.supportsLiveBlackCat);
         }),
         media,
         deleteDisposition: () => registry?.companionDeleteDisposition === true,
@@ -1050,6 +1050,11 @@ export function startHostCompanionRuntime(ports: {
       const snapshot = ports.host.homes.snapshot();
       return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []),
         botId => runtime?.arrivalNotices(botId) ?? []);
+    },
+    async retire(botId: string, options: { keepLocalProject: boolean }): Promise<void> {
+      if (!current() || identityBlocked) return;
+      if (runtime) await runtime.retire(botId, options);
+      else ports.host.deferRetirement?.(botId, options);
     },
     async deleteHere(
       botId: string,

@@ -4336,5 +4336,165 @@
     "file": "clis/twitter/reply-dm.js",
     "before": "'${conv.user}'",
     "after": "${JSON.stringify(conv.user)}"
+  },
+  {
+    "file": "clis/bilibili/utils.js",
+    "before": "export async function resolveUid(page, input) {\n    if (/^\\d+$/.test(input))\n        return input;\n    // Search for user by name\n    const payload = await apiGet(page, '/x/web-interface/wbi/search/type', {\n        params: { search_type: 'bili_user', keyword: input },\n        signed: true,\n    });\n    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data) || !Object.hasOwn(payload.data, 'result')) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${input}`);\n    }\n    const results = payload.data.result;\n    if (!Array.isArray(results)) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${input}`);\n    }\n    if (results.length > 0) {\n        const mid = String(results[0]?.mid ?? '').trim();\n        if (!mid) {\n            throw new CommandExecutionError(`Bilibili user search returned malformed mid for ${input}`);\n        }\n        return mid;\n    }\n    throw new EmptyResultError(`bilibili user search: ${input}`, 'User may not exist or username may have changed.');\n}\n",
+    "after": "const MAX_USER_SEARCH_CANDIDATES = 5;\n\nfunction cleanSearchUname(raw) {\n    return String(raw ?? '')\n        .replace(/<[^>]+>/g, '')\n        .replace(/&amp;/g, '&')\n        .replace(/&lt;/g, '<')\n        .replace(/&gt;/g, '>')\n        .replace(/&quot;/g, '\"')\n        .replace(/&#39;|&#x27;|&apos;/gi, \"'\")\n        .trim();\n}\n\nfunction formatUserCandidates(items) {\n    return items.slice(0, MAX_USER_SEARCH_CANDIDATES).map((item) => `${item.name} (${item.mid})`).join(', ');\n}\n\nexport async function resolveUser(page, input) {\n    const trimmed = String(input ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('Bilibili user identifier cannot be empty');\n    }\n    if (/^\\d+$/.test(trimmed))\n        return { mid: trimmed, name: '' };\n    const payload = await apiGet(page, '/x/web-interface/wbi/search/type', {\n        params: { search_type: 'bili_user', keyword: trimmed },\n        signed: true,\n    });\n    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data) || !Object.hasOwn(payload.data, 'result')) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);\n    }\n    const results = payload.data.result;\n    if (!Array.isArray(results)) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);\n    }\n    if (results.length === 0) {\n        throw new EmptyResultError(`bilibili user search: ${trimmed}`, 'User may not exist or username may have changed.');\n    }\n    const exactMatches = [];\n    const seenExactMids = new Set();\n    const candidates = [];\n    const seenCandidateMids = new Set();\n    for (const item of results) {\n        const uname = cleanSearchUname(item?.uname);\n        const mid = String(item?.mid ?? '').trim();\n        if (uname === trimmed) {\n            if (!/^\\d+$/.test(mid)) {\n                throw new CommandExecutionError(`Bilibili user search returned malformed mid for ${trimmed}`);\n            }\n            if (!seenExactMids.has(mid)) {\n                seenExactMids.add(mid);\n                exactMatches.push({ mid, name: uname });\n            }\n            continue;\n        }\n        if (uname && /^\\d+$/.test(mid) && !seenCandidateMids.has(mid)) {\n            seenCandidateMids.add(mid);\n            candidates.push({ mid, name: uname });\n        }\n    }\n    if (exactMatches.length === 1) {\n        return exactMatches[0];\n    }\n    if (exactMatches.length > 1) {\n        throw new ArgumentError(\n            `Multiple Bilibili users matched \"${trimmed}\": ${formatUserCandidates(exactMatches)}. Pass a numeric UID instead.`,\n        );\n    }\n    if (candidates.length > 0) {\n        throw new ArgumentError(\n            `No exact Bilibili user match for \"${trimmed}\". Candidates: ${formatUserCandidates(candidates)}. Pass an exact username or numeric UID.`,\n        );\n    }\n    throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);\n}\n\nexport async function resolveUid(page, input) {\n    const { mid } = await resolveUser(page, input);\n    return mid;\n}\n"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "import { apiPost, getSelfUid, requireOkPayload, resolveUid } from './utils.js';",
+    "after": "import { apiPost, getSelfUid, requireOkPayload, resolveUser } from './utils.js';"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "async function resolveTargetMid(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili follow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili follow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return mid;\n    }\n    try {\n        return await resolveUid(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}",
+    "after": "async function resolveTargetUser(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili follow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili follow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return { mid, name: '' };\n    }\n    try {\n        return await resolveUser(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError || error instanceof ArgumentError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "        const mid = await resolveTargetMid(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot follow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        if (attribute === 2 || attribute === 6) {\n            return [{ mid, name: '', status: 'already-following', url }];\n        }",
+    "after": "        const { mid, name } = await resolveTargetUser(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot follow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        if (attribute === 2 || attribute === 6) {\n            return [{ mid, name, status: 'already-following', url }];\n        }"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "        return [{ mid, name: '', status: 'followed', url }];",
+    "after": "        return [{ mid, name, status: 'followed', url }];"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "import { apiPost, getSelfUid, requireOkPayload, resolveUid } from './utils.js';",
+    "after": "import { apiPost, getSelfUid, requireOkPayload, resolveUser } from './utils.js';"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "async function resolveTargetMid(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili unfollow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili unfollow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return mid;\n    }\n    try {\n        return await resolveUid(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}",
+    "after": "async function resolveTargetUser(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili unfollow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili unfollow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return { mid, name: '' };\n    }\n    try {\n        return await resolveUser(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError || error instanceof ArgumentError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "        const mid = await resolveTargetMid(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot unfollow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        // attribute 2=following, 6=mutual. Anything else means the viewer isn't\n        // currently following — skip the POST and return idempotent status.\n        if (attribute !== 2 && attribute !== 6) {\n            return [{ mid, name: '', status: 'not-following', url }];\n        }",
+    "after": "        const { mid, name } = await resolveTargetUser(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot unfollow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        // attribute 2=following, 6=mutual. Anything else means the viewer isn't\n        // currently following — skip the POST and return idempotent status.\n        if (attribute !== 2 && attribute !== 6) {\n            return [{ mid, name, status: 'not-following', url }];\n        }"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "        return [{ mid, name: '', status: 'unfollowed', url }];",
+    "after": "        return [{ mid, name, status: 'unfollowed', url }];"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "import { apiGet, apiPost, requireOkPayload, resolveBvid, resolveUid } from './utils.js';",
+    "after": "import { apiGet, apiPost, requireOkPayload, resolveBvid, resolveUser } from './utils.js';"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "    columns: ['rpid', 'bvid', 'oid', 'message', 'url'],",
+    "after": "    columns: ['rpid', 'bvid', 'oid', 'message', 'mentions', 'url'],"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "        const atNameToMid = {};\n        for (const match of message.matchAll(/@([^\\s@]+)/g)) {\n            const name = match[1];\n            if (name in atNameToMid)\n                continue;\n            try {\n                const mid = Number(await resolveUid(page, name));\n                if (!Number.isInteger(mid) || mid <= 0) {\n                    throw new CommandExecutionError(`Bilibili user search returned malformed mid for @${name}`);\n                }\n                atNameToMid[name] = mid;\n            }",
+    "after": "        const atNameToMid = {};\n        const mentions = [];\n        for (const match of message.matchAll(/@([^\\s@]+)/g)) {\n            const name = match[1];\n            if (name in atNameToMid)\n                continue;\n            try {\n                const resolved = await resolveUser(page, name);\n                const mid = Number(resolved.mid);\n                if (!Number.isInteger(mid) || mid <= 0) {\n                    throw new CommandExecutionError(`Bilibili user search returned malformed mid for @${name}`);\n                }\n                atNameToMid[name] = mid;\n                mentions.push(resolved.name ? `${resolved.name} (${resolved.mid})` : resolved.mid);\n            }"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "        return [{\n            rpid: String(rpid),\n            bvid,\n            oid: String(oid),\n            message,\n            url: `https://www.bilibili.com/video/${bvid}#reply${rpid}`,\n        }];",
+    "after": "        return [{\n            rpid: String(rpid),\n            bvid,\n            oid: String(oid),\n            message,\n            mentions: mentions.join(', '),\n            url: `https://www.bilibili.com/video/${bvid}#reply${rpid}`,\n        }];"
+  },
+  {
+    "file": "cli-manifest.json",
+    "before": "    \"columns\": [\n      \"rpid\",\n      \"bvid\",\n      \"oid\",\n      \"message\",\n      \"url\"\n    ],\n    \"type\": \"js\",\n    \"modulePath\": \"bilibili/comment.js\",",
+    "after": "    \"columns\": [\n      \"rpid\",\n      \"bvid\",\n      \"oid\",\n      \"message\",\n      \"mentions\",\n      \"url\"\n    ],\n    \"type\": \"js\",\n    \"modulePath\": \"bilibili/comment.js\","
+  },
+  {
+    "file": "src/pipeline/steps/transform.ts",
+    "before": "  return [...data].sort((a, b) => {\n    const left = isRecord(a) ? a[key] : undefined;\n    const right = isRecord(b) ? b[key] : undefined;\n    const cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });\n    return reverse ? -cmp : cmp;\n  });",
+    "after": "  const numericMode = data.every(item => {\n    const value = isRecord(item) ? item[key] : undefined;\n    return value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));\n  });\n  return [...data].sort((a, b) => {\n    const left = isRecord(a) ? a[key] : undefined;\n    const right = isRecord(b) ? b[key] : undefined;\n    let cmp: number;\n    if (numericMode) {\n      const leftEmpty = left === undefined || left === null;\n      const rightEmpty = right === undefined || right === null;\n      if (leftEmpty && rightEmpty) cmp = 0;\n      else if (leftEmpty) cmp = -1;\n      else if (rightEmpty) cmp = 1;\n      else cmp = (left as number) < (right as number) ? -1 : (left as number) > (right as number) ? 1 : 0;\n    } else {\n      cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });\n    }\n    return reverse ? -cmp : cmp;\n  });"
+  },
+  {
+    "file": "src/pipeline/template.ts",
+    "before": "    sandbox.data = sanitizeContext(ctx.data);\n    sandbox.root = sanitizeContext(ctx.root);",
+    "after": "    sandbox.data = /\\bdata\\b/.test(expr) ? sanitizeContext(ctx.data) : undefined;\n    sandbox.root = /\\broot\\b/.test(expr) ? sanitizeContext(ctx.root) : undefined;"
+  },
+  {
+    "file": "clis/jimeng/generate.js",
+    "before": "import { cli, Strategy } from '@jackwener/opencli/registry';\n",
+    "after": "import { cli, Strategy } from '@jackwener/opencli/registry';\nimport { ArgumentError } from '@jackwener/opencli/errors';\n"
+  },
+  {
+    "file": "clis/jimeng/generate.js",
+    "before": "        {\n            name: 'model',\n            type: 'string',\n            default: 'high_aes_general_v50',\n            help: '模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    pipeline: [",
+    "after": "        {\n            name: 'model',\n            type: 'string',\n            help: '暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    validateArgs: (kwargs) => {\n        if (kwargs.model !== undefined && kwargs.model !== null && String(kwargs.model).trim() !== '') {\n            throw new ArgumentError('即梦配方暂不支持指定模型，会使用网页当前选中的模型；请去掉 model 参数');\n        }\n    },\n    pipeline: ["
+  },
+  {
+    "file": "cli-manifest.json",
+    "before": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"default\": \"high_aes_general_v50\",\n        \"required\": false,\n        \"help\": \"模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)\"\n      },",
+    "after": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"required\": false,\n        \"help\": \"暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数\"\n      },"
+  },
+  {
+    "file": "clis/binance/gainers.js",
+    "before": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_24h: '${{ item.priceChangePercent }}', volume: '${{ item.quoteVolume }}' } },",
+    "after": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_24h: '${{ item.change_24h }}', volume: '${{ item.volume }}' } },"
+  },
+  {
+    "file": "clis/binance/losers.js",
+    "before": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_24h: '${{ item.priceChangePercent }}', volume: '${{ item.quoteVolume }}' } },",
+    "after": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_24h: '${{ item.change_24h }}', volume: '${{ item.volume }}' } },"
+  },
+  {
+    "file": "clis/binance/ticker.js",
+    "before": "    { map: { symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_pct: '${{ item.priceChangePercent }}', high: '${{ item.highPrice }}', low: '${{ item.lowPrice }}', volume: '${{ item.volume }}', quote_vol: '${{ item.quoteVolume }}', trades: '${{ item.count }}' } },",
+    "after": "    { map: { symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_pct: '${{ item.change_pct }}', high: '${{ item.high }}', low: '${{ item.low }}', volume: '${{ item.volume }}', quote_vol: '${{ item.quote_vol }}', trades: '${{ item.trades }}' } },"
+  },
+  {
+    "file": "clis/binance/top.js",
+    "before": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_24h: '${{ item.priceChangePercent }}', high: '${{ item.highPrice }}', low: '${{ item.lowPrice }}', volume: '${{ item.quoteVolume }}' } },",
+    "after": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_24h: '${{ item.change_24h }}', high: '${{ item.high }}', low: '${{ item.low }}', volume: '${{ item.volume }}' } },"
+  },
+  {
+    "file": "clis/eastmoney/northbound.js",
+    "before": "    const key = (dir === 'south' || dir === 's') ? 's2n' : 'n2s';",
+    "after": "    const key = (dir === 'south' || dir === 's') ? 'n2s' : 's2n';"
+  },
+  {
+    "file": "clis/gemini/utils.js",
+    "before": "function extractDocsUrlFromTabs(tabs) {\n    if (!Array.isArray(tabs))\n        return '';\n    for (const tab of tabs) {\n        if (!tab || typeof tab !== 'object')\n            continue;\n        const url = String(tab.url ?? '').trim();\n        if (/^https:\\/\\/docs\\.google\\.com\\/document\\//i.test(url))\n            return url;\n    }\n    return '';\n}\nexport async function exportGeminiDeepResearchReport(page, timeoutSeconds = 120) {\n    await ensureGeminiPage(page);\n    const timeoutMs = Math.max(1, timeoutSeconds) * 1000;\n    const tabsBefore = await page.tabs().catch(() => []);\n    const exportScript = exportGeminiDeepResearchReportScript(timeoutMs);\n    const raw = await page.evaluate(exportScript).catch(() => null);\n    const tabsAfter = await page.tabs().catch(() => []);\n    const docsUrlFromTabs = extractDocsUrlFromTabs(tabsAfter) || extractDocsUrlFromTabs(tabsBefore);\n    if (docsUrlFromTabs) {\n        return { url: docsUrlFromTabs, source: 'tab' };\n    }",
+    "after": "function isGoogleDocsUrl(url) {\n    return /^https:\\/\\/docs\\.google\\.com\\/document\\//i.test(url);\n}\nfunction getTabId(tab) {\n    const raw = tab.page ?? tab.targetId ?? tab.id;\n    return typeof raw === 'string' || typeof raw === 'number' ? String(raw) : '';\n}\nfunction extractNewDocsUrlFromTabs(tabsAfter, tabsBefore) {\n    if (!Array.isArray(tabsAfter) || !Array.isArray(tabsBefore))\n        return '';\n    const beforeDocsUrls = new Set();\n    const beforeDocsTabIds = new Set();\n    for (const tab of tabsBefore) {\n        if (!tab || typeof tab !== 'object')\n            continue;\n        const url = String(tab.url ?? '').trim();\n        if (!isGoogleDocsUrl(url))\n            continue;\n        beforeDocsUrls.add(url);\n        const tabId = getTabId(tab);\n        if (tabId)\n            beforeDocsTabIds.add(tabId);\n    }\n    for (const tab of tabsAfter) {\n        if (!tab || typeof tab !== 'object')\n            continue;\n        const url = String(tab.url ?? '').trim();\n        if (!isGoogleDocsUrl(url))\n            continue;\n        if (beforeDocsUrls.has(url))\n            continue;\n        const tabId = getTabId(tab);\n        if (tabId && beforeDocsTabIds.has(tabId))\n            continue;\n        return url;\n    }\n    return '';\n}\nexport async function exportGeminiDeepResearchReport(page, timeoutSeconds = 120) {\n    await ensureGeminiPage(page);\n    const timeoutMs = Math.max(1, timeoutSeconds) * 1000;\n    const tabsBefore = await page.tabs().catch(() => null);\n    const exportScript = exportGeminiDeepResearchReportScript(timeoutMs);\n    const raw = await page.evaluate(exportScript).catch(() => null);\n    const tabsAfter = await page.tabs().catch(() => null);\n    const docsUrlFromTabs = extractNewDocsUrlFromTabs(tabsAfter, tabsBefore);\n    if (docsUrlFromTabs) {\n        return { url: docsUrlFromTabs, source: 'tab' };\n    }"
+  },
+  {
+    "file": "clis/sinafinance/stock.js",
+    "before": "        if (best.market === MARKET_HK) {\n            // [2]=price [4]=high [5]=low [6]=open [7]=change [8]=change% [11]=volume\n            return [{ Symbol: best.symbol, Name: f[1], Price: f[2], Change: f[7], ChangePercent: f[8] + '%', Open: f[6], High: f[4], Low: f[5], Volume: f[11], MarketCap: '' }];\n        }\n        // MARKET_US: [1]=price [2]=change% [4]=change [6]=open [7]=today_low [8]=52wH [9]=52wL [10]=volume [12]=mktcap\n        return [{ Symbol: best.symbol.toUpperCase(), Name: f[0], Price: f[1], Change: f[4], ChangePercent: f[2] + '%', Open: f[6], High: f[8], Low: f[9], Volume: f[10], MarketCap: fmtMktCap(f[12]) }];",
+    "after": "        if (best.market === MARKET_HK) {\n            // [2]=open [4]=high [5]=low [6]=price [7]=change [8]=change% [11]=turnover [12]=volume\n            return [{ Symbol: best.symbol, Name: f[1], Price: f[6], Change: f[7], ChangePercent: f[8] + '%', Open: f[2], High: f[4], Low: f[5], Volume: f[12], MarketCap: '' }];\n        }\n        // MARKET_US: [1]=price [2]=change% [4]=change [5]=open [6]=high [7]=low [8]=52wH [9]=52wL [10]=volume [12]=mktcap\n        return [{ Symbol: best.symbol.toUpperCase(), Name: f[0], Price: f[1], Change: f[4], ChangePercent: f[2] + '%', Open: f[5], High: f[6], Low: f[7], Volume: f[10], MarketCap: fmtMktCap(f[12]) }];"
+  },
+  {
+    "file": "clis/endoflife/product.js",
+    "before": "            const eol = normaliseDateOrFlag(c?.eol);",
+    "after": "            const rawEol = c?.eol;\n            let eol = null;"
+  },
+  {
+    "file": "clis/endoflife/product.js",
+    "before": "            if (eol === 'ongoing') eolStatus = 'ongoing';\n            else if (typeof eol === 'string' && eol >= today) eolStatus = 'active';\n            else if (typeof eol === 'string') eolStatus = 'eol';",
+    "after": "            if (rawEol === true) {\n                eol = 'ended';\n                eolStatus = 'eol';\n            } else if (rawEol === false) {\n                eolStatus = 'ongoing';\n            } else if (typeof rawEol === 'string') {\n                const trimmed = rawEol.trim();\n                if (trimmed) {\n                    eol = trimmed;\n                    eolStatus = trimmed >= today ? 'active' : 'eol';\n                }\n            }"
+  },
+  {
+    "file": "clis/twitter/reply.js",
+    "before": "import { parseTweetUrl, unwrapBrowserResult } from './shared.js';",
+    "after": "import { buildTwitterArticleScopeSource, parseTweetUrl, unwrapBrowserResult } from './shared.js';"
+  },
+  {
+    "file": "clis/twitter/reply.js",
+    "before": "async function openReplyComposer(page, rawUrl) {\n    await page.goto(buildReplyComposerUrl(rawUrl), { waitUntil: 'load', settleMs: 2500 });\n    try {\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    } catch {\n        // X sometimes leaves /compose/post?in_reply_to=<id> on the Home\n        // timeline behind a loading dialog. Fall back to the canonical tweet\n        // page and click the visible Reply action there.\n        await page.goto(rawUrl, { waitUntil: 'load', settleMs: 2500 });\n        const clicked = requireReplyActionResult(await page.evaluate(`(() => {\n            const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);\n            const buttons = Array.from(document.querySelectorAll('[data-testid=\"reply\"]'));\n            const btn = buttons.find((el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');\n            if (!btn) return { ok: false, message: 'Could not find the reply button on the target tweet.' };\n            btn.click();\n            return { ok: true };\n        })()`), 'Twitter target reply click');\n        if (!clicked?.ok) return clicked;\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    }\n}",
+    "after": "async function openReplyComposer(page, rawUrl) {\n    const target = parseTweetUrl(rawUrl);\n    await page.goto(buildReplyComposerUrl(target.url), { waitUntil: 'load', settleMs: 2500 });\n    try {\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    } catch {\n        // X sometimes leaves /compose/post?in_reply_to=<id> on the Home\n        // timeline behind a loading dialog. Fall back to the canonical tweet\n        // page and click the visible Reply action there.\n        await page.goto(target.url, { waitUntil: 'load', settleMs: 2500 });\n        const clicked = requireReplyActionResult(await page.evaluate(`(() => {\n            ${buildTwitterArticleScopeSource(target.id)}\n            const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);\n            const targetArticle = findTargetArticle();\n            if (!targetArticle) return { ok: false, message: 'Could not find the target tweet on this page.' };\n            const belongsToTargetArticle = (el) => typeof el.closest !== 'function' || el.closest('article') === targetArticle;\n            const buttons = Array.from(targetArticle.querySelectorAll('[data-testid=\"reply\"]')).filter(belongsToTargetArticle);\n            const btn = buttons.find((el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');\n            if (!btn) return { ok: false, message: 'Could not find the reply button on the target tweet.' };\n            btn.click();\n            return { ok: true };\n        })()`), 'Twitter target reply click');\n        if (!clicked?.ok) return clicked;\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    }\n}"
+  },
+  {
+    "file": "clis/xianyu/im.js",
+    "before": "        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === ${JSON.stringify(text)}) {",
+    "after": "        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === clean(${JSON.stringify(text)})) {"
+  },
+  {
+    "file": "clis/xianyu/chat.js",
+    "before": "        if (!sent?.ok) {\n            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${sent?.reason || 'unknown-reason'}`);\n        }",
+    "after": "        if (!sent?.ok) {\n            const reason = sent?.reason || 'unknown-reason';\n            if (reason === 'send-postcondition-timeout') {\n                throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}（消息可能已经发出，请先查看对话再决定是否重试）`);\n            }\n            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}`);\n        }"
   }
 ]

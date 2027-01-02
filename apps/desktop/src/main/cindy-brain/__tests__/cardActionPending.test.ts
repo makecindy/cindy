@@ -430,6 +430,26 @@ describe('buttons that need the task workspace', () => {
     expect(tracker.view('call')).toBeNull();
   });
 
+  it('keeps the button locked past the accepted limit while restoring, then unlocks once restoring ends', async () => {
+    for (const outcome of [true, false]) {
+      const ready = Promise.withResolvers<boolean>();
+      const { restore, ...ports } = restoring(() => ready.promise);
+      const { tracker, dispatcher, sendToGhost } = setup(PLAY, ports);
+      expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+      vi.advanceTimersByTime(6 * 60_000);
+      expect(tracker.view('call')?.phase).toBe('slow');
+      expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: false, reason: 'action-pending' });
+      expect(sendToGhost).not.toHaveBeenCalled();
+
+      ready.resolve(outcome);
+      await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+      expect(restore).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracker.view('call')?.phase).toBe('unconfirmed');
+      expect(tracker.isLocked('call')).toBe(false);
+    }
+  });
+
   it('still tells the plugin when restoring fails', async () => {
     for (const run of [async () => false, async () => { throw new Error('disk full'); }]) {
       const { dispatcher, sendToGhost } = setup(PLAY, { prepareWorkspaceRestore: async () => run });

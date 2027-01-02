@@ -37,7 +37,12 @@ vi.mock('@/session/mobileOnDeviceAsrProvider', () => ({
   warmOnDeviceSpeechAssets: vi.fn(),
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({
-  default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined },
+  default: {
+    getItem: async () => null,
+    multiGet: async (keys: readonly string[]) => keys.map((key) => [key, null] as [string, string | null]),
+    setItem: async () => undefined,
+    removeItem: async () => undefined,
+  },
 }));
 
 beforeEach(() => {

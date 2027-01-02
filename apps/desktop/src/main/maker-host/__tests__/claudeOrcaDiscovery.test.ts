@@ -7,14 +7,17 @@ import { renderOrcaLeadSystemPrompt } from '@cindy/orca-workflow';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { hydrateBotProfileRuntime } from '../../maker-ipc/botProfileRuntime.js';
 import { knownNonOrcaSessionIds } from '../../maker-ipc/orcaMcpHydrationCache.js';
-import { preparePersistedOrcaSessionStart } from '../../maker-ipc/orcaSessionStartOptions.js';
+import { appendOrcaDiscoveryPrompt, preparePersistedOrcaSessionStart } from '../../maker-ipc/orcaSessionStartOptions.js';
 import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
 import { getDesktopMcpToolApprovalPolicy } from '../mcp-tool-approval-policy.js';
 import { createAgentRuntimeConfigs } from '../runtimeConfigsCore.js';
 
 const sdk = vi.hoisted(() => ({ query: vi.fn(), override: vi.fn() }));
+const botDb = vi.hoisted(() => ({ rows: [] as unknown[][] }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: sdk.query, forkSession: vi.fn() }));
 vi.mock('../claude-user-tool-search.js', () => ({ readUserToolSearchOverride: sdk.override }));
 vi.mock('../active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [
@@ -22,6 +25,12 @@ vi.mock('../active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [
 ] }) }));
 vi.mock('../claude-native-auth.js', () => ({ hasClaudeNativeLogin: () => false }));
 vi.mock('../subagent-model-settings-store.js', () => ({ readSubagentModelSettings: () => ({}) }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: { select: () => {
+  const q: Record<string, unknown> = {};
+  for (const method of ['from', 'innerJoin', 'leftJoin', 'where', 'orderBy']) q[method] = () => q;
+  q.limit = async () => botDb.rows.shift() ?? [];
+  return q;
+} }, tx: async () => undefined }) }));
 
 const workingDir = mkdtempSync(join(tmpdir(), 'orca-discovery-'));
 afterAll(() => rmSync(workingDir, { recursive: true, force: true }));
@@ -43,21 +52,62 @@ const lead = renderOrcaLeadSystemPrompt();
 const direct = ['update_worker', 'save_team', 'delete_saved_team'];
 const compact = ['list_tools', 'call_tool', ...direct];
 
-async function tools(server: McpServer) {
+type InspectOrca = (client: Client, list: Tool[]) => Promise<void>;
+
+async function tools(server: McpServer, inspect?: InspectOrca) {
   const [ct, st] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'orca-discovery', version: '1' });
   await Promise.all([client.connect(ct), server.connect(st)]);
   try {
-    return (await client.listTools()).tools;
+    const list = (await client.listTools()).tools;
+    await inspect?.(client, list);
+    return list;
   } finally {
     await client.close();
     await server.close();
   }
 }
 
+async function callOrca(client: Client, name: string, args: Record<string, unknown>) {
+  const result = await client.callTool({ name, arguments: args });
+  expect(result.isError, name).not.toBe(true);
+  const content = (result.content as Array<{ type: string; text?: string }>).find(item => item.type === 'text');
+  if (!content?.text) throw new Error(`No text returned by ${name}`);
+  return JSON.parse(content.text);
+}
+
+function explainsOrcaDiscovery(prompt: string): boolean {
+  const orca = prompt.split(/\n\s*\n/).filter(paragraph => /cindy_orca|\borca\b/i.test(paragraph)).join('\n\n');
+  return orca.includes('list_tools') && orca.includes('call_tool');
+}
+
+function seedCompanionWorkerProfile() {
+  botDb.rows = [
+    [{ botId: 'companion', role: 'collab', routeKey: null, profileVersion: 1 }],
+    [{ displayName: '同伴', description: '协同伙伴', status: 'active' }],
+    [{ identitySource: '', capabilitiesJson: JSON.stringify({
+      memory: false, mcpMode: 'allowlist', mcpServers: ['cindy_orca', 'orca_worker_bridge'],
+      toolsetMode: 'allowlist', toolsets: [],
+    }) }],
+    [],
+  ];
+}
+
 function fixture(saved = true, runtimeConfig = runtime, progressiveDisclosure?: boolean) {
-  const orca = { progressiveDisclosure, savedTeams: vi.fn(), isSavedTeamsSupported: () => saved, readReport: vi.fn() } as unknown as OrcaMcpDeps;
-  const providers = createLiziMcpProviders({ orca });
+  const authorizeCall = vi.fn<NonNullable<OrcaMcpDeps['authorizeCall']>>(async () => ({ ok: true }));
+  const orca = {
+    progressiveDisclosure,
+    savedTeams: vi.fn(),
+    isSavedTeamsSupported: () => saved,
+    readReport: vi.fn(),
+    authorizeCall,
+    startTeam: async () => ({ ok: true, teamId: 'team-1', workerPermissionMode: 'auto', reused: false }),
+    steerWorkerQueuedMessage: async ({ queuedMessageId }) => ({
+      ok: true, workerId: 'w', queuedMessageId, delivery: 'steered',
+    }),
+  } satisfies Partial<OrcaMcpDeps>;
+  const orcaDeps = orca as unknown as OrcaMcpDeps;
+  const providers = createLiziMcpProviders({ orca: orcaDeps });
   const model = 'claude-sonnet-4-6';
   const sessionId = 'same-task';
   const agent = new ClaudeCodeAgent({
@@ -68,13 +118,33 @@ function fixture(saved = true, runtimeConfig = runtime, progressiveDisclosure?: 
     },
   });
   const opts: MakerSessionCreateOpts = { id: sessionId, agentKind: 'claude-code', workingDir, model };
-  async function start(providerId: string, role: 'lead' | 'worker' | null = 'lead', next?: string) {
+  async function start(
+    providerId: string,
+    role: 'lead' | 'worker' | null = 'lead',
+    { next, collab = false, botWorker = false, inspect }: {
+      next?: string; collab?: boolean; botWorker?: boolean; inspect?: InspectOrca;
+    } = {},
+  ) {
     delete opts.vendorOptions;
     delete opts.orcaRole;
     await preparePersistedOrcaSessionStart(sessionId, opts, {
       getSessionRole: async () => role, getWorkerLink: async () => ({ workerId: 'w', teamId: 't', leadSessionId: 'l' }),
       warn: vi.fn(),
     });
+    if (collab) {
+      appendOrcaDiscoveryPrompt(opts, { workingDir, workspaceKind: 'project', source: 'desktop' },
+        () => true, () => false);
+    }
+    if (botWorker) {
+      seedCompanionWorkerProfile();
+      await hydrateBotProfileRuntime(opts, {
+        listMcpServers: async () => [
+          { name: 'cindy_orca', source: 'builtin' as const },
+          { name: 'orca_worker_bridge', source: 'builtin' as const },
+        ],
+        listToolsets: async () => [],
+      }, { persistSnapshot: false });
+    }
     const closed = Promise.withResolvers<void>();
     const setMcpServers = vi.fn(async (_servers: Record<string, { instance: McpServer }>) => ({ errors: {} }));
     sdk.query.mockReturnValue({
@@ -95,7 +165,7 @@ function fixture(saved = true, runtimeConfig = runtime, progressiveDisclosure?: 
         expect(await handle.requiresModelSwitchRebuild!(model, { providerId: next })).toBe(true);
       }
       const search = options.env.ENABLE_TOOL_SEARCH;
-      const list = await tools(options.mcpServers.cindy_orca.instance);
+      const list = await tools(options.mcpServers.cindy_orca.instance, inspect);
       if (next) {
         options.env.ENABLE_TOOL_SEARCH = search === 'false' ? 'true' : 'false';
         await handle.syncMcpServers!();
@@ -109,7 +179,7 @@ function fixture(saved = true, runtimeConfig = runtime, progressiveDisclosure?: 
       await handle.close();
     }
   }
-  return { start, orca, providers, opts };
+  return { start, orca: orcaDeps, providers, opts, authorizeCall };
 }
 
 function expectedPrompt(userPrompt: string) {
@@ -122,13 +192,14 @@ it.each([true, false])('switches both ways on resume and preserves every approva
   const { start, orca } = fixture(saved);
   const flat = await tools(createOrcaMcpServer(orca, { agentKind: 'claude-code', workingDir }));
   expect(flat).toHaveLength(saved ? 28 : 25);
-  const first = await start('anthropic', 'lead', 'custom');
+  const first = await start('anthropic', 'lead', { next: 'custom' });
   expect(first.prompt).toEqual(expectedPrompt(lead));
   expect(JSON.stringify(first.list)).toBe(JSON.stringify(flat));
-  const second = await start('custom', 'lead', 'compatible');
+  const second = await start('custom', 'lead', { next: 'compatible' });
   expect(second.search).toBe('false');
   const names = second.list.map(tool => tool.name);
   expect(names).toEqual(saved ? compact : compact.slice(0, 3));
+  expect(JSON.stringify(second.list)).not.toMatch(/defer_loading|tool_reference/);
   expect(second.prompt).toEqual(expectedPrompt(lead + '\n' + discovery));
   const policy = (toolName: string, toolParams: Record<string, unknown>) =>
     getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_orca', toolName, toolParams });
@@ -139,12 +210,12 @@ it.each([true, false])('switches both ways on resume and preserves every approva
   expect(await start('compatible')).toEqual(first);
 });
 
-it('uses the final override in both directions and adds guidance only to the Lead on promotion', async () => {
+it('uses the final override in both directions and provides Lead guidance on promotion', async () => {
   const { start, orca } = fixture();
   const flat = await tools(createOrcaMcpServer(orca, { agentKind: 'claude-code', workingDir }));
   sdk.override.mockReturnValue('false');
   const worker = await start('compatible', 'worker');
-  expect(worker.prompt.append).not.toContain(discovery);
+  expect(worker.prompt.append).toContain('orca_worker_bridge');
   const promoted = await start('compatible');
   expect(promoted.prompt).toEqual(expectedPrompt(lead + '\n' + discovery));
   expect(promoted.list.map(tool => tool.name)).toEqual(compact);
@@ -182,6 +253,107 @@ it('keeps an ordinary session compact without adding Lead instructions', async (
   const result = await fixture().start('custom', null);
   expect(result.list.map(tool => tool.name)).toEqual(compact);
   expect(result.prompt.append).not.toContain(discovery);
+});
+
+it('shows ordinary Claude tasks how to discover and call start_team when collaboration is available', async () => {
+  const { start, authorizeCall, opts } = fixture();
+  const result = await start('custom', null, {
+    collab: true,
+    inspect: async client => {
+      const overview = await callOrca(client, 'list_tools', {});
+      expect(overview).toMatchObject({
+        ok: true,
+        common_tools: expect.arrayContaining([
+          expect.objectContaining({ name: 'start_team', inputSchema: expect.any(Object) }),
+        ]),
+      });
+      expect(await callOrca(client, 'call_tool', { name: 'start_team', args: { worker_permission_mode: 'auto' } }))
+        .toMatchObject({ ok: true, team_id: 'team-1' });
+    },
+  });
+  expect(result.search).toBe('false');
+  expect(result.list.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_tools', 'call_tool']));
+  expect(result.list.map(tool => tool.name)).not.toContain('start_team');
+  expect(authorizeCall).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: opts.id, server: 'cindy_orca', tool: 'start_team', args: { worker_permission_mode: 'auto' },
+  }));
+  expect(result.prompt.append).toContain('start_team');
+  expect(explainsOrcaDiscovery(result.prompt.append), 'ordinary prompt explains Orca discovery for start_team').toBe(true);
+});
+
+it('shows compact Claude Workers how to steer their queued Lead messages', async () => {
+  const { start, authorizeCall, opts } = fixture();
+  const tool = 'steer_queued_message';
+  const args = { queued_message_id: 'q-1' };
+  const result = await start('custom', 'worker', {
+    inspect: async (client, list) => {
+      const direct = list.some(entry => entry.name === tool);
+      if (!direct) {
+        expect(await callOrca(client, 'list_tools', { name: tool }))
+          .toMatchObject({ ok: true, tool: { name: tool, inputSchema: expect.any(Object) } });
+      }
+      const steered = direct
+        ? await callOrca(client, tool, args)
+        : await callOrca(client, 'call_tool', { name: tool, args });
+      expect(steered).toMatchObject({ ok: true, queued_message_id: 'q-1', delivery: 'steered' });
+    },
+  });
+  expect(result.search).toBe('false');
+  expect(authorizeCall).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: opts.id, server: 'cindy_orca', tool, args,
+  }));
+  expect(result.prompt.append).toContain(tool);
+  expect(result.prompt.append).toContain('send_to_lead');
+  expect(result.list.length).toBeLessThanOrEqual(compact.length);
+  if (!result.list.some(entry => entry.name === tool)) {
+    expect(explainsOrcaDiscovery(result.prompt.append), 'Worker prompt explains Orca discovery for queue steering').toBe(true);
+  }
+});
+
+it('shows compact companion Workers without project mode how to steer queued Lead messages', async () => {
+  const { start, authorizeCall, opts } = fixture();
+  const tool = 'steer_queued_message';
+  const args = { queued_message_id: 'q-1' };
+  const compactWorker = await start('custom', 'worker', {
+    botWorker: true,
+    inspect: async (client, list) => {
+      const direct = list.some(entry => entry.name === tool);
+      if (!direct) {
+        expect(await callOrca(client, 'list_tools', { name: tool }))
+          .toMatchObject({ ok: true, tool: { name: tool, inputSchema: expect.any(Object) } });
+      }
+      const steered = direct
+        ? await callOrca(client, tool, args)
+        : await callOrca(client, 'call_tool', { name: tool, args });
+      expect(steered).toMatchObject({ ok: true, queued_message_id: 'q-1', delivery: 'steered' });
+    },
+  });
+  expect(opts.botRuntimeProfile?.projectContext).toBeUndefined();
+  expect(opts.botRuntimeProfile?.mcpPolicy.configured).toEqual(expect.arrayContaining(['cindy_orca', 'orca_worker_bridge']));
+  expect(compactWorker.search).toBe('false');
+  expect(compactWorker.list.length).toBeLessThanOrEqual(compact.length);
+  expect(authorizeCall).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: opts.id, server: 'cindy_orca', tool, args,
+  }));
+  expect(compactWorker.prompt.append).not.toContain('worker_id=w');
+  expect(compactWorker.prompt.append).toContain('send_to_lead');
+  expect(compactWorker.prompt.append).toContain(tool);
+  expect(explainsOrcaDiscovery(compactWorker.prompt.append),
+    'companion Worker prompt explains Orca discovery for queue steering').toBe(true);
+  const nativeWorker = await start('anthropic', 'worker', { botWorker: true });
+  expect(nativeWorker.list).toHaveLength(28);
+  expect(nativeWorker.list.map(tool => tool.name)).toContain(tool);
+  expect(explainsOrcaDiscovery(nativeWorker.prompt.append)).toBe(false);
+});
+
+it('keeps the ordinary collaboration prompt and direct start_team on native routes', async () => {
+  const { start, opts } = fixture();
+  const result = await start('compatible', null, { collab: true });
+  expect(result.search).toBe('true');
+  expect(result.prompt).toEqual(expectedPrompt(opts.userPrompt!));
+  expect(result.prompt.append).toContain('start_team');
+  expect(result.list).toHaveLength(28);
+  expect(result.list.map(tool => tool.name)).toContain('start_team');
 });
 
 it('does not advertise discovery if the provider explicitly requires the full list', async () => {

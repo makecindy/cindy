@@ -12,6 +12,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
   clearSessionAttention,
+  clearSystemSessionAttention,
   registerActiveViewedSession,
   useSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
@@ -93,6 +94,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
   const [retry, setRetry] = useState(0);
   const [unavailableChild, setUnavailableChild] = useState<string | null>(null);
   const [registeredChild, setRegisteredChild] = useState<string | null>(null);
+  const readAttempt = useRef<{ id: string; attempted: boolean } | null>(null);
   const sideChatAttentionKind = useSessionAttentionKind(childId ?? '', state.deviceId);
   const sideChatRemoteActivity = useRemoteSessionActivity(childId ?? '', state.deviceId);
   useEffect(() => {
@@ -100,14 +102,22 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     return registerActiveViewedSession(childId, state.deviceId);
   }, [childId, state.deviceId, viewVisible]);
   useEffect(() => {
-    if (!viewVisible || !childId) return;
+    if (!viewVisible || !childId) {
+      readAttempt.current = null;
+      return;
+    }
     if (state.deviceId) {
       if (sideChatRemoteActivity?.phase !== 'completed' || !sideChatRemoteActivity.attention) return;
       clearSessionAttention(childId, { intent: 'passive', deviceId: state.deviceId });
       return;
     }
-    if (sideChatAttentionKind !== 'done') return;
-    clearSessionAttention(childId, { intent: 'passive' });
+    if (readAttempt.current?.id !== childId) readAttempt.current = { id: childId, attempted: false };
+    if (sideChatAttentionKind === 'done') {
+      if (clearSessionAttention(childId, { intent: 'passive', dismissReadCompletions: true })) readAttempt.current.attempted = true;
+    } else if (sideChatAttentionKind === undefined && !readAttempt.current.attempted && window.electronAPI?.platform === 'win32') {
+      clearSystemSessionAttention(childId, 'passive', undefined, { dismissReadCompletions: true });
+      readAttempt.current.attempted = true;
+    }
   }, [childId, sideChatAttentionKind, sideChatRemoteActivity, state.deviceId, viewVisible]);
   const readChild = useCallback(async (id: string) => (state.deviceId
     ? await window.electronAPI.deviceLink.invoke(state.deviceId, 'local-db:sessions:get', [id])

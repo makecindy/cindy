@@ -7,7 +7,7 @@ import { newCodexRuntimeState, translateErrorNotification } from '../../../../..
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isConnectionUnreachableError, isModelGroupConnectionOutOfCredit,
-  isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
+  isRemoteDeviceOffline, isRemoteLocationUnavailableError, modelGroupStartupSignals, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -521,6 +521,30 @@ describe('Bot candidate recovery', () => {
     if (signals.reason !== 'remote_agent_restarted') {
       expect(modelGroupFailureScope(signals)).toBeNull();
     }
+  });
+
+  it.each([
+    new Error('target device offline'),
+    new Error('[DEVICE_OFFLINE] unavailable'),
+    new Error('LAZY_CREATE_FAILED: target device offline'),
+    Object.assign(new Error('unavailable'), { code: 'DEVICE_OFFLINE' }),
+    Object.assign(new Error('unavailable'), { code: 'DEVICE_LINK_DEVICE_OFFLINE' }),
+  ])('recognizes a confirmed offline device during startup (%s)', error => {
+    const signals = modelGroupStartupSignals(error);
+    if (!signals) throw new Error('missing startup failure signals');
+    expect(isRemoteDeviceOffline(error)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(isRemoteLocationUnavailableError(signals)).toBe(true);
+    expect(modelGroupFailureCooldown(signals)).toEqual({ kind: 'device' });
+    expect(modelGroupSwitchCause(signals, 'connection')).toBe('unavailable');
+  });
+
+  it.each([
+    new Error('provider reported target device offline briefly'),
+    new Error('[REMOTE_AGENT_TIMEOUT] target device offline'),
+    Object.assign(new Error('target device offline'), { code: 'DEVICE_OFFLINE', inFlight: true }),
+  ])('does not infer device failure from ambiguous messages (%s)', error => {
+    expect(isRemoteDeviceOffline(error)).toBe(false);
   });
 
   it('classifies offline/denied/paused remote agent errors as connection+locationUnavailable and allows Bot fallback', () => {
@@ -1783,4 +1807,44 @@ it('classifies connection-unreachable, billing depletion, and revoked-key errors
   const policyRefusal = { reason: 'acp-policy-refusal', message: 'HTTP 529 overloaded_error. Policy blocked.' };
   expect(isBotCandidateUnavailable(policyRefusal)).toBe(false);
   expect(modelGroupFailureScope(policyRefusal)).toBeNull();
+});
+
+it('classifies Pi BYOM missing-model startup failures and custom 400 model_not_found turns for companion fallback', () => {
+  const byomStartupMissing = {
+    reason: 'LAZY_CREATE_FAILED',
+    message: "pi: BYOM provider 'my-relay' cannot serve model 'deepseek-v4.1-flash-1214' (provider absent, or it no longer offers this model); refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).",
+  };
+  expect(isBotCandidateUnavailable(byomStartupMissing)).toBe(true);
+  expect(modelGroupFailureScope(byomStartupMissing)).toBe('model');
+  expect(modelGroupSwitchCause(byomStartupMissing, 'model')).toBe('unavailable');
+
+  const byomRehydrateMissing = {
+    reason: 'REHYDRATE_FAILED',
+    message: "pi: BYOM provider 'my-relay' cannot serve model 'deepseek-v4.1-flash-1214' (provider absent, or it no longer offers this model); refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).",
+  };
+  expect(isBotCandidateUnavailable(byomRehydrateMissing)).toBe(true);
+  expect(modelGroupFailureScope(byomRehydrateMissing)).toBe('model');
+  expect(modelGroupSwitchCause(byomRehydrateMissing, 'model')).toBe('unavailable');
+
+  const byomResolveFailed = {
+    reason: 'LAZY_CREATE_FAILED',
+    message: "pi: BYOM provider 'my-relay' cannot serve model 'deepseek-v4.1-flash-1214' (native provider resolution failed); refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).",
+  };
+  expect(isBotCandidateUnavailable(byomResolveFailed)).toBe(false);
+
+  const custom400ModelNotFound = {
+    reason: 'model_unavailable',
+    errorStatus: 400,
+    message: '400: {"message":"unknown provider for model deepseek-v4.1-flash-1214","type":"invalid_request_error","code":"model_not_found","param":"model"}',
+  };
+  expect(isBotCandidateUnavailable(custom400ModelNotFound)).toBe(true);
+  expect(modelGroupFailureScope(custom400ModelNotFound)).toBe('model');
+  expect(modelGroupSwitchCause(custom400ModelNotFound, 'model')).toBe('unavailable');
+
+  const plain400InvalidRequest = {
+    reason: 'turn-failed',
+    errorStatus: 400,
+    message: '400: {"message":"bad parameter","type":"invalid_request_error","code":"invalid_parameter"}',
+  };
+  expect(isBotCandidateUnavailable(plain400InvalidRequest)).toBe(false);
 });

@@ -3010,4 +3010,187 @@ cat
     expect(await fs.readFile(unrelatedTarget, 'utf8')).toBe('new\n');
     expect(await fs.readFile(nestedTarget, 'utf8')).toBe('new\n');
   });
+
+  it.each(['EIO', 'EBUSY'] as const)(
+    'preserves history and rolls back new detail when index read fails with %s during save',
+    async (errorCode) => {
+      mocks.query.mockImplementation(async (sql: string, params?: readonly unknown[]) => {
+        if (sql.includes('working_dir AS workingDir')) {
+          return [{ workingDir: workdir, remoteHostId: null }];
+        }
+        if (sql.includes('SELECT id FROM sessions')) {
+          return [{ id: String(params?.[0] ?? 'session-1') }];
+        }
+        if (sql.includes('client_id IN')) {
+          return [{ clientId: 'user-1' }, { clientId: 'user-2' }, { clientId: 'user-3' }];
+        }
+        return [];
+      });
+
+      const target = path.join(workdir, 'a.ts');
+      await fs.writeFile(target, 'new\n', 'utf8');
+      const diff1 = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n');
+      const diff2 = ['diff --git a/b.ts b/b.ts', '--- a/b.ts', '+++ b/b.ts', '@@ -1 +1 @@', '-b1', '+b2', ''].join('\n');
+      const diff3 = ['diff --git a/c.ts b/c.ts', '--- a/c.ts', '+++ b/c.ts', '@@ -1 +1 @@', '-c1', '+c2', ''].join('\n');
+
+      await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+      noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-1', cwd: workdir, diff: diff1 } });
+      await finalizeTurnChangeSet('session-1', 'turn-1', 'complete');
+
+      await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-2', provider: 'codex', cwd: workdir });
+      noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-2', cwd: workdir, diff: diff2 } });
+      await finalizeTurnChangeSet('session-1', 'turn-2', 'complete');
+
+      const [t1, t2] = await listTurnChangeSets('session-1');
+      await applyTurnChangeSetAction('session-1', t1!.id, 'undo');
+
+      const dir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+      const indexPath = path.join(dir, 'index.json');
+      const actionStatePath = path.join(dir, 'action-state.json');
+      const t1Path = path.join(dir, `${t1!.id}.json`);
+      const t2Path = path.join(dir, `${t2!.id}.json`);
+
+      const indexBefore = await fs.readFile(indexPath, 'utf8');
+      const actionBefore = await fs.readFile(actionStatePath, 'utf8');
+      const t1Before = await fs.readFile(t1Path, 'utf8');
+      const t2Before = await fs.readFile(t2Path, 'utf8');
+      const filesBefore = (await fs.readdir(dir)).sort();
+
+      mocks.send.mockClear();
+      const realReadFile = fs.readFile.bind(fs);
+      let injected = false;
+      const readSpy = vi.spyOn(fs, 'readFile').mockImplementation(((where: unknown, ...rest: unknown[]) => {
+        if (where === indexPath && !injected) {
+          injected = true;
+          return Promise.reject(Object.assign(new Error(`injected ${errorCode}`), { code: errorCode }));
+        }
+        return (realReadFile as (...args: unknown[]) => Promise<unknown>)(where, ...rest);
+      }) as typeof fs.readFile);
+
+      try {
+        await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-3', provider: 'codex', cwd: workdir });
+        noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-3', cwd: workdir, diff: diff3 } });
+        await finalizeTurnChangeSet('session-1', 'turn-3', 'complete');
+      } finally {
+        readSpy.mockRestore();
+      }
+
+      expect(injected).toBe(true);
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(await fs.readFile(indexPath, 'utf8')).toBe(indexBefore);
+      expect(await fs.readFile(actionStatePath, 'utf8')).toBe(actionBefore);
+      expect(await fs.readFile(t1Path, 'utf8')).toBe(t1Before);
+      expect(await fs.readFile(t2Path, 'utf8')).toBe(t2Before);
+      expect((await fs.readdir(dir)).sort()).toEqual(filesBefore);
+
+      await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-3', provider: 'codex', cwd: workdir });
+      noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-3-retry', cwd: workdir, diff: diff3 } });
+      await finalizeTurnChangeSet('session-1', 'turn-3-retry', 'complete');
+
+      const after = await listTurnChangeSets('session-1');
+      expect(after.map((entry) => entry.providerTurnId)).toEqual(['turn-1', 'turn-2', 'turn-3-retry']);
+      expect(after[0]?.workspaceState).toBe('undone');
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    '{',
+    '{"version":99,"entries":[]}',
+    '{"version":3,"entries":"bad"}',
+    '{"version":3,"entries":[{"id":"bad"}]}',
+  ])('refuses to overwrite corrupt index (%s) on save while keeping ENOENT bootstrap working', async (corruptIndex) => {
+    const target = path.join(workdir, 'a.ts');
+    await fs.writeFile(target, 'new\n', 'utf8');
+    const diff1 = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n');
+    const diff2 = ['diff --git a/b.ts b/b.ts', '--- a/b.ts', '+++ b/b.ts', '@@ -1 +1 @@', '-b1', '+b2', ''].join('\n');
+
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-1', cwd: workdir, diff: diff1 } });
+    await finalizeTurnChangeSet('session-1', 'turn-1', 'complete');
+
+    const [t1] = await listTurnChangeSets('session-1');
+    await applyTurnChangeSetAction('session-1', t1!.id, 'undo');
+
+    const dir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    const indexPath = path.join(dir, 'index.json');
+    const actionStatePath = path.join(dir, 'action-state.json');
+    const t1Path = path.join(dir, `${t1!.id}.json`);
+    const t1Before = await fs.readFile(t1Path, 'utf8');
+    const actionBefore = await fs.readFile(actionStatePath, 'utf8');
+    await fs.writeFile(indexPath, corruptIndex, 'utf8');
+    const filesBefore = (await fs.readdir(dir)).sort();
+
+    expect(await listTurnChangeSets('session-1')).toEqual([]);
+    expect(await fs.readFile(indexPath, 'utf8')).toBe(corruptIndex);
+    expect(await fs.readFile(t1Path, 'utf8')).toBe(t1Before);
+    expect(await fs.readFile(actionStatePath, 'utf8')).toBe(actionBefore);
+
+    mocks.send.mockClear();
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-2', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-2', cwd: workdir, diff: diff2 } });
+    await finalizeTurnChangeSet('session-1', 'turn-2', 'complete');
+
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(await fs.readFile(indexPath, 'utf8')).toBe(corruptIndex);
+    expect(await fs.readFile(t1Path, 'utf8')).toBe(t1Before);
+    expect(await fs.readFile(actionStatePath, 'utf8')).toBe(actionBefore);
+    expect((await fs.readdir(dir)).sort()).toEqual(filesBefore);
+
+    expect(await listTurnChangeSets('session-2')).toEqual([]);
+    await beginTurnChangeSet({ sessionId: 'session-2', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-2', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-fresh', cwd: workdir, diff: diff1 } });
+    await finalizeTurnChangeSet('session-2', 'turn-fresh', 'complete');
+
+    const freshIndex = JSON.parse(
+      await fs.readFile(path.join(mocks.userDataRoot, 'turn-change-sets', 'session-2', 'index.json'), 'utf8'),
+    ) as { version: number; entries: Array<{ providerTurnId: string | null }> };
+    expect(freshIndex.version).toBe(3);
+    expect(freshIndex.entries.map((entry) => entry.providerTurnId)).toEqual(['turn-fresh']);
+  });
+
+  it('keeps successor directory files untouched when directory replacement coincides with index read failure', async () => {
+    const target = path.join(workdir, 'a.ts');
+    await fs.writeFile(target, 'new\n', 'utf8');
+    const diff = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n');
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-old', cwd: workdir, diff } });
+    await finalizeTurnChangeSet('session-1', 'turn-old', 'complete');
+
+    const [oldEntry] = await listTurnChangeSets('session-1');
+    const dir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    const indexPath = path.join(dir, 'index.json');
+    const successorIndex = (await fs.readFile(indexPath, 'utf8')).replaceAll(oldEntry!.id, 'successor-detail');
+    const successorDetail = (await fs.readFile(path.join(dir, `${oldEntry!.id}.json`), 'utf8'))
+      .replaceAll(oldEntry!.id, 'successor-detail');
+    const successorIntent = '{"completed":false}';
+
+    const realReadFile = fs.readFile.bind(fs);
+    const swapSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (where: unknown, ...rest: unknown[]) => {
+      if (where === indexPath) {
+        swapSpy.mockRestore();
+        await fs.rename(dir, `${dir}-retired-eio`);
+        await fs.mkdir(dir);
+        await fs.writeFile(path.join(dir, 'index.json'), successorIndex, 'utf8');
+        await fs.writeFile(path.join(dir, 'successor-detail.json'), successorDetail, 'utf8');
+        await fs.writeFile(path.join(dir, 'successor-detail.json.intent'), successorIntent, 'utf8');
+        throw Object.assign(new Error('injected EIO after swap'), { code: 'EIO' });
+      }
+      return (realReadFile as (...args: unknown[]) => Promise<unknown>)(where, ...rest);
+    }) as typeof fs.readFile);
+
+    try {
+      await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-2', provider: 'codex', cwd: workdir });
+      noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-racing', cwd: workdir, diff } });
+      await finalizeTurnChangeSet('session-1', 'turn-racing', 'complete');
+      await waitForTurnChangeSetPersistence();
+    } finally {
+      swapSpy.mockRestore();
+    }
+
+    expect(await fs.readFile(path.join(dir, 'index.json'), 'utf8')).toBe(successorIndex);
+    expect(await fs.readFile(path.join(dir, 'successor-detail.json'), 'utf8')).toBe(successorDetail);
+    expect(await fs.readFile(path.join(dir, 'successor-detail.json.intent'), 'utf8')).toBe(successorIntent);
+    expect((await listTurnChangeSets('session-1')).map((entry) => entry.id)).toEqual(['successor-detail']);
+  });
 });

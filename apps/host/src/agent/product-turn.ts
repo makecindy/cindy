@@ -6,6 +6,7 @@ import {
   type ProductTurnFailureOwner,
 } from '../../../desktop/src/main/maker-ipc/productTurnFailureOwner.js';
 import { rebaseRestoredWorkerTerminal, type OrcaTeamService, type WorkerTerminalTurnParams } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
+import type { ActiveTurnDeliveredSnapshot } from '../../../desktop/src/main/maker-ipc/orcaTurnAttribution.js';
 import type { OrcaSuppressedTerminal } from '../../../desktop/src/main/maker-ipc/autoResumeBookkeeping.js';
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import {
@@ -17,6 +18,7 @@ export function createHostProductTurn(deps: {
   getBoundSession: (sessionId: string) => Session | undefined;
   touchActivity?: (sessionId: string, atMs: number, skipActiveGoal: boolean) => Promise<void>;
   getOrcaTeam?(): OrcaTeamService | undefined;
+  isPeerCollabEnabled?(): boolean;
   log: { warn(message: string): void };
 }) {
   const workerTerminal = Symbol('worker terminal');
@@ -25,9 +27,27 @@ export function createHostProductTurn(deps: {
     settled: boolean;
   } };
   const gate = createDeferredProductTurnFailureGate();
+  const workerStartTails = new Map<string, Promise<void>>();
   const listActivity = new SessionListActivityTracker((sessionId, atMs) => {
     void deps.touchActivity?.(sessionId, atMs, true);
   });
+
+  function noteWorkerTurnStarted(sessionId: string): void {
+    if (deps.isPeerCollabEnabled?.() !== true || !isKnownOrcaWorkerSession(sessionId)) return;
+    const team = deps.getOrcaTeam?.();
+    if (!team) return;
+    const prev = workerStartTails.get(sessionId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(() => team.handleWorkerTurnStarted(sessionId))
+      .catch(() => undefined);
+    workerStartTails.set(sessionId, next);
+    void next.finally(() => {
+      if (workerStartTails.get(sessionId) === next) {
+        workerStartTails.delete(sessionId);
+      }
+    });
+  }
 
   function isCurrentOwner(owner: ProductTurnFailureOwner): boolean {
     const bound = deps.getBoundSession(owner.sessionId);
@@ -40,13 +60,17 @@ export function createHostProductTurn(deps: {
     }
   }
 
-  const settleWorker = (owner: OrcaTurnOwner) => {
+  const settleWorker = async (owner: OrcaTurnOwner) => {
     const state = owner[workerTerminal];
     if (!state || state.settled) return;
     state.settled = true;
     const team = deps.getOrcaTeam?.();
     if (!team) return;
     const terminal = state.terminal;
+    const pendingStart = workerStartTails.get(terminal.sessionId);
+    if (pendingStart) {
+      await pendingStart.catch(() => undefined);
+    }
     team.noteWorkerProductTerminal(terminal.capture);
     return team.handleWorkerTerminalTurn({
       ...terminal,
@@ -63,7 +87,12 @@ export function createHostProductTurn(deps: {
 
   return {
     listActivity,
-    capture(session: Session, event: AgentEvent): ProductTurnFailureOwner {
+    noteWorkerTurnStarted,
+    capture(
+      session: Session,
+      event: AgentEvent,
+      deliveredTurn?: ActiveTurnDeliveredSnapshot | null,
+    ): ProductTurnFailureOwner {
       const owner: OrcaTurnOwner = captureProductTurnFailureOwner(session, event, (event as AgentEvent & { agentMeta?: unknown }).agentMeta);
       const team = deps.getOrcaTeam?.();
       if (team && isKnownOrcaWorkerSession(session.id)) {
@@ -74,6 +103,7 @@ export function createHostProductTurn(deps: {
           finalText: outcome.finalText,
           diagnostic: outcome.diagnostic,
           capture: team.captureWorkerTerminalTurn(session.id, {
+            ...(deliveredTurn !== undefined ? { deliveredTurn } : {}),
             vendorTurnGeneration: event.sessionTurnGeneration ?? session.getTurnGeneration?.(),
             sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
           }),

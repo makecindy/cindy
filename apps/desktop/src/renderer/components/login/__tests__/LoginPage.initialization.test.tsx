@@ -53,6 +53,7 @@ function Harness({
   localSessionBlock,
   recoveringSession = false,
   hostUnavailableReason,
+  hostUnavailableHasMultipleAccounts = false,
   initialState = null,
 }: {
   addAccount?: boolean;
@@ -60,6 +61,7 @@ function Harness({
   localSessionBlock?: 'other-instance' | 'unavailable';
   recoveringSession?: boolean;
   hostUnavailableReason?: HostStartFailureReason | null;
+  hostUnavailableHasMultipleAccounts?: boolean;
   initialState?: DesktopLoginState | null;
 }) {
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(initialState);
@@ -72,6 +74,7 @@ function Harness({
     ...(hostUnavailableReason !== undefined
       ? { hostUnavailableReason }
       : {}),
+    hostUnavailableHasMultipleAccounts,
     loadLoginState: auth.loadLoginState,
     beginAddAccount: auth.beginAddAccount,
     cancelAddAccount: auth.cancelAddAccount,
@@ -392,8 +395,8 @@ describe('login while the Host serving this window did not start', () => {
       render(<Harness hostUnavailableReason={reason} />);
 
       const panel = await screen.findByTestId('login-panel-host-unavailable');
-      const { body, action } = hostStartFailureMessageKeys(reason);
-      expect(panel.textContent).toContain('login.hostUnavailable.title');
+      const { title, body, action } = hostStartFailureMessageKeys(reason);
+      expect(panel.textContent).toContain(title);
       expect(panel.textContent).toContain(body);
       if (action) expect(panel.textContent).toContain(action);
       await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalled());
@@ -409,4 +412,28 @@ describe('login while the Host serving this window did not start', () => {
       expect(auth.enterLocalMode).not.toHaveBeenCalled();
     },
   );
+
+  it('adds the multi-account guidance for HOST_SIGN_IN_UNREADABLE only when multiple accounts were previously signed in', async () => {
+    const single = render(
+      <Harness hostUnavailableReason="HOST_SIGN_IN_UNREADABLE" hostUnavailableHasMultipleAccounts={false} />,
+    );
+    const singlePanel = await screen.findByTestId('login-panel-host-unavailable');
+    expect(singlePanel.textContent).toContain('login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.title');
+    expect(singlePanel.textContent).toContain('login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.body');
+    expect(singlePanel.textContent).not.toContain(
+      'login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.multipleAccounts',
+    );
+    single.unmount();
+
+    render(
+      <Harness hostUnavailableReason="HOST_SIGN_IN_UNREADABLE" hostUnavailableHasMultipleAccounts={true} />,
+    );
+    const multiPanel = await screen.findByTestId('login-panel-host-unavailable');
+    expect(multiPanel.textContent).toContain('login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.title');
+    expect(multiPanel.textContent).toContain('login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.body');
+    expect(multiPanel.textContent).toContain(
+      'login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.multipleAccounts',
+    );
+    expect(within(multiPanel).getByTestId('login-host-recovery-sign-in')).toBeTruthy();
+  });
 });

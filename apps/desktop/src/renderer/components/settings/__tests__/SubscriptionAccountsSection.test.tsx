@@ -4,15 +4,19 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import enMessages from '@/i18n/locales/en/common.json';
+import zhMessages from '@/i18n/locales/zh-CN/common.json';
 import { toast } from '@/lib/toast';
 import type { SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
 
 const confirmPlacement = vi.hoisted(() => vi.fn<(options: unknown) => Promise<boolean>>(async () => true));
+let quotaMessages: typeof enMessages.quotaCard | typeof zhMessages.quotaCard | undefined;
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'en', resolvedLanguage: 'en' },
     t: (key: string, options: Record<string, unknown> = {}) =>
-      key === 'quotaCard.modelWeeklyLabel' ? `${String(options.model)} weekly`
+      key === 'quotaCard.remainingPercent' && quotaMessages ? quotaMessages.remainingPercent.replace('{{percent}}', String(options.percent))
+        : key === 'quotaCard.modelWeeklyLabel' ? `${String(options.model)} weekly`
         : key === 'subscriptionAccounts.loginExpiresInDays' ? `Expires in about ${options.days} days`
           : key === 'subscriptionAccounts.loginAccountAria' ? `Sign in again to ${options.name}` : key,
   }),
@@ -140,6 +144,7 @@ it.each([false, true])('uses one display mode for the settings pool value and se
 });
 
 beforeEach(() => {
+  quotaMessages = undefined;
   confirmPlacement.mockClear();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     subscriptionAccounts: {
@@ -885,6 +890,31 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(command.mock.calls.some(([request]) => request.action === 'login')).toBe(false);
   });
 
+  it('explains that removing an Antigravity default account leaves the CLI signed in', async () => {
+    const engineKey = '_root__cindy-antigravity-acp:agy';
+    const providerId = `acp-plugin:${engineKey}`;
+    const accountView = pluginView([{ id: 'oauth-personal', label: 'Google', kind: 'browser' }]);
+    accountView.providerId = providerId;
+    accountView.pluginEngine!.engineKey = engineKey;
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue(accountView);
+    confirmPlacement.mockResolvedValueOnce(false);
+
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    fireEvent.click(await screen.findByRole('button', { name: /subscriptionAccounts.title/ }));
+    const row = await screen.findByTestId('subscription-account');
+    fireEvent.pointerDown(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+      { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    const remove = await screen.findByRole('menuitem', { name: 'subscriptionAccounts.remove' });
+    await act(async () => { fireEvent.click(remove); });
+
+    expect(confirmPlacement).toHaveBeenCalledOnce();
+    const { description } = confirmPlacement.mock.lastCall![0] as { description: string };
+    const { default: zhCN } = await import('../../../i18n/locales/zh-CN/common.json');
+    const copy = Object.entries(zhCN.subscriptionAccounts).find(([key]) => `subscriptionAccounts.${key}` === description)?.[1];
+    expect(copy).toMatch(/Cindy.*不再.*分配任务.*CLI 登录.*保留/);
+    expect(command.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
+  });
+
   it('keeps the sign-in flow when an identity is not an email address', async () => {
     const google = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const mismatch = pluginView([{ id: 'oauth-personal', label: 'Google', kind: 'browser' }]);
@@ -1030,7 +1060,7 @@ describe('subscription placement error messages', () => {
   });
 });
 
-describe('Antigravity shared-quota duplicate accountKey display', () => {
+describe('Antigravity subscription account quota', () => {
   const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const sharedQuotaKey = 'chat.errorExplain.usageLimit.cause2';
   const makeAgyAccount = (
@@ -1076,6 +1106,45 @@ describe('Antigravity shared-quota duplicate accountKey display', () => {
       canRefreshUsage: true,
     },
     accounts,
+  });
+
+  it.each([
+    { language: 'en', short: 35, prefix: 'Remaining', summary: ['<1%', '<1%', '0%', '1%', '<1%', ''] },
+    { language: 'zh-CN', short: 35, prefix: '剩余', summary: ['<1%', '<1%', '0%', '1%', '<1%', ''] },
+    { language: 'zh-CN', short: 0, prefix: '剩余', summary: ['0%', '0%', '0%', '0%', '0%', ''] },
+  ])('shows each Gemini account’s usable quota in the collapsed summary ($language, short $short%)', async ({
+    language, short, prefix, summary: expectedSummary,
+  }) => {
+    quotaMessages = language === 'en' ? enMessages.quotaCard : zhMessages.quotaCard;
+    const now = Date.now();
+    const model = 'gemini-4-neon';
+    const values = [0.72, 0.11, 0, 1, 0.1, null];
+    const accounts = values.map((remainingPercent, index) => makeAgyAccount(`helium-${index}`, {
+      accountKey: `helium-${index}`,
+      label: `Helium ${index}`,
+      usage: { plugin: { updatedAt: now, windows: remainingPercent === null ? [] : [
+        { label: 'Gemini Models · weekly', models: [model], windowMinutes: 10_080, remainingPercent, resetsAt: now + 172_800_000 },
+        { label: 'Gemini Models · 5 h', models: [model], windowMinutes: 300, remainingPercent: short, resetsAt: now + 3_600_000 },
+        { label: 'Claude and GPT Models · weekly', models: ['claude-opus-4-6-thinking'], windowMinutes: 10_080, remainingPercent: 80 },
+      ] } },
+    }));
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue(makeAgyView(accounts));
+    render(<SubscriptionAccountsSection providerId={agyProviderId} providerName="Antigravity" />);
+
+    const expanded = await screen.findAllByTestId('subscription-account');
+    const weeklyLabels = ['<1%', '<1%', '0%', '1%', '<1%', ''];
+    expanded.forEach((row, index) => {
+      const values = within(row).queryAllByRole('progressbar').map(bar => bar.getAttribute('aria-valuetext'));
+      const weeklyLabel = weeklyLabels[index];
+      if (weeklyLabel) expect(values).toContain(`${prefix} ${weeklyLabel}`);
+      else expect(values).toEqual([]);
+    });
+    fireEvent.click(screen.getByRole('button', { name: /subscriptionAccounts.title/ }));
+    const collapsed = await screen.findByTestId('subscription-accounts-summary');
+    const expectedLabels = accounts.map(({ label }, index) => expectedSummary[index] ? `${prefix} ${expectedSummary[index]}` : '');
+    expect(accounts.map(({ label }) => within(collapsed).getByText(label!).nextElementSibling?.textContent ?? '')).toEqual(expectedLabels);
+    const accessibleName = accounts.map(({ label }, index) => `${label}${expectedLabels[index]}`).join('').replace(/\s/g, '');
+    expect(screen.queryByRole('button', { name: name => name.replace(/\s/g, '') === accessibleName })).toBe(collapsed);
   });
 
   it('marks both verified rows sharing the same accountKey as one shared quota while preserving independent controls and refresh', async () => {

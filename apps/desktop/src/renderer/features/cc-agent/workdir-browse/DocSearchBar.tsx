@@ -43,8 +43,9 @@ export const DocSearchBar = forwardRef<HTMLInputElement, DocSearchBarProps>(
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
-              e.preventDefault();
               e.stopPropagation();
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              e.preventDefault();
               onClose();
             } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();

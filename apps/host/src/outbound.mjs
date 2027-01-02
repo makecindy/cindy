@@ -2,9 +2,16 @@ import { createOutboundTransport } from '../../desktop/src/main/maker-host/outbo
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { isLoopbackHostname, parseOutboundProxyUrl,
   Socks5HttpAgent, Socks5HttpsAgent, TunnelingHttpsAgent } from '@cindy/anthropic-compat-proxy';
-import { resolveHostOutboundProxy } from './outbound-proxy.ts';
-export { resolveHostOutboundProxy };
+import { resolveHostOutboundProxy as resolveRawHostOutboundProxy } from './outbound-proxy.ts';
+import { ensureHostSystemCa, wrapHostOutboundTransport } from './tls-system-ca.ts';
+
+export function resolveHostOutboundProxy(url) {
+  ensureHostSystemCa();
+  return resolveRawHostOutboundProxy(url);
+}
+
 export async function createHostWebSocketAgent(url) {
+  ensureHostSystemCa();
   const upstream = new URL(url);
   upstream.protocol = upstream.protocol === 'wss:' ? 'https:' : upstream.protocol === 'ws:' ? 'http:' : upstream.protocol;
   if (isLoopbackHostname(upstream.hostname)) return undefined;
@@ -17,4 +24,4 @@ export async function createHostWebSocketAgent(url) {
   return new TunnelingHttpsAgent(proxy);
 }
 
-export const hostOutbound = createOutboundTransport(resolveHostOutboundProxy, createLogger('host-outbound'));
+export const hostOutbound = wrapHostOutboundTransport(createOutboundTransport(resolveHostOutboundProxy, createLogger('host-outbound')));

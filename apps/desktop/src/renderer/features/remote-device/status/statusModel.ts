@@ -419,6 +419,7 @@ export type SelfIssue =
   | 'replaced'
   | 'unstable'
   | 'relay-down'
+  | 'enrollment-untrusted'
   | 'standby'
   | 'connecting'
   | 'stopped';
@@ -440,11 +441,13 @@ export function resolveSelfIssue(input: {
   issue: { kind: string } | null;
   twin: boolean;
   standby: boolean;
+  untrustedEnrollment?: boolean;
 }): SelfIssue | null {
   const kind = input.issue?.kind as DeviceLinkConnectionIssueKind | undefined;
   const account = kind && ACCOUNT_ISSUES[kind];
   if (account) return account;
   if (input.twin) return 'twin';
+  if (input.untrustedEnrollment && !input.standby) return 'enrollment-untrusted';
   const link = kind && LINK_ISSUES[kind];
   if (link) return link;
   if (input.standby) return 'standby';

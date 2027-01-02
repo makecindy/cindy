@@ -107,7 +107,9 @@ function useSidebarNavigationActions(
   const pendingPlugins = Boolean(pendingLocation && matchPath('/plugins', pendingLocation.pathname));
   const hasRetirementUnread = useInstalledGhosts().some((ghost) => ghost.retirement?.unread);
   const hasGhostUnread = useAnyGhostUnread() || hasRetirementUnread;
-  const reviewUnread = usePluginReviewUpdates().updates.filter(item => item.unread);
+  const reviewUpdates = usePluginReviewUpdates();
+  const reviewUnread = reviewUpdates.updates.filter(item => item.unread);
+  const feedbackUnread = reviewUpdates.feedback?.some(item => item.kind === 'review') ?? false;
   return {
     automations: {
       label: t('ccAgent.layout.automations'),
@@ -122,7 +124,7 @@ function useSidebarNavigationActions(
       onSelect: () => navigateToView('plugins'),
       onIntent: preloadPluginPage,
       active: activeKey === 'plugins' || pendingPlugins,
-      showDot: hasGhostUnread || reviewUnread.length > 0,
+      showDot: hasGhostUnread || reviewUnread.length > 0 || feedbackUnread,
       dotTone: reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled') ? 'error' : hasRetirementUnread ? 'awaiting' : 'done',
     },
     search: {

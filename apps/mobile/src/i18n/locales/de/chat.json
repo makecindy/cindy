@@ -228,6 +228,10 @@
       }
     }
   },
+  "silentTurns": {
+    "title_one": "{{count}} Hintergrundaustausch erledigt",
+    "title_other": "{{count}} Hintergrundaustausche erledigt"
+  },
   "geminiRateLimit": {
     "retried": "Nach der Gemini-Wartezeit automatisch erneut versucht",
     "title": "Das Eingabelimit pro Minute für Gemini ist erreicht.",

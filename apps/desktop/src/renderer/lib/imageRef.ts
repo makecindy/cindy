@@ -34,6 +34,7 @@ export interface PersistedImageRef extends ImageRef {
 export interface FileRef {
   name: string;
   path: string;
+  url?: string;
   size?: number;
   sha256?: string;
 }

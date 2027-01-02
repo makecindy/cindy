@@ -40,6 +40,9 @@ export class CustomMcpProvider implements McpProvider {
 
   constructor(config: CustomMcpConfig, tokenReader: (id: string) => string | null, appProxy?: CustomMcpProvider['appProxy'],
     private readonly oauth?: AppServerConfig['oauth']) {
+    if (config.headersUnreadable) {
+      throw new Error('Custom MCP header credentials are unreadable');
+    }
     this.config = config;
     this.name = config.id;
     this.displayName = config.name.trim();

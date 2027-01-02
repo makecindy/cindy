@@ -14,6 +14,124 @@ export const MAKE_GIT_IDENTITY = [
   '-c',
   'core.editor=true',
 ];
+const CONFLICT_MARKER_CHECK_CONFIG = [
+  '-c',
+  'core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent,cr-at-eol',
+];
+const WHITESPACE_DIFF_CHECK_ERRORS = new Set([
+  'trailing whitespace',
+  'space before tab in indent',
+  'indent with spaces',
+  'tab in indent',
+]);
+
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+async function readChangedPaths(
+  git: ContentGit,
+  cwd: string,
+  before: string,
+  after: string,
+  output: string,
+): Promise<Set<string> | undefined> {
+  await git(
+    [
+      '-c',
+      'diff.relative=false',
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      `--output=${output}`,
+      before,
+      after,
+      '--',
+    ],
+    cwd,
+  );
+  const raw = await readFile(output, 'utf8').catch(() => '');
+  if (!raw || !raw.endsWith('\0')) return undefined;
+  const changed = new Set<string>();
+  for (const filePath of raw.slice(0, -1).split('\0')) {
+    if (!filePath || hasControlCharacter(filePath)) return undefined;
+    changed.add(filePath);
+  }
+  return changed;
+}
+
+function isWhitespaceOnlyDiffCheckOutput(raw: string, changedPaths: ReadonlySet<string>): boolean {
+  if (!raw || !raw.endsWith('\n') || changedPaths.size === 0) return false;
+  const lines = raw.slice(0, -1).split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const rawHeader = lines[index];
+    const header = rawHeader.endsWith('\r') ? rawHeader.slice(0, -1) : rawHeader;
+    const match = /^(.+):(\d+): (.+)$/.exec(header);
+    if (!match || !changedPaths.has(match[1])) return false;
+    const message = match[3];
+    if (message === 'new blank line at EOF.') continue;
+    if (!message.endsWith('.')) return false;
+    const kinds = message.slice(0, -1).split(', ');
+    if (kinds.length === 0 || !kinds.every((kind) => WHITESPACE_DIFF_CHECK_ERRORS.has(kind)))
+      return false;
+    const preview = lines[index + 1];
+    if (preview === undefined || !preview.startsWith('+')) return false;
+    index += 1;
+  }
+  return true;
+}
+
+export async function assertNoConflictMarkers(
+  git: ContentGit,
+  cwd: string,
+  before: string,
+  after: string,
+): Promise<void> {
+  const args = [
+    '-c',
+    'diff.relative=false',
+    ...CONFLICT_MARKER_CHECK_CONFIG,
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--color=never',
+    '--check',
+  ];
+  try {
+    await git([...args, before, after, '--'], cwd);
+  } catch (error) {
+    if ((error as { exitCode?: number })?.exitCode !== 2) throw error;
+    const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-check-'));
+    try {
+      const changedPaths = await readChangedPaths(
+        git,
+        cwd,
+        before,
+        after,
+        path.join(temporary, 'changed-paths.txt'),
+      );
+      if (!changedPaths) throw error;
+      const output = path.join(temporary, 'diff-check.txt');
+      try {
+        await git([...args, `--output=${output}`, before, after, '--'], cwd);
+      } catch (rerunError) {
+        if ((rerunError as { exitCode?: number })?.exitCode !== 2) throw rerunError;
+        const raw = await readFile(output, 'utf8').catch(() => '');
+        if (isWhitespaceOnlyDiffCheckOutput(raw, changedPaths)) return;
+        throw rerunError;
+      }
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+  }
+}
 export const historyError = (code: 'dirty' | 'baselineChanged' | 'gitFailed') =>
   Object.assign(new Error(code), { code });
 const HASH = /^[0-9a-f]{40,64}$/i;
@@ -74,7 +192,7 @@ export async function commitLocalFiles(
   const merging = allowMerge && (await gitOperationExists(git, cwd, 'MERGE_HEAD'));
   if (tree !== before || merging) {
     await backupLocalHistory(git, cwd);
-    await git(['diff', '--check', before, tree], cwd);
+    await assertNoConflictMarkers(git, cwd, before, tree);
     await git(['add', '--all', '--', '.'], cwd);
     if (
       (await git(['write-tree'], cwd)).trim() !== tree ||

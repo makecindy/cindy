@@ -2,12 +2,18 @@ import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { deviceSubscriptionKind, readKnownDeviceProvider, resetDeviceProviderFactsForTests } from '../../maker-host/device-provider-facts.js';
 import { parseDeviceProviderViews, readDeviceProviderViews } from '../controller/deviceCatalog';
 import {
   readRemotePluginEngines,
   readRemoteProviderRoute,
   readRemoteVisibleProviders,
 } from '../controller/deviceCatalog.desktop.js';
+import {
+  isConnectionUnreachableError,
+  isRemoteLocationUnavailableError,
+  modelGroupFailureScope,
+} from '../../maker-ipc/botCandidateRecovery.js';
 
 const disabled = vi.hoisted(() => ({ providers: {} as Record<string, boolean> }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledProviders: disabled.providers }) }));
@@ -22,6 +28,19 @@ const provider = (overrides: Record<string, unknown> = {}) => ({
   connected: true,
   models: { pi: [{ id: 'spark/qwen', name: 'Qwen' }, { id: '' }, { name: 'no id' }] },
   ...overrides,
+});
+
+it('remembers how the other computer bills a provider, including one it does not offer and one it later drops', async () => {
+  resetDeviceProviderFactsForTests();
+  const own = { id: 'grok-two', agents: ['pi'], auth: { method: 'oauth', native: 'xai' }, access: { kind: 'subscription' } };
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: true, result: { providers: [provider(own)] } })
+    .mockResolvedValueOnce({ ok: true, result: { providers: [provider()] } });
+  expect(await readDeviceProviderViews(deviceLink.remoteBackgroundInvoke, 'lender')).toEqual([]);
+  await readDeviceProviderViews(deviceLink.remoteBackgroundInvoke, 'lender');
+  const known = readKnownDeviceProvider('lender', 'grok-two');
+  expect(deviceSubscriptionKind('grok-two', known)).toBe('xai');
+  expect(readKnownDeviceProvider('another', 'grok-two')).toBeUndefined();
+  expect(deviceSubscriptionKind('spark', readKnownDeviceProvider('lender', 'spark'))).toBeNull();
 });
 
 describe('parseDeviceProviderViews', () => {
@@ -91,6 +110,44 @@ describe('readDeviceProviderViews', () => {
     const agentDeviceId = groupSize ? 'share:s1' : 'device-b';
     await expect(readRemoteProviderRoute({ agentDeviceId, agentKind: 'pi', providerId: 'spark', model }))
       .resolves.toMatchObject({ model: { contextWindow: 200_000 }, verifiedContextWindow: expected });
+  });
+
+  it('honors custom user provider contextWindowOverride for peer handoff while keeping provider shares capped', async () => {
+    const model = 'Qwen3.8-FN-NVFP4-DQ6_K';
+    const basalt = provider({
+      id: 'basalt',
+      source: 'user',
+      auth: { method: 'apiKey' },
+      remoteInvocationEnabled: true,
+      models: {
+        pi: [{
+          id: model,
+          contextWindow: 262_144,
+          contextWindowMax: 262_144,
+          contextWindowVerified: true,
+          contextWindowOverride: 524_288,
+        }],
+      },
+    });
+    deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: true, result: { providers: [basalt] } });
+    const peerRoute = await readRemoteProviderRoute({
+      agentDeviceId: 'device-b',
+      agentKind: 'pi',
+      providerId: 'basalt',
+      model,
+    });
+    expect(peerRoute.verifiedContextWindow).toBe(524_288);
+    expect(peerRoute.resolveHandoffWindow(300_000)).toBe(300_000);
+
+    deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: true, result: { providers: [basalt] } });
+    const shareRoute = await readRemoteProviderRoute({
+      agentDeviceId: 'share:s1',
+      agentKind: 'pi',
+      providerId: 'basalt',
+      model,
+    });
+    expect(shareRoute.verifiedContextWindow).toBe(262_144);
+    expect(shareRoute.resolveHandoffWindow(524_288)).toBe(262_144);
   });
 
   it('asks the other computer for its provider list with the controller capabilities', async () => {
@@ -167,6 +224,27 @@ it('explains a remote Cindy update when checking whether a plugin engine can run
 });
 
 it.each([
+  ['CINDY_DAEMON_UPGRADING', 'Cindy is updating on the remote computer. Try again after the update finishes.'],
+  ['CINDY_UPSTREAM_DISCONNECTED', 'The Cindy app on the remote computer is not responding to its background service. Check that Cindy is running there, then try again.'],
+])('explains the exact remote marker %s without changing how the failure is classified', async (marker, reason) => {
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } });
+  const error = await readRemotePluginEngines('device-b', { forAdmission: true }).then(() => null, (caught: Error) => caught);
+  expect(error?.message).toBe(`[REMOTE_AGENT_UNAVAILABLE] ${reason}`);
+  const classify = (message: string) => {
+    const signals = { reason: 'LAZY_CREATE_FAILED', message };
+    return [isConnectionUnreachableError(signals), isRemoteLocationUnavailableError(signals), modelGroupFailureScope(signals)];
+  };
+  const generic = '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.';
+  for (const prefix of ['', 'schedule route unavailable: ']) {
+    expect(classify(`${prefix}${error?.message}`)).toEqual(classify(`${prefix}${generic}`));
+  }
+});
+
+it.each([
+  ['IPC_ERROR', 'CINDY_UPSTREAM_DISCONNECTED: extra details', { forAdmission: true }],
+  ['PERMISSION_DENIED', 'CINDY_UPSTREAM_DISCONNECTED', { forAdmission: true }],
+  ['IPC_ERROR', 'CINDY_UPSTREAM_DISCONNECTED', {}],
+  ['IPC_ERROR', 'CINDY_UPSTREAM_SUPERSEDED', { forAdmission: true }],
   ['IPC_ERROR', 'CINDY_APP_UPGRADING: extra details', { forAdmission: true }],
   ['PERMISSION_DENIED', 'CINDY_APP_UPGRADING', { forAdmission: true }],
   ['IPC_ERROR', 'CINDY_APP_UPGRADING', { catalog: true, forAdmission: true }],

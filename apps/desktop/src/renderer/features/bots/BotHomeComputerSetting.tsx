@@ -70,14 +70,16 @@ export function companionArrivedHere(cloud: CompanionCloudSnapshot, botId: strin
   return actor?.homeDeviceId === cloud.selfDeviceId && localBotIds.includes(botId);
 }
 
-async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<boolean | NonNullable<CompanionCloudSnapshot['actors'][number]['profileFailure']>> {
+async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<boolean | 'MODEL_UNAVAILABLE' | NonNullable<CompanionCloudSnapshot['actors'][number]['profileFailure']>> {
   const deadline = Date.now() + ARRIVAL_TIMEOUT_MS;
   while (isCurrent() && Date.now() < deadline) {
     const profiles = await ensureBotProfilesLoaded(true).catch(() => []);
     const local = profiles.filter((profile) => profile.status === 'active').map((profile) => profile.id);
     const cloud = getCompanionCloudSnapshot();
-    const failure = cloud.actors.find(actor => actor.externalId === botId)?.profileFailure;
-    if (failure) return failure;
+    const actor = cloud.actors.find(actor => actor.externalId === botId);
+    if (actor?.profileFailure) return actor.profileFailure;
+    if (cloud.enabled && cloud.selfDeviceId && actor?.homeDeviceId === cloud.selfDeviceId
+      && cloud.demotedBotIds.includes(botId) && actor.needsModelSetup) return 'MODEL_UNAVAILABLE';
     if (companionArrivedHere(cloud, botId, local)) return true;
     refreshCompanionCloud();
     await new Promise((resolve) => setTimeout(resolve, ARRIVAL_POLL_MS));
@@ -136,6 +138,12 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
     const device = targetName(target);
     const owner = getDataOwnerGeneration();
     const current = () => isDataOwnerGenerationCurrent(owner);
+    const modelSettingsAction = () => ({
+      label: t('bots.model.openSettings'),
+      onClick: () => {
+        if (current()) navigate('/settings?tab=model-groups&section=buddies');
+      },
+    });
     try {
       if (options?.whenBusy === 'wait') toast.info(t('bots.cloud.waitingForTurn', { name: bot.name, device }));
       const result = await api.switchCompanionHome(bot.id, target.deviceId, options);
@@ -155,9 +163,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         const action = result.profileFailure
           ? { label: t('bots.cloud.repair.action'), onClick: () => setRepairOpen(true) }
           : result.code === 'MODEL_UNAVAILABLE' && target.isSelf
-            ? { label: t('bots.model.openSettings'), onClick: () => {
-              if (current()) navigate('/settings?tab=model-groups&section=buddies');
-            } }
+            ? modelSettingsAction()
             : conflict.report(result);
         const targetErrorKey = isCloudDeviceId(target.deviceId) ? undefined : DESKTOP_TARGET_ERROR_KEYS[result.code];
         report(result.profileFailure ? t(result.profileFailure.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: result.profileFailure.maxLength })
@@ -177,6 +183,10 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         toast.info(t('bots.cloud.takingOver', { name: bot.name }));
         const arrival = await waitForArrival(bot.id, current);
         if (!current()) return;
+        if (arrival === 'MODEL_UNAVAILABLE') {
+          toast.error(t(SWITCH_ERROR_KEYS.MODEL_UNAVAILABLE), { action: modelSettingsAction() });
+          return;
+        }
         if (typeof arrival === 'object') {
           report(t(arrival.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: arrival.maxLength }));
           navigate(`/bots/remote/${encodeURIComponent(target.deviceId)}/${encodeURIComponent(bot.id)}`);

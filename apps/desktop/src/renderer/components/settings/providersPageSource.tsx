@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type Component
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
+  useProviderShareInvitations,
   useProviderSharePendingRequests,
   useProviderSharePendingReshares,
   useProviderShareReceived,
@@ -116,6 +117,7 @@ export interface ProvidersPageHooks {
   useProviderSharePendingRequests: typeof useProviderSharePendingRequests;
   useProviderSharePendingReshares: typeof useProviderSharePendingReshares;
   useProviderShareReceived: typeof useProviderShareReceived;
+  useProviderShareInvitations?: typeof useProviderShareInvitations;
   useRemoteProviderDisable: typeof useRemoteProviderDisable;
   useProviderOAuthDeviceCode: typeof useProviderOAuthDeviceCode;
   useOwnRemoteProviderList: typeof useOwnRemoteProviderList;
@@ -203,6 +205,7 @@ export const localProvidersPageSource: ProvidersPageSource = {
     useProviderSharePendingRequests: atCall(() => useProviderSharePendingRequests),
     useProviderSharePendingReshares: atCall(() => useProviderSharePendingReshares),
     useProviderShareReceived: atCall(() => useProviderShareReceived),
+    useProviderShareInvitations: atCall(() => useProviderShareInvitations),
     useRemoteProviderDisable: atCall(() => useRemoteProviderDisable),
     useProviderOAuthDeviceCode: atCall(() => useProviderOAuthDeviceCode),
     useOwnRemoteProviderList: atCall(() => useOwnRemoteProviderList),

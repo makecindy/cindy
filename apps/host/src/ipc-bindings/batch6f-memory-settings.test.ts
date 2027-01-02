@@ -271,8 +271,8 @@ function memoryGraph(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
   const mcpRuntime = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcpRuntime.close());
   return createHostAgentGraph({
-    userDataDir: f.profileDir, gateway: null, binaryPath: path.join(f.profileDir, 'fixture-claude'),
-    codexBinaryPath: path.join(f.profileDir, 'fixture-codex'),
+    userDataDir: f.profileDir, gateway: null, binaryPath: () => path.join(f.profileDir, 'fixture-claude'),
+    codexBinaryPath: () => path.join(f.profileDir, 'fixture-codex'),
     isProfileHeld: f.isHeld, profileHoldGeneration: f.holdGeneration,
     mcpRuntime, mcpProviders: [], storage: {} as NonNullable<Parameters<typeof createHostAgentGraph>[0]['storage']>,
     providerConfig: {

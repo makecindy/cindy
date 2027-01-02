@@ -624,6 +624,9 @@
       "member": "Member"
     },
     "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+    "payloadTooLarge": "The visibility list exceeds 512 KiB. Remove some entries and try again.",
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
     "search": "Search departments, member names or emails",
     "remove": "Remove {{name}}",
     "addEmail": "Add by email {{email}}",

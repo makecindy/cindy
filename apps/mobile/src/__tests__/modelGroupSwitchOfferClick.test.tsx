@@ -147,7 +147,7 @@ function Screen() {
     modelSelectionUsesWindowIntent: false, orcaModelSelectionUsesIntent: false, canStageModelWindowSelection: () => true,
     writeSessionAgentSwitchIntent: write, setComposerModel, runControlAction: (action: () => unknown) => action(),
     agentSwitchIntent: null, pluginEngineSwitchIntent: null, setModelSheetAgentKind: noop, noteSafetyRefusalModelSwitched: noop,
-    safetySwitchInFlightCountRef: inFlight, setSafetySwitchSettledSeq: noop,
+    safetySwitchInFlightCountRef: inFlight, modelPickSeqRef: { current: 0 }, setSafetySwitchSettledSeq: noop,
     updateSafetyRefusalEpisode: noop, disarmSafetyRefusalAutoRetry: noop, currentRecoveryClientId: null,
     inputProjection: {}, selectComposerPluginEngine: noop, isPluginEngineEffort: () => false,
     activeSafetyRefusalRef: { current: null }, continueTailBanner: continueTail, retryQueueErrorWithRecovery: noop,

@@ -1,5 +1,5 @@
 import childProcess from 'node:child_process';
-import { mkdtemp, mkdir, realpath, rm, readFile as fsReadFile, writeFile as fsWriteFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, readFile as fsReadFile, writeFile as fsWriteFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -870,6 +870,42 @@ describe('file-browser device-op', () => {
     }
   });
 
+  it('watch: release while local watch start is in flight immediately stops the manager', async () => {
+    let resolveStart!: () => void;
+    const pendingStart = new Promise<void>((resolve) => {
+      resolveStart = resolve;
+    });
+    const managers: WorkdirWatchManager[] = [];
+    const startSpy = vi.spyOn(WorkdirWatchManager.prototype, 'start').mockImplementation(function (
+      this: WorkdirWatchManager,
+    ) {
+      managers.push(this);
+      return pendingStart;
+    });
+    const stopSpy = vi
+      .spyOn(WorkdirWatchManager.prototype, 'stop')
+      .mockImplementation(() => undefined);
+
+    try {
+      const starting = onFsWatchSubscribed(workdir);
+      await vi.waitFor(() => {
+        expect(startSpy).toHaveBeenCalledTimes(1);
+      });
+
+      onFsWatchReleased(workdir);
+      expect(stopSpy).toHaveBeenCalledWith(workdir);
+      expect(stopSpy.mock.instances).toContain(managers[0]);
+
+      resolveStart();
+      await starting;
+    } finally {
+      resolveStart();
+      onFsWatchReleased(workdir);
+      startSpy.mockRestore();
+      stopSpy.mockRestore();
+    }
+  });
+
   it('watch: owner change during SSH start discards stale owner and rebuilds', async () => {
     const sshWorkdir = '/remote/home/user/owner-race-watch';
     guardMock.mockResolvedValue({ allowed: false, reason: 'not-found' });
@@ -1557,6 +1593,62 @@ describe('file-browser device-op', () => {
         ok: boolean;
       };
       expect(res.ok).toBe(false);
+    });
+
+    it('local: 工作目录为系统根目录时允许子目录图片缩略图与目录导出，并继续拒绝越界符号链接', async () => {
+      const realWorkdir = await realpath(workdir);
+      const fsRoot = path.parse(realWorkdir).root;
+      const relWorkdir = path.relative(fsRoot, realWorkdir).split(path.sep).join('/');
+      await fsWriteFile(path.join(realWorkdir, 'src', 'root-tiny.png'), TINY_PNG);
+
+      const thumb = (await handleRemoteOp({
+        op: 'thumbnail',
+        workdir: fsRoot,
+        relPath: `${relWorkdir}/src/root-tiny.png`,
+      })) as { ok: boolean; mimeType?: string; message?: string };
+      expect(thumb).toMatchObject({ ok: true, mimeType: 'image/webp' });
+
+      const asController = <T>(fn: () => Promise<T>) =>
+        runDeviceLinkInvokeContext(
+          { controllerDeviceId: 'ctrl-1', channel: 'file-browser:remote-op' },
+          fn,
+        );
+      const exported = await asController(() =>
+        handleRemoteOp({
+          op: 'exportDirStart',
+          workdir: fsRoot,
+          relPath: `${relWorkdir}/src`,
+        }),
+      );
+      expect(exported).toEqual({ ok: true, transferId: 'dir_1' });
+      expect(startDirExportMock).toHaveBeenLastCalledWith(
+        path.join(realWorkdir, 'src'),
+        'ctrl-1',
+        expect.anything(),
+        expect.objectContaining({ ownerScope: activeOwnerScopeKey(), isCurrent: expect.any(Function) }),
+      );
+
+      const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'xdt-device-op-outside-'));
+      try {
+        await fsWriteFile(path.join(outsideDir, 'outside.png'), TINY_PNG);
+        await symlink(outsideDir, path.join(realWorkdir, 'escape-dir'), 'junction');
+        const escapedThumb = await handleRemoteOp({
+          op: 'thumbnail',
+          workdir: realWorkdir,
+          relPath: 'escape-dir/outside.png',
+        });
+        expect(escapedThumb).toMatchObject({ ok: false });
+        const escapedDir = await asController(() =>
+          handleRemoteOp({
+            op: 'exportDirStart',
+            workdir: realWorkdir,
+            relPath: 'escape-dir',
+          }),
+        );
+        expect(escapedDir).toMatchObject({ ok: false, message: expect.stringMatching(/path escapes workdir/) });
+      } finally {
+        await rm(outsideDir, { recursive: true, force: true });
+      }
     });
 
     it('nested SSH: 返回 THUMB_UNSUPPORTED,不发起二跳', async () => {

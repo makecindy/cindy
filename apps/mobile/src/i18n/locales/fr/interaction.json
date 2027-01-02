@@ -628,6 +628,9 @@
       "member": "Membre"
     },
     "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
+    "payloadTooLarge": "La liste de visibilité dépasse 512 Kio. Retirez des éléments et réessayez.",
+    "previousPage": "Page précédente",
+    "nextPage": "Page suivante",
     "search": "Rechercher un service, un nom de membre ou un e-mail",
     "remove": "Retirer {{name}}",
     "addEmail": "Ajouter par e-mail {{email}}",

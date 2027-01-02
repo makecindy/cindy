@@ -1,6 +1,7 @@
 import { isSharedTaskMediaKey } from '@cindy/device-link';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
 import { coldStartRelayKey, setColdStartRelayRoute } from '../session/mobileColdStartCache';
+import { endCurrentRelayAccess } from './remoteAccessTargets';
 
 export interface SelfHostedRelayRoute {
   relayId: string;
@@ -76,15 +77,17 @@ export function subscribeSelfHostedRelayRoute(listener: () => void): () => void 
   };
 }
 
-export function setActiveSelfHostedRelay(next: SelfHostedRelayRoute | null): void {
+export function setActiveSelfHostedRelay(next: SelfHostedRelayRoute | null, options?: { restored: true }): void {
   const normalized = next ? { ...next, baseUrl: normalizeSelfHostedRelayBase(next.baseUrl) } : null;
   if (normalized) knownRelayBases.add(normalized.baseUrl);
   const changed = !sameRoute(active, normalized);
   const baseChanged = (active?.baseUrl ?? null) !== (normalized?.baseUrl ?? null);
+  const switchedRelay = baseChanged || active?.relayId !== normalized?.relayId;
   active = normalized;
   if (baseChanged) setDeviceLinkApiBaseOverride(normalized?.baseUrl ?? null);
   if (!changed) return;
   generation += 1;
+  if (switchedRelay && !options?.restored) endCurrentRelayAccess();
   setColdStartRelayRoute(coldStartRelayKey(active), generation);
   notify();
 }

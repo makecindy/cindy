@@ -9,6 +9,7 @@ import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaul
 import { configureUserDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createOwnerBoundaryStop, runOwnerBoundary } from '../agent/owner-boundary.ts';
 import { finishHostShutdown } from '../finish-host-shutdown.ts';
+import { installDevRenumbering } from '../test-support/renumber-dev.ts';
 import { createHostLocalMode, readHostStartupMode } from './local-mode.ts';
 
 const noop = () => {};
@@ -16,9 +17,9 @@ type Mode = 'signed-out' | 'local' | 'cloud';
 async function fixture(t: TestContext) {
   const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-local-mode-')));
   let authorized = true;
-  const occupancy = await acquireHostAdmission(profile, { verifyRetirement: async () => {}, fenceDatabases: async () => {},
+  let occupancy = await acquireHostAdmission(profile, { verifyRetirement: async () => {}, fenceDatabases: async () => {},
     assertWritable: () => { if (!authorized) throw Error('Lease revoked'); } }, true);
-  const lease = occupancy.admission!;
+  let lease = occupancy.admission!;
   const session = path.join(profile, 'app-session.json');
   const intent = path.join(profile, '.host-local-mode-transition.json');
   fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', extra: 'preserve me' }));
@@ -54,7 +55,12 @@ async function fixture(t: TestContext) {
     async prepare(target, physical, check) {
       check();
       assert.equal(connection, null);
-      if (target.owner) connection = new DatabaseSync(ownerDatabasePath(physical, target.owner), { readOnly: false });
+      if (target.owner) {
+        const physicalStat = fs.statSync(physical, { bigint: true });
+        const profileStat = fs.lstatSync(profile, { bigint: true });
+        assert.deepEqual([physicalStat.dev, physicalStat.ino], [profileStat.dev, profileStat.ino]);
+        connection = new DatabaseSync(ownerDatabasePath(profile, target.owner), { readOnly: false });
+      }
       prepared.push(target.mode);
     },
     verifyCloudOwner(owner) { assert.ok(['A', 'B'].includes(owner)); },
@@ -84,10 +90,16 @@ async function fixture(t: TestContext) {
       },
     });
   }
-  return { core: make(), login, retired, lease, session, intent, profile, rows, prepared, capturedWrite, boundary,
+  return { core: make(), login, retired, get lease() { return lease; }, session, intent, profile, rows, prepared, capturedWrite, boundary,
     setDrain: (next: typeof drain) => { drain = next; }, revoke: () => { authorized = false; },
     setFault: (next: string) => { fault = next; }, frozen: () => frozen,
     closeDatabase() { connection?.close(); connection = null; },
+    async readmitAfterReboot() {
+      occupancy.release();
+      occupancy = await acquireHostAdmission(profile, { verifyRetirement: async () => {}, fenceDatabases: async () => {},
+        assertWritable: () => { if (!authorized) throw Error('Lease revoked'); } }, true);
+      lease = occupancy.admission!;
+    },
     restart() {
       connection?.close(); connection = null; frozen = false; fault = '';
       active = { mode: 'signed-out', owner: null, generation: 0, dbEpoch: 0 };
@@ -440,3 +452,66 @@ test('supports local-mode profile operations under a startup-approved linked or 
     assert.throws(() => readHostStartupMode(configuredProfile, lease), /Local profile transition requires recovery|Directory is redirected|Directory changed|HANDOVER_UNVERIFIED/);
   }
 });
+
+test('recovers a pending local-mode transition after a reboot changes st_dev while still rejecting a replaced database or same-run dev drift',
+  { skip: process.platform === 'win32' }, async t => {
+    const f = await fixture(t);
+    const dev = await installDevRenumbering(t, f.profile);
+    f.setFault('pending');
+    await assert.rejects(f.core.exitLocal(noop), /crash/);
+    assert.equal(fs.existsSync(f.intent), true);
+
+    const localDb = ownerDatabasePath(f.profile, 'local-v1');
+    dev.bump([f.profile, localDb]);
+    await f.readmitAfterReboot();
+
+    const dbBytes = fs.readFileSync(localDb);
+    fs.renameSync(localDb, localDb + '.orig');
+    fs.writeFileSync(localDb, dbBytes);
+    const withReplacedDb = f.restart();
+    await assert.rejects(withReplacedDb.recover(), { code: 'PRECONDITION_FAILED' });
+    fs.rmSync(localDb, { force: true });
+    fs.renameSync(localDb + '.orig', localDb);
+
+    const savedProfile = f.profile + '.orig';
+    const savedSession = fs.readFileSync(f.session);
+    const savedIntent = fs.readFileSync(f.intent);
+    fs.renameSync(f.profile, savedProfile);
+    fs.mkdirSync(f.profile, { mode: 0o700 });
+    fs.writeFileSync(f.session, savedSession);
+    fs.writeFileSync(f.intent, savedIntent);
+    await f.readmitAfterReboot();
+    await assert.rejects(f.restart().recover(), { code: 'PRECONDITION_FAILED' });
+    fs.rmSync(f.profile, { recursive: true, force: true });
+    fs.renameSync(savedProfile, f.profile);
+    await f.readmitAfterReboot();
+
+    const recovered = f.restart();
+    assert.equal((await recovered.recover()).mode, 'local');
+    assert.equal(fs.existsSync(f.intent), false);
+    assert.equal(readHostStartupMode(f.profile, f.lease), 'local');
+
+    f.setDrain(async () => { dev.bump([f.profile, localDb]); });
+    await assert.rejects(recovered.exitLocal(noop), /PRECONDITION_FAILED|HANDOVER_UNVERIFIED/);
+  });
+
+test('recovers a legacy dev:ino local-mode transition file on the same dev',
+  { skip: process.platform === 'win32' }, async t => {
+    const f = await fixture(t);
+    const profileStat = fs.lstatSync(f.profile, { bigint: true });
+    const dbStat = fs.lstatSync(ownerDatabasePath(f.profile, 'local-v1'), { bigint: true });
+    fs.writeFileSync(f.intent, JSON.stringify({
+      version: 1,
+      sequence: 2,
+      phase: 'pending',
+      from: { mode: 'local', owner: 'local-v1' },
+      to: { mode: 'signed-out', owner: null },
+      profile: `${profileStat.dev}:${profileStat.ino}`,
+      localDatabase: `${dbStat.dev}:${dbStat.ino}`,
+    }), { mode: 0o600 });
+
+    const recovered = f.restart();
+    assert.equal((await recovered.recover()).mode, 'local');
+    assert.equal(fs.existsSync(f.intent), false);
+    assert.equal(readHostStartupMode(f.profile, f.lease), 'local');
+  });

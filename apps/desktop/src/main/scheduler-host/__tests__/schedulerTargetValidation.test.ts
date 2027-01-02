@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Schedule, ScheduleRun, ScheduleStorage } from '@cindy/maker-scheduler';
 import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer';
+import { effectiveScheduledTargetModel } from '../../../shared/scheduledCompanionModel';
 import { createSchedulerHost, type SchedulerHostRuntime, type SchedulerHostStartDeps } from '../index';
 import { applyScheduledModelSelection, assertScheduledCompanionModelSupported, type ScheduledModelSelection } from '../../maker-ipc/scheduledModelSelection';
 
@@ -51,7 +52,8 @@ async function fixture() {
   const row = { source: 'bot', agentKind: 'acp' as 'acp' | 'codex', status: 'active',
     providerId: 'acp-plugin:fixture:engine', agentDeviceId: null, remoteHostId: null };
   const applyModel = vi.fn(async () => {});
-  const fire = vi.fn(async (schedule: Schedule) => {
+  const fire = vi.fn(async (saved: Schedule) => {
+    const schedule = effectiveScheduledTargetModel(saved, groups.has(saved.modelGroup ?? ''));
     if (schedule.executionMode !== 'script' && schedule.modelAgentKind && schedule.model) {
       const selection: ScheduledModelSelection = { agentKind: schedule.modelAgentKind,
         model: schedule.model, providerId: schedule.providerId ?? null, effort: null, fastMode: false };
@@ -94,29 +96,32 @@ const base = { name: 'Fixture automation', prompt: 'Fixture only', cronExpr: '0 
   manual: true, recurring: true, agentKind: 'codex', bindToCurrentSession: true };
 
 describe('Desktop target admission through scheduler MCP', () => {
-  it('ignores inactive grouped fallbacks until the group is removed', async () => {
+  it('keeps following the companion after a group is deleted without activating its saved preview', async () => {
     const h = await fixture();
     try {
       h.groups.add('daily');
-      const created = await h.call('schedule_create', { ...base, modelGroup: 'daily',
+      const preview = { modelGroup: 'daily',
         modelAgentKind: 'codex', model: 'fallback', providerId: 'fallback-provider',
-        modelAgentDeviceId: 'fallback-device', fastMode: 'ultrafast' });
+        modelAgentDeviceId: 'fallback-device', effort: 'high', fastMode: 'ultrafast' };
+      const created = await h.call('schedule_create', { ...base, ...preview });
       expect(created.ok).toBe(true);
       const id = created.data.id;
       expect((await h.call('schedule_update', { id, name: 'Renamed grouped task' })).ok).toBe(true);
-      h.fire.mockResolvedValueOnce({ sessionId: 'companion' });
       await h.call('schedule_run_now', { id });
-      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'success' });
-      h.fire.mockClear();
+      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'success', sessionId: 'companion' });
       h.groups.delete('daily');
+      expect((await h.call('schedule_update', { id, name: 'After deletion' })).ok).toBe(true);
+      expect(h.definitions.get(id)).toMatchObject({ ...preview, name: 'After deletion' });
+      expect((await h.call('schedule_run_now', { id })).ok).toBe(true);
+      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'success', sessionId: 'companion' });
+      expect(h.fire).toHaveBeenCalledTimes(2);
+      expect(h.applyModel).not.toHaveBeenCalled();
+
       const saved = structuredClone(h.definitions.get(id));
-      expect(await h.call('schedule_update', { id, name: 'Rejected rename' })).toMatchObject({
+      expect(await h.call('schedule_update', { id, modelGroup: null })).toMatchObject({
         ok: false, code: 'UNSUPPORTED_CAPABILITY',
       });
       expect(h.definitions.get(id)).toEqual(saved);
-      await h.call('schedule_run_now', { id });
-      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'failed' });
-      expect(h.fire).not.toHaveBeenCalled();
       h.groups.add('daily');
       expect((await h.call('schedule_update', { id, name: 'Restored group' })).ok).toBe(true);
     } finally { await h.close(); }
@@ -193,6 +198,11 @@ describe('Desktop target admission through scheduler MCP', () => {
       const created = await h.call('schedule_create', { ...base, modelAgentKind: 'codex', model: 'model', providerId: 'provider' });
       expect(created.ok).toBe(true);
       h.row.agentKind = 'acp';
+      const saved = structuredClone(h.definitions.get(created.data.id));
+      expect(await h.call('schedule_update', { id: created.data.id, name: 'Rejected rename' })).toMatchObject({
+        ok: false, code: 'UNSUPPORTED_CAPABILITY',
+      });
+      expect(h.definitions.get(created.data.id)).toEqual(saved);
       await h.call('schedule_run_now', { id: created.data.id });
       expect([...h.runs.values()]).toEqual([expect.objectContaining({ status: 'failed', errorMsg: expect.stringContaining('Clear the model override') })]);
       expect(h.fire).not.toHaveBeenCalled();

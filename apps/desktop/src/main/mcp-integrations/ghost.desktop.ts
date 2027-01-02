@@ -11,7 +11,8 @@ import { publishImage } from '../cindy-media/publishImage.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
 import { recordPluginFunction, getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, getRemoteGhostCallTracker, ghostForgeForbiddenRootDirs, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, installOrUpdateLocalGhostPackageFromForge, isGhostAvailableForActiveSession, getGhostHandoffStore } from '../cindy-brain/index.js';
 import { writeForgeScaffoldWithStableParent } from '../cindy-brain/forgeScaffoldCapability.js';
-import { currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
+import { createPluginAuthorApi, pluginAuthorOrganizationScope } from '../plugin-author/host.js';
+import { confirmVisibilityChange, currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
@@ -69,13 +70,21 @@ const gateway = createGhostGateway({
   isGhostAvailableForActiveSession: (...args) => isGhostAvailableForActiveSession(...args),
   getGhostHandoffStore: (...args) => getGhostHandoffStore(...args),
   writeForgeScaffoldWithStableParent: (...args) => writeForgeScaffoldWithStableParent(...args),
+  forgeAudienceAccess: () => {
+    const scope = pluginAuthorOrganizationScope();
+    return scope && {
+      lease: scope.lease, current: () => pluginAuthorOrganizationScope()?.lease === scope.lease,
+      api: createPluginAuthorApi(), confirm: confirmVisibilityChange,
+    };
+  },
   currentPublisherIdentity: (...args) => currentPublisherIdentity(...args),
   currentPublishTargets: (...args) => currentPublishTargets(...args),
   getPluginPublisherOrchestrator: (...args) => getPluginPublisherOrchestrator(...args),
   startPluginPublish: (...args) => startPluginPublish(...args),
   blobStore,
   commitMessageMediaRefs: (...args) => commitMessageMediaRefs(...args),
-  callCindyMedia: (request, context, sessionId, observeResponse) => callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver()),
+  callCindyMedia: (request, context, sessionId, observeResponse, _settlementObserver, resolveOptions) =>
+    callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver(), resolveOptions),
   resolveGhostAttachmentUrl: (...args) => resolveGhostAttachmentUrl(...args),
   forkForgeIconConversionHost: (...args) => forkForgeIconConversionHost(...args),
   t: (...args) => t(...args),

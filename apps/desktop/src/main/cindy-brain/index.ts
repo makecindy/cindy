@@ -28,14 +28,15 @@ import { getCachedPluginHarnessModels } from '../maker-host/pluginEngineModelCac
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe as createSlotExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
-import { hasConversationChanges, readTaskArchiveHumanRevision } from '../localDb/historyChangeCheck.js';
+import { hasConversationChanges, readTaskArchiveHumanState } from '../localDb/historyChangeCheck.js';
+import { taskManagementStore } from '../task-management/store.js';
 import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
 import { readBoundedHandleRange } from '../utils/readBoundedFile.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
-import { ghostPermissionItems, isByokAcpBridgeManifest } from '../../shared/ghost.js';
+import { ghostPermissionItems, ghostPreviewUrlAllowed, isByokAcpBridgeManifest } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings, pluginSettingsEntries } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
@@ -54,7 +55,7 @@ import { createPluginAutomationHostAccess } from './pluginAutomationHostAccessCo
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
 import { RemotePluginPreferences } from './remotePluginPreferences.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
-import { isSharedTaskPeer, isProviderSharePeer } from '@cindy/device-link';
+import { isSharedTaskPeer, isProviderSharePeer, PLUGIN_PREVIEW_OPEN_CAPABILITY, PLUGIN_PREVIEW_OPEN_CHANNEL } from '@cindy/device-link';
 import { RemotePluginManagement, type RemotePluginManagementDeps } from './remotePluginManagement.js';
 import { projectPluginWorkdir, resolvePluginWorkdir } from './remotePluginProjects.js';
 import { takePeerAttachment } from '../device-link/peerAttachmentStore.js';
@@ -146,6 +147,9 @@ import {
 } from './ghostAgentModels.js';
 import { createGhostModelPreferencesProvider } from './ghostModelPreferences.js';
 import { applyHostModelFavorite, readHostModelPreferences } from '../maker-ipc/modelFavoritesSync.js';
+import { readTurnInputDevice } from '../maker-ipc/turnInputDevice.js';
+import { controllerSupports } from '../device-link/subscriptions.js';
+import { pluginPreviewAddresses } from '../loopback-tunnel/pluginPreviewAddresses.js';
 import { modelDescriptionKey } from '../../shared/modelDescriptionKey.js';
 import {
   GhostModelPicker,
@@ -690,6 +694,7 @@ import { handleGhostSecretsRequest } from './runtime/ghostSecretsEndpoint.js';
 import { handleGhostOauthRequest } from './runtime/ghostOauthEndpoint.js';
 import { handleGhostConnectionsRequest } from './runtime/ghostConnectionsEndpoint.js';
 import { GhostOauthAccountManager, type GhostOauthDecl } from './ghostOauthAccounts.js';
+import { duringPluginSignIn } from '../pluginSignInActivity.js';
 import { GhostSavedCredentialManager } from './ghostSavedCredentials.js';
 import { isReusableSavedSecret } from '../../shared/pluginAccountReuse.js';
 import { listReusableAccounts } from './listReusableAccounts.js';
@@ -777,6 +782,7 @@ import { sanitizeGhostCardHtml } from './cardSanitizer.js';
 import {
   getGhostCard,
   listGhostCardsBySession,
+  listTaskPrCards,
   listTaskArchiveCards,
   reassignGhostCards,
   RENAMED_BUILTIN_GHOSTS,
@@ -956,6 +962,7 @@ import {
   withPluginHeldForLibrarySwap,
   type LegacyLibraryReattachDeps,
 } from './libraryLegacyReattach.js';
+import { initializeMigratedLibraryLayout } from './libraryDirFd.js';
 import { migrateGhostLibrary } from './libraryMigrate.js';
 import { setGhostLibraryFileResolver } from './runtime/electronSandboxAdapter.js';
 import {
@@ -1009,6 +1016,7 @@ import { createGhostNativeRecoveryObserver, createGhostSessionNotifier, createGh
 import {
   CINDY_GITHUB_PR_CARD_TOOL,
   runPublishedPrCardFallback,
+  trackPendingPrPublishFallback,
 } from './prPublishFallback.js';
 import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
 import { workdirWriteVerdict } from './fsSlot.js';
@@ -1057,14 +1065,7 @@ import {
 } from '../maker-host/grok-oauth-login.desktop.js';
 import { invalidateXaiBridgeAuth } from '../maker-host/xai-auth-invalidation-host.js';
 import {
-  isModelDisabled,
-  isProviderDisabled,
-  type MediaCapability,
   type ProviderView,
-  type Provider,
-  type ProviderMediaModel,
-  xaiApiOfficialRuntimeAgents,
-  XAI_API_CUSTOM_PROVIDER_ID,
 } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isCatalogMediaModelVisible } from './mediaDisplayVisibility.js';
@@ -1114,44 +1115,24 @@ import {
   markGhostRecentlyUsed,
   relocateGhostRecentUsage,
 } from './ghostRecentUsageStore.js';
-import { createXaiImageChannel } from './xaiImageClient.js';
+import { createProviderMediaSources, decodeMediaPreference, type CindyMediaPreferenceConfig, type CindyMediaPreferenceModel } from './providerMediaSourcesCore.js';
 import {
   getCindyVideoProviderRegistry,
   withCindyMediaBillingSession,
 } from '../mcp-integrations/cindyProxyMedia.js';
 import { getCindyProxySearchService } from '../mcp-integrations/cindyProxySearch.desktop.js';
-import { normalizeImageParameters } from '../cindy-media/imageParameters.js';
-import { ImageChannelRegistry, decodeImageResponse } from './imageChannelRegistry.js';
 import { getCustomProvider } from '../maker-host/custom-provider-store.js';
 import { isProviderRouteMutationInProgress, getProviderRouteCredentialRevision } from '../maker-host/provider-route.js';
-import { geminiImageAgent, geminiImageConnectionId, resolveGeminiImageKey, savedGeminiRouteMatches } from '../maker-host/gemini-image-connection.js';
-import { createGeminiImageChannel } from './geminiImageClient.js';
-import { createCodexImageChannel } from './codexImageClient.js';
-import { codexImageAccountKind, createAccountCodexImageChannel, getCodexImageAuthBinding } from './codexImageAuthBinding.js';
-import { createGatewayImageClient } from '../cindy-proxy-media/api/gatewayImageClient.js';
-import {
-  createByokImageChannel,
-  pruneDynamicImageChannels,
-  registerByokImageChannels,
-} from './byokImageChannel.js';
-import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { byokMediaModels, byokMediaOwnerScope, isByokMediaModelPaused, resolveByokMediaConnection } from '../model-access/byokMedia.js';
+import { geminiImageConnectionId } from '../maker-host/gemini-image-connection.js';
 import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, matchesByokBindingId, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
-import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
-import { videoConnectionRevision } from '../cindy-media/customVideoProtocol.js';
-import { createXaiVideoProviders } from '../cindy-proxy-media/video/providers/xai.js';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
 import { invokeLegacyMedia, legacyVideoReceipt } from '../cindy-media/legacyMediaInvocation.js';
 import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval.js';
 import { probeImageSize } from './imageProbe.js';
-import { canShareSubscriptionImage } from '../cindy-media/sharedSubscriptionImage.js';
 import {
   configureProviderMediaRuntime,
-  listProviderMediaModels,
-  type ProviderMediaRuntimeModel,
-  type ProviderVideoConnection,
 } from '../cindy-media/providerMediaRuntime.js';
 import { loadPluginMediaAvailability } from './pluginMediaCatalogFallback.js';
 import * as ledger from '../cindy-media/ledger.js';
@@ -1170,11 +1151,8 @@ import { getVideoSettlementObserver } from '../usage/gatewayVideoSettlementObser
 import { isModelAccessReady, isModelAccessTransientlyUnavailable } from '../model-access/readiness.js';
 import {
   fetchMediaInvocationGuide,
-  filterEnabledGatewayMediaModels,
-  isMediaModelExecutable,
   isMediaModelExecutableForLegacyInput,
   listExecutableMediaModels,
-  supportsMediaCapability,
 } from '../model-access/mediaModels.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { requireAppCapability } from '../appCapabilities.js';
@@ -4043,7 +4021,7 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
   const ownerScope = captureDataOwnerBroadcastScope();
   const isCurrent = () =>
     isGhostOwnerStampCurrent(ownerStamp) && !isAppSessionBoundaryPending();
-  void runPublishedPrCardFallback(
+  const fallbackTask = runPublishedPrCardFallback(
     {
       isCurrent,
       getSessionSnapshot: async (sid) => {
@@ -4150,6 +4128,8 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
     sessionId,
     prs,
   );
+  trackPendingPrPublishFallback(sessionId, fallbackTask);
+  void fallbackTask;
 }
 
 export const notifyGhostSessionEvent = createGhostSessionNotifier({
@@ -5417,7 +5397,23 @@ export function getGhostPreviewSlot(): GhostPreviewSlot {
     previewSlotSingleton = new GhostPreviewSlot({
       getGhost: findGhostForInstanceId,
       focusedSessionId: () => ghostSessionFocusTracker.current(),
-      openMobile: (pageId, ghostId, url) => mobilePluginPages?.present(pageId, ghostId, { kind: 'preview', url }) ?? false,
+      openMobile: (pageId, ghostId, preview) => mobilePluginPages?.presentPreview(pageId, ghostId, preview) ?? null,
+      openOnSourceComputer: (push) => {
+        const device = readTurnInputDevice(push.sessionId);
+        return device?.platform === 'desktop'
+          && tapWindowBroadcast(PLUGIN_PREVIEW_OPEN_CHANNEL, { target: device.deviceId, ...push });
+      },
+      remember: ({ ghostId, sessionId, url, linkedOrigins }) => {
+        const owner = captureDataOwnerBroadcastScope();
+        pluginPreviewAddresses.note({
+          sessionId, url, linkedOrigins,
+          isCurrent: () => {
+            const ghost = findGhostForInstanceId(ghostId);
+            return isDataOwnerBroadcastScopeCurrent(owner) && ghost?.enabled === true
+              && [url, ...linkedOrigins].every((address) => ghostPreviewUrlAllowed(ghost.manifest, address));
+          },
+        });
+      },
       broadcast: (payload) => {
         const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
         windows.forEach((window) => {
@@ -5487,34 +5483,6 @@ export function getGhostScheduleSlot(): GhostScheduleSlot {
   return scheduleSlotSingleton;
 }
 
-function getVideoProviderRegistry() {
-  const registry = getCindyVideoProviderRegistry();
-  if (!registry) return null;
-  const xaiCatalogProvider = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
-  const xaiCatalogProviderId = xaiCatalogProvider?.id;
-  const xaiAliases = xaiCatalogProvider?.videoModels?.map((model) => model.id) ?? [];
-  const routableXaiAliases = xaiCatalogProviderId
-    ? xaiAliases.filter(
-        (alias) => !registry.hasAlias(alias) || registry.hasAlias(alias, xaiCatalogProviderId),
-      )
-    : [];
-  if (xaiCatalogProviderId && routableXaiAliases.some((alias) => !registry.hasAlias(alias))) {
-    const providers = createXaiVideoProviders({
-      modelAliases: routableXaiAliases,
-      hasOAuthLogin: () => hasGrokOAuthLogin(),
-      getAccessToken: () => getGrokAccessToken(),
-      getCredentialGeneration: () => getGrokOAuthCredentialGeneration(),
-      getOwnerScopeKey: () => activeOwnerScopeKey(),
-      isOwnerBoundaryPending: () => isAppSessionBoundaryPending(),
-      fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-      beforeDispatch: (model) => assertMediaModelStillEnabled('video', model),
-      onAuthRejected: (failure) => invalidateXaiBridgeAuth(failure),
-    });
-    for (const provider of providers) registry.registerOrExtend(provider, xaiCatalogProviderId);
-  }
-  return registry;
-}
-
 function isVideoCatalogProviderReady(providerId: string): boolean {
   if (providerId === 'xd') return isXdGatewayProviderReady(providerId);
   if (providerId === 'xai') {
@@ -5552,108 +5520,6 @@ const getCatalogVideoConfig = (
 ): ReturnType<typeof getCatalogMediaConfig> => getCatalogMediaConfig('video', action);
 const getCatalogEmbedConfig = (): ReturnType<typeof getCatalogMediaConfig> =>
   getCatalogMediaConfig('embed');
-
-const MEDIA_PREFERENCE_PREFIX = 'media:';
-
-function encodeMediaPreference(providerId: string, modelId: string): string {
-  return `${MEDIA_PREFERENCE_PREFIX}${encodeURIComponent(providerId)}:${encodeURIComponent(modelId)}`;
-}
-
-function decodeMediaPreference(value: string): { providerId: string; modelId: string } | null {
-  if (!value.startsWith(MEDIA_PREFERENCE_PREFIX)) return null;
-  const encoded = value.slice(MEDIA_PREFERENCE_PREFIX.length);
-  const separator = encoded.indexOf(':');
-  if (separator <= 0 || separator === encoded.length - 1) return null;
-  try {
-    const providerId = decodeURIComponent(encoded.slice(0, separator));
-    const modelId = decodeURIComponent(encoded.slice(separator + 1));
-    return providerId && modelId ? { providerId, modelId } : null;
-  } catch {
-    return null;
-  }
-}
-
-type CindyMediaPreferenceModel = CindyMediaCatalogConfig['models'][number] & {
-  modelId: string;
-  modelName: string;
-  providerName: string;
-  group: string;
-  routing?: import('@cindy/model-providers').Provider['routing'];
-};
-
-interface CindyMediaPreferenceConfig {
-  models: CindyMediaPreferenceModel[];
-  defaults: { standard: string; draft: string; best: string } | null;
-}
-
-function getMediaPreferenceConfig(capability: GhostMediaCapability): CindyMediaPreferenceConfig {
-  const kind = capability.startsWith('image.') ? 'image' : 'video';
-  const coreCapability: MediaCapability =
-    capability === 'video.edit' ? 'video.image_to_video' : capability;
-  const providers = new Map(
-    getActiveCatalog().providers.map((provider) => [provider.id, provider] as const),
-  );
-  const providerModels: CindyMediaPreferenceModel[] = selectExecutableCoreMediaModels(
-    kind === 'video' ? listLocalProviderVideoModels(true) : listProviderMediaModels(),
-    kind,
-    (model) => supportsMediaCapability(model.modalities, coreCapability),
-  ).map((model) => {
-    const provider = providers.get(model.providerId);
-    const providerName = provider?.name ?? model.providerId;
-    return {
-      id: encodeMediaPreference(model.providerId, model.id),
-      modelId: model.id,
-      label: model.name,
-      modelName: model.name,
-      providerId: model.providerId,
-      providerName,
-      group: providerName,
-      ...(provider?.routing ? { routing: provider.routing } : {}),
-      supportsEdit: supportsMediaCapability(model.modalities, kind === 'image' ? 'image.edit' : 'video.image_to_video'),
-    };
-  });
-  const gatewayModels: CindyMediaPreferenceModel[] = selectExecutableCoreMediaModels(
-    filterEnabledGatewayMediaModels(
-      getXdGatewayModels(),
-      coreCapability,
-      readModelDisableOverrides(),
-    ).filter((model) =>
-      isCatalogMediaModelVisible(
-        'xd',
-        model.id,
-        'defaultEnabled' in model ? model.defaultEnabled : undefined,
-        undefined,
-        kind,
-      ),
-    ),
-    kind,
-    (model) => isMediaModelExecutable(model.id, coreCapability),
-  ).map((model) => {
-    const provider = providers.get('xd');
-    const providerName = provider?.name ?? 'Cindy AI';
-    const modelName = model.name ?? model.id;
-    return {
-      id: encodeMediaPreference('xd', model.id),
-      modelId: model.id,
-      label: modelName,
-      modelName,
-      providerId: 'xd',
-      providerName,
-      group: providerName,
-      ...(provider?.routing ? { routing: provider.routing } : {}),
-      supportsEdit: isMediaModelExecutable(
-        model.id,
-        kind === 'image' ? 'image.edit' : 'video.image_to_video',
-      ),
-    };
-  });
-  const models = [...gatewayModels, ...providerModels];
-  const standard = gatewayModels[0]?.id ?? providerModels[0]?.id;
-  return {
-    models,
-    defaults: standard ? { standard, draft: standard, best: standard } : null,
-  };
-}
 
 function resolveMediaPreferenceModel(
   config: CindyMediaPreferenceConfig,
@@ -5855,31 +5721,6 @@ function getGhostConfiguredMediaModel(
   };
 }
 
-function assertMediaModelStillEnabled(
-  kind: 'image' | 'video',
-  model: string,
-  providerId?: string,
-  action: LegacyCindyMediaAction = 'generate',
-): void {
-  const capability: GhostMediaCapability = `${kind}.${action}`;
-  const available =
-    providerId && kind === 'image' && providerId !== 'xd'
-      ? getMediaPreferenceConfig(capability).models.some(
-          (candidate) => candidate.providerId === providerId && candidate.modelId === model,
-        )
-      : getCatalogMediaConfig(kind, action, providerId).models.some(
-          (candidate) =>
-            candidate.id === model && (!providerId || candidate.providerId === providerId),
-        );
-  if (!available) {
-    throw new Error(
-      kind === 'image'
-        ? '图像模型不可用(可能已停用或来源凭证未就绪),本次生成已取消'
-        : '视频模型不可用(可能已停用或来源凭证未就绪),本次生成已取消',
-    );
-  }
-}
-
 function getGhostVideoCapabilities(
   model: string,
   providerId?: string,
@@ -5922,522 +5763,36 @@ function getGhostImageCapabilities(
   }
 }
 
-const registeredCodexImageAccounts = new Set<string>();
-const registeredByokImageAccounts = new Set<string>();
-const registeredCustomImageAccounts = new Set<string>();
-let imageChannelRegistrySingleton: ImageChannelRegistry | null = null;
-function getImageChannelRegistry(): ImageChannelRegistry {
-  if (!imageChannelRegistrySingleton) {
-    const registry = new ImageChannelRegistry();
-    const readXaiApiImageKey = (): string | null => {
-      const provider = getActiveCatalog().providers.find(
-        (candidate) => candidate.id === XAI_API_CUSTOM_PROVIDER_ID,
-      );
-      for (const agent of xaiApiOfficialRuntimeAgents(provider)) {
-        const value = readCustomProviderKey(XAI_API_CUSTOM_PROVIDER_ID, agent)?.trim();
-        if (value) return value;
-      }
-      return null;
-    };
-    const hasXaiApiImageKey = (): boolean =>
-      getActiveCatalog().providers.some((provider) => provider.id === XAI_API_CUSTOM_PROVIDER_ID) &&
-      readXaiApiImageKey() !== null;
-    registry.register(
-      'xai-api',
-      createXaiImageChannel({
-        hasApiKey: hasXaiApiImageKey,
-        getApiKey: readXaiApiImageKey,
-        hasOAuthLogin: () => false,
-        getCredentialGeneration: () => 0,
-        getOwnerScopeKey: () => activeOwnerScopeKey(),
-        isOwnerBoundaryPending: () => isGhostBoundaryPending(),
-        fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-        beforeDispatch: (model) => assertMediaModelStillEnabled('image', model, 'xai-api'),
-      }),
-    );
-    registry.register(
-      'xai',
-      createXaiImageChannel({
-        hasOAuthLogin: () => hasGrokOAuthLogin(),
-        getAccessToken: () => getGrokAccessToken(),
-        getCredentialGeneration: () => getGrokOAuthCredentialGeneration(),
-        getOwnerScopeKey: () => activeOwnerScopeKey(),
-        isOwnerBoundaryPending: () => isGhostBoundaryPending(),
-        fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-        beforeDispatch: (model) => assertMediaModelStillEnabled('image', model),
-        onAuthRejected: (failure) => invalidateXaiBridgeAuth(failure),
-      }),
-    );
-    registry.register(
-      'gemini',
-      createGeminiImageChannel({
-        credentialScope: () => {
-          const id = geminiImageConnectionId();
-          return JSON.stringify([activeOwnerScopeKey(), id, id && getProviderRouteCredentialRevision(id)]);
-        },
-        getApiKey: () => resolveGeminiImageKey(
-          geminiImageConnectionId(),
-          id => isProviderRouteMutationInProgress(id) || isProviderDisabled(readModelDisableOverrides(), id) ? undefined
-            : getActiveCatalog().providers.find(provider => provider.id === id),
-          readCustomProviderKey,
-          () => getProviderSecretStore().get('gemini'),
-        ),
-        fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-        beforeDispatch: model => {
-          assertMediaModelStillEnabled('image', model);
-          const id = geminiImageConnectionId();
-          if (!id) return;
-          const agent = geminiImageAgent(getActiveCatalog().providers.find(provider => provider.id === id));
-          return getCustomProvider(id).then(config => {
-            if (!savedGeminiRouteMatches(config, agent)) throw new Error('Gemini API 连接已变更，请重新选择连接');
-            assertMediaModelStillEnabled('image', model);
-          });
-        },
-      }),
-    );
-    const openaiImagesClient = createGatewayImageClient({
-      getApiKey: () => getProviderSecretStore().get('openai-images'),
-      logger: log,
-      fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-      proxy: {
-        baseUrl: 'https://api.openai.com',
-        generatePath: '/v1/images/generations',
-        editPath: '/v1/images/edits',
-      },
-      brandLabel: 'OpenAI',
-      missingKeyMessage: 'OpenAI 图像 API key 未配置,请到「设置 → 模型供应商 → OpenAI」填入后重试',
-      beforeDispatch: (model) => assertMediaModelStillEnabled('image', `openai/${model}`, 'openai'),
-    });
-    const stripOpenaiPrefix = (id: string) =>
-      id.startsWith('openai/') ? id.slice('openai/'.length) : id;
-    const hasOpenaiPlatformKey = () =>
-      (getProviderSecretStore().get('openai-images')?.trim() ?? '') !== '';
-    const codexImagesClient = createCodexImageChannel({
-      hasOAuthLogin: hasCodexOAuthLoginReadOnly,
-      getAuth: () => getCodexImageAuthBinding().getAuth(),
-      onAuthFailure: async (failure) => {
-        await getCodexImageAuthBinding().onAuthFailure(failure);
-      },
-      fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-      beforeDispatch: (model) => assertMediaModelStillEnabled('image', model, 'openai'),
-    });
-    registry.register('openai', {
-      imageProtocol: 'openai',
-      ready: () => hasOpenaiPlatformKey() || codexImagesClient.ready(),
-      generateImage: (params) =>
-        hasOpenaiPlatformKey()
-          ? openaiImagesClient.generateImage(
-              {
-                model: stripOpenaiPrefix(params.model),
-                prompt: params.prompt,
-                ...normalizeImageParameters('openai', params.model, params),
-              },
-              params.signal,
-            )
-          : codexImagesClient.generateImage(params),
-      editImage: (params) =>
-        hasOpenaiPlatformKey()
-          ? openaiImagesClient.editImage(
-              {
-                model: stripOpenaiPrefix(params.model),
-                prompt: params.prompt,
-                imagePaths: params.imagePaths,
-                ...normalizeImageParameters('openai', params.model, params),
-              },
-              params.signal,
-            )
-          : codexImagesClient.editImage(params),
-    });
-    imageChannelRegistrySingleton = registry;
-  }
-  const imageProviders = getActiveCatalog().providers;
-  pruneDynamicImageChannels(
-    imageChannelRegistrySingleton,
-    imageProviders,
-    registeredCodexImageAccounts,
-    registeredByokImageAccounts,
-    registeredCustomImageAccounts,
-  );
-  for (const provider of imageProviders) {
-    if (!codexImageAccountKind(provider) || registeredCodexImageAccounts.has(provider.id)) continue;
-    const providerId = provider.id;
-    imageChannelRegistrySingleton.register(
-      providerId,
-      createAccountCodexImageChannel(providerId, () => getActiveCatalog().providers.find(p => p.id === providerId), {
-        fetchImplementation: outboundFetch,
-        beforeDispatch: (model) => assertMediaModelStillEnabled('image', model, providerId),
-      }),
-    );
-    registeredCodexImageAccounts.add(providerId);
-  }
-  registerByokImageChannels(
-    imageChannelRegistrySingleton,
-    imageProviders,
-    registeredByokImageAccounts,
-    (provider) => {
-      const providerId = provider.id;
-      return createByokImageChannel({
-        brandLabel: provider.name,
-        getApiKey: () => readByokCredential(providerId, 'image'),
-        getBaseUrl: () => readByokInferenceBase(providerId),
-        getSupportsEdit: () => {
-          const current = getActiveCatalog().providers.find(
-            (candidate) => candidate.id === providerId,
-          );
-          return (current?.imageModels ?? []).some(
-            (model) => model.modalities?.input.includes('image') === true,
-          );
-        },
-        fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-        beforeDispatch: (model) => assertMediaModelStillEnabled('image', model, providerId),
-        logger: log,
-      });
-    },
-  );
-  registerCustomImageChannels(
-    imageChannelRegistrySingleton,
-    imageProviders,
-    registeredCustomImageAccounts,
-    (providerId) => createCustomImageChannel({
-      getProvider: () => getActiveCatalog().providers.find(provider => provider.id === providerId),
-      readApiKey: agent => readCustomProviderKey(providerId, agent),
-      getOwnerScopeKey: activeOwnerScopeKey,
-      isOwnerBoundaryPending: isGhostBoundaryPending,
-      fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-      beforeDispatch: model => assertMediaModelStillEnabled('image', model, providerId),
-      logger: log,
-    }),
-  );
-  return imageChannelRegistrySingleton;
-}
-
-function resolveImageChannelForModel(
-  model: string,
-  operation: 'generate' | 'edit' = 'generate',
-  providerId?: string,
-) {
-  if (providerId) {
-    const capability: MediaCapability = operation === 'edit' ? 'image.edit' : 'image.generate';
-    const exact = getMediaPreferenceConfig(capability).models.find(
-      (candidate) => candidate.providerId === providerId && candidate.modelId === model,
-    );
-    if (!exact) throw new Error('图像模型或来源不可用,本次生成已取消');
-    if (operation === 'edit' && !exact.supportsEdit) {
-      throw new Error(`图像来源 ${providerId} 不支持图像编辑,请在设置中选择支持编辑的来源`);
-    }
-    return getImageChannelRegistry().resolve(providerId, model);
-  }
-  const entry = getCatalogMediaConfig('image').models.find((m) => m.id === model);
-  if (!entry) {
-    const slash = model.indexOf('/');
-    if (slash > 0) getImageChannelRegistry().resolve(model.slice(0, slash));
-    throw new Error('图像模型不可用,本次生成已取消');
-  }
-  if (operation === 'edit' && !entry.supportsEdit) {
-    throw new Error(`图像来源 ${entry.providerId} 不支持图像编辑,请在设置中选择支持编辑的来源`);
-  }
-  return getImageChannelRegistry().resolve(entry.providerId, model);
-}
-
-function customMediaAgents(provider: Provider, model: ProviderMediaModel, respectDisplaySwitch: boolean, capabilities: readonly MediaCapability[] = []): AgentKind[] {
-  return declaredCustomMediaAgents(provider, model, capabilities).filter(agent => !respectDisplaySwitch ||
-    isCatalogMediaModelVisible(provider.id, model.id, provider.models[agent]?.find(member => member.id === model.id && member.mode === model.mode)?.defaultEnabled, agent, model.mode === 'video_generation' ? 'video' : model.mode === 'audio_speech' ? 'audio' : 'image'));
-}
-
-function listGuideMediaModels(respectDisplaySwitch: boolean, capabilities: readonly MediaCapability[] = []): ProviderMediaRuntimeModel[] {
-  const access = readModelDisableOverrides();
-  return getActiveCatalog().providers.flatMap((provider): ProviderMediaRuntimeModel[] => {
-    if (isProviderDisabled(access, provider.id)) return [];
-    if (provider.source === 'organization') {
-      return byokMediaModels(provider).filter(model => !isModelDisabled(access, provider.id, model.id) &&
-        capabilities.every(capability => supportsMediaCapability(model.modalities, capability)));
-    }
-    if (!isCustomMediaGuideProvider(provider)) return [];
-    return (provider.audioModels ?? []).flatMap((model): ProviderMediaRuntimeModel[] => {
-      if (model.mode !== 'audio_speech' || model.disabled || isModelDisabled(access, provider.id, model.id)) return [];
-      const sourceAgents = customMediaAgents(provider, model, respectDisplaySwitch, capabilities)
-        .filter(agent => provider.models[agent]?.some(member => member.id === model.id && member.presetMedia));
-      if (!sourceAgents.length) return [];
-      return [{ providerId: provider.id, id: model.id, name: model.name, mode: 'audio_speech', guideDriven: true,
-        modalities: model.modalities ?? { input: ['text'], output: ['audio'] }, sourceAgent: sourceAgents[0], sourceAgents }];
-    });
-  });
-}
-
-function listLocalProviderMediaModels(respectDisplaySwitch = false, capabilities: readonly MediaCapability[] = []) {
-  const access = readModelDisableOverrides();
-  return getActiveCatalog().providers.flatMap((provider) => {
-    if (!provider.imageModels?.length || provider.id === 'xd' || isProviderDisabled(access, provider.id)) {
-      return [];
-    }
-    const guideDriven = provider.source === 'user' && !provider.auth.native && ['apiKey', 'none'].includes(provider.auth.method);
-    const channel = getImageChannelRegistry().readyChannel(provider.id);
-    if (!guideDriven && !channel) return [];
-    return provider.imageModels.flatMap((model) => {
-      if (isModelDisabled(access, provider.id, model.id)) return [];
-      const sourceAgents = guideDriven ? customMediaAgents(provider, model, respectDisplaySwitch, capabilities) : [];
-      if (guideDriven && !sourceAgents.length) return [];
-      const modelReady = channel !== undefined && channel.isModelReady?.(model.id) !== false;
-      if (
-        (!guideDriven && !modelReady) ||
-        (respectDisplaySwitch && !guideDriven &&
-          !isCatalogMediaModelVisible(provider.id, model.id, model.defaultEnabled, undefined, 'image'))
-      ) {
-        return [];
-      }
-      const supportsEdit = guideDriven ? sourceAgents.some(agent => provider.models[agent]?.find(candidate => candidate.id === model.id)?.modalities?.input.includes('image')) : channel?.supportsEdit !== false;
-      const modalities = guideDriven ? {
-        input: [...new Set(sourceAgents.flatMap(agent => provider.models[agent]?.find(candidate => candidate.id === model.id)?.modalities?.input ?? ['text']))],
-        output: ['image'],
-      } : model.modalities ?? {
-        input: supportsEdit ? ['text', 'image'] : ['text'],
-        output: ['image'],
-      };
-      if (!modalities.output.includes('image')) return [];
-      const input = supportsEdit
-        ? [...modalities.input]
-        : modalities.input.filter((modality) => modality !== 'image');
-      return [
-        {
-          id: model.id,
-          name: model.name,
-          providerId: provider.id,
-          mode: 'image_generation' as const,
-          ...(guideDriven ? { guideDriven, sourceAgent: model.sourceAgent && sourceAgents.includes(model.sourceAgent) ? model.sourceAgent : sourceAgents.length === 1 ? sourceAgents[0] : undefined, sourceAgents } : {}),
-          imageProtocol: modelReady ? channel.imageProtocol : undefined,
-          modalities: { input, output: [...modalities.output] },
-          ...(model.officialDocs ? { officialDocs: model.officialDocs } : {}),
-        },
-      ];
-    });
-  });
-}
-
-function listLocalProviderVideoModels(respectDisplaySwitch = false, capabilities: readonly MediaCapability[] = []): ProviderMediaRuntimeModel[] {
-  const access = readModelDisableOverrides();
-  const registry = getVideoProviderRegistry();
-  return getActiveCatalog().providers.flatMap((provider) => {
-    if (
-      provider.id === 'xd' ||
-      isProviderDisabled(access, provider.id) ||
-      (!isVideoCatalogProviderReady(provider.id) &&
-        !(provider.source === 'user' && !provider.auth.native && ['apiKey', 'none'].includes(provider.auth.method)))
-    ) {
-      return [];
-    }
-    return (provider.videoModels ?? []).flatMap((model) => {
-      const guideDriven = provider.source === 'user' && !provider.auth.native && ['apiKey', 'none'].includes(provider.auth.method);
-      const sourceAgents = guideDriven ? customMediaAgents(provider, model, respectDisplaySwitch, capabilities) : [];
-      if (
-        (guideDriven && !sourceAgents.length) ||
-        isModelDisabled(access, provider.id, model.id) ||
-        (!guideDriven && (isCustomVideoProvider(provider)
-          ? !resolveCustomVideoConnection(provider.id, model.id)
-          : !registry?.hasAlias(model.id, provider.id))) ||
-        (respectDisplaySwitch && !guideDriven &&
-          !isCatalogMediaModelVisible(provider.id, model.id, model.defaultEnabled, undefined, 'video'))
-      ) {
-        return [];
-      }
-      const modalities = guideDriven ? {
-        input: [...new Set(sourceAgents.flatMap(agent => provider.models[agent]?.find(candidate => candidate.id === model.id)?.modalities?.input ?? ['text']))],
-        output: ['video'],
-      } : model.modalities ?? {
-        input: ['text', 'image'],
-        output: ['video'],
-      };
-      if (!modalities.output.includes('video')) return [];
-      return [
-        {
-          id: model.id,
-          name: model.name,
-          providerId: provider.id,
-          mode: 'video_generation' as const,
-          ...(guideDriven ? { guideDriven, sourceAgent: model.sourceAgent && sourceAgents.includes(model.sourceAgent) ? model.sourceAgent : sourceAgents.length === 1 ? sourceAgents[0] : undefined, sourceAgents } : {}),
-          ...(isCustomVideoProvider(provider) && model.sourceAgent
-            ? { videoProtocol: provider.routing[model.sourceAgent]?.videoApi }
-            : provider.id === 'xai' ? { videoProtocol: 'xai-videos' as const } : {}),
-          modalities: { input: [...modalities.input], output: [...modalities.output] },
-          ...(model.officialDocs ? { officialDocs: model.officialDocs } : {}),
-        },
-      ];
-    });
-  });
-}
-
-async function resolveNativeVideoConnection(providerId: string, modelId: string): Promise<ProviderVideoConnection | null> {
-  const registry = getVideoProviderRegistry();
-  if (providerId !== 'xai' || !registry?.hasAlias(modelId, providerId) || !isVideoCatalogProviderReady(providerId)) return null;
-  const owner = activeOwnerScopeKey();
-  const generation = getGrokOAuthCredentialGeneration();
-  const assertCurrent = () => {
-    if (isGhostBoundaryPending() || activeOwnerScopeKey() !== owner ||
-        getGrokOAuthCredentialGeneration() !== generation || !hasGrokOAuthLogin()) {
-      throw new Error('视频来源或账号已改变，本次操作已停止；不要重新生成');
-    }
-  };
-  let token = await getGrokAccessToken();
-  assertCurrent();
-  const headers = { Authorization: `Bearer ${token}` };
-  return {
-    baseUrl: 'https://api.x.ai/v1', headers,
-    revision: createHash('sha256').update(JSON.stringify([providerId, modelId, owner, generation])).digest('hex'),
-    requestModelId: registry.resolveByAlias(modelId).internalModel,
-    assertCurrent,
-    onAuthRejected: async failure => {
-      const failedAccessToken = token;
-      await invalidateXaiBridgeAuth({ ...failure, failedAccessToken });
-      assertCurrent();
-      token = await getGrokAccessToken();
-      assertCurrent();
-      headers.Authorization = `Bearer ${token}`;
-      return token !== failedAccessToken;
-    },
-  };
-}
-
-function resolveCustomVideoConnection(providerId: string, modelId: string, agent?: AgentKind): ProviderVideoConnection | null {
-  const options = {
-    getProvider: () => getActiveCatalog().providers.find(provider => provider.id === providerId),
-    readApiKey: (agent: AgentKind) => readCustomProviderKey(providerId, agent),
-    isOwnerBoundaryPending: () => isGhostBoundaryPending(),
-  };
-  const selection = agent ? { agent } : undefined;
-  const binding = resolveCustomMediaConnection(options, modelId, 'video', selection);
-  if (!binding) return null;
-  const owner = activeOwnerScopeKey();
-  const revision = videoConnectionRevision(providerId, modelId, binding);
-  return {
-    baseUrl: binding.baseUrl,
-    headers: binding.headers,
-    revision,
-    assertCurrent: () => {
-      const current = resolveCustomMediaConnection(options, modelId, 'video', selection);
-      if (isGhostBoundaryPending() || owner !== activeOwnerScopeKey() || !current ||
-          revision !== videoConnectionRevision(providerId, modelId, current)) {
-        throw new Error('视频连接或账号已改变，本次操作已停止；请恢复原连接后查询原任务');
-      }
-    },
-  };
-}
-
-configureProviderMediaRuntime({
-  async generateSharedSubscriptionImage(request, assertAllowed, signal) {
-    const { providerId, model, prompt, size, aspectRatio, quality, resolution, nativeParameters } = request;
-    const beforeDispatch = () => {
-      assertAllowed();
-      const provider = getActiveCatalog().providers.find(candidate => candidate.id === providerId);
-      if (!provider || !canShareSubscriptionImage(provider, model)
-        || !listLocalProviderMediaModels(false, ['image.generate']).some(candidate =>
-          candidate.providerId === providerId && candidate.id === model)) {
-        throw new Error('SHARED_IMAGE_UNAVAILABLE');
-      }
-    };
-    beforeDispatch();
-    const remoteAuth = await getCodexImageAuthBinding().acquireAuth?.(providerId, model, true);
-    if (!remoteAuth) throw new Error('SHARED_IMAGE_UNAVAILABLE');
-    try {
-      const channel = createCodexImageChannel({
-        providerId,
-        hasOAuthLogin: () => true,
-        getAuth: remoteAuth.getAuth,
-        onAuthFailure: async failure => { await remoteAuth.onAuthFailure(failure); },
-        fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
-        beforeDispatch: () => { beforeDispatch(); remoteAuth.assertDispatchable(); },
-      });
-      return decodeImageResponse(await channel.generateImage({ model, prompt, size, aspectRatio, quality, resolution, nativeParameters, signal }));
-    } finally {
-      remoteAuth.release();
-    }
-  },
-  guideTarget: target => mediaGuideTarget(getActiveCatalog().providers.find(provider => provider.id === target.providerId), target),
-  guideOfficialOnly: target => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
-    provider.id === target.providerId && provider.byokMediaModels?.some(model => model.id === target.modelId)),
-  pausedModel: (providerId, modelId) => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
-    (providerId === undefined || provider.id === providerId) && isByokMediaModelPaused(provider.byokMediaModels, modelId)),
-  guideProtocol: target => {
-    const provider = getActiveCatalog().providers.find(provider => provider.id === target.providerId);
-    if (provider?.source === 'organization') {
-      const model = provider.byokMediaModels?.find(item => item.id === target.modelId);
-      if (model) return model.nativeApi;
-    }
-    if (provider && isCustomMediaGuideProvider(provider)) return customMediaGuideProtocol(provider, target.modelId, target.agent);
-    return customMediaGuideProtocol(provider, target.modelId, target.agent) ??
-      (provider?.imageModels?.some(model => model.id === target.modelId)
-        ? getImageChannelRegistry().protocolForProvider(target.providerId)
-        : target.providerId === 'xai' ? 'xai-videos' : undefined);
-  },
-  resolveHttpConnection: (providerId, modelId, capability, agent) => {
-    if (getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'organization')) {
-      return resolveByokMediaConnection(providerId, modelId, capability, agent,
-        () => byokMediaOwnerScope(getActiveAppSession(), isGhostBoundaryPending()));
-    }
-    const kind = capability.startsWith('image.') ? 'image' : capability === 'audio.generate' ? 'audio' : 'video';
-    const options = {
-      getProvider: () => getActiveCatalog().providers.find(provider => provider.id === providerId),
-      readApiKey: (runtime: AgentKind) => readCustomProviderKey(providerId, runtime),
-      isOwnerBoundaryPending: () => isGhostBoundaryPending(),
-    };
-    const declaration = options.getProvider()?.models[agent]?.find(model => model.id === modelId);
-    if (!declaration || !supportsMediaCapability(declaration.modalities ?? { input: ['text'], output: [kind] }, capability)) return null;
-    const binding = resolveCustomMediaConnection(options, modelId, kind, { guideDriven: true, agent });
-    if (!binding) return null;
-    const owner = activeOwnerScopeKey();
-    const revision = videoConnectionRevision(providerId, modelId, binding);
-    return { baseUrl: binding.baseUrl, headers: binding.headers, revision, imageProtocol: binding.imageProtocol,
-      assertCurrent: () => {
-        const current = resolveCustomMediaConnection(options, modelId, kind, { guideDriven: true, agent });
-        if (isGhostBoundaryPending() || owner !== activeOwnerScopeKey() || !current ||
-            revision !== videoConnectionRevision(providerId, modelId, current)) throw new Error('媒体连接或账号已改变，请恢复原连接后查询原任务；不要重新生成');
-      },
-    };
-  },
-  guideScope: target => {
-    const provider = getActiveCatalog().providers.find(provider => provider.id === target.providerId);
-    return mediaGuideScope(provider, target);
-  },
-  resolveVideoConnection: (providerId, modelId, agent) => providerId === 'xai'
-    ? resolveNativeVideoConnection(providerId, modelId)
-    : resolveCustomVideoConnection(providerId, modelId, agent),
-  listModels: capabilities => listLocalProviderMediaModels(true, capabilities),
-  listGuideModels: capabilities => listGuideMediaModels(true, capabilities),
-  listVideoModels: capabilities => listLocalProviderVideoModels(true, capabilities),
-  listExecutableModels: () => listLocalProviderMediaModels(false),
-  listExecutableGuideModels: () => listGuideMediaModels(false),
-  listExecutableVideoModels: () => listLocalProviderVideoModels(false),
-  invoke: async (request) => {
-    if (request.capability !== 'image.generate' && request.capability !== 'image.edit') {
-      throw new Error('当前第三方 Provider 执行通道不支持该媒体能力');
-    }
-    const operation = request.capability === 'image.edit' ? 'edit' : 'generate';
-    const channel = resolveImageChannelForModel(request.modelId, operation, request.providerId);
-    if (
-      operation === 'edit' &&
-      channel.maxEditImages !== undefined &&
-      request.imagePaths.length > channel.maxEditImages
-    ) {
-      throw new Error(`当前图像来源最多支持 ${channel.maxEditImages} 张参考图`);
-    }
-    const response =
-      operation === 'edit'
-        ? await channel.editImage({
-            model: request.modelId,
-            prompt: request.prompt,
-            imagePaths: request.imagePaths,
-            ...normalizeImageParameters(channel.imageProtocol, request.modelId, request),
-            signal: request.signal,
-          })
-        : await channel.generateImage({
-            model: request.modelId,
-            prompt: request.prompt,
-            ...normalizeImageParameters(channel.imageProtocol, request.modelId, request),
-            signal: request.signal,
-          });
-    const first = response.data[0];
-    if (!first?.b64_json && first?.url) return { url: first.url };
-    return decodeImageResponse(response);
-  },
+const {
+  getVideoProviderRegistry, getMediaPreferenceConfig, assertMediaModelStillEnabled, getImageChannelRegistry, resolveImageChannelForModel,
+  listLocalProviderVideoModels,
+  runtime: providerMediaRuntime,
+} = createProviderMediaSources({
+  getActiveCatalog: () => getActiveCatalog(),
+  getXdGatewayModels: () => getXdGatewayModels(),
+  getCatalogMediaConfig,
+  getCindyVideoProviderRegistry: () => getCindyVideoProviderRegistry(),
+  isVideoCatalogProviderReady,
+  isCatalogMediaModelVisible: (...args) => isCatalogMediaModelVisible(...args),
+  readModelDisableOverrides: () => readModelDisableOverrides(),
+  isAppSessionBoundaryPending: () => isAppSessionBoundaryPending(),
+  readCustomProviderKey: (...args) => readCustomProviderKey(...args),
+  getCustomProvider: id => getCustomProvider(id),
+  getProviderSecretStore: () => getProviderSecretStore(),
+  getProviderRouteCredentialRevision: id => getProviderRouteCredentialRevision(id),
+  isProviderRouteMutationInProgress: id => isProviderRouteMutationInProgress(id),
+  geminiImageConnectionId: () => geminiImageConnectionId(),
+  readByokCredential: (...args) => readByokCredential(...args),
+  readByokInferenceBase: id => readByokInferenceBase(id),
+  hasCodexOAuthLoginReadOnly: () => hasCodexOAuthLoginReadOnly(),
+  hasGrokOAuthLogin: () => hasGrokOAuthLogin(),
+  getGrokAccessToken: () => getGrokAccessToken(),
+  getGrokOAuthCredentialGeneration: () => getGrokOAuthCredentialGeneration(),
+  invalidateXaiBridgeAuth: failure => invalidateXaiBridgeAuth(failure),
+  outboundFetch: (...args) => outboundFetch(...args),
+  log,
 });
+configureProviderMediaRuntime(providerMediaRuntime);
 
 function getPluginOneshotModelSelection(
   ghostId: string,
@@ -6581,7 +5936,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       searchWeb: (params) => getCindyProxySearchService().search(params),
       isModelAccessReady,
       isModelAccessTransientlyUnavailable,
-      oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
+      oneshotText: async ({ prompt, parts, maxTokens, timeoutMs, route, signal }) => {
         signal?.throwIfAborted();
         const ownerScope = activeOwnerScopeKey();
         const deadline = performance.now() + timeoutMs;
@@ -6602,6 +5957,7 @@ export function getGhostCindySlot(): GhostCindySlot {
         }
         const r = await requestUtilityText(getMaker(), prompt, {
           source: 'plugin-text',
+          ...(parts ? { parts } : {}),
           maxTokens,
           timeoutMs: remainingMs,
           ...(signal ? { signal } : {}),
@@ -7125,7 +6481,7 @@ export async function executeGhostSetupAction(args: {
     const remote = getRemoteOauthContext();
     try {
       remote?.assertCurrent();
-      const connected = await getGhostOauthAccountManager().connectAccount(
+      const connected = await duringPluginSignIn(() => getGhostOauthAccountManager().connectAccount(
         storeId,
         secretKey,
         decl,
@@ -7136,7 +6492,7 @@ export async function executeGhostSetupAction(args: {
           assertCurrent: args.assertCurrent,
           beforeCommit: args.beforeCommit,
         },
-      );
+      ));
       remote?.finish(connected.ok);
       return connected.ok
         ? { ok: true }
@@ -7687,8 +7043,13 @@ async function relocateGhostLibraryToLocked(
         log,
       },
       applyBinding: async (c) => {
+        const toRoot = path.join(c, id);
+        if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
+          await initializeMigratedLibraryLayout(c, id, Date.now(), requireCurrentPluginInteraction);
+        }
         const set = await getGhostLibraryBindingStore().setBinding(id, c, undefined, {
           allowInsideManagedRoot: opts?.allowInsideManagedRoot,
+          libraryReady: true,
         });
         return set.ok ? { ok: true } : { ok: false, message: set.message };
       },
@@ -9705,13 +9066,22 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
   } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
 
+function readTaskRestoredAt(sessionId: string): number | null | undefined {
+  try {
+    return taskManagementStore.restoredAtFor(sessionId);
+  } catch {
+    return null;
+  }
+}
+
 async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   return readArchiveStatusForTask(sessionId, {
     eligible: () => isDataOwnerBroadcastScopeCurrent(scope) && !getDeviceLinkInvokeContext()?.sharedTask &&
       !bindingStore.findByTarget(sessionId),
     cards: listTaskArchiveCards,
-    revision: readTaskArchiveHumanRevision,
+    restoredAt: readTaskRestoredAt,
+    revision: readTaskArchiveHumanState,
     status: async (id, keys) => (await loadGitContextIpc()).readOptedInTaskArchiveStatus(id, keys),
   });
 }
@@ -9927,6 +9297,7 @@ export function registerGhostIpc(
     installShare: (snapshot, prompt, assertScope) => requireRemotePluginManagementServices().installShare(snapshot, prompt, assertScope),
   });
   mobilePluginPages = new MobilePluginPages({
+    translate: t,
     onOpened: (id, surface) => recordPluginFunction(id, 'user', surface === 'mainView' ? 'main-view' : 'panel'),
     answerModelPicker: (pageId, requestId, route) => getGhostModelPicker().resolve(pageId, requestId, route),
     management: remotePluginManagement,
@@ -9957,6 +9328,7 @@ export function registerGhostIpc(
     },
     revision: ghost => JSON.stringify([ghost.manifest.version, ghostInstallApprovalToken(ghost.approval)]),
     captureOwner: () => { const scope = captureDataOwnerBroadcastScope(); return () => isDataOwnerBroadcastScopeCurrent(scope); },
+    opensComputerPreview: id => controllerSupports(id, PLUGIN_PREVIEW_OPEN_CAPABILITY),
     captureController: id => {
       const assertCurrent = capturePluginOauthPeer(id);
       return () => { try {
@@ -10099,7 +9471,7 @@ export function registerGhostIpc(
   ghostSetupKvStore = ghostKv;
   configurePluginSettings({
     entries: () => pluginSettingsEntries(listPluginHostUi(), readPluginHostUi),
-    read: instance => ghostKv.read(instance),
+    readStrict: ghostKv.readStrict,
     write: (instance, value) => {
       ghostKv.write(instance, value);
       getGhostSetupChangeBus().emit(instance, { source: 'kv' });
@@ -10688,6 +10060,7 @@ export function registerGhostIpc(
             'card.liveSlots': true,
             'card.taskArchive': true,
             'card.copyLink': true,
+            'card.taskPr': ghost?.manifest.card?.externalLinks === true,
           },
           manifest: ghost?.manifest ?? null,
           catalogServices: hostServiceCatalog.projectForCapabilities(),
@@ -10947,16 +10320,14 @@ export function registerGhostIpc(
       return getMailCardService().handle(id, payload, current);
     }
     if (type === 'card-update') {
-      const card = payload as { callId?: unknown; sourceCallId?: unknown };
-      if (card.sourceCallId !== undefined) {
-        if (typeof card.sourceCallId !== 'string' || typeof card.callId !== 'string') return { ok: true };
+      const service = getGhostCardService();
+      if ((payload as { sourceCallId?: unknown }).sourceCallId !== undefined) {
         const scope = captureDataOwnerBroadcastScope();
-        const service = getGhostCardService();
-        const target = service.callInfoOf(card.callId) ?? await getGhostCard(card.callId);
-        if (!target || !isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id ||
-            !service.reopenForTool(id, card.callId, card.sourceCallId, { ghostId: target.ghostId, sessionId: target.sessionId ?? null })) return { ok: true };
+        await service.handleToolCardUpdate(id, payload, getGhostCard,
+          () => isDataOwnerBroadcastScopeCurrent(scope) && ghostIdForLogicWebContents(event.sender.id) === id);
+      } else {
+        service.handleCardUpdate(id, payload);
       }
-      getGhostCardService().handleCardUpdate(id, payload);
       return { ok: true };
     }
     if (type === GHOST_CARD_ACTION_ACK_TYPE) {
@@ -11104,7 +10475,11 @@ export function registerGhostIpc(
     if (typeof id !== 'string' || !id || id.length > 128) throwIpcError('INVALID_PARAMS', 'Invalid task');
     return readTaskArchiveStatus(id);
   });
-  ipcMain.handle('ghosts:card:list-by-session', async (_event, sessionId: unknown) => {
+  ipcMain.handle('ghosts:card:list-by-session', async (event, sessionId: unknown) => {
+    if (typeof sessionId === 'object') {
+      assertTrustedAppRendererEvent(event);
+      return listTaskPrCards(sessionId);
+    }
     if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 128) {
       throwIpcError('INVALID_PARAMS', 'sessionId must be a non-empty string');
     }
@@ -12132,9 +11507,12 @@ export function registerGhostIpc(
       return { ok: false as const, cancelled: true as const };
     }
     const candidate = picked.filePaths[0];
+    const storagePart = libraryStorageKeyFor(id) ?? id;
+    const resolution = await getGhostLibraryBindingStore().resolveLibraryRoot(storagePart);
     const validation = await validateLibraryCandidateLocation({
       candidate,
-      ghostId: id,
+      ghostId: storagePart,
+      currentLibraryRoot: resolution.root ?? undefined,
       deps: {
         assertCurrent: requireCurrentPluginInteraction,
         getFile: () => ownerScopedUserDataPath('libraries-binding.json'),

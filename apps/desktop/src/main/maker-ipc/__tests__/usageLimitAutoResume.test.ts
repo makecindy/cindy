@@ -473,13 +473,16 @@ describe('UsageLimitAutoResume', () => {
   });
 
   it.each([
-    ['local', ' Try again at 7:50 PM.', 20],
-    ['local', ' Try again at Dec 27th, 2026 7:50 PM.', 27],
-    ['ssh', ' Try again at 7:50 PM.', null],
-    ['remote-device', ' Try again at 7:50 PM.', null],
-    ['unknown', '', null],
-  ] as const)('handles a custom Codex gateway reset clock: %s%s', async (kind, hint, day) => {
-    const now = new Date(2026, 11, 20, 19, 0).getTime();
+    ['local', ' Try again at 7:50 PM.', '19:00:00', 20],
+    ['local', ' Try again at 7:50 PM.', '19:49:59', 20],
+    ['local', ' Try again at 7:50 PM.', '19:50:00', 20],
+    ['local', ' Try again at 7:50 PM.', '19:50:15', 20],
+    ['local', ' Try again at Dec 27th, 2026 7:50 PM.', '19:00:00', 27],
+    ['ssh', ' Try again at 7:50 PM.', '19:00:00', null],
+    ['remote-device', ' Try again at 7:50 PM.', '19:00:00', null],
+    ['unknown', '', '19:00:00', null],
+  ] as const)('handles a custom Codex gateway reset clock: %s%s at %s', async (kind, hint, clock, day) => {
+    const now = new Date(`2026-12-20T${clock}`).getTime();
     const message = '429 usage_limit_reached: The usage limit has been reached.' + hint;
     const queue = createAsyncQueue<AgentEvent>();
     translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false,
@@ -505,7 +508,9 @@ describe('UsageLimitAutoResume', () => {
     expect(readPoolReset).not.toHaveBeenCalled();
     if (day !== null) {
       const resetAt = new Date(2026, 11, day, 19, 50).getTime();
-      expect(h.timers[0].delayMs).toBe(resetAt - now + USAGE_LIMIT_RESUME_BUFFER_MS);
+      expect(h.timers).toHaveLength(1);
+      expect(h.timers[0].delayMs).toBe(Math.max(0, resetAt - now) + USAGE_LIMIT_RESUME_BUFFER_MS);
+      expect(h.deps.continueSession).not.toHaveBeenCalled();
       await h.fireLast();
       expect(h.deps.continueSession).toHaveBeenCalledOnce();
     } else expect(h.timers).toHaveLength(0);
@@ -654,6 +659,56 @@ describe('UsageLimitAutoResume', () => {
     expect(group.deps.canSwitchAccount).not.toHaveBeenCalled();
     expect(group.deps.arm).toHaveBeenCalledWith('s1', 1, RESET_AT + USAGE_LIMIT_RESUME_BUFFER_MS);
   });
+
+  it.each(['no-pool', 'read-error', 'checked', 'denied', 'probe-error', 'owner-change'] as const)(
+    'keeps local Codex pool evidence separate from switch admission: %s', async scenario => {
+      const reset = remoteResetHarness();
+      const route: SessionUsageRoute = { ...reset.route, agentKind: 'codex', providerId: 'openai', modelId: 'gpt-6', agentDeviceId: null };
+      const canSwitchAccount = vi.fn(async () => {
+        if (scenario === 'probe-error') throw new Error('probe failed');
+        return false;
+      });
+      const h = harness({
+        canSwitchAccount,
+        resolveResetAt: (_id, signals) => resolveSessionUsageReset(route, signals, {
+          ...reset.deps, localFamilyOf: () => 'codex',
+          readPoolReset: async (_route, _family, onAvailable) => {
+            if (scenario === 'read-error') throw new Error('read failed');
+            if (scenario !== 'no-pool') onAvailable?.();
+            if (scenario === 'owner-change') reset.changeOwner();
+            return null;
+          },
+        }),
+      });
+      const options = scenario === 'checked' ? { accountSwitchChecked: true as const } : undefined;
+      const signals = { codexErrorInfo: 'usageLimitExceeded', usageResetAt: RESET_AT };
+      expect(await h.guard.onTurnError(route.sessionId, signals, options)).toBe(scenario !== 'owner-change');
+      const rechecked = scenario === 'denied' || scenario === 'probe-error';
+      expect(canSwitchAccount).toHaveBeenCalledTimes(scenario === 'checked' ? 0 : rechecked ? 2 : 1);
+      if (scenario === 'owner-change') expect(h.deps.arm).not.toHaveBeenCalled();
+      else expect(h.deps.arm).toHaveBeenCalledExactlyOnceWith(route.sessionId, 1, RESET_AT + USAGE_LIMIT_RESUME_BUFFER_MS);
+    },
+  );
+
+  it.each(['stop', 'route-change', 'ineligible'] as const)(
+    'discards a late account admission after %s', async action => {
+      const probe = Promise.withResolvers<boolean>();
+      const canSwitchAccount = vi.fn(async () => false).mockResolvedValueOnce(false).mockReturnValueOnce(probe.promise);
+      const isEligible = vi.fn<UsageLimitAutoResumeDeps['isEligible']>(async (_id, options) =>
+        action !== 'ineligible' || !options?.accountSwitch);
+      const h = harness({ canSwitchAccount, isEligible, resolveResetAt: async () => ({ resetAt: RESET_AT, recheckAccountSwitch: true }) });
+      const pending = h.guard.onTurnError('limited', LIMIT);
+      await h.flush();
+      expect(canSwitchAccount).toHaveBeenCalledTimes(2);
+      if (action === 'stop') h.guard.noteSessionClosed('limited');
+      if (action === 'route-change') h.guard.noteUserAction('limited');
+      probe.resolve(true);
+      expect(await pending).toBe(false);
+      if (action === 'ineligible') expect(isEligible).toHaveBeenLastCalledWith('limited', { accountSwitch: true });
+      expect(h.deps.arm).not.toHaveBeenCalled();
+      expect(h.timers).toHaveLength(0);
+    },
+  );
 
   it('uses an earlier groupResetAtMs option instead of waiting for a later bound-account reset', async () => {
     const soonReset = NOW + 37 * 60 * 1000;

@@ -167,8 +167,8 @@ export function setModelsDisabled(
 export function migrateLegacyNamespacedModelDisableOverrides(
   providerId: string,
   modelIds: readonly string[],
-): void {
-  if (!providerId || modelIds.length === 0) return;
+): boolean {
+  if (!providerId || modelIds.length === 0) return false;
   store.invalidateIfChanged();
   const current = store.read();
   const disabledModels = { ...current.disabledModels };
@@ -187,9 +187,10 @@ export function migrateLegacyNamespacedModelDisableOverrides(
     delete disabledModels[modelDisableKey(providerId, basename)];
     migrated += 1;
   }
-  if (migrated === 0) return;
+  if (migrated === 0) return false;
   store.writePatch({ disabledModels });
   log.info('legacy namespaced model disable overrides migrated', { providerId, migrated });
+  return true;
 }
 
 export const __testing = { normalize };

@@ -624,6 +624,9 @@
       "member": "Anggota"
     },
     "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+    "payloadTooLarge": "Daftar visibilitas melebihi 512 KiB. Hapus beberapa entri dan coba lagi.",
+    "previousPage": "Halaman sebelumnya",
+    "nextPage": "Halaman berikutnya",
     "search": "Cari departemen, nama anggota, atau email",
     "remove": "Hapus {{name}}",
     "addEmail": "Tambahkan melalui email {{email}}",

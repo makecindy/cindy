@@ -60,6 +60,9 @@ function materializeRoutedProvider(routed: ResolvedProviderRouteDecision): Remot
   if (routing.disabled) {
     throw new Error(`[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" route is disabled`);
   }
+  if (routing.headerOverrideState === 'unknown') {
+    throw new Error(`[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" has unreadable custom headers`);
+  }
   if (routing.wireProtocol && routing.wireProtocol !== 'anthropic-messages') {
     throw new Error(
       `[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" uses ${routing.wireProtocol}, which remote Claude Code sessions can't replicate`,

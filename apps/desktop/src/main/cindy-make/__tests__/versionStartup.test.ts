@@ -657,4 +657,22 @@ describe('startup dispatch stays ahead of Electron ready', () => {
     expect(ready).not.toHaveBeenCalled();
     expect(h.spawn).not.toHaveBeenCalled();
   });
+  it('blocks custom version launch and profile mutations in Host client mode', async () => {
+    saveOriginal();
+    const personal = await savePersonalVersion();
+    await store.selectVersion(h.profile, personal.id);
+    vi.stubEnv('CINDY_HOST_API', 'http://127.0.0.1:43210');
+
+    expect(await startup.dispatchCindyVersionStartup()).toBe(false);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.exit).not.toHaveBeenCalled();
+
+    const activePath = path.join(store.versionsRoot(h.profile), 'active.json');
+    startup.recordCindyVersionActive();
+    startup.finishCindyVersionStartup();
+    expect(fs.existsSync(activePath)).toBe(false);
+    await expect(startup.startVersionHandoff(personal.id)).rejects.toMatchObject({
+      code: 'incompatible',
+    });
+  });
 });

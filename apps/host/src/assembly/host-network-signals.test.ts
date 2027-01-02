@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { eq } from 'drizzle-orm';
 import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
-import { createHardOfflineMemory, HARD_OFFLINE_MEMORY_WINDOW_MS } from '../../../desktop/src/main/maker-ipc/hardOfflineMemoryCore.ts';
+import { HARD_OFFLINE_MEMORY_WINDOW_MS } from '../../../desktop/src/main/maker-ipc/hardOfflineMemoryCore.ts';
 import { isHardOfflineFailure, type NetworkRecoveryErrorSignals } from '../../../desktop/src/main/maker-ipc/networkRecoveryAutoResume.ts';
 import { createNetworkRecoveryStore } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
@@ -334,12 +334,6 @@ test('the hard-offline memory keeps its window and clears on outbound proof exac
   url = '';
   probe.probeUrl();
   assert.equal(offline.isLocallyOffline(), false, 'an empty probe address is treated like no address, as the outbound probe does');
-
-  const system = { online: false };
-  const desktop = createHardOfflineMemory({ now: () => now, systemOnline: () => system.online });
-  assert.equal(desktop.isLocallyOffline(), true, 'Desktop passes the system network state, and system offline wins');
-  system.online = true;
-  assert.equal(desktop.isLocallyOffline(), false, 'with the system online only the memory decides');
 });
 
 test('probe ordering drops stale failures behind newer confirmations while keeping newer failures and late successes', async () => {

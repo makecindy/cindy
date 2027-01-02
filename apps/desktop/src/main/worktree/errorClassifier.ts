@@ -4,6 +4,9 @@ import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_MESSAGE } from 
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import type { WorktreeError, WorktreeErrorKind } from './types';
 
+export const UNTRUSTED_REPOSITORY_HINT =
+  '这个 git 仓库属于其他系统账号，还没有被信任。请在仓库所在的电脑上打开 Cindy，重新选择这个文件夹并确认信任，然后重试';
+
 export interface ClassifyInput {
   gitArgs?: readonly string[];
   stderr?: string;
@@ -129,7 +132,7 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     return {
       kind: 'dubious-ownership',
       message: 'git 拒绝信任此目录',
-      hint: '已自动加入 safe.directory, 请重试; 若仍失败请检查目录所有者',
+      hint: UNTRUSTED_REPOSITORY_HINT,
     };
   }
 

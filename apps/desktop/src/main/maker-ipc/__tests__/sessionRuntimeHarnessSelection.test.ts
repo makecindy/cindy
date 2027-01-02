@@ -338,7 +338,6 @@ describe('runtime harness selection', () => {
     { remoteHostId: 'ssh-host', orcaRole: 'worker' },
     { source: 'review' },
     { status: 'deleted' },
-    { status: 'archived' },
   ])('preserves existing intent when target is ineligible: %j', async (overrides) => {
     const h = setup();
     const previous = { targetAgentKind: 'pi' as const, model: 'old-choice', providerId: null };
@@ -351,6 +350,19 @@ describe('runtime harness selection', () => {
     });
     expect(h.pending.get('s1')).toBe(previous);
     expect(h.close).not.toHaveBeenCalled();
+  });
+
+  it('stages a harness change on an archived task until its next message', async () => {
+    const h = setup();
+    const read = h.switchDeps.getSessionRow;
+    h.switchDeps.getSessionRow = async (id) => ({ ...(await read(id))!, status: 'archived' });
+    expect(await setSessionRuntimeHarness(h.deps, request)).toMatchObject({
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send', effectiveProfile: h.effective,
+      pendingMutation: { source: 'agent', profile: { agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
+    });
+    expect(h.pending.get('s1')).toMatchObject({ targetAgentKind: 'codex', model: 'gpt-6-astra', runtimeSource: 'agent' });
+    expect(h.close).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
   });
 
   it('preserves selections after target route validation fails', async () => {

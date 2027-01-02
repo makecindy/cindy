@@ -127,7 +127,6 @@ export function NewProjectFromTaskDialog({
           localTask: task,
           choice,
           name: request.name,
-          t,
           move: async () => onCreated(await api.create(request)),
           onFailed: (error) => reportFailure(error, false),
         });

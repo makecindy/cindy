@@ -200,7 +200,7 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
   }
   return {
     a, b, live, maker, queue, pushes, logs, goal,
-    set: (objective = 'Check fixture output') => invoke('set', [{ sessionId: TASK, objective }]),
+    set: (objective = 'Check fixture output', limits) => invoke('set', [{ sessionId: TASK, objective, ...(limits ? { limits } : {}) }]),
     read: () => invoke('get-status', [TASK]),
     stop: (id = TASK) => post('/api/input/stop', { sessionId: id }),
     resume: () => post('/api/input/resume', { sessionId: TASK }),
@@ -990,4 +990,180 @@ test('goal controls bind the original writer through pause, edit, recovery and c
     () => next.update({ sessionId: TASK, patch: { objective: 'retired' } }),
   ]) await assert.rejects(action, /admission changed/);
   assert.throws(() => f.goal.controls(stamp), /admission changed/);
+});
+
+for (const [kind, limits, raisedLimits] of [
+  ['turn', { maxTurns: 1, budgetTokens: null, noProgressLimit: 3 }, { maxTurns: 2, budgetTokens: null, noProgressLimit: 3 }],
+  ['token', { maxTurns: null, budgetTokens: 100, noProgressLimit: 3 }, { maxTurns: null, budgetTokens: 300, noProgressLimit: 3 }],
+]) {
+  test(`setting a ${kind}-limited goal again preserves usage and stays budgetLimited until limits rise`, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    assert.equal((await f.set('Initial objective', limits)).status, 200);
+    const stream = new AbortController();
+    t.after(() => stream.abort());
+    const response = await f.connect(stream.signal);
+    const identity = { sessionInstanceId: f.live.instanceId, sessionTurnGeneration: f.live.generation,
+      turnOrigin: f.live.getCurrentTurnOrigin(), turnScope: 'foreground' };
+    f.live.emit({ type: 'text', data: { text: JSON.stringify({ goal_status: 'continue', reason: 'step 1' }) }, ...identity });
+    f.live.emit({ type: 'status', data: { isRunning: false, tokenUsage: 120 }, ...identity });
+    f.live.emit({ type: 'done', data: {}, ...identity });
+    const limited = (await readGoalPush(response)).payload.goal;
+    assert.equal(limited.status, 'budgetLimited');
+    assert.equal(limited.turnsUsed, 1);
+    assert.equal(limited.tokensUsed, 120);
+    const startedAt = limited.startedAt;
+    assert.equal(f.live.sent.length, 1);
+
+    assert.equal((await f.set('Revised objective')).status, 200);
+    const afterReSet = (await f.read()).body.result;
+    assert.equal(afterReSet.objective, 'Revised objective');
+    assert.equal(afterReSet.status, 'budgetLimited');
+    assert.equal(afterReSet.turnsUsed, 1);
+    assert.equal(afterReSet.tokensUsed, 120);
+    assert.equal(afterReSet.startedAt, startedAt);
+    assert.equal(afterReSet.maxTurns, limits.maxTurns);
+    assert.equal(afterReSet.budgetTokens, limits.budgetTokens);
+    assert.equal(f.live.sent.length, 1);
+
+    assert.equal((await f.set('Expanded objective', raisedLimits)).status, 200);
+    const afterRaise = (await f.read()).body.result;
+    assert.equal(afterRaise.objective, 'Expanded objective');
+    assert.equal(afterRaise.status, 'active');
+    assert.equal(afterRaise.turnsUsed, 1);
+    assert.equal(afterRaise.tokensUsed, 120);
+    assert.equal(afterRaise.startedAt, startedAt);
+    assert.equal(afterRaise.maxTurns, raisedLimits.maxTurns);
+    assert.equal(afterRaise.budgetTokens, raisedLimits.budgetTokens);
+    assert.equal(f.live.sent.length, 2);
+  });
+}
+
+for (const status of ['paused', 'blocked']) {
+  test(`setting a ${status} goal again preserves accumulated turns and tokens`, { timeout: 10_000 }, async t => {
+    const lease = { profile: 'test', assertCurrent() {} };
+    const f = await fixture(t, undefined, { admission: { profile: 'test', current: () => lease } });
+    assert.equal((await f.set('Initial objective', { maxTurns: 5, budgetTokens: 500, noProgressLimit: 3 })).status, 200);
+    const stream = new AbortController();
+    t.after(() => stream.abort());
+    const response = await f.connect(stream.signal);
+    const identity = { sessionInstanceId: f.live.instanceId, sessionTurnGeneration: f.live.generation,
+      turnOrigin: f.live.getCurrentTurnOrigin(), turnScope: 'foreground' };
+    f.live.emit({ type: 'text', data: { text: JSON.stringify({ goal_status: status === 'blocked' ? 'blocked' : 'continue', reason: 'step 1' }) }, ...identity });
+    f.live.emit({ type: 'status', data: { isRunning: false, tokenUsage: 80 }, ...identity });
+    f.live.emit({ type: 'done', data: {}, ...identity });
+    const afterTurn = (await readGoalPush(response)).payload.goal;
+    assert.equal(afterTurn.turnsUsed, 1);
+    assert.equal(afterTurn.tokensUsed, 80);
+    const startedAt = afterTurn.startedAt;
+    if (status === 'paused') {
+      const controls = f.goal.controls({ dataOwnerId: 'a', ownerGeneration: 1 });
+      await controls.pause(TASK);
+    }
+    assert.equal((await f.read()).body.result.status, status);
+
+    assert.equal((await f.set('Continued objective')).status, 200);
+    const resumed = (await f.read()).body.result;
+    assert.equal(resumed.objective, 'Continued objective');
+    assert.equal(resumed.status, 'active');
+    assert.equal(resumed.turnsUsed, 1);
+    assert.equal(resumed.tokensUsed, 80);
+    assert.equal(resumed.startedAt, startedAt);
+    assert.equal(resumed.maxTurns, 5);
+    assert.equal(resumed.budgetTokens, 500);
+  });
+}
+
+for (const mode of ['completed', 'cleared', 'seeded-complete']) {
+  test(`setting a new goal after ${mode} starts usage from zero`, { timeout: 10_000 }, async t => {
+    const lease = { profile: 'test', assertCurrent() {} };
+    const f = await fixture(t, undefined, { admission: { profile: 'test', current: () => lease } });
+    if (mode === 'seeded-complete') {
+      f.a.client.drizzle.insert(sessionGoals).values({
+        sessionId: TASK, objective: 'Finished objective', status: 'complete', agentKind: 'claude-code',
+        maxTurns: 3, budgetTokens: 200, noProgressLimit: 2, turnsUsed: 3, tokensUsed: 180, startedAt: 10, updatedAt: 20,
+      }).run();
+    } else {
+      assert.equal((await f.set('First objective', { maxTurns: 3, budgetTokens: 200, noProgressLimit: 2 })).status, 200);
+      const stream = new AbortController();
+      t.after(() => stream.abort());
+      const response = await f.connect(stream.signal);
+      const identity = { sessionInstanceId: f.live.instanceId, sessionTurnGeneration: f.live.generation,
+        turnOrigin: f.live.getCurrentTurnOrigin(), turnScope: 'foreground' };
+      f.live.emit({ type: 'text', data: { text: JSON.stringify({ goal_status: mode === 'completed' ? 'complete' : 'continue', reason: 'done' }) }, ...identity });
+      f.live.emit({ type: 'status', data: { isRunning: false, tokenUsage: 90 }, ...identity });
+      f.live.emit({ type: 'done', data: {}, ...identity });
+      await readGoalPush(response);
+      if (mode === 'cleared') {
+        const controls = f.goal.controls({ dataOwnerId: 'a', ownerGeneration: 1 });
+        await controls.clear(TASK);
+      }
+      assert.equal((await f.read()).body.result, null);
+    }
+
+    assert.equal((await f.set('Fresh objective')).status, 200);
+    const fresh = (await f.read()).body.result;
+    assert.equal(fresh.objective, 'Fresh objective');
+    assert.equal(fresh.status, 'active');
+    assert.equal(fresh.turnsUsed, 0);
+    assert.equal(fresh.tokensUsed, 0);
+    assert.equal(fresh.maxTurns, 3);
+    assert.equal(fresh.budgetTokens, null);
+    assert.equal(fresh.noProgressLimit, 3);
+  });
+}
+
+for (const change of ['cleared', 'completed', 'owner-switch']) {
+  test(`re-setting a paused goal does not write stale usage back after concurrent ${change}`, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    f.a.client.drizzle.insert(sessionGoals).values({
+      sessionId: TASK, objective: 'Old objective', status: 'paused', agentKind: 'claude-code',
+      maxTurns: 5, budgetTokens: 500, noProgressLimit: 3, turnsUsed: 2, tokensUsed: 150, startedAt: 10, updatedAt: 20,
+    }).run();
+    const entered = deferred();
+    const allow = deferred();
+    f.gate(() => { entered.resolve(); return allow.promise; });
+    const setting = f.set('Revised objective');
+    await Promise.race([entered.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+    if (change === 'cleared') {
+      f.a.client.drizzle.delete(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).run();
+    } else if (change === 'completed') {
+      f.a.client.drizzle.update(sessionGoals).set({ status: 'complete' }).where(eq(sessionGoals.sessionId, TASK)).run();
+    } else {
+      f.switchAccount();
+    }
+    allow.resolve();
+    const reply = await setting;
+    assert.equal(reply.status, 409);
+    if (change === 'cleared') {
+      assert.equal(f.a.client.drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get(), undefined);
+    } else if (change === 'completed') {
+      assert.equal(f.a.client.drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get()?.status, 'complete');
+    } else {
+      assert.equal(f.b.client.drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get(), undefined);
+      assert.equal(f.a.client.drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get()?.objective, 'Old objective');
+    }
+  });
+}
+
+test('re-setting a budget-limited goal does not resurrect a concurrently cleared row', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.a.client.drizzle;
+  db.insert(sessionGoals).values({
+    sessionId: TASK, objective: 'Limited objective', status: 'budgetLimited', agentKind: 'claude-code',
+    maxTurns: 1, budgetTokens: null, noProgressLimit: 3, turnsUsed: 1, tokensUsed: 120, startedAt: 10, updatedAt: 20,
+  }).run();
+  const update = db.update.bind(db);
+  let deleted = false;
+  db.update = table => {
+    if (table === sessionGoals && !deleted) {
+      deleted = true;
+      db.delete(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).run();
+    }
+    return update(table);
+  };
+  t.after(() => { db.update = update; });
+  const reply = await f.set('Revised objective');
+  assert.equal(reply.status, 409);
+  assert.equal(db.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get(), undefined);
+  assert.equal(f.live.sent.length, 0);
 });

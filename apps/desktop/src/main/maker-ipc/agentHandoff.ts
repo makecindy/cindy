@@ -25,6 +25,7 @@ import {
 } from '@cindy/maker-shared/message-source';
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
+import { managedFileAttachmentUrl } from '../../shared/managedAttachmentRef.js';
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
 import { sliceWholeCodePoints } from './contextTextCore.js';
 
@@ -54,6 +55,7 @@ export interface BuildHandoffOptions {
   nextInputTokens?: number;
   maxUtf8Bytes?: number;
   includeToolResults?: boolean;
+  allowLocalWriteReceipts?: boolean;
   hasCindyHelper?: boolean;
   sqlTruncated?: boolean;
   compactMode?: boolean;
@@ -309,7 +311,11 @@ export function extractPlainText(content: unknown): string {
   return '';
 }
 
-function attachmentRef(value: unknown, kind: 'image' | 'file') {
+function attachmentRef(
+  value: unknown,
+  kind: 'image' | 'file',
+  allowedSessionIds?: ReadonlySet<string>,
+) {
   const item = asRecord(value);
   if (!item) return null;
   const clean = (value: unknown, limit: number, tooLong?: string): string | undefined => {
@@ -335,28 +341,55 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
       .find((v): v is string => Boolean(v));
     return name || url ? { kind, name, url } : null;
   }
-  return name ? { kind, name } : null;
+  const managedUrl = managedFileAttachmentUrl(item, allowedSessionIds);
+  const url = managedUrl
+    ? clean(managedUrl, HANDOFF_ATTACHMENT_URL_CHARS, HANDOFF_ATTACHMENT_LONG_URL)
+    : undefined;
+  return name || url ? { kind, name, url } : null;
 }
 
-export function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
+export function userAttachmentMarker(
+  content: unknown,
+  hasCindyHelper = true,
+  allowedSessionIds?: ReadonlySet<string>,
+): string {
   const record = asRecord(parseJsonObjectString(content));
   if (!record) return '';
   const images = Array.isArray(record.images) ? record.images.map(item => attachmentRef(item, 'image')) : [];
-  const files = Array.isArray(record.files) ? record.files.map(item => attachmentRef(item, 'file')) : [];
+  const rawFiles = Array.isArray(record.files) ? record.files.map(item => attachmentRef(item, 'file', allowedSessionIds)) : [];
+  const files = [
+    ...rawFiles.filter(item => item !== null && Boolean(item.url)),
+    ...rawFiles.filter(item => item !== null && !item.url),
+  ];
   const all = [...images, ...files].filter(item => item !== null);
   if (!all.length) return '';
-  const shown = all.slice(0, HANDOFF_ATTACHMENT_REF_CAP).map((item, index) => {
+  const shownItems = all.slice(0, HANDOFF_ATTACHMENT_REF_CAP);
+  const shown = shownItems.map((item, index) => {
     const label = item.name || String(index + 1);
     if (item.kind === 'image') return `image ${label} · ${item.url || '(managed address unavailable)'}`;
-    return `file ${label}`;
+    return item.url ? `file ${label} · ${item.url}` : `file ${label}`;
   });
   const remaining = all.length - shown.length;
   if (remaining > 0) shown.push(`and ${remaining} more`);
-  if (images.some(item => item !== null)) {
+  const hasImages = shownItems.some(item => item.kind === 'image');
+  const hasManagedFiles = shownItems.some(item => item.kind === 'file' && Boolean(item.url));
+  if (hasImages && hasManagedFiles) {
+    shown.push(
+      hasCindyHelper
+        ? 'When you need to view an image or read an attached file, first try the media tool resolve_local_path with its managed address. If it cannot resolve it, ask the user to send it again.'
+        : 'If you need to view an image or read an attached file, ask the user to send it again.',
+    );
+  } else if (hasImages) {
     shown.push(
       hasCindyHelper
         ? 'When you need to view an image, first try the media tool resolve_local_path. If it cannot resolve it, ask the user to send the image again.'
         : 'If you need to view an image, ask the user to send the image again.',
+    );
+  } else if (hasManagedFiles) {
+    shown.push(
+      hasCindyHelper
+        ? 'When you need to read an attached file, first try the media tool resolve_local_path with its managed address. If it cannot resolve it, ask the user to send the file again.'
+        : 'If you need to read an attached file, ask the user to send the file again.',
     );
   }
   return `[Attachment references: ${shown.join('; ')}]`;
@@ -1118,7 +1151,7 @@ export function findTrailingRefusedUserClientId(messages: HandoffSourceMessage[]
   return undefined;
 }
 
-function isHostInternalAssistantMeta(meta: Record<string, unknown> | undefined): boolean {
+export function isHostInternalAssistantMeta(meta: Record<string, unknown> | null | undefined): boolean {
   if (!meta) return false;
   return Boolean(
     meta.botCollaboration
@@ -1215,7 +1248,10 @@ function replayRecord(
       if (content?.quotesEncoded === true) text = stripChatQuoteMarkerLines(text);
       const imLines = imContextForHandoff(msg);
       const combinedText = [text, ...imLines].filter(Boolean).join('\n');
-      const marker = userAttachmentMarker(body, hasCindyHelper);
+      const allowedSessionIds = opts.sessionId
+        ? new Set([opts.sessionId, ...(opts.companionSessionIds ?? [])].filter(Boolean))
+        : undefined;
+      const marker = userAttachmentMarker(body, hasCindyHelper, allowedSessionIds);
       if ((!combinedText && !marker) || isSyntheticTriggerText(combinedText)) return;
       const source = describeHandoffUserSource(msg);
       return {
@@ -1366,7 +1402,7 @@ function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | und
     const im = typeof source?.im === 'string' ? source.im : undefined;
     const sender = asRecord(asRecord(source?.origin)?.sender);
     const fallback = hook ? 'background' : undefined;
-    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu' && im !== 'wecom')
+    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu' && im !== 'wecom' && im !== 'taptap')
       || !isOwnImSender(sender ? { sender: { isOwner: sender.isOwner === true } } : undefined)
       || (meta?.delivery !== 'turn' && meta?.delivery !== 'steer') || typeof receipt !== 'string' || !receipt.trim()) return fallback;
     const text = resolveUserDisplayText({ content: receipt, hookSource: { im, userText: receipt } });
@@ -1974,10 +2010,62 @@ export function buildUserReplayHandoff(
   };
 }
 
+interface HandoffFraming {
+  before: string[];
+  after: string[];
+  writeLedger?: () => string | undefined;
+}
+
+function fileWriteReceipts(messages: HandoffSourceMessage[], paths: string[]): string[] | undefined {
+  const lastUser = messages.findLastIndex(row => row.role === 'user');
+  const request = messages[lastUser];
+  if (!request || !isEditableVisibleUserRow(request) || describeHandoffUserSource(request)
+    || isRemoteExecBackgroundWakeupClientId(request.clientId)) return;
+  const requester = asRecord(parseJsonObjectString(request.agentMeta));
+  if (requester?.sharedTaskAuthor || requester?.engineReported || hasSubagentParent({ agentMeta: requester })) return;
+  const calls = new Set<string>();
+  const results = new Map<string, boolean | undefined>();
+  const writes = new Map<string, string>();
+  for (const [index, row] of messages.entries()) {
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
+    const id = row.toolUseId;
+    const meta = asRecord(parseJsonObjectString(row.agentMeta));
+    if (row.role === 'tool_result') {
+      if (!id) continue;
+      if (results.has(id)) return;
+      if (index > lastUser && hasSubagentParent({ agentMeta: meta })) return;
+      results.set(id, typeof meta?.toolResultIsError === 'boolean' ? meta.toolResultIsError : undefined);
+      continue;
+    }
+    if (id) {
+      if (calls.has(id) || results.has(id)) return;
+      calls.add(id);
+    }
+    if (index < lastUser) continue;
+    const content = asRecord(parseJsonObjectString(row.content));
+    const name = typeof content?.toolName === 'string' ? content.toolName.toLowerCase() : '';
+    if (!content || (!FILE_EDIT_TOOL_NAMES_LOWER.has(name) && content.acpKind !== 'edit')) continue;
+    if (!id?.trim() || (name !== 'write' && name !== 'edit') || content.acpKind || hasSubagentParent({ agentMeta: meta })
+      || (content.toolUseId !== undefined && content.toolUseId !== id)) return;
+    const input = asRecord(content.input);
+    const path = input?.path ?? input?.file_path;
+    if (!input || typeof path !== 'string' || !path || path !== path.trim() || /[\r\n\0\u2028\u2029]/.test(path)
+      || path.length > HANDOFF_LEDGER_PATH_CHARS || writes.has(path)
+      || extractEditPathsFromToolUse(input, content).length !== 1) return;
+    writes.set(path, id);
+  }
+  if (writes.size !== paths.length || !paths.every(path => writes.has(path))) return;
+  const lines = paths.map(path => {
+    const failed = results.get(writes.get(path)!);
+    return (failed === undefined ? '? ' : failed ? 'ERR ' : 'OK ') + path;
+  });
+  return ['Writes:', ...lines];
+}
+
 function buildHandoffJointBudget(
   entries: ReplayEntry[],
   opts: BuildHandoffOptions,
-  framing: { before: string[]; after: string[] },
+  framing: HandoffFraming,
   heading: string,
   charLimit: number,
   effectiveCharScale: number,
@@ -2059,6 +2147,10 @@ function buildHandoffJointBudget(
     : undefined;
   if (completeWords !== undefined && !condensed?.keepsLatestRequest) {
     return { handoff: completeWords, handoffCoverage: 'condensed' };
+  }
+  if (framing.writeLedger && before[1] === framing.before[1] && fitsAll(condensedFrame)) {
+    const receipt = framing.writeLedger();
+    if (receipt && receipt.length <= before[1]!.length) before[1] = receipt;
   }
   const text = render(condensed?.lines ?? [], true);
   if (fitsAll(text)) {
@@ -2197,7 +2289,7 @@ function escapeXmlAttr(value: string): string {
 function assembleHandoffSections(
   messages: HandoffSourceMessage[],
   opts: BuildHandoffOptions,
-): { framing: { before: string[]; after: string[] }; workLedgerCount: number } {
+): { framing: HandoffFraming; workLedgerCount: number } {
   const sections: string[] = [];
   const rebuild = isRebuildReason(opts.reason);
   if (rebuild) {
@@ -2264,6 +2356,7 @@ function assembleHandoffSections(
     ? messages
     : opts.workStateMessages ?? messages;
   const work = extractWorkState(workSource, isCrossEngineHandoff(opts));
+  let writeLedger: HandoffFraming['writeLedger'];
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];
@@ -2282,7 +2375,17 @@ function assembleHandoffSections(
       lines.push('Failed attempts:');
       for (const path of work.failedPaths) lines.push(`- ${formatHistoricalImageMentions(path, opts)}`);
     }
-    sections.push(`== Work ledger (auto-extracted) ==\n${lines.join('\n')}`);
+    const ledger = (rows: string[]) => ['== Work ledger (auto-extracted) ==', ...rows].join('\n');
+    sections.push(ledger(lines));
+    if (opts.allowLocalWriteReceipts && work.changedFiles.length > 1 && opts.reason === 'context-overflow' && opts.mode === 'full'
+      && !opts.companion && !opts.sqlTruncated && !opts.workStateMessages && opts.includeToolResults !== false
+      && (opts.fromAgentKind === 'pi' || opts.fromAgentKind === 'claude-code') && opts.fromAgentKind === opts.toAgentKind) {
+      writeLedger = () => {
+        const writes = fileWriteReceipts(messages, work.changedFiles);
+        if (!writes || work.changedFiles.some(file => formatHistoricalImageMentions(file, opts) !== file)) return;
+        return ledger([...writes, ...lines.slice(work.changedFiles.length + 1)]);
+      };
+    }
   }
 
   const before = sections.splice(0);
@@ -2320,7 +2423,7 @@ function assembleHandoffSections(
 
   if (!rebuild) sections.push(PRIOR_TASK_CONTEXT_CLOSE);
   sections.push(handoffTerminator(opts));
-  return { framing: { before, after: sections }, workLedgerCount };
+  return { framing: { before, after: sections, writeLedger }, workLedgerCount };
 }
 
 export function buildForkOriginHandoff(parentSessionId: string): string {

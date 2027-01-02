@@ -11,15 +11,12 @@ import {
   parseRecommendedOptionLabel,
   presentAskAnswerItem,
   type AskQuestion,
-  type AskQuestionContextMessage,
   type AskQuestionContextTarget,
   type AskUserCardClassification,
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
-import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { Text, TextInput } from '@/components/AppText';
 import { AskOptionTitle } from './AskOptionRecommendation';
-import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
   iconSize,
@@ -33,72 +30,15 @@ import {
   type ThemeColors,
 } from '@/theme';
 
+export {
+  collectMobileAskContextSourceMessages,
+  toMobileAskQuestionContextMessages,
+} from './askUserContextMessages';
+
 export interface AskUserFollowUpSubmission {
   requestId?: string;
   questions: AskQuestion[];
   answers: Record<string, string>;
-}
-
-function readMessageContentText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (content && typeof content === 'object' && !Array.isArray(content)) {
-    const text = (content as { text?: unknown }).text;
-    if (typeof text === 'string') return text;
-  }
-  return '';
-}
-
-function readAskUserRequestId(content: unknown): string | undefined {
-  let obj: unknown = content;
-  if (typeof content === 'string') {
-    try {
-      obj = JSON.parse(content);
-    } catch {
-      return undefined;
-    }
-  }
-  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-    const reqId = (obj as { requestId?: unknown }).requestId;
-    if (typeof reqId === 'string' && reqId.trim()) return reqId.trim();
-  }
-  return undefined;
-}
-
-const mobileAskQuestionContextCache = new WeakMap<RemoteMessage, AskQuestionContextMessage>();
-
-function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionContextMessage {
-  const cached = mobileAskQuestionContextCache.get(msg);
-  if (cached) return cached;
-  const clientId = msg.clientId || msg.id;
-  let result: AskQuestionContextMessage;
-  if (msg.role === 'tool_result') {
-    const imageRefs = questionToolImageRefs(msg.content);
-    result = {
-      clientId,
-      id: msg.id,
-      role: msg.role,
-      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
-      hasImage: imageRefs.length > 0,
-      ...(imageRefs.length > 0 ? { imageRefs } : {}),
-    };
-  } else {
-    result = {
-      clientId,
-      id: msg.id,
-      role: msg.role,
-      ...(msg.role === 'assistant' ? { text: readMessageContentText(msg.content) } : {}),
-      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
-      ...(msg.role === 'ask_user' ? { askUserRequestId: readAskUserRequestId(msg.content) } : {}),
-    };
-  }
-  mobileAskQuestionContextCache.set(msg, result);
-  return result;
-}
-
-export function toMobileAskQuestionContextMessages(
-  messages: readonly RemoteMessage[],
-): AskQuestionContextMessage[] {
-  return messages.map(toMobileAskQuestionContextMessage);
 }
 
 interface AskUserHistoryCardProps {

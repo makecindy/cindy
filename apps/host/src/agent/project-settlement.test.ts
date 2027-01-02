@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createClosedProjectSettlement } from '../assembly/closed-project-settlement.js';
 import { captureDirIdentity, lockDomainKey } from '../device-link/fsDomainKey.js';
+import { installDevRenumbering } from '../test-support/renumber-dev.js';
 import { reconcileProjectSettlement, settleProjectConfiguration } from './project-settlement.js';
 
 function fixture(t: TestContext) {
@@ -322,4 +323,94 @@ test('an explicit DB rejection restores prior bytes and permissions after replac
     assert.equal(fs.readFileSync(a.file, 'utf8'), 'original');
     assert.equal(fs.statSync(a.file).mode & 0o777, 0o644);
   }
+});
+
+test('reconciles a pending settlement and blocks overwrites after a reboot changes st_dev while rejecting same-run drift and replaced roots', localVolume, async t => {
+  const project = fixture(t);
+  const a = project('reboot-project');
+  const dev = await installDevRenumbering(t, a.dir);
+  fs.mkdirSync(path.dirname(a.file), { recursive: true });
+  fs.writeFileSync(a.file, 'original');
+  fs.chmodSync(a.file, 0o644);
+
+  await assert.rejects(settleProjectConfiguration(a.ports, async () => ({
+    next: 'half-settled',
+    definitelyNotCommitted: () => false,
+    async apply() { throw new Error('crash before db receipt'); },
+  })), { code: 'RESULT_UNKNOWN' });
+  assert.equal(fs.readFileSync(a.file, 'utf8'), 'half-settled');
+
+  dev.bump([a.dir]);
+
+  await assert.rejects(
+    reconcileProjectSettlement(a.ports, async () => 'not-committed'),
+    { code: 'PRECONDITION_FAILED' },
+  );
+
+  const recaptured = captureDirIdentity(a.dir);
+  assert.equal(recaptured.kind, 'directory');
+  assert.notEqual(recaptured.identity.dev, a.ports.root.identity.dev);
+  assert.equal(recaptured.identity.ino, a.ports.root.identity.ino);
+  assert.equal(recaptured.identity.birthtimeNs, a.ports.root.identity.birthtimeNs);
+  const postRebootPorts = { ...a.ports, root: recaptured };
+
+  await assert.rejects(
+    settleProjectConfiguration(postRebootPorts, async () => assert.fail('must not overwrite unreconciled pending state')),
+    { code: 'RESULT_UNKNOWN' },
+  );
+  assert.equal(fs.readFileSync(a.file, 'utf8'), 'half-settled');
+
+  const outcome = await reconcileProjectSettlement(postRebootPorts, async () => 'not-committed');
+  assert.equal(outcome, 'not-committed');
+  assert.equal(fs.readFileSync(a.file, 'utf8'), 'original');
+  assert.equal(fs.statSync(a.file).mode & 0o777, 0o644);
+
+  await assert.rejects(settleProjectConfiguration(postRebootPorts, async () => ({
+    next: 'pending-before-replace',
+    definitelyNotCommitted: () => false,
+    async apply() { throw new Error('crash'); },
+  })), { code: 'RESULT_UNKNOWN' });
+  fs.renameSync(a.dir, a.dir + '-orig');
+  fs.mkdirSync(a.dir);
+  const replacedRoot = captureDirIdentity(a.dir);
+  assert.equal(replacedRoot.kind, 'directory');
+  assert.notEqual(replacedRoot.identity.ino, postRebootPorts.root.identity.ino);
+  assert.equal(
+    await reconcileProjectSettlement({ ...postRebootPorts, root: replacedRoot }, async () => assert.fail('must not reconcile another inode')),
+    undefined,
+  );
+});
+
+test('reconciles a legacy dev-hashed pending journal on the same dev and blocks overwrites until cleared', localVolume, async t => {
+  const project = fixture(t);
+  const a = project('legacy-pending');
+  fs.mkdirSync(path.dirname(a.file), { recursive: true });
+  fs.writeFileSync(a.file, 'half-settled');
+  fs.chmodSync(a.file, 0o644);
+
+  const domain = lockDomainKey('project-automations', a.ports.accountInfo);
+  assert.equal(domain.kind, 'key');
+  const locks = path.dirname(domain.lockPath);
+  fs.mkdirSync(locks, { recursive: true, mode: 0o700 });
+  const { dev, ino, birthtimeNs } = a.ports.root.identity;
+  const legacyDigest = createHash('sha256').update([dev, ino, birthtimeNs].join(':')).digest('hex');
+  const legacyJournal = path.join(locks, `project-automations-${legacyDigest}.pending`);
+  fs.writeFileSync(legacyJournal, JSON.stringify({
+    transactionId: 'legacy-tx-1',
+    before: createHash('sha256').update('original').digest('hex'),
+    after: createHash('sha256').update('half-settled').digest('hex'),
+    mode: 0o644,
+    original: Buffer.from('original', 'utf8').toString('base64'),
+  }), { mode: 0o600 });
+
+  await assert.rejects(
+    settleProjectConfiguration(a.ports, async () => assert.fail('must block until legacy pending journal is reconciled')),
+    { code: 'RESULT_UNKNOWN' },
+  );
+  const outcome = await reconcileProjectSettlement(a.ports, async () => 'not-committed');
+  assert.equal(outcome, 'not-committed');
+  assert.equal(fs.readFileSync(a.file, 'utf8'), 'original');
+  assert.equal(fs.existsSync(legacyJournal), false);
+  await settleProjectConfiguration(a.ports, async () => ({ next: 'fresh', definitelyNotCommitted: noCommit, async apply() {} }));
+  assert.equal(fs.readFileSync(a.file, 'utf8'), 'fresh');
 });

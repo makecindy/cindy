@@ -244,6 +244,7 @@ export default function SharedSessionScreen() {
     if (knownIsOwner !== undefined && showTransportBlocker(api.transportBlockReason?.(id, { isOwner: knownIsOwner }) ?? null)) {
       return;
     }
+    const retry = knownIsOwner ? undefined : api.retryHost?.(id);
     let detail: SharedTaskDetail;
     try {
       detail = await api.get(id);
@@ -265,6 +266,9 @@ export default function SharedSessionScreen() {
       const device = devices.devices.find(item => item.deviceId === target);
       if (device?.remoteControlEnabled === false) { setNotice(t('deviceLink.connectStep3')); return; }
       targetName = device?.name ?? t('sharedTask.hostDevice');
+    } else {
+      await retry;
+      if (!current()) return;
     }
     await link.openLink(target);
     if (!current()) return;
@@ -503,7 +507,7 @@ export default function SharedSessionScreen() {
       <View style={styles.managementHeadingCopy}><Text accessibilityRole="header" style={styles.managementTitle}>{t('sharedTask.title')}</Text><Text style={styles.managementDescription}>{t('sharedTask.managementIntro')}</Text></View>
       <MainWindowActionButton density="compact" style={styles.managementButton} textStyle={styles.managementButtonText} action={{ label: t('sharedTask.join'), disabled: busy, onPress: () => { setNotice(''); setInvitation(''); setManualOpen(true); } }} />
     </View>
-    <View style={styles.managementTabs}>{(['owned', 'joined'] as const).map(kind => <Pressable key={kind} accessibilityRole="tab" accessibilityLabel={t(kind === 'owned' ? 'sharedTask.tabOwned' : 'sharedTask.joinedTab')} accessibilityState={{ selected: tab === kind, disabled: busy }} disabled={busy} style={styles.managementTab} onPress={() => { setNotice(''); setTab(kind); }}>
+    <View style={styles.managementTabs}>{(['owned', 'joined'] as const).map(kind => <Pressable key={kind} accessibilityRole="tab" accessibilityLabel={t(kind === 'owned' ? 'sharedTask.tabOwned' : 'sharedTask.joinedTab')} accessibilityState={{ selected: tab === kind, disabled: busy }} disabled={busy} style={styles.managementTab} onPress={() => { setNotice(''); setTab(kind); if (kind === 'joined') void api.retryHost?.(); }}>
       <View style={styles.managementTabLabel}><Text style={[styles.managementTabText, tab === kind && styles.managementTabTextSelected]}>{t(kind === 'owned' ? 'sharedTask.tabOwned' : 'sharedTask.joinedTab')}</Text>{loaded && <Text style={styles.metadata}>{(kind === 'owned' ? owned : joined).length}</Text>}</View>
       {tab === kind && <View style={styles.managementTabIndicator} />}
     </Pressable>)}</View>

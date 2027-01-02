@@ -75,7 +75,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false),
     pendingViewportExpandPreviousHeightRef: ref(0),
     historyTouchStartYRef: ref<number | null>(null), historyTouchTriggeredRef: ref(false),
-    dragStartOffsetYRef: ref<number | null>(null), userScrollForOlderRef: ref(false),
+    dragStartOffsetYRef: ref<number | null>(null), userScrollForOlderRef: ref(false), openedRowHoldsHistoryRef: ref(false), foldedAwayRef: ref(false),
     lastAutoLoadEarlierKeyRef: ref<string | null>(null),
     programmaticScrollGenerationRef: ref(0), programmaticScrollTimerRef: ref<unknown>(null),
     programmaticScrollInFlightRef: ref(false), programmaticAnimatedScrollInFlightRef: ref(false),
@@ -121,7 +121,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     Platform: { OS: 'android' }, spacing,
     CANCEL_LEGEND_LIST_SCROLL_SENTINEL: {},
     sampleScrollDebug: createScrollDebugSampler(),
-    initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
+    initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(), setSilentTurnsRevealedAtRef: { current: vi.fn() },
     listRef: ref({
       getState: () => ({ scrollLength: state.scrollMetricsRef.current.viewportHeight, scroll: listScroll.current ?? state.scrollMetricsRef.current.offsetY,
         ...(listContentLength.current !== undefined ? { contentLength: listContentLength.current } : {}),
@@ -134,7 +134,10 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
         state.scrollMetricsRef.current.offsetY = offset;
       },
     }), bottomOverlayHeight: undefined,
-    useRef: ref, useCallback: (callback: unknown) => callback,
+    useRef: ref, useCallback: (callback: unknown) => callback, useStableCallback: (callback: unknown) => callback,
+    usePositionBoundHandler: (_position: unknown, run: (event: unknown, isCurrentPosition: boolean) => void) => (
+      (event: unknown) => run(event, true)
+    ),
     listData, listDataRef: ref(listData), previousItemKeysRef: ref(listData.map(item => item.key)),
     attemptAutoLoadEarlier: vi.fn(), handoffHistoryPrependToUser: vi.fn(),
     scheduleHistoryPrependUserHandoffSettle: vi.fn(), scheduleQueuedLoadEarlierFlush: vi.fn(),

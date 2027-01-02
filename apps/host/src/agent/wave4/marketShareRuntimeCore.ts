@@ -135,7 +135,8 @@ export function createMarketShareRuntimeCore(ports: MarketShareRuntimePorts) {
             args[1] as ShareOptions | undefined,
           );
         case 'plugin-market:public-share-preview':
-          return sessions['plugin-market:public-share-preview'](request, args[0] as string).catch(() => null);
+          return sessions['plugin-market:public-share-preview'](request, args[0] as string)
+            .catch(() => throwIpcError('SHARE_READ_FAILED', 'Could not read public plugin share'));
         case 'plugin-market:local-share-detail':
           try {
             return await sessions['plugin-market:local-share-detail'](request, args[0] as string);

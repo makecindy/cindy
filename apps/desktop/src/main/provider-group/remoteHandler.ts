@@ -202,7 +202,7 @@ export async function handleProviderGroupRemote(
         : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
       const model = request.cause === 'usage-limit' || request.cause === 'overload' ? request.model : undefined;
       scope.router.markCooling(request.providerId, request.memberKey,
-        model ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), model);
+        model ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), model, request.cause);
       return {};
     }
     case 'leases':

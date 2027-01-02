@@ -40,7 +40,7 @@ export function recordSessionAcpTurnUsage(
     turnDurationMs?: unknown;
     generationTrace?: unknown;
   } | undefined;
-  const parsed = parseAcpTurnUsage(event);
+  const parsed = parseAcpTurnUsage(event, { allowMissingCacheTokens: true });
   if (!parsed) return;
   const { isPromptEnd, total, usageDeltas } = parsed;
   const recordedAt = Date.now();
@@ -135,6 +135,7 @@ export function recordSessionAcpTurnUsage(
     hasUnpricedUsage,
     inputTokens: total.inputTokensDelta,
     outputTokens: total.outputTokensDelta,
+    cacheUsageUnavailable: total.cacheUsageUnavailable,
     cacheReadTokens: total.cacheReadTokensDelta,
     cacheCreateTokens: total.cacheCreateTokensDelta,
     model: models.length === 1 ? models[0] : undefined,

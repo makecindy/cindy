@@ -229,21 +229,32 @@ export class AppConnection {
   async authorize(): Promise<void> {
     const { oauth, url, plugin, headers } = this.config;
     if (!oauth || plugin || hasAuthorizationHeader(headers)) throw new Error('MCP_OAUTH_UNAVAILABLE');
+    const signal = oauth.signal?.();
+    signal?.throwIfAborted();
+    oauth.assertCurrent?.();
     let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
     while (!this.challenge) {
       try {
-        const client = await this.getClient();
+        const client = await this.getClient(signal);
         await client.close();
+        signal?.throwIfAborted();
+        oauth.assertCurrent?.();
         const probe = new AppConnection({ ...this.config, oauth: { ...oauth, read: () => '' } });
         try {
-          await probe.getClient();
-        } catch {
+          await probe.getClient(signal);
+        } catch (error) {
+          if (signal?.aborted || (error instanceof Error && (error.message === 'MCP_OAUTH_CHANGED' || error.message === 'MCP_OAUTH_STOPPED'))) {
+            throw error;
+          }
           this.challenge = probe.challenge;
         } finally {
           await probe.close();
         }
         if (!this.challenge) throw new Error('MCP_OAUTH_UNAVAILABLE');
-      } catch {
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && (error.message === 'MCP_OAUTH_CHANGED' || error.message === 'MCP_OAUTH_STOPPED'))) {
+          throw error;
+        }
         if (this.challenge) break;
         if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
         canRetryAfterGrantCleared = false;
@@ -252,7 +263,9 @@ export class AppConnection {
     const challenge = this.challenge;
     this.challenge = undefined;
     await oauth.login(new URL(url), oauth, challenge);
-    await this.getClient();
+    signal?.throwIfAborted();
+    oauth.assertCurrent?.();
+    await this.getClient(signal);
   }
 
   async getClient(signal?: AbortSignal): Promise<Client> {
@@ -300,7 +313,9 @@ export class AppConnection {
             initializeAuthorizationFailed =
               error instanceof Error &&
               (error.message === 'MCP_OAUTH_REQUIRED' || error.message === 'MCP_OAUTH_INVALID');
-            initializeNetworkFailed = !initializeAuthorizationFailed;
+            initializeNetworkFailed = !initializeAuthorizationFailed && !(
+              error instanceof Error && (error.message === 'MCP_OAUTH_STOPPED' || error.message === 'MCP_OAUTH_CHANGED')
+            );
           }
           throw error;
         }

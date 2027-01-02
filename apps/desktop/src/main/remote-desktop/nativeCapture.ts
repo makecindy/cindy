@@ -954,7 +954,7 @@ export class NativeDesktopCapture {
           if (this.child === child) this.teardown(false);
         });
         child.on('exit', (code) => {
-          const userStopped = process.platform === 'darwin' && code === 6;
+          const userStopped = (process.platform === 'darwin' || gnome) && code === 6;
           if (this.child !== child) {
             if (userStopped && !this.stoppedChildren.has(child)) {
               this.options.onUserStopped?.();

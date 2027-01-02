@@ -57,6 +57,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
 const CHILD_PROXY_PREPARE_TIMEOUT_MS = 5_000;
 const PROCESS_STOP_GRACE_MS = 2_000;
+const WORKER_STDIN_GRACE_MS = 1_000;
 const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 1_000;
 const WORKER_START_ATTEMPTS = 3;
 const WORKER_START_RETRY_DELAYS_MS = [250, 750] as const;
@@ -374,6 +375,7 @@ interface WorkerEntry {
   networkRequests: number;
   children: Map<string, ChildProcEntry>;
   idleTimer: NodeJS.Timeout | null;
+  terminateTimer?: NodeJS.Timeout;
   hardKillTimer: NodeJS.Timeout | null;
   mcpInitPromise: Promise<void> | null;
   stopping: boolean;
@@ -2096,49 +2098,41 @@ export class GhostNodeRuntimeBroker {
     entry.pending.clear();
     entry.exposedSecretValues.clear();
     entry.privateSecretValues.clear();
-    const stopPid = entry.diagnosticPid;
-    let sigtermKillReturned = false;
-    try {
-      sigtermKillReturned = entry.child.kill('SIGTERM');
-      entry.hardKillTimer = this.setTimer(() => {
-        entry.hardKillTimer = null;
-        try {
-          const killReturned = entry.child.kill('SIGKILL');
-          debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
-            ghostId: entry.ghost.manifest.id,
-            entry: entry.entryRel,
-            appRunId: entry.appRunId,
-            attemptId: entry.attemptId,
-            ...(entry.diagnosticPid !== undefined ? { pid: entry.diagnosticPid } : {}),
-            stage: 'sigkill-requested',
-            killReturned,
-          });
-        } catch {
-          debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
-            ghostId: entry.ghost.manifest.id,
-            entry: entry.entryRel,
-            appRunId: entry.appRunId,
-            attemptId: entry.attemptId,
-            ...(entry.diagnosticPid !== undefined ? { pid: entry.diagnosticPid } : {}),
-            stage: 'sigkill-requested',
-            killReturned: false,
-          });
-        }
-      }, PROCESS_STOP_GRACE_MS);
-      entry.hardKillTimer.unref?.();
-    } catch {
+    entry.stoppingStartedAt = Date.now();
+    const signal = (name: 'SIGTERM' | 'SIGKILL') => {
+      let killReturned = false;
+      try { killReturned = entry.child.kill(name); } catch { }
+      debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
+        ghostId: entry.ghost.manifest.id,
+        entry: entry.entryRel,
+        appRunId: entry.appRunId,
+        attemptId: entry.attemptId,
+        ...(entry.diagnosticPid !== undefined ? { pid: entry.diagnosticPid } : {}),
+        stage: name === 'SIGTERM' ? 'sigterm-requested' : 'sigkill-requested',
+        killReturned,
+      });
+    };
+    entry.hardKillTimer = this.setTimer(() => {
+      entry.hardKillTimer = null;
+      signal('SIGKILL');
+    }, PROCESS_STOP_GRACE_MS);
+    entry.hardKillTimer.unref?.();
+    let inputClosed = false;
+    if (!this.destroyed && !entry.startupPhase) {
+      try { inputClosed = entry.child.sendControl?.({ type: 'stdin-end' }) === true; } catch { }
     }
-    this.sendStatus(entry.ghost, 'stopped', undefined, entry.entryRel);
-    if (entry.stoppingStartedAt === undefined) entry.stoppingStartedAt = Date.now();
-    debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
-      ghostId: entry.ghost.manifest.id,
-      entry: entry.entryRel,
-      appRunId: entry.appRunId,
-      attemptId: entry.attemptId,
-      ...(stopPid !== undefined ? { pid: stopPid } : {}),
-      stage: 'sigterm-requested',
-      killReturned: sigtermKillReturned,
-    });
+    if (inputClosed && entry.hardKillTimer) {
+      entry.terminateTimer = this.setTimer(() => {
+        entry.terminateTimer = undefined;
+        if (entry.hardKillTimer) signal('SIGTERM');
+      }, WORKER_STDIN_GRACE_MS);
+      entry.terminateTimer.unref?.();
+    }
+    try {
+      this.sendStatus(entry.ghost, 'stopped', undefined, entry.entryRel);
+    } finally {
+      if (!inputClosed && entry.hardKillTimer) signal('SIGTERM');
+    }
   }
 
   destroyAll(): void {
@@ -2712,7 +2706,7 @@ export class GhostNodeRuntimeBroker {
   }
 
   private writeLine(entry: WorkerEntry, message: Record<string, unknown>): void {
-    if (entry.child.stdin.destroyed) throw new NodeRpcError('exit', 'Node stdin 已关闭');
+    if (entry.stopping || entry.child.stdin.destroyed) throw new NodeRpcError('exit', 'Node stdin 已关闭');
     entry.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
@@ -2896,6 +2890,10 @@ export class GhostNodeRuntimeBroker {
     const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
     const key = GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel);
     if (this.workers.get(key) !== entry) {
+      if (!error && entry.terminateTimer) {
+        this.clearTimer(entry.terminateTimer);
+        entry.terminateTimer = undefined;
+      }
       if (!error && entry.hardKillTimer) {
         this.clearTimer(entry.hardKillTimer);
         entry.hardKillTimer = null;

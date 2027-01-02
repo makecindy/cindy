@@ -108,9 +108,18 @@ function refresh() {
   });
 }
 
-async function summarize(skillName = 'word-doc', currentSkillContent = document) {
-  const direct = await getLocalSkillUsageSummary({ db, skillName, currentSkillContent });
-  const throughClient = await getLocalSkillUsageSummary({ client: queryClient(), skillName, currentSkillContent });
+async function summarize(
+  skillName = 'word-doc',
+  currentSkillContent = document,
+  options: { builtIn?: boolean } = {},
+) {
+  const direct = await getLocalSkillUsageSummary({ db, skillName, currentSkillContent, ...options });
+  const throughClient = await getLocalSkillUsageSummary({
+    client: queryClient(),
+    skillName,
+    currentSkillContent,
+    ...options,
+  });
   expect(throughClient.summary).toEqual(direct.summary);
   return direct.summary;
 }
@@ -279,7 +288,128 @@ describe('skill usage across engines', () => {
 
     await refresh();
 
-    expect(db.prepare("SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'").pluck().get()).toBe('7');
+    expect(db.prepare("SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'").pluck().get()).toBe('8');
     expect((await summarize()).agentBreakdown).toEqual({ claude: 0, codex: 1, pi: 1, acp: 0 });
+  });
+
+  it('merges Claude Skill tool and Read with a trailing newline into one current version', async () => {
+    const bodyOnly = ['# word-doc', '', 'Follow the sample steps.'].join('\n');
+    await writeRecords(`home/.claude/projects/sample/${claudeSessionId}.jsonl`, [
+      {
+        type: 'assistant',
+        sessionId: claudeSessionId,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'toolu_skill', name: 'Skill', input: { skill: 'word-doc' } }],
+        },
+      },
+      {
+        type: 'user',
+        sessionId: claudeSessionId,
+        isMeta: true,
+        sourceToolUseID: 'toolu_skill',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: `Base directory for this skill: /fixture-home/skills/word-doc\n\n${bodyOnly}` }],
+        },
+      },
+      {
+        type: 'assistant',
+        sessionId: claudeSessionId,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'toolu_read', name: 'Read', input: { file_path: skillFile } }],
+        },
+      },
+      {
+        type: 'user',
+        sessionId: claudeSessionId,
+        message: {
+          role: 'user',
+          content: [{
+            type: 'tool_result',
+            tool_use_id: 'toolu_read',
+            content: [
+              '     1\t---',
+              '     2\tname: word-doc',
+              '     3\tdescription: sample',
+              '     4\t---',
+              '     5\t# word-doc',
+              '     6\t',
+              '     7\tFollow the sample steps.',
+              '     8\t',
+            ].join('\n'),
+          }],
+        },
+      },
+    ]);
+
+    await refresh();
+
+    const summary = await summarize();
+    expect(summary.totalUseCount).toBe(2);
+    expect(summary.currentDocumentVersionUseCount).toBe(2);
+    expect(summary.documentVersions).toHaveLength(1);
+    expect(summary.sourceBreakdown).toEqual({ strongActive: 1, semiActive: 1, passive: 0 });
+  });
+
+  it('counts cindy-prefixed Claude built-in Skill usage without mixing it into a user Skill of the same name', async () => {
+    const builtInDocument = ['---', 'name: learn', 'description: built-in learn', '---', '# Learn', '', 'Built-in learn flow.'].join('\n');
+    const builtInBody = ['# Learn', '', 'Built-in learn flow.'].join('\n');
+    const userDocument = ['---', 'name: learn', 'description: custom learn', '---', '# Custom Learn', '', 'User custom flow.'].join('\n');
+    await writeRecords(`home/.claude/projects/sample/${claudeSessionId}.jsonl`, [
+      {
+        type: 'assistant',
+        sessionId: claudeSessionId,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'toolu_builtin', name: 'Skill', input: { skill: 'cindy:learn' } }],
+        },
+      },
+      {
+        type: 'user',
+        sessionId: claudeSessionId,
+        isMeta: true,
+        sourceToolUseID: 'toolu_builtin',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: `Base directory for this skill: /fixture-app/managed-agent-skills/cindy/skills/learn\n\n${builtInBody}` }],
+        },
+      },
+      {
+        type: 'system',
+        sessionId: claudeSessionId,
+        attachment: {
+          type: 'invoked_skills',
+          skills: [{
+            name: 'cindy:learn',
+            content: `Base directory for this skill: /fixture-app/managed-agent-skills/cindy/skills/learn\n\n${builtInBody}`,
+          }],
+        },
+      },
+    ]);
+
+    await refresh();
+
+    const builtInSummary = await summarize('learn', builtInDocument, { builtIn: true });
+    expect(builtInSummary.totalUseCount).toBe(2);
+    expect(builtInSummary.currentDocumentVersionUseCount).toBe(2);
+    expect(builtInSummary.documentVersions).toHaveLength(1);
+    expect(builtInSummary.agentBreakdown).toEqual({ claude: 2, codex: 0, pi: 0, acp: 0 });
+
+    const { context } = await getLocalSkillUsageDiagnosisContext({
+      db,
+      skillName: 'learn',
+      currentSkillContent: builtInDocument,
+      builtIn: true,
+      readOnly: true,
+    });
+    expect(context.summary.totalUseCount).toBe(2);
+    expect(context.summary.currentDocumentVersionUseCount).toBe(2);
+    expect(context.evidence).toHaveLength(1);
+
+    const userSummary = await summarize('learn', userDocument);
+    expect(userSummary.totalUseCount).toBe(0);
+    expect(userSummary.currentDocumentVersionUseCount).toBe(0);
   });
 });

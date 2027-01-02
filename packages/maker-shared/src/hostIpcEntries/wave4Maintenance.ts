@@ -29,6 +29,59 @@ const tidyStatusWithRuns = { type: 'object', properties: {
     reason: { ...text, optional: true, enum: ['usage-limited', 'timeout', 'not-ready', 'no-model', 'failed'] },
   } } },
 } } as const;
+const tidyStatusWithChanges = { type: 'object', properties: {
+  ...tidyStatus.properties,
+  undoing: option,
+  recentRuns: { type: 'array', optional: true, maxItems: 20, items: { type: 'object', properties: {
+    id: { ...text, optional: true },
+    trigger: { ...text, enum: ['manual', 'scheduled'] }, startedAt: number, finishedAt: number,
+    outcome: { ...text, enum: ['idle', 'updated', 'error'] },
+    reason: { ...text, optional: true, enum: ['usage-limited', 'timeout', 'not-ready', 'no-model', 'failed'] },
+    changeStatus: { ...text, optional: true, enum: ['recorded', 'unavailable'] },
+    changedFileCount: { ...count, optional: true },
+    undoableFileCount: { ...count, optional: true },
+    undoneAt: { ...number, optional: true },
+  } } },
+} } as const;
+const tidySkipReason = { ...text, enum: [
+  'modified-after-tidy', 'missing-after-tidy', 'exists-after-delete', 'symlink', 'invalid-path',
+  'too-large', 'unrecorded', 'concurrent-activity', 'bot-missing', 'workspace-missing', 'write-failed',
+  'rollback-preserved',
+] } as const;
+const tidySkippedFile = { type: 'object', properties: {
+  botId: text, displayName: text, relativePath: text, reason: tidySkipReason,
+} } as const;
+const tidyUndoRecord = { type: 'object', optional: true, properties: {
+  undoneAt: number, restoredCount: count, skippedCount: count,
+  skippedFiles: { type: 'array', items: tidySkippedFile },
+} } as const;
+const tidyRunChangeDetail = { type: 'object', nullable: true, properties: {
+  runId: text, startedAt: number, finishedAt: number,
+  bots: { type: 'array', items: { type: 'object', properties: {
+    botId: text, displayName: text, concurrentActivity: flag,
+    files: { type: 'array', items: { type: 'object', properties: {
+      relativePath: text,
+      status: { ...text, enum: ['added', 'modified', 'deleted'] },
+      beforeContent: optionalText,
+      afterContent: optionalText,
+      tooLarge: option,
+      unrecorded: option,
+      undoable: flag,
+    } } },
+  } } },
+  undo: tidyUndoRecord,
+} } as const;
+const tidyRunUndoResult = { type: 'object', properties: {
+  runId: text,
+  status: { ...text, enum: ['undone', 'already-undone', 'none-restored', 'not-found', 'not-undoable', 'busy'] },
+  undoneAt: nullableNumber,
+  restoredCount: count,
+  skippedCount: count,
+  skippedFiles: { type: 'array', items: tidySkippedFile },
+  blockedReason: { ...text, optional: true, enum: [
+    'bot-missing', 'workspace-missing', 'concurrent-activity', 'too-large', 'unrecorded', 'tidy-running', 'undo-running',
+  ] },
+} } as const;
 const tidyRunResult = { type: 'object', properties: {
   outcome: { ...text, enum: ['idle', 'updated', 'skipped', 'error'] },
   summary: text,
@@ -110,9 +163,12 @@ export const WAVE4_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'local-db:bots:workspace-migration:status', params: [buddyId], result: migrationStatus },
   { ...read, channel: 'local-db:maintenance:last-result', params: [], result: lastResult },
   { ...write, channel: 'maker:memory:tidy-run', timeoutMs: 780_000, params: [], result: tidyRunResult },
+  { ...read, channel: 'maker:memory:tidy-run-detail', params: [id], result: tidyRunChangeDetail },
+  { ...write, channel: 'maker:memory:tidy-run-undo', params: [id], result: tidyRunUndoResult },
   { ...write, channel: 'maker:memory:tidy-set-cadence', params: [{ ...cadence, nullable: true }], result: tidyStatus },
   { ...read, channel: 'maker:memory:tidy-status', params: [], result: tidyStatus },
   { ...read, channel: 'maker:memory:tidy-status:v2', params: [], result: tidyStatusWithRuns },
+  { ...read, channel: 'maker:memory:tidy-status:v3', params: [], result: tidyStatusWithChanges },
   { ...write, channel: 'maker:turn-change-set:apply', params: [id, id, action],
     result: { type: 'object', properties: { action, changed: flag, summary: changeSummary } } },
   { ...write, channel: 'worktree-recycle:control', params: [recycleControl], result: { type: 'void' } },

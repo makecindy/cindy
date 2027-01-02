@@ -78,7 +78,7 @@ interface MacJob {
   runCommand: ServiceCommandRunner;
 }
 
-async function inspectJob(job: MacJob) {
+export async function inspectJob(job: MacJob) {
   let stdout: string;
   try {
     ({ stdout } = await job.runCommand('launchctl', ['print', `${job.domain}/${job.spec.serviceName}`]));

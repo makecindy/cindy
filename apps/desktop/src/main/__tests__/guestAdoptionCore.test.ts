@@ -73,6 +73,36 @@ describe('guest adoption offer', () => {
     });
   });
 
+  it.each(['ambiguous', 'committed', 'fixed selection'])(
+    'keeps existing recovery for a checkout refusal with %s',
+    async (state) => {
+      const { deps, records, files, adoptedDbs } = harness({
+        copyOwnerFiles: async () => [{ source: '/guest', target: '/cloud', linkedCheckouts: ['/guest/checkout'] }],
+        recoverDatabasePublication: async () => state !== 'ambiguous',
+      });
+      records.set(OWNER, JSON.stringify({
+        status: 'adopting', selection: ALL, decidedAt: 1,
+        ...(state === 'fixed selection' ? {} : { selectionPending: true }),
+      }));
+      deps.adoptDatabase = async () => {
+        if (state === 'committed') {
+          files.add(`/data/${OWNER}.db`);
+          adoptedDbs.add(OWNER);
+        }
+        return { status: 'failed', error: 'fixture', reason: 'unmigrated-checkout' };
+      };
+      if (state === 'fixed selection') {
+        await expect(resolveGuestAdoption(deps, OWNER, undefined)).rejects.toMatchObject({ code: 'unmigrated-checkout' });
+        expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.selection).toEqual(ALL);
+      } else {
+        await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toMatchObject({
+          kind: state === 'committed' ? 'adopted' : 'publication-recovery-failed',
+        });
+        expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('stays quiet when guest data belongs to another account', () => {
     const { deps } = harness({ readGuestDataOwner: () => ({ status: 'claimed', ownerId: 'owner-b' }) });
     expect(inspectGuestAdoptionOffer(deps, OWNER)).toBeNull();

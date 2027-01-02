@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { interpolate, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { Ellipsis } from 'lucide-react-native';
@@ -7,13 +7,12 @@ import { ReanimatedSwipeable, type SwipeableMethods } from '@/platform/gestureHa
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 
 const ACTION_SIZE = 56;
 const GAP = spacing.md;
 const TRAILING_WIDTH = ACTION_SIZE + GAP * 2;
-const EDGE_HIT_SLOP = { left: -spacing.xl };
 
 export interface SwipeableSectionHeaderProps {
   rowKey: string;
@@ -40,8 +39,7 @@ export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const methods = useRef<SwipeableMethods | null>(null);
-  const edgeInset = usePaneEdgeInset();
-  const hitSlop = useMemo(() => ({ ...EDGE_HIT_SLOP, right: -edgeInset }), [edgeInset]);
+  const hitSlop = useHomeSwipeHitSlop(spacing.xl);
   const { selected } = useWallpaper();
   const [swiping, setSwiping] = useState<string | null>(null);
   const surface = selected === 'none' || swiping === rowKey ? styles.surface : undefined;

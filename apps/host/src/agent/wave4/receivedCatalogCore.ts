@@ -226,6 +226,9 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
       receivedShareHost: (id: string) => (sessionLookup ? sessionLookup(id) : lookup?.(id) ?? null),
       activeDirectoryShareHost: (id: string) => lookup?.(id) ?? null,
       peerRegionShare: (id: string) => peerShareIds && peerShareIds.has(id),
+      receivedSharesAllowed() {
+        try { captureCatalogPolicy(profile); return true; } catch { return false; }
+      },
       invokeReceivedCatalogs,
     },
   };

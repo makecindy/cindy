@@ -6,6 +6,7 @@ import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
 import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse, readExplicitToolResultIsError } from './messageNormalize.js';
 import { GENERATE_IMAGE_TOOL_NAME, commandStepImages, generatedImageStepImages, latestWorkFoldImages, type ProcessMediaRef } from './toolProcessMedia.js';
+import { dispatchNeedsAttention, isTaskDispatchCall } from './taskDispatchOutcome.js';
 import type { HistoryMessageSource, HistoryPluginCall, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
 
 type SourceItem<T extends HistoryMessageSource> = {
@@ -15,6 +16,9 @@ type SourceItem<T extends HistoryMessageSource> = {
   archivable: boolean;
 };
 type GroupItem<T extends HistoryMessageSource> = { type: 'group'; summary: HistoryWorkSummary; children?: HistoryViewItem<T>[] };
+type FoldItem<T extends HistoryMessageSource> = { type: 'fold'; items: (SourceItem<T> | GroupItem<T>)[] };
+
+export type HistoryProcessFoldListener = (itemKeys: readonly string[]) => void;
 
 type RowHashPair = readonly [number, number];
 
@@ -194,6 +198,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
   streaming: boolean,
   lazyDetails = false,
   detachedSubagentRows?: ReadonlySet<string>,
+  onProcessFold?: HistoryProcessFoldListener,
 ): HistoryViewItem<T>[] {
   const rowFactsFor = withGeneratedImageFacts(rows);
   if (lazyDetails) {
@@ -230,7 +235,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
           : false;
         return !failed;
       }).map((file) => ({ ...file, ready: !file.toolUseId || results.has(file.toolUseId) })) } : row;
-    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts);
+    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts, onProcessFold);
     const attach = (items: HistoryViewItem<T>[]): HistoryViewItem<T>[] => items.map((item) => {
       if (item.type === 'work') return { ...item, ...(item.children ? { children: attach(item.children) } : {}) };
       const header = item.messages.find((row) => row.role === 'tool_use');
@@ -258,12 +263,13 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     });
     return attach(projected);
   }
-  return projectHistorySourceView(rows, streaming, true, rowFactsFor);
+  return projectHistorySourceView(rows, streaming, true, rowFactsFor, onProcessFold);
 }
 
 function projectHistorySourceView<T extends HistoryMessageSource>(
   rows: readonly T[], streaming: boolean, preserveMixedSegments: boolean,
   readFacts: (row: HistoryMessageSource) => RowFacts,
+  onProcessFold?: HistoryProcessFoldListener,
 ): HistoryViewItem<T>[] {
   const names = new Map<string, string>();
   const inputs = new Map<string, unknown>();
@@ -291,6 +297,18 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
         || (row.agentMeta as { mcpApp?: unknown } | null)?.mcpApp) visibleResults.add(row.toolUseId);
     }
   }
+  const runningTurnStart = streaming ? rows.findLastIndex((row) => row.role === 'user' && !isSteerUserRow(row)) : rows.length;
+  const undelivered = new Set<string>();
+  rows.forEach((row, index) => {
+    if (row.role === 'tool_use') {
+      const { toolName, toolUseId, input } = parseMessageToolUse(row);
+      if (toolUseId && index < runningTurnStart && isTaskDispatchCall(toolName, input)) undelivered.add(toolUseId);
+    } else if (row.role === 'tool_result' && row.toolUseId && isTaskDispatchCall(names.get(row.toolUseId) ?? '', inputs.get(row.toolUseId))) {
+      if (dispatchNeedsAttention(row.content)) undelivered.add(row.toolUseId);
+      else undelivered.delete(row.toolUseId);
+    }
+  });
+  for (const toolUseId of undelivered) visibleResults.add(toolUseId);
   const source: SourceItem<T>[] = rows.map((row) => {
     const meta = row.agentMeta as Record<string, unknown> | null | undefined;
     const tool = row.role === 'tool_use' ? parseMessageToolUse(row) : null;
@@ -329,7 +347,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     else flushToolSegment();
   }
   flushToolSegment();
-  type Item = SourceItem<T> | GroupItem<T>;
+  type Item = SourceItem<T> | GroupItem<T> | FoldItem<T>;
   const rowEndMs = (row: T): number => {
     const started = Date.parse(row.createdAt);
     if (row.role !== 'thinking') return started;
@@ -340,12 +358,12 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     return finishedAt ?? started;
   };
   const timestamp = (item: Item | undefined): number | null => {
-    if (!item) return null;
+    if (!item || item.type === 'fold') return null;
     const ms = item.type === 'group' ? item.summary.startedAtMs : Date.parse(item.row.createdAt);
     return Number.isFinite(ms) ? ms : null;
   };
   const endTimestamp = (item: Item | undefined): number | null => {
-    if (!item) return null;
+    if (!item || item.type === 'fold') return null;
     const ms = item.type === 'group' ? item.summary.endedAtMs : rowEndMs(item.row);
     return Number.isFinite(ms) ? ms : null;
   };
@@ -417,7 +435,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const { artifacts: _leafOnly, pluginCalls: _leafCalls, images: _leafImages, ...summary } = result.summary;
     return { ...result, summary, children };
   };
-  const toViewItem = (item: Item): HistoryViewItem<T> => item.type === 'group'
+  const toViewItem = (item: SourceItem<T> | GroupItem<T>): HistoryViewItem<T> => item.type === 'group'
     ? { type: 'work', key: item.summary.key, summary: item.summary, ...(item.children ? { children: item.children } : {}) }
     : { type: 'messages', key: item.row.clientId || item.row.id, messages: [item.row] };
   const activityGroup = (
@@ -468,6 +486,13 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     }
     return result;
   };
+  const settledPlainCall = ({ row }: SourceItem<T>): boolean => {
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') return false;
+    const toolId = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : row.toolUseId;
+    const toolName = toolId ? names.get(toolId) : undefined;
+    return !!toolId && !!toolName && settledTools.has(toolId) && !visibleResults.has(toolId)
+      && toolName !== 'AskUserQuestion' && toolName !== 'ExitPlanMode' && !isAgentPlanToolName(toolName);
+  };
   const grouped = groupWorkRuns<Item, SourceItem<T>>(source, streaming, {
     isUserBoundary: (item) => item.type === 'source' && item.row.role === 'user' && !isSteerUserRow(item.row),
     isContinuationBoundary: (item) => item.type === 'source' && isContinuationMessage(item.row),
@@ -479,6 +504,8 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     isCompactBoundary: (item) => item.type === 'source' && item.row.role === 'system',
     isActivity: (item): item is SourceItem<T> => item.type === 'source' && item.activity,
     isArchivable: (item): item is SourceItem<T> => item.type === 'source' && item.archivable,
+    joinsProcessFold: (item) => item.type === 'source' && settledPlainCall(item),
+    createProcessFold: (children) => ({ type: 'fold', items: children.flatMap((item) => item.type === 'fold' ? item.items : [item]) }),
     foldAnswerTail: false,
     startTimestamp: timestamp,
     endTimestamp,
@@ -504,7 +531,12 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       return nest(result, children);
     },
   });
-  return grouped.map(toViewItem);
+  return grouped.flatMap((item) => {
+    if (item.type !== 'fold') return [toViewItem(item)];
+    const items = item.items.map(toViewItem);
+    onProcessFold?.(items.map(({ key }) => key));
+    return items;
+  });
 }
 
 export function historySubagentScopes(rows: readonly HistoryMessageSource[], rootToolUseId?: string): Map<string, string> {

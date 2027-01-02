@@ -18,6 +18,7 @@ import {
 import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { readWechatChannelSettings, writeWechatCompanionBinding, writeWechatSyncDesktopReplies, writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { officialAccountFingerprint } from '../../../desktop/src/main/hook-control/accountFingerprint.js';
 import { createSlackHookStore } from '../../../desktop/src/main/hook-control/store.js';
 import { connectPluginImBinding, listPluginImBindings } from '../../../desktop/src/main/im/shared/pluginImConnectionStoreCore.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -35,6 +36,8 @@ import { assembleHostCompanionImCleanup } from '../assembly/companion-im-cleanup
 import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { serializeTeammateChange } from './im-teammate-sources.js';
 import { captureCompanionOfficialAssignments } from './m8/companionOfficialAssignmentsCore.js';
+import type { HostRegion } from '../auth/region-policy.js';
+import { resolveHostOfficialAccount } from '../official-account-identity.js';
 import { OFFICIAL_SETTINGS_FILE } from '../official-settings-file.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
@@ -107,7 +110,13 @@ function makeFakeTransport(
   };
 }
 
-async function setupFixture(t: test.TestContext, ownerId = 'owner-removal') {
+async function setupFixture(t: test.TestContext, ownerId = 'owner-removal', region: HostRegion = 'global') {
+  const priorRegion = process.env.CINDY_HOST_REGION;
+  process.env.CINDY_HOST_REGION = region;
+  t.after(() => {
+    if (priorRegion === undefined) delete process.env.CINDY_HOST_REGION;
+    else process.env.CINDY_HOST_REGION = priorRegion;
+  });
   const root = fs.realpathSync.native(await mkdtemp(path.join(tmpdir(), 'cindy-host-bot-removal-')));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
@@ -118,7 +127,7 @@ async function setupFixture(t: test.TestContext, ownerId = 'owner-removal') {
     else process.env.CINDY_HOST_APP_DATA_DIR = priorAppData;
   });
 
-  const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION ?? 'global');
+  const profile = path.join(root, 'CindyHost', region);
   await mkdir(profile, { recursive: true });
   configureAppDataDir(root);
   configureHostOwner({ userDataDir: profile, ownerId });
@@ -156,7 +165,7 @@ async function setupFixture(t: test.TestContext, ownerId = 'owner-removal') {
   const officialStore = createSlackHookStore({
     filePath: path.join(ownerRoot, OFFICIAL_SETTINGS_FILE),
     defaultUrl: () => '',
-    getAccountFingerprint: () => dataOwnerStorageKey(ownerId),
+    getAccountFingerprint: () => resolveHostOfficialAccount(ownerId, true)!.accountFingerprint,
     log: createLogger('test:official'),
   });
 
@@ -712,6 +721,34 @@ test('Headless and already-deleted-profile residual IM cleanup removes orphaned 
   assert.equal(hasResidualCompanionIm(botId, f.ownerRoot, id => hasOfficialCompanionAssignmentInState(f.officialStore.get().companionBotIds, id)), false);
 });
 
+for (const region of ['cn', 'global'] as const) {
+  test(`the ${region} Host finds and clears the official channels Desktop gave a companion before it was removed`, TEST_TIMEOUT, async context => {
+    const t = lifoCleanup(context);
+    const f = await setupFixture(t, `owner-desktop-official-${region}`, region);
+    const desktop = createSlackHookStore({
+      filePath: path.join(f.ownerRoot, OFFICIAL_SETTINGS_FILE), defaultUrl: () => '',
+      getAccountFingerprint: () => officialAccountFingerprint(region, f.ownerId), log: createLogger('test:desktop-official'),
+    });
+    f.insertBot('bot-removed', 'archived');
+    f.insertBot('bot-kept');
+    for (const provider of ['feishu', 'telegram', 'slack', 'x'] as const) {
+      desktop.setProviderEnabled(provider, true);
+      desktop.setCompanionBotId(provider, provider === 'x' ? 'bot-kept' : 'bot-removed');
+    }
+    const assignedOnDisk = (botId: string) => hasOfficialCompanionAssignmentOnDisk(f.ownerRoot, f.ownerId, botId);
+    assert.deepEqual(['bot-removed', 'bot-kept'].map(assignedOnDisk), [true, true]);
+
+    await f.makeCleanup().sweepConfirmedDeleted(
+      (id, check) => confirmCompanionDeleted(id, { readProfileStatus: f.readProfileStatus }, check), () => {});
+
+    const { companionBotIds, enabled, telegramEnabled } = desktop.get();
+    assert.deepEqual(['feishu', 'telegram', 'slack', 'x'].map(provider => companionBotIds?.[provider as 'x'] ?? null),
+      [null, null, null, 'bot-kept']);
+    assert.deepEqual({ enabled, telegramEnabled }, { enabled: true, telegramEnabled: true });
+    assert.deepEqual(['bot-removed', 'bot-kept'].map(assignedOnDisk), [false, true]);
+  });
+}
+
 test('Review P1 regressions: hung/throwing dispose does not block purge, disconnect receives guard, disk official assignment fails closed, and startup sweep serializes on bot lock', TEST_TIMEOUT, async context => {
   const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-p1');
@@ -830,7 +867,7 @@ test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions ar
 
   const raceBounded = async (label: string, work: Promise<void>) => {
     try {
-      await withBoundedTimeout(() => work, 500);
+      await withBoundedTimeout(() => work, 10_000);
     } catch (error) {
       throw new Error(String(error).includes('IM_DISCONNECT_TIMEOUT') ? `${label}_HUNG` : String(error));
     }

@@ -13,6 +13,7 @@ import type {
   McpToolApprovalPolicy,
 } from '../../base-agent.js';
 import {
+  AUTO_REVIEW_RETURN_GUIDANCE,
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
   AUTO_REVIEW_UNAVAILABLE_CODE,
   getAutoReviewDelegateHardCeilingMs,
@@ -259,6 +260,13 @@ function reviewedRequest(
 
 function permissionRequests(seen: InteractionRequest[]) {
   return seen.flatMap((req) => (req.kind === 'permission' ? [req] : []));
+}
+
+async function returnTwoActions(canUseTool: Awaited<ReturnType<typeof startSession>>['canUseTool']): Promise<void> {
+  for (const name of ['returned-1', 'returned-2']) {
+    await expect(canUseTool('Bash', { command: `npm install ${name}` }, { toolUseID: name }))
+      .resolves.toMatchObject({ behavior: 'deny', message: expect.stringContaining(AUTO_REVIEW_RETURN_GUIDANCE) });
+  }
 }
 
 const SESSION_SUGGESTION = [{ type: 'addRules', destination: 'session', behavior: 'allow' }];
@@ -543,6 +551,7 @@ describe('Auto-review wiring: safe builtin tools auto-approve silently', () => {
         }
       }),
     });
+    await returnTwoActions(canUseTool);
     const pendingRead = canUseTool(
       'Read',
       { file_path: '/outside/pending.txt' },
@@ -1064,10 +1073,12 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await handle.close();
   });
 
-  it('reviewer ask → prompts once with session suggestions stripped', async () => {
+  it('reviewer ask → returns two in a row to the agent, then prompts once with session suggestions stripped', async () => {
     const { handle, canUseTool, seen } = await startSession('auto', {
       reviewVerdict: 'ask',
     });
+    await returnTwoActions(canUseTool);
+    expect(permissionRequests(seen)).toHaveLength(0);
     await canUseTool(
       'Bash',
       { command: 'npm install left-pad' },
@@ -1076,6 +1087,24 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     const reqs = permissionRequests(seen);
     expect(reqs).toHaveLength(1);
     expect(reqs[0]?.suggestions).toBeUndefined();
+    await handle.close();
+  });
+
+  it('keeps counting returns across a clarification answer', async () => {
+    const { handle, canUseTool, seen } = await startSession('auto', {
+      reviewVerdict: 'ask',
+      interactionResolver: async (req) => req.kind === 'ask_user_question'
+        ? { kind: 'ask_user_question', answers: { 'Which target?': 'staging' } }
+        : { kind: 'permission', behavior: 'allow' },
+    });
+    await returnTwoActions(canUseTool);
+    await expect(canUseTool(
+      'AskUserQuestion',
+      { questions: [{ question: 'Which target?', options: [{ label: 'staging' }, { label: 'production' }] }] },
+      { toolUseID: 'q-target' },
+    )).resolves.toMatchObject({ behavior: 'allow' });
+    await canUseTool('Bash', { command: 'npm install left-pad' }, { toolUseID: 't-after-answer' });
+    expect(permissionRequests(seen)).toHaveLength(1);
     await handle.close();
   });
 
@@ -1421,8 +1450,9 @@ describe('Auto review for progressive MCP operations', () => {
       const request = reviewedRequest(reviewAutoPermissionAction);
       expect(request.userIntent).toContain('不发送邮件');
       expect(JSON.parse((request.action as { description: string }).description)).toMatchObject({ toolName: 'mcp__cindy__ghost_call', input });
-      expect(permissionRequests(seen)).toHaveLength(verdict === 'ask' ? 1 : 0);
-      if (verdict === 'ask') expect(permissionRequests(seen)[0]?.suggestions).toBeUndefined();
+      const prompted = verdict === 'ask' && policy === 'prompt-each-time';
+      expect(permissionRequests(seen)).toHaveLength(prompted ? 1 : 0);
+      if (prompted) expect(permissionRequests(seen)[0]?.suggestions).toBeUndefined();
       await handle.close();
     }
   });

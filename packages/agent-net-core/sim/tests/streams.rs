@@ -844,6 +844,142 @@ fn a_later_stream_gets_its_lost_credit_back() {
     assert!(pair.now < lossy_until + 1_000_000, "确认恢复 {}us 后才传完", pair.now - lossy_until);
 }
 
+fn packet_has_ping(packet: &[u8]) -> bool {
+    let mut pos = 3;
+    while pos < packet.len() {
+        match packet[pos] {
+            1 => {
+                if pos + 7 > packet.len() {
+                    return false;
+                }
+                let coded = u16::from_be_bytes([packet[pos + 5], packet[pos + 6]]);
+                let len = (coded & 0x7FFF) as usize;
+                pos += 7 + len;
+            }
+            2 => {
+                if pos + 14 > packet.len() {
+                    return false;
+                }
+                let count = packet[pos + 13] as usize;
+                pos += 14 + count * 4;
+            }
+            3 => return true,
+            4 => return false,
+            5 => pos += 9,
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[test]
+fn a_later_stream_gets_its_lost_credit_back_while_a_file_transfers() {
+    let config = upgraded_config();
+    let clean = path(50_000_000, 20_000);
+    let mut pair = Pair::new(&config, clean.clone(), clean.clone(), 1);
+    let file = pair.a.open_stream(Priority::Background).unwrap();
+    let chunk = [9u8; 4096];
+    let mut file_read = 0usize;
+    while pair.now < 500_000 {
+        while pair.a.send_stream(pair.now, file, &chunk) == chunk.len() {}
+        file_read += drain(&mut pair.b, pair.now, file);
+        pair.advance();
+    }
+    assert!(file_read > 0);
+    let late = pair.a.open_stream(Priority::Normal).unwrap();
+    let total = 1 << 20;
+    let (mut written, mut read) = (0usize, 0usize);
+    let (mut cut_at, mut restored) = (None, false);
+    let file_before_late = file_read;
+    while read < total && pair.now < 10_000_000 && !pair.a.is_dead() {
+        while pair.a.send_stream(pair.now, file, &chunk) == chunk.len() {}
+        if written < total {
+            written += pair.a.send_stream(pair.now, late, &chunk[..chunk.len().min(total - written)]);
+        }
+        file_read += drain(&mut pair.b, pair.now, file);
+        let got = drain(&mut pair.b, pair.now, late);
+        read += got;
+        if cut_at.is_none() && got > 0 {
+            cut_at = Some(pair.now);
+            pair.to_a = Link::new(LinkProfile { loss: 1.0, ..clean.clone() }, 7);
+        }
+        if let Some(start) = cut_at
+            && !restored
+            && pair.now >= start + 50_000
+        {
+            pair.to_a = Link::new(clean.clone(), 7);
+            restored = true;
+        }
+        pair.advance();
+    }
+    let lossy_until = cut_at.expect("后开的流应该先收到初始段") + 50_000;
+    assert!(file_read > file_before_late + (1 << 20), "背景文件流应持续传输");
+    assert_eq!(read, total, "同时传文件时后开的流停在 {read} 字节，at {}us", pair.now);
+    assert!(pair.now < lossy_until + 2_000_000, "确认恢复 {}us 后才传完", pair.now - lossy_until);
+}
+
+#[test]
+fn credit_probes_skip_unblocked_flows_and_back_off_while_blocked() {
+    let config = upgraded_config();
+    let clean = path(50_000_000, 20_000);
+
+    let mut clean_pair = Pair::new(&config, clean.clone(), clean.clone(), 2);
+    let file = clean_pair.a.open_stream(Priority::Background).unwrap();
+    let message = clean_pair.a.open_stream(Priority::Normal).unwrap();
+    let chunk = [7u8; 4096];
+    let (mut msg_written, mut msg_read, mut clean_pings) = (0usize, 0usize, 0usize);
+    let total = 1 << 20;
+    while msg_read < total && clean_pair.now < 5_000_000 {
+        while clean_pair.a.send_stream(clean_pair.now, file, &chunk) == chunk.len() {}
+        if msg_written < total {
+            msg_written += clean_pair.a.send_stream(clean_pair.now, message, &chunk[..chunk.len().min(total - msg_written)]);
+        }
+        drain(&mut clean_pair.b, clean_pair.now, file);
+        msg_read += drain(&mut clean_pair.b, clean_pair.now, message);
+        let mut buffer = vec![0u8; config.max_packet_size];
+        while let Some(size) = clean_pair.a.poll_transmit(clean_pair.now, &mut buffer) {
+            if packet_has_ping(&buffer[..size]) {
+                clean_pings += 1;
+            }
+            let (times, count) = clean_pair.to_b.transmit(clean_pair.now, size);
+            for &at in &times[..count] {
+                clean_pair.order += 1;
+                clean_pair.packets.push(Reverse((at, clean_pair.order, true, buffer[..size].to_vec())));
+            }
+        }
+        clean_pair.advance();
+    }
+    assert_eq!(msg_read, total);
+    assert_eq!(clean_pings, 0, "没有被额度挡住时不该发探测，实发 {clean_pings} 次");
+
+    let blocked_config = Config { recv_window: 32, send_window: 64, ..wide_config() };
+    let mut blocked_pair = Pair::new(&blocked_config, clean.clone(), clean.clone(), 3);
+    let file = blocked_pair.a.open_stream(Priority::Background).unwrap();
+    let stalled = blocked_pair.a.open_stream(Priority::Normal).unwrap();
+    let mut stalled_written = 0usize;
+    let mut blocked_pings = 0usize;
+    let mut buffer = vec![0u8; blocked_config.max_packet_size];
+    while blocked_pair.now < 2_500_000 {
+        while blocked_pair.a.send_stream(blocked_pair.now, file, &chunk) == chunk.len() {}
+        if stalled_written < 512 << 10 {
+            stalled_written += blocked_pair.a.send_stream(blocked_pair.now, stalled, &chunk);
+        }
+        drain(&mut blocked_pair.b, blocked_pair.now, file);
+        while let Some(size) = blocked_pair.a.poll_transmit(blocked_pair.now, &mut buffer) {
+            if packet_has_ping(&buffer[..size]) {
+                blocked_pings += 1;
+            }
+            let (times, count) = blocked_pair.to_b.transmit(blocked_pair.now, size);
+            for &at in &times[..count] {
+                blocked_pair.order += 1;
+                blocked_pair.packets.push(Reverse((at, blocked_pair.order, true, buffer[..size].to_vec())));
+            }
+        }
+        blocked_pair.advance();
+    }
+    assert!(blocked_pings >= 2 && blocked_pings <= 8, "持续被挡住时探测应按退避间隔发送，实发 {blocked_pings} 次");
+}
+
 #[test]
 fn a_lone_stream_does_not_repeat_its_header() {
     let config = wide_config();

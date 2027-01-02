@@ -265,6 +265,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         const sent = await service.sendMessage({
           ...rest,
+          ...(callerSessionId ? { callerSessionId } : {}),
           ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
@@ -285,6 +286,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         return service.replyThread({
           ...rest,
+          ...(callerSessionId ? { callerSessionId } : {}),
           ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),

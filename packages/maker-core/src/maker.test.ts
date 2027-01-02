@@ -5418,7 +5418,9 @@ describe('ordinary task on-demand checkout', () => {
     initial.setEffort = vi.fn(async () => {});
     next.setExtraDirs = vi.fn(async () => {});
     next.setWritableDirs = vi.fn(async () => {});
-    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate, activated: false, isOwnerTurn: vi.fn(() => true) };
+    const release = vi.fn();
+    const acquireCheckoutLock = vi.fn(async (_signal: AbortSignal) => release);
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate, activated: false, isOwnerTurn: vi.fn(() => true), acquireCheckoutLock };
     const query = { requested: false, snapshot, invoke: vi.fn() };
     const start = vi.fn(async (opts: CreateSessionOptions) => opts.readOnlyTools ? initial : next);
     const storage = createStorage();
@@ -5443,7 +5445,7 @@ describe('ordinary task on-demand checkout', () => {
     const open = () => maker.createSession({
       id: 'snapshot', agentKind, workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
     });
-    return { storage, open, initial, next, query, read, write, start, maker };
+    return { storage, open, initial, next, query, read, write, start, maker, release };
   }
 
   const search = { operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}' };
@@ -5722,9 +5724,32 @@ describe('ordinary task on-demand checkout', () => {
         await vi.waitFor(() => expect(events.some(event => event.type === (reason === 'failed' ? 'error' : 'done'))).toBe(true));
         expect(activate).toHaveBeenCalledTimes(reason === 'failed' ? 1 : 0);
       }
+      await vi.waitFor(() => expect(f.release).toHaveBeenCalledTimes(reason === 'cancelled' ? 0 : 1));
       expect(f.next.send).not.toHaveBeenCalled();
       expect(f.start).toHaveBeenCalledOnce();
     } finally { gate.resolve(); await f.maker.shutdown(); }
+  });
+
+  it('keeps the read-only engine when stopped while waiting for the checkout lock', async () => {
+    const f = fixture();
+    f.initial.abort = vi.fn(async () => {});
+    const lock = createDeferred<typeof f.release>();
+    const acquire = f.query.snapshot.acquireCheckoutLock.mockReturnValueOnce(lock.promise);
+    const session = await f.open();
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+      await session.abort();
+      expect(acquire.mock.calls[0][0].aborted).toBe(true);
+      lock.resolve(f.release);
+      await vi.waitFor(() => expect(f.release).toHaveBeenCalledOnce());
+      expect(f.initial.abort).not.toHaveBeenCalled();
+      expect(f.initial.close).not.toHaveBeenCalled();
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+      expect(f.next.send).not.toHaveBeenCalled();
+    } finally { lock.resolve(f.release); await f.maker.shutdown(); }
   });
 
   it('runs onBeforeStart on checkout activation and applies beforeTurn project directories before first continuation send', async () => {
@@ -5901,6 +5926,9 @@ describe('ordinary task on-demand checkout', () => {
   it('reports turn running and pending host operation throughout checkout continuation wait and closes cleanly', async () => {
     const activateGate = createDeferred();
     const f = fixture(vi.fn(async () => { await activateGate.promise; }));
+    const lock = createDeferred<typeof f.release>();
+    f.query.snapshot.acquireCheckoutLock.mockReturnValueOnce(lock.promise);
+    f.initial.setExtraDirs = vi.fn(async () => {});
     const session = await f.open();
     const statusObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
     const doneObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
@@ -5945,17 +5973,25 @@ describe('ordinary task on-demand checkout', () => {
         hostPending: true,
         continuationId: statusObservations[0].continuationId,
       });
+      await vi.waitFor(() => expect(f.query.snapshot.acquireCheckoutLock).toHaveBeenCalledOnce());
+      expect(f.initial.close).not.toHaveBeenCalled();
+      await session.setExtraDirs(['/reference']);
+      lock.resolve(f.release);
       await vi.waitFor(() => expect(f.query.snapshot.activate).toHaveBeenCalledOnce());
+      expect(f.release).not.toHaveBeenCalled();
       expect(session.isTurnRunning()).toBe(true);
       expect(session.hasPendingHostOperation()).toBe(true);
 
       activateGate.resolve();
       await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(f.start.mock.calls[1][0].extraDirs).toEqual(['/reference']);
+      expect(f.release).toHaveBeenCalledOnce();
       f.write.push({ type: 'done', data: {} });
       await vi.waitFor(() => expect(settled).toBe(true));
       expect(session.isTurnRunning()).toBe(false);
       expect(session.hasPendingHostOperation()).toBe(false);
     } finally {
+      lock.resolve(f.release);
       activateGate.resolve();
       await f.maker.shutdown();
     }

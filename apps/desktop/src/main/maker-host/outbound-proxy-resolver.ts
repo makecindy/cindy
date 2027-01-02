@@ -15,6 +15,7 @@ export {
 const desktopOutboundProxyResolver = createOutboundProxyResolver({
   isAppReady: () => app.isReady(),
   getProxySession: () => session.defaultSession,
+  systemProxyFailureDetail: () => undefined,
 });
 
 export const resolveDesktopOutboundProxy: OutboundProxyResolver =
