@@ -27,7 +27,7 @@ import { createProviderShareMemberPurger } from './providerShareMemberPurgeCore.
 export { createProviderShareMemberPurger } from './providerShareMemberPurgeCore.js';
 import { randomUUID } from 'node:crypto';
 
-import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, REMOTE_AGENT_KINDS, REMOTE_AGENT_PLUGIN_ENGINE_KIND, type RemoteAgentCaps, type RemoteAgentRequest } from '@cindy/device-link';
+import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, REMOTE_AGENT_KINDS, REMOTE_AGENT_PLUGIN_ENGINE_KIND, type RemoteAgentCaps, type RemoteAgentKind, type RemoteAgentRequest } from '@cindy/device-link';
 import {
   isPluginEngineModelTurnedOff,
   isPluginEngineOfferedRemotely,
@@ -73,7 +73,7 @@ import { readStandaloneCodexReserveHold } from '../../subscription-accounts/stan
 import { UNKNOWN_RESERVE_HOLD_PERCENT } from '../../device-link/providerShareReserveCore.js';
 import { readHostProviderShareReserve, requireDesktopHostedReservePercent, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
-import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
+import { canSwitchRelayMemberAccount, subscriptionProviderForMember } from './relayMemberAccountProbe.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
 import { remoteAgentPollerFor } from '../controller/service';
 import { RemoteAgentRunClient, type RemoteAgentInvoke } from '../controller/runClient.js';
@@ -2017,21 +2017,24 @@ export function installRemoteAgentHost(options: {
             && member.agentDeviceId === target.executorDeviceId).map((member) => member.key) ?? [];
           const exclude = new Set(matchedKeys.length > 0 ? matchedKeys : [target.memberKey]);
           let canChangeAccount = false;
-          if (target.kind === 'live' && liveDirectTargetAllowed(target.route)
-            && (target.providerId === 'openai' || target.providerId === 'anthropic')) {
+          const subscriptionProvider = target.kind === 'live' && liveDirectTargetAllowed(target.route)
+            ? subscriptionProviderForMember(target.providerId, target.agentKind as RemoteAgentKind)
+            : null;
+          if (subscriptionProvider) {
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
               const reply = await Promise.race([
                 remoteBackgroundInvoke(target.executorDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
-                  action: 'session', providerId: target.providerId,
+                  action: 'session', providerId: subscriptionProvider,
                    routeProviderId: target.providerId,
                    sessionId: hostSessionIdFor(controller, request.sessionId), model: target.model,
                 }]),
                 new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 2000); }),
               ]);
-              const view = reply?.ok ? parseSubscriptionSessionAccountView(reply.result, target.providerId) : null;
+              const view = reply?.ok ? parseSubscriptionSessionAccountView(reply.result, subscriptionProvider) : null;
               canChangeAccount = view?.state === 'bound'
-                ? (view.account.blocked === true || view.account.paused === true)
+                ? (!view.routeProviderId || view.routeProviderId === target.providerId)
+                  && (view.account.blocked === true || view.account.paused === true)
                   && view.account.switchAvailable === true
                   && (!view.replacementProviderId || view.replacementProviderId === target.providerId)
                 : view?.state === 'unavailable' && view.routeProviderId === target.providerId

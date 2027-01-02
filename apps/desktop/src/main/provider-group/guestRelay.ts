@@ -44,25 +44,27 @@ export async function planGroupReplacement(
 ): Promise<GroupRelayPlan | null> {
   if (!relay || !isCurrent()) return null;
   const reshareKey = reshareKeyForGuest(controller);
-  const keepIfCurrent = (candidate: GroupRelayPlan | null, matches = true): boolean => {
+  const sourceCurrent = (member: GroupRelayMember) => relay.isSwitchMemberCurrent?.(input.providerId, member, reshareKey) === true;
+  const keepIfCurrent = (candidate: GroupRelayPlan | null, source?: GroupRelayMember): boolean => {
     let keep = false;
     try {
-      keep = matches && isCurrent();
+      keep = isCurrent() && (!source || (candidate?.kind === 'member'
+        && sameRelayMember(candidate, source) && sourceCurrent(source)));
       return keep;
     } finally {
       if (!keep && (candidate?.kind === 'member' || candidate?.kind === 'local')) candidate.load?.release();
     }
   };
-  if (sameDevice) {
+  if (sameDevice && sourceCurrent(sameDevice.member)) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const available = await Promise.race([
       sameDevice.canSwitchAccount().catch(() => false),
       new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 2_000); }),
     ]).finally(() => clearTimeout(timer));
     if (!isCurrent()) return null;
-    if (available) {
+    if (available && sourceCurrent(sameDevice.member)) {
       const candidate = await relay.plan({ ...input, exclude: new Set(), onlyMember: sameDevice.member.memberKey, reshareKey }).catch(() => null);
-      if (keepIfCurrent(candidate, candidate?.kind === 'member' && sameRelayMember(candidate, sameDevice.member))) return candidate;
+      if (keepIfCurrent(candidate, sameDevice.member)) return candidate;
     }
   }
   if (!isCurrent() || beforeOtherMembers?.() === false) return null;
