@@ -988,6 +988,7 @@ interface ActiveTurn {
   carriedToolCallIds?: Set<string>;
   startedToolCallIds?: Set<string>;
   usageReceipts: AcpPromptUsageReceipt[];
+  promptCount: number;
   usage?: AcpTurnUsage;
   thoughtTokens?: number;
   allPromptsReportedThought: boolean;
@@ -2225,6 +2226,7 @@ export class AcpSession {
       const turn: ActiveTurn = {
         token: this.turnSeq + 1,
         usageReceipts: [],
+        promptCount: 0,
         allPromptsReportedThought: true,
         permissionTurnId: null,
         contextSelection: this.reportedSelection,
@@ -2831,6 +2833,7 @@ export class AcpSession {
     const turn: ActiveTurn = {
       token: ++this.turnSeq,
       usageReceipts: [],
+      promptCount: 0,
       allPromptsReportedThought: true,
       permissionTurnId: this.initializeResult.permissionGate ? randomUUID() : null,
       contextSelection: this.reportedSelection,
@@ -3038,6 +3041,7 @@ export class AcpSession {
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
+    turn.promptCount++;
     turn.contextSnapshot = undefined;
     delete turn.startedToolCallIds;
     this.translator.beginPrompt(this.providerId, Array.isArray(params.prompt) ? params.prompt : []);
@@ -3182,6 +3186,7 @@ export class AcpSession {
         ? first.usagePrice && { usagePrice: first.usagePrice }
         : {}),
       usageParts: turn.usageReceipts,
+      ...(!turn.compaction && { usageComplete: turn.usageReceipts.length === turn.promptCount }),
     } : undefined;
     if (turn.compaction) {
       this.backgroundPermission = null;
