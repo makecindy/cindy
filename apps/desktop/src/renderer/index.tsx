@@ -1,6 +1,7 @@
 import { i18nReady } from './i18n';
 
 const urlParams = new URLSearchParams(window.location.search);
+const isCatMini = urlParams.get('catMini') === '1';
 const view = urlParams.get('view');
 const isVoiceInputOverlayView =
   view === 'voice-input-overlay' || view === 'voice-input-dictionary-toast';
@@ -16,7 +17,7 @@ const isRegionScreenshotPin = urlParams.get('regionScreenshotPin') === '1';
 const isQuotaTray = urlParams.get('quotaTray') === '1';
 
 void i18nReady
-  .then(() =>
+  .then(isCatMini ? () => import('./cat-mini-entry') : () =>
     isVoiceInputOverlayView
       ? import('./voice-input-overlay-entry')
       : isCloudLoginWindow

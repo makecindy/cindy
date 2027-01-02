@@ -1,4 +1,5 @@
 import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
+import { useMiniRowStatus } from './miniRowStatus';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -541,6 +542,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     hasQueuedInput,
     isSessionAutoContinueWaiting(session),
   );
+  useMiniRowStatus(session.id, session.deviceLinkDeviceId, rightStatusKind);
   const showRightStatus = rightStatusKind !== 'time';
   const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);

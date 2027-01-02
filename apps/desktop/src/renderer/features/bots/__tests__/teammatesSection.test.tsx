@@ -155,6 +155,7 @@ import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/featur
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { commitRemoteBotDmThreadSession } from '../remoteBotDmThreads';
 import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
+import { miniHeaderCat } from '@/features/cc-agent/sidebar/miniRowStatus';
 
 interface BotFixture {
   id: string;
@@ -286,6 +287,7 @@ it('starts a task-style window drag from the companion name', async () => {
 
 afterEach(() => {
   cleanup();
+  clearRemoteSessionActivity();
   sessionsStore.reset();
   railPanelStore.closeAll();
   vi.useRealTimers();
@@ -422,6 +424,91 @@ describe('one Cindy entry across devices', () => {
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
   });
 
+  it.each(['local', 'remote'] as const)('offers desktop handoff only for a %s black cat with a chat', async owner => {
+    Object.assign(window.electronAPI, { catMiniSwitch: vi.fn(async () => false) });
+    const project = (avatar: string) => {
+      const profile = { id: 'mate', name: 'Mate', avatar };
+      if (owner === 'local') mocks.profiles = [{ ...bot(profile), avatar }];
+      else mocks.remoteBots = [remote('desk', 'Desk', profile)];
+    };
+    project('🧭');
+    const view = await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('Mate'));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    expect(screen.queryByTestId('bot-menu-desktop-cat')).toBeNull();
+    fireEvent.keyDown(open, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    project(LIVE_BLACK_CAT_AVATAR);
+    view.rerender(<TeammatesSection />);
+    const key = owner === 'local' ? [null, 'mate-chat'] : ['desk', 'desk-chat'];
+    expect(view.container.querySelector('[data-mini-cat-key]')?.getAttribute('data-mini-cat-key')).toBe(JSON.stringify(key));
+    fireEvent.contextMenu(screen.getByText('Mate'));
+    expect(await screen.findByTestId('bot-menu-desktop-cat')).toBeTruthy();
+  });
+
+  it.each(['local', 'remote', 'multi-device'] as const)('hands the desktop cat an idle %s partner while only a task it created is running', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const rowKey = owner === 'multi-device' ? 'cindy-devices' : owner === 'local' ? 'local:mate' : 'desk:mate';
+    if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR }];
+    if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, name: 'Mate', avatar: LIVE_BLACK_CAT_AVATAR })];
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set([child.id]), new Map(), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([[rowKey, summary]]));
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      const { container } = await renderSidebar();
+      const keys = [...container.querySelectorAll('[data-mini-cat-key]')].map(node => node.getAttribute('data-mini-cat-key')!);
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.map(key => miniHeaderCat(key))).toEqual(keys.map(() => 'idle'));
+    } finally {
+      tasks.mockRestore();
+      visible.mockRestore();
+    }
+  });
+
+  it('updates the desktop cat from its own remote session while the roster is unchanged', async () => {
+    mocks.remoteBots = [remote('desk', 'Desk', { id: 'mate', avatar: LIVE_BLACK_CAT_AVATAR })];
+    const view = await renderSidebar();
+    const key = JSON.stringify(['desk', 'desk-chat']);
+    const push = (device: string, phase: string, workingPhase?: string) => act(() => {
+      applyRemoteSessionActivity(device, { sessionId: 'desk-chat', phase, workingPhase, attention: true });
+    });
+    push('other', 'running', 'thinking');
+    expect(miniHeaderCat(key)).toBe('idle');
+    push('desk', 'running', 'saving-file');
+    expect(miniHeaderCat(key)).toBe('working');
+    push('desk', 'needs-interaction');
+    expect(miniHeaderCat(key)).toBe('awaiting');
+    push('desk', 'error');
+    expect(miniHeaderCat(key)).toBe('error');
+    push('desk', 'completed', 'thinking');
+    expect(miniHeaderCat(key)).toBe('done');
+    act(() => applyRemoteSessionActivity('desk', { sessionId: 'desk-chat', phase: 'completed', attention: false }));
+    expect(miniHeaderCat(key)).toBe('idle');
+    view.unmount();
+    expect(miniHeaderCat(key)).toBeUndefined();
+  });
+
+  it.each([
+    ['canonical', 'archived'], ['canonical', 'deleted'],
+    ['delegation', 'archived'], ['delegation', 'deleted'],
+  ] as const)('stops publishing a running %s session to the desktop cat once it is %s', async (role, status) => {
+    const mate = { ...bot({ id: 'mate', name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR };
+    const id = role === 'canonical' ? 'mate-chat' : 'work';
+    const project = (state: string) => {
+      const sessions = role === 'canonical' ? [] : mate.sessions;
+      mocks.profiles = [{ ...mate, sessions: [...sessions, { id, role, status: state }] }];
+    };
+    mocks.islandActivity.set(id, { sessionId: id, phase: 'running' });
+    project('active');
+    const view = await renderSidebar();
+    const key = JSON.stringify([null, 'mate-chat']);
+    expect(miniHeaderCat(key)).toBe('thinking');
+    project(status);
+    view.rerender(<TeammatesSection />);
+    expect(miniHeaderCat(key)).toBe('idle');
+  });
+
   it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {
     const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
     const project = (hasPendingChoice: boolean) => {
@@ -469,6 +556,30 @@ describe('one Cindy entry across devices', () => {
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByRole('button', childButton)).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId('bot-nested-task-row')).toBeNull());
+    } finally {
+      tasks.mockRestore();
+      visible.mockRestore();
+    }
+  });
+
+  it.each(['local', 'remote', 'multi-device'] as const)('keeps an idle %s cat out of thinking while only a task it created is running', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const rowKey = owner === 'multi-device' ? 'cindy-devices' : owner === 'local' ? 'local:mate' : 'desk:mate';
+    if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR }];
+    if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, avatar: LIVE_BLACK_CAT_AVATAR })];
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set([child.id]), new Map(), new Map());
+    expect(summary.workingCount).toBe(1);
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([[rowKey, summary]]));
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      const { container } = await renderSidebar();
+      expect(screen.getByTestId('bot-nested-toggle')).toBeTruthy();
+      const cats = [...container.querySelectorAll('[data-companion-live-cat]')].map(node => node.getAttribute('data-companion-live-cat'));
+      expect(cats.length).toBeGreaterThan(0);
+      expect(cats).not.toContain('thinking');
+      expect(cats.every(state => state === 'idle')).toBe(true);
     } finally {
       tasks.mockRestore();
       visible.mockRestore();

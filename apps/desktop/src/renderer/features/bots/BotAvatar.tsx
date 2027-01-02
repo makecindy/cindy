@@ -1,6 +1,6 @@
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import { rewriteToRemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import cindyPresetAvatar from '@/assets/bot-presets/cindy.png';
 import dashPresetAvatar from '../../../../resources/legacy-teammate-avatars/dash.png';
@@ -23,8 +23,11 @@ import type { CompanionAvatarActivity } from './animated-avatar/companionAvatarS
 import { useCompanionPortraitArt } from './animated-avatar/companionPortraitArt';
 import { useCompanionPortraitIndex } from './animated-avatar/companionPortraitIdentity';
 
-import type { CompanionCatState } from './companionCatState';
+import { getRemoteSessionLifecycle, subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
 import { useReportSidebarCompanionVisibility } from './companionSidebarVisibility';
+import { miniKey, useMiniHeaderCat } from '../cc-agent/sidebar/miniRowStatus';
+import { useDesktopCatAway } from './desktopCatHome';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { CindyCatSdfPet, CindyCatStaticSvg } from '@/features/cc-agent/CindyCatSdfPet';
 
@@ -94,6 +97,7 @@ const LIVE_CAT_SIZE_PX: Record<BotAvatarSize, number> = {
 };
 
 export interface BotAvatarProps {
+  miniSessionId?: string | null;
   bot: { avatarUrl?: string | null; deviceId?: string; name: string; avatar?: string | null; avatarColor?: string | null };
   size?: BotAvatarSize;
   className?: string;
@@ -108,22 +112,44 @@ export function BotAvatar(props: BotAvatarProps) {
   return isLiveBlackCatAvatar(props.bot.avatar) ? <CatAvatar {...props} /> : <ProfileAvatar {...props} />;
 }
 
-function CatAvatar({ size = 'md', className, liveState, interactive, livePriority, sidebarPresenceKey }: BotAvatarProps) {
+const noSubscription = () => () => {};
+
+function CatAvatar({ bot, miniSessionId, size = 'md', className, liveState: snapshot, interactive, livePriority, sidebarPresenceKey }: BotAvatarProps) {
+  const device = bot.deviceId;
+  const liveState = useSyncExternalStore(
+    device && miniSessionId && snapshot ? subscribeRemoteSessionActivity : noSubscription,
+    () => {
+      if (!device || !miniSessionId || !snapshot || snapshot === 'offline' || snapshot === 'voice') return snapshot;
+      const activity = getRemoteSessionLifecycle(miniSessionId, device);
+      if (!activity) return snapshot;
+      return resolveCompanionCatState({
+        activity,
+        status: snapshot === 'error' || snapshot === 'unread' ? snapshot : undefined,
+        hasPendingChoice: snapshot === 'awaiting',
+        typingActive: snapshot === 'listening',
+      });
+    },
+  );
+  const key = liveState && miniSessionId ? miniKey(miniSessionId, bot.deviceId) : null;
+  useMiniHeaderCat(miniSessionId, bot.deviceId, liveState ?? 'idle', bot.name);
+  const away = useDesktopCatAway(key);
   const rootRef = useRef<HTMLSpanElement>(null);
   const isDark = useIsDarkMode();
   const visible = useReportSidebarCompanionVisibility(liveState ? sidebarPresenceKey : undefined, rootRef);
   return (
     <span
       ref={rootRef}
+      data-mini-cat-key={key ?? undefined}
+      data-on-desktop={away || undefined}
       aria-hidden={liveState && interactive ? undefined : true}
       data-companion-live-cat={visible ? liveState : undefined}
       data-companion-static-cat={liveState ? undefined : 'true'}
       data-companion-cat-interactive={liveState && interactive ? 'true' : undefined}
       draggable={false}
       className={cn('inline-flex shrink-0 select-none items-center justify-center overflow-visible leading-none', SIZE_CLASSES[size], className)}
-      style={(size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : undefined}
+      style={{ ...((size === 'row' || size === 'strip') && {width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size]}), visibility: away ? 'hidden' : undefined }}
     >
-      {liveState && visible ? (
+      {liveState && visible && !away ? (
         <CindyCatSdfPet companionState={liveState} size={LIVE_CAT_SIZE_PX[size]} interactive={interactive} priority={livePriority} />
       ) : (
         <CindyCatStaticSvg size={LIVE_CAT_SIZE_PX[size]} isDark={isDark} />

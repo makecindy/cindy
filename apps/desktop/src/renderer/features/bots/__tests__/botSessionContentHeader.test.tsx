@@ -663,6 +663,39 @@ describe('BotSessionContentHeader', () => {
     resetSidebarCompanionVisibilityForTest();
   });
 
+  it('isolates the remote black cat from local and other-device activity with the same session id', () => {
+    const target = { ...remoteCindy, avatar: LIVE_BLACK_CAT_AVATAR };
+    setRemote([target]);
+    setActivity(target.sessionId, islandActivity(target.sessionId, 'running'));
+    const view = render(<BotSessionContentHeader bot={target} />);
+    const state = () => screen.getByTestId('bot-avatar').dataset.state;
+    expect(state()).toBe('idle');
+    const generation = { phase: 'saving-file' as const, startedAt: 1 };
+    setRemote([{ ...target, deviceId: 'other', generation }, { ...target, sessionId: 'old-chat', generation }]);
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(state()).toBe('idle');
+    setRemote([{ ...target, generation }]);
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(state()).toBe('working');
+    setRemote([target]);
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(state()).toBe('idle');
+  });
+
+  it('drops the previous working phase when the black cat finishes its turn', () => {
+    const target = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR, sessionId: 'main' };
+    deviceData.local = [{ ...localCindy, ...target, canonicalSessionId: 'main' }];
+    setActivity('main', islandActivity('main', 'running'));
+    render(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('thinking');
+    setActivity('main', islandActivity('main', 'completed'));
+    emitActivity();
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('done');
+    deviceData.activity = new Map();
+    emitActivity();
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
+  });
+
   it.each([false, true])('hands an unanswered canonical choice to the header after completion (remote=%s)', remote => {
     const target = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR, sessionId: 'main', deviceId: remote ? 'desk' : undefined };
     const project = (hasPendingChoice: boolean) => {

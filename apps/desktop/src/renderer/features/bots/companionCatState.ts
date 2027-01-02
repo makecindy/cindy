@@ -1,19 +1,23 @@
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { WorkingPhase } from '../../../shared/workingStatus';
+import type { BotSessionProjection } from './botStore';
 
-export type CompanionCatState =
-  | 'idle'
-  | 'listening'
-  | 'thinking'
-  | 'replying'
-  | 'voice'
-  | 'searching'
-  | 'working'
-  | 'awaiting'
-  | 'error'
-  | 'done'
-  | 'unread'
-  | 'offline';
+import type { CompanionCatState } from '../../../shared/catMini';
+export type { CompanionCatState } from '../../../shared/catMini';
+
+export function activeCatActivities<T>(
+  activities: ReadonlyMap<string, T>,
+  sessions: readonly BotSessionProjection[],
+): ReadonlyMap<string, T> {
+  let filtered: Map<string, T> | undefined;
+  for (const session of sessions) {
+    if (session.status !== 'archived' && session.status !== 'deleted' && !session.threadLinkArchived) continue;
+    if (!activities.has(session.id)) continue;
+    filtered ??= new Map(activities);
+    filtered.delete(session.id);
+  }
+  return filtered ?? activities;
+}
 
 const SEARCHING_PHASES: ReadonlySet<WorkingPhase> = new Set([
   'searching',
@@ -73,7 +77,7 @@ export function resolveCompanionCatState({
   if (status === 'error' || activity?.phase === 'error') return 'error';
 
   const effectiveWorking = (workingPhase ?? activity?.workingPhase ?? null) as WorkingPhase | null;
-  if (status === 'running' || activity?.phase === 'running' || effectiveWorking) {
+  if (status === 'running' || activity?.phase === 'running' || (!activity?.phase && effectiveWorking)) {
     if (effectiveWorking === 'replying') return 'replying';
     if (effectiveWorking && SEARCHING_PHASES.has(effectiveWorking)) return 'searching';
     if (effectiveWorking && WORKING_PHASES.has(effectiveWorking)) return 'working';

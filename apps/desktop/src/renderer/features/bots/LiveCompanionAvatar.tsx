@@ -16,7 +16,7 @@ import { useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { remoteBotUnread } from './remoteBotRoster';
-import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
+import { activeCatActivities, resolveCompanionCatState, type CompanionCatState } from './companionCatState';
 import { companionCatTaskStatus } from './companionCatTaskStatus';
 import {
   isCompanionTypingActive,
@@ -57,7 +57,7 @@ const readDataOwnerId = () => getDataOwnerGeneration()?.dataOwnerId ?? null;
 function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
   const dataOwnerId = useSyncExternalStore(subscribeDataOwner, readDataOwnerId);
   const taskDoneAckByKey = usePartnerTaskDoneAckMap(dataOwnerId);
-  const islandActivity = useAgentIslandActivityMap();
+  const localActivities = useAgentIslandActivityMap();
   const voiceActiveIds = useCompanionVoiceActiveIds();
   const typingActiveIds = useCompanionTypingActiveIds();
   const localBots = useBotProfiles();
@@ -90,30 +90,27 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
   const nestedSummary = nestedTasksByPartner.get(bot.id);
 
   if (bot.deviceId) {
-    const directActivity = sessionId ? islandActivity.get(sessionId) : undefined;
-    const unread = remote ? remoteBotUnread(remote).unread : false;
-    const status = remote
-      ? resolveTeammateStatus({
-          unread,
-          online: remote.connectionKnown === false ? null : remote.online,
-          working: !!remote.generation,
-          failed: remote.needsAttention,
-          activities: [remote.teammateActivity],
-        })
-      : undefined;
-    const online = remote ? remote.online : true;
+    const snapshot = remote?.sessionId === sessionId ? remote : undefined;
+    const status = resolveTeammateStatus({
+      unread: snapshot ? remoteBotUnread(snapshot).unread : false,
+      online: remote?.connectionKnown === false ? null : remote?.online,
+      working: !!snapshot?.generation,
+      failed: snapshot?.needsAttention,
+      activities: [snapshot?.teammateActivity],
+    });
     return resolveCompanionCatState({
-      hasPendingChoice: remote?.hasPendingChoice,
-      status: companionCatTaskStatus(status ?? 'idle', nestedSummary, { taskDoneAck }),
-      activity: directActivity ?? remote?.teammateActivity,
-      workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
-      online,
+      hasPendingChoice: snapshot?.hasPendingChoice,
+      status: companionCatTaskStatus(status, nestedSummary, { taskDoneAck }),
+      activity: snapshot?.teammateActivity,
+      workingPhase: snapshot?.generation?.phase,
+      online: remote?.online,
       voiceActive: isCompanionVoiceActive(voiceActiveIds, sessionId, bot.id),
       typingActive: isCompanionTypingActive(typingActiveIds, sessionId),
     });
   }
 
   const sessions = localBot && Array.isArray(localBot.sessions) ? localBot.sessions : [];
+  const islandActivity = activeCatActivities(localActivities, sessions);
   const unread = (unreadByBotId[bot.id] ?? 0) + botTopicUnreadCount({ sessions }) > 0;
   const canonicalActivity = sessionId ? islandActivity.get(sessionId) : undefined;
   const status = localBot
@@ -145,5 +142,5 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
 
 export function LiveCompanionAvatar({ bot, size }: { bot: BotChatIdentity; size: BotAvatarSize }) {
   const state = useCompanionLiveCatState(bot);
-  return <BotAvatar bot={bot} size={size} liveState={state} livePriority="high" interactive />;
+  return <BotAvatar miniSessionId={bot.sessionId} bot={bot} size={size} liveState={state} livePriority="high" interactive />;
 }
