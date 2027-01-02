@@ -1,4 +1,7 @@
-import { cleanupDraftStagedFile } from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
+import {
+  cleanupDraftStagedFile,
+  copyDraftStagedFile,
+} from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -17,6 +20,7 @@ import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import {
   createComposerDraftStore,
+  sanitizeDraftAttachmentSegment,
   type ComposerDraftMutationContext,
 } from '../../../desktop/src/main/maker-host/composerDraftsCore.js';
 import { activeDataOwnerId, hasCommittedOwner, isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
@@ -58,13 +62,6 @@ export async function drainHostComposerDrafts(): Promise<void> {
 
 let attachmentDownloader: HostDraftAttachmentDownloader | null = null;
 
-function sanitizeFileSegment(name: string): string {
-  const base = path.basename(name).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const trimmed = base.replace(/^\.+/, '');
-  return (trimmed || 'attachment').slice(0, 120);
-}
-
-
 export function configureHostComposerDraftAttachmentDownloader(
   downloader: HostDraftAttachmentDownloader | null,
 ): void {
@@ -85,7 +82,7 @@ const store = createComposerDraftStore({
   hasDataOwner: hasCommittedOwner,
   isBoundaryPending: isOwnerBoundaryPending,
   isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
-  materializeAttachment: async ({ attachment, assertScopeCurrent }) => {
+  materializeAttachment: async ({ attachment, assertScopeCurrent, ensureOwnerDirectory }) => {
     const downloader = attachmentDownloader;
     if (!downloader) {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Host remote attachment download is not configured');
@@ -95,10 +92,11 @@ const store = createComposerDraftStore({
       throwIpcError('INVALID_PARAMS', 'Invalid remote attachment reference');
     }
     assertScopeCurrent();
-    const capturedDraftsDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
+    const capturedOwnerDir = path.dirname(ownerScopedPath('composer-drafts.json'));
+    const capturedProfileRoot = profileRoot();
     const capturedDb = attachment.category === 'image' ? getDbClient().drizzle : undefined;
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-draft-attach-'));
-    const safeName = sanitizeFileSegment(parsed.originalName ?? attachment.name);
+    const safeName = sanitizeDraftAttachmentSegment(parsed.originalName ?? attachment.name);
     const tmpFile = path.join(tmpDir, safeName);
     try {
       const integrity =
@@ -113,7 +111,7 @@ const store = createComposerDraftStore({
         assertScopeCurrent();
         const mimeType = parsed.mimeType ?? attachment.mimeType ?? 'image/png';
         const ingested = await hostChatAttachments.ingestChatImageBuffer(
-          { buffer, mimeType },
+          { buffer, mimeType, assertStillValid: assertScopeCurrent },
           capturedDb,
         );
         return {
@@ -125,19 +123,17 @@ const store = createComposerDraftStore({
           originalName: parsed.originalName ?? attachment.originalName,
         };
       }
-      await fs.mkdir(capturedDraftsDir, { recursive: true, mode: 0o700 });
-      assertScopeCurrent();
-      const destPath = path.join(capturedDraftsDir, `${randomUUID()}-${safeName}`);
-      await fs.copyFile(tmpFile, destPath);
-      try {
-        assertScopeCurrent();
-      } catch (err) {
-        await fs.unlink(destPath).catch(() => undefined);
-        throw err;
-      }
-      await fs.chmod(destPath, 0o600).catch(() => undefined);
+      await ensureOwnerDirectory?.();
+      const staged = await copyDraftStagedFile({
+        sourceFile: tmpFile,
+        ownerDirectory: capturedOwnerDir,
+        profileRoot: capturedProfileRoot,
+        fileName: `${randomUUID()}-${safeName}`,
+        assertScopeCurrent,
+      });
       return {
-        stagedPath: destPath,
+        stagedPath: staged.stagedPath,
+        stagedIdentity: staged.stagedIdentity,
         mimeType: parsed.mimeType ?? attachment.mimeType,
         size: stat.size,
         ext: path.extname(safeName).toLowerCase() || attachment.ext,
@@ -148,8 +144,12 @@ const store = createComposerDraftStore({
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
   },
-  cleanupMaterializedAttachment: async (attachment) => {
-    cleanupDraftStagedFile(attachment.stagedPath, path.dirname(ownerScopedPath('composer-drafts.json')));
+  cleanupMaterializedAttachment: async (attachment, context) => {
+    cleanupDraftStagedFile(
+      attachment.stagedPath,
+      context?.ownerDirectory ?? path.dirname(ownerScopedPath('composer-drafts.json')),
+      context,
+    );
   },
   log: createLogger('host-composer-drafts'),
   onChanged: (event, ownerScope) => {

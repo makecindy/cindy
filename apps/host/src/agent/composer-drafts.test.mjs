@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -284,4 +285,122 @@ test('Host IPC contract validation keeps cacheUrlShared and stagedPathShared on 
   assert.equal(draft.attachments[0].cacheUrlShared, true);
   assert.equal(draft.attachments[0].stagedPathShared, true);
   assert.deepEqual(mismatches, []);
+});
+
+test('Host remote draft attachment staging sanitizes Windows-unsafe names and reclaims orphans on owner switch', async (t) => {
+  fs.mkdirSync(profile, { recursive: true });
+  resetHostComposerDraftsCacheForTest();
+  configureHostOwner({ userDataDir: profile, ownerId: 'composer-drafts-win-owner-a' });
+  configureHostComposerDraftWrites(() => () => {});
+  t.after(() => {
+    resetHostComposerDraftsCacheForTest();
+    configureHostOwner({ userDataDir: profile, ownerId: 'composer-drafts-host-test' });
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  configureHostComposerDraftAttachmentDownloader(async (_ossKey, dest) => {
+    await fs.promises.writeFile(dest, 'win-safe payload', 'utf8');
+  });
+
+  const cases = [
+    { id: 'trail-dot', originalName: 'report.pdf.', expectedExt: '.pdf' },
+    { id: 'long-ext', originalName: `${'a'.repeat(119)}.pdf`, expectedExt: '.pdf' },
+    { id: 'reserved-win', originalName: 'CON.pdf', expectedExt: '.pdf' },
+    { id: 'win-sep', originalName: 'C:\\Users\\alice\\nested\\brief.pdf', expectedExt: '.pdf' },
+  ];
+  for (const item of cases) {
+    const ref = buildAttachmentOssRef({
+      ossKey: `cindy/device-link/att/${item.id}`,
+      mimeType: 'application/pdf',
+      originalName: item.originalName,
+      size: 16,
+      sha256: 'd'.repeat(64),
+    });
+    const res = await mutateHostComposerDraft(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-win-names',
+        attachment: {
+          id: item.id,
+          name: item.originalName,
+          mimeType: 'application/pdf',
+          size: 16,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: ref,
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'iphone-1' },
+    );
+    assert.equal(res.applied, true);
+    const stagedPath = res.attachment?.stagedPath;
+    assert.ok(stagedPath);
+    const base = path.basename(stagedPath);
+    assert.equal(base.endsWith('.'), false, `staged filename must not end with dot: ${base}`);
+    assert.equal(path.extname(base).toLowerCase(), item.expectedExt);
+    assert.equal(res.attachment?.ext, item.expectedExt);
+    assert.equal(fs.readFileSync(stagedPath, 'utf8'), 'win-safe payload');
+    if (process.platform === 'win32') {
+      const cmdOutput = execFileSync('cmd.exe', ['/c', 'type', stagedPath], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      assert.equal(cmdOutput, 'win-safe payload');
+    }
+    if (item.id === 'win-sep') {
+      assert.equal(base.includes('Users'), false);
+    }
+    if (item.id === 'reserved-win') {
+      const stem = base.slice(37).replace(/\.[^.]+$/, '');
+      assert.notEqual(stem.toUpperCase(), 'CON');
+    }
+  }
+
+  const ownerADraftsDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
+  const beforeSwitchFiles = new Set(fs.readdirSync(ownerADraftsDir));
+  const blocked = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const originalOpen = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (filePath, flags, mode) => {
+    const handle = await originalOpen(filePath, flags, mode);
+    if (
+      typeof filePath === 'string' &&
+      filePath.endsWith('switch-leak.pdf') &&
+      typeof flags === 'number' &&
+      (flags & fs.constants.O_CREAT) !== 0
+    ) {
+      entered.resolve();
+      await blocked.promise;
+    }
+    return handle;
+  });
+  const switchRef = buildAttachmentOssRef({
+    ossKey: 'cindy/device-link/att/switch-leak.pdf',
+    mimeType: 'application/pdf',
+    originalName: 'switch-leak.pdf',
+    size: 16,
+    sha256: 'e'.repeat(64),
+  });
+  const pending = mutateHostComposerDraft(
+    {
+      op: 'addAttachment',
+      sessionKey: 'sess-switch-leak',
+      attachment: {
+        id: 'att-switch-leak',
+        name: 'switch-leak.pdf',
+        mimeType: 'application/pdf',
+        size: 16,
+        ext: '.pdf',
+        category: 'pdf',
+        remoteRef: switchRef,
+      },
+    },
+    { caller: 'remote', sourceDeviceId: 'iphone-1' },
+  );
+  await entered.promise;
+  configureHostOwner({ userDataDir: profile, ownerId: 'composer-drafts-win-owner-b' });
+  blocked.resolve();
+  await assert.rejects(pending, /Account boundary changed/);
+  const afterSwitchFiles = fs.readdirSync(ownerADraftsDir).filter((name) => !beforeSwitchFiles.has(name));
+  assert.deepEqual(afterSwitchFiles, []);
 });
