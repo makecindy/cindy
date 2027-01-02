@@ -28,10 +28,11 @@ import { useChatClient } from '@/chat/useChatServer';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
+import { CLOUD_ROW_REVISION, cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
-import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { peekRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { cachedBotItem, isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { invokeRemoteResourceAction, type HostedRemoteCollectionItem, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useGuardedPush, useNavigationReady } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
@@ -72,6 +73,7 @@ import {
   hostSupportsTeammatePin,
   hostTeammatePinState,
   shouldOpenCloudCompanionRoute,
+  withTeammateConversationSession,
   type TeammatePinState,
 } from './teammateNavigation';
 import { hasTopicUnread, teammateUnread } from './teammateUnread';
@@ -361,7 +363,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     }
   }, [i18n.language, invoke, localPins, openLink, pinStateOf, prepareDisclosure, reconcileOptimisticPins, roster, swipeRegistry, t]);
 
-  const { user } = useAuth();
+  const { user, accountGeneration } = useAuth();
   const effectiveCloudIds = useMemo(
     () => cloudTeammateIds ?? new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId)),
     [cloud.actors, cloudTeammateIds],
@@ -390,18 +392,23 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     const actor = cloud.supported ? cloudActorForRow(cloud.actors, row) : null;
     const online = roster.isOnline(row.host);
     const pending = roster.isHostPending?.(row.host);
+    const collectionOwner = `${user?.id ?? ''}:${accountGeneration ?? 0}`;
+    const targetRow = !online && pending === true && !hasTeammateConversation(row)
+      ? resolveCachedTeammateRow(row, user?.id ?? '', collectionOwner) ?? row
+      : row;
     if (actor && shouldOpenCloudCompanionRoute(row, {
       cloudSupported: cloud.supported,
       hasCloudActor: true,
       online,
       pending,
+      hasCachedConversation: hasTeammateConversation(targetRow),
     })) {
       Keyboard.dismiss();
       const route = cloudCompanionRoute(row, actor.id, i18n.language);
       request.go(() => onOpened ? push(route, onOpened) : push(route));
-    } else if (!online && hasTeammateConversation(row)) {
-      void navigation.openTeammate(row, { watchForOffline: true, onOpened, request });
-    } else void navigation.openTeammate(row, { onOpened, request, ...(online ? { replyEpochs: roster.replyEpochs } : {}) });
+    } else if (!online && hasTeammateConversation(targetRow)) {
+      void navigation.openTeammate(targetRow, { watchForOffline: true, onOpened, request });
+    } else void navigation.openTeammate(targetRow, { onOpened, request, ...(online ? { replyEpochs: roster.replyEpochs } : {}) });
   };
   const openGroup = (row: HostedRemoteCollectionItem) => {
     if (swipeRegistry?.closeOpenRow()) return;
@@ -1154,6 +1161,39 @@ function GroupStripCell({ entry, pinned, selected: isCurrent, online, connected,
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
   </HomeReadingRow>;
+}
+
+function resolveCachedTeammateRow(
+  row: HostedRemoteCollectionItem,
+  userId: string,
+  collectionOwner: string,
+): HostedRemoteCollectionItem | null {
+  const collectionId = row.item.ref.collectionId;
+  const botId = row.item.ref.id;
+  const deviceId = row.host.deviceId;
+  if (!botId || !deviceId) return null;
+  const memoryRow = peekRemoteCollectionCache(collectionOwner, collectionId).find(
+    (candidate) => candidate.host.deviceId === deviceId
+      && candidate.item.ref.kind === 'bot'
+      && candidate.item.ref.id === botId
+      && candidate.item.revision !== CLOUD_ROW_REVISION
+      && hasTeammateConversation(candidate),
+  );
+  if (memoryRow) return memoryRow;
+  const snapshotItem = userId ? cachedBotItem?.(userId, collectionId, deviceId, botId) ?? null : null;
+  if (snapshotItem) {
+    const snapshotRow: HostedRemoteCollectionItem = { ...row, item: snapshotItem };
+    if (hasTeammateConversation(snapshotRow)) return snapshotRow;
+  }
+  const canonicalSession = remoteSessionStore.getSessions?.().find((session) =>
+    session.source === 'bot'
+    && session.status !== 'deleted'
+    && !session.creationPreviewOnly
+    && session.companion?.id === botId
+    && session.companion?.role === 'canonical'
+    && (session.deviceLinkDeviceId ?? remoteSessionStore.getSessionDeviceId?.(session.id)) === deviceId,
+  );
+  return canonicalSession ? withTeammateConversationSession(row, canonicalSession.id) : null;
 }
 
 function sameHosts(a: readonly RemoteResourceHostTarget[], b: readonly RemoteResourceHostTarget[]): boolean {

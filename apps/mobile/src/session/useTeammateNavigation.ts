@@ -12,6 +12,7 @@ import { useHomeMode } from './useHomeMode';
 import type { RowOpen } from './pendingOpen';
 import { staleCompanionChatCount, teammateIdentity, teammateResourceRoute, teammateSessionPreview } from './teammateNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
+import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import { readRemoteCollectionCache, writeRemoteCollectionCache, type RemoteCollectionReplies } from '@/device-link/remoteResourceAvailability';
 
 export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPush>) {
@@ -48,8 +49,10 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
       if (request && !request.live) return;
       if (opening.current === turn && mounted.current && current.current === accountGeneration) {
         const owner = `${user?.id ?? ''}:${accountGeneration}`;
-        const cached = readRemoteCollectionCache(owner, identity.collectionId);
-        writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200), options?.replyEpochs);
+        if (hosted.item.revision !== CLOUD_ROW_REVISION) {
+          const cached = readRemoteCollectionCache(owner, identity.collectionId);
+          writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200), options?.replyEpochs);
+        }
         const preview = teammateSessionPreview(hosted, user?.id ?? '', i18n.language);
         if (preview) {
           const existingSession = remoteSessionStore.getSessions().find(session => session.id === preview.id);

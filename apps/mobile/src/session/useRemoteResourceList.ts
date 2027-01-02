@@ -22,9 +22,44 @@ import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/re
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
 import { retryRemoteSyncRead, type RemoteSyncRun, useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import { startBoundedStartupRead } from './mobileHomeStartup';
+import { useRecoveryPendingDeadlines } from './useRecoveryPendingDeadlines';
 import { useStableValue } from '@/utils/useStableValue';
 
 const FOCUSED_TOPIC_RELEASE_GRACE_MS = 10_000;
+type ListHostPhase = 'recovering' | 'failed';
+const EMPTY_HOST_STATUS: Readonly<Record<string, ListHostPhase>> = {};
+const EMPTY_RECOVERY_IDS: readonly string[] = [];
+
+function summarizeDeviceErrors(errors: Record<string, string> | null): string | null {
+  if (!errors) return null;
+  return Object.values(errors).slice(0, 2).join('\n') || null;
+}
+
+function omitDeviceError(errors: Record<string, string> | null, deviceId: string): Record<string, string> {
+  if (!errors || !(deviceId in errors)) return errors ?? {};
+  const { [deviceId]: _removed, ...rest } = errors;
+  return rest;
+}
+
+function omitHostStatus(
+  current: Readonly<Record<string, ListHostPhase>>,
+  deviceId: string,
+): Readonly<Record<string, ListHostPhase>> {
+  if (!(deviceId in current)) return current;
+  const { [deviceId]: _removed, ...rest } = current;
+  return rest;
+}
+
+function pruneHostStatus(
+  current: Readonly<Record<string, ListHostPhase>>,
+  allowed: ReadonlySet<string>,
+): Readonly<Record<string, ListHostPhase>> {
+  const next: Record<string, ListHostPhase> = {};
+  for (const [id, phase] of Object.entries(current)) {
+    if (allowed.has(id)) next[id] = phase;
+  }
+  return next;
+}
 
 interface HeldTopicSubscriptions {
   scopeKey: string;
@@ -87,11 +122,17 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const localItems = () => hasRemoteCollectionCache(owner, collectionId)
     ? readRemoteCollectionCache(owner, collectionId) : peekRemoteResourceSnapshot(user?.id ?? '')?.items[collectionId] ?? [];
   const [hydrated, setHydrated] = useState('');
+  const [foregroundWindow, setForegroundWindow] = useState(() => ({
+    backgrounded: getEffectiveAppState() !== 'active', generation: 0,
+  }));
   const [state, setState] = useState<{
     binding: string; items: HostedRemoteCollectionItem[]; replies: Record<string, number>;
-    settled: boolean; settledEpoch: number | null; loading: boolean; refreshing: boolean; error: string | null;
+    settled: boolean; settledEpoch: number | null;
+    hostEpoch: number | null;
+    hostStatus: Readonly<Record<string, ListHostPhase>>;
+    loading: boolean; refreshing: boolean; error: string | null;
     deviceErrors: Record<string, string> | null;
-  }>(() => ({ binding, items: localItems(), replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), settledEpoch: null, loading: true, refreshing: false, error: null, deviceErrors: {} }));
+  }>(() => ({ binding, items: localItems(), replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), settledEpoch: null, hostEpoch: null, hostStatus: EMPTY_HOST_STATUS, loading: true, refreshing: false, error: null, deviceErrors: {} }));
   const deviceErrorsRef = useRef<Record<string, string> | null>({});
   const generation = useRef(0);
   const active = useRef(false);
@@ -141,7 +182,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     validatedHosts.current.clear();
     let cancelled = false;
     const cached = localItems();
-    setState({ binding, items: cached, replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), settledEpoch: null, loading: true, refreshing: false, error: null, deviceErrors: {} });
+    setState({ binding, items: cached, replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), settledEpoch: null, hostEpoch: null, hostStatus: EMPTY_HOST_STATUS, loading: true, refreshing: false, error: null, deviceErrors: {} });
     const cacheRead = startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} });
     const restore = (snapshot: Awaited<ReturnType<typeof readRemoteResourceSnapshot>>) => {
       if (cancelled || bindingRef.current !== binding) return;
@@ -166,7 +207,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const timer = setTimeout(() => {
       deviceErrorsRef.current = null;
       setState((old) => old.binding === binding && (!old.settled || old.loading) ? {
-        ...old, settled: true, settledEpoch: connectionEpoch, loading: false, refreshing: false, error: t('devices.resources.hostOffline'), deviceErrors: null,
+        ...old, settled: true, settledEpoch: connectionEpoch, hostEpoch: null, hostStatus: EMPTY_HOST_STATUS, loading: false, refreshing: false, error: t('devices.resources.hostOffline'), deviceErrors: null,
       } : old);
     }, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS);
     return () => clearTimeout(timer);
@@ -212,24 +253,42 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     if (!partialRead) failedHosts.current.clear();
     else for (const id of selectedIds) failedHosts.current.delete(id);
     if (focusOnly && selected.length === 0) {
-      setState((old) => ({
-        ...old,
-        binding,
-        items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
-        replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targetIds.has(id))),
-        settled: true,
-        settledEpoch: connectionEpoch,
-        loading: false,
-        refreshing: false,
-        error: Object.values(preservedErrors).slice(0, 2).join('\n') || (targets.length ? null : t('devices.resources.noHosts')),
-        deviceErrors: targets.length ? preservedErrors : null,
-      }));
+      setState((old) => {
+        const baseHostStatus = old.hostEpoch === connectionEpoch ? old.hostStatus : EMPTY_HOST_STATUS;
+        const nextHostStatus: Record<string, ListHostPhase> = {};
+        for (const id of targetIds) {
+          const existing = baseHostStatus[id];
+          if (existing) nextHostStatus[id] = existing;
+          else if (failedHosts.current.has(id) && Boolean(preservedErrors[id])) nextHostStatus[id] = 'recovering';
+          else if (preservedErrors[id]) nextHostStatus[id] = 'failed';
+        }
+        return {
+          ...old,
+          binding,
+          items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
+          replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targetIds.has(id))),
+          settled: true,
+          settledEpoch: connectionEpoch,
+          hostEpoch: connectionEpoch,
+          hostStatus: nextHostStatus,
+          loading: false,
+          refreshing: false,
+          error: summarizeDeviceErrors(preservedErrors) || (targets.length ? null : t('devices.resources.noHosts')),
+          deviceErrors: targets.length ? preservedErrors : null,
+        };
+      });
       return;
     }
     setState((old) => {
       const deviceErrors = preservedErrors;
-      return { ...old, loading: true, refreshing: run.reasons.includes('visible'),
-        error: Object.values(deviceErrors).slice(0, 2).join('\n') || null, deviceErrors };
+      return {
+        ...old,
+        hostStatus: old.hostEpoch === connectionEpoch ? pruneHostStatus(old.hostStatus, targetIds) : old.hostStatus,
+        loading: true,
+        refreshing: run.reasons.includes('visible'),
+        error: summarizeDeviceErrors(deviceErrors),
+        deviceErrors,
+      };
     });
     const failures: Array<{ deviceId: string; error: unknown }> = [];
     let offset = 0;
@@ -253,6 +312,19 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
           if (status !== 'online') throw new Error(t('devices.resources.hostOffline'));
           if (getPresenceAvailability(host.deviceId) === false) {
             validateHost();
+            failedHosts.current.delete(host.deviceId);
+            deviceErrorsRef.current = omitDeviceError(deviceErrorsRef.current, host.deviceId);
+            setState(old => {
+              const baseHostStatus = old.hostEpoch === connectionEpoch ? old.hostStatus : EMPTY_HOST_STATUS;
+              const nextErrors = omitDeviceError(old.deviceErrors, host.deviceId);
+              return {
+                ...old,
+                hostEpoch: connectionEpoch,
+                hostStatus: omitHostStatus(baseHostStatus, host.deviceId),
+                deviceErrors: nextErrors,
+                error: summarizeDeviceErrors(nextErrors),
+              };
+            });
             continue;
           }
           const response = await retryRemoteSyncRead({ signal, isStale: () => !current() }, async () => {
@@ -265,17 +337,44 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
             key: JSON.stringify([host.deviceId, item.ref.collectionId, item.ref.kind, item.ref.id]) }));
           for (const row of next) replyEpochs.set(row, connectionEpoch);
           freshHosts.current.ids.add(host.deviceId);
+          failedHosts.current.delete(host.deviceId);
+          deviceErrorsRef.current = omitDeviceError(deviceErrorsRef.current, host.deviceId);
           validateHost();
-          setState(old => ({ ...old,
-            items: mergeRemoteCollectionHostShards(old.items, next, new Set([host.deviceId]), targets),
-            replies: { ...old.replies, [host.deviceId]: connectionEpoch },
-          }));
+          setState(old => {
+            const baseHostStatus = old.hostEpoch === connectionEpoch ? old.hostStatus : EMPTY_HOST_STATUS;
+            const nextErrors = omitDeviceError(old.deviceErrors, host.deviceId);
+            return {
+              ...old,
+              items: mergeRemoteCollectionHostShards(old.items, next, new Set([host.deviceId]), targets),
+              replies: { ...old.replies, [host.deviceId]: connectionEpoch },
+              hostEpoch: connectionEpoch,
+              hostStatus: omitHostStatus(baseHostStatus, host.deviceId),
+              deviceErrors: nextErrors,
+              error: summarizeDeviceErrors(nextErrors),
+            };
+          });
         } catch (error) {
           if (!current()) return;
           mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'computer-list', collectionId });
           validatedHosts.current.delete(host.deviceId);
           failures.push({ deviceId: host.deviceId, error });
-          if (isAutoRecoveringRemoteError(error)) failedHosts.current.add(host.deviceId);
+          const recoverable = isAutoRecoveringRemoteError(error);
+          if (recoverable) failedHosts.current.add(host.deviceId);
+          else failedHosts.current.delete(host.deviceId);
+          const formattedError = formatRemoteError(error);
+          deviceErrorsRef.current = { ...(deviceErrorsRef.current ?? {}), [host.deviceId]: formattedError };
+          const nextPhase: ListHostPhase = recoverable ? 'recovering' : 'failed';
+          setState(old => {
+            const baseHostStatus = old.hostEpoch === connectionEpoch ? old.hostStatus : EMPTY_HOST_STATUS;
+            const nextErrors = { ...(old.deviceErrors ?? {}), [host.deviceId]: formattedError };
+            return {
+              ...old,
+              hostEpoch: connectionEpoch,
+              hostStatus: { ...baseHostStatus, [host.deviceId]: nextPhase },
+              deviceErrors: nextErrors,
+              error: summarizeDeviceErrors(nextErrors),
+            };
+          });
         }
       }
     };
@@ -286,11 +385,23 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       ...Object.fromEntries(failures.map(({ deviceId, error }) => [deviceId, formatRemoteError(error)])) };
     deviceErrorsRef.current = targets.length ? deviceErrors : null;
     setState((old) => {
-      return { ...old, binding,
+      const baseHostStatus = old.hostEpoch === connectionEpoch ? old.hostStatus : EMPTY_HOST_STATUS;
+      const nextHostStatus: Record<string, ListHostPhase> = {};
+      for (const id of targetIds) {
+        const existing = baseHostStatus[id];
+        if (existing) nextHostStatus[id] = existing;
+        else if (failedHosts.current.has(id) && Boolean(deviceErrors[id])) nextHostStatus[id] = 'recovering';
+        else if (deviceErrors[id]) nextHostStatus[id] = 'failed';
+      }
+      return {
+        ...old, binding,
         items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
         replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targetIds.has(id))),
-        settled: true, settledEpoch: connectionEpoch, loading: false, refreshing: false,
-        error: Object.values(deviceErrors).slice(0, 2).join('\n') || (targets.length ? null : t('devices.resources.noHosts')),
+        settled: true, settledEpoch: connectionEpoch,
+        hostEpoch: connectionEpoch,
+        hostStatus: nextHostStatus,
+        loading: false, refreshing: false,
+        error: summarizeDeviceErrors(deviceErrors) || (targets.length ? null : t('devices.resources.noHosts')),
         deviceErrors: targets.length ? deviceErrors : null,
       };
     });
@@ -319,7 +430,15 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
         changes.current++;
       }
     });
-    const app = subscribeAppForegroundState(next => { if (next !== 'active') changes.current++; });
+    const app = subscribeAppForegroundState(next => {
+      if (next !== 'active') {
+        changes.current++;
+        setForegroundWindow(current => current.backgrounded
+          ? current : { backgrounded: true, generation: current.generation + 1 });
+      } else {
+        setForegroundWindow(current => current.backgrounded ? { ...current, backgrounded: false } : current);
+      }
+    });
     return () => { off(); app.remove(); };
   }, [collectionId, onRemoteResourceChanged, requestRefresh, targets]);
 
@@ -452,6 +571,17 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     };
   }, [collectionId, enabled, status, subscribe, targets, targetsScopeKey, unsubscribe]));
   const ownState = state.binding === binding;
+  const inCurrentEpoch = ownState && state.hostEpoch === connectionEpoch;
+  const recoveryScopeKey = inCurrentEpoch && status === 'online' && !foregroundWindow.backgrounded
+    ? JSON.stringify([binding, connectionEpoch, foregroundWindow.generation])
+    : null;
+  const recoveringHostIds = useMemo(() => {
+    if (!inCurrentEpoch) return EMPTY_RECOVERY_IDS;
+    return Object.entries(state.hostStatus)
+      .filter(([, phase]) => phase === 'recovering')
+      .map(([deviceId]) => deviceId);
+  }, [inCurrentEpoch, state.hostStatus]);
+  const isRecoveryPendingExpired = useRecoveryPendingDeadlines(recoveryScopeKey, recoveringHostIds);
   const visibleItems = useMemo(() => revoked.size ? state.items.filter(row => !revoked.has(row.host.deviceId)) : state.items, [state.items, revoked]);
   const isOnline = useCallback((host: RemoteResourceHostTarget) => ownState && isRemoteResourceHostOnline(
     status, getPresenceAvailability(host.deviceId), state.replies[host.deviceId], connectionEpoch,
@@ -461,13 +591,22 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     if (status !== 'online' && status !== 'connecting' && status !== 'stopped') return false;
     if (status === 'online' && getPresenceAvailability(host.deviceId) === false) return false;
     if (isRemoteResourceHostOnline(status, getPresenceAvailability(host.deviceId), state.replies[host.deviceId], connectionEpoch)) return false;
-    if (state.settledEpoch === connectionEpoch
-      && ((state.deviceErrors === null && Boolean(state.error)) || Boolean(state.deviceErrors?.[host.deviceId]))) {
-      return false;
+    if (status === 'connecting' || status === 'stopped') {
+      return !(state.settledEpoch === connectionEpoch && state.deviceErrors === null && Boolean(state.error));
     }
-    if (status === 'connecting' || status === 'stopped') return true;
+    if (inCurrentEpoch) {
+      const hostPhase = state.hostStatus[host.deviceId];
+      if (hostPhase === 'recovering') {
+        return !isRecoveryPendingExpired(host.deviceId);
+      }
+      if (hostPhase === 'failed') {
+        return false;
+      }
+    }
+    if (targets.some(target => target.deviceId === host.deviceId)) return true;
+    if (state.settledEpoch === connectionEpoch && state.deviceErrors === null && Boolean(state.error)) return false;
     return state.loading || !state.settled || state.settledEpoch !== connectionEpoch;
-  }, [binding, connectionEpoch, getPresenceAvailability, hydrated, ownState, presenceKey, state.deviceErrors, state.error, state.loading, state.replies, state.settled, state.settledEpoch, status]);
+  }, [binding, connectionEpoch, getPresenceAvailability, hydrated, inCurrentEpoch, isRecoveryPendingExpired, ownState, presenceKey, state.deviceErrors, state.error, state.hostStatus, state.loading, state.replies, state.settled, state.settledEpoch, status, targets]);
   return {
     items: ownState ? visibleItems : [],
     replyEpochs,

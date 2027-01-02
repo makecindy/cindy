@@ -13,6 +13,9 @@ const h = vi.hoisted(() => ({ ready: true, upsert: vi.fn(), mode: 'dark' as 'dar
   alert: vi.fn(),
   disk: new Map<string, string>(),
   cloudActor: null as null | { id: string }, createOptions: null as any, collapsed: false, showAvatars: true, unread: false,
+  cachedBot: null as import('@cindy/device-link').RemoteCollectionItem | null,
+  sessions: [] as import('@/session/types').RemoteSession[],
+  sessionDevices: new Map<string, string>(),
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
   stripRenders: [] as string[], avatarRenders: [] as string[], sectionRenders: [] as string[], identityReads: 0 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
@@ -22,7 +25,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
 } }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 const visibility = vi.hoisted(() => ({ isActive: () => true, onResume: () => () => {} }));
-vi.mock('@/session/remoteSessionStore', () => ({ useRemoteSessionStoreVisibility: () => visibility, remoteSessionStore: { subscribe: () => () => {}, subscribeHomeStatus: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null, upsertDeviceSession: h.upsert } }));
+vi.mock('@/session/remoteSessionStore', () => ({ useRemoteSessionStoreVisibility: () => visibility, remoteSessionStore: { subscribe: () => () => {}, subscribeHomeStatus: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null, upsertDeviceSession: h.upsert, getSessions: () => h.sessions, getSessionDeviceId: (id: string) => h.sessionDevices.get(id) } }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => el('i', { 'data-testid': testID })));
 vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
@@ -108,6 +111,7 @@ vi.mock('@/session/teammateNavigation', async () => {
 vi.mock('@/session/botGroupNavigation', () => ({ botGroupRoute: () => '/group-chat' }));
 vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ supported: true, actors: [], deviceNames: {}, error: h.cloudError, refresh: h.cloudRefresh }) }));
 vi.mock('@/device-link/remoteResourceCache', () => ({
+  cachedBotItem: () => h.cachedBot,
   isRemoteResourceUnread: (_owner: string, _device: string, id: string) => h.unread || h.unreadIds.has(id),
   remoteResourceCacheRevision: () => h.cacheRevision,
   subscribeRemoteResourceCache: (listener: () => void) => { h.cacheListeners.add(listener); return () => { h.cacheListeners.delete(listener); }; },
@@ -527,6 +531,96 @@ it('opens the cached live chat while a known session host is reconnecting instea
   await act(async () => byId('row.bot')!.click());
   expect(h.push).toHaveBeenCalledExactlyOnceWith('/cloud-chat');
   expect(h.openTeammate).not.toHaveBeenCalled();
+
+  await act(async () => endOpen());
+  h.push.mockClear();
+  h.openTeammate.mockClear();
+  h.cachedBot = cachedWithSession.item;
+  try {
+    await render(0, {
+      context: {
+        navigation: null,
+        route: null,
+        shared: {
+          roster: { ...roster, items: [cloudPlaceholder], isOnline: () => false, isHostPending: () => true },
+          groups,
+        },
+      } as any,
+    });
+    await act(async () => byId('row.bot')!.click());
+    expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(
+      { ...cloudPlaceholder, item: cachedWithSession.item },
+      { watchForOffline: true, onOpened: undefined, request: tapped('companion') },
+    );
+    expect(h.push).not.toHaveBeenCalled();
+
+    await act(async () => endOpen());
+    h.push.mockClear();
+    h.openTeammate.mockClear();
+    h.cachedBot = null;
+    h.sessions = [{
+      id: 'sess-store-canonical',
+      userId: 'owner',
+      source: 'bot',
+      title: 'Buddy',
+      workingDir: null,
+      workspaceKind: 'dialogue',
+      model: '',
+      effort: '',
+      permissionMode: 'ask',
+      fastMode: false,
+      agentKind: 'cc',
+      status: 'active',
+      userSendAt: null,
+      createdAt: '',
+      updatedAt: '',
+      deviceLinkDeviceId: 'host',
+      companion: { id: 'bot', role: 'canonical' },
+    }];
+    await render(0, {
+      context: {
+        navigation: null,
+        route: null,
+        shared: {
+          roster: { ...roster, items: [cloudPlaceholder], isOnline: () => false, isHostPending: () => true },
+          groups,
+        },
+      } as any,
+    });
+    await act(async () => byId('row.bot')!.click());
+    expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(
+      {
+        ...cloudPlaceholder,
+        item: {
+          ...cloudPlaceholder.item,
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'sess-store-canonical' } }],
+        },
+      },
+      { watchForOffline: true, onOpened: undefined, request: tapped('companion') },
+    );
+    expect(h.push).not.toHaveBeenCalled();
+
+    await act(async () => endOpen());
+    h.push.mockClear();
+    h.openTeammate.mockClear();
+    await render(0, {
+      context: {
+        navigation: null,
+        route: null,
+        shared: {
+          roster: { ...roster, items: [cloudPlaceholder], isOnline: () => false, isHostPending: () => false },
+          groups,
+        },
+      } as any,
+    });
+    await act(async () => byId('row.bot')!.click());
+    expect(h.push).toHaveBeenCalledExactlyOnceWith('/cloud-chat');
+    expect(h.openTeammate).not.toHaveBeenCalled();
+  } finally {
+    h.cachedBot = null;
+    h.sessions = [];
+    h.sessionDevices.clear();
+  }
 });
 
 it('lights the tapped companion or group at once, opens it once, and ignores long press and closing a swiped row', async () => {

@@ -2816,7 +2816,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     router.push({
       pathname: '/companions/cloud/[actorId]',
       params: { actorId: cloudHomeActor.id, botId: cloudHomeActor.externalId, deviceId, deviceName,
-        title: companionResource ? resolveRemoteText(companionResource.display.title, i18nInstance.language) : cloudHomeActor.name },
+        title: companionResource ? resolveRemoteText(companionResource.display.title, i18nInstance.language) : cloudHomeActor.name,
+        explicitSwitch: '1' },
     });
   };
   const quietConnection = !!cloudHomeActor;
