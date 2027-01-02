@@ -15,7 +15,7 @@ export function accountReserveOf(
   if (isReserveGranted(taskId)) return grantedReserve(requested);
   const own = account?.reservePercent !== undefined;
   const inherited = own ? 0 : readInheritedAutoReservePercent(providerId);
-  return combineReserve(account, inherited, Math.max(requested, inherited));
+  return combineReserve(account, inherited, requested);
 }
 
 export function subscriptionAccountReserve(

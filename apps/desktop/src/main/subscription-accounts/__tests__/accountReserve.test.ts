@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({ inherited: 0 }));
 vi.mock('../../device-link/providerShareReserveRuntime.js', () => ({ readInheritedAutoReservePercent: () => h.inherited }));
 
 import { accountReserveOf, accountReserveView } from '../accountReserve.js';
+import { reservedWindow } from '../../../shared/accountReserve.js';
 import {
   grantReserveForRequest, isReserveGranted, revokeReserveGrant, revokeReserveGrantForAutomation, withReserveGrant,
 } from '../reserveGrantCore.js';
@@ -29,8 +30,15 @@ describe('reserve of one account', () => {
     expect(accountReserveOf({ reservePercent: 5 }, 'anthropic')).toEqual({ percent: 5 });
     expect(accountReserveOf({ reservePercent: 0 }, 'anthropic', 15)).toEqual({ percent: 15, always: 15 });
     expect(accountReserveOf({ reservePercent: 0 }, 'anthropic', 30)).toEqual({ percent: 30, always: 30 });
-    expect(accountReserveOf({}, 'anthropic')).toEqual({ percent: 15, always: 15 });
+    expect(accountReserveOf({}, 'anthropic')).toEqual({ percent: 15 });
     expect(accountReserveOf({}, 'anthropic', 30)).toEqual({ percent: 30, always: 30 });
+  });
+
+  it('stops an account without its own percent at the provider value before the reset', () => {
+    h.inherited = 15;
+    const window = { usedPercent: 90, resetAtMs: Date.now() + 3 * 24 * 3_600_000, windowMs: 7 * 24 * 3_600_000 };
+    expect(reservedWindow([window], accountReserveOf({}, 'anthropic'), Date.now())).toBe(window);
+    expect(reservedWindow([{ ...window, usedPercent: 80 }], accountReserveOf({}, 'anthropic'), Date.now())).toBeNull();
   });
 
   it('opens the reserve only for the task the user allowed', () => {
