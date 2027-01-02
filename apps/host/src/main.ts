@@ -2090,6 +2090,10 @@ async function ensureRuntime(
   const toolOwnerCurrent = () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending();
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const ownerOrca = createHostOrca({
+    companions: {
+      captureHome: async id => companionAssembly?.runtime()?.captureHome(id) ?? null,
+      primaryRoute: config => botModelChainStore.readEffectiveBotPrimaryRoute(config, undefined, { ignoreSavedEffort: true }),
+    },
     captureNewWork: maintenance.captureAdmission,
     profileDir: dataDir, ownerDir: ownerScopedPath(dataDir, ownerId), current: toolOwnerCurrent,
     getMaker: () => agentGraph?.maker, input: inputQueue, selection: runtimeSelection,

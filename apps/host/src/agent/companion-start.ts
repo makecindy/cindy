@@ -1,3 +1,4 @@
+import { pendingOrcaCompanion } from './orca-companions.js';
 import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import fs from 'node:fs/promises';
@@ -100,18 +101,33 @@ export function createHostCompanionStart(ports: {
   async function prepare(id: string, opts: CreateSessionOptions) {
     const owner = getCurrentDbClientSnapshot();
     if (!owner) return null;
-    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey, source: sessions.source })
+    const pending = pendingOrcaCompanion(id);
+    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
+      source: sessions.source, orcaRole: sessions.orcaRole, remote: sessions.orcaRemoteLead })
       .from(sessions).leftJoin(botSessionLinks, and(eq(sessions.id, botSessionLinks.sessionId), isNull(botSessionLinks.archivedAt)))
       .where(eq(sessions.id, id)).limit(1);
-    if (!row || (!row.botId && row.source !== 'bot')) return null;
+    if (pending) {
+      if (row?.botId || row?.source === 'bot' || opts.vendorOptions?.orcaRole !== 'worker' || opts.vendorOptions?.collabBotId !== pending.botId)
+        throwIpcError('PRECONDITION_FAILED', 'Invalid companion Worker creation');
+      opts.id ??= id;
+      pending.check();
+      await ports.reconcile(pending.botId, pending.check);
+      pending.check();
+      return pending.check;
+    }
+    if (!row || (!row.botId && row.source !== 'bot')) {
+      if (opts.vendorOptions?.collabBotId !== undefined) throwIpcError('PRECONDITION_FAILED', 'Companion link unavailable');
+      return null;
+    }
     const botId = row.botId;
+    const linkedWorker = row.role === 'collab' && row.orcaRole === 'worker' && !row.remote && row.source === 'desktop';
     const privateTopic = row.role === 'thread'
       ? await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [id]) : null;
     const privateTopicReady = !!privateTopic && privateTopic.botId === botId;
     const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
     const check = () => {
-      if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
-        || (!groupAccess && (!(isHostRunnableCompanionLane(row) || privateTopicReady) || !ports.authority(botId))))
+      if (getCurrentDbClientSnapshot() !== owner || !botId || (!linkedWorker && row.source !== 'bot')
+        || (!groupAccess && (!(linkedWorker || isHostRunnableCompanionLane(row) || privateTopicReady) || !ports.authority(botId))))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
       groupAccess?.();
     };

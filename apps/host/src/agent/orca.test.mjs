@@ -1,3 +1,5 @@
+import { createHostSessionReader } from './companion-assembly.ts';
+import { createHostCompanionStart } from './companion-start.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -44,7 +46,7 @@ import {
   getPersistedInputClientIds, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import {
-  agentInputQueueSnapshots, botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, orcaWorkers,
+  agentInputQueueSnapshots, botProfiles, botProfileVersions, botSessionLinks, messages, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, orcaWorkers,
   mcpAppViewStates, recentWorkdirs, scheduleRuns, schedules, scheduleSessionLatestRuns, sessionGoals, sessions, sharedTaskEvents,
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
@@ -172,8 +174,8 @@ async function openController(url, id, topics, trace = []) {
   }
 }
 
-async function fromAgent(mcp, id, name, args, sessionInstanceId) {
-  const server = createOrcaMcpServer(mcp.deps, { sessionId: id, sessionInstanceId, agentKind: 'codex', workingDir: '/tmp',
+async function fromAgent(mcp, id, name, args, sessionInstanceId, vendorOptions) {
+  const server = createOrcaMcpServer(mcp.deps, { sessionId: id, sessionInstanceId, vendorOptions, agentKind: 'codex', workingDir: '/tmp',
     mcpCallerAttested: true, mcpCallerKind: 'root' });
   const client = new Client({ name: 'orca-test', version: '0.0.0' });
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
@@ -189,7 +191,7 @@ async function fromAgent(mcp, id, name, args, sessionInstanceId) {
 
 function orcaDatabase(sql) {
   for (const table of [recentWorkdirs, sessions, messages, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens,
-    agentInputQueueSnapshots, botSessionLinks, botProfiles, schedules, scheduleRuns, scheduleSessionLatestRuns,
+    agentInputQueueSnapshots, botSessionLinks, botProfiles, botProfileVersions, schedules, scheduleRuns, scheduleSessionLatestRuns,
     sessionGoals, sharedTaskEvents, mcpAppViewStates]) {
     const name = getTableName(table);
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`);
@@ -198,6 +200,7 @@ function orcaDatabase(sql) {
   sql.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE im_bindings (target_session_id TEXT);
     CREATE UNIQUE INDEX active_team ON orca_teams (lead_session_id) WHERE status = 'active';
+    CREATE UNIQUE INDEX bot_link_session ON bot_session_links (session_id);
     CREATE UNIQUE INDEX worker_session ON orca_workers (session_id);
     CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);
     CREATE UNIQUE INDEX shared_task_revision ON shared_task_events (shared_task_id, kind, revision);`);
@@ -311,6 +314,14 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const url = `ws://127.0.0.1:${server.address().port}`;
   const clients = new Set();
   let runtime;
+  const companionHomes = new Set();
+  const readCompanion = createHostSessionReader(id => companionHomes.has(id));
+  const reconciledCompanions = [];
+  const companionStart = createHostCompanionStart({
+    authority: id => companionHomes.has(id),
+    async reconcile(id, check) { check(); reconciledCompanions.push(id); return null; },
+  });
+  const admitted = new Set();
   let handoffProviders = [provider];
   const workerCatalogReads = [];
   const workerRuntimeAdmissions = [];
@@ -338,6 +349,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     let failRemoteBootstrap = false;
     const read = async id => {
       const [row] = await db.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+      if (row && (admitted.has(id) || id === 'buddy-lead')) return { ...row, ...await readCompanion(id) };
       return row ?? null;
     };
     maker.getSessionMeta = async id => {
@@ -349,6 +361,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     maker.createSession = async opts => {
       if (unavailableModels.has(opts.model)) throw new Error('The old route is unavailable');
       await orca.prepareStart(opts.id, opts);
+      if (opts.vendorOptions?.collabBotId) {
+        const guard = await companionStart.prepare(opts.id, opts);
+        guard();
+        admitted.add(opts.id);
+      }
       if (failRemoteBootstrap && opts.vendorOptions?.orcaRemoteWorker === true) {
         failRemoteBootstrap = false;
         throw new Error('Fixture loses the startup result after the task is saved');
@@ -404,6 +421,13 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     });
     let host;
     const orca = createHostOrca({
+      companions: {
+        async captureHome(id) {
+          if (!companionHomes.has(id)) return null;
+          return { assertCurrent() { if (!companionHomes.has(id)) throw new Error('Home changed'); } };
+        },
+        async primaryRoute() { return { harness: 'codex', model: model.id, providerId: provider.id, effort: 'medium' }; },
+      },
       captureNewWork: maintenance.captureAdmission,
       profileDir: profile, ownerDir: profile, current: () => getActiveAppSession().dataOwnerId === ownerId, getMaker: () => maker, input,
       selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {}, pendingSwitches }, modelGroups: {},
@@ -513,6 +537,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     return { orca, mcp, input, maker, maintenance, compactions, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
       pendingRuntime: id => pendingSwitches.get(id),
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
+      inAgentScope: (session, action) => agentScopes.get(session).runInAsyncScope(action),
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
@@ -701,6 +726,108 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       const denied = await runtime.mcp.listTaskModels({ ...options, callerSessionId });
       assert.equal(denied.errorCode, 'PERMISSION_DENIED');
     }
+  });
+  await t.test('only a locally hosted canonical companion can lead and attach a companion Worker', async t => {
+    const id = 'buddy-lead';
+    const blocked = ['buddy-group', 'buddy-away', 'buddy-denied', 'buddy-hidden'];
+    for (const key of [id, 'buddy-worker', ...blocked]) {
+      await insert(key, { source: 'bot' });
+      if (key !== 'buddy-away') companionHomes.add(key);
+      await db.drizzle.insert(botProfiles).values({ id: key, displayName: key, status: 'active', currentVersion: 1,
+        canonicalSessionId: key, hiddenAt: key === 'buddy-hidden' ? 1 : null, createdAt: 1, updatedAt: 1 });
+      await db.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: key, version: 1,
+        identitySource: 'Fixture', capabilitiesJson: key === 'buddy-denied'
+          ? JSON.stringify({ toolsetMode: 'allowlist', toolsets: [] }) : '{}', createdAt: 1 });
+      await db.drizzle.insert(botSessionLinks).values({ id: randomUUID(), botId: key, sessionId: key,
+        role: key === 'buddy-group' ? 'group' : 'canonical', profileVersion: 1, createdAt: 1 });
+    }
+    const teamFor = key => fromAgent(runtime.mcp, key, 'start_team', { worker_permission_mode: 'auto' });
+    for (const key of blocked) assert.equal((await teamFor(key)).ok, false);
+    const team = await teamFor(id);
+    assert.equal(team.ok, true, JSON.stringify(team));
+    const invite = botId => fromAgent(runtime.mcp, id, 'create_worker', {
+      bot_id: botId, role: 'reviewer', label: botId,
+    });
+    for (const key of ['buddy-away', 'buddy-hidden']) assert.equal((await invite(key)).ok, false);
+    const worker = await invite('buddy-worker');
+    assert.equal(worker.ok, true, JSON.stringify(worker));
+    const [link] = await db.drizzle.select().from(botSessionLinks).where(eq(botSessionLinks.sessionId, worker.worker_session_id));
+    assert.equal(link?.role, 'collab');
+    assert.equal(link?.botId, 'buddy-worker');
+    assert.equal(link?.profileVersion, 1);
+    const workerId = worker.worker_session_id;
+    assert.equal(admitted.has(workerId), true);
+    await t.test('reconciles the invited profile during the first Worker start', () => {
+      assert.deepEqual(reconciledCompanions, ['buddy-worker']);
+    });
+    assert.equal((await readCompanion(workerId)).companionReady, true);
+    await until(() => !runtime.input.isTurnRunning(workerId));
+    const assignment = await fromAgent(runtime.mcp, id, 'send_to_worker', {
+      target_session_id: workerId, message: 'Review the fixture',
+    });
+    assert.equal(assignment.ok, true, JSON.stringify(assignment));
+    const activeWorker = await until(() => {
+      const session = runtime.maker.getSession(workerId);
+      return session?.isTurnRunning() && session;
+    });
+    const response = await runtime.mcp.bridge.invokeTool({
+      sessionId: workerId, agentKind: 'codex', mcpCallerAttested: true, mcpCallerKind: 'root', vendorOptions: activeWorker.options.vendorOptions,
+    }, 'send_to_lead', { worker_id: worker.worker_id, message: 'Review complete' });
+    const report = JSON.parse(response.content[0].text);
+    assert.equal(report.ok, true, JSON.stringify(report));
+    runtime.terminal(activeWorker, 'Review complete');
+    const resume = () => companionStart.prepare(workerId, { id: workerId, orcaRole: 'worker' });
+    await t.test('an Agent callback can recover from the saved binding after creation', async () => {
+      const before = reconciledCompanions.length;
+      const guard = await runtime.inAgentScope(activeWorker, resume);
+      guard();
+      assert.deepEqual(reconciledCompanions.slice(before), ['buddy-worker']);
+    });
+    const resumed = await resume();
+    resumed();
+    assert.equal(await readCompanion(workerId, { forHandoff: true }), null);
+    companionHomes.delete('buddy-worker');
+    assert.equal((await readCompanion(workerId)).companionReady, false);
+    assert.throws(resumed, /unavailable/);
+    companionHomes.add('buddy-worker');
+    await assert.rejects(companionStart.prepare('unlinked', { id: 'unlinked', orcaRole: 'worker',
+      vendorOptions: { collabBotId: 'buddy-worker' } }), /unavailable/);
+    assert.equal((await teamFor(worker.worker_session_id)).ok, false);
+    companionHomes.delete(id);
+    assert.equal((await runtime.mcp.deps.listAvailableModels({ agent: 'codex', callerSessionId: id })).ok, false);
+    companionHomes.add(id);
+    const role = sql.prepare('SELECT orca_role AS role FROM sessions WHERE id = ?').get(id).role;
+    assert.equal(role, 'lead');
+    const ended = await fromAgent(runtime.mcp, id, 'end_team', {}, undefined, { orcaRole: role });
+    assert.equal(ended.ok, true, JSON.stringify(ended));
+    await t.test('a hidden Lead can run a visible companion without exposing hidden profiles', async () => {
+      const lead = 'hidden-companion-lead';
+      await insert(lead, { hiddenAt: Date.now() });
+      assert.equal((await teamFor(lead)).ok, true);
+      const invited = await fromAgent(runtime.mcp, lead, 'create_worker', { bot_id: 'buddy-worker', role: 'reviewer', label: 'visible-buddy' });
+      assert.equal(invited.ok, true, JSON.stringify(invited));
+      const child = invited.worker_session_id;
+      const record = sql.prepare('SELECT hidden_at FROM sessions WHERE id = ?').get(child);
+      assert.equal(typeof record.hidden_at, 'number');
+      assert.equal((await readCompanion(child)).companionReady, true);
+      assert.equal(await readCompanion(child, { forHandoff: true }), null);
+      await until(() => !runtime.input.isTurnRunning(child));
+      const sent = await fromAgent(runtime.mcp, lead, 'send_to_worker', {
+        target_session_id: child, message: 'Review the fixture',
+      });
+      assert.equal(sent.ok, true, JSON.stringify(sent));
+      const session = await until(() => {
+        const worker = runtime.maker.getSession(child);
+        return worker?.isTurnRunning() && worker;
+      });
+      runtime.terminal(session, 'Review complete');
+      await until(() => !runtime.input.isTurnRunning(child));
+      await db.drizzle.update(botProfiles).set({ hiddenAt: Date.now() }).where(eq(botProfiles.id, 'buddy-worker'));
+      assert.equal((await readCompanion(child)).companionReady, false);
+      await db.drizzle.update(botProfiles).set({ hiddenAt: null }).where(eq(botProfiles.id, 'buddy-worker'));
+      const closed = await fromAgent(runtime.mcp, lead, 'end_team', {}, undefined, { orcaRole: 'lead' });
+      assert.equal(closed.ok, true, JSON.stringify(closed));
+    });
   });
   await t.test('listAvailableModels and remote readModels wait for expired dynamic plugin models', async t => {
     await insert('plugin-catalog-lead', { source: 'desktop' });
