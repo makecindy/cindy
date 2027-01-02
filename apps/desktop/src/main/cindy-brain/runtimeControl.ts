@@ -132,7 +132,7 @@ export function createRuntimePluginControl(deps: {
     run<Data extends GhostControlPointData>(
       point: RuntimeControlPoint,
       sessionId: string,
-      readData: () => Promise<Data>,
+      readData: (assertCurrent: () => void) => Promise<Data>,
       apply: (
         result: GhostRuntimeControlPointResult,
         data: Data,
@@ -188,7 +188,7 @@ export function createRuntimePluginControl(deps: {
         if (optimizationOnly && turnBudget.remaining() < (requestBudget?.remaining() ?? GHOST_CONTROL_POINTS[point].timeoutMs)) {
           throw new RuntimePluginControlError('skip-optimization', targets[0].pluginId, true, '', 'optimization-budget');
         }
-        let data = await readData();
+        let data = await readData(assertCurrent);
         const initialData = data;
         let silentDiagnostic: RuntimePluginOptimizationDiagnostic | undefined;
         const noteSilentDiagnostic = (reason: RuntimePluginOptimizationDiagnostic) => {
