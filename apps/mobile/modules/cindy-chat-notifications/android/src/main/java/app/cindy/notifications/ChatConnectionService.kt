@@ -260,11 +260,15 @@ class ChatConnectionService : Service() {
               }
               "error" -> {
                 val errCode = frame.optJSONObject("error")?.optString("code") ?: ""
-                if (errCode.contains("AUTH", ignoreCase = true) || errCode.contains("TOKEN", ignoreCase = true) || errCode.contains("UNAUTH", ignoreCase = true)) {
-                  failedAuthToken = config.token
-                }
-                requestRefresh(true)
-                closeForReconnect(ws, connection)
+                handleChatSocketError(
+                  errCode = errCode,
+                  token = config.token,
+                  onAuthFailure = { failedToken ->
+                    failedAuthToken = failedToken
+                    requestRefresh(true)
+                  },
+                  closeForReconnect = { closeForReconnect(ws, connection) },
+                )
               }
             }
           } catch (_: Exception) { closeForReconnect(ws, connection) }
