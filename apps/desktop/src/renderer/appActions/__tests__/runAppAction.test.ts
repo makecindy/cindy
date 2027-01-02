@@ -68,6 +68,7 @@ describe('what the user sees before confirming', () => {
       ['official-bots.update', { defaultProject: 'work' }, { defaultProject: null }],
       ['plugin-engine.update', { key: 'engine', suspended: false }, { key: 'engine', suspended: true }],
       ['share.run-limits.update', { loosen: false, idleMinutes: 0 }, { loosen: false, idleMinutes: 30 }],
+      ['share.run-limits.update', { loosen: false, guestHistoryDays: null }, { loosen: false, perDevice: 1 }],
     ] as const) {
       expect(risk(id, opens), id).toBe('confirm');
       expect(risk(id, tightens), id).toBe('change');

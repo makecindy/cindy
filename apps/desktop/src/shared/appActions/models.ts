@@ -128,7 +128,7 @@ export const modelsActions = {
   'share.own-limit.update': action('设置我的其他电脑调用一个供应商的用量上限', loosening, provider.extend({ maxTokens: tokens, loosen })),
   'share.run-limits.read': action('读取这台电脑的远程任务上限和闲置收回设置', 'read', none),
   'share.run-limits.update': action('修改这台电脑的远程任务上限、闲置收回和受邀者历史数据保留天数', args =>
-    args.loosen || args.guestHistoryDays || args.idleMinutes === 0 ? 'confirm' : 'change', z.strictObject({
+    args.loosen || args.guestHistoryDays !== undefined || args.idleMinutes === 0 ? 'confirm' : 'change', z.strictObject({
     loosen, perDevice: limit, total: limit, ownPerDevice: limit, ownTotal: limit,
     idleMinutes: z.number().int().min(0).max(REMOTE_AGENT_IDLE_MINUTES_MAX).optional().describe('0 表示从不收回。'),
     guestHistoryDays: z.number().int().min(1).max(REMOTE_AGENT_GUEST_RETENTION_DAYS_MAX).nullable().optional()
