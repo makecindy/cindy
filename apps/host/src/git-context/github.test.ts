@@ -42,7 +42,7 @@ import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostGithubService, invalidateHostGithubStatuses, type GithubHostDeps } from './github.js';
-import { createHostPullRequestReader } from './github-pr-read.js';
+import { createHostPullRequestReader, normalizeHostScopeFailure } from './github-pr-read.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
@@ -1715,6 +1715,16 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   assert.deepEqual(tokens.slice(-2), ['fixture-replaced', 'fixture-replaced']);
   beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
   assert.equal((await read()).status, 409);
+});
+
+test('transport auth-change markers normalize to the exempt error code', () => {
+  const fromMessage = normalizeHostScopeFailure(new Error('GITHUB_AUTH_CHANGED')) as { code?: string; message?: string };
+  assert.equal(fromMessage.code, 'GITHUB_AUTH_CHANGED');
+  assert.equal(fromMessage.message, 'GITHUB_AUTH_CHANGED');
+  const fromCode = normalizeHostScopeFailure(Object.assign(new Error('other'), { code: 'GITHUB_AUTH_CHANGED' })) as { code?: string };
+  assert.equal(fromCode.code, 'GITHUB_AUTH_CHANGED');
+  const unrelated = new Error('other failure');
+  assert.equal(normalizeHostScopeFailure(unrelated), unrelated);
 });
 
 test('setup invalidation fences an in-flight pull request read before issuing requests', async () => {

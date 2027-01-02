@@ -45,9 +45,12 @@ export interface PullRequestScope {
 }
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const normalizeHostScopeFailure = (error: unknown): unknown => error instanceof HostIpcOwnerScopeChangedError
-  ? Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' })
-  : error;
+export const normalizeHostScopeFailure = (error: unknown): unknown =>
+  error instanceof HostIpcOwnerScopeChangedError
+  || (error instanceof Error && error.message === 'GITHUB_AUTH_CHANGED')
+  || (error as { code?: unknown } | null)?.code === 'GITHUB_AUTH_CHANGED'
+    ? Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' })
+    : error;
 const normalizeHostScopeError = async <T>(work: Promise<T>): Promise<T> => {
   try {
     return await work;
