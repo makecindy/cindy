@@ -138,7 +138,9 @@
     "clearSearch": "Limpar pesquisa",
     "loadingDevices": "A carregar computadores…",
     "openFailedTitle": "Não foi possível receber a partilha",
-    "openFailedMessage": "Tente partilhar novamente a partir da aplicação de origem."
+    "openFailedMessage": "Tente partilhar novamente a partir da aplicação de origem.",
+    "openFailedTooLargeMessage": "O ficheiro é demasiado grande para abrir no Cindy. Tente um ficheiro mais pequeno.",
+    "openFailedNoSpaceMessage": "Não há espaço suficiente neste telemóvel para abrir o ficheiro. Liberte espaço e tente novamente."
   },
   "holdToTalk": {
     "releaseToSend": "Solte para enviar",
