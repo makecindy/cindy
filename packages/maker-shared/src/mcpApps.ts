@@ -20,6 +20,19 @@ export function isMcpAppPackageInvoke(channel: string | undefined, args?: readon
 
 export const MCP_APP_FILE_BLOCK_BYTES = 192 * 1024;
 export const MCP_APP_FILE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+export const MCP_APP_FILE_CACHE_HASH_MAX_BYTES = 16 * 1024 * 1024;
+
+export const MCP_APP_REMOTE_FILE_ERROR_TOO_LARGE = 'MCP_APP_FILE_TOO_LARGE' as const;
+export const MCP_APP_REMOTE_FILE_ERROR_VIEW_LIMIT = 'MCP_APP_VIEW_FILE_LIMIT' as const;
+export type McpAppRemoteFileErrorCode =
+  | typeof MCP_APP_REMOTE_FILE_ERROR_TOO_LARGE
+  | typeof MCP_APP_REMOTE_FILE_ERROR_VIEW_LIMIT;
+
+export interface McpAppRemoteFileError {
+  code: McpAppRemoteFileErrorCode;
+  size: number;
+  maxBytes: number;
+}
 
 export function isMcpAppFileInvoke(channel: string | undefined, args?: readonly unknown[]): boolean {
   const operation = args?.[1];
@@ -32,6 +45,13 @@ export interface McpAppFileBlock {
   size: number;
   mimeType: string;
   data: string;
+  version?: string;
+  notModified?: true;
+}
+
+const fileVersionPattern = /^[a-f0-9]{64}$/;
+export function isMcpAppFileVersion(value: unknown): value is string {
+  return typeof value === 'string' && fileVersionPattern.test(value);
 }
 
 const fileMimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:\s*;\s*[a-z0-9.+-]+\s*=\s*[a-z0-9.+-]+)*$/i;
@@ -53,7 +73,20 @@ export function mcpAppFileToken(viewId: string, url: unknown): string | undefine
   return fileToken.test(token) ? token : undefined;
 }
 
-export function rewriteMcpAppFileUrls<T>(value: T, rewrite: (url: string, token: string) => string | undefined, viewId: string): T {
+const pluginFileUriPattern = /^(?:cindy-media:|library:|handoff:)/;
+export interface McpAppFileRewriteDetail {
+  url?: string;
+  size?: number;
+  mimeType?: string;
+  error?: McpAppRemoteFileError;
+}
+export type McpAppFileRewriteResult = string | undefined | McpAppFileRewriteDetail;
+
+export function rewriteMcpAppFileUrls<T>(
+  value: T,
+  rewrite: (url: string, token: string, uri?: string) => McpAppFileRewriteResult,
+  viewId: string,
+): T {
   let budget = 50_000;
   const visit = (input: unknown, depth: number): unknown => {
     if (--budget < 0 || depth > 32 || !input || typeof input !== 'object') return input;
@@ -65,13 +98,64 @@ export function rewriteMcpAppFileUrls<T>(value: T, rewrite: (url: string, token:
       ? meta['cindy/file'] as Record<string, unknown> : undefined;
     const token = mcpAppFileToken(viewId, file?.url);
     if (meta && file && token) {
-      const url = rewrite(file.url as string, token);
+      const uri = typeof object.uri === 'string' && pluginFileUriPattern.test(object.uri) ? object.uri : undefined;
+      const rewritten = rewrite(file.url as string, token, uri);
       const { 'cindy/file': _file, ...rest } = meta;
-      return { ...object, _meta: url ? { ...rest, 'cindy/file': { ...file, url } } : rest };
+      if (typeof rewritten === 'string') {
+        return { ...object, _meta: rewritten ? { ...rest, 'cindy/file': { ...file, url: rewritten } } : rest };
+      }
+      if (rewritten && typeof rewritten === 'object') {
+        if (rewritten.url) {
+          return {
+            ...object,
+            _meta: {
+              ...rest,
+              'cindy/file': {
+                ...file,
+                ...(rewritten.mimeType !== undefined ? { mimeType: rewritten.mimeType } : {}),
+                ...(rewritten.size !== undefined ? { size: rewritten.size } : {}),
+                url: rewritten.url,
+              },
+            },
+          };
+        }
+        if (rewritten.error) {
+          const { url: _droppedUrl, ...fileMeta } = file;
+          return {
+            ...object,
+            _meta: {
+              ...rest,
+              'cindy/file': {
+                ...fileMeta,
+                ...(rewritten.mimeType !== undefined ? { mimeType: rewritten.mimeType } : {}),
+                ...(rewritten.size !== undefined ? { size: rewritten.size } : {}),
+                error: rewritten.error,
+              },
+            },
+          };
+        }
+      }
+      return { ...object, _meta: rest };
     }
     return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, visit(item, depth + 1)]));
   };
   return visit(value, 0) as T;
+}
+
+export interface McpAppFileTokenEntry {
+  token: string;
+  uri?: string;
+}
+
+export function collectMcpAppFileEntries(value: unknown, viewId: string): Map<string, McpAppFileTokenEntry> {
+  const entries = new Map<string, McpAppFileTokenEntry>();
+  rewriteMcpAppFileUrls(value, (url, token, uri) => {
+    const existing = entries.get(token);
+    if (!existing) entries.set(token, { token, ...(uri ? { uri } : {}) });
+    else if (!existing.uri && uri) existing.uri = uri;
+    return url;
+  }, viewId);
+  return entries;
 }
 
 export function collectMcpAppFileTokens(value: unknown, viewId: string): Set<string> {
@@ -226,6 +310,8 @@ export interface McpAppDocument {
   readyWhen?: 'document-load';
   viewPackage?: McpAppViewPackage;
   files?: 1;
+  fileCache?: 1;
+  fileScope?: string;
   assetEntry?: string;
   sdkRef?: string;
   htmlRef?: string;

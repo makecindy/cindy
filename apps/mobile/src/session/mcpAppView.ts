@@ -3,11 +3,19 @@ import { getMobileHeights } from './mcpAppMeasuredHeights';
 import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytes } from 'expo-crypto';
 import { confirmsMcpAppViewGone, McpAppController, McpAppHeightGuard, McpAppViewSlots, mcpAppFailureKey, type AppRpc } from '@cindy/maker-shared/mcp-app-controller';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { McpAppSdkCache, MCP_APPS_INVOKE, MCP_APP_CINDY_LINKS, type McpAppDocument } from '@cindy/maker-shared/mcp-apps';
+import {
+  McpAppSdkCache,
+  MCP_APPS_INVOKE,
+  MCP_APP_CINDY_LINKS,
+  MCP_APP_REMOTE_FILE_ERROR_TOO_LARGE,
+  isMcpAppFileVersion,
+  type McpAppDocument,
+} from '@cindy/maker-shared/mcp-apps';
 import { prepareMcpAppNativeDocument, supportsNativeViewPackages, type McpAppNativeDocument } from './mcpAppNativeDocument';
 import { assertViewPackageActive, isSharedTaskPeer } from '@cindy/device-link';
 import type { DeviceLinkContextValue, MobileViewPackageLink } from '@/device-link/DeviceLinkContext';
 import { assertMobileViewPackage, mobileViewPackages, type MobileViewPackage } from './mobileViewPackage';
+import { openMobileMcpAppFileCache } from './mcpAppFileDiskCache';
 import { McpAppRemoteFiles } from './mcpAppRemoteFiles';
 
 export interface McpAppViewState {
@@ -17,12 +25,17 @@ export interface McpAppViewState {
   unmeasured?: true;
   focus?: { top: number; bottom: number };
   filesUnavailable?: boolean;
+  fileLimitError?: 'mcpApps.fileTooLarge' | 'mcpApps.viewFileLimit';
   error?: ReturnType<typeof mcpAppFailureKey> | 'mcpApps.mobileUpdateRequired' | 'mcpApps.webViewUpdateRequired' | 'mcpApps.pluginRevoked';
 }
 type Invoke = (device: string, channel: string, args: unknown[], options?: { noResultCache?: boolean; preSend?: () => void }) => Promise<unknown>;
 
 const viewSlots = new McpAppViewSlots();
 const sdkCache = new McpAppSdkCache(text => digestStringAsync(CryptoDigestAlgorithm.SHA256, text));
+
+export function hasMcpAppSlotWaiters(owner: unknown, deviceId: string): boolean {
+  return viewSlots.hasWaiters(owner, deviceId);
+}
 
 export const MCP_APP_DEFAULT_HEIGHT = 320;
 export const MCP_APP_LOADING_HEIGHT = 80;
@@ -31,6 +44,7 @@ export class McpAppView {
   readonly id = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
   readonly bridgeKey = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
   readonly controller: McpAppController;
+  readonly owner = getMobileAuthOwner();
   document?: McpAppDocument;
   nativeDocument?: McpAppNativeDocument;
   width = 0;
@@ -52,17 +66,19 @@ export class McpAppView {
   private readonly heightGuard = new McpAppHeightGuard(() => console.warn('[mcp-apps] App height feedback loop bounded'));
   private closePromise?: Promise<void>;
   private readonly packageAbort = new AbortController();
+  private readonly fileAbort = new AbortController();
   private packageLink?: MobileViewPackageLink;
-  private readonly owner = getMobileAuthOwner();
   private files?: McpAppRemoteFiles;
   private delivery = Promise.resolve();
+  private linkEpoch?: number;
+  private readonly currentLinkEpoch: () => number | undefined;
 
   constructor(
-    private readonly invoke: Invoke, private readonly deviceId: string, sessionId: string, clientId: string,
+    private readonly invoke: Invoke, readonly deviceId: string, readonly sessionId: string, readonly clientId: string,
     private readonly changed: () => void,
     private readonly removed: () => void,
     openLink: (url: string, isCurrent?: () => boolean) => Promise<void>, _ownerGeneration: number, placeholder = MCP_APP_DEFAULT_HEIGHT,
-    private readonly isPlugin = false,
+    readonly isPlugin = false,
     getUserCloseEpoch?: (device: string) => number,
     onUserClose?: (device: string, listener: () => void) => () => void,
     readonly isPageSession = false,
@@ -72,17 +88,17 @@ export class McpAppView {
     this.placeholder = placeholder;
     this.state = { loading: true, height: placeholder, ...(isPageSession ? {} : { unmeasured: true as const }) };
     const sdkOwner = this.owner;
-    let linkEpoch: number | undefined;
     const currentLinkEpoch = () => getUserCloseEpoch?.(deviceId);
+    this.currentLinkEpoch = currentLinkEpoch;
     const released = () => viewSlots.released(sdkOwner, deviceId, deviceId);
     this.controller = new McpAppController(
       (id, input) => {
-        if (input.op === 'open' || input.op === 'open-session' || input.op === 'open-resource') linkEpoch = currentLinkEpoch();
+        if (input.op === 'open' || input.op === 'open-session' || input.op === 'open-resource') this.linkEpoch = currentLinkEpoch();
         const operationLinkEpoch = typeof input.openId === 'string' ? currentLinkEpoch() : undefined;
         const send = (request: Record<string, unknown>) => {
           const preSend = () => {
             if (!isMobileAuthOwnerCurrent(sdkOwner)) throw new Error('MCP_APP_OWNER_CHANGED');
-            if (currentLinkEpoch() !== linkEpoch) throw new Error('MCP_APP_LINK_CLOSED');
+            if (currentLinkEpoch() !== this.linkEpoch) throw new Error('MCP_APP_LINK_CLOSED');
             if ((request.op === 'open' || request.op === 'open-session') && this.closing) throw new Error('MCP_APP_OPEN_CANCELLED');
           };
           preSend();
@@ -102,7 +118,9 @@ export class McpAppView {
                   throw error;
                 }
               }
-              const files = isPlugin && request.op === 'open' && !isSharedTaskPeer(deviceId) ? { files: 1 } : {};
+              const files = isPlugin && request.op === 'open' && !isSharedTaskPeer(deviceId)
+                ? { files: 1, fileCache: 1 }
+                : {};
               return invoke(deviceId, MCP_APPS_INVOKE,
                 [id, { ...request, context, ...(this.packageLink ? { viewPackage: 1 } : {}), ...files }],
                 { noResultCache: true, preSend: this.packageLink?.assertCurrent ?? preSend });
@@ -198,7 +216,7 @@ export class McpAppView {
       },
       (error) => this.fail(error), (url, isDocumentCurrent) => openLink(url, isDocumentCurrent ? () =>
         isDocumentCurrent() && !this.disposed && !this.closing && !isSharedTaskPeer(deviceId) &&
-        isMobileAuthOwnerCurrent(sdkOwner) && currentLinkEpoch() === linkEpoch : undefined),
+        isMobileAuthOwnerCurrent(sdkOwner) && this.isLinkCurrent() : undefined),
       isPageSession ? 'session' : undefined,
       isPageSession ? ready => {
         if (this.closing) return;
@@ -267,9 +285,26 @@ export class McpAppView {
     this.listeners.forEach((listener) => listener(this.state));
     this.changed();
   }
-  async open(context: Record<string, unknown>, active = () => true): Promise<void> {
+  isLinkCurrent(): boolean {
+    return this.currentLinkEpoch() === this.linkEpoch;
+  }
+
+  canParkOffscreen(): boolean {
+    return !this.isPageSession
+      && !this.closing
+      && !this.disposed
+      && !!this.document
+      && !!this.nativeDocument
+      && !this.state.error
+      && !this.state.filesUnavailable
+      && isMobileAuthOwnerCurrent(this.owner)
+      && this.isLinkCurrent();
+  }
+
+  async open(context: Record<string, unknown>, active = () => true, onSlotPressure?: () => void): Promise<void> {
     try {
       const document = await this.controller.open(context, waiting => {
+        if (waiting) onSlotPressure?.();
         if (this.closing || !active()) return false;
         this.update({ loading: !waiting, error: waiting ? 'mcpApps.viewLimit' : undefined });
         return true;
@@ -278,13 +313,43 @@ export class McpAppView {
       if (document.transport === 'sandbox') throw new Error('MCP_APP_INVALID_DOCUMENT');
       if (document.files === 1 && this.isPlugin && !this.isPageSession && !isSharedTaskPeer(this.deviceId)) {
         const sessionId = this.controller.sessionId;
-        this.files = new McpAppRemoteFiles(document.viewId, (token, offset) =>
-          this.invoke(this.deviceId, MCP_APPS_INVOKE, [sessionId, { op: 'file-read', viewId: document.viewId, token, offset }], {
-            noResultCache: true,
-            preSend: () => {
-              if (this.closing || !isMobileAuthOwnerCurrent(this.owner)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+        const fileCacheEnabled = document.fileCache === 1 && isMcpAppFileVersion(document.fileScope);
+        const cache = fileCacheEnabled
+          ? openMobileMcpAppFileCache(this.owner, this.deviceId, document.fileScope!, () => !this.closing && !this.disposed)
+          : null;
+        this.files = new McpAppRemoteFiles(
+          document.viewId,
+          (token, offset, options) => {
+            const request: Record<string, unknown> = { op: 'file-read', viewId: document.viewId, token, offset };
+            if (options?.ifNoneMatch) request.ifNoneMatch = options.ifNoneMatch;
+            return this.invoke(this.deviceId, MCP_APPS_INVOKE, [sessionId, request], {
+              noResultCache: true,
+              preSend: () => {
+                if (
+                  this.closing
+                  || options?.signal?.aborted
+                  || !isMobileAuthOwnerCurrent(this.owner)
+                  || !this.isLinkCurrent()
+                ) {
+                  throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+                }
+              },
+            });
+          },
+          {
+            cache,
+            fileCacheEnabled,
+            signal: this.fileAbort.signal,
+            onLimitError: limitError => {
+              if (this.closing || this.disposed) return;
+              this.update({
+                fileLimitError: limitError.code === MCP_APP_REMOTE_FILE_ERROR_TOO_LARGE
+                  ? 'mcpApps.fileTooLarge'
+                  : 'mcpApps.viewFileLimit',
+              });
             },
-          }));
+          },
+        );
       }
       const descriptor = document.viewPackage;
       const link = this.packageLink;
@@ -370,6 +435,7 @@ export class McpAppView {
   private async closeView(): Promise<void> {
     this.closing = true;
     this.packageAbort.abort();
+    this.fileAbort.abort();
     this.packageLink?.dispose();
     clearTimeout(this.fallbackTimer);
     clearTimeout(this.unmeasuredTimer);

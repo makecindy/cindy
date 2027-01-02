@@ -130,7 +130,12 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   contextRef.current = context;
   const isPlugin = !!plugin || pageSession === true;
   const open = host?.open;
+  const release = host?.release;
   const hasHost = !!host;
+  const quotaOffscreenRef = useRef(quotaOffscreen);
+  quotaOffscreenRef.current = quotaOffscreen;
+  const foregroundRef = useRef(foreground);
+  foregroundRef.current = foreground;
   const rememberedHeights = getLoadedMobileHeights();
   const inactive = !surfaceActive || (hasHost && !foreground);
   const placeholderHeights = inactive ? rememberedHeights : null;
@@ -159,21 +164,28 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
     };
     const current = pageSession
       ? open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight, true)
-      : open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight);
+      : open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight, false, list ?? undefined);
     if (pageSession && viewportHeight.current > 0) current.setViewport(measuredWidth, viewportHeight.current);
     else current.setWidth(measuredWidth);
     setView(current);
     const unsubscribe = current.subscribe(setState);
     return () => {
       unsubscribe();
-      void current.close();
+      if (release) {
+        release(current, {
+          grace: !pageSession && !quotaOffscreenRef.current && foregroundRef.current && !!list,
+          scope: list,
+        });
+      } else {
+        void current.close();
+      }
     };
-  }, [open, inactive, placeholderHeights, deviceId, sessionId, clientId, attempt, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
+  }, [open, release, list, inactive, placeholderHeights, deviceId, sessionId, clientId, attempt, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
   useEffect(() => { if (!view?.closing) void view?.controller.context(context).catch(() => {}); }, [view, context]);
   useEffect(() => {
     if (rememberedHeights) view?.adoptRememberedHeight();
   }, [view, rememberedHeights]);
-  const { error, loading, height, filesUnavailable } = state;
+  const { error, loading, height, filesUnavailable, fileLimitError } = state;
   const ready = pageSession === true && surfaceActive && foreground && state.ready === true
     && !!view?.nativeDocument && !view.closing;
   useEffect(() => {
@@ -202,6 +214,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
         <Text style={[styles.action, { color: colors.textPrimary }]}>{t('mcpApps.sessionPluginDetails')}</Text>
       </Pressable>}
       {filesUnavailable && <Text style={[styles.error, { color: colors.textSecondary }]}>{t('mcpApps.filesOnExecutionComputer')}</Text>}
+      {!error && !filesUnavailable && fileLimitError && <Text style={[styles.error, { color: colors.textSecondary }]}>{t(fileLimitError)}</Text>}
       {(error || filesUnavailable) && fallbackText ? <Text selectable style={[styles.historyText, { color: colors.textPrimary }]}>{fallbackText}</Text> : null}
       {!error && !filesUnavailable && <View ref={frame} collapsable={false} style={pageSession ? styles.page : compact ? styles.compactFrame : { height }} onLayout={(event) => {
         width.current = event.nativeEvent.layout.width;

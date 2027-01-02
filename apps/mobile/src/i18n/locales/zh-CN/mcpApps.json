@@ -23,6 +23,8 @@
   "webViewUpdateRequired": "当前系统的 WebView 版本过旧。请在应用商店更新 Android System WebView 后再打开此页面。",
   "openOnPluginComputer": "请在运行这个插件的电脑上打开此页面。",
   "filesOnExecutionComputer": "文件内容请在执行电脑查看",
+  "fileTooLarge": "有文件超过手机端 16 MB 上限，请在执行电脑查看。",
+  "viewFileLimit": "本页面文件总大小超过手机端 40 MB 上限，其余内容请在执行电脑查看。",
   "source": {
     "official": "Cindy 官方",
     "organization": "组织 · {{namespace}}",

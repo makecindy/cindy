@@ -7106,8 +7106,8 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
         'viewPackage' in operation && operation.viewPackage === 1))
       throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
     if (isMcpAppFileInvoke(channel, args)) throw new Error('MCP_APP_FILES_LOCAL_ONLY');
-    if (operation && typeof operation === 'object' && 'files' in operation) {
-      const { files: _files, ...rest } = operation as Record<string, unknown>;
+    if (operation && typeof operation === 'object' && ('files' in operation || 'fileCache' in operation)) {
+      const { files: _files, fileCache: _fileCache, ...rest } = operation as Record<string, unknown>;
       args = [args[0], rest, ...args.slice(2)];
     }
   }

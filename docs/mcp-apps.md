@@ -205,11 +205,10 @@ iOS 另保留显式顶层请求拦截；可信 proxy 同时检查实际 `event.o
 导航到声明的第三方 frame 域后也无法获得 App 桥。回归见
 `apps/mobile/src/__tests__/mcpAppCard.test.tsx` 与 `mcpAppNativeDocument.test.ts`。这些测试
 使用 JS mock/VM，不是原生存储、内联 slot、异步 teardown 或系统返回手势的真机证据。
-手机卡片只在消息列表项可见或被定位时打开 View，离屏释放并保留高度占位，重新进入时
-重新读取；打开期间离屏会取消加载并回收晚到的 View，不重放 App 工具调用。
+手机卡片只在消息列表项可见或被定位时打开 View，离屏保留高度占位；当前活跃会话内对最近离开视口的最多 1 张已就绪普通卡片提供 12 秒短宽限期，短时间划回直接复用现有 WebView 而不重建，超时、有另一张卡片离屏、收到系统 `memoryWarning` / 内存压力回调、退后台、切换或退出会话、切换账号、断连或触发窗口配额压力时立即销毁释放；打开期间离屏仍立即取消加载并回收晚到的 View，不重放 App 工具调用。
 页面未声明 `initialHeight` 且没有已记录高度时，手机先显示 80 px 的加载提示，页面视口仍按 320 px 布局，
 收到实际尺寸后展开；页面就绪 1.5 秒仍未上报尺寸则展开为 320 px。重新打开同一页面时复用内存中的 HTML，
-协商与兼容规则见[协议兼容](./dev-rules/protocol-compatibility.md#交互视图页面复用)。
+已授权插件文件支持跨重建磁盘缓存与条件校验命中（内容未变时 0 字节重传）及首传受控并发分块，协商与兼容规则见[协议兼容](./dev-rules/protocol-compatibility.md#交互视图页面复用)与[插件交互视图远程文件](./dev-rules/protocol-compatibility.md#插件交互视图远程文件)。
 
 ## 接入
 

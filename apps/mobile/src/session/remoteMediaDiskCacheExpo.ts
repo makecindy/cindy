@@ -291,7 +291,7 @@ export function deleteRemoteMediaCacheNamespace(namespace: 'chat-files'): void {
 }
 
 export function createExpoRemoteMediaDiskCacheIO(namespace?: string): RemoteMediaDiskCacheIO {
-  if (namespace && !/^(?:(?:files|agent-net)-[a-f0-9]{64}|chat-files)$/.test(namespace)) throw new Error('INVALID_CACHE_NAMESPACE');
+  if (namespace && !/^(?:(?:files|agent-net|mcp-app-files)-[a-f0-9]{64}|chat-files)$/.test(namespace)) throw new Error('INVALID_CACHE_NAMESPACE');
   const root = new Directory(Paths.cache, CACHE_DIR_NAME);
   const dir = namespace ? new Directory(root, namespace) : root;
   return {

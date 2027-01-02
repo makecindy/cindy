@@ -44,6 +44,7 @@ import { commandStepImages, generatedImageStepImages, latestWorkFoldImages, read
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
+import { useMcpAppGraceScope } from './mcpAppGraceScope';
 import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
 import { measuredMessageRowVisible, MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
@@ -1130,6 +1131,7 @@ export function MessageRenderer(incomingProps: {
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
   ), [historyViewportKey]);
+  useMcpAppGraceScope(messageListVisibility, historyActive);
   const tableDocuments = useTableDocumentList(richContent, Platform.OS === 'android' && !companion);
   const [fullscreenRow, setFullscreenRow] = useState<{ scope: string; key: string } | null>(null);
   const pinFullscreen = useCallback((key: string) => {

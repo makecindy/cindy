@@ -1388,6 +1388,150 @@ it('keeps remote file blocks owner-only and off for local frames', async () => {
   expect(host.readRemoteFile).toHaveBeenCalledWith('device:phone', 'task', 'view', input.token, 0);
 });
 
+it('validates conditional remote file cache hits across reopened views and invalidates on mutation, deletion, or revocation', async () => {
+  const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
+  const { createPluginFileAccessCore } = await import('../pluginFileAccessCore.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-app-file-cache-'));
+  try {
+    const filePath = path.join(root, 'model.glb');
+    const initialBytes = Buffer.alloc(192 * 1024 + 17, 0x2a);
+    await fs.writeFile(filePath, initialBytes);
+    const initialHash = createHash('sha256').update(initialBytes).digest('hex');
+
+    const tools = [{ name: 'preview', description: 'Preview' }];
+    const ui = { resources: [{ uri: 'ui://preview', file: 'ui/preview.html' }], tools: { preview: { resourceUri: 'ui://preview' } } };
+    const content = [{ type: 'resource_link' as const, name: 'model.glb', uri: 'library:model.glb' }];
+    let pluginEnabled = true;
+    const config: AppServerConfig = {
+      id: 'plugin-file-cache',
+      url: '',
+      transport: 'in-process',
+      plugin: {
+        instance: 'plugin-3d',
+        revision: 'approved',
+        packageSha256: 'hash',
+        directory: root,
+        title: 'Preview',
+        trust: 'unverified',
+        assetPage: () => undefined,
+        browserFeatures: () => undefined,
+        domains: [],
+        assertCurrent() {
+          if (!pluginEnabled) throw new Error('MCP_APP_PLUGIN_DISABLED');
+        },
+        createTransport: () => createPluginAppTransport({
+          instance: 'plugin-3d',
+          revision: 'approved',
+          tools,
+          ui,
+          assertCurrent() {
+            if (!pluginEnabled) throw new Error('MCP_APP_PLUGIN_DISABLED');
+          },
+          readHtml: () => '<p>Preview</p>',
+          call: async () => ({ content }),
+        }),
+      },
+    };
+    const pluginFiles = createPluginFileAccessCore(
+      { resolveSafe: () => ({ hash: '' }), openBlobFile: async () => { throw new Error('unused'); } },
+      {
+        libraryPath: async (instance, relativePath) => instance === 'plugin-3d' && relativePath === 'model.glb' ? filePath : null,
+        libraryMime: () => 'model/gltf-binary',
+      },
+    );
+    const owner = {};
+    const connection = new AppConnection(config);
+    const target = pluginAppTool('plugin-3d', tools[0], ui);
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      pluginFiles,
+      owner: () => owner,
+      config: () => (pluginEnabled ? config : undefined),
+      connection: () => connection,
+      readCard: async () => ({
+        version: 1,
+        serverId: config.id,
+        serverRevision: appServerRevision(config),
+        resourceUri: 'ui://preview',
+        tool: target,
+        arguments: {},
+        result: { content },
+      }),
+      writeCard: async () => {},
+      sendMessage: async () => {},
+      authorizeTool: async () => {},
+    });
+    hosts.push(host);
+    vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
+
+    const openAndGetToken = async (acceptsFileCache: boolean) => {
+      const opened = await host.open('device:phone', 'task', 'card', {}, undefined, undefined, false, true, undefined, acceptsFileCache);
+      await host.dispatch('device:phone', 'task', opened.viewId, {
+        jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+        params: { protocolVersion: '2026-01-26', appInfo: { name: 'App', version: '1' }, appCapabilities: {} },
+      });
+      await host.poll('device:phone', 'task', opened.viewId, 0);
+      await host.dispatch('device:phone', 'task', opened.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      let url = '';
+      await vi.waitFor(async () => {
+        const events = await host.poll('device:phone', 'task', opened.viewId, 0);
+        url = /"url":"(cindy-mcp-app:[^"]+)"/.exec(JSON.stringify(events))?.[1] ?? '';
+        expect(url).toContain('/__cindy/files/');
+      });
+      return { doc: opened, token: url.split('/').pop()! };
+    };
+
+    const legacy = await openAndGetToken(false);
+    expect(legacy.doc.fileCache).toBeUndefined();
+    expect(legacy.doc.fileScope).toBeUndefined();
+    const legacyBlock = await host.readRemoteFile('device:phone', 'task', legacy.doc.viewId, legacy.token, 0);
+    expect(legacyBlock.version).toBeUndefined();
+    await expect(host.readRemoteFile('device:phone', 'task', legacy.doc.viewId, legacy.token, 0, initialHash))
+      .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await host.teardown('device:phone', 'task', legacy.doc.viewId, true);
+
+    const view1 = await openAndGetToken(true);
+    expect(view1.doc.fileCache).toBe(1);
+    expect(view1.doc.fileScope).toBe(createHash('sha256').update('plugin-3d').digest('hex'));
+    const firstBlock = await host.readRemoteFile('device:phone', 'task', view1.doc.viewId, view1.token, 0);
+    expect(firstBlock.version).toBe(initialHash);
+    expect(firstBlock.notModified).toBeUndefined();
+    expect(Buffer.from(firstBlock.data, 'base64').byteLength).toBe(192 * 1024);
+    await host.teardown('device:phone', 'task', view1.doc.viewId, true);
+
+    const view2 = await openAndGetToken(true);
+    expect(view2.token).not.toBe(view1.token);
+    const cacheHit = await host.readRemoteFile('device:phone', 'task', view2.doc.viewId, view2.token, 0, initialHash);
+    expect(cacheHit).toEqual({
+      offset: 0,
+      size: initialBytes.length,
+      mimeType: 'model/gltf-binary',
+      data: '',
+      version: initialHash,
+      notModified: true,
+    });
+
+    const updatedBytes = Buffer.alloc(initialBytes.length, 0x5c);
+    await fs.writeFile(filePath, updatedBytes);
+    const updatedHash = createHash('sha256').update(updatedBytes).digest('hex');
+    const refreshed = await host.readRemoteFile('device:phone', 'task', view2.doc.viewId, view2.token, 0, initialHash);
+    expect(refreshed.notModified).toBeUndefined();
+    expect(refreshed.version).toBe(updatedHash);
+    expect(Buffer.from(refreshed.data, 'base64').equals(updatedBytes.subarray(0, 192 * 1024))).toBe(true);
+
+    await fs.rm(filePath);
+    await expect(host.readRemoteFile('device:phone', 'task', view2.doc.viewId, view2.token, 0, updatedHash))
+      .rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
+
+    await fs.writeFile(filePath, updatedBytes);
+    pluginEnabled = false;
+    await expect(host.readRemoteFile('device:phone', 'task', view2.doc.viewId, view2.token, 0, updatedHash))
+      .rejects.toThrow('MCP_APP_SERVER_CHANGED');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60s and handles %s', async ending => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const waiting = deferred<string[]>();

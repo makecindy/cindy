@@ -6,32 +6,155 @@ import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { router } from 'expo-router';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
-import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useTheme } from '@/theme';
 import { NativeMcpAppHost, NativeMcpAppSlot, mcpAppSurfaceAvailable } from './NativeMcpAppSurface';
+import { McpAppGraceScopeContext, useMcpAppGraceScope } from './mcpAppGraceScope';
 import { getMobileHeights } from './mcpAppMeasuredHeights';
-import { McpAppView } from './mcpAppView';
+import { registerMemoryPressureReleaser } from './memoryPressureRegistry';
+import { hasMcpAppSlotWaiters, McpAppView } from './mcpAppView';
 import { parseSessionDeepLinkUrl } from './sessionLinks';
 import { pushSessionDrillDown } from './sessionDrawerNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
 
+export const MCP_APP_OFFSCREEN_GRACE_MS = 12_000;
+const DEVICE_VIEW_LIMIT = 4;
+
+interface ParkedMcpAppView {
+  key: string;
+  scope: object;
+  view: McpAppView;
+  timer: ReturnType<typeof setTimeout>;
+  unwatchClose?: () => void;
+}
+
 const Context = createContext<{
   foreground: boolean;
-  open(deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession?: boolean): McpAppView;
+  open(
+    deviceId: string,
+    sessionId: string,
+    clientId: string,
+    context: Record<string, unknown>,
+    isPlugin: boolean,
+    quotaVisible: () => boolean,
+    placeholder: number,
+    isPageSession?: boolean,
+    graceScope?: object,
+  ): McpAppView;
+  release(view: McpAppView, options?: { grace?: boolean; scope?: object | null }): void;
+  activateGraceScope(scope: object): () => void;
 } | null>(null);
 export const useMcpAppViews = () => useContext(Context);
-export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
+export { NativeMcpAppSlot, mcpAppSurfaceAvailable, useMcpAppGraceScope };
+
+function parkKeyOf(deviceId: string, sessionId: string, clientId: string, isPlugin: boolean): string {
+  return JSON.stringify([deviceId, sessionId, clientId, isPlugin]);
+}
 
 export function McpAppViewsProvider({ children }: { children: ReactNode }) {
   const { invoke, readDeviceList, getUserCloseEpoch, onUserClose, prepareViewPackageLink } = useDeviceLinkActions();
   const views = useRef(new Set<McpAppView>());
+  const activeGraceScopes = useRef(new Set<object>());
+  const parked = useRef<ParkedMcpAppView | null>(null);
   const mounted = useRef(true);
   const [, refresh] = useState(0);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   const changed = useCallback(() => { if (mounted.current) refresh((n) => n + 1); }, []);
-  const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession = false) => {
+  const evictParked = useCallback((closeView = true) => {
+    const current = parked.current;
+    if (!current) return;
+    parked.current = null;
+    clearTimeout(current.timer);
+    current.unwatchClose?.();
+    if (closeView) void current.view.close();
+  }, []);
+  const activeDeviceViewCount = useCallback((deviceId: string) => {
+    let count = 0;
+    for (const view of views.current) {
+      if (view.deviceId === deviceId && !view.closing && !view.disposed) count += 1;
+    }
+    return count;
+  }, []);
+  const activateGraceScope = useCallback((scope: object) => {
+    activeGraceScopes.current.add(scope);
+    return () => {
+      activeGraceScopes.current.delete(scope);
+      if (parked.current?.scope === scope) evictParked();
+    };
+  }, [evictParked]);
+  const release = useCallback((view: McpAppView, options?: { grace?: boolean; scope?: object | null }) => {
+    const scope = options?.scope ?? undefined;
+    const eligible = options?.grace === true
+      && !!scope
+      && activeGraceScopes.current.has(scope)
+      && mounted.current
+      && AppState.currentState !== 'background'
+      && view.canParkOffscreen()
+      && !hasMcpAppSlotWaiters(view.owner, view.deviceId)
+      && activeDeviceViewCount(view.deviceId) <= DEVICE_VIEW_LIMIT;
+    if (!eligible) {
+      if (parked.current?.view === view) evictParked(false);
+      void view.close();
+      return;
+    }
+    if (parked.current && parked.current.view !== view) evictParked();
+    if (parked.current?.view === view) return;
+    const timer = setTimeout(() => {
+      if (parked.current?.view === view) evictParked();
+    }, MCP_APP_OFFSCREEN_GRACE_MS);
+    const unwatchClose = onUserClose?.(view.deviceId, () => {
+      if (parked.current?.view === view) evictParked();
+    });
+    parked.current = {
+      key: parkKeyOf(view.deviceId, view.sessionId, view.clientId, view.isPlugin),
+      scope,
+      view,
+      timer,
+      unwatchClose,
+    };
+  }, [activeDeviceViewCount, evictParked, onUserClose]);
+  const open = useCallback((
+    deviceId: string,
+    sessionId: string,
+    clientId: string,
+    context: Record<string, unknown>,
+    isPlugin: boolean,
+    quotaVisible: () => boolean,
+    placeholder: number,
+    isPageSession = false,
+    graceScope?: object,
+  ) => {
+    const key = parkKeyOf(deviceId, sessionId, clientId, isPlugin);
+    const currentParked = parked.current;
+    if (currentParked) {
+      if (
+        !isPageSession
+        && graceScope
+        && currentParked.scope === graceScope
+        && currentParked.key === key
+        && currentParked.view.canParkOffscreen()
+      ) {
+        parked.current = null;
+        clearTimeout(currentParked.timer);
+        currentParked.unwatchClose?.();
+        return currentParked.view;
+      }
+      if (
+        currentParked.view.deviceId !== deviceId
+        || currentParked.view.sessionId !== sessionId
+        || currentParked.scope !== graceScope
+        || activeDeviceViewCount(deviceId) >= DEVICE_VIEW_LIMIT
+        || hasMcpAppSlotWaiters(getMobileAuthOwner(), deviceId)
+      ) {
+        evictParked();
+      }
+    }
     const view = new McpAppView(invoke, deviceId, sessionId, clientId, changed,
-      () => { views.current.delete(view); changed(); }, async (url, isCurrent) => {
+      () => {
+        if (parked.current?.view === view) evictParked(false);
+        views.current.delete(view);
+        changed();
+      }, async (url, isCurrent) => {
         if (url.startsWith('cindy://')) {
           const assertCurrent = () => {
             if (!isCurrent?.() || !mounted.current || AppState.currentState === 'background')
@@ -78,25 +201,42 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
       }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession, prepareViewPackageLink);
     views.current.add(view);
     changed();
-    void view.open(context, () => mounted.current && AppState.currentState !== 'background' && quotaVisible());
+    void view.open(
+      context,
+      () => mounted.current && AppState.currentState !== 'background' && quotaVisible(),
+      () => {
+        if (parked.current?.view.deviceId === deviceId) evictParked();
+      },
+    );
     return view;
-  }, [invoke, readDeviceList, changed, getUserCloseEpoch, onUserClose, prepareViewPackageLink]);
+  }, [activeDeviceViewCount, changed, evictParked, getUserCloseEpoch, invoke, onUserClose, prepareViewPackageLink, readDeviceList]);
   useEffect(() => {
     mounted.current = true;
     const subscription = AppState.addEventListener('change', (state) => {
       const active = state === 'active';
       if (!active) void getMobileHeights()?.flush();
       if (state === 'inactive') return;
-      if (!active) for (const view of views.current) void view.close();
+      if (!active) {
+        evictParked(false);
+        for (const view of views.current) void view.close();
+      }
       setForeground(active);
     });
+    const memoryWarning = AppState.addEventListener('memoryWarning', () => evictParked());
+    const releaseOnPressure = registerMemoryPressureReleaser('mcp-app-offscreen-grace', () => evictParked());
+    const unwatchOwner = subscribeMobileAuthOwner(() => evictParked());
     return () => {
       mounted.current = false;
       subscription.remove();
+      memoryWarning.remove();
+      releaseOnPressure();
+      unwatchOwner();
+      activeGraceScopes.current.clear();
+      evictParked(false);
       for (const view of views.current) void view.close();
     };
-  }, []);
-  const value = useMemo(() => ({ foreground, open }), [foreground, open]);
+  }, [evictParked]);
+  const value = useMemo(() => ({ foreground, open, release, activateGraceScope }), [activateGraceScope, foreground, open, release]);
   const Host = NativeMcpAppHost;
   const hosted = Host ? [...views.current].map((view) => <Host key={view.id} surfaceId={view.id}
     pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
@@ -104,10 +244,12 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
     <McpAppWebView view={view} />
   </Host>) : null;
   return <Context.Provider value={value}>
-    <View style={styles.root}>
-      {children}
-      {hosted}
-    </View>
+    <McpAppGraceScopeContext.Provider value={activateGraceScope}>
+      <View style={styles.root}>
+        {children}
+        {hosted}
+      </View>
+    </McpAppGraceScopeContext.Provider>
   </Context.Provider>;
 }
 

@@ -379,11 +379,11 @@ export class GhostHandoffStore {
     }
   }
 
-  async openForPage(instance: string, ref: string): Promise<{ file: fs.FileHandle; size: number; mimeType: string } | null> {
+  async openForPage(instance: string, ref: string): Promise<{ file: fs.FileHandle; size: number; mimeType: string; etag?: string } | null> {
     const opened = await this.open(instance, ref);
     if (!opened) return null;
     await this.touch(instance, [ref]);
-    return { file: opened.file, size: opened.info.size, mimeType: opened.info.mimeType };
+    return { file: opened.file, size: opened.info.size, mimeType: opened.info.mimeType, etag: opened.info.sha256 };
   }
 
   async touch(instance: string, refs: readonly string[]): Promise<void> {

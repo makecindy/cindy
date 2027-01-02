@@ -11,7 +11,13 @@ import { pagePermissionGrants } from './pagePermissions.js';
 import { createPluginAssets } from './pluginAssets.js';
 import { buildViewPackage, guardViewPackageReply, viewPackagesEnabled } from './viewPackage.js';
 import { MCP_APP_VIEW_PACKAGE_BLOCK_BYTES, type McpAppViewPackage } from '@cindy/maker-shared/mcp-apps';
-import { PluginAppFiles, grantViewResource, type PluginFileAccess } from './pluginFiles.js';
+import {
+  MCP_APP_CONTENT_HASH_MAX_HEADER,
+  MCP_APP_FILE_VERSION_HEADER,
+  PluginAppFiles,
+  grantViewResource,
+  type PluginFileAccess,
+} from './pluginFiles.js';
 import { withPluginPageTicket, createPageProgressRelay } from './pluginPageCall.js';
 import type { saveAppDownload } from './downloadFile.js';
 import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
@@ -31,7 +37,7 @@ import {
   type ProgressNotification,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAppRecord, McpAppDocument } from '../../shared/mcpApps.js';
-import { MCP_APP_FILE_BLOCK_BYTES, type McpAppFileBlock, MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_PAGE_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, compareMcpAppRetention, type McpAppRetentionOrder, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
+import { MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_CACHE_HASH_MAX_BYTES, isMcpAppFileVersion, type McpAppFileBlock, MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_PAGE_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, compareMcpAppRetention, type McpAppRetentionOrder, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
 import { decideMcpAppRetention, decideMcpAppViewSlot, type McpAppRetentionEntry } from '../../shared/mcpAppRetention.js';
 import type { McpAppMessageGuard, McpAppMessageSource } from './message.js';
 import { AppConnection, sharedPluginConnection, type AppServerConfig } from './connection.js';
@@ -360,6 +366,7 @@ interface View extends McpAppViewSession {
   deferredNotifications: Map<string, import('@modelcontextprotocol/sdk/types.js').Notification>;
 
   files?: PluginAppFiles;
+  fileCache?: boolean;
   assets?: ReturnType<typeof createPluginAssets>;
   viewPackage?: {
     description: McpAppViewPackage;
@@ -530,8 +537,9 @@ export class McpAppsHost {
     acceptsViewPackage = false,
     acceptsFiles = false,
     resolveHtmlRef?: (html: string) => string | undefined,
+    acceptsFileCache = false,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef);
+    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef, acceptsFileCache);
   }
 
   async openResource(
@@ -557,6 +565,7 @@ export class McpAppsHost {
     acceptsViewPackage = false,
     acceptsFiles = false,
     resolveHtmlRef?: (html: string) => string | undefined,
+    acceptsFileCache = false,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
     const key = mcpAppViewOpenKey(caller, sessionId, openId ?? randomUUID());
@@ -573,7 +582,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef),
+        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef, acceptsFileCache),
         cancelled,
       ]);
     } finally {
@@ -667,6 +676,7 @@ export class McpAppsHost {
     acceptsViewPackage = false,
     acceptsFiles = false,
     resolveHtmlRef?: (html: string) => string | undefined,
+    acceptsFileCache = false,
   ): Promise<McpAppDocument> {
     const assertOpeningCurrent = () => {
       signal.throwIfAborted();
@@ -697,6 +707,7 @@ export class McpAppsHost {
     if (remote && (config.plugin?.isLocalOnly?.(resourceUri) || (page && !packagePage)))
       throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
     const remoteFiles = remote && acceptsFiles && !!config.plugin && !!record && !!this.deps.pluginFiles;
+    const remoteFileCache = remoteFiles && acceptsFileCache;
     if (remote && config.plugin && !remoteFiles && hasExecutionComputerFile(record))
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
@@ -766,6 +777,9 @@ export class McpAppsHost {
         ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
           ? { readyWhen: resourceBinding.readyWhen } : {}),
         ...(remoteFiles || (isWindowCaller(caller) && config.plugin && this.deps.pluginFiles) ? { files: 1 as const } : {}),
+        ...(remoteFileCache && config.plugin
+          ? { fileCache: 1 as const, fileScope: createHash('sha256').update(config.plugin.instance).digest('hex') }
+          : {}),
       };
       const htmlRef = remote && document.html ? resolveHtmlRef?.(document.html) : undefined;
       if (htmlRef) { document.htmlRef = htmlRef; document.html = ''; }
@@ -916,6 +930,7 @@ export class McpAppsHost {
       }
       if (config.plugin && (!remote || remoteFiles) && this.deps.pluginFiles) {
         view.files = new PluginAppFiles(viewId, config.plugin.instance, this.deps.pluginFiles, assertView);
+        if (remoteFileCache) view.fileCache = true;
         document.csp = document.csp.replace(/connect-src [^;]*/, match => match.replace("'none'", "").concat(remote ? " 'self' data:" : " 'self'"));
       }
       if (!view.files) {
@@ -1666,11 +1681,42 @@ export class McpAppsHost {
     return Boolean(view?.caller.startsWith('renderer:') && view.connection.config.plugin);
   }
 
-  async readRemoteFile(caller: string, sessionId: string | null, id: string, token: string, offset: number): Promise<McpAppFileBlock> {
+  async readRemoteFile(
+    caller: string,
+    sessionId: string | null,
+    id: string,
+    token: string,
+    offset: number,
+    ifNoneMatch?: string,
+  ): Promise<McpAppFileBlock> {
     const view = this.view(caller, sessionId, id);
     if (!(view.caller.startsWith('device:') || isWindowCaller(view.caller)) || !view.files || view.closing) throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
+    if (ifNoneMatch !== undefined && (!view.fileCache || offset !== 0 || !isMcpAppFileVersion(ifNoneMatch)))
+      throw new Error('MCP_APP_INVALID_REQUEST');
     const end = offset + MCP_APP_FILE_BLOCK_BYTES - 1;
-    const response = await view.files.read(token, new Request('https://cindy.invalid/', { headers: { range: `bytes=${offset}-${end}` } }));
+    const headers: Record<string, string> = { range: `bytes=${offset}-${end}` };
+    if (view.fileCache && offset === 0) {
+      headers[MCP_APP_CONTENT_HASH_MAX_HEADER] = String(MCP_APP_FILE_CACHE_HASH_MAX_BYTES);
+      if (ifNoneMatch) headers['if-none-match'] = ifNoneMatch;
+    }
+    const response = await view.files.read(token, new Request('https://cindy.invalid/', { headers }));
+    const rawVersion = view.fileCache && offset === 0 ? response.headers.get(MCP_APP_FILE_VERSION_HEADER) : null;
+    const version = isMcpAppFileVersion(rawVersion) ? rawVersion : undefined;
+    if (response.status === 304) {
+      await response.body?.cancel();
+      const size = Number(response.headers.get('content-length'));
+      if (!view.fileCache || offset !== 0 || !ifNoneMatch || version !== ifNoneMatch || !Number.isSafeInteger(size) || size < 0)
+        throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
+      if (this.view(caller, sessionId, id) !== view || view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+      return {
+        offset: 0,
+        size,
+        mimeType: response.headers.get('content-type') ?? 'application/octet-stream',
+        data: '',
+        version,
+        notModified: true,
+      };
+    }
     const range = response.headers.get('content-range');
     let size: number;
     let data: string;
@@ -1689,7 +1735,13 @@ export class McpAppsHost {
       data = Buffer.from(await response.arrayBuffer()).subarray(0, MCP_APP_FILE_BLOCK_BYTES).toString('base64');
     }
     if (this.view(caller, sessionId, id) !== view || view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
-    return { offset, size, mimeType: response.headers.get('content-type') ?? 'application/octet-stream', data };
+    return {
+      offset,
+      size,
+      mimeType: response.headers.get('content-type') ?? 'application/octet-stream',
+      data,
+      ...(version ? { version } : {}),
+    };
   }
 
   async readWindowAsset(caller: string, sessionId: string | null, id: string, pathname: string): Promise<{ data: string }> {

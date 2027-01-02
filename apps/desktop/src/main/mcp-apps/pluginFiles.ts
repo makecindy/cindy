@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
+export const MCP_APP_CONTENT_HASH_MAX_HEADER = 'x-cindy-content-hash-max';
+export const MCP_APP_FILE_VERSION_HEADER = 'x-cindy-file-version';
+
 export interface PluginFileInfo {
   mimeType: string;
   size: number;

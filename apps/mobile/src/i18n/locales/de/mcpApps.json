@@ -23,6 +23,8 @@
   "webViewUpdateRequired": "Aktualisiere Android System WebView in deinem App-Store, um diese Seite zu öffnen.",
   "openOnPluginComputer": "Öffne diese Seite auf dem Computer, auf dem dieses Plugin läuft.",
   "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
+  "fileTooLarge": "Eine Datei überschreitet das mobile Limit von 16 MB. Bitte auf dem ausführenden Computer anzeigen.",
+  "viewFileLimit": "Die Dateien auf dieser Seite überschreiten das mobile Limit von 40 MB. Bitte den Rest auf dem ausführenden Computer anzeigen.",
   "source": {
     "official": "Offiziell von Cindy",
     "organization": "Organisation · {{namespace}}",

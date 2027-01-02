@@ -23,6 +23,8 @@
   "webViewUpdateRequired": "系统之 WebView 版本过旧。请于应用商店更新 Android System WebView，再启此页。",
   "openOnPluginComputer": "请于运行此法器之机启此页。",
   "filesOnExecutionComputer": "卷之内容，请于行事之机观之",
+  "fileTooLarge": "有卷逾手机 16 MB 之限，请于行事之机观之。",
+  "viewFileLimit": "此页诸卷合逾手机 40 MB 之限，余者请于行事之机观之。",
   "source": {
     "official": "Cindy 官方",
     "organization": "组织 · {{namespace}}",

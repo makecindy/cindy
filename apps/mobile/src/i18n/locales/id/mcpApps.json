@@ -23,6 +23,8 @@
   "webViewUpdateRequired": "Perbarui Android System WebView di toko aplikasi untuk membuka halaman ini.",
   "openOnPluginComputer": "Buka halaman ini di komputer yang menjalankan plugin ini.",
   "filesOnExecutionComputer": "Lihat isi berkas di komputer eksekutor",
+  "fileTooLarge": "Ada berkas yang melebihi batas seluler 16 MB. Lihat di komputer eksekutor.",
+  "viewFileLimit": "Total berkas di halaman ini melebihi batas seluler 40 MB. Lihat sisanya di komputer eksekutor.",
   "source": {
     "official": "Cindy resmi",
     "organization": "Organisasi · {{namespace}}",

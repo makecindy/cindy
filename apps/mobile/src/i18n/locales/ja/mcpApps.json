@@ -23,6 +23,8 @@
   "webViewUpdateRequired": "このページを開くには、アプリストアで Android System WebView を更新してください。",
   "openOnPluginComputer": "このプラグインを実行しているパソコンでこのページを開いてください。",
   "filesOnExecutionComputer": "ファイルの内容は実行元のパソコンで確認してください",
+  "fileTooLarge": "16 MB のモバイル上限を超えるファイルがあります。実行元のパソコンで確認してください。",
+  "viewFileLimit": "このページのファイル合計が 40 MB のモバイル上限を超えています。残りは実行元のパソコンで確認してください。",
   "source": {
     "official": "Cindy 公式",
     "organization": "組織 · {{namespace}}",

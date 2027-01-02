@@ -307,6 +307,23 @@ describe('MCP App transport lifecycle', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
+  it('tracks active slot waiters by owner and caller until granted or cancelled', async () => {
+    const slots = new McpAppViewSlots();
+    const owner = {};
+    expect(slots.hasWaiters(owner, 'device-a')).toBe(false);
+    await expect(slots.control(owner, 'device-a', 'device-a', { op: 'open', openId: 'open-1' }, async () => {
+      throw new Error('MCP_APP_VIEW_LIMIT');
+    })).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+    expect(slots.hasWaiters(owner, 'device-a')).toBe(true);
+    expect(slots.hasWaiters(owner, 'device-b')).toBe(false);
+    expect(slots.hasWaiters({}, 'device-a')).toBe(false);
+
+    const waiting = slots.control(owner, 'device-a', 'device-a', { op: 'wait-for-view-slot', openId: 'open-1' }, async () => true);
+    slots.released(owner, 'device-a', 'device-a');
+    await expect(waiting).resolves.toBe(true);
+    expect(slots.hasWaiters(owner, 'device-a')).toBe(false);
+  });
+
   it('keeps local Desktop RPC out of the Renderer while retaining UI state and Host-owned teardown', async () => {
     const f = fixture();
     f.invoke.mockImplementation(async (_session, input) => input.op === 'open'

@@ -219,3 +219,37 @@ it('only lets the local presenter subscribe to an offscreen eviction', async () 
   await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', 'view', input, f.local.openLink)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
   expect(f.api.waitForRetentionRelease).toHaveBeenCalledExactlyOnceWith('renderer:1', 'task', 'view', 1234, undefined, 1200);
 });
+
+it('negotiates fileCache only on same-account remote card open and validates conditional file-read', async () => {
+  const f = fixture();
+  const readRemoteFile = vi.fn(async () => ({ offset: 0, size: 4, mimeType: 'text/plain', data: '', version: 'a'.repeat(64), notModified: true }));
+  const host = { ...f.api, readRemoteFile } as unknown as McpAppsHost;
+  const token = '00000000-0000-4000-8000-000000000001';
+  const version = 'a'.repeat(64);
+
+  await handleMcpAppOperation(host, 'device:guest', 'task', { op: 'open', clientId: 'card', files: 1, fileCache: 1 });
+  expect(f.api.open).toHaveBeenLastCalledWith('device:guest', 'task', 'card', {}, undefined, undefined, false, false);
+
+  await handleMcpAppOperation(host, 'device:phone', 'task', { op: 'open', clientId: 'card', files: 1, fileCache: 1 }, undefined, undefined, undefined, true);
+  expect(f.api.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, true, undefined, true);
+
+  await handleMcpAppOperation(host, 'device:phone', 'task', { op: 'open', clientId: 'card', fileCache: 1 }, undefined, undefined, undefined, true);
+  expect(f.api.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, false);
+
+  await expect(handleMcpAppOperation(host, 'device:phone', 'task', { op: 'open-session', context: {}, fileCache: 1 },
+    undefined, async () => ({}) as never, undefined, true)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+
+  await expect(handleMcpAppOperation(host, 'device:phone', 'task', {
+    op: 'file-read', viewId: 'view', token, offset: 0, ifNoneMatch: version,
+  }, undefined, undefined, undefined, true)).resolves.toMatchObject({ notModified: true, version });
+  expect(readRemoteFile).toHaveBeenCalledWith('device:phone', 'task', 'view', token, 0, version);
+
+  for (const invalid of [
+    { op: 'file-read', viewId: 'view', token, offset: 192 * 1024, ifNoneMatch: version },
+    { op: 'file-read', viewId: 'view', token, offset: 0, ifNoneMatch: 'not-a-sha256' },
+    { op: 'file-read', viewId: 'view', token, offset: 0, unknownExtra: true },
+  ]) {
+    await expect(handleMcpAppOperation(host, 'device:phone', 'task', invalid, undefined, undefined, undefined, true))
+      .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  }
+});

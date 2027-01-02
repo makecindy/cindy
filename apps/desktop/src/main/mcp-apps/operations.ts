@@ -13,7 +13,7 @@ import type { parseMcpAppCindyLink, openMcpAppCindyLink } from './cindyLinks.js'
 const id = z.string().min(1).max(256);
 type ParseCindyLink = typeof parseMcpAppCindyLink;
 export const mcpAppOperationSchema = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('open'), clientId: id, openId: id.optional(), sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(), context: McpUiHostContextSchema.default({}), viewPackage: z.literal(1).optional(), files: z.literal(1).optional(),
+  z.object({ op: z.literal('open'), clientId: id, openId: id.optional(), sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(), context: McpUiHostContextSchema.default({}), viewPackage: z.literal(1).optional(), files: z.literal(1).optional(), fileCache: z.literal(1).optional(),
     htmlCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional() }),
   z.object({ op: z.literal('open-session'), openId: id.optional(),
     sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(),
@@ -22,7 +22,8 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
     offset: z.number().int().nonnegative().max(MCP_APP_VIEW_PACKAGE_MAX_BYTES - 1).multipleOf(MCP_APP_VIEW_PACKAGE_BLOCK_BYTES) }).strict(),
   z.object({ op: z.literal('package-ready'), viewId: id, ticket: z.string().uuid() }).strict(),
   z.object({ op: z.literal('file-read'), viewId: id, token: z.string().uuid(),
-    offset: z.number().int().nonnegative().max(MCP_APP_FILE_MAX_BYTES - 1).multipleOf(MCP_APP_FILE_BLOCK_BYTES) }).strict(),
+    offset: z.number().int().nonnegative().max(MCP_APP_FILE_MAX_BYTES - 1).multipleOf(MCP_APP_FILE_BLOCK_BYTES),
+    ifNoneMatch: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
   z.object({ op: z.literal('open-resource'), source: z.object({ instanceId: id, viewId: id,
     messageActionId: id.optional(),
     composerAction: z.object({ id: z.string().uuid(), contributionId: id }).strict().optional(),
@@ -109,16 +110,21 @@ export async function handleMcpAppOperation(
           return input.sdkCacheHashes!.includes(hash) ? hash : undefined;
         } : undefined;
       const htmlCacheHashes = !local && input.op === 'open' ? input.htmlCacheHashes : undefined;
-      const htmlRefArgs: [] | [(html: string) => string | undefined] = htmlCacheHashes?.length
-        ? [html => {
+      const resolveHtmlRef = htmlCacheHashes?.length
+        ? (html: string) => {
           const hash = createHash('sha256').update(html).digest('hex');
           return htmlCacheHashes.includes(hash) ? hash : undefined;
-        }] : [];
+        } : undefined;
       const acceptsViewPackage = sameAccountRemote && input.viewPackage === 1;
       const acceptsFiles = !local && sameAccountRemote && input.op === 'open' && input.files === 1;
+      const acceptsFileCache = acceptsFiles && input.op === 'open' && input.fileCache === 1;
       const document = input.op === 'open-session'
         ? await host.openResource(caller, sessionId, await sessionPage!(sessionId), context, input.openId, resolveSdkRef, acceptsViewPackage)
-        : await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles, ...htmlRefArgs);
+        : acceptsFileCache
+          ? await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef, true)
+          : resolveHtmlRef
+            ? await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef)
+            : await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles);
       if (parseCindyLink && (local || cindyLinks === true))
         host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
       if (!local?.supply) return document;
@@ -133,7 +139,10 @@ export async function handleMcpAppOperation(
         input.op === 'package-read' ? input.offset : undefined);
     case 'file-read':
       assertMcpAppOwnerCapability(local ? !framed : sameAccountRemote && sessionId !== null);
-      return host.readRemoteFile(caller, sessionId, input.viewId, input.token, input.offset);
+      if (input.ifNoneMatch !== undefined && input.offset !== 0) throw new Error('MCP_APP_INVALID_REQUEST');
+      return input.ifNoneMatch !== undefined
+        ? host.readRemoteFile(caller, sessionId, input.viewId, input.token, input.offset, input.ifNoneMatch)
+        : host.readRemoteFile(caller, sessionId, input.viewId, input.token, input.offset);
     case 'open-resource': {
       if (!local?.resource) throw new Error('MCP_APP_OWNER_ONLY');
       if (input.source.composerAction && !input.openId) throw new Error('MCP_APP_INVALID_REQUEST');

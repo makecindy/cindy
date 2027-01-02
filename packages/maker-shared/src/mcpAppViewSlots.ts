@@ -54,6 +54,15 @@ export class McpAppViewSlots {
     }
   }
 
+  hasWaiters(owner: unknown, caller: string): boolean {
+    for (const ticket of this.tickets.values()) {
+      if (ticket.owner === owner && ticket.caller === caller && ticket.refusedAt !== undefined && !ticket.granted) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private remove(id: string, ticket: SlotTicket): void {
     if (this.tickets.get(id) !== ticket) return;
     this.tickets.delete(id);

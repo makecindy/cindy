@@ -5,7 +5,20 @@ const parserLoads = vi.hoisted(() => ({ count: 0 }));
 vi.mock('parse5', async original => { parserLoads.count++; return original(); });
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Script } from 'node:vm';
-import { mcpAppSandboxDocument, mcpAppFrameUrlAllowed, mcpAppHistoryText, parseMcpAppRecord, parseMcpAppHistory, projectMcpAppContent, parsePluginInstallationSource } from '../mcpApps.js';
+import {
+  mcpAppSandboxDocument,
+  mcpAppFrameUrlAllowed,
+  mcpAppHistoryText,
+  parseMcpAppRecord,
+  parseMcpAppHistory,
+  projectMcpAppContent,
+  parsePluginInstallationSource,
+  collectMcpAppFileEntries,
+  isMcpAppFileVersion,
+  rewriteMcpAppFileUrls,
+  MCP_APP_REMOTE_FILE_ERROR_TOO_LARGE,
+  MCP_APP_REMOTE_FILE_ERROR_VIEW_LIMIT,
+} from '../mcpApps.js';
 const coreParserLoads = parserLoads.count;
 let withHostAppSdk: typeof import('../mcpAppSdk.js').withHostAppSdk;
 let parse: typeof import('parse5').parse;
@@ -276,6 +289,77 @@ it('recognizes HTML importmap type with browser whitespace', () => {
 it('does not treat an SVG script as an HTML importmap', () => {
   const html = '<html><head>' + sdkModule + '</head><body><svg><script type="importmap">{"imports":{"@modelcontextprotocol/ext-apps":"/svg.js"}}</script></svg></body></html>';
   expect(withHostAppSdk(html, sdkUrl)).toContain(sdkUrl);
+});
+
+it('validates file versions, collects plugin file URIs, and preserves structured limit errors without url', () => {
+  expect(isMcpAppFileVersion('a'.repeat(64))).toBe(true);
+  expect(isMcpAppFileVersion('A'.repeat(64))).toBe(false);
+  expect(isMcpAppFileVersion('a'.repeat(63))).toBe(false);
+  expect(isMcpAppFileVersion(123)).toBe(false);
+
+  const viewId = 'view-1';
+  const tokenOne = '00000000-0000-4000-8000-000000000001';
+  const tokenTwo = '00000000-0000-4000-8000-000000000002';
+  const tokenThree = '00000000-0000-4000-8000-000000000003';
+  const payload = {
+    content: [
+      {
+        type: 'resource_link',
+        uri: 'library:models/hero.glb',
+        _meta: { keep: 1, 'cindy/file': { url: `cindy-mcp-app://${viewId}-view/__cindy/files/${tokenOne}`, mimeType: 'model/gltf-binary', size: 100 } },
+      },
+      {
+        type: 'resource_link',
+        uri: 'https://example.invalid/external.png',
+        _meta: { keep: 2, 'cindy/file': { url: `cindy-mcp-app://${viewId}-view/__cindy/files/${tokenTwo}`, mimeType: 'image/png', size: 50 } },
+      },
+      {
+        type: 'resource_link',
+        uri: 'handoff:00000000-0000-4000-8000-0000000000aa',
+        _meta: { keep: 3, 'cindy/file': { url: `cindy-mcp-app://${viewId}-view/__cindy/files/${tokenThree}`, mimeType: 'application/octet-stream', size: 20 } },
+      },
+    ],
+  };
+
+  const entries = collectMcpAppFileEntries(payload, viewId);
+  expect(entries.get(tokenOne)).toEqual({ token: tokenOne, uri: 'library:models/hero.glb' });
+  expect(entries.get(tokenTwo)).toEqual({ token: tokenTwo });
+  expect(entries.get(tokenThree)).toEqual({ token: tokenThree, uri: 'handoff:00000000-0000-4000-8000-0000000000aa' });
+
+  const rewritten = rewriteMcpAppFileUrls(payload, (_url, token) => {
+    if (token === tokenOne) {
+      return {
+        size: 17_000_000,
+        mimeType: 'model/gltf-binary',
+        error: { code: MCP_APP_REMOTE_FILE_ERROR_TOO_LARGE, size: 17_000_000, maxBytes: 16 * 1024 * 1024 },
+      };
+    }
+    if (token === tokenTwo) return undefined;
+    return {
+      size: 10_000_000,
+      mimeType: 'application/octet-stream',
+      error: { code: MCP_APP_REMOTE_FILE_ERROR_VIEW_LIMIT, size: 10_000_000, maxBytes: 40 * 1024 * 1024 },
+    };
+  }, viewId);
+
+  expect(rewritten.content[0]._meta).toEqual({
+    keep: 1,
+    'cindy/file': {
+      mimeType: 'model/gltf-binary',
+      size: 17_000_000,
+      error: { code: MCP_APP_REMOTE_FILE_ERROR_TOO_LARGE, size: 17_000_000, maxBytes: 16 * 1024 * 1024 },
+    },
+  });
+  expect(rewritten.content[0]._meta['cindy/file']).not.toHaveProperty('url');
+  expect(rewritten.content[1]._meta).toEqual({ keep: 2 });
+  expect(rewritten.content[2]._meta).toEqual({
+    keep: 3,
+    'cindy/file': {
+      mimeType: 'application/octet-stream',
+      size: 10_000_000,
+      error: { code: MCP_APP_REMOTE_FILE_ERROR_VIEW_LIMIT, size: 10_000_000, maxBytes: 40 * 1024 * 1024 },
+    },
+  });
 });
 it.each([undefined, '/relative.js'])('requires an absolute SDK URL: %s', url => {
   expect(() => Reflect.apply(withHostAppSdk, undefined, [sdkModule, url])).toThrow();

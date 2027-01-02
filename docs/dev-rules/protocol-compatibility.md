@@ -422,10 +422,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 ## 插件交互视图远程文件
 
-- 沿用 `maker:mcp-apps:v1`，不新增 channel 或建链能力。同账号查看端仅在插件卡片的 `open` 请求追加 `files: 1`；旧执行端的 `open` 校验会丢弃未知字段，按原样返回 `MCP_APP_FILES_LOCAL_ONLY`。`open-session` 为严格校验，不追加该字段。
-- 新执行端仅在同账号、插件卡片、调用方已声明 `files: 1` 且本机具备插件文件读取能力时，为该 View 建立文件授权并在文档上返回 `files: 1`。`resource_link` 的 `_meta["cindy/file"].url` 与本机同格式：`cindy-mcp-app://<viewId>-view/__cindy/files/<token>`；CSP 的 `connect-src` 追加 `'self' data:`。
+- 沿用 `maker:mcp-apps:v1`，不新增 channel 或建链能力。同账号查看端仅在插件卡片的 `open` 请求追加 `files: 1`（手机端可同时追加可选 `fileCache: 1`）；旧执行端的 `open` 校验会丢弃未知字段，不识别 `files` 时按原样返回 `MCP_APP_FILES_LOCAL_ONLY`，识别 `files` 但不识别 `fileCache` 时返回不含 `fileCache` 的文档。`open-session` 为严格校验，不追加这两个字段。
+- 新执行端仅在同账号、插件卡片、调用方已声明 `files: 1` 且本机具备插件文件读取能力时，为该 View 建立文件授权并在文档上返回 `files: 1`；若调用方同时声明 `fileCache: 1`，文档追加 `fileCache: 1` 与插件实例作用域摘要 `fileScope`（64 位小写十六进制 SHA-256）。`resource_link` 的 `_meta["cindy/file"].url` 与本机同格式：`cindy-mcp-app://<viewId>-view/__cindy/files/<token>`；CSP 的 `connect-src` 追加 `'self' data:`。
 - `file-read` 携带 `viewId`、`token` 和按 192 KiB 对齐的 `offset`，返回 `{ offset, size, mimeType, data }`，`data` 为该块 Base64，末块可短于 192 KiB。每次读取都按设备、任务、owner、View 与插件实例复核授权；非同账号调用返回 `MCP_APP_OWNER_ONLY`，块结果不进执行端完成缓存，查看端以 `noResultCache` 发送。
-- remote daemon 代理的连接会去掉 `files` 并拒绝 `file-read`，保持原提示。旧查看端不发送 `files: 1`，行为不变；新查看端连接旧执行端时收不到 `files: 1`，沿用原提示。
+- 协商 `fileCache: 1` 后，手机端可在 `offset: 0` 的 `file-read` 上追加可选 `ifNoneMatch`（64 位小写十六进制内容 SHA-256）。执行端在全部既有授权校验通过后核对文件当前内容摘要（`cindy-media:` 复用媒体摘要、`handoff:` 复用交接副本摘要、`library:` 对 ≤16 MiB 文件按已核验文件句柄流式计算 SHA-256 并复核 `fstat`）：内容未变时返回 `{ offset: 0, size, mimeType, data: '', version, notModified: true }`（正文 0 字节）；内容变化、首传或大文件无摘要时返回正常分块数据（有摘要时附 `version`）。`offset > 0` 携带 `ifNoneMatch` 或未协商 `fileCache: 1` 的 View 携带 `ifNoneMatch` 均返回 `MCP_APP_INVALID_REQUEST`。
+- 手机端磁盘缓存按账号、来源设备与 `fileScope` 隔离（容量上限 128 MiB、保留 256 MiB 可用磁盘空间、LRU 自动淘汰），仅在执行端返回 `notModified: true` 后才命中本地副本，命中同样计入单视图 40 MiB 额度；文件删除、修改、插件停用或卸载、切换账号或连接关闭均不返回旧副本。首次大文件下载在第 0 块确立元信息与额度后以最多 4 路受控并发分块拉取并校验整文件内容摘要；单文件超过 16 MiB 或单视图累计超过 40 MiB 时，移除 `_meta["cindy/file"].url`（兼容旧插件占位）并附结构化 `error: { code: 'MCP_APP_FILE_TOO_LARGE' | 'MCP_APP_VIEW_FILE_LIMIT', size, maxBytes }` 与非阻塞卡片提示。
+- remote daemon 代理的连接会去掉 `files` 与 `fileCache` 并拒绝 `file-read`，保持原提示。旧查看端不发送 `fileCache: 1` 与 `ifNoneMatch`，执行端行为完全不变；新手机端连接旧执行端时收不到 `fileCache: 1`，自动不发送 `ifNoneMatch`（避开旧端 `file-read` 的 `.strict()` 校验）并回退为常规分块读取。
 
 ## Android 16 实时更新（Live Updates）与进行中任务摘要
 

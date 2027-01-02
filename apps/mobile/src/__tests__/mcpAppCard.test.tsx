@@ -113,7 +113,7 @@ const state = vi.hoisted(() => ({
   cachedSessions: [] as Array<{ id: string; deviceLinkDeviceId: string }>,
   readDeviceList: async () => ({ devices: [{ deviceId: 'settings-device', name: 'Settings fixture' }] }),
   getUserCloseEpoch: vi.fn(() => 0),
-  onUserClose: vi.fn(() => () => {}),
+  onUserClose: vi.fn((_device: string, _listener: () => void) => () => {}),
   presence: () => true,
   subscribeSession: vi.fn(async () => {}),
   unsubscribeSession: vi.fn(async () => {}),
@@ -138,6 +138,7 @@ const state = vi.hoisted(() => ({
   cardLayout: undefined as ((event: { nativeEvent: { layout: { width: number } } }) => void) | undefined,
   keyboardListeners: new Map<string, () => void>(),
   appStateListeners: new Set<(state: string) => void>(),
+  memoryWarningListeners: new Set<() => void>(),
   surfaceAvailable: true,
   mounts: 0,
   webviews: [] as Array<any>,
@@ -186,7 +187,12 @@ vi.mock('react-native', () => ({
   Platform: { get OS() { return state.platform; } },
   AppState: {
     get currentState() { return state.foreground; },
-    addEventListener: (_name: string, listener: (state: string) => void) => {
+    addEventListener: (name: string, listener: (state: string) => void) => {
+      if (name === 'memoryWarning') {
+        const handler = listener as () => void;
+        state.memoryWarningListeners.add(handler);
+        return { remove: () => state.memoryWarningListeners.delete(handler) };
+      }
       state.appStateListeners.add(listener);
       return { remove: () => state.appStateListeners.delete(listener) };
     },
@@ -338,8 +344,12 @@ vi.mock('@/theme', () => {
   };
 });
 import { McpAppCard } from '../session/McpAppCard';
-import { McpAppViewsProvider } from '../session/McpAppViews';
+import { MCP_APP_OFFSCREEN_GRACE_MS, McpAppViewsProvider, useMcpAppGraceScope } from '../session/McpAppViews';
 import { PluginSessionPage } from '../session/PluginSessionPage';
+import { runMemoryPressureReleasers } from '../session/memoryPressureRegistry';
+import { __testing as diskCacheTesting } from '../session/mcpAppFileDiskCache';
+import { createRemoteMediaDiskCache, type RemoteMediaDiskCacheIO } from '../session/remoteMediaDiskCache';
+import { MCP_APP_REMOTE_FILE_MAX_BYTES } from '../session/mcpAppRemoteFiles';
 import {
   hasMobilePendingRemoteReadsForDevice,
   resetMobileRemoteReadReplayForTests,
@@ -368,9 +378,13 @@ const changeAppState = (value: string) => {
   state.foreground = value;
   for (const listener of state.appStateListeners) listener(value);
 };
+const triggerMemoryWarning = () => {
+  for (const listener of state.memoryWarningListeners) listener();
+};
 beforeEach(() => {
   vi.useFakeTimers();
   authOwnerTesting.reset();
+  diskCacheTesting.reset();
   resetMobileRemoteReadReplayForTests();
   storage.clear();
   setMobileAuthOwner(`mcp-test-${++ownerTestCounter}`);
@@ -383,6 +397,7 @@ beforeEach(() => {
   state.packageNative = false;
   state.foreground = 'active';
   state.appStateListeners.clear();
+  state.memoryWarningListeners.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
   state.cachedSessions = [];
@@ -1654,4 +1669,377 @@ it('binds a fresh phone proxy after reconnect and drops tool calls from the old 
   } finally {
     state.getUserCloseEpoch.mockReturnValue(0);
   }
+});
+
+function GraceSessionHost({
+  list,
+  active = true,
+  children,
+}: {
+  list: MessageListVisibility;
+  active?: boolean;
+  children: React.ReactNode;
+}) {
+  useMcpAppGraceScope(list, active);
+  return <MessageListVisibilityContext.Provider value={list}>{children}</MessageListVisibilityContext.Provider>;
+}
+
+function installMemoryMcpAppDiskCache() {
+  const perAccount = new Map<string, { files: Map<string, Buffer>; indexText: string | null }>();
+  diskCacheTesting.setBackendOpener(async accountKey => {
+    let bucket = perAccount.get(accountKey);
+    if (!bucket) {
+      bucket = { files: new Map(), indexText: null };
+      perAccount.set(accountKey, bucket);
+    }
+    const target = bucket;
+    const prefix = `mem://${accountKey}/`;
+    const io: RemoteMediaDiskCacheIO = {
+      ensureDir() {},
+      async readIndexText() { return target.indexText; },
+      writeIndexText(text) { target.indexText = text; },
+      fileExists(name) { return target.files.has(name); },
+      fileSize(name) { return target.files.get(name)?.byteLength ?? -1; },
+      fileUri(name) { return prefix + name; },
+      deleteFile(name) { target.files.delete(name); },
+      async download() { return null; },
+      writeFileBase64(name, base64) {
+        const buf = Buffer.from(base64, 'base64');
+        target.files.set(name, buf);
+        return buf.byteLength;
+      },
+      listFiles() { return [...target.files.keys()]; },
+    };
+    const disk = createRemoteMediaDiskCache(io, { maxBytes: 32 * 1024 * 1024, persistAccess: true });
+    return {
+      disk,
+      async readBase64(uri) {
+        const name = uri.startsWith(prefix) ? uri.slice(prefix.length) : uri;
+        const buf = target.files.get(name);
+        return buf ? buf.toString('base64') : null;
+      },
+    };
+  });
+}
+
+it('reuses cached plugin file across card reopen with zero body bytes and isolates accounts', async () => {
+  installMemoryMcpAppDiskCache();
+  const payload = Buffer.from('cached-3d-mesh-bytes');
+  const version = createHash('sha256').update(payload).digest('hex');
+  const fileScope = createHash('sha256').update('plugin-3d').digest('hex');
+  let openSeq = 0;
+  let bodyBytesSent = 0;
+  const deliveredViews = new Set<string>();
+
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') {
+      const viewId = `view-${++openSeq}`;
+      return { ...doc, viewId, files: 1, fileCache: 1, fileScope };
+    }
+    if (input.op === 'poll') {
+      if (deliveredViews.has(input.viewId)) return new Promise(() => {});
+      deliveredViews.add(input.viewId);
+      const token = `00000000-0000-4000-8000-00000000000${openSeq}`;
+      return [{
+        seq: 1,
+        message: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: {
+            content: [{
+              type: 'resource_link',
+              uri: 'library:mesh.glb',
+              name: 'mesh.glb',
+              _meta: { 'cindy/file': { url: `cindy-mcp-app://${input.viewId}-view/__cindy/files/${token}`, mimeType: 'model/gltf-binary', size: payload.length } },
+            }],
+          },
+        },
+      }];
+    }
+    if (input.op === 'file-read') {
+      if (input.ifNoneMatch === version) {
+        return { offset: 0, size: payload.length, mimeType: 'model/gltf-binary', data: '', version, notModified: true };
+      }
+      bodyBytesSent += payload.length;
+      return { offset: 0, size: payload.length, mimeType: 'model/gltf-binary', data: payload.toString('base64'), version };
+    }
+    return {};
+  });
+
+  const openCardAndWaitData = async () => {
+    state.inject.mockClear();
+    await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="Plugin" plugin={{ name: 'Plugin' }} />));
+    const key = state.prepare.mock.calls.at(-1)![1];
+    await act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({ key, message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    return state.inject.mock.calls.map(([script]) => String(script)).join('\n');
+  };
+
+  const firstInjected = await openCardAndWaitData();
+  expect(firstInjected).toContain(`data:model/gltf-binary;base64,${payload.toString('base64')}`);
+  expect(bodyBytesSent).toBe(payload.length);
+  expect(state.invoke.mock.calls.find(([, , [, input]]) => input.op === 'open')?.[2][1]).toMatchObject({ files: 1, fileCache: 1 });
+
+  await act(async () => render(null));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  bodyBytesSent = 0;
+
+  const secondInjected = await openCardAndWaitData();
+  expect(secondInjected).toContain(`data:model/gltf-binary;base64,${payload.toString('base64')}`);
+  expect(bodyBytesSent).toBe(0);
+  const secondRead = state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'file-read').at(-1)![2][1];
+  expect(secondRead).toMatchObject({ op: 'file-read', viewId: 'view-2', offset: 0, ifNoneMatch: version });
+
+  await act(async () => render(null));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  setMobileAuthOwner('another-mobile-account');
+  bodyBytesSent = 0;
+
+  const otherAccountInjected = await openCardAndWaitData();
+  expect(otherAccountInjected).toContain(`data:model/gltf-binary;base64,${payload.toString('base64')}`);
+  expect(bodyBytesSent).toBe(payload.length);
+  const thirdRead = state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'file-read').at(-1)![2][1];
+  expect(thirdRead).not.toHaveProperty('ifNoneMatch');
+});
+
+it('shows non-blocking file limit notice and delivers structured error when a file exceeds 16 MiB', async () => {
+  const token = '00000000-0000-4000-8000-000000000009';
+  let polled = false;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc, files: 1 };
+    if (input.op === 'poll') {
+      if (polled) return new Promise(() => {});
+      polled = true;
+      return [{
+        seq: 1,
+        message: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: {
+            content: [{
+              type: 'resource_link',
+              uri: 'library:huge.glb',
+              name: 'huge.glb',
+              _meta: { 'cindy/file': { url: `cindy-mcp-app://${doc.viewId}-view/__cindy/files/${token}`, mimeType: 'model/gltf-binary', size: MCP_APP_REMOTE_FILE_MAX_BYTES + 1 } },
+            }],
+          },
+        },
+      }];
+    }
+    if (input.op === 'file-read') {
+      return { offset: 0, size: MCP_APP_REMOTE_FILE_MAX_BYTES + 1, mimeType: 'model/gltf-binary', data: '' };
+    }
+    return {};
+  });
+
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="Plugin" plugin={{ name: 'Plugin' }} />));
+  const key = state.prepare.mock.calls[0][1];
+  await act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({ key, message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+  expect(container.textContent).toContain('mcpApps.fileTooLarge');
+  expect(container.querySelector('[data-slot]')).not.toBeNull();
+  const injected = state.inject.mock.calls.map(([script]) => String(script)).join('\n');
+  expect(injected).toContain('MCP_APP_FILE_TOO_LARGE');
+  expect(injected).not.toContain('cindy-mcp-app://');
+});
+
+it('retains at most one offscreen card for a short grace period and reuses its live WebView on quick return', async () => {
+  const list = new MessageListVisibility(() => ({ top: 0, bottom: 600 }));
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  let openSeq = 0;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc, viewId: `${input.clientId}-${++openSeq}` };
+    if (input.op === 'poll') return new Promise(() => {});
+    return {};
+  });
+
+  const renderCard = (active: boolean, mounted = true) => render(
+    <GraceSessionHost list={list}>
+      {mounted ? <McpAppCard deviceId="device" sessionId="task" clientId="card-a" title="A" active={active} /> : null}
+    </GraceSessionHost>,
+  );
+
+  await act(async () => renderCard(true));
+  const originalWebView = container.querySelector('[data-testid="mcp-webview"]');
+  expect(state.mounts).toBe(1);
+  expect(state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'open')).toHaveLength(1);
+
+  await act(async () => renderCard(false));
+  expect(container.querySelector('[data-slot]')).toBeNull();
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBe(originalWebView);
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input.op === 'teardown')).toBe(false);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(MCP_APP_OFFSCREEN_GRACE_MS - 1_000); });
+  expect(close).not.toHaveBeenCalled();
+
+  await act(async () => renderCard(true));
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBe(originalWebView);
+  expect(container.querySelector('[data-slot]')).not.toBeNull();
+  expect(state.mounts).toBe(1);
+  expect(state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'open')).toHaveLength(1);
+
+  await act(async () => renderCard(true, false));
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBe(originalWebView);
+  await act(async () => renderCard(true, true));
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBe(originalWebView);
+  expect(state.mounts).toBe(1);
+
+  await act(async () => renderCard(false));
+  await act(async () => { await vi.advanceTimersByTimeAsync(MCP_APP_OFFSCREEN_GRACE_MS + 1_000); });
+  expect(close).toHaveBeenCalledOnce();
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
+});
+
+it('immediately evicts a parked card on second offscreen card, memory warning, background, session switch, account switch, link close, or quota pressure', async () => {
+  let closeListeners: Array<() => void> = [];
+  state.onUserClose.mockImplementation((_device: string, listener: () => void) => {
+    closeListeners.push(listener);
+    return () => { closeListeners = closeListeners.filter(fn => fn !== listener); };
+  });
+  let openSeq = 0;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc, viewId: `${input.clientId}-${++openSeq}` };
+    if (input.op === 'poll') return new Promise(() => {});
+    return {};
+  });
+  const teardowns = () => state.invoke.mock.calls
+    .map(([, , [, input]]) => input)
+    .filter(input => input.op === 'teardown')
+    .map(input => input.viewId);
+
+  const listA = new MessageListVisibility(() => ({ top: 0, bottom: 600 }));
+  await act(async () => render(
+    <GraceSessionHost list={listA}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="one" title="One" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="two" title="Two" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(
+    <GraceSessionHost list={listA}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="one" title="One" active={false} />
+      <McpAppCard deviceId="device" sessionId="task" clientId="two" title="Two" active />
+    </GraceSessionHost>,
+  ));
+  expect(teardowns()).toEqual([]);
+
+  await act(async () => render(
+    <GraceSessionHost list={listA}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="one" title="One" active={false} />
+      <McpAppCard deviceId="device" sessionId="task" clientId="two" title="Two" active={false} />
+    </GraceSessionHost>,
+  ));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(teardowns()).toEqual(['one-1']);
+
+  await act(async () => triggerMemoryWarning());
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(teardowns()).toEqual(['one-1', 'two-2']);
+
+  await act(async () => render(
+    <GraceSessionHost list={listA}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="three" title="Three" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(
+    <GraceSessionHost list={listA}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="three" title="Three" active={false} />
+    </GraceSessionHost>,
+  ));
+  await act(async () => runMemoryPressureReleasers());
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(teardowns()).toEqual(['one-1', 'two-2', 'three-3']);
+
+  await act(async () => render(
+    <GraceSessionHost list={listA}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="four" title="Four" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(
+    <GraceSessionHost list={listA}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="four" title="Four" active={false} />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(null));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(teardowns()).toEqual(['one-1', 'two-2', 'three-3', 'four-4']);
+
+  const closeFive = vi.fn(async () => {});
+  state.prepare.mockResolvedValueOnce({ ...nativeDocument, close: closeFive });
+  const listB = new MessageListVisibility(() => ({ top: 0, bottom: 600 }));
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="five" title="Five" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="five" title="Five" active={false} />
+    </GraceSessionHost>,
+  ));
+  expect(container.querySelector('[data-testid="mcp-webview"]')).not.toBeNull();
+  await act(async () => setMobileAuthOwner('switched-account'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(closeFive).toHaveBeenCalledOnce();
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
+  expect(teardowns()).toEqual(['one-1', 'two-2', 'three-3', 'four-4']);
+
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="six" title="Six" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="six" title="Six" active={false} />
+    </GraceSessionHost>,
+  ));
+  await act(async () => { for (const fn of [...closeListeners]) fn(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(teardowns()).toEqual(['one-1', 'two-2', 'three-3', 'four-4', 'six-6']);
+
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="seven" title="Seven" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="seven" title="Seven" active={false} />
+    </GraceSessionHost>,
+  ));
+  await act(async () => changeAppState('background'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(teardowns()).toEqual(['one-1', 'two-2', 'three-3', 'four-4', 'six-6', 'seven-7']);
+
+  await act(async () => changeAppState('active'));
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="q1" title="Q1" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q2" title="Q2" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q3" title="Q3" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q4" title="Q4" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="q1" title="Q1" active={false} />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q2" title="Q2" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q3" title="Q3" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q4" title="Q4" active />
+    </GraceSessionHost>,
+  ));
+  expect(teardowns()).toHaveLength(6);
+  await act(async () => render(
+    <GraceSessionHost list={listB}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="q1" title="Q1" active={false} />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q2" title="Q2" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q3" title="Q3" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q4" title="Q4" active />
+      <McpAppCard deviceId="device" sessionId="task" clientId="q5" title="Q5" active />
+    </GraceSessionHost>,
+  ));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(teardowns()).toContain('q1-8');
 });
