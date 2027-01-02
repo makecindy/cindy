@@ -2,7 +2,7 @@
 
 Cindy 自动化任务支持 **script 执行模式**:触发时不起 agent、零 token,宿主直接
 spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)回调
-宿主的受限能力(GitHub / Jira / 飞书 / 会话派发 / 分享设置与用量读取),能力按任务级白名单授予、默认全拒。
+宿主的受限能力(GitHub / Jira / 飞书 / 会话派发 / 分享设置与用量读取 / 自动化状态与通知),能力按任务级白名单授予、默认全拒。
 
 本目录与 Desktop 定时器的 `scheduler-host` 共置，是 Python 协议客户端的
 **权威副本**，同时包含一份可执行的接入验收脚本：
@@ -34,6 +34,9 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 | `jira.comment` | `jira_issue_add_comment(key, body_text=…, body_adf=…)` | 写 Jira 评论(同上);`body_text` 纯文本与 `body_adf`(ADF 文档对象,支持真实 @mention)恰好二选一 |
 | `feishu.read` | `feishu_recent_chats(count≤50)` / `feishu_recent_messages(chat_id, count≤50, start_time?)` | 按活跃倒序列最近会话;拉指定会话最近消息(新→旧,含 sender_name,`start_time` 做增量游标)。走应用内飞书登录态,token 不下发脚本 |
 | `sessions.dispatch` | `sessions_dispatch(message, title?, target_session_id?, silent?)` | 创建或唤醒 Cindy 会话并投递消息;新会话配置继承任务本身(agent/model/目录),脚本无法伪造;`silent=True` 时本轮静默(正常完成不通知、不进收件箱「待处理」) |
+| `state.get` | `state_read(key)` | 读本自动化自己状态文件里的一个键：返回 `{"found": bool, "value": …}`，键不存在或文件未创建时 `found=false`、`value=null`。与其他自动化完全隔离 |
+| `state.set` | `state_write(key, value)` | 合并写入本自动化状态文件的一个键并原子落盘；整个文件上限 256 KB，超限整体拒绝（`STATE_TOO_LARGE`）且原状态不变 |
+| `notify` | `notify(title, body)` | 请求发送桌面通知，返回 `{"delivered": bool, "remaining": int}`。同一自动化的所有运行共享滚动一小时内的 10 条额度。关闭该自动化的桌面通知时返回 `delivered=false`，且不消耗额度。显示通知仍需宿主支持并启用桌面通知 |
 | `github.read` | `call_rpc("github.get_pr_status" / "github.get_pr_changes" / "github.get_pr_details", params)` | 读取 GitHub PR；不关联任务 |
 | `settings.read` | `call_rpc("settings.list_provider_share_members" / "settings.get_provider_share_model_access", params)` | 读取自己分享的成员与模型范围；不修改 |
 | `usage.read` | `call_rpc("usage.get_subscription_usage" / "usage.get_provider_usage_history" / "usage.get_provider_group", params)` | 读取订阅额度、用量记录与电脑组状态；不修改 |

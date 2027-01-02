@@ -40,8 +40,10 @@ vi.mock('../../localDb/dialogueWorkspace', () => ({ dialogueWorkspaceRoots: () =
 vi.mock('../../localDb/schema.js', () => ({ sessions: {} }));
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: () => ({ queryOne: mocks.dbQueryOne }),
+  getCurrentDbClientUserId: () => 'account-a',
   getCurrentDbClientSnapshot: () => mocks.dbOwner,
 }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => process.cwd() }));
 vi.mock('../../localDb/ipc/sessions', () => ({
   patchSessionMetaInDb: mocks.patchSessionMetaInDb,
   touchUserSendInDb: vi.fn(),
