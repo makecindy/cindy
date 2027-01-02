@@ -629,7 +629,7 @@ function cindyApiErrorReason(status: number, body: string): NonSecretErrorSignal
 }
 
 const NATIVE_PROVIDER_REJECTED_RE =
-  /\bNative provider request failed\s+\[phase=(?:adapter-event|stream-read); HTTP (400); category=request_rejected;[^\]\r\n]{0,200}\]/i;
+  /^\s*(?:stream disconnected before completion:\s*)?Native provider request failed\s+\[phase=(?:adapter-event|stream-read); HTTP (400); category=request_rejected;[^\]\r\n]{0,200}\]\s*$/i;
 
 export function extractNonSecretErrorSignals(input: string): NonSecretErrorSignals {
   const cindyApiStatus = /^cindy API error \(([45]\d{2})\):\s*/.exec(input);

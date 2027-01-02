@@ -359,6 +359,9 @@ describe('redactSensitiveText', () => {
     expect(extractNonSecretErrorSignals(
       'Native provider request failed [phase=adapter-event; HTTP 400; category=request_rejected; request=00000000-0000-4000-8000-000000000000]',
     )).toEqual({ errorStatus: 400, usageLimit: false });
+    expect(extractNonSecretErrorSignals(
+      'Unrelated error quoted Native provider request failed [phase=adapter-event; HTTP 400; category=request_rejected; request=00000000-0000-4000-8000-000000000000]',
+    )).toEqual({ usageLimit: false });
     expect(
       extractNonSecretErrorSignals('Authorization: Bearer secret-token, quota exhausted, status=429'),
     ).toEqual({ errorStatus: 429, usageLimit: true });
