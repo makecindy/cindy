@@ -28,7 +28,11 @@ import {
   patchTabState,
   setActiveTab,
 } from '../store';
+import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 import { getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+
+const log = createLogger('rightSidebar.openTopicTab');
 
 let focusCounter = 0;
 function nextFocusNonce(): number {
@@ -105,7 +109,13 @@ async function revealTopicTabInHost(
         ...(opts?.animate === false ? { animate: false } : {}),
       });
     }
-  } catch {
+  } catch (error) {
+    const code = extractIpcError(error)?.code ?? 'DETACHED_TOPIC_ROUTE_FAILED';
+    log.warn('topic open detached route failed', {
+      operation: 'revealTopicTabInHost',
+      stage: 'route-command',
+      code,
+    });
     fallback();
   }
 }

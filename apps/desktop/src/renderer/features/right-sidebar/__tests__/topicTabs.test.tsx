@@ -299,6 +299,61 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     });
   });
 
+  it('logs a sanitized diagnostic code and falls back when detached topic command routing fails', async () => {
+    mocks.detached = true;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const sendCommand = vi.fn()
+        .mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'secret-dm-topic-body'))
+        .mockRejectedValueOnce(new Error('raw-secret-group-detail'));
+      Object.assign(window.electronAPI, { rightSidebarWindow: { sendCommand } });
+
+      const globalTab = addGlobalPluginTab('inst-global');
+      expect(globalTab).toBeTruthy();
+      setActiveGlobalTabId(globalTab!.id);
+
+      await openDmThreadTab({
+        botId: 'bot-b',
+        rootSessionId: 'dm-timeout',
+        rootClientId: 'root-timeout',
+      });
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(mocks.visibilityRequests).toEqual([{ visibility: 'open', sessionId: 'dm-timeout' }]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[warn] [rightSidebar.openTopicTab]',
+        'topic open detached route failed',
+        {
+          operation: 'revealTopicTabInHost',
+          stage: 'route-command',
+          code: 'PRECONDITION_FAILED',
+        },
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('secret-dm-topic-body');
+
+      warnSpy.mockClear();
+      mocks.visibilityRequests.length = 0;
+      setActiveGlobalTabId(globalTab!.id);
+
+      await openGroupThreadTab({ groupId: 'g-fail', rootId: 'r-fail' });
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(mocks.visibilityRequests).toEqual([
+        { visibility: 'open', sessionId: botGroupSidebarSessionId('g-fail') },
+      ]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[warn] [rightSidebar.openTopicTab]',
+        'topic open detached route failed',
+        {
+          operation: 'revealTopicTabInHost',
+          stage: 'route-command',
+          code: 'DETACHED_TOPIC_ROUTE_FAILED',
+        },
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('raw-secret-group-detail');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('hands a simultaneous detached open to the winning window instead of hosting a second copy', async () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;
