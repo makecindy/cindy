@@ -37,7 +37,7 @@ import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import { describeMissingColdPiConnection, describeMissingColdPiModel, isMissingSavedCustomModel, isMissingSavedCustomProvider, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
-import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
+import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, resolvePiSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
 import { codexThreadTransferSourcePredicate, relinkCodexProviderThread, commitCodexThreadTransfer } from './codexProviderThreadRelink.js';
 import { CredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -1645,6 +1645,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             internalOptions.applyingUserSelectionOnSend === true ||
             internalOptions.source === 'fallback' ||
             internalOptions.configStaged === true;
+          const readPiContextUsage = liveSessionBeforeRouteChange?.getModelSwitchContextUsage
+            ? () => liveSessionBeforeRouteChange.getModelSwitchContextUsage!()
+            : liveSessionBeforeRouteChange?.getContextUsage
+              ? () => liveSessionBeforeRouteChange.getContextUsage!()
+              : undefined;
           const probeTargetWindow = recoveringMissingCustomSource
             ? strictRecoveryTargetWindow
             : verifiedTargetWindow;
@@ -1653,8 +1658,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 (piPreview?.action === 'rebuild' && internalOptions.source === 'user' && !recoveringMissingCustomSource)) &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
               contextTokensKnown && contextTokens === 0 && liveContextTokens === 0 && probeTargetWindow &&
-              liveSessionBeforeRouteChange?.getContextUsage) {
-            const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
+              readPiContextUsage) {
+            const usage = await readPiContextUsage().catch((error: unknown) => {
               const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
                 ? 'PI_RPC_TIMEOUT' : 'PI_USAGE_READ_FAILED';
               log.warn('set-model: Pi context usage read failed', { diagnostic });
@@ -1662,11 +1667,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage &&
-                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) {
-              if (shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: probeTargetWindow })) {
-                verifiedPiContextTokens = usage.totalTokens;
-              } else if (internalOptions.source === 'user' && internalOptions.applyingUserSelectionOnSend === true) {
+            const contextTokensFromUsage = resolvePiSwitchContextTokens(usage);
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && contextTokensFromUsage > 0) {
+              if (shouldSkipColdPiWindowRehydration({ contextTokens: contextTokensFromUsage, targetContextWindow: probeTargetWindow })) {
+                verifiedPiContextTokens = contextTokensFromUsage;
+              } else if (usage && usage.totalTokens > 0 &&
+                  internalOptions.source === 'user' && internalOptions.applyingUserSelectionOnSend === true) {
                 recoveredPiUsageRequiresRebuild = true;
               }
             }

@@ -18,7 +18,7 @@ import type {
   ForkSdkSessionResult,
   SendOrigin,
 } from '../types/events.js';
-import type { ContextUsageData } from '../types/context-usage.js';
+import type { ContextUsageData, ModelSwitchContextUsage } from '../types/context-usage.js';
 import {
   coerceSessionPermissionUpdates,
   createSessionPermissionUpdate,
@@ -1787,6 +1787,7 @@ export interface AgentSessionHandle {
   isCompacting?(): boolean;
 
   getContextUsage?(): Promise<ContextUsageData>;
+  getModelSwitchContextUsage?(): Promise<ModelSwitchContextUsage>;
 
   setInteractionResolver(resolver: InteractionResolver): void;
 
