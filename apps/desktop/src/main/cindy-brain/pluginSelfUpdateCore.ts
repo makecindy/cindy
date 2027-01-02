@@ -1,7 +1,16 @@
-import type { GhostSelfUpdateResult } from '../../shared/ghost.js';
+import { getGhostSelfUpdateRepository } from '@cindy/plugin-protocol';
+import type { GhostSelfUpdateResult, InstalledGhost } from '../../shared/ghost.js';
 import type { GithubPluginRelease, GithubPluginReleaseCheck } from '../../shared/githubPluginRelease.js';
+import { LOCAL_PLUGIN_NAMESPACE } from '../../shared/pluginIdentity.js';
 
 export const PLUGIN_SELF_UPDATE_INTERVAL_MS = 60_000;
+
+export function pluginSelfUpdateTarget(ghost: InstalledGhost | null | undefined) {
+  const repository = ghost && getGhostSelfUpdateRepository(ghost.manifest);
+  if (!repository || !ghost.enabled || ghost.approval.state !== 'approved' ||
+      ghost.namespace !== LOCAL_PLUGIN_NAMESPACE || ghost.namespaceState !== 'confirmed') return null;
+  return { ghost, repository, version: ghost.manifest.version };
+}
 
 export interface PluginSelfUpdatePorts<Target extends { version: string }, Access> {
   target(id: string): Target | null;

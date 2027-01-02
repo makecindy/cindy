@@ -1041,7 +1041,7 @@ import { runGhostExternalLinkNavigation } from './ghostExternalLinkNavigation.js
 import { runGhostPreviewNavigation } from './ghostPreviewNavigation.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from './ghostWebviewPartition.js';
 import { createGhostResourceUsageReader } from './ghostResourceUsage.js';
-import { createPluginSelfUpdate } from './pluginSelfUpdateCore.js';
+import { createPluginSelfUpdate, pluginSelfUpdateTarget } from './pluginSelfUpdateCore.js';
 import { openOrgImSettings, readOrgImStatus, readRegisteredOrgImLane } from './orgImHostRequestCore.js';
 import {
   ghostSecretSaved,
@@ -1072,11 +1072,11 @@ import {
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isCatalogMediaModelVisible } from './mediaDisplayVisibility.js';
 import { readProviderOrder } from '../maker-host/provider-order-store.js';
-import { getGhostGithubReleaseRepository, getGhostSelfUpdateRepository } from '@cindy/plugin-protocol';
+import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
 import { GHOST_FEATURE_MODELS_PUBLIC_PRICES } from '@cindy/plugin-protocol';
 import { GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, type GithubPluginReleaseCheck, type GithubPluginReleaseInstallResult } from '../../shared/githubPluginRelease.js';
 import { installGithubPluginRelease } from './githubPluginInstallCore.js';
-import { checkGithubPluginRelease, downloadGithubPluginRelease, installCheckedGithubPluginRelease } from './githubPluginRelease.js';
+import { checkGithubPluginRelease, updateInstalledGithubPlugin } from './githubPluginRelease.js';
 import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
 import { guardedOutboundFetch, outboundFetch, createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
 import { setGhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
@@ -10065,7 +10065,7 @@ export function registerGhostIpc(
             'card.taskArchive': true,
             'card.copyLink': true,
             'card.taskPr': ghost?.manifest.card?.externalLinks === true,
-            'plugin.selfUpdate': selfUpdateTarget(id) !== null,
+            'plugin.selfUpdate': pluginSelfUpdateTarget(ghost) !== null,
           },
           manifest: ghost?.manifest ?? null,
           catalogServices: hostServiceCatalog.projectForCapabilities(),
@@ -11112,43 +11112,21 @@ export function registerGhostIpc(
     );
     return { check, access: authenticated ? token : null };
   };
-  const installGithubRelease = ({ target, repository, owner, check, access, expectedAssetId, sender, ready }: {
-    target: InstalledGhost;
-    repository: string;
-    owner: ActiveAppSession;
-    check: GithubPluginReleaseCheck;
-    access: string | null;
-    expectedAssetId: number;
-    sender: Electron.WebContents | null;
-    ready?: () => Promise<void>;
-  }) => {
-    const instance = installedGhostStoragePart(target);
-    const approval = ghostInstallApprovalToken(target.approval);
+  const installGithubRelease = (
+    target: InstalledGhost, repository: string, owner: ActiveAppSession, checked: Awaited<ReturnType<typeof checkGithubRelease>>,
+    expectedAssetId: number, sender: Electron.WebContents | null, beforeStop?: () => Promise<void>,
+  ) => {
     const ownerStamp = getGhostOwnerPushStamp();
-    return installCheckedGithubPluginRelease({
-      check,
-      expectedAssetId,
-      pending: githubReleaseUpdates,
-      updateKey: JSON.stringify([activeOwnerScopeKey(), instance]),
-      tempRoot: app.getPath('temp'),
+    return updateInstalledGithubPlugin({
+      ...checked, target, repository, expectedAssetId, fetch: outboundFetch as typeof fetch,
+      pending: githubReleaseUpdates, scope: [activeOwnerScopeKey()], tempRoot: app.getPath('temp'),
       isCurrentOwner: () => ghostOwnerScope.isStable(owner),
-      emit(progress) {
+      emit(instanceId, progress) {
         if (sender && !sender.isDestroyed() && ghostOwnerScope.isStable(owner)) {
-          sendGhostContentsPush(sender, GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, { instanceId: instance, progress }, ownerStamp);
+          sendGhostContentsPush(sender, GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, { instanceId, progress }, ownerStamp);
         }
       },
-      download: (file, release, callbacks) => downloadGithubPluginRelease(
-        outboundFetch as typeof fetch, access, repository,
-        { ...release, pluginId: target.manifest.id }, file, callbacks,
-      ),
-      async install(file, release) {
-        const updated = await updateLocalFile(sender, owner, file, {
-          expectedPackageSha256: release.sha256,
-          expectedInstalledApproval: approval,
-          expectedInstalledInstanceId: instance,
-        }, { pluginId: target.manifest.id, version: release.version, repository }, ready);
-        return updated.ghost.manifest.version;
-      },
+      update: (file, options, source) => updateLocalFile(sender, owner, file, options, source, beforeStop),
     });
   };
   ipcMain.handle('ghosts:github-release', async (event, action: unknown, instanceId: unknown, expectedAssetId?: unknown) => {
@@ -11171,33 +11149,22 @@ export function registerGhostIpc(
     }
     if (!ghostOwnerScope.isStable(owner)) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
     if (action === 'sign-in') return openGithubSignIn();
-    const { check, access } = await checkGithubRelease(target, repository);
+    const checked = await checkGithubRelease(target, repository);
     if (!ghostOwnerScope.isStable(owner)) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
-    if (action === 'check' || typeof expectedAssetId !== 'number') return check;
-    return installGithubRelease({ target, repository, owner, check, access, expectedAssetId, sender: event.sender });
+    if (action === 'check' || typeof expectedAssetId !== 'number') return checked.check;
+    return installGithubRelease(target, repository, owner, checked, expectedAssetId, event.sender);
   });
 
-  const selfUpdateTarget = (id: string) => {
-    const ghost = findGhostForInstanceId(id);
-    const repository = ghost && getGhostSelfUpdateRepository(ghost.manifest);
-    if (!repository || !ghost.enabled || ghost.approval.state !== 'approved' ||
-        ghost.namespace !== LOCAL_PLUGIN_NAMESPACE || ghost.namespaceState !== 'confirmed') return null;
-    return { ghost, repository, version: ghost.manifest.version };
-  };
   const selfUpdate = createPluginSelfUpdate({
-    target: id => {
-      const target = selfUpdateTarget(id);
+    target(id) {
+      const target = pluginSelfUpdateTarget(findGhostForInstanceId(id));
       return target && { ...target, owner: captureGhostMutationOwner() };
     },
     isBusy: hasPendingGhostCalls,
     check: ({ ghost, repository }) => checkGithubRelease(ghost, repository, true),
-    install: async ({ ghost, repository, owner }, release, access, ready) => {
-      const result = await installGithubRelease({
-        target: ghost, repository, owner, check: { status: 'available', release }, access,
-        expectedAssetId: release.assetId, sender: null, ready,
-      });
-      return result.status === 'updated';
-    },
+    install: async ({ ghost, repository, owner }, release, access, beforeStop) =>
+      (await installGithubRelease(ghost, repository, owner, { check: { status: 'available', release }, access },
+        release.assetId, null, beforeStop)).status === 'updated',
     needsConsent: isGhostInstallConsentRequiredError,
     detach: leavePluginInteraction,
     failed: (id, error) => log.warn('plugin self-update failed', { id, error }),

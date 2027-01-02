@@ -46,7 +46,7 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const update = handlerBlock(source, 'ghosts:update');
     expect(update).toContain('updateLocalFile(event.sender, captureGhostMutationOwner(),');
     const github = handlerBlock(source, 'ghosts:github-release');
-    expect(github).toMatch(/return installGithubRelease\(\{[^}]*\bowner\b[^}]*sender: event\.sender \}\)/);
+    expect(github).toContain('return installGithubRelease(target, repository, owner, checked, expectedAssetId, event.sender)');
     expect(github.indexOf('captureGhostMutationOwner()')).toBeGreaterThan(-1);
     expect(github.indexOf('captureGhostMutationOwner()')).toBeLessThan(github.indexOf('await '));
     const releaseStart = source.indexOf('const installGithubRelease = (');
@@ -66,7 +66,7 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const block = source.slice(start, source.indexOf('\n  });', start));
     expect(block.indexOf('captureGhostMutationOwner()')).toBeGreaterThan(-1);
     expect(block.indexOf('captureGhostMutationOwner()')).toBeLessThan(block.indexOf('checkGithubRelease('));
-    expect(block).toMatch(/installGithubRelease\(\{[^]*\bowner\b[^]*sender: null, ready,/);
+    expect(block).toMatch(/installGithubRelease\(ghost, repository, owner, [^]*release\.assetId, null, beforeStop\)/);
     expect(source).toContain("sender === null ? { mode: 'automatic' } : {");
   });
 
