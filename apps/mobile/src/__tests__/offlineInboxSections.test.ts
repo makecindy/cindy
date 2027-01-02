@@ -27,6 +27,7 @@ import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mob
 import {
   clearSessionScheduleIndexCache,
   invalidateRunningSessionScheduleEntries,
+  loadSessionScheduleIndexThrottled,
   noteScheduleEventInIndexCache,
   restoreSessionScheduleIndexEntries,
 } from '@/session/scheduleIndex';
@@ -614,6 +615,56 @@ describe('a message just sent from this phone', () => {
       remoteSessionStore.getOfflineInboxSignals(),
     );
     expect(projected.get('sched-lead-stale')?.running).not.toBe(true);
+    clearSessionScheduleIndexCache();
+  });
+
+  it('preserves invalidation during pending refresh, keeps running across force reloads, and restores running on history refresh', async () => {
+    clearSessionScheduleIndexCache();
+    const lead = task('sched-lead-refresh', { orcaRole: 'lead' });
+    const child = worker('sched-worker-refresh', 'sched-lead-refresh');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, lead, child]);
+    getHomeViewSession().write(
+      HOME_SCHEDULE_INDEX_KEY,
+      new Map<string, RemoteSessionScheduleInfo>([['sched-worker-refresh', automation({ running: true })]]),
+    );
+
+    let resolveForceA!: (v: Map<string, RemoteSessionScheduleInfo>) => void;
+    const forcePending = loadSessionScheduleIndexThrottled(
+      MAC,
+      () => new Promise(resolve => { resolveForceA = resolve; }),
+      { includeHistory: false },
+    );
+    const forceReload = loadSessionScheduleIndexThrottled(
+      MAC,
+      async () => new Map([['sched-worker-refresh', automation({ running: true })]]),
+      { force: true, includeHistory: false },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-refresh')?.running).toBe(true);
+    resolveForceA(new Map());
+    await Promise.all([forcePending, forceReload]);
+
+    noteScheduleEventInIndexCache(MAC, {
+      invalidate: true,
+      sessionId: 'sched-worker-refresh',
+      scheduleListChanged: false,
+    });
+    let resolvePendingRefresh!: (v: Map<string, RemoteSessionScheduleInfo>) => void;
+    const pendingRefresh = loadSessionScheduleIndexThrottled(
+      MAC,
+      () => new Promise(resolve => { resolvePendingRefresh = resolve; }),
+      { includeHistory: false },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-refresh')?.running).not.toBe(true);
+
+    await loadSessionScheduleIndexThrottled(
+      MAC,
+      async () => new Map([['sched-worker-refresh', automation({ running: true })]]),
+      { includeHistory: true },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-refresh')?.running).toBe(true);
+
+    resolvePendingRefresh(new Map([['sched-worker-refresh', automation({ running: true })]]));
+    await pendingRefresh;
     clearSessionScheduleIndexCache();
   });
 });

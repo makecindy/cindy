@@ -270,6 +270,12 @@ const scheduleBoundSessionsByDevice = new Map<
     invalidationVersion: number;
   }
 >();
+interface ScheduleRunningCacheState {
+  runningSessionIds: ReadonlySet<string> | null;
+  invalidatedAll: boolean;
+  invalidatedSessions: Set<string>;
+}
+const scheduleRunningStateByDevice = new Map<string, ScheduleRunningCacheState>();
 let scheduleIndexCacheGeneration = 0;
 
 function hasRemoteErrorMarker(error: unknown, marker: string): boolean {
@@ -318,6 +324,7 @@ export function loadSessionScheduleIndexThrottled(
       : now() - existing.at < ttlMs;
     if (withinTtl && !failedUnresponsiveButRecovered) return existing.promise;
   }
+  const generation = scheduleIndexCacheGeneration;
   const promise = load();
   const entry: ScheduleIndexThrottleEntry = {
     at: now(),
@@ -340,6 +347,17 @@ export function loadSessionScheduleIndexThrottled(
       if (entries.get(key) === entry) {
         entry.at = now();
         entry.acceptedIndex = index;
+        if (generation === scheduleIndexCacheGeneration) {
+          const runningSessionIds = new Set<string>();
+          for (const [sessionId, info] of index) {
+            if (info.running) runningSessionIds.add(sessionId);
+          }
+          scheduleRunningStateByDevice.set(key, {
+            runningSessionIds,
+            invalidatedAll: false,
+            invalidatedSessions: new Set(),
+          });
+        }
       }
     },
     (error) => {
@@ -408,6 +426,7 @@ export function noteScheduleEventInIndexCache(
     invalidate: boolean;
     sessionId: string | null;
     scheduleListChanged: boolean;
+    runningStateChanged?: boolean;
     definitionsUnchanged?: boolean;
     changedScheduleId?: string;
     timing?: { scheduleId: string; nextFireAt?: number };
@@ -423,6 +442,19 @@ export function noteScheduleEventInIndexCache(
     && known.invalidationVersion === getScheduleIndexInvalidationVersion(deviceId);
   if (change.invalidate) {
     for (const cache of scheduleIndexCaches) invalidateScheduleIndexEntry(cache, deviceId, true);
+    if (change.runningStateChanged !== false) {
+      const runningState = scheduleRunningStateByDevice.get(deviceId) ?? {
+        runningSessionIds: null,
+        invalidatedAll: false,
+        invalidatedSessions: new Set<string>(),
+      };
+      if (change.sessionId && !change.scheduleListChanged) {
+        runningState.invalidatedSessions.add(change.sessionId);
+      } else {
+        runningState.invalidatedAll = true;
+      }
+      scheduleRunningStateByDevice.set(deviceId, runningState);
+    }
   }
   if (!known || !wasCurrent || change.scheduleListChanged) return;
   scheduleBoundSessionsByDevice.set(deviceId, {
@@ -489,6 +521,7 @@ export function clearSessionScheduleIndexCache(): void {
     cache.coalesced.clear();
   }
   scheduleBoundSessionsByDevice.clear();
+  scheduleRunningStateByDevice.clear();
 }
 
 export function sessionMayHaveScheduleRuns(
@@ -515,12 +548,11 @@ export function readSessionScheduleRunningInIndexCache(
   sessionId: string,
 ): boolean | undefined {
   if (!deviceId) return undefined;
-  if (compactScheduleIndexCache.eventInvalidated.has(deviceId)) return false;
-  const entry = compactScheduleIndexCache.entries.get(deviceId);
-  if (!entry) return undefined;
-  if (entry.invalidated) return false;
-  if (!entry.acceptedIndex) return undefined;
-  return entry.acceptedIndex.get(sessionId)?.running === true;
+  const state = scheduleRunningStateByDevice.get(deviceId);
+  if (!state) return undefined;
+  if (state.invalidatedAll || state.invalidatedSessions.has(sessionId)) return false;
+  if (state.runningSessionIds === null) return undefined;
+  return state.runningSessionIds.has(sessionId);
 }
 
 export function archivedPageNeedsScheduleHistory(

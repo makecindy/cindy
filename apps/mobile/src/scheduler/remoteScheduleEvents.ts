@@ -152,6 +152,7 @@ export const remoteScheduleEventStore = {
       invalidate: projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread,
       sessionId: projection.runPatch.sessionId,
       scheduleListChanged: projection.refresh.scheduleList,
+      runningStateChanged: projection.refresh.sessionIndex || projection.refresh.scheduleList,
       definitionsUnchanged: projection.event.type === 'changed'
         && projection.event.skippedRunId !== undefined
         && receivedSkippedRunIds.get(deviceId)?.get(projection.event.scheduleId) === projection.event.skippedRunId,
