@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
@@ -5,7 +6,7 @@ import { StatusDot } from '@/components/MobilePrimitives';
 import { SettingsSwitchRow, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { useReadingScale } from '@/theme/ReadingScaleContext';
 import { useTheme, useThemedStyles } from '@/theme';
-import { lineHeight, radius, READING_SCALES, READING_SCALE_VALUES, spacing, typeScale, type ThemeColors } from '@/theme/tokens';
+import { lineHeight, radius, READING_SCALES, READING_SCALE_VALUES, spacing, typeScale, type ReadingScale, type ThemeColors } from '@/theme/tokens';
 
 export function ReadingSizeSetting() {
   const { t, i18n } = useTranslation();
@@ -15,6 +16,30 @@ export function ReadingSizeSetting() {
   const row = useSettingsRowStyles();
   const title = t('settings.appearance.readingScale.title');
   const percent = new Intl.NumberFormat(i18n.language, { style: 'percent' });
+  const currentScale = useRef(selected);
+  const saveAttempt = useRef<{ step: ReadingScale } | null>(null);
+  useLayoutEffect(() => {
+    currentScale.current = selected;
+    if (saveAttempt.current?.step !== selected) saveAttempt.current = null;
+  }, [selected]);
+  useLayoutEffect(() => () => { saveAttempt.current = null; }, []);
+  const saveScale = (step: ReadingScale) => {
+    const attempt = { step };
+    saveAttempt.current = attempt;
+    void setReadingScale(step).then(() => {
+      if (saveAttempt.current === attempt) saveAttempt.current = null;
+    }, () => {
+      if (saveAttempt.current !== attempt) return;
+      Alert.alert(title, t('settings.appearance.readingScale.saveFailed'), [
+        { text: t('shared.cancel'), style: 'cancel', onPress: () => {
+          if (saveAttempt.current === attempt) saveAttempt.current = null;
+        } },
+        { text: t('session.screen.retry'), onPress: () => {
+          if (saveAttempt.current === attempt && currentScale.current === step) saveScale(step);
+        } },
+      ]);
+    });
+  };
   return (
     <View style={row.row} testID="settings.appearance.readingScale">
       <View style={row.rowLine}>
@@ -28,10 +53,7 @@ export function ReadingSizeSetting() {
             <Pressable key={step} accessibilityRole="radio" accessibilityState={{ checked: step === selected }}
               accessibilityLabel={`${t(`settings.appearance.readingScale.options.${step}`)} · ${value}`}
               testID={`settings.appearance.readingScale.${step}`}
-              onPress={() => {
-                if (step !== selected) void setReadingScale(step).catch(() =>
-                  Alert.alert(title, t('settings.appearance.readingScale.saveFailed')));
-              }}
+              onPress={() => { if (step !== selected) saveScale(step); }}
               style={[styles.step, step === selected && styles.selectedStep]}>
               <Text style={styles.stepLabel}>{value}</Text>
             </Pressable>
