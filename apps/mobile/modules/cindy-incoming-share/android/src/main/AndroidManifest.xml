@@ -5,7 +5,7 @@
       android:exported="true"
       android:excludeFromRecents="true"
       android:taskAffinity=""
-      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
       android:theme="@android:style/Theme.Translucent.NoTitleBar">
       <intent-filter>
         <action android:name="android.intent.action.SEND" />
