@@ -817,11 +817,9 @@ describe('custom MCP token replacement', () => {
         }
       };
       failPromotion();
-      resolvePendingCustomMcpTokens([oldConfig]);
+      expect(() => resolvePendingCustomMcpTokens([oldConfig])).toThrow('MCP_TOKEN_PROMOTION_FAILED');
       expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('old-token').toString('base64'));
-      expect(fs.readdirSync(directory).filter(name => name.includes('mcp_pending_test-mcp'))).toEqual([]);
-
-      failPromotion();
+      expect(fs.readdirSync(directory).filter(name => name.includes('mcp_pending_test-mcp'))).toHaveLength(1);
       resolvePendingCustomMcpTokens([newConfig]);
       expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('crash-token').toString('base64'));
     } finally {
@@ -934,6 +932,7 @@ describe('custom MCP token replacement', () => {
       });
       txB.rollback();
       restoreSpy.mockRestore();
+      expect(captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configB))!.write('token-c')).toBeNull();
       resolvePendingCustomMcpTokens([configA]);
       expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('token-a').toString('base64'));
       expect(fs.readdirSync(directory).filter(name => name.includes('mcp_pending_') || name.includes('mcp_txbackup_'))).toEqual([]);

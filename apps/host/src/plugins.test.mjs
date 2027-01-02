@@ -620,10 +620,9 @@ test('Host gateway token overrides keep retry baselines and release committed re
   };
   failCrashPromotion();
   assert.equal(files.get(liveCrashKey), undefined);
-  registryOptions.resolvePendingMcpTokens([oldConfig]);
+  assert.throws(() => registryOptions.resolvePendingMcpTokens([oldConfig]), /MCP_TOKEN_PROMOTION_FAILED/);
   assert.equal(files.get(liveCrashKey), undefined);
-  assert.equal(files.has(pendingCrashKey), false);
-  failCrashPromotion();
+  assert.equal(files.has(pendingCrashKey), true);
   registryOptions.resolvePendingMcpTokens([newConfig]);
   assert.equal(files.get(liveCrashKey), 'crash-token');
   assert.equal(files.has(pendingCrashKey), false);

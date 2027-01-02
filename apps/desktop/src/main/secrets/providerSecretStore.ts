@@ -832,6 +832,19 @@ function applyPendingCustomMcpToken(scopedKey: string, pendingScopedKey: string,
   return true;
 }
 
+export function clearCustomMcpTokenState(mcpId: string): void {
+  try {
+    const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
+    const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
+    const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId));
+    if (scopedKey) customMcpTokenReadOverrides.delete(scopedKey);
+    if (pendingScopedKey) removePendingCustomMcpToken(pendingScopedKey);
+    if (backupScopedKey) removePendingCustomMcpToken(backupScopedKey);
+  } catch {
+    logCustomMcpTokenMutationFailure('remove', 'clear', 'remove_failed');
+  }
+}
+
 export function hasPendingCustomMcpToken(mcpId: string): boolean {
   try {
     const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
@@ -867,11 +880,7 @@ export function resolvePendingCustomMcpTokens(
     const chosen = pending.binding === binding
       ? pending
       : backup && backup.binding === binding ? backup : null;
-    if (!chosen) {
-      removePendingCustomMcpToken(pendingScopedKey);
-      if (backupScopedKey && backupExists) removePendingCustomMcpToken(backupScopedKey);
-      continue;
-    }
+    if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
     if (!applyCustomMcpTokenPayload(scopedKey, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
     const override = customMcpTokenReadOverrides.get(scopedKey);
     if (override) override.committed = true;
@@ -944,6 +953,10 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
     payload: PendingCustomMcpToken,
     previousOverride: { value: string | null; committedValue: string | null; committed: boolean } | undefined,
   ): CustomMcpTokenMutationResult | null => {
+    if (pendingFileExists(backupScopedKey)) {
+      logCustomMcpTokenMutationFailure(payload.action, 'pending-backup', 'existing');
+      return null;
+    }
     let previousPending: string | null;
     try {
       previousPending = readScopedCustomMcpToken(pendingScopedKey);

@@ -359,11 +359,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       const chosen = pending.binding === binding
         ? pending
         : backup && backup.binding === binding ? backup : null;
-      if (!chosen) {
-        dropPendingRecord(customMcpTokenPendingKey(config.id));
-        if (backupExists) dropPendingRecord(customMcpTokenBackupKey(config.id));
-        continue;
-      }
+      if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       if (!applyCustomMcpTokenPayload(key, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       const override = customMcpTokenReadOverrides.get(key);
       if (override) override.committed = true;
@@ -689,6 +685,11 @@ export function createHostPluginGateway(options: GatewayOptions) {
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
       hasPendingCustomMcpToken: (id: string) => credentialExists(customMcpTokenPendingKey(id)) || credentialExists(customMcpTokenBackupKey(id)),
+      clearCustomMcpTokenState: (id: string) => {
+        customMcpTokenReadOverrides.delete(customMcpTokenKey(id));
+        dropPendingRecord(customMcpTokenPendingKey(id));
+        dropPendingRecord(customMcpTokenBackupKey(id));
+      },
       writeCustomMcpToken: (id: string, token: string, binding?: string) => {
         const key = customMcpTokenKey(id);
         let previousReadable: string | null = null;
@@ -705,6 +706,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
           committed: false,
         });
         try {
+          if (credentialExists(customMcpTokenBackupKey(id))) throw new Error('pending backup exists');
           const previousRaw = readRawCredential(customMcpTokenPendingKey(id));
           if (previousRaw !== null) writeRawCredential(customMcpTokenBackupKey(id), previousRaw);
           else dropPendingRecord(customMcpTokenBackupKey(id));
@@ -757,6 +759,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
         const previousOverride = customMcpTokenReadOverrides.get(key);
         customMcpTokenReadOverrides.set(key, { value: null, committedValue: null, committed: false });
         try {
+          if (credentialExists(customMcpTokenBackupKey(id))) throw new Error('pending backup exists');
           const previousRaw = readRawCredential(customMcpTokenPendingKey(id));
           if (previousRaw !== null) writeRawCredential(customMcpTokenBackupKey(id), previousRaw);
           else dropPendingRecord(customMcpTokenBackupKey(id));

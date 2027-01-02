@@ -40,6 +40,7 @@ export interface McpHandlerDeps {
   storeMcpToken?(mcpId: string, token: string): boolean;
   captureMcpTokenMutation?(mcpId: string, binding: string): { write(token: string): { commit(): void; release(): void; rollback(): void } | null; remove(): { commit(): void; release(): void; rollback(): void } | null } | null;
   hasPendingMcpToken?(mcpId: string): boolean;
+  clearMcpTokenState?(mcpId: string): void;
   captureOwnerCurrent?(): () => boolean;
 }
 
@@ -295,6 +296,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     }
     deps.forgetMcpOAuth?.(mcpId);
     await deleteCustomMcpServer(mcpId);
+    deps.clearMcpTokenState?.(mcpId);
     await afterChange();
     return { ok: true };
   });

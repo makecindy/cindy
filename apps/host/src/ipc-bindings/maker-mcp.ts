@@ -57,6 +57,7 @@ export interface HostCustomMcpIpcPort {
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
   hasPendingCustomMcpToken?(id: string): boolean;
+  clearCustomMcpTokenState?(id: string): void;
   writeCustomMcpToken?(id: string, token: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
   removeCustomMcpToken?(id: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
@@ -676,6 +677,7 @@ export function makerMcpIpcBindings(
       }
       forgetOAuth(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);
+      customMcp.clearCustomMcpTokenState?.(mcpId);
       await afterChange(ctx.owner);
       return { ok: true as const };
     },
