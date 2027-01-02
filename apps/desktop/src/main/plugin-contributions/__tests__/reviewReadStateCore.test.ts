@@ -33,7 +33,11 @@ function isSafeWriterCode(code: unknown): code is string {
     && (systemErrorCodes.has(code) || childErrorCodes.has(code) || isIpcErrorCode(code));
 }
 
-function formatWriterFailure(side: string, error: ExecFileException & Pick<NodeJS.ErrnoException, 'errno'>): string {
+type WriterFailure = Pick<ExecFileException, 'code' | 'killed' | 'stderr'>
+  & Pick<NodeJS.ErrnoException, 'errno'>
+  & { signal?: NodeJS.Signals | null };
+
+function formatWriterFailure(side: string, error: WriterFailure): string {
   const stderr = typeof error.stderr === 'string' ? error.stderr : '';
   const exception = /^(Error|TypeError|RangeError|SyntaxError|ReferenceError|AggregateError|BoundedFileReadUncertainError|BoundedFileReadChangedError)(?: \[([A-Z0-9_]+)\])?: ([^\r\n]*)/m.exec(stderr);
   const rawMessage = exception?.[3] ?? '';
@@ -122,7 +126,7 @@ it('merges two processes marking fifty independent review decisions each', async
         { cwd: path.resolve(import.meta.dirname, '../../../..') })));
     for (const [index, child] of children.entries()) {
       if (child.status === 'rejected') {
-        throw new Error(formatWriterFailure(sides[index], child.reason as ExecFileException));
+        throw new Error(formatWriterFailure(sides[index], child.reason as WriterFailure));
       }
       if (process.env.CINDY_TEST_SLOW_FS === '1') expect(child.value.stdout).toContain('positive delay in writer');
     }
