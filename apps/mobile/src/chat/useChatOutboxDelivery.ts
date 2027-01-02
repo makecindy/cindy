@@ -33,6 +33,7 @@ export function useChatOutboxDelivery(accountId: string) {
     let foreground = getEffectiveAppState() === 'active';
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDueAt = 0;
+    const retryAfterByRoom = new Map<string, number>();
     let bgLease: {
       until: number;
       timer: ReturnType<typeof setTimeout>;
@@ -124,6 +125,7 @@ export function useChatOutboxDelivery(accountId: string) {
         rateLimitRemainingMs: api.rateLimitRemainingMs,
         respectBackoff: true,
         onRetryScheduled: scheduleRetry,
+        retryAfterByRoom,
         accessLost: async roomId => {
           if (live()) await Promise.all([forgetChatMessages(roomId), forgetRemoteResource(api.userId, roomId)]);
         } });
@@ -273,7 +275,7 @@ export function useChatOutboxDelivery(accountId: string) {
       if (current() && hasPendingChatWork()) {
         api.interruptDeliveryReads();
         ensureBackgroundLease(false);
-        if (!hasPendingNativeUploads()) {
+        if (!delivery.runner.hasActiveUploads() || !hasPendingNativeUploads()) {
           delivery.controller.abort();
           delivery = start();
         } else if (delivery.controller.signal.aborted) {
