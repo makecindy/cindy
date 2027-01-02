@@ -159,7 +159,11 @@ describe('Host task action authorization', () => {
     const owner = fixture(true);
     for (const [action, args] of [...actions, ['window.updates', {}], ['window.update', { menuBars: true }]] as const)
       expect(await withToolCallAuthority(owner.authorize, request(action, args), effect), action).toBe('done');
-    expect(owner.confirm).toHaveBeenCalledExactlyOnceWith('companion', 'run_app_action', { action: 'window.update', args: { menuBar: true } });
+    expect(owner.confirm.mock.calls).toEqual([
+      ['companion', 'run_app_action', { action: 'window.update', args: { menuBar: true } }],
+      ['companion', 'run_app_action', { action: 'window.updates', args: {} }],
+      ['companion', 'run_app_action', { action: 'window.update', args: { menuBars: true } }],
+    ]);
   });
   it('admits workspace relocation mutations while keeping preview and status read-only', async () => {
     const h = fixture();
