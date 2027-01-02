@@ -1,7 +1,12 @@
+export interface BotCanonicalReplacementOptions {
+  allowPendingQueuedInput?: boolean;
+}
+
 type BotCanonicalReplacementOperation<T> = () => Promise<T>;
 type BotCanonicalReplacementCoordinator = <T>(
   sessionId: string,
   operation: BotCanonicalReplacementOperation<T>,
+  options?: BotCanonicalReplacementOptions,
 ) => Promise<T>;
 
 let coordinator: BotCanonicalReplacementCoordinator = async (_sessionId, operation) =>
@@ -16,6 +21,7 @@ export function configureBotCanonicalReplacementCoordinator(
 export function coordinateBotCanonicalReplacement<T>(
   sessionId: string,
   operation: BotCanonicalReplacementOperation<T>,
+  options?: BotCanonicalReplacementOptions,
 ): Promise<T> {
-  return coordinator(sessionId, operation);
+  return coordinator(sessionId, operation, options);
 }

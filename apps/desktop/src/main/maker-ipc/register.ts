@@ -1123,7 +1123,10 @@ import {
 import { listBotRecallSessionIds } from '../localDb/botHistoryScope.js';
 import { createWireNoteMemory } from './wireNoteMemory.js';
 import { isBotCanonicalReplacementBusy } from './botCanonicalReplacementGuard.js';
-import { configureBotCanonicalReplacementCoordinator } from './botCanonicalReplacementCoordinator.js';
+import {
+  configureBotCanonicalReplacementCoordinator,
+  type BotCanonicalReplacementOptions,
+} from './botCanonicalReplacementCoordinator.js';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from './botModelSelectionCoordinator.js';
 import { botSessionInputBlockReason, isShadowedCompanionSession, SHADOWED_COMPANION_INPUT_MESSAGE } from './botSessionInputGuard.js';
 import { configureBotRuntimeEpochRefreshRequest } from './botRuntimeEpochRefreshSignal.js';
@@ -7177,7 +7180,10 @@ const sessionTurnLeaseTracker = new SessionTurnLeaseTracker({
   now: Date.now,
   warn: (message, fields) => log.warn(message, fields),
 });
-export async function assertBotCanonicalReplacementIdle(sessionId: string): Promise<void> {
+export async function assertBotCanonicalReplacementIdle(
+  sessionId: string,
+  options?: BotCanonicalReplacementOptions,
+): Promise<void> {
   const live = getMakerIfReady()?.getSession(sessionId);
   const busy = isBotCanonicalReplacementBusy({
     turnRunning: live?.isTurnRunning() === true,
@@ -7185,7 +7191,10 @@ export async function assertBotCanonicalReplacementIdle(sessionId: string): Prom
     trackedTurn: sessionTurnActivityTracker.isSessionInTurn(sessionId),
     leasedTurn: await sessionTurnLeaseTracker.isTurnActive(sessionId),
     pendingInteraction: hasPendingAgentInteractionForSession(sessionId),
-    pendingQueuedInput: hasPendingSchedulerTargetInput(sessionId),
+    pendingQueuedInput:
+      options?.allowPendingQueuedInput === true
+        ? false
+        : hasPendingSchedulerTargetInput(sessionId),
   });
   if (busy) {
     throwIpcError(
@@ -7194,15 +7203,18 @@ export async function assertBotCanonicalReplacementIdle(sessionId: string): Prom
     );
   }
 }
-configureBotCanonicalReplacementCoordinator(async (sessionId, operation) => {
-  if (!(await ensureSchedulerQueueRestored(sessionId))) {
+configureBotCanonicalReplacementCoordinator(async (sessionId, operation, options) => {
+  if (
+    options?.allowPendingQueuedInput !== true &&
+    !(await ensureSchedulerQueueRestored(sessionId))
+  ) {
     throwIpcError(
       'SESSION_RUNNING',
       '伙伴主任务仍在运行或等待处理，现在不能恢复替代任务',
     );
   }
   return withSendToSessionLock(sessionId, async () => {
-    await assertBotCanonicalReplacementIdle(sessionId);
+    await assertBotCanonicalReplacementIdle(sessionId, options);
     return operation();
   });
 });

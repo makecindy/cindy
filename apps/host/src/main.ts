@@ -3839,8 +3839,7 @@ const inputQueue = createInputQueue({
   loadClearBoundary: async (sessionId: string) => {
     const [row] = await getDbClient().drizzle.select({ clearedAt: sessionTable.clearedAt })
       .from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
-    if (!row) throw new Error('session not found');
-    return row.clearedAt;
+    return row?.clearedAt ?? null;
   },
   touchUserSend,
   getScheduler: () => hostScheduler.mcp.getScheduler(),
@@ -4158,15 +4157,25 @@ bindOrcaTeamStoreOutput({
   compactSessionToolResults: input => compactHostToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() },
     () => captureHostTaskWriteAdmission(taskWriteAdmission)),
 });
-configureBotCanonicalReplacementCoordinator(async (id, operation) => {
-  if (!(await inputQueue.schedulerQueue().ensureQueueRestored(id))) {
+configureBotCanonicalReplacementCoordinator(async (id, operation, options) => {
+  const checkPendingQueue = options?.allowPendingQueuedInput !== true;
+  if (checkPendingQueue && !(await inputQueue.schedulerQueue().ensureQueueRestored(id))) {
     throwIpcError('SESSION_RUNNING', 'Companion task is still running');
   }
   return withSendToSessionLock(id, async () => {
-    if (inputQueue.schedulerQueue().isSessionBusy(id)
-      || inputQueue.isTurnRunning(id)
+    const live = agentGraph?.maker.getSession(id);
+    const activeBusy = inputQueue.isTurnRunning(id)
+      || inputQueue.isTurnSettling(id)
+      || inputQueue.isTurnRecovering(id)
+      || live?.isTurnRunning() === true
+      || (live?.listBackgroundTasks().length ?? 0) > 0
+      || hostHasPendingInteraction(id);
+    const queueBusy = checkPendingQueue && (
+      inputQueue.schedulerQueue().isSessionBusy(id)
       || inputQueue.hasPendingQueuedWork(id)
-      || inputQueue.schedulerQueue().hasPendingInput(id))
+      || inputQueue.schedulerQueue().hasPendingInput(id)
+    );
+    if (activeBusy || queueBusy)
       throwIpcError('SESSION_RUNNING', 'Companion task is still running');
     return operation();
   });
