@@ -156,7 +156,7 @@ function makePlainEditorTheme(isDark: boolean) {
   return EditorView.theme(
     {
       '&': {
-        fontSize: '15px',
+        fontSize: 'var(--text-15)',
         backgroundColor: 'transparent',
         height: '100%',
         color: text,
@@ -201,7 +201,7 @@ function makeMarkdownEditorTheme(isDark: boolean) {
   return EditorView.theme(
     {
       '&': {
-        fontSize: '16px',
+        fontSize: 'var(--text-16)',
         backgroundColor: 'transparent',
         height: '100%',
         color: text,
