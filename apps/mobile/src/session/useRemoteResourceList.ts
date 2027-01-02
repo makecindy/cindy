@@ -15,13 +15,14 @@ import {
   cacheRemoteResourceItems, peekRemoteResourceSnapshot, readRemoteResourceSnapshot,
   remoteResourceCacheRevision, subscribeRemoteResourceCache,
 } from '@/device-link/remoteResourceCache';
-import { REMOTE_RESOURCE_RECOVERY_PENDING_MS, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS, remoteResourceConnectionState, hasRemoteCollectionCache, isRemoteResourceHostOnline, readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS, remoteResourceConnectionState, hasRemoteCollectionCache, isRemoteResourceHostOnline, readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import { listRemoteCollection, mergeRemoteCollectionHostShards, normalizeRemoteCollectionItems,
   type HostedRemoteCollectionItem, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
 import { retryRemoteSyncRead, type RemoteSyncRun, useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import { startBoundedStartupRead } from './mobileHomeStartup';
+import { useRecoveryPendingDeadlines } from './useRecoveryPendingDeadlines';
 import { useStableValue } from '@/utils/useStableValue';
 
 const FOCUSED_TOPIC_RELEASE_GRACE_MS = 10_000;
@@ -474,20 +475,15 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     };
   }, [collectionId, enabled, status, subscribe, targets, targetsScopeKey, unsubscribe]));
   const ownState = state.binding === binding;
-  const recoveryPendingKey = ownState && status === 'online' && !foregroundWindow.backgrounded
-    && state.settledEpoch === connectionEpoch && state.recoveringHosts.size > 0
+  const recoveryScopeKey = ownState && status === 'online' && !foregroundWindow.backgrounded
+    && state.settledEpoch === connectionEpoch
     ? JSON.stringify([binding, connectionEpoch, foregroundWindow.generation])
     : null;
-  const [expiredRecoveryPending, setExpiredRecoveryPending] = useState<string | null>(null);
-  useEffect(() => {
-    if (!recoveryPendingKey) {
-      setExpiredRecoveryPending(null);
-      return;
-    }
-    const timer = setTimeout(() => setExpiredRecoveryPending(recoveryPendingKey), REMOTE_RESOURCE_RECOVERY_PENDING_MS);
-    return () => clearTimeout(timer);
-  }, [recoveryPendingKey]);
-  const recoveryPendingExpired = recoveryPendingKey !== null && expiredRecoveryPending === recoveryPendingKey;
+  const recoveringHostIds = useMemo(
+    () => (ownState ? [...state.recoveringHosts] : []),
+    [ownState, state.recoveringHosts],
+  );
+  const isRecoveryPendingExpired = useRecoveryPendingDeadlines(recoveryScopeKey, recoveringHostIds);
   const visibleItems = useMemo(() => revoked.size ? state.items.filter(row => !revoked.has(row.host.deviceId)) : state.items, [state.items, revoked]);
   const isOnline = useCallback((host: RemoteResourceHostTarget) => ownState && isRemoteResourceHostOnline(
     status, getPresenceAvailability(host.deviceId), state.replies[host.deviceId], connectionEpoch,
@@ -501,7 +497,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     if (state.settledEpoch === connectionEpoch && hostInSettledTargets) {
       if (state.recoveringHosts.has(host.deviceId)) {
         if (status === 'connecting' || status === 'stopped') return true;
-        return status === 'online' && !recoveryPendingExpired;
+        return status === 'online' && !isRecoveryPendingExpired(host.deviceId);
       }
       if ((state.deviceErrors === null && Boolean(state.error)) || Boolean(state.deviceErrors?.[host.deviceId])) {
         return false;
@@ -510,7 +506,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     if (status === 'connecting' || status === 'stopped') return true;
     if (status === 'online' && targets.some(target => target.deviceId === host.deviceId) && !hostInSettledTargets) return true;
     return state.loading || !state.settled || state.settledEpoch !== connectionEpoch;
-  }, [binding, connectionEpoch, getPresenceAvailability, hydrated, ownState, presenceKey, recoveryPendingExpired, state.deviceErrors, state.error, state.loading, state.recoveringHosts, state.replies, state.settled, state.settledEpoch, state.settledTargetIds, status, targets]);
+  }, [binding, connectionEpoch, getPresenceAvailability, hydrated, isRecoveryPendingExpired, ownState, presenceKey, state.deviceErrors, state.error, state.loading, state.recoveringHosts, state.replies, state.settled, state.settledEpoch, state.settledTargetIds, status, targets]);
   return {
     items: ownState ? visibleItems : [],
     replyEpochs,

@@ -603,3 +603,108 @@ it('keeps an already-settled absent home host non-pending while an unrelated hos
   await act(async () => finishRetryManifest({ protocolVersion: 1, collections: [] }));
   expect(result.isHostPending(absentHome)).toBe(false);
 });
+
+it('tracks recovery pending deadlines per host so an expired host does not cut short another host in the same epoch', async () => {
+  vi.useFakeTimers();
+  const hostA = { deviceId: 'host-a', deviceName: 'Host A' };
+  const hostB = { deviceId: 'host-b', deviceName: 'Host B' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [{ device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' }],
+  });
+  h.link.invoke.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] fast fail'));
+
+  await render();
+  expect(result.isHostPending(hostA)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS));
+  expect(result.isHostPending(hostA)).toBe(false);
+
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [
+      { device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' },
+      { device: { deviceId: 'host-b', name: 'Host B' }, canOpen: true, state: 'online' },
+    ],
+  });
+  h.link.availabilityVersion += 1;
+  await render();
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(true);
+
+  h.link.invoke.mockImplementation(async (device) => {
+    if (device === 'host-b') {
+      return {
+        protocolVersion: 1,
+        collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+      };
+    }
+    throw new Error('[DEVICE_UNRESPONSIVE] fast fail');
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS - 1));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['host-b']);
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(false);
+});
+
+it('retries a provisional directory even when another host has a non-retryable manifest error and probes newly appeared hosts', async () => {
+  vi.useFakeTimers();
+  const mainMac = { deviceId: 'main-mac', deviceName: 'Main Mac' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValueOnce({
+    devices: [{ device: { deviceId: 'other-pc', name: 'Other PC' }, canOpen: true, state: 'online' }],
+    partial: true,
+  });
+  h.link.invoke.mockImplementation(async (device) => {
+    if (device === 'other-pc') throw new Error('manifest read failed');
+    return {
+      protocolVersion: 1,
+      collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+    };
+  });
+
+  await render();
+  expect(result.isHostPending(mainMac)).toBe(true);
+
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [
+      { device: { deviceId: 'other-pc', name: 'Other PC' }, canOpen: true, state: 'online' },
+      { device: { deviceId: 'main-mac', name: 'Main Mac' }, canOpen: true, state: 'online' },
+    ],
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['main-mac']);
+  expect(result.isHostPending(mainMac)).toBe(false);
+});
+
+it('probes newly appeared hosts when retrying a provisional directory alongside a retryable manifest failure', async () => {
+  vi.useFakeTimers();
+  const mainMac = { deviceId: 'main-mac', deviceName: 'Main Mac' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValueOnce({
+    devices: [{ device: { deviceId: 'other-pc', name: 'Other PC' }, canOpen: true, state: 'online' }],
+    partial: true,
+  });
+  h.link.invoke.mockImplementation(async (device) => {
+    if (device === 'other-pc') throw new Error('[DEVICE_UNRESPONSIVE] fast fail');
+    return {
+      protocolVersion: 1,
+      collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+    };
+  });
+
+  await render();
+  expect(result.isHostPending(mainMac)).toBe(true);
+
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [
+      { device: { deviceId: 'other-pc', name: 'Other PC' }, canOpen: true, state: 'online' },
+      { device: { deviceId: 'main-mac', name: 'Main Mac' }, canOpen: true, state: 'online' },
+    ],
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['main-mac']);
+  expect(result.isHostPending(mainMac)).toBe(false);
+});

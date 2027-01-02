@@ -1,5 +1,5 @@
 import { REMOTE_DISPLAY_REUSE_MS, REMOTE_MANIFEST_REUSE_MS } from '@/device-link/remoteResourceAvailability';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
@@ -10,11 +10,12 @@ import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
-import { REMOTE_RESOURCE_RECOVERY_PENDING_MS, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS, readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS, readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import { discoverRemoteHomeCollections, isRemoteResourcesUnsupported, remoteResourceDiscoveryTargets,
   type RemoteHomeCollection, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { hasBotGroupCollection } from './botGroupRemote';
+import { useRecoveryPendingDeadlines } from './useRecoveryPendingDeadlines';
 import { useRemoteResourceList } from './useRemoteResourceList';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
 import { retryRemoteSyncRead, type RemoteSyncRun, useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
@@ -23,6 +24,8 @@ import { startBoundedStartupRead } from './mobileHomeStartup';
 const NO_TARGETS: RemoteResourceHostTarget[] = [];
 const EMPTY_RECOVERING_HOSTS: ReadonlySet<string> = new Set();
 const PROVISIONAL_DIRECTORY_RETRY = { retryable: true } as const;
+const DIRECTORY_RECOVERY_KEY = 'directory';
+const hostRecoveryKey = (deviceId: string) => `host:${deviceId}`;
 export const TEAMMATE_COLLECTION_ID = 'teammates';
 
 export function useTeammateRoster(enabled = true) {
@@ -68,6 +71,7 @@ export function useTeammateRoster(enabled = true) {
   const recovery = useRef<ReturnType<typeof createRemoteReadRecovery> | null>(null);
   const lastCollections = useRef<{ binding: string; home: RemoteHomeCollection[] }>({ binding: '', home: [] });
   const failedHosts = useRef(new Set<string>());
+  const lastDirectoryIncomplete = useRef<{ binding: string; incomplete: boolean }>({ binding: '', incomplete: false });
   const lastCreateTargets = useRef<{ binding: string; targets: RemoteResourceHostTarget[] }>({ binding: '', targets: NO_TARGETS });
   const lastGroupTargets = useRef<{ binding: string; targets: RemoteResourceHostTarget[] }>({ binding: '', targets: NO_TARGETS });
   const [discovery, setDiscovery] = useState<{
@@ -85,7 +89,8 @@ export function useTeammateRoster(enabled = true) {
     const current = () => !run.isStale() && !signal.aborted && active.current && getEffectiveAppState() === 'active'
       && ownerRef.current === binding && generation.current === expected;
     const retryHosts = new Set(failedHosts.current);
-    const retryOnly = run.reasons.every(reason => reason === 'retry') && retryHosts.size > 0;
+    const directoryIncomplete = lastDirectoryIncomplete.current.binding === binding && lastDirectoryIncomplete.current.incomplete;
+    const retryOnly = run.reasons.every(reason => reason === 'retry') && retryHosts.size > 0 && !directoryIncomplete;
     setDiscovery((old) => ({
       ...old,
       loading: true,
@@ -163,7 +168,7 @@ export function useTeammateRoster(enabled = true) {
       publish(collections);
       const reuseTarget = (deviceId: string) => {
         const entry = validatedHosts.current.at.get(deviceId);
-        return !isVisibleRefresh && (retryOnly ? !retryHosts.has(deviceId)
+        return !isVisibleRefresh && (retryOnly ? entry !== undefined && !retryHosts.has(deviceId)
           : entry !== undefined && entry.epoch === hostEpoch(deviceId) && nowAtStart - entry.at < REMOTE_MANIFEST_REUSE_MS);
       };
       const previousCreateIds = new Set((lastCreateTargets.current.binding === binding ? lastCreateTargets.current.targets : NO_TARGETS)
@@ -230,7 +235,7 @@ export function useTeammateRoster(enabled = true) {
       recovery.current?.succeeded();
     } else {
       failures.forEach(cause => recovery.current?.failed(cause));
-      if (directoryProvisional && !failures.length) recovery.current?.failed(PROVISIONAL_DIRECTORY_RETRY);
+      if (directoryProvisional) recovery.current?.failed(PROVISIONAL_DIRECTORY_RETRY);
     }
     const targets = collections.find((collection) => collection.id === TEAMMATE_COLLECTION_ID && collection.resourceKind === 'bot')?.targets ?? NO_TARGETS;
     groupTargets = groupTargets.filter((host) => !revoked.has(host.deviceId));
@@ -238,6 +243,7 @@ export function useTeammateRoster(enabled = true) {
     if (!error) lastCreateTargets.current = { binding, targets: createTargets };
     const filtered = targets.filter(host => !revoked.has(host.deviceId));
     const recoveringHosts = new Set(failedHosts.current);
+    lastDirectoryIncomplete.current = { binding, incomplete: directoryProvisional || directoryRecovering };
     setDiscovery(old => ({ binding, ready: true, loading: false, loadingHosts: null, settled: true,
       settledEpoch: connectionEpoch,
       settledForeground: expectedForeground,
@@ -279,20 +285,21 @@ export function useTeammateRoster(enabled = true) {
     return () => { stop(); foreground.remove(); };
   }, [connectionEpoch, discover, discoveryKey, discoveryPresenceVersion, enabled, requestDiscover, status]));
   const ready = discovery.binding === binding && discovery.ready;
-  const discoveryRecovering = ready && status === 'online' && !foregroundWindow.backgrounded
-    && (discovery.recoveringAll || discovery.provisional || discovery.recoveringHosts.size > 0);
-  const discoveryRecoveryKey = discoveryRecovering
-    ? JSON.stringify([binding, connectionEpoch, foregroundWindow.generation]) : null;
-  const [expiredDiscoveryRecovery, setExpiredDiscoveryRecovery] = useState<string | null>(null);
-  useEffect(() => {
-    if (!discoveryRecoveryKey) {
-      setExpiredDiscoveryRecovery(null);
-      return;
-    }
-    const timer = setTimeout(() => setExpiredDiscoveryRecovery(discoveryRecoveryKey), REMOTE_RESOURCE_RECOVERY_PENDING_MS);
-    return () => clearTimeout(timer);
-  }, [discoveryRecoveryKey]);
-  const discoveryRecoveryExpired = discoveryRecoveryKey !== null && expiredDiscoveryRecovery === discoveryRecoveryKey;
+  const discoveryRecoveryScopeKey = ready
+    && status === 'online'
+    && !foregroundWindow.backgrounded
+    && discovery.settled
+    && discovery.settledEpoch === connectionEpoch
+    && discovery.settledForeground === foregroundWindow.generation
+    ? JSON.stringify([binding, connectionEpoch, foregroundWindow.generation])
+    : null;
+  const discoveryRecoveryIds = useMemo(() => {
+    const ids: string[] = [];
+    if (discovery.recoveringAll || discovery.provisional) ids.push(DIRECTORY_RECOVERY_KEY);
+    for (const deviceId of discovery.recoveringHosts) ids.push(hostRecoveryKey(deviceId));
+    return ids;
+  }, [discovery.provisional, discovery.recoveringAll, discovery.recoveringHosts]);
+  const isDiscoveryRecoveryExpired = useRecoveryPendingDeadlines(discoveryRecoveryScopeKey, discoveryRecoveryIds);
   const list = useRemoteResourceList(TEAMMATE_COLLECTION_ID, ready ? discovery.targets : NO_TARGETS, enabled && ready);
   const refresh = useCallback(async () => { await requestDiscover({ reason: 'visible' }); await list.refresh(); }, [requestDiscover, list.refresh]);
   const isHostPending = useCallback((host: RemoteResourceHostTarget) => {
@@ -301,32 +308,33 @@ export function useTeammateRoster(enabled = true) {
     if (list.connectionState(host) === false) return false;
     if (relayWaiting) return !relayWaitExpired;
     if (status !== 'online') return false;
-    const hostRecoveringExpired = discoveryRecoveryExpired
-      && ready
+    const settledInCurrentWindow = ready
       && discovery.settled
       && discovery.settledEpoch === connectionEpoch
-      && discovery.settledForeground === foregroundWindow.generation
-      && (discovery.recoveringAll || discovery.provisional || discovery.recoveringHosts.has(host.deviceId));
+      && discovery.settledForeground === foregroundWindow.generation;
+    const hostSpecificRecovering = discovery.recoveringHosts.has(host.deviceId);
+    const directoryRecovering = discovery.recoveringAll || discovery.provisional;
+    const hostRecoveryPending = hostSpecificRecovering
+      && !isDiscoveryRecoveryExpired(hostRecoveryKey(host.deviceId));
+    const directoryPending = directoryRecovering
+      && !hostSpecificRecovering
+      && !isDiscoveryRecoveryExpired(DIRECTORY_RECOVERY_KEY);
+    const recoveringActive = hostSpecificRecovering || directoryRecovering;
+    const recoveringPending = hostRecoveryPending
+      || directoryPending
+      || (discovery.recoveringAll && !isDiscoveryRecoveryExpired(DIRECTORY_RECOVERY_KEY));
+    const hostRecoveringExpired = settledInCurrentWindow && recoveringActive && !recoveringPending;
     if (hostRecoveringExpired) return false;
     const discoveryLoadingForHost = discovery.loading
       && (discovery.loadingHosts === null || discovery.loadingHosts.has(host.deviceId));
-    if (
-      !ready
-      || !discovery.settled
-      || discoveryLoadingForHost
-      || discovery.settledEpoch !== connectionEpoch
-      || discovery.settledForeground !== foregroundWindow.generation
-    ) return true;
-    if (
-      !discoveryRecoveryExpired
-      && (discovery.recoveringAll || discovery.provisional || discovery.recoveringHosts.has(host.deviceId))
-    ) return true;
+    if (!settledInCurrentWindow || discoveryLoadingForHost) return true;
+    if (recoveringPending) return true;
     return discovery.targets.some(target => target.deviceId === host.deviceId) && list.isHostPending(host);
   }, [
     connectionEpoch, discovery.loading, discovery.loadingHosts, discovery.provisional, discovery.recoveringAll,
     discovery.recoveringHosts, discovery.settled, discovery.settledEpoch,
-    discovery.settledForeground, discovery.targets, discoveryRecoveryExpired,
-    foregroundWindow.generation, list, ready, relayWaitExpired, relayWaiting, revoked, status,
+    discovery.settledForeground, discovery.targets, foregroundWindow.generation,
+    isDiscoveryRecoveryExpired, list, ready, relayWaitExpired, relayWaiting, revoked, status,
   ]);
   const items = list.items.filter(row => row.item.ref.kind === 'bot' && !revoked.has(row.host.deviceId)
     && (!ready || discovery.targets.some(host => host.deviceId === row.host.deviceId)));

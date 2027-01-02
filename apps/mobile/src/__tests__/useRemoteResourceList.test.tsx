@@ -740,3 +740,30 @@ it('pauses the recovery pending deadline while backgrounded and starts a fresh w
   await act(async () => resolveResumedMac({ items: [item('mac-recovered')] }));
   expect(result.isOnline(targets[0])).toBe(true);
 });
+
+it('tracks recovery pending deadlines per host so an expired host does not expire a newly recovering host in the same epoch', async () => {
+  vi.useFakeTimers();
+  h.link.getPresenceAvailability.mockImplementation(id => id !== 'pc');
+  h.list.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] fast fail'));
+
+  await render();
+  expect(result.isHostPending(targets[0])).toBe(true);
+  expect(result.isHostPending(targets[1])).toBe(false);
+
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS));
+  expect(result.isHostPending(targets[0])).toBe(false);
+
+  h.link.getPresenceAvailability.mockReturnValue(true);
+  h.link.presenceVersion += 1;
+  await render();
+  expect(result.isHostPending(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[1])).toBe(true);
+
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'pc'
+    ? Promise.resolve({ items: [item('pc-recovered')] })
+    : Promise.reject(new Error('[DEVICE_UNRESPONSIVE] fast fail')));
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS - 1));
+  expect(result.isHostPending(targets[0])).toBe(false);
+  expect(result.isOnline(targets[1])).toBe(true);
+  expect(result.isHostPending(targets[1])).toBe(false);
+});
