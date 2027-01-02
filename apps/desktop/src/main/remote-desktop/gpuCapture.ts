@@ -22,6 +22,7 @@ type GpuCaptureRun = {
   stopped: boolean;
   paused: boolean;
   resume?: () => void;
+  pendingFrame?: WindowsGpuCaptureFrame;
 };
 
 export interface GpuCaptureDependencies {
@@ -89,7 +90,7 @@ export class WindowsGpuCapture {
     maxEdge: number,
     failed: () => void,
   ): Promise<void> {
-    this.stop();
+    this.stopCurrentRun();
     const generation = this.generation;
     const session = await this.dependencies.open({ x: point.x, y: point.y, maxEdge });
     if (generation !== this.generation) {
@@ -106,20 +107,29 @@ export class WindowsGpuCapture {
     });
   }
 
-  stop(): void {
+  private stopCurrentRun(): void {
     this.generation++;
-    this.paused = false;
     const run = this.run;
     this.run = null;
     if (!run) return;
     run.stopped = true;
     run.paused = false;
+    if (run.pendingFrame) {
+      const pending = run.pendingFrame;
+      run.pendingFrame = undefined;
+      run.session.release(pending.slot);
+    }
     if (run.resume) {
       const resume = run.resume;
       run.resume = undefined;
       resume();
     }
     run.session.close();
+  }
+
+  stop(): void {
+    this.paused = false;
+    this.stopCurrentRun();
   }
 
   private async pump(run: GpuCaptureRun): Promise<void> {
@@ -131,10 +141,21 @@ export class WindowsGpuCapture {
         continue;
       }
       if (run.target.isDestroyed()) throw new Error('DESKTOP_VIDEO_STOPPED');
-      const frame = await run.session.next(FRAME_WAIT_MS);
+      let frame: WindowsGpuCaptureFrame | null;
+      if (run.pendingFrame) {
+        frame = run.pendingFrame;
+        run.pendingFrame = undefined;
+      } else {
+        frame = await run.session.next(FRAME_WAIT_MS);
+      }
       if (!frame) continue;
-      if (run.stopped || run.paused) {
+      if (run.stopped) {
         run.session.release(frame.slot);
+        continue;
+      }
+      if (run.paused) {
+        if (run.pendingFrame) run.session.release(run.pendingFrame.slot);
+        run.pendingFrame = frame;
         continue;
       }
       let released = false;

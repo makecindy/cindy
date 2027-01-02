@@ -166,3 +166,63 @@ it('pauses polling and frame delivery while viewer is hidden and resumes cleanly
   capture.stop();
   expect(native.close).toHaveBeenCalledOnce();
 });
+
+it('delivers an in-flight static-desktop frame on resume and preserves paused state across start restarts', async () => {
+  let resolveInFlight!: (value: ReturnType<typeof frame> | null) => void;
+  const firstSession = {
+    next: vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInFlight = resolve; }))
+      .mockImplementation(() => new Promise<null>(() => {})),
+    release: vi.fn(),
+    close: vi.fn(),
+  };
+  const secondSession = {
+    next: vi.fn()
+      .mockResolvedValueOnce(frame(9))
+      .mockImplementation(() => new Promise<null>(() => {})),
+    release: vi.fn(),
+    close: vi.fn(),
+  };
+  let openCalls = 0;
+  const delivered: number[] = [];
+  const deliver = vi.fn(async (_target: unknown, deliveredFrame: { slot: number }, released: () => void) => {
+    delivered.push(deliveredFrame.slot);
+    released();
+  });
+  const capture = new WindowsGpuCapture({
+    open: async () => (++openCalls === 1 ? firstSession : secondSession),
+    deliver,
+  });
+
+  await capture.start(target(), { x: 0, y: 0 }, 1920, vi.fn());
+  await Promise.resolve();
+  expect(firstSession.next).toHaveBeenCalledTimes(1);
+
+  capture.setPaused(true);
+  resolveInFlight(frame(42));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(delivered).toEqual([]);
+  expect(firstSession.release).not.toHaveBeenCalled();
+
+  capture.setPaused(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(delivered).toEqual([42]);
+  expect(firstSession.release).toHaveBeenCalledWith(42);
+
+  capture.setPaused(true);
+  await capture.start(target(), { x: 0, y: 0 }, 1920, vi.fn());
+  await Promise.resolve();
+  expect(secondSession.next).not.toHaveBeenCalled();
+  expect(firstSession.close).toHaveBeenCalledOnce();
+
+  capture.setPaused(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(secondSession.next).toHaveBeenCalled();
+  expect(delivered).toContain(9);
+
+  capture.stop();
+  expect(secondSession.close).toHaveBeenCalledOnce();
+});
