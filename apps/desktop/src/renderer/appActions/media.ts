@@ -198,6 +198,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     if (ids) await api().voiceInput.deleteDictionaryEntries(ids);
     sameAccount();
     if (candidate) await api().voiceInput.deleteDictionaryCandidate(candidate);
+    sameAccount();
     const next = readDictionary();
     requireApplied(!next.entries.some(entry => ids?.includes(entry.id))
       && !(candidate && next.candidates.some(item => same(item.text, candidate))));

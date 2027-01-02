@@ -254,6 +254,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const onThisComputer = readLocallyHiddenBotGroupIds(owner());
     sameAccount();
     const [listed, onAllDevices] = await Promise.all([maker().listBotGroups(), hiddenEverywhere()]);
+    sameAccount();
     const names = new Map(accepted(listed).groups.map(group => [group.id, group.name]));
     return {
       onThisComputer: onThisComputer.filter(id => names.has(id)).map(id => ({ id, name: names.get(id) })),
@@ -274,7 +275,9 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const generation = getDataOwnerGeneration();
     sameAccount();
     const result = await maker().createBotGroup({ name, botIds: [...new Set(companionIds)] });
+    sameAccount();
     const { groupId } = accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
+    sameAccount();
     refreshBotGroups();
     return readGroup(groupId).catch(() => ({ id: groupId, name }));
   },
@@ -325,6 +328,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const { speakingMode: _speakingMode, allowMentionAllBots: _allowMentionAllBots, ...activeOnly } = rest;
     if (topicMode !== undefined || Object.values(activeOnly).some(value => value !== undefined)) requireActive(group);
     const topic: Partial<ReturnType<typeof topicModeChange>> = topicMode === undefined ? {} : topicModeChange(topicMode, replyMode ?? group.replyMode);
+    sameAccount();
     return save(group, {
       ...rest,
       ...(topic.chatMode ? { chatMode: topic.chatMode } : {}),
@@ -341,8 +345,10 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
       const invites = change.memberInvitePermission;
       const onlyInvites = invites !== undefined && Object.values(change).filter(value => value !== undefined).length === 1;
       if (!group.supportsMemberInvites || !onlyInvites || invites === 'org_members') unavailable('这个群还不支持这项入群设置。');
+      sameAccount();
       return save(group, { allowMemberInvites: invites === 'all_members' });
     }
+    sameAccount();
     const policy = joinPolicy(group);
     const scope = change.joinScope ?? policy.joinScope;
     const verification = change.joinVerification ?? policy.joinVerification;
@@ -353,6 +359,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     if ((minimum && verification === 'open') || (minimum === 'approval_required' && verification === 'external_approval')) {
       unavailable('组织规定外部成员入群需要审核。');
     }
+    sameAccount();
     return save(group, {
       ...change,
       ...(change.joinScope === undefined ? {} : joinScopeChange(change.joinScope, { joinVerification: verification, publicAddress: group.publicAddress })),
@@ -395,6 +402,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
       const generation = getDataOwnerGeneration();
       sameAccount();
       await askRepositoryTrust(folder);
+      sameAccount();
       if (!isDataOwnerGenerationCurrent(generation)) accepted(null);
     }
     sameAccount();
@@ -522,6 +530,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     if (typeof project === 'object' && !before.availableProjects.some(option => option.path === project.path)) {
       throw new AppActionError('PROJECT_NOT_FOUND', '伙伴所在的电脑上没有这个项目。');
     }
+    sameAccount();
     const humans = new Set(group.members.filter(candidate => candidate.actorKind === 'human').map(candidate => candidate.actorId));
     if (rest.trustedMemberIds?.some(id => !humans.has(id))) throw new AppActionError('MEMBER_NOT_FOUND', '信任名单里有人不在群里。');
     const patch: GroupBotSettingsPatch = {
@@ -570,6 +579,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     if (!group.canInvite) throw new AppActionError('INVITE_NOT_ALLOWED', '你没有权限邀请成员。');
     sameAccount();
     const invite = accepted(await server().createInvite({ groupId: group.id, clientId: crypto.randomUUID() }));
+    sameAccount();
     return { groupId, group: group.name, link: invite.link, expiresAt: invite.expiresAt, reusable: invite.reusable ?? null,
       isPublicAddress: invite.publicAddress === true, joinRules: joinPolicy(group) };
   },
@@ -605,10 +615,12 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const result = await server().acceptInvite({
       link, clientId: crypto.randomUUID(), ...(preview.requiresApproval ? { mode: 'request' as const, ...(note ? { note } : {}) } : {}),
     });
+    sameAccount();
     const joined = accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
     if (joined.status === 'pending') {
       return { status: 'pending-approval', groupId: joined.groupId, name: preview.name, expiresAt: joined.expiresAt ?? null };
     }
+    sameAccount();
     refreshBotGroups();
     return { status: 'joined', groupId: joined.groupId, name: preview.name };
   },
@@ -681,6 +693,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     sameAccount();
     if (hidden) await load(groupId);
     if (ids.includes(groupId) !== hidden) {
+      sameAccount();
       requireApplied(writeLocallyHiddenBotGroupIds(ownerId, hidden ? [...ids, groupId] : ids.filter(id => id !== groupId)));
     }
     return { groupId, hiddenHere: readLocallyHiddenBotGroupIds(ownerId).includes(groupId) };
@@ -710,6 +723,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     }
     sameAccount();
     requireApplied(!(await hiddenEverywhere()).some(group => group.id === groupId));
+    sameAccount();
     refreshBotGroups();
     return { groupId, name: row.name, hiddenOnAllDevices: false };
   },
@@ -721,6 +735,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const self = selfOf(group);
     if (membership.mustDissolveToLeave) throw new AppActionError('DISSOLVE_REQUIRED', '群里没有可以接手的人，只能解散群聊。');
     if (membership.mustTransferToLeave && !membership.transferCandidates.some(candidate => candidate.actorId === transferTo)) {
+      sameAccount();
       throw new AppActionError('OWNER_TRANSFER_REQUIRED',
         `你是唯一的群主，请先指定接手的人：${membership.transferCandidates.map(candidate => `${candidate.name}（${candidate.actorId}）`).slice(0, 20).join('、')}`);
     }
@@ -843,7 +858,9 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const generation = getDataOwnerGeneration();
     sameAccount();
     const result = await maker().setBotGroupMembers({ groupId, botIds: [...new Set(companionIds)] });
+    sameAccount();
     accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
+    sameAccount();
     refreshBotGroups();
     return readGroup(groupId);
   },
@@ -855,7 +872,9 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const generation = getDataOwnerGeneration();
     sameAccount();
     const result = await maker().deleteBotGroup(groupId);
+    sameAccount();
     accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
+    sameAccount();
     refreshBotGroups();
     return { groupId, name: group.name, deleted: true };
   },

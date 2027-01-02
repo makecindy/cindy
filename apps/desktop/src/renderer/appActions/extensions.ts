@@ -761,6 +761,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       (await readPersonalConnection(channel)).configured ? [{ channel, name: PERSONAL_BOT_NAMES[channel] }] : []))).flat();
     sameAccount();
     const result = await changeAllImModels(api(), choice, bots, { defaults: '共用默认', chat: '对话', tasks: '已有任务' }, sameAccount);
+    sameAccount();
     if (result.failed.length > 0) missing('PARTLY_APPLIED', `这些没有更换成功：${result.failed.join('、')}。其余已更换。`);
     return { existingTasks: result.tasks, notSupportedBy: result.unsupported };
   },
@@ -911,11 +912,16 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       const state = guildState(access, guildId);
       if (state.enabled && state.mode === 'all') missing('ALL_CHANNELS_ALLOWED', '这个服务器已开放全部频道；请先用 allChannels: false 改为只开放选中的频道。');
       if (!state.enabled && access.guilds?.some(item => item.guildId === guildId)) missing('SERVER_DISABLED', '这个服务器现在是关闭的；请先开放服务器。');
+      sameAccount();
       if (allowed !== undefined && allowed !== state.selectedChannelIds.has(channelId)) access = setChannelSelected(access, guildId, channelId, allowed);
+      sameAccount();
       if (members !== undefined) access = setChannelMembersAllowed(access, guildId, channelId, members);
     } else {
+      sameAccount();
       if (allowed !== undefined) access = setGuildEnabled(access, guildId, allowed);
+      sameAccount();
       if (allChannels !== undefined) access = setGuildMode(access, guildId, allChannels ? 'all' : 'selected');
+      sameAccount();
       if (members !== undefined) access = setGuildMembersAllowed(access, guildId, members);
     }
     sameAccount();
@@ -1028,6 +1034,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const binding = confirmedBinding((await officialView()).feishu, bindingId);
     sameAccount();
     const { hook } = bindingId ? await api().hookControl.providerBindSelect('feishu', bindingId) : await api().hookControl.providerBindSelect('feishu');
+    sameAccount();
     const device = confirmedBinding(hook.feishu, binding.bindingId ?? undefined).workingDevice;
     sameAccount();
     return { ...await readOfficial(hook), ...(device?.isCurrent ? {} : { stillSwitching: true }) };
@@ -1045,6 +1052,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       sameAccount();
       return { ...await readOfficial(hook), ...(hook.bindings.some(item => item.teamId === team.teamId) ? { stillDisconnecting: true } : {}) };
     }
+    sameAccount();
     const binding = confirmedBinding(providerOf(current, provider), bindingId);
     sameAccount();
     const { hook } = bindingId ? await api().hookControl.providerBindRevoke(provider, bindingId) : await api().hookControl.providerBindRevoke(provider);

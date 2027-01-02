@@ -89,4 +89,15 @@ describe('更换所有 IM 模型', () => {
     expect(defaults.mock.calls.map(([, channel]) => channel)).toEqual([undefined, 'telegram']);
     expect(follow.mock.calls).toEqual([[['picked']]]);
   });
+
+  it('账号中途切换时整体中止，不把它记成部分失败，也不再写入', async () => {
+    const { api, defaults, project, follow } = fakeApi({ tasks: [task('picked')] });
+    let current = true;
+    defaults.mockImplementation(async () => { current = false; return {}; });
+    const assertCurrent = () => { if (!current) throw new Error('OWNER_CHANGED'); };
+    await expect(changeAllImModels(api, CHOICE, [TELEGRAM], LABELS, assertCurrent)).rejects.toThrow('OWNER_CHANGED');
+    expect(defaults).toHaveBeenCalledOnce();
+    expect(project).not.toHaveBeenCalled();
+    expect(follow).not.toHaveBeenCalled();
+  });
 });

@@ -440,6 +440,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     await requireDevice(deviceId);
+    sameAccount();
     setDeviceCustomIcon(deviceId, icon);
     requireApplied(getDeviceCustomIcon(deviceId) === icon);
     return { deviceId, icon };
@@ -527,6 +528,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     await requireLocalApp(connectionId);
     sameAccount();
     requireApplied(await api().localAgent.setCreateVisibleSessions(connectionId, enabled));
+    sameAccount();
     return api().localAgent.connections();
   },
   'local-app.revoke': async ({ connectionId, name }) => {
@@ -535,6 +537,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     if ((await requireLocalApp(connectionId)).name !== name) throw new AppActionError('NAME_MISMATCH', '名字与实际不符，请重新读取后再试。');
     sameAccount();
     requireApplied(await api().localAgent.revoke(connectionId));
+    sameAccount();
     return api().localAgent.connections();
   },
   'unattended-service.read': async () => ({ active: unattendedService().active }),
@@ -692,12 +695,14 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     await requireDeployment(relayId);
+    sameAccount();
     return startRelayJob({ type: 'upgrade-deployment', relayId });
   },
   'relay.uninstall': async ({ relayId }) => {
     const sameAccount = pinAccount();
     sameAccount();
     await requireDeployment(relayId);
+    sameAccount();
     return startRelayJob({ type: 'uninstall-deployment', relayId, removeData: true });
   },
   'relay.forget': async ({ relayId }) => {

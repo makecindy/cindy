@@ -339,6 +339,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     const { provider, dataOwnerId, ownerGeneration } = await findProvider(providerId);
     if (icon !== undefined) {
       if (provider.source !== 'user') unavailable('只有自己添加的供应商可以更换图标。');
+      sameAccount();
       if (icon !== null && !isProviderConnectionIcon(icon)) throw new AppActionError('INVALID_ICON', '没有这个图标，请从 iconOptions 里选。');
       sameAccount();
       await maker().setProviderPresentation({ providerId, action: 'appearance', icon, dataOwnerId, ownerGeneration });
@@ -388,8 +389,10 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     sameAccount();
     const { provider, dataOwnerId, ownerGeneration } = await findProvider(providerId);
     if (providerId === 'xd') unavailable('断开 Cindy AI 请用 cindy-ai.disconnect。');
+    sameAccount();
     if (isOrganizationManagedProvider(provider)) unavailable('这个供应商由企业提供，不能在这里断开。');
     if (provider.subscriptionPool) unavailable('这个供应商有多个订阅账号，请用 configure_model_provider 的 subscriptionAccounts 逐个退出。');
+    sameAccount();
     if (provider.source === 'builtin' && !supportsBuiltinConnectionManagement(provider)) unavailable('这个供应商不能断开。');
     if (provider.source !== 'builtin' && provider.auth.method === 'none') unavailable('这个供应商不需要登录或密钥，没有可以断开的内容；要删除它请用 configure_model_connection 的 remove。');
     if (!provider.connected) throw new AppActionError('NOT_CONNECTED', '这个供应商本来就没有连接。');
@@ -410,6 +413,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     const { provider } = await findProvider(providerId);
     if (engine && !provider.models[engine]?.some(model => model.id === modelId)) unavailable('这个供应商的型号不支持这个引擎。');
     const agent = engine === 'claude-code' ? 'cc' as const : engine;
+    sameAccount();
     requireApplied(editModelEngineOverrides(providerId, [{ modelId, ...(agent ? { agent } : {}) }]));
     return { providerId, modelId, engine: engine ?? 'auto' };
   },
@@ -435,11 +439,13 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     for (const { importId, name } of items) {
       sameAccount();
       const result = await maker().confirmProviderImport(importId).catch((error: unknown) => ({ ok: false as const, code: extractIpcError(error)?.code }));
+      sameAccount();
       if (result.ok) localImports.delete(importId);
       added.push(result.ok ? { name, ok: true, providerId: result.providerId, modelsPending: result.modelsPending,
         ...(result.authMethod === 'oauth' ? { needsSignIn: '需要用户在「设置 → 模型供应商」登录后才能使用。' } : {}) }
         : { name, ok: false, reason: 'busyCount' in result ? '有任务正在使用同名连接，请等任务结束。' : result.code ?? 'FAILED' });
     }
+    sameAccount();
     if (added.every(item => !item.ok)) throw new AppActionError('IMPORT_FAILED', `没有导入任何供应商：${added.map(item => `${item.name}（${'reason' in item ? item.reason : ''}）`).join('、')}`);
     return { items: added };
   },
@@ -582,6 +588,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     const snapshot = await readCodexLimits(providerId);
     const offer = snapshot.resetOffer;
     const retry = offer?.retryOnly === true;
+    sameAccount();
     if (!offer || offer.validUntil <= Date.now() || (!retry && summarizeCodexRateLimitReset(snapshot, Date.now())?.canReset !== true))
       unavailable('现在没有可以使用的额度重置。');
     sameAccount();
@@ -599,6 +606,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     sameAccount();
     const next = await maker().usage.setCodexResetAutoUse({ enabled }, autoUse.accountKey, providerId);
     requireApplied(next.autoUse?.settings.enabled === enabled);
+    sameAccount();
     return codexReset(next);
   },
 
@@ -621,6 +629,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     sameAccount();
     if (!(await maker().listActive()).some(item => item.sessionId === taskId))
       throw new AppActionError('OUTCOME_UNKNOWN', '任务在修改时结束了，无法确认思考开关是否生效。');
+    sameAccount();
     setProviderModelThinking('pi', sourceId, session.model, enabled);
     return { taskId, model: session.model, thinking: enabled };
   },
@@ -663,6 +672,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     const route = saved.sourceRoutes?.find(item => item.id === routeId) ?? saved.routes.find(item => item.id === routeId) ?? missing('智能路由');
     const after = 'sources' in route ? matches(route.sources) : matches(route.candidates);
     requireApplied((after.allowCredits === true) === enabled);
+    sameAccount();
     return savedRoute(saved, routeId);
   },
   'route.alignment.read': async ({ routeId, days }) => {
@@ -697,6 +707,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     await requireShareable(providerId);
     sameAccount();
     await owned();
+    sameAccount();
     return providerShareManagementCommand({ action: 'create-link', providerId });
   },
   'share.revoke-link': async ({ linkId }) => {
@@ -858,6 +869,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     if (preview.state !== 'unused') throw new AppActionError('LINK_UNUSABLE', '这条分享链接已被使用或过期，请对方重新生成。');
     sameAccount();
     const state = requestState(await api().providerShare.command({ action: 'send-request', link }));
+    sameAccount();
     refreshProviderShareReceived();
     return { ...preview, ...state };
   },
@@ -878,6 +890,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     requireName((await findInvitation(memberId)).owner.displayName, name);
     sameAccount();
     const { shareId, status, ownerPaused } = await api().providerShare.command({ action: 'accept-invitation', memberId });
+    sameAccount();
     refreshProviderShareReceived();
     return { shareId, memberId, status, ownerPaused };
   },
@@ -887,6 +900,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     await findInvitation(memberId);
     sameAccount();
     await api().providerShare.command({ action: 'leave', memberId });
+    sameAccount();
     refreshProviderShareReceived();
     return describeReceived();
   },
@@ -927,6 +941,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     sameAccount();
     const catalog = await prefetchDeviceProviders(computer);
     if (!catalog) throw new AppActionError('MODELS_UNAVAILABLE', '还是没有读到对方分享的模型，可能是对方电脑不在线。');
+    sameAccount();
     return catalog.providers.map(item => ({ name: item.name,
       models: [...new Set(Object.values(item.models).flatMap(list => list?.map(model => model.id) ?? []))] }));
   },
