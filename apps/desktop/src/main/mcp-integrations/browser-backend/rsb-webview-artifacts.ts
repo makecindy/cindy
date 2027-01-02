@@ -183,6 +183,7 @@ export class RsbWebviewArtifacts {
     cancelled: boolean;
   }>();
   private readonly backgroundCaptures = new Set<BackgroundCapture>();
+  private readonly inFlightDirectories = new Set<string>();
   private readonly lateDownloads: Array<{ wc: WebContents; sessionId: string; artifact: BrowserArtifact; opToken?: symbol }> = [];
   private readonly destroyedListeners = new Map<WebContents, () => void>();
   private readonly recent: BrowserArtifact[] = [];
@@ -318,6 +319,7 @@ export class RsbWebviewArtifacts {
       }, timeoutMs);
     });
     let downloads: BrowserArtifact[];
+    this.inFlightDirectories.add(directory);
     try {
       downloads = await Promise.race([completion, timeout]);
       this.assertActive();
@@ -333,6 +335,7 @@ export class RsbWebviewArtifacts {
       }
       throw err;
     } finally {
+      this.inFlightDirectories.delete(directory);
       if (timeoutHandle) clearTimeout(timeoutHandle);
     }
     for (const artifact of downloads) {
@@ -399,6 +402,7 @@ export class RsbWebviewArtifacts {
     this.sessions.clear();
     const active = [...this.captures.values()];
     this.captures.clear();
+    this.inFlightDirectories.clear();
     const backgrounds = [...this.backgroundCaptures];
     this.lateDownloads.length = 0;
     for (const wc of [...this.destroyedListeners.keys()]) this.detachDestroyedListener(wc);
@@ -626,6 +630,42 @@ export class RsbWebviewArtifacts {
     )));
   }
 
+  private isCaptureDirectoryActive(directory: string): boolean {
+    if (this.disposed) return false;
+    const normalized = path.resolve(directory);
+    for (const activeDir of this.inFlightDirectories) {
+      if (path.resolve(activeDir) === normalized) return true;
+    }
+    for (const capture of this.captures.values()) {
+      if (path.resolve(capture.directory) === normalized) return true;
+    }
+    for (const bg of this.backgroundCaptures) {
+      if (path.resolve(bg.capture.directory) === normalized) return true;
+    }
+    return false;
+  }
+
+  private async removeEmptyCaptureDirectories(directory: string): Promise<void> {
+    if (this.isCaptureDirectoryActive(directory)) return;
+    try {
+      await fs.promises.rmdir(directory);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTEMPTY') {
+        this.logger.warn('failed to remove empty browser artifact directory', { err });
+      }
+      return;
+    }
+    try {
+      await fs.promises.rmdir(path.dirname(directory));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTEMPTY') {
+        this.logger.warn('failed to remove empty browser artifact session directory', { err });
+      }
+    }
+  }
+
   private async removeArtifactFile(filePath: string): Promise<void> {
     try {
       await fs.promises.rm(filePath, { force: true });
@@ -636,23 +676,7 @@ export class RsbWebviewArtifacts {
       });
       return;
     }
-    try {
-      await fs.promises.rmdir(path.dirname(filePath));
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTEMPTY') {
-        this.logger.warn('failed to remove empty browser artifact directory', { err });
-      }
-      return;
-    }
-    try {
-      await fs.promises.rmdir(path.dirname(path.dirname(filePath)));
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTEMPTY') {
-        this.logger.warn('failed to remove empty browser artifact session directory', { err });
-      }
-    }
+    await this.removeEmptyCaptureDirectories(path.dirname(filePath));
   }
 
   private async cancelBackground(predicate: (capture: ArtifactCapture) => boolean): Promise<void> {
@@ -724,6 +748,10 @@ export class RsbWebviewArtifacts {
     const cleanupDirIfEmpty = async () => {
       if (this.disposed || (foregroundDone && bgDone && !completedAny)) {
         await this.removeDirectory(capture.directory);
+        return;
+      }
+      if (foregroundDone && bgDone) {
+        await this.removeEmptyCaptureDirectories(capture.directory);
       }
     };
     const closeWindow = () => {

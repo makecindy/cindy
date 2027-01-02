@@ -3121,6 +3121,24 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       expect(midDomRead.ok).toBe(true);
       expect((midDomRead.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
 
+      const midRecipeBegin = await backend.call({
+        action: 'recipeCommand',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+        recipeCommand: { method: 'Cindy.begin' },
+      } as never);
+      expect(midRecipeBegin.ok).toBe(true);
+      expect((midRecipeBegin.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
+      const midRecipeSessionId = (midRecipeBegin.data as { sessionId: string }).sessionId;
+      const midRecipeEnd = await backend.call({
+        action: 'recipeCommand',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+        recipeCommand: { method: 'Cindy.end', sessionId: midRecipeSessionId },
+      } as never);
+      expect(midRecipeEnd.ok).toBe(true);
+      expect((midRecipeEnd.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
+
       const freshNext = await backend.call({
         action: 'console',
         __mcpSessionId: 's1',

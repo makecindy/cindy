@@ -765,4 +765,82 @@ describe('RsbWebviewArtifacts', () => {
       await artifacts.dispose();
     }
   });
+
+  it('preserves accepting background capture directories across retention eviction and removes empty dirs once closed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const harness = artifactHarness();
+    const otherTab = harness.anotherTab();
+    const artifacts = createArtifacts(1_500);
+    const evictViaOtherTab = async () => {
+      for (let i = 0; i < 5; i += 1) {
+        const pressureItems = [
+          downloadItem('completed', { totalBytes: 32 * 1024 * 1024 }),
+          downloadItem('completed', { totalBytes: 32 * 1024 * 1024 }),
+        ];
+        await artifacts.capture(
+          otherTab,
+          { sessionId: 'session-pressure', timeoutMs: 1_000, settleMs: 0, backgroundGrace: true },
+          async () => {
+            for (const item of pressureItems) {
+              harness.emitDownload(item, {}, otherTab);
+              item.finish();
+            }
+            return 'ok';
+          },
+        );
+      }
+    };
+    try {
+      const startB = await artifacts.capture(
+        harness.wc,
+        { sessionId: 'session-keep-dir', timeoutMs: 1_000, settleMs: 0, backgroundGrace: true },
+        async () => 'ok',
+      );
+      expect(startB).toEqual({ value: 'ok', downloads: [] });
+
+      const bFirst = downloadItem('completed', { totalBytes: 32 * 1024 * 1024 });
+      harness.emitDownload(bFirst);
+      bFirst.finish();
+      await Promise.resolve();
+      const bDir = path.dirname(bFirst.savedPath());
+      expect(fs.existsSync(bFirst.savedPath())).toBe(true);
+
+      await evictViaOtherTab();
+      expect(fs.existsSync(bFirst.savedPath())).toBe(false);
+      expect(fs.existsSync(bDir)).toBe(true);
+
+      const bSecond = downloadItem('completed');
+      harness.emitDownload(bSecond);
+      bSecond.finish();
+      await Promise.resolve();
+      expect(fs.existsSync(bSecond.savedPath())).toBe(true);
+      expect(path.dirname(bSecond.savedPath())).toBe(bDir);
+
+      const startEmpty = await artifacts.capture(
+        harness.wc,
+        { sessionId: 'session-close-empty', timeoutMs: 1_000, settleMs: 0, backgroundGrace: true },
+        async () => 'ok',
+      );
+      expect(startEmpty).toEqual({ value: 'ok', downloads: [] });
+
+      const emptyFirst = downloadItem('completed', { totalBytes: 32 * 1024 * 1024 });
+      harness.emitDownload(emptyFirst);
+      emptyFirst.finish();
+      await Promise.resolve();
+      const emptyDir = path.dirname(emptyFirst.savedPath());
+
+      await evictViaOtherTab();
+      expect(fs.existsSync(emptyFirst.savedPath())).toBe(false);
+      expect(fs.existsSync(emptyDir)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_600);
+      vi.useRealTimers();
+      await vi.waitFor(() => {
+        expect(fs.existsSync(emptyDir)).toBe(false);
+      });
+    } finally {
+      vi.useRealTimers();
+      await artifacts.dispose();
+    }
+  });
 });

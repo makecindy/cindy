@@ -1827,6 +1827,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       if (
         req
         && req.action !== 'screenshot'
+        && req.action !== 'recipeCommand'
         && !isInternalDomRead
         && res?.ok
         && res.data
