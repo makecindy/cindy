@@ -8,7 +8,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
 import { readDmTopicPins } from './dmTopicPin';
-import { applyReadDmTopicTitles, followDmTopicTitles } from './dmTopicTitle';
+import { applyReadDmTopicTitles, followDmTopicTitles, onDmTopicDeviceRecovered } from './dmTopicTitle';
 import { remoteMessageCount } from './remoteBotRoster';
 import { useRemoteBotValue, useRemoteTopicUnreadCount } from './remoteBotsSnapshot';
 
@@ -90,23 +90,34 @@ export function useRemoteBotDmThreadProfile(
 ) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId ?? null, botId ?? null, canonicalSessionId ?? null, enabled]);
-  const [state, setState] = useState<{ key: string; profile: RemoteBotDmThreadProfile | null }>();
+  const [state, setState] = useState<{ key: string; profile: RemoteBotDmThreadProfile | null; failed?: boolean }>();
+  const [retryCount, setRetryCount] = useState(0);
+  const failedRef = useRef(false);
+  failedRef.current = state?.key === key && state.failed === true;
   useEffect(() => {
     if (!enabled || !deviceId || !botId) return;
     let cancelled = false;
     const currentOwner = getDataOwnerGeneration();
     void window.electronAPI.deviceLink.invoke(deviceId, 'local-db:bots:get', [botId]).then((raw) => {
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
-      setState({ key, profile: parseRemoteBotDmThreadProfile(raw) });
+      setState({ key, profile: parseRemoteBotDmThreadProfile(raw), failed: false });
     }).catch(() => {
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
-      setState({ key, profile: null });
+      setState({ key, profile: null, failed: true });
     });
     return () => {
       cancelled = true;
-      setState(undefined);
     };
-  }, [botId, deviceId, enabled, key]);
+  }, [botId, deviceId, enabled, key, retryCount]);
+  useEffect(() => () => setState(undefined), [key]);
+  useEffect(() => {
+    if (!enabled || !deviceId || !botId) return;
+    return onDmTopicDeviceRecovered((recoveredDeviceId) => {
+      if ((!recoveredDeviceId || recoveredDeviceId === deviceId) && failedRef.current) {
+        setRetryCount((count) => count + 1);
+      }
+    });
+  }, [botId, deviceId, enabled]);
   const profile = state?.key === key ? state.profile : undefined;
   const supported = enabled && !!deviceId && !!profile && profile.id === botId
     && profile.dmThreadsSupported && !!canonicalSessionId && profile.canonicalSessionId === canonicalSessionId;

@@ -2334,4 +2334,67 @@ describe('remote companion topic list', () => {
     expect(screen.queryByText('Older topic')).toBeNull();
     expect(document.querySelectorAll('aside')).toHaveLength(1);
   });
+
+  it('refreshes reply counts when a newly created remote topic receives a reply push', async () => {
+    h.profilesByDevice = {
+      home: supportedProfile('home', { sessions: [{ id: 'canonical', role: 'canonical', status: 'active' }] }),
+    };
+    h.threadsByDevice = {
+      home: [{
+        rootClientId: 'user-root',
+        rootSessionId: 'canonical',
+        sessionId: 'brand-new-topic',
+        replyCount: 0,
+        lastReplyAt: 10,
+        lastAssistantAt: 10,
+        createdAt: 1,
+      }],
+    };
+    render(<RemoteBotSessionView />);
+    expect(await screen.findByRole('button', { name: 'user-open-topic:0' })).toBeTruthy();
+
+    h.threadsByDevice = {
+      home: [{
+        rootClientId: 'user-root',
+        rootSessionId: 'canonical',
+        sessionId: 'brand-new-topic',
+        replyCount: 1,
+        lastReplyAt: 20,
+        lastAssistantAt: 20,
+        createdAt: 1,
+      }],
+    };
+    await act(async () => {
+      for (const listener of h.pushListeners) {
+        listener({
+          deviceId: 'home',
+          channel: 'local-db:messages:created',
+          payload: { sessionId: 'brand-new-topic', message: { clientId: 'reply-1' } },
+        });
+      }
+    });
+    expect(await screen.findByRole('button', { name: 'user-open-topic:1' })).toBeTruthy();
+  });
+
+  it('retries remote topic profile detection after reconnect when the initial read fails transiently', async () => {
+    let failFirst = true;
+    h.profilesByDevice = {
+      home: () => {
+        if (failFirst) {
+          failFirst = false;
+          return Promise.reject(new Error('DEVICE_OFFLINE'));
+        }
+        return supportedProfile('home');
+      },
+    };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+    expect(screen.queryByRole('button', { name: 'user-start-topic' })).toBeNull();
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+
+    expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(2);
+  });
 });
