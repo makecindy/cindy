@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import * as logger from '../../logger.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,111 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('preserves the conflict and throttles safe route persistence diagnostics', async () => {
+    const { read, apply } = harness();
+    const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
+    apply.mockRejectedValue(conflict);
+    const warn = vi.fn();
+    const spy = vi.spyOn(logger, 'createLogger').mockReturnValue({ ...logger.createLogger('test'), warn });
+    try {
+      const set = vi.fn().mockRejectedValueOnce(Object.assign(new Error('retired'), { code: 'OWNER_CHANGED' }))
+        .mockRejectedValue(Object.assign(new Error('private path'), { code: 'ENOSPC' }));
+      const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner', read, apply,
+        applied: { get: async () => undefined, set } });
+      for (const id of ['retired', 'first', 'second']) await expect(reconcile(id)).rejects.toBe(conflict);
+      expect(set).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls).toEqual([['bot route marker write failed', { code: 'ENOSPC' }]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps conflict markers in memory across effort changes until a fresh selection is applied', async () => {
+    const { state, apply } = harness();
+    const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
+    apply.mockRejectedValueOnce(conflict);
+    const set = vi.fn(async (_id: string, _key: string) => {});
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ ...state, acceptsTaskEffort: true }),
+      apply,
+      beforeRememberConflict: () => 'memory-only',
+      applied: { get: async () => undefined, set },
+    });
+
+    await expect(reconcile('session')).rejects.toBe(conflict);
+    await reconcile.rememberTaskEffort('session', 'high');
+    await reconcile('session');
+    await reconcile.acceptTaskChoice('session');
+    await reconcile('session');
+    expect(set).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    state.chain[0]!.model = 'new-model';
+    await reconcile('session');
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(set).toHaveBeenCalledWith('session', expect.stringContaining('new-model'));
+  });
+
+  it('persists the conflict barrier before saving the route marker and skips caching when no barrier applies', async () => {
+    const { read, apply } = harness();
+    const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
+    apply.mockRejectedValue(conflict);
+    const order: string[] = [];
+    const set = vi.fn(async (_id: string, _key: string) => { order.push('applied:set'); });
+    const beforeRememberConflict = vi.fn<(_id: string) => Promise<'persisted' | 'memory-only' | 'skip'>>()
+      .mockImplementationOnce(async () => { order.push('barrier'); return 'persisted'; })
+      .mockImplementationOnce(async () => 'memory-only')
+      .mockRejectedValueOnce(new Error('sqlite unavailable'))
+      .mockImplementationOnce(async () => 'skip');
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read,
+      apply,
+      beforeRememberConflict,
+      applied: { get: async () => undefined, set },
+    });
+
+    await expect(reconcile.profileChanged('idle-profile-edit')).rejects.toBe(conflict);
+    expect(beforeRememberConflict).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+
+    await expect(reconcile('persisted')).rejects.toBe(conflict);
+    expect(order).toEqual(['barrier', 'applied:set']);
+    await reconcile('persisted');
+    expect(apply).toHaveBeenCalledTimes(2);
+
+    await expect(reconcile('not-restored')).rejects.toBe(conflict);
+    await expect(reconcile('write-failed')).rejects.toBe(conflict);
+    await expect(reconcile('no-active-turn')).rejects.toBe(conflict);
+    expect(set.mock.calls.map(([id]) => id)).toEqual(['persisted', 'persisted']);
+    await reconcile('not-restored');
+    await reconcile('write-failed');
+    expect(apply).toHaveBeenCalledTimes(5);
+    expect(set.mock.calls.map(([id]) => id)).toEqual(['persisted', 'persisted']);
+
+    beforeRememberConflict.mockResolvedValueOnce('persisted');
+    await expect(reconcile('idle-profile-edit')).rejects.toBe(conflict);
+    beforeRememberConflict.mockResolvedValueOnce('persisted');
+    await expect(reconcile('no-active-turn')).rejects.toBe(conflict);
+    expect(apply).toHaveBeenCalledTimes(7);
+
+    let releaseBackground!: () => void;
+    apply
+      .mockImplementationOnce(() => new Promise((_, reject) => { releaseBackground = () => reject(conflict); }))
+      .mockRejectedValueOnce(conflict);
+    beforeRememberConflict.mockResolvedValueOnce('persisted');
+    const background = reconcile.profileChanged('overlap');
+    await vi.waitFor(() => expect(releaseBackground).toBeTypeOf('function'));
+    const send = reconcile('overlap');
+    releaseBackground();
+    await expect(background).rejects.toBe(conflict);
+    await expect(send).rejects.toBe(conflict);
+    expect(beforeRememberConflict).toHaveBeenLastCalledWith('overlap');
+    await reconcile('overlap');
+    expect(apply).toHaveBeenCalledTimes(9);
+  });
+
   it('reapplies the persisted lane override if saving the companion default fails', async () => {
     const h = harness();
     const override = { ...h.state.chain[0]!, model: 'plugin-override' };
@@ -60,7 +166,7 @@ describe('permanent Bot model selection', () => {
     moveDuringPick = false;
     shadowed = false;
     await reconcile('old-chat');
-    expect(h.apply).toHaveBeenCalledExactlyOnceWith('old-chat', route, h.state.current);
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith('old-chat', route, h.state.current, { preserveModelGroupBinding: true });
     expect(saved).toHaveBeenCalledOnce();
   });
 
@@ -216,7 +322,7 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).not.toHaveBeenCalled();
     expect(applied.set).not.toHaveBeenCalled();
     await reconcile('canonical');
-    expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical', expect.objectContaining({ model: 'live' }), h.state.current);
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical', expect.objectContaining({ model: 'live' }), h.state.current, { preserveModelGroupBinding: true });
   });
 
   it('restores the live source effort when a group stops overriding it, and follows later changes', async () => {
@@ -248,7 +354,8 @@ describe('permanent Bot model selection', () => {
     expect(pickModelGroup).toHaveBeenLastCalledWith('night', expect.anything(), { dryRun: false });
     expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical',
       expect.objectContaining({ agentKind: 'claude-code', model: 'sonnet', providerId: 'sub' }),
-      h.state.current);
+      h.state.current,
+      { preserveModelGroupBinding: true });
     expect(commit).toHaveBeenCalledOnce();
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledOnce();
@@ -268,8 +375,60 @@ describe('permanent Bot model selection', () => {
     pickedModel = 'haiku';
     state.modelGroupsSignature = '[{"strategy":"cheapest"}]';
     await reconcile('lane');
-    expect(h.apply).toHaveBeenLastCalledWith('lane', expect.objectContaining({ model: 'haiku' }), state.current);
+    expect(h.apply).toHaveBeenLastCalledWith('lane', expect.objectContaining({ model: 'haiku' }), state.current, { preserveModelGroupBinding: true });
     expect(h.apply).toHaveBeenCalledTimes(2);
+  });
+  it('forwards preserveModelGroupBinding through createBotModelRouteApplier only for model-group routes', async () => {
+    const h = harness();
+    let current: Parameters<typeof h.apply>[1] = h.state.current;
+    let scheduledModelBaseline: string | null = null;
+    const stage = vi.fn(async (_id: string, route: Parameters<typeof h.apply>[1]) => {
+      current = { ...route };
+      return route;
+    });
+    const applier = createBotModelRouteApplier({
+      stage,
+      isIdle: () => true,
+      applyPendingSwitch: async () => {},
+      hasPendingSwitch: () => false,
+      onApplied: async () => {},
+    });
+    const baseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'codex',
+      model: 'stale',
+      providerId: 'openai',
+      effort: null,
+      fastMode: false,
+    });
+    const picked = { agentKind: 'codex' as const, model: 'luna', providerId: 'openai-sub-b', effort: 'medium', fastMode: false };
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ ...h.state, current, scheduledModelBaseline }),
+      apply: applier,
+      onSelectionAccepted: async () => true,
+      pickModelGroup: async () => ({ route: picked, commit: () => {} }),
+    });
+
+    await reconcile('static-lane');
+    expect(stage).toHaveBeenLastCalledWith('static-lane', expect.objectContaining({ providerId: 'xd' }), expect.anything());
+
+    h.state.chain = [{ harness: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false, modelGroup: 'group-codex' }];
+    current = { agentKind: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false };
+    await reconcile('group-lane');
+    expect(stage).toHaveBeenLastCalledWith('group-lane', picked, expect.anything(), { preserveModelGroupBinding: true });
+
+    current = { agentKind: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false };
+    await reconcile.restorePluginImDefault('group-im', () => {}, async () => 'restored');
+    expect(stage).toHaveBeenLastCalledWith('group-im', picked, expect.anything(), { preserveModelGroupBinding: true });
+
+    current = { agentKind: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false };
+    scheduledModelBaseline = baseline;
+    await expect(reconcile.recoverUnavailableBaseline('group-sched', baseline)).resolves.toBe(true);
+    expect(stage).toHaveBeenLastCalledWith('group-sched', picked, expect.anything(), {
+      preserveScheduledBaseline: true,
+      preserveModelGroupBinding: true,
+    });
   });
   it('reports an automatic source switch only after applying a changed route', async () => {
     const h = harness();

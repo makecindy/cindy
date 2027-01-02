@@ -318,7 +318,12 @@ export function createDefaultRouteFollower(deps: {
     try {
       outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(
         sessionId,
-        { ...e.target, agentDeviceId: e.target.agentDeviceId ?? null, fastMode: leavesPluginSpeed ? false : e.currentFastMode },
+        {
+          ...e.target,
+          agentDeviceId: e.target.agentDeviceId ?? null,
+          fastMode: leavesPluginSpeed ? false : e.currentFastMode,
+          ...(e.modelGroupStart ? { preserveModelGroupBinding: true } : {}),
+        },
         e.current.agentKind,
         e.current.providerId,
       );

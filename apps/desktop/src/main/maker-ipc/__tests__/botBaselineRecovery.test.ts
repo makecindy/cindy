@@ -259,8 +259,27 @@ it.each(['same-harness', 'same-harness-staged', 'cross-harness', 'back-to-task-d
     agentKind: 'pi', model: 'saved', providerId: 'xai',
   });
   expect(apply).toHaveBeenCalledTimes(sameHarness ? 1 : 0);
+  if (sameHarness) {
+    expect(apply).toHaveBeenLastCalledWith('bot', 'saved', 'gateway', expect.anything(), expect.not.objectContaining({
+      preserveModelGroupBinding: true,
+    }));
+  } else {
+    expect(switchAgent).toHaveBeenLastCalledWith({}, expect.not.objectContaining({
+      preserveModelGroupBinding: true,
+    }));
+  }
   if (path === 'back-to-task-device') {
     expect(switchAgent).toHaveBeenCalledWith({}, expect.objectContaining({ agentDeviceId: null }));
+  }
+  await stage('bot', route, sameHarness ? 'pi' : 'codex', undefined, { preserveModelGroupBinding: true });
+  if (sameHarness) {
+    expect(apply).toHaveBeenLastCalledWith('bot', 'saved', 'gateway', expect.anything(), expect.objectContaining({
+      configStaged: true, preserveModelGroupBinding: true,
+    }));
+  } else {
+    expect(switchAgent).toHaveBeenLastCalledWith({}, expect.objectContaining({
+      configStaged: true, preserveModelGroupBinding: true,
+    }));
   }
 });
 it.each(['claude-code', 'codex', 'pi'] as const)('restores all projected axes after recovering a legacy baseline to %s', (agentKind) => {

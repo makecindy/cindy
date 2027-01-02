@@ -7135,13 +7135,14 @@ export interface SessionRouteSelection {
   fastMode: boolean | 'ultrafast';
 }
 type CompanionSessionRouteSelection = SessionRouteSelection;
+type ImSessionRouteSelection = SessionRouteSelection & { preserveModelGroupBinding?: boolean };
 
 let readPendingAgentSwitchRouteHolder:
   ((sessionId: string) => PendingAgentSwitchRouteRead | undefined) | null = null;
 let applySessionRouteUnderSendLockHolder:
   ((
     sessionId: string,
-    route: SessionRouteSelection | null,
+    route: ImSessionRouteSelection | null,
     currentAgentKind: EngineKind,
     currentProviderId?: string | null,
   ) => Promise<'applied' | 'staged'>) | null = null;
@@ -7707,7 +7708,7 @@ export function readPendingAgentSwitchRoute(
 
 export async function applySessionRouteUnderSendLock(
   sessionId: string,
-  route: SessionRouteSelection | null,
+  route: ImSessionRouteSelection | null,
   currentAgentKind: EngineKind,
   currentProviderId?: string | null,
 ): Promise<'applied' | 'staged'> {
@@ -22739,7 +22740,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     route: CompanionSessionRouteSelection,
     currentAgentKind: EngineKind,
     currentProviderId?: string | null,
+    options?: { preserveModelGroupBinding?: boolean },
   ): Promise<CompanionSessionRouteSelection | void> => {
+    const preserveModelGroupBinding = options?.preserveModelGroupBinding === true;
     const currentDeviceId = await readSessionAgentDeviceId(sessionId);
     if (route.agentDeviceId === undefined && currentDeviceId) return;
     const pluginEngineChanges = route.agentKind === 'acp' && currentProviderId !== undefined && currentProviderId !== route.providerId;
@@ -22753,6 +22756,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId: route.providerId, effort: route.effort, fastMode: route.fastMode,
         ...(route.agentDeviceId !== undefined ? { agentDeviceId: route.agentDeviceId } : {}),
         configStaged: true,
+        ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
       });
       if (switched.sameEngineSuperseded) {
         throw new ScheduledModelSelectionBusyError('Saved companion route was superseded');
@@ -22770,7 +22774,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       applySessionRuntimeSelection(sessionId, route.model, route.providerId,
         { effort: route.effort as SessionRuntimeProfile['effort'], fastMode: route.fastMode,
           ...(confirmedContextWindow === undefined ? {} : { confirmedContextWindow }) },
-        { source: 'user', deferWhileRunning: true, sessionLockHeld: true, configStaged: true }));
+        {
+          source: 'user', deferWhileRunning: true, sessionLockHeld: true, configStaged: true,
+          ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+        }));
     const intent = result.deferred ? agentSwitchPending.get(sessionId) : undefined;
     return { ...route, providerId: result.effectiveProviderId === undefined
       ? (intent ? intent.providerId ?? null : route.providerId) : result.effectiveProviderId };
@@ -22904,6 +22911,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
+    beforeRememberConflict: (sessionId) =>
+      agentInputCoordinatorHolder?.persistBoundCodexSubscriptionConflictBarrier(sessionId) ?? 'skip',
     isAwaitingCodexAccount,
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, { localOnly, ...options }) => {
@@ -23021,8 +23030,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     readAppliedGroup: (sessionId) => providerGroupService?.sessionGroup(sessionId) ?? Promise.resolve(null),
     apply: createBotModelRouteApplier({
-      stage: (sessionId, route, current) => stageSessionRouteSelection(
-        sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind, current.providerId),
+      stage: (sessionId, route, current, options) => stageSessionRouteSelection(
+        sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind, current.providerId,
+        options?.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : undefined),
       isIdle: isSessionIdleForRouteApply,
       applyPendingSwitch: async (sessionId) => {
         const staged = agentSwitchPending.get(sessionId);
@@ -23068,7 +23078,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let staged = agentSwitchPending.get(sessionId);
     try {
       if (route) {
-        await stageSessionRouteSelection(sessionId, route, currentAgentKind, currentProviderId);
+        const { preserveModelGroupBinding, ...selection } = route;
+        await stageSessionRouteSelection(sessionId, selection, currentAgentKind, currentProviderId, {
+          preserveModelGroupBinding,
+        });
         staged = agentSwitchPending.get(sessionId);
       }
       if (!staged) return 'applied';

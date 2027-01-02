@@ -1262,6 +1262,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             const switched = await performSessionAgentSwitch(agentSwitchDeps, {
               sessionId: id, targetAgentKind: route.agentKind, model: route.model, providerId: route.providerId,
               effort: route.effort, fastMode: route.fastMode, configStaged: true,
+              ...(route.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
             });
             if (switched.sameEngineSuperseded) throw new Error('The model selection was superseded');
           } else {
@@ -1269,7 +1270,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               applySessionRuntimeSelection(id, route.model, route.providerId,
                 { effort: route.effort as SessionRuntimeProfile['effort'], fastMode: route.fastMode,
                   ...(confirmedContextWindow === undefined ? {} : { confirmedContextWindow }) },
-                { source: 'user', deferWhileRunning: true, sessionLockHeld: true, configStaged: true }));
+                {
+                  source: 'user', deferWhileRunning: true, sessionLockHeld: true, configStaged: true,
+                  ...(route.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+                }));
           }
           staged = pendingSwitches.get(id);
         }

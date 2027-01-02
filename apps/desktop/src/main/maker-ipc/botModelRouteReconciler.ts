@@ -1,3 +1,5 @@
+import { createLogger } from '../logger.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { BotRouteWaitingForIdleError, ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
@@ -41,7 +43,8 @@ interface BotRouteState {
 }
 
 interface RouteApplyOptions {
-  preserveScheduledBaseline: boolean;
+  preserveScheduledBaseline?: boolean;
+  preserveModelGroupBinding?: boolean;
 }
 
 export function botRouteAcceptsTaskEffort(
@@ -135,7 +138,7 @@ function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
 }
 
 export function createBotModelRouteApplier(deps: {
-  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute): Promise<RuntimeRoute | void>;
+  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   isIdle(sessionId: string): boolean;
   applyPendingSwitch(sessionId: string): Promise<void>;
   hasPendingSwitch(sessionId: string): boolean;
@@ -148,7 +151,7 @@ export function createBotModelRouteApplier(deps: {
       && !deps.isIdle(sessionId)) {
       throw new BotRouteWaitingForIdleError(() => deps.isIdle(sessionId));
     }
-    const resolved = await deps.stage(sessionId, route, current) ?? route;
+    const resolved = await (options ? deps.stage(sessionId, route, current, options) : deps.stage(sessionId, route, current)) ?? route;
     const attemptedAtIdle = deps.isIdle(sessionId);
     if (attemptedAtIdle) await deps.applyPendingSwitch(sessionId);
     if (deps.hasPendingSwitch(sessionId) || getSessionRuntimeControlSnapshot(sessionId).pending) {
@@ -162,6 +165,8 @@ export function createBotModelRouteApplier(deps: {
   };
 }
 
+type ConflictRememberDecision = 'persisted' | 'memory-only' | 'skip';
+
 export function createBotModelRouteReconciler(deps: {
   ownerEpoch(): string;
   withSessionLock?<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
@@ -169,15 +174,43 @@ export function createBotModelRouteReconciler(deps: {
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
+  beforeRememberConflict?(sessionId: string): Promise<ConflictRememberDecision> | ConflictRememberDecision;
   isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
   pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean; context?: { effort: string; taskEffort?: true } }):
     Promise<BotModelGroupPick | null>;
 }) {
   let owner: string | undefined;
-  const configured = new Map<string, string>();
+  const configured = new Map<string, { key: string; memoryOnly?: boolean }>();
+  const log = createLogger('bot-model-route');
+  let nextWriteWarningAt = 0;
+  const warnWriteFailure = (error: unknown) => {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'OWNER_CHANGED' || code === 'ABORT_ERR' || code === 'ECANCELED' ||
+        (error instanceof Error && error.name === 'AbortError')) return;
+    const now = Date.now();
+    if (now < nextWriteWarningAt) return;
+    nextWriteWarningAt = now + 60_000;
+    log.warn('bot route marker write failed', {
+      code: ['ENOSPC', 'EACCES', 'EPERM', 'EIO', 'EROFS', 'EAGAIN', 'EDQUOT'].includes(code ?? '') ? code : 'UNKNOWN',
+    });
+  };
+  const saveAppliedRoute = async (sessionId: string, key: string) => {
+    try {
+      await deps.applied?.set(sessionId, key);
+    } catch (error) {
+      warnWriteFailure(error);
+    }
+  };
+  const rememberConfiguredRoute = async (sessionId: string, key: string, persistKey = key) => {
+    const cached = configured.get(sessionId);
+    if (cached?.memoryOnly && (parseAppliedEffortKey(cached.key)?.key ?? cached.key) === key) return;
+    configured.set(sessionId, { key: persistKey });
+    await saveAppliedRoute(sessionId, persistKey);
+  };
   const revisions = new Map<string, number>();
   const inFlight = new Map<string, Promise<void>>();
+  const inFlightCanRememberConflict = new WeakSet<Promise<void>>();
   const withModelGroupPick = async (
     route: RuntimeRoute | null,
     chain: readonly BotModelRoute[],
@@ -255,10 +288,19 @@ export function createBotModelRouteReconciler(deps: {
     }
     return epoch;
   };
-  const reconcile = async (sessionId: string, sessionLockHeld = false): Promise<void> => {
-    const epoch = syncOwner();
-    const existing = inFlight.get(sessionId);
-    if (existing && !sessionLockHeld) return existing;
+  const reconcile = async (
+    sessionId: string,
+    sessionLockHeld = false,
+    rememberConflict = true,
+  ): Promise<void> => {
+    let epoch = syncOwner();
+    while (!sessionLockHeld) {
+      const existing = inFlight.get(sessionId);
+      if (!existing) break;
+      if (!rememberConflict || inFlightCanRememberConflict.has(existing)) return existing;
+      await existing.catch(() => undefined);
+      epoch = syncOwner();
+    }
     const run = async () => {
       for (;;) {
         const revision = revisions.get(sessionId) ?? 0;
@@ -270,7 +312,7 @@ export function createBotModelRouteReconciler(deps: {
         }
         const key = configuredKey(state);
         const pendingBaseline = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion;
-        let previous = pendingBaseline ? '' : configured.get(sessionId);
+        let previous = pendingBaseline ? '' : configured.get(sessionId)?.key;
         let appliedRouteUnavailable = false;
         if (!pendingBaseline && (previous === undefined || previous === '') && deps.applied) {
           try {
@@ -304,14 +346,17 @@ export function createBotModelRouteReconciler(deps: {
           throwIpcError('UNSUPPORTED_CAPABILITY', `READ_ONLY_ENGINE_UNSUPPORTED: ${READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE}`);
         }
         if (!route) {
-          configured.set(sessionId, persistKey);
-          await deps.applied?.set(sessionId, persistKey).catch(() => {});
-          return;
+          return rememberConfiguredRoute(sessionId, key, persistKey);
         }
         const current = state.current;
+        const modelGroupRoute = Boolean(modelGroupPick || state.chain[0]?.modelGroup);
         const needsApply = !sameRoute(route, current) || !!(state.next && !sameRoute(route, state.next));
         try {
-          if (needsApply) await deps.apply(sessionId, route, current);
+          if (needsApply) {
+            await (modelGroupRoute
+              ? deps.apply(sessionId, route, current, { preserveModelGroupBinding: true })
+              : deps.apply(sessionId, route, current));
+          }
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
           if (previousKey === '') {
@@ -321,14 +366,34 @@ export function createBotModelRouteReconciler(deps: {
         } catch (error) {
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+          if (rememberConflict && !modelGroupPick && !state.hasTaskChoice && !state.chain[0]?.modelGroup &&
+              !pendingBaseline &&
+              isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
+              'reason' in error && error.reason === 'BOUND_CODEX_SUBSCRIPTION') {
+            let decision: ConflictRememberDecision = 'persisted';
+            if (deps.beforeRememberConflict) {
+              try {
+                decision = await deps.beforeRememberConflict(sessionId);
+              } catch (barrierError) {
+                warnWriteFailure(barrierError);
+                decision = 'memory-only';
+              }
+            }
+            if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
+            if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+            if (decision !== 'skip') {
+              configured.set(sessionId, { key: persistKey, memoryOnly: decision === 'memory-only' });
+              if (decision === 'persisted') await saveAppliedRoute(sessionId, persistKey);
+            }
+          }
           throw error;
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         modelGroupPick?.bind?.(sessionId);
         modelGroupPick?.commit();
-        configured.set(sessionId, persistKey);
-        await deps.applied?.set(sessionId, persistKey).catch(() => {});
+        configured.set(sessionId, { key: persistKey });
+        await saveAppliedRoute(sessionId, persistKey);
         if (previousKey && !previousKey.startsWith(pendingEffortPrefix) && previousKey !== key && !sameRoute(route, current)
           && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
           await modelGroupPick?.reportSwitch?.(sessionId, current);
@@ -337,18 +402,18 @@ export function createBotModelRouteReconciler(deps: {
       }
     };
     if (sessionLockHeld) return run();
-    const operation = deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
-    inFlight.set(sessionId, operation);
-    try {
-      await operation;
-    } finally {
+    const raw = deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
+    const operation: Promise<void> = raw.finally(() => {
       if (inFlight.get(sessionId) === operation) inFlight.delete(sessionId);
-    }
+    });
+    inFlight.set(sessionId, operation);
+    if (rememberConflict) inFlightCanRememberConflict.add(operation);
+    return operation;
   };
   const invalidate = (sessionId: string): void => {
     syncOwner();
     revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1);
-    configured.set(sessionId, '');
+    configured.set(sessionId, { key: '' });
   };
   return Object.assign(reconcile, {
     invalidate,
@@ -373,7 +438,9 @@ export function createBotModelRouteReconciler(deps: {
         if (!route || route.agentDeviceId) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_REQUIRES_LOCAL_MODEL');
         try {
           if (!sameRoute(route, state.current) || (state.next && !sameRoute(route, state.next))) {
-            await deps.apply(sessionId, route, state.current);
+            await (modelGroupPick || state.chain[0]?.modelGroup
+              ? deps.apply(sessionId, route, state.current, { preserveModelGroupBinding: true })
+              : deps.apply(sessionId, route, state.current));
             assertCurrent();
           }
           const updated = await clearOverride();
@@ -381,8 +448,8 @@ export function createBotModelRouteReconciler(deps: {
           modelGroupPick?.bind?.(sessionId);
           modelGroupPick?.commit();
           const key = configuredKey(state);
-          configured.set(sessionId, key);
-          await deps.applied?.set(sessionId, key).catch(() => {});
+          configured.set(sessionId, { key });
+          await saveAppliedRoute(sessionId, key);
           return updated;
         } catch (error) {
           if (deps.ownerEpoch() === epoch) invalidate(sessionId);
@@ -398,22 +465,21 @@ export function createBotModelRouteReconciler(deps: {
       const state = await deps.read(sessionId, 'apply');
       if (!state?.acceptsTaskEffort || !effort || state.current.effort !== effort || state.hasRuntimeOverride
         || state.scheduledModelBaseline || deps.ownerEpoch() !== epoch) return;
-      const previous = cached ?? await deps.applied?.get(sessionId);
-      if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || state.isReadOnlyCopy?.()) return;
+      const previous = cached?.key ?? await deps.applied?.get(sessionId);
+      if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || configured.get(sessionId) !== cached
+        || state.isReadOnlyCopy?.()) return;
       const key = previous !== undefined && !previous.startsWith(pendingEffortPrefix)
         ? appliedEffortKeyFor(parseAppliedEffortKey(previous)?.key ?? previous, effort)
         : pendingEffortKeyFor(configuredKey(state), effort);
-      configured.set(sessionId, key);
-      await deps.applied?.set(sessionId, key);
+      configured.set(sessionId, { key, memoryOnly: cached?.memoryOnly });
+      if (!cached?.memoryOnly) await deps.applied?.set(sessionId, key);
     },
     async acceptTaskChoice(sessionId: string): Promise<void> {
       const epoch = syncOwner();
       const state = await deps.read(sessionId, 'apply');
       if (!state || deps.ownerEpoch() !== epoch) return;
       if (!state.chain.length && state.hasTaskChoice && state.next && !sameRoute(state.next, state.current)) return;
-      const key = configuredKey(state);
-      configured.set(sessionId, key);
-      await deps.applied?.set(sessionId, key).catch(() => {});
+      await rememberConfiguredRoute(sessionId, configuredKey(state));
     },
     async recoverUnavailableBaseline(sessionId: string, expectedBaseline: string): Promise<boolean> {
       const epoch = syncOwner();
@@ -431,13 +497,16 @@ export function createBotModelRouteReconciler(deps: {
       if (state.scheduledModelBaseline !== expectedBaseline || !baseline || baseline.pendingBotProfileVersion) {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
-      let recoveredPick: BotModelGroupPick | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { recoveredPick = pick; });
+      let modelGroupPick: BotModelGroupPick | undefined;
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { modelGroupPick = pick; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route)) return false;
       const key = configuredKey(state);
-      const resolved = await deps.apply(sessionId, route, state.current, { preserveScheduledBaseline: true }) ?? route;
+      const resolved = await deps.apply(sessionId, route, state.current, {
+        preserveScheduledBaseline: true,
+        ...(modelGroupPick || state.chain[0]?.modelGroup ? { preserveModelGroupBinding: true } : {}),
+      }) ?? route;
       assertCurrent();
       const latest = await deps.read(sessionId, 'apply');
       assertCurrent();
@@ -458,14 +527,14 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery cleanup');
       }
       assertCurrent();
-      recoveredPick?.bind?.(sessionId);
-      recoveredPick?.commit();
-      configured.set(sessionId, key);
+      modelGroupPick?.bind?.(sessionId);
+      modelGroupPick?.commit();
+      configured.set(sessionId, { key });
       return true;
     },
     profileChanged(sessionId: string): Promise<void> {
       invalidate(sessionId);
-      return reconcile(sessionId);
+      return reconcile(sessionId, false, false);
     },
     async preview(
       sessionId: string,
@@ -483,7 +552,7 @@ export function createBotModelRouteReconciler(deps: {
           ? state.current : null;
       }
       const pendingBaseline = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion;
-      let previous = pendingBaseline ? '' : configured.get(sessionId);
+      let previous = pendingBaseline ? '' : configured.get(sessionId)?.key;
       if (!pendingBaseline && (previous === undefined || previous === '') && deps.applied) {
         try {
           const applied = await deps.applied.get(sessionId);

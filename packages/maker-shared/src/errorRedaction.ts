@@ -931,6 +931,9 @@ export function providerGroupCoolingModel(value: unknown): string | undefined {
   return model && redactSensitiveText(model) === model ? model : undefined;
 }
 
+export const ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE =
+  'This thread is bound to a different account. Select the original subscription and retry the queued message.';
+
 const CLAUDE_AUTH_FAILURE_LEAD_RE = /^Failed to authenticate\.\s+(?=API Error\b)/;
 
 export function localizeSubscriptionAccountError(
@@ -959,6 +962,9 @@ export function localizeSubscriptionAccountError(
       }
       return translate('chat.subscriptionAccountError.providerGroupCooling');
     }
+    case 'MODEL_SELECTION_UNAVAILABLE':
+      return parsed.fallback.trim() === ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE
+        ? translate('chat.subscriptionAccountError.originalSubscriptionRequired') : null;
     case 'PLUGIN_ENGINE_POOL_UNAVAILABLE': {
       const reason = parsed.fallback.split('\n', 1)[0];
       if (reason === 'login') return translate('chat.subscriptionAccountError.loginRequired');
