@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -1254,7 +1255,7 @@ describe('Codex HTTP 200 SSE encrypted content recovery (#27737)', () => {
       holdFirstResponse!();
       expect((await slowFirst).body).toContain('invalid_encrypted_content');
       await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
-      expect(JSON.stringify(sent.at(-1)!.body.input)).toContain('gAAAA-issued-by-gateway');
+      expect(JSON.stringify(sent.at(-1)!.body.input)).not.toContain('gAAAA-issued-by-gateway');
     } finally {
       upstream.closeAllConnections();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
@@ -1371,6 +1372,238 @@ describe('Codex HTTP 200 SSE encrypted content recovery (#27737)', () => {
       expect(allLogs).not.toContain('敏感用户正文-SECRET-PROMPT');
       expect(allLogs).not.toContain('gAAAA-issued-by-gateway');
       expect(allLogs).not.toContain('Encrypted content could not be decrypted or parsed');
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('prefers stable session headers over per-request x-client-request-id while isolating subagents and metadata threads', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    let failOnEncrypted = true;
+    const upstream = createServer(async (req, res) => {
+      const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      sent.push(body);
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+      const hasBad = JSON.stringify(body.input).includes('gAAAA-issued-by-gateway');
+      if (failOnEncrypted && hasBad) {
+        res.end(`event: error\ndata: ${JSON.stringify(ENCRYPTED_ERROR)}\n\n`);
+        return;
+      }
+      res.end(COMPLETED_SSE);
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+    const postWithHeaders = (headers: Record<string, string>) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest(`${getCodexProxyEndpoint()}/v1/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+      }, (res) => { void readBody(res).then((body) => resolve({ status: res.statusCode!, body }), reject); });
+      req.once('error', reject);
+      req.end(JSON.stringify(POST_TOOL_HISTORY));
+    });
+
+    try {
+      setCodexProxyAuthInjection('env-key');
+      await ensureCodexProxyReady();
+
+      const s1 = await postWithHeaders({ session_id: 'stable-sess-1', 'x-client-request-id': 'req-1a' });
+      expect(s1.body).toContain('invalid_encrypted_content');
+      const s2 = await postWithHeaders({ session_id: 'stable-sess-1', 'x-client-request-id': 'req-1b' });
+      expect(s2.body).toContain('response.completed');
+      expect(JSON.stringify(sent.at(-1)!.input)).not.toContain('gAAAA-issued-by-gateway');
+
+      const c1 = await postWithHeaders({ 'x-claude-code-session-id': 'stable-cc-1', 'x-client-request-id': 'req-2a' });
+      expect(c1.body).toContain('invalid_encrypted_content');
+      const c2 = await postWithHeaders({ 'x-claude-code-session-id': 'stable-cc-1', 'x-client-request-id': 'req-2b' });
+      expect(c2.body).toContain('response.completed');
+      expect(JSON.stringify(sent.at(-1)!.input)).not.toContain('gAAAA-issued-by-gateway');
+
+      const u1 = await postWithHeaders({ 'x-client-request-id': 'unregistered-req-only' });
+      expect(u1.body).toContain('invalid_encrypted_content');
+      const u2 = await postWithHeaders({ 'x-client-request-id': 'unregistered-req-only' });
+      expect(u2.body).toContain('invalid_encrypted_content');
+      expect(JSON.stringify(sent.at(-1)!.input)).toContain('gAAAA-issued-by-gateway');
+
+      const sub1 = await postWithHeaders({
+        session_id: 'shared-parent-sess',
+        'x-openai-subagent': 'guardian',
+        'x-client-request-id': 'req-sub-1',
+      });
+      expect(sub1.body).toContain('invalid_encrypted_content');
+      failOnEncrypted = false;
+      await postWithHeaders({ session_id: 'shared-parent-sess', 'x-client-request-id': 'req-parent-1' });
+      expect(JSON.stringify(sent.at(-1)!.input)).toContain('gAAAA-issued-by-gateway');
+
+      failOnEncrypted = true;
+      const metaA1 = await postWithHeaders({
+        session_id: 'shared-meta-sess',
+        'x-codex-turn-metadata': JSON.stringify({ thread_id: 'meta-thread-a' }),
+        'x-client-request-id': 'req-meta-a1',
+      });
+      expect(metaA1.body).toContain('invalid_encrypted_content');
+      failOnEncrypted = false;
+      await postWithHeaders({
+        session_id: 'shared-meta-sess',
+        'x-codex-turn-metadata': JSON.stringify({ thread_id: 'meta-thread-b' }),
+        'x-client-request-id': 'req-meta-b1',
+      });
+      expect(JSON.stringify(sent.at(-1)!.input)).toContain('gAAAA-issued-by-gateway');
+      await postWithHeaders({
+        session_id: 'shared-meta-sess',
+        'x-codex-turn-metadata': JSON.stringify({ thread_id: 'meta-thread-a' }),
+        'x-client-request-id': 'req-meta-a2',
+      });
+      expect(JSON.stringify(sent.at(-1)!.input)).not.toContain('gAAAA-issued-by-gateway');
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('activates recovery on immediate retry after a >256 KiB gzip SSE error while blocking stale errors after model, provider, or session switch', async () => {
+    const paddingParts: string[] = [];
+    for (let i = 0; i < 8700; i += 1) {
+      paddingParts.push(createHash('sha256').update(`pad-${i}`).digest('base64'));
+    }
+    const largeSse = `event: response.output_text.delta\r\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: paddingParts.join('') })}\r\n\r\n`
+      + `event: error\r\ndata: ${JSON.stringify(ENCRYPTED_ERROR)}\r\n\r\n`;
+    const largeGzip = gzipSync(Buffer.from(largeSse, 'utf8'));
+    expect(largeGzip.length).toBeGreaterThan(280 * 1024);
+
+    const sent: Array<Record<string, unknown>> = [];
+    let phase: 'large-gzip' | 'immediate-retry' | 'normal' | 'hold-stale' = 'large-gzip';
+    let releaseStale: (() => void) | null = null;
+    let staleStarted: (() => void) | null = null;
+    const upstream = createServer(async (req, res) => {
+      const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      sent.push(body);
+      const hasBad = JSON.stringify(body.input).includes('gAAAA-issued-by-gateway');
+      if (phase === 'large-gzip') {
+        phase = 'immediate-retry';
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip', connection: 'close' });
+        for (let offset = 0; offset < largeGzip.length; offset += 16 * 1024) {
+          res.write(largeGzip.subarray(offset, offset + 16 * 1024));
+        }
+        res.end();
+        return;
+      }
+      if (phase === 'immediate-retry') {
+        if (!hasBad) {
+          phase = 'normal';
+          res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+          res.end(COMPLETED_SSE);
+          return;
+        }
+        res.writeHead(503, { 'content-type': 'application/json', connection: 'close' });
+        res.end(JSON.stringify({ error: { type: 'server_error', message: 'temporary busy' } }));
+        return;
+      }
+      if (phase === 'hold-stale') {
+        phase = 'normal';
+        res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+        staleStarted?.();
+        await new Promise<void>((resolve) => { releaseStale = resolve; });
+        res.end(`event: error\ndata: ${JSON.stringify(ENCRYPTED_ERROR)}\n\n`);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+      res.end(COMPLETED_SSE);
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const basePort = (upstream.address() as AddressInfo).port;
+    proxyUpstream.url = `http://127.0.0.1:${basePort}`;
+
+    const rawPost = (threadId: string) => new Promise<{ status: number; encoding: string; raw: Buffer }>((resolve, reject) => {
+      const req = httpRequest(`${getCodexProxyEndpoint()}/v1/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'thread-id': threadId },
+      }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => resolve({
+          status: res.statusCode!,
+          encoding: String(res.headers['content-encoding'] ?? ''),
+          raw: Buffer.concat(chunks),
+        }));
+        res.on('error', reject);
+      });
+      req.once('error', reject);
+      req.end(JSON.stringify(POST_TOOL_HISTORY));
+    });
+
+    try {
+      setCodexProxyAuthInjection('env-key');
+      await ensureCodexProxyReady();
+      registerComposed('session-27737-a', 'thread-27737-a', 'PRODUCT_PROMPT');
+
+      const first = await rawPost('thread-27737-a');
+      expect(first.status).toBe(200);
+      expect(first.encoding).toBe('gzip');
+      expect(gunzipSync(first.raw).toString('utf8')).toBe(largeSse);
+
+      const immediateRetry = await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      if (immediateRetry.status === 503) {
+        await vi.waitFor(async () => {
+          const followUp = await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+          expect(followUp.status).toBe(200);
+          expect(JSON.stringify(sent.at(-1)!.input)).not.toContain('gAAAA-issued-by-gateway');
+        }, { timeout: 2000, interval: 10 });
+      } else {
+        expect(immediateRetry.status).toBe(200);
+        expect(JSON.stringify(sent.at(-1)!.input)).not.toContain('gAAAA-issued-by-gateway');
+      }
+
+      unregister('session-27737-a');
+      registerComposed('session-27737-a', 'thread-27737-a', 'PRODUCT_PROMPT');
+
+      phase = 'hold-stale';
+      const staleModelReady = new Promise<void>((resolve) => { staleStarted = resolve; });
+      const slowModelError = postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      await staleModelReady;
+      await postReplay({ ...POST_TOOL_HISTORY, model: 'gpt-6.2-sol' }, 'thread-27737-a');
+      releaseStale!();
+      expect((await slowModelError).body).toContain('invalid_encrypted_content');
+      await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      expect(JSON.stringify(sent.at(-1)!.input)).toContain('gAAAA-issued-by-gateway');
+
+      phase = 'hold-stale';
+      const staleProviderReady = new Promise<void>((resolve) => { staleStarted = resolve; });
+      const slowProviderError = postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      await staleProviderReady;
+      proxyUpstream.url = `http://127.0.0.1:${basePort}/alternate`;
+      await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      releaseStale!();
+      expect((await slowProviderError).body).toContain('invalid_encrypted_content');
+      proxyUpstream.url = `http://127.0.0.1:${basePort}`;
+      await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      expect(JSON.stringify(sent.at(-1)!.input)).toContain('gAAAA-issued-by-gateway');
+
+      phase = 'hold-stale';
+      const staleSessionReady = new Promise<void>((resolve) => { staleStarted = resolve; });
+      const slowSessionError = postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      await staleSessionReady;
+      registerComposed('session-27737-b', 'thread-27737-a', 'PRODUCT_PROMPT');
+      await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      releaseStale!();
+      expect((await slowSessionError).body).toContain('invalid_encrypted_content');
+      await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      expect(JSON.stringify(sent.at(-1)!.input)).toContain('gAAAA-issued-by-gateway');
+
+      unregister('session-27737-b');
+      registerComposed('session-27737-a', 'thread-27737-a', 'PRODUCT_PROMPT');
+      phase = 'hold-stale';
+      const staleAbaReady = new Promise<void>((resolve) => { staleStarted = resolve; });
+      const slowAbaError = postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      await staleAbaReady;
+      unregister('session-27737-a');
+      registerComposed('session-27737-a', 'thread-27737-a', 'PRODUCT_PROMPT');
+      await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      releaseStale!();
+      expect((await slowAbaError).body).toContain('invalid_encrypted_content');
+      await postReplay(POST_TOOL_HISTORY, 'thread-27737-a');
+      expect(JSON.stringify(sent.at(-1)!.input)).toContain('gAAAA-issued-by-gateway');
     } finally {
       upstream.closeAllConnections();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));

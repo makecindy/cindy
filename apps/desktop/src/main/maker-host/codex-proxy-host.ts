@@ -877,8 +877,27 @@ function isResponsesStreamPath(url: string): boolean {
 }
 
 function stableEncryptedRecoveryThreadId(headers: Readonly<Record<string, string>>): string | null {
-  const selected = selectedThreadIdFromHeaders(headers);
-  if (selected && selected !== 'unknown') return selected;
+  const threadId = headerValue(headers, 'thread-id');
+  if (threadId) return threadId;
+  const requestId = headerValue(headers, 'x-client-request-id');
+  if (requestId && threadToSession.has(requestId)) return requestId;
+  const turnMetadata = headerValue(headers, 'x-codex-turn-metadata');
+  if (turnMetadata) {
+    try {
+      const metadata: unknown = JSON.parse(turnMetadata);
+      if (isPlainObject(metadata) && typeof metadata.thread_id === 'string' && metadata.thread_id.trim()) {
+        return metadata.thread_id.trim();
+      }
+    } catch {
+    }
+  }
+  if (
+    headerValue(headers, 'x-openai-subagent')
+    || headerValue(headers, 'x-codex-parent-thread-id')
+    || headerValue(headers, 'x-claude-code-agent-id')
+  ) {
+    return null;
+  }
   return (headerValue(headers, 'session_id') || headerValue(headers, 'x-claude-code-session-id')) || null;
 }
 
@@ -910,8 +929,15 @@ function createEncryptedSseStripTransform(
     const threadId = stableEncryptedRecoveryThreadId(ctx.headers);
     if (!threadId || !model) return null;
     const scope = codexEncryptedRecoveryScope(ctx, model, frozenAuthInjection, frozenCustomProviderRoutes);
-    encryptedSseTargetByHeaders.set(ctx.headers, { threadId, model, scope, sessionId: threadToSession.get(threadId) });
-    latestEncryptedSseRequestByThread.set(threadId, new WeakRef(ctx.headers));
+    const sessionId = threadToSession.get(threadId);
+    const sessionThreads = sessionId ? sessionToThreads.get(sessionId) : undefined;
+    const target: EncryptedSseRecoveryTarget = { threadId, model, scope, sessionId, sessionThreads };
+    encryptedSseTargetByHeaders.set(ctx.headers, target);
+    if (!latestEncryptedSseTargetByThread.has(threadId) && latestEncryptedSseTargetByThread.size >= 2048) {
+      const oldest = latestEncryptedSseTargetByThread.keys().next().value;
+      if (oldest !== undefined) latestEncryptedSseTargetByThread.delete(oldest);
+    }
+    latestEncryptedSseTargetByThread.set(threadId, target);
     codexEncryptedSseStripController.reconcile(threadId, model, scope);
     if (!isSilentEncryptedRetryEnabled() || !codexEncryptedSseStripController.shouldStrip(threadId)) return null;
     const stripped = stripEncryptedContentFromBody(Buffer.from(JSON.stringify(body), 'utf8'));
@@ -973,8 +999,18 @@ function createCodexEncryptedSseRecoveryObserver(isAlive: () => boolean): Respon
       if (!errorText || !isSilentEncryptedRetryEnabled() || isRemoteCompactEncryptedContentError(errorText)) return;
       if (!encryptedContentRecoveryRule.matches(errorText)) return;
       if (!isAlive() || _disposeGeneration !== disposeGeneration) return;
-      if (target.sessionId && threadToSession.get(target.threadId) !== target.sessionId) return;
-      if (latestEncryptedSseRequestByThread.get(target.threadId)?.deref() !== ctx.requestHeaders) return;
+      if (
+        threadToSession.get(target.threadId) !== target.sessionId
+        || (target.sessionId !== undefined && sessionToThreads.get(target.sessionId) !== target.sessionThreads)
+      ) return;
+      const current = latestEncryptedSseTargetByThread.get(target.threadId);
+      if (
+        !current
+        || current.model !== target.model
+        || current.scope !== target.scope
+        || current.sessionId !== target.sessionId
+        || current.sessionThreads !== target.sessionThreads
+      ) return;
       if (!requestBody || !stripEncryptedContentFromBody(requestBody)) return;
 
       codexEncryptedSseStripController.markActive(target.threadId, target.model, target.scope);
@@ -1173,9 +1209,10 @@ type EncryptedSseRecoveryTarget = {
   model: string;
   scope: string;
   sessionId: string | undefined;
+  sessionThreads: ReadonlySet<string> | undefined;
 };
 const encryptedSseTargetByHeaders = new WeakMap<Readonly<Record<string, string>>, EncryptedSseRecoveryTarget>();
-const latestEncryptedSseRequestByThread = new Map<string, WeakRef<object>>();
+const latestEncryptedSseTargetByThread = new Map<string, EncryptedSseRecoveryTarget>();
 
 const CODEX_AUTO_REVIEW_MODEL = 'codex-auto-review';
 const CODEX_GUARDIAN_SUBAGENT = 'guardian';
@@ -6225,7 +6262,7 @@ function clearCodexThreadState(threadId: string): void {
   emptyResponsesAssistantStripController.clear(threadId);
   responsesCallIdLengthStripController.clear(threadId);
   codexEncryptedSseStripController.clear(threadId);
-  latestEncryptedSseRequestByThread.delete(threadId);
+  latestEncryptedSseTargetByThread.delete(threadId);
 }
 
 function clearSessionThreads(sessionId: string): string[] {
@@ -6310,7 +6347,7 @@ function clearSessionThreads(sessionId: string): string[] {
   responsesCallIdLengthStripController = createThreadStripController();
   emptyResponsesAssistantStripController = createThreadStripController();
   codexEncryptedSseStripController = createThreadStripController();
-  latestEncryptedSseRequestByThread.clear();
+  latestEncryptedSseTargetByThread.clear();
 
   if (_startPromise) {
     await _startPromise.catch(() => undefined);
