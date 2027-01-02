@@ -28,6 +28,7 @@ export type SidebarNavigationEntryId = SidebarNavigationItemId | SidebarNavigati
 
 const APP_ENTRY_PREFIX = 'app:';
 const MAX_APP_ENTRY_LENGTH = APP_ENTRY_PREFIX.length + 256;
+export const MAX_PINNED_SIDEBAR_APPS = 3;
 
 export function appEntryId(ghostId: string): SidebarNavigationAppEntryId {
   return `${APP_ENTRY_PREFIX}${ghostId}`;
@@ -75,6 +76,7 @@ export interface SidebarNavigationPrefs {
   order: SidebarNavigationEntryId[];
   visible: SidebarNavigationItemId[];
   appsAtTop: SidebarNavigationAppEntryId[];
+  pinnedApps?: SidebarNavigationAppEntryId[];
 }
 
 export type SidebarNavigationPrefsInput = Omit<SidebarNavigationPrefs, 'appsAtTop'> & {
@@ -84,6 +86,7 @@ export type SidebarNavigationPrefsInput = Omit<SidebarNavigationPrefs, 'appsAtTo
 interface SidebarNavigationOverride {
   order?: SidebarNavigationEntryId[];
   visibility?: Partial<Record<SidebarNavigationEntryId, boolean>>;
+  pinnedApps?: SidebarNavigationAppEntryId[];
 }
 
 const defaultPrefs = (): SidebarNavigationPrefs => ({
@@ -129,12 +132,14 @@ function validAppEntries(value: unknown): SidebarNavigationAppEntryId[] {
 function normalize(value: unknown): SidebarNavigationPrefs {
   const fallback = defaultPrefs();
   if (!value || typeof value !== 'object') return fallback;
-  const candidate = value as { order?: unknown; visible?: unknown; appsAtTop?: unknown };
+  const candidate = value as Partial<Record<keyof SidebarNavigationPrefs, unknown>>;
   const order = validOrder(candidate.order);
+  const pinnedApps = validAppEntries(candidate.pinnedApps).slice(0, MAX_PINNED_SIDEBAR_APPS);
   return {
     order: [...order, ...fallback.order.filter((id) => !order.includes(id))],
     visible: Array.isArray(candidate.visible) ? validIds(candidate.visible) : fallback.visible,
     appsAtTop: validAppEntries(candidate.appsAtTop),
+    ...(pinnedApps.length ? { pinnedApps } : {}),
   };
 }
 
@@ -145,6 +150,7 @@ function applyOverride(value: unknown, defaultTopAppIds: readonly SidebarNavigat
   const override = value as SidebarNavigationOverride;
   const order = validOrder(override.order);
   const visibility = override.visibility ?? {};
+  const pinnedApps = validAppEntries(override.pinnedApps).slice(0, MAX_PINNED_SIDEBAR_APPS);
   return {
     order: [...order, ...fallback.order.filter((id) => !order.includes(id))],
     visible: SIDEBAR_NAVIGATION_ITEMS.filter((id) => {
@@ -155,6 +161,7 @@ function applyOverride(value: unknown, defaultTopAppIds: readonly SidebarNavigat
     }),
     appsAtTop: [...new Set([...defaultTopAppIds, ...validAppEntries(Object.keys(visibility))])]
       .filter((id) => typeof visibility[id] === 'boolean' ? visibility[id] : defaultTopAppIds.includes(id)),
+    ...(pinnedApps.length ? { pinnedApps } : {}),
   };
 }
 
@@ -182,6 +189,7 @@ function toOverride(
     if (selected !== defaultTopAppIds.includes(id)) visibility[id] = selected;
   }
   if (Object.keys(visibility).length) override.visibility = visibility;
+  if (prefs.pinnedApps?.length) override.pinnedApps = prefs.pinnedApps;
   return override;
 }
 
@@ -257,7 +265,11 @@ export function setSidebarNavigationPrefs(
   options?: { editedAppIds: readonly SidebarNavigationAppEntryId[]; reset?: boolean },
 ): boolean {
   if (!owner) return false;
-  const next = normalize(prefs);
+  const next = normalize({
+    ...prefs,
+    pinnedApps:
+      prefs.pinnedApps ?? (options?.reset ? undefined : cachedOwner(owner).override.pinnedApps),
+  });
   const override = toOverride(next, defaultTopAppIds, options?.editedAppIds);
   if (options && !options.reset) {
     const previousVisibility = cachedOwner(owner).override.visibility ?? {};

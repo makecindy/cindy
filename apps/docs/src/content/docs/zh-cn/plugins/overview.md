@@ -5,6 +5,8 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/src/plugins/PluginSetupNativeForm.tsx"
+  - "apps/desktop/src/renderer/components/sidebar/SidebarNavigationCustomize.tsx"
+  - "apps/desktop/src/renderer/components/sidebar/SidebarTopNav.tsx"
   - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
@@ -22,6 +24,14 @@ verifiedRevision: e094eb4403b67a0498009d766c9f9a295cf2b722
 4. Skill 提供处理一类任务的步骤。安装所需 Skill 后，在支持它的任务中输入其指令或描述要完成的工作。
 
 安装后没有出现预期能力时，检查扩展类型、当前项目、启用状态和所选引擎。[插件与 Skill 加载排查](/docs/zh-cn/plugins/troubleshooting/)
+
+## 在桌面侧栏固定插件
+
+1. 展开侧栏，打开 **更多 → 自定义**。勾选要显示的插件主视图，再点它旁边的图钉。
+2. 点 **完成** 保存。最多可固定三个插件；滚动侧栏时，它们仍显示在 **新建** 下方。其他入口的顺序不变。
+3. 要让插件回到原来的位置，在 **自定义** 中再次点它旁边的图钉，再点 **完成**。点 **取消** 保留已保存的布局。点 **恢复默认** 后再点 **完成**，可清除所有固定项并恢复默认侧栏布局。
+
+暂时不可用的插件会保留固定设置；新增固定项需要腾出位置时，才会移除它的固定设置。
 
 ## 登录自定义 MCP 服务
 
