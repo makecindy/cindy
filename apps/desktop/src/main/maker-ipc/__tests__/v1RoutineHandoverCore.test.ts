@@ -655,7 +655,6 @@ it('shows not-in-applications on upgraded even before signedIn when unconverted 
   await save([{ id: 'r1', botId: 'ada' }]);
   const run = gate();
   run.notInApplications.mockReturnValue(true);
-  run.state.waiting = [{ name: 'Ada' }];
   await run.upgraded();
   await run.signedIn();
   expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
