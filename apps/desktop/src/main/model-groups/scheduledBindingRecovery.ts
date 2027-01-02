@@ -128,7 +128,7 @@ export function reconcileScheduledBindingTarget(args: {
   candidates: () => ModelGroupCandidate[];
 }): string | null {
   const { binding, baseline, profile } = args;
-  if (!binding || binding.alignment || !baseline.providerId) return null;
+  if (!binding || !baseline.providerId) return null;
   const target = {
     agentKind: baseline.agentKind,
     providerId: baseline.providerId,

@@ -1879,6 +1879,34 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(accountlessKey);
   });
 
+  it('reconciles a committed baseline target while keeping a newer alignment plan', () => {
+    const sessionId = 'reconcile-preserve-alignment';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const newerAlignment = {
+      id: 'f'.repeat(64), routeId: selection.id,
+      targetKey: modelGroupCandidateKey({ ...to, model: 'newer-model' }),
+    };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: newerAlignment }])).toBe(true);
+    const key = reconcileScheduledBindingTarget({
+      binding: readModelGroupSessionBinding(sessionId),
+      baseline: {
+        agentKind: 'codex', providerId: to.providerId, model: to.model,
+        agentDeviceId: null, accountId: null,
+      },
+      profile: { agentDeviceId: null },
+      candidates: () => [from, to],
+    });
+    expect(key).toBe(targetKey);
+    const saved = bindModelGroupSession(sessionId, selection, key!, now, {
+      preserveAlignment: newerAlignment,
+    });
+    expect(saved).toBe(true);
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+      pickedKey: targetKey, alignment: newerAlignment,
+    });
+  });
+
   it('recovers the explicit account candidate over an accountless peer', () => {
     const sessionId = 'reconcile-explicit-mixed';
     const fromAccountKey = modelGroupCandidateKey({ ...to, accountId: 'acct-a' });

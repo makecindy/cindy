@@ -1554,6 +1554,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!key || !binding) return true;
       return bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+        ...(binding.alignment ? { preserveAlignment: binding.alignment } : {}),
       });
     },
     recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId, assertCurrent) =>
