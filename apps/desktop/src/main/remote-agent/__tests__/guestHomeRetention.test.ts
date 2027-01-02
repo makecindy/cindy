@@ -365,4 +365,45 @@ describe('guest-homes time-based retention', () => {
       await fs.rm(backupDir, { recursive: true, force: true });
     }
   });
+
+  it('stops mid-inspection when canContinue turns false, leaves all files intact with zero errors, and cleans on next run', async () => {
+    const guestDir = path.join(runsRoot, 'guest-homes', 'guest-inspect-stop');
+    const fileA = path.join(guestDir, 'a.jsonl');
+    const fileB = path.join(guestDir, 'b.jsonl');
+    await writeAgedFile(fileA, 'old-a', 30);
+    await writeAgedFile(fileB, 'old-b', 30);
+
+    let keepGoing = true;
+    const inspectedChildren: string[] = [];
+    const stoppedResult = await pruneExpiredGuestHomes({
+      runsRoot,
+      limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 },
+      now: NOW,
+      canContinue: () => keepGoing,
+      inspectLstat: async targetPath => {
+        if (targetPath.startsWith(`${guestDir}${path.sep}`)) {
+          inspectedChildren.push(targetPath);
+          if (inspectedChildren.length === 1) keepGoing = false;
+        }
+        return fs.lstat(targetPath);
+      },
+    });
+
+    expect(inspectedChildren).toHaveLength(1);
+    expect(stoppedResult.removedGuestDirs).toBe(0);
+    expect(stoppedResult.removedFiles).toBe(0);
+    expect(stoppedResult.errors).toBe(0);
+    expect(await exists(fileA)).toBe(true);
+    expect(await exists(fileB)).toBe(true);
+
+    const resumedResult = await pruneExpiredGuestHomes({
+      runsRoot,
+      limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 },
+      now: NOW,
+    });
+
+    expect(resumedResult.removedGuestDirs).toBe(1);
+    expect(resumedResult.errors).toBe(0);
+    expect(await exists(guestDir)).toBe(false);
+  });
 });

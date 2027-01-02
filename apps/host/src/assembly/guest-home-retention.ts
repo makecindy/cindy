@@ -36,6 +36,7 @@ export interface HostGuestHomeRetentionPorts {
   onSessionStable?(listener: () => void): () => void;
   activeGuestScopes(): ActiveGuestScopesSnapshot | null;
   withGuestHomeLock: GuestHomeLockRunner;
+  inspectLstat?: (targetPath: string) => Promise<fs.Stats>;
   removeFile?: (filePath: string) => Promise<void>;
   readLimits?: () => RemoteAgentLimits;
   onLimitsChanged?: (listener: () => void) => () => void;
@@ -174,6 +175,7 @@ export function createHostGuestHomeRetention(
       activeGuestScopes: () => (canRunForScope(scope) ? ports.activeGuestScopes() : null),
       withGuestHomeLock: (guestDirName, fn) => ports.withGuestHomeLock(guestDirName, fn),
       canContinue: () => canRunForScope(scope),
+      inspectLstat: ports.inspectLstat,
       removeFile: ports.removeFile,
       now: ports.now,
       initialDelayMs: ports.initialDelayMs,

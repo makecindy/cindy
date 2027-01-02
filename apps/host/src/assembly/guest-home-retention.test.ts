@@ -51,6 +51,7 @@ function setupHostRetentionEnv(
     ownerId?: string;
     activeScopes?: () => ActiveGuestScopesSnapshot | null;
     withGuestHomeLock?: GuestHomeLockRunner;
+    inspectLstat?: (targetPath: string) => Promise<fs.Stats>;
     removeFile?: (filePath: string) => Promise<void>;
     initialDelayMs?: number;
     intervalMs?: number;
@@ -85,6 +86,7 @@ function setupHostRetentionEnv(
     }),
     activeGuestScopes: options.activeScopes ?? (() => ({ guestDirs: new Set<string>(), nativeIds: new Set<string>() })),
     withGuestHomeLock: options.withGuestHomeLock ?? ((_name, fn) => fn()),
+    inspectLstat: options.inspectLstat,
     removeFile: options.removeFile,
     now: options.now ?? (() => FIXED_NOW),
     initialDelayMs: options.initialDelayMs ?? 60 * 60 * 1000,
@@ -727,4 +729,179 @@ test('refuses to follow symlinks or Windows junctions on remote-agent and remote
   assert.equal(fs.existsSync(realExpiredDir), false);
   assert.equal(fs.existsSync(outsideRunsFile), true);
   assert.equal(fs.existsSync(outsideGhFile), true);
+});
+
+test('interrupts guest tree inspection on profile hold before entering subdirectories, deletes nothing, and cleans on next run', async t => {
+  const firstInspectEntered = Promise.withResolvers<void>();
+  const allowFirstInspect = Promise.withResolvers<void>();
+  const continuedPastStop = Promise.withResolvers<void>();
+  const releaseBlockedInspect = Promise.withResolvers<void>();
+  t.after(() => {
+    allowFirstInspect.resolve();
+    releaseBlockedInspect.resolve();
+  });
+
+  const inspectedChildren: string[] = [];
+  let interceptActive = true;
+  let guestDir = '';
+
+  const f = setupHostRetentionEnv(t, {
+    inspectLstat: async targetPath => {
+      if (interceptActive && guestDir && targetPath.startsWith(`${guestDir}${path.sep}`)) {
+        inspectedChildren.push(targetPath);
+        if (inspectedChildren.length === 1) {
+          firstInspectEntered.resolve();
+          await allowFirstInspect.promise;
+        } else {
+          continuedPastStop.resolve();
+          await releaseBlockedInspect.promise;
+        }
+      }
+      return fsp.lstat(targetPath);
+    },
+  });
+
+  guestDir = path.join(f.guestHomesRoot, 'guest-inspect-hold');
+  const files = [
+    path.join(guestDir, 'codex', 'sessions', '2026', '01', 'a.jsonl'),
+    path.join(guestDir, 'codex', 'sessions', '2026', '01', 'b.jsonl'),
+  ];
+  for (const file of files) await writeAgedFile(file, 'expired-inspect-hold', 20);
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  });
+
+  const sweepPromise = f.handle.trigger();
+  await firstInspectEntered.promise;
+
+  f.setHeld(true);
+  let gateDone = false;
+  const gate = f.profileHolds.mayRelease().then(ok => {
+    gateDone = true;
+    return ok;
+  });
+  let idleDone = false;
+  const idle = f.handle.whenIdle().then(() => { idleDone = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(gateDone, false);
+  assert.equal(idleDone, false);
+
+  allowFirstInspect.resolve();
+  const outcome = await Promise.race([
+    gate.then(ok => ({ kind: 'released' as const, ok })),
+    continuedPastStop.promise.then(() => ({ kind: 'continued' as const })),
+  ]);
+  assert.deepEqual(outcome, { kind: 'released', ok: true });
+  await idle;
+  const firstResult = await sweepPromise;
+  assert.ok(firstResult);
+  assert.equal(firstResult.removedGuestDirs, 0);
+  assert.equal(firstResult.removedFiles, 0);
+  assert.equal(firstResult.errors, 0);
+  assert.equal(inspectedChildren.length, 1);
+  for (const file of files) assert.equal(fs.existsSync(file), true);
+
+  interceptActive = false;
+  f.setHeld(false);
+  const secondResult = await f.handle.trigger();
+  assert.ok(secondResult);
+  assert.equal(secondResult.removedGuestDirs, 1);
+  assert.equal(secondResult.errors, 0);
+  assert.equal(fs.existsSync(guestDir), false);
+});
+
+test('interrupts guest tree inspection on Host shutdown before the next file, deletes nothing, and a restarted Host cleans the rest', async t => {
+  const firstInspectEntered = Promise.withResolvers<void>();
+  const allowFirstInspect = Promise.withResolvers<void>();
+  const continuedPastStop = Promise.withResolvers<void>();
+  const releaseBlockedInspect = Promise.withResolvers<void>();
+  t.after(() => {
+    allowFirstInspect.resolve();
+    releaseBlockedInspect.resolve();
+  });
+
+  const inspectedChildren: string[] = [];
+  let guestDir = '';
+
+  const f = setupHostRetentionEnv(t, {
+    inspectLstat: async targetPath => {
+      if (guestDir && targetPath.startsWith(`${guestDir}${path.sep}`)) {
+        inspectedChildren.push(targetPath);
+        if (inspectedChildren.length === 1) {
+          firstInspectEntered.resolve();
+          await allowFirstInspect.promise;
+        } else {
+          continuedPastStop.resolve();
+          await releaseBlockedInspect.promise;
+        }
+      }
+      return fsp.lstat(targetPath);
+    },
+  });
+
+  guestDir = path.join(f.guestHomesRoot, 'guest-inspect-shutdown');
+  const files = [
+    path.join(guestDir, 'file-1.jsonl'),
+    path.join(guestDir, 'file-2.jsonl'),
+    path.join(guestDir, 'file-3.jsonl'),
+  ];
+  for (const file of files) await writeAgedFile(file, 'expired-inspect-shutdown', 20);
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  });
+
+  const sweepPromise = f.handle.trigger();
+  await firstInspectEntered.promise;
+
+  let closeDone = false;
+  const closing = f.handle.close().then(() => { closeDone = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closeDone, false);
+
+  allowFirstInspect.resolve();
+  const outcome = await Promise.race([
+    closing.then(() => ({ kind: 'closed' as const })),
+    continuedPastStop.promise.then(() => ({ kind: 'continued' as const })),
+  ]);
+  assert.deepEqual(outcome, { kind: 'closed' });
+  const firstResult = await sweepPromise;
+  assert.ok(firstResult);
+  assert.equal(firstResult.removedGuestDirs, 0);
+  assert.equal(firstResult.removedFiles, 0);
+  assert.equal(firstResult.errors, 0);
+  assert.equal(inspectedChildren.length, 1);
+  for (const file of files) assert.equal(fs.existsSync(file), true);
+
+  const restarted = createHostGuestHomeRetention({
+    profileDir: f.profileDir,
+    isHeld: () => false,
+    onProfileHold: () => () => {},
+    addHoldReleaseGate: () => () => {},
+    onProfileWritable: () => () => {},
+    onAuthChanged: () => () => {},
+    activeGuestScopes: () => ({ guestDirs: new Set<string>(), nativeIds: new Set<string>() }),
+    withGuestHomeLock: (_name, fn) => fn(),
+    now: () => FIXED_NOW,
+    initialDelayMs: 60 * 60 * 1000,
+    intervalMs: 6 * 60 * 60 * 1000,
+  });
+  try {
+    const secondResult = await restarted.trigger();
+    assert.ok(secondResult);
+    assert.equal(secondResult.removedGuestDirs, 1);
+    assert.equal(secondResult.errors, 0);
+    assert.equal(fs.existsSync(guestDir), false);
+  } finally {
+    await restarted.close();
+  }
 });

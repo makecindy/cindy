@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -39,6 +40,7 @@ export interface PruneExpiredGuestHomesInput {
   readActiveGuestScopes?: () => ActiveGuestScopesSnapshot | null;
   withGuestHomeLock?: GuestHomeLockRunner;
   canContinue?: () => boolean;
+  inspectLstat?: (targetPath: string) => Promise<Stats>;
   removeFile?: (filePath: string) => Promise<void>;
   now?: number;
   log?: GuestHomeRetentionLog;
@@ -121,26 +123,40 @@ interface TreeActivity {
   latestMtimeMs: number | null;
   totalBytes: number;
   hasError: boolean;
+  interrupted: boolean;
 }
 
-async function inspectGuestTree(dir: string): Promise<TreeActivity> {
+const INTERRUPTED_TREE_ACTIVITY: TreeActivity = {
+  latestMtimeMs: null,
+  totalBytes: 0,
+  hasError: false,
+  interrupted: true,
+};
+
+async function inspectGuestTree(
+  dir: string,
+  shouldContinue: () => boolean,
+  inspectLstat: (targetPath: string) => Promise<Stats>,
+): Promise<TreeActivity> {
+  if (!shouldContinue()) return INTERRUPTED_TREE_ACTIVITY;
   let latestMtimeMs: number | null = null;
   let totalBytes = 0;
   let hasError = false;
   let ownMtimeMs: number | null = null;
 
   try {
-    const rootStat = await fsp.lstat(dir);
+    const rootStat = await inspectLstat(dir);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-      return { latestMtimeMs: null, totalBytes: 0, hasError: true };
+      return { latestMtimeMs: null, totalBytes: 0, hasError: true, interrupted: false };
     }
     ownMtimeMs = rootStat.mtimeMs;
   } catch (error) {
-    return { latestMtimeMs: null, totalBytes: 0, hasError: !isTransientFsError(error) };
+    return { latestMtimeMs: null, totalBytes: 0, hasError: !isTransientFsError(error), interrupted: false };
   }
 
   const stack = [dir];
   while (stack.length > 0) {
+    if (!shouldContinue()) return INTERRUPTED_TREE_ACTIVITY;
     const current = stack.pop()!;
     let entries;
     try {
@@ -150,6 +166,7 @@ async function inspectGuestTree(dir: string): Promise<TreeActivity> {
       continue;
     }
     for (const entry of entries) {
+      if (!shouldContinue()) return INTERRUPTED_TREE_ACTIVITY;
       if (!isSafeChildName(entry.name)) {
         hasError = true;
         continue;
@@ -157,7 +174,7 @@ async function inspectGuestTree(dir: string): Promise<TreeActivity> {
       const target = path.join(current, entry.name);
       let stat;
       try {
-        stat = await fsp.lstat(target);
+        stat = await inspectLstat(target);
       } catch (error) {
         if (!isTransientFsError(error)) hasError = true;
         continue;
@@ -177,10 +194,12 @@ async function inspectGuestTree(dir: string): Promise<TreeActivity> {
     }
   }
 
+  if (!shouldContinue()) return INTERRUPTED_TREE_ACTIVITY;
   return {
     latestMtimeMs: latestMtimeMs ?? ownMtimeMs,
     totalBytes,
     hasError,
+    interrupted: false,
   };
 }
 
@@ -477,6 +496,7 @@ export async function pruneExpiredGuestHomes(
   const readScopes = input.readActiveGuestScopes ?? (() => fallbackScopes);
   const runWithLock: GuestHomeLockRunner = input.withGuestHomeLock ?? ((_name, fn) => fn());
   const shouldContinue = input.canContinue ?? (() => true);
+  const inspectLstat = input.inspectLstat ?? (targetPath => fsp.lstat(targetPath));
   const removeFile = input.removeFile ?? (filePath => fsp.unlink(filePath));
   const runsRoot = path.resolve(input.runsRoot);
   const guestHomesRoot = path.resolve(runsRoot, 'guest-homes');
@@ -577,7 +597,12 @@ export async function pruneExpiredGuestHomes(
       if (!(await ensureRootsSafe())) return;
       const isActive = liveScopes.guestDirs.has(entry.name);
       if (!isActive) {
-        const activity = await inspectGuestTree(guestDir);
+        const activity = await inspectGuestTree(
+          guestDir,
+          () => shouldContinue() && readScopes() !== null,
+          inspectLstat,
+        );
+        if (activity.interrupted) return;
         const postInspectScopes = readScopes();
         if (
           shouldContinue()
@@ -650,6 +675,7 @@ export interface GuestHomeRetentionSweeperDeps {
   activeGuestScopes(): ActiveGuestScopesSnapshot | null;
   withGuestHomeLock?: GuestHomeLockRunner;
   canContinue?: () => boolean;
+  inspectLstat?: (targetPath: string) => Promise<Stats>;
   removeFile?: (filePath: string) => Promise<void>;
   now?: () => number;
   initialDelayMs?: number;
@@ -693,6 +719,7 @@ export function createGuestHomeRetentionSweeper(
         readActiveGuestScopes: () => deps.activeGuestScopes(),
         withGuestHomeLock: deps.withGuestHomeLock,
         canContinue: shouldContinue,
+        inspectLstat: deps.inspectLstat,
         removeFile: deps.removeFile,
         now: deps.now?.(),
         log: deps.log,
