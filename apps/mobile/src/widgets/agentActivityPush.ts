@@ -47,6 +47,7 @@ export interface ActivityRecoveryState {
   wasStale?: boolean;
   contentKey?: string;
   expiryDeadline?: number;
+  terminalRejectedIdentity?: string;
 }
 export interface AgentActivityNative extends AgentActivitySink {
   isSupported?(): boolean;
@@ -313,6 +314,7 @@ export function startActivityPushSync(options: {
         || (options.initiallyRegistered === true && recovery.acceptedIdentity === undefined);
       const deferExpiryUntilRegistered = !isAndroid && expired && !acceptedForIdentity;
       if (!deferExpiryUntilRegistered) watchExpiry(registration.activityId, expired);
+      else if (recovery.terminalRejectedIdentity === identity) watchExpiry(registration.activityId, true);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
         staleAt: typeof staleAt === "number" && Number.isFinite(staleAt) ? staleAt : null,
@@ -386,6 +388,10 @@ export function startActivityPushSync(options: {
       const token = await options.getAccessToken();
       assertCurrent();
       if (!token || token === rejectedToken) {
+        if (token) {
+          recovery.terminalRejectedIdentity = identity;
+          if (deferExpiryUntilRegistered) watchExpiry(registration.activityId, true);
+        }
         if (!accepted) options.onRegistered(false);
         return;
       }
@@ -439,6 +445,7 @@ export function startActivityPushSync(options: {
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
         const needsUpdateToken = !isAndroid && sendPut && hasLiveActivity;
         const isRetryableStatus = status === undefined || status === 408 || status === 429 || status >= 500;
+        if (!isRetryableStatus) recovery.terminalRejectedIdentity = identity;
         if ((accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
             (trigger === "event" || AppState.currentState === "active") &&
             isRetryableStatus) {
@@ -455,6 +462,7 @@ export function startActivityPushSync(options: {
         recovery.pendingRefreshActivity = undefined;
       }
       recovery.failure = undefined;
+      recovery.terminalRejectedIdentity = undefined;
       deferredRegistration = false;
       backgroundDemand = false;
       clearTimeout(retry);
