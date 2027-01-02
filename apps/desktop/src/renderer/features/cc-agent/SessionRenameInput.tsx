@@ -31,6 +31,7 @@ export const SessionRenameEditingContext = createContext<((rowKey: string, editi
 interface SessionRenameInputProps {
   sessionId: string;
   value: string;
+  placeholder?: string;
   onValueChange: (value: string) => void;
   onCommit: (raw: string) => void;
   onCancel: () => void;
@@ -45,6 +46,7 @@ interface SessionRenameInputProps {
 export function SessionRenameInput({
   sessionId,
   value,
+  placeholder,
   onValueChange,
   onCommit,
   onCancel,
@@ -139,6 +141,7 @@ export function SessionRenameInput({
       <input
         ref={inputRef}
         value={value}
+        placeholder={placeholder}
         maxLength={maxLength}
         onChange={(e) => onValueChange(e.target.value)}
         onFocus={() => {
@@ -175,6 +178,7 @@ export function SessionRenameInput({
         className={cn(
           'w-full min-w-0 rounded-full border bg-transparent px-1.5 outline-none',
           allowAiRename && 'pr-7',
+          'placeholder:text-[var(--text-placeholder)]',
           activeForeground
             ? 'border-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_28%,transparent)]'
             : 'border-[var(--border-default)]',

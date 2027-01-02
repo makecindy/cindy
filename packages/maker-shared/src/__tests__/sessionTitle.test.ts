@@ -2,10 +2,14 @@ import { describe, it, expect } from 'vitest';
 
 import {
   DEFAULT_DRAFT_SESSION_TITLE,
+  FORK_PLACEHOLDER_TITLE_PREFIX,
   deriveOptimisticSessionTitle,
   isDefaultDraftSessionTitle,
+  isForkPlaceholderTitle,
+  isSideChatPlaceholderTitle,
   normalizeAutoTitle,
   projectDraftSessionTitle,
+  resolveSideChatDisplayTitle,
 } from '../sessionTitle.js';
 
 describe('normalizeAutoTitle', () => {
@@ -120,5 +124,28 @@ describe('deriveOptimisticSessionTitle', () => {
   it('什么都没有 → 空串,交给显示层兜底', () => {
     expect(deriveOptimisticSessionTitle({ text: '' })).toBe('');
     expect(deriveOptimisticSessionTitle({})).toBe('');
+  });
+});
+
+describe('side-chat and fork placeholder title helpers', () => {
+  it('detects fork placeholder titles only when parentSessionId is present', () => {
+    expect(FORK_PLACEHOLDER_TITLE_PREFIX).toBe('[Fork');
+    expect(isForkPlaceholderTitle('[Fork] 主任务', 'parent-1')).toBe(true);
+    expect(isForkPlaceholderTitle('[Fork·已剥离] 主任务', 'parent-1')).toBe(true);
+    expect(isForkPlaceholderTitle('[Fork] 用户自定义', null)).toBe(false);
+    expect(isForkPlaceholderTitle('自定义标题', 'parent-1')).toBe(false);
+  });
+
+  it('resolves side-chat display title with fallback for placeholder values', () => {
+    expect(isSideChatPlaceholderTitle(null)).toBe(true);
+    expect(isSideChatPlaceholderTitle('   ')).toBe(true);
+    expect(isSideChatPlaceholderTitle(DEFAULT_DRAFT_SESSION_TITLE)).toBe(true);
+    expect(isSideChatPlaceholderTitle('[Fork] 主任务')).toBe(true);
+    expect(isSideChatPlaceholderTitle('排查登录鉴权')).toBe(false);
+
+    expect(resolveSideChatDisplayTitle(null, '侧边追问')).toBe('侧边追问');
+    expect(resolveSideChatDisplayTitle('[Fork] 主任务', '侧边追问')).toBe('侧边追问');
+    expect(resolveSideChatDisplayTitle(DEFAULT_DRAFT_SESSION_TITLE, 'Side chat')).toBe('Side chat');
+    expect(resolveSideChatDisplayTitle('  排查登录鉴权  ', '侧边追问')).toBe('排查登录鉴权');
   });
 });
