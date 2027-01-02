@@ -25,6 +25,7 @@ async function acquireBackgroundWork(beginWork?: BeginBackgroundWorkFn): Promise
 }
 
 function resolveFlushDeadlineBudgetMs(grantedBudgetMs: number | null): number {
+  if (grantedBudgetMs === 0) return 0;
   const raw = grantedBudgetMs !== null && Number.isFinite(grantedBudgetMs) && grantedBudgetMs > 0
     ? grantedBudgetMs
     : BACKGROUND_FLUSH_BUDGET_MS;
@@ -70,7 +71,7 @@ export function flushBackgroundDiskCaches(
     try {
       do {
         const remainingMs = deadlineAt - Date.now();
-        if (passes > 0 && remainingMs < BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS) {
+        if (remainingMs <= 0 || (passes > 0 && remainingMs < BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS)) {
           timedOut = true;
           break;
         }
