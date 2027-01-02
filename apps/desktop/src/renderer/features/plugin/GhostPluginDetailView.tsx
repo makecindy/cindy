@@ -83,6 +83,7 @@ import {
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { pluginRestartRequiredKey } from '@/cindy-brain/installErrorKey';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
@@ -561,7 +562,7 @@ export function GhostPluginDetailView({
           notices={<>
           {restartRequired ? (
             <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
-              {t('settings.ghosts.errors.restartRequired')}
+              {t(pluginRestartRequiredKey())}
             </p>
           ) : null}
           {needsReapproval ? (

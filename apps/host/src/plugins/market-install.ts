@@ -214,6 +214,7 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
       }
     }
     assertCurrent();
+    if (existing) runtime.assertRestartNotRequired(installedGhostStoragePart(existing));
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', prompt: progress.consentPrompt(prompt),
       ...(existing && originalRoute && !rename && !seed && (custom || prior?.serverRoot === replacement.serverRoot)
         ? { allowDeferAfterEngineTurns: true as const } : {}), origin: custom ? 'custom-market' : 'market',

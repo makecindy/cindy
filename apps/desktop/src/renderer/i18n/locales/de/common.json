@@ -11675,6 +11675,7 @@
         "fileInvalid": "Keine gültige .cindy-Plugin-Datei",
         "hostUnsupported": "Diese Cindy-Version kann das Manifestformat dieses Plugins nicht lesen.",
         "restartRequired": "Das Plugin ist aktiviert, aber derzeit nicht verfügbar. Starte Cindy neu, um es wieder zu verwenden.",
+        "restartRequiredHost": "Das Plugin ist aktiviert, aber derzeit nicht verfügbar. Das Schließen des Fensters startet den Cindy-Hintergrunddienst nicht neu. Starte den Computer neu, um es wieder zu verwenden.",
         "reinstallCleanupPending": "Das Plugin wurde zuvor nicht vollständig deinstalliert. Versuche die Installation später erneut.",
         "reinstallStartupCleanupPending": "Die vorherige Deinstallation des Plugins ist noch nicht abgeschlossen. Cindy setzt die Bereinigung beim nächsten Start fort. Danach kannst du das Plugin erneut installieren.",
         "alreadyInstalled": "Dieses Plugin ist bereits installiert",

@@ -1,17 +1,34 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { GHOST_OFFICIAL_ID_PREFIX } from '../../../shared/ghost';
 import i18n, { SUPPORTED_LOCALES } from '../../i18n';
-import { ghostInstallErrorKey } from '../installErrorKey';
+import { ghostInstallErrorKey, pluginRestartRequiredKey } from '../installErrorKey';
 
 beforeAll(async () => {
   await i18n.loadLanguages([...SUPPORTED_LOCALES]);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('ghostInstallErrorKey', () => {
   it('distinguishes a restart-required plugin from a retryable update failure', () => {
     expect(ghostInstallErrorKey('GHOST_RESTART_REQUIRED')).toBe('settings.ghosts.errors.restartRequired');
     expect(ghostInstallErrorKey(undefined)).toBe('settings.ghosts.errors.generic');
+  });
+
+  it('tells a window attached to the background service to restart the computer, not the window', () => {
+    vi.stubGlobal('electronAPI', { hostClientMode: true });
+    expect(ghostInstallErrorKey('GHOST_RESTART_REQUIRED')).toBe('settings.ghosts.errors.restartRequiredHost');
+    expect(pluginRestartRequiredKey()).toBe('settings.ghosts.errors.restartRequiredHost');
+    vi.stubGlobal('electronAPI', { hostClientMode: false });
+    expect(pluginRestartRequiredKey()).toBe('settings.ghosts.errors.restartRequired');
+    for (const locale of SUPPORTED_LOCALES) {
+      const text = i18n.getFixedT(locale)('settings.ghosts.errors.restartRequiredHost');
+      expect(text, locale).not.toBe('settings.ghosts.errors.restartRequiredHost');
+      expect(text, locale).not.toBe(i18n.getFixedT(locale)('settings.ghosts.errors.restartRequired'));
+    }
   });
 
   it('distinguishes a valid plugin that needs a newer Host from an invalid package', () => {

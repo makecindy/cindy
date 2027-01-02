@@ -210,6 +210,15 @@ export class PluginRetirement {
       run.identity.owner === (this.deps.scopeOwner ? this.deps.scopeOwner() : this.deps.identity(id)?.owner);
   }
 
+  async retireOrRequireRestart(id: string, reason?: 'plugin-update'): Promise<void> {
+    try {
+      await this.retire(id, reason);
+    } catch (error) {
+      this.assertRestartNotRequired(id, error);
+      throw error;
+    }
+  }
+
   assertRestartNotRequired(id: string, cause?: unknown): void {
     if (this.hasFailed(id)) {
       throw createIpcError('GHOST_RESTART_REQUIRED', 'Restart Cindy to use this plugin again', { cause });

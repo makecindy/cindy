@@ -6,7 +6,7 @@ import { getImProjectPorts } from '../../../desktop/src/main/im/shared/imProject
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
-import { projectGhostRoster, provideGhostReconnectLookup } from './roster-changed.js';
+import { projectGhostRoster, provideGhostReconnectLookup, provideGhostRestartLookup } from './roster-changed.js';
 import { createHostAssistantReplies } from './assistantReplyCore.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
@@ -252,7 +252,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const stopSignal = new AbortController();
   const pending = new Set<Promise<unknown>>();
   const known = new Map<string, string>();
-  const suspended = new Set<string>();
+  const suspended = new Map<string, () => void>();
   const activeControlChecks = new Set<{ key: string }>();
   const deferredRestarts = new Set<string>();
   const resumeListeners = new Set<() => void>();
@@ -649,7 +649,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const retirement = new PluginRetirement({
     log,
     scopeOwner: () => current() ? owner : null,
-    identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && !suspended.has(id) && ghost?.approval.state === 'approved'
+    identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
       changeChecks.cancelFor(id);
@@ -660,7 +660,22 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       agentRequests.invalidatePlugin(id);
     },
     revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },
+    onFailed: id => {
+      try {
+        if (retirement.hasFailed(id) && canWritePluginProjection())
+          publish('ghosts:changed', { ghosts: projectGhostRoster(options.manager.list()) });
+      } catch {
+        log.warn('could not publish plugin restart requirement');
+      }
+    },
   });
+  function suspendInstallation(key: string) {
+    if (!suspended.has(key)) suspended.set(key, retirement.holdAdmission(key));
+  }
+  function resumeInstallation(key: string): boolean {
+    suspended.get(key)?.();
+    return suspended.delete(key);
+  }
   const unbindWindowPrompts = options.pluginWindowPrompts
     ? bindPluginRuntimeWindowPrompts(options.pluginWindowPrompts, {
         beginOperation: id => retirement.begin(id),
@@ -849,6 +864,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   } | undefined;
   let releaseTargetReview: (() => void) | undefined;
   let releaseReconnectLookup: (() => void) | undefined;
+  let releaseRestartLookup: (() => void) | undefined;
   const agentRequests = createHostPluginAgentRequests({
     onAccepted: (id, source) => recordPluginCall(id, 'interaction', source),
     getGhost: id => (current() ? getGhost(id) ?? null : null),
@@ -1663,11 +1679,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     for (const check of activeControlChecks) {
       if (check.key === key) activeControlChecks.delete(check);
     }
-    suspended.add(key);
+    suspendInstallation(key);
     deviceSync.invalidate(key);
     cardDelivery.retire(key);
     agentRequests.invalidatePlugin(key);
-    await retirement.retire(key, reason);
+    await retirement.retireOrRequireRestart(key, reason);
     taskPlugins.dropGhost(key);
     network.disposeGhost(key);
     const effectiveGhosts = options.manager.list().map(ghost => getGhost(installedGhostStoragePart(ghost)) ?? { ...ghost, enabled: false });
@@ -1683,7 +1699,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (!current() || pausedReason() || options.isProfileHeld?.()) return;
     const ghost = findGhost(id);
     if (!ghost?.enabled || ghost.approval.state !== 'approved') return;
-    suspended.delete(id);
+    resumeInstallation(id);
     runtime.resetFuse(id);
     await reconcile().catch(() => log.warn('plugin runtime recovery after rejected management change failed'));
   }
@@ -1697,6 +1713,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       try {
         return await setPluginEnabled({
           find: findGhost, requireAvailable: assertPluginAvailable,
+          assertRestartNotRequired: (key, cause) => retirement.assertRestartNotRequired(key, cause),
           notFound: message => { throw new Error(message); },
           acquire: key => { targetStoragePart = key; check(); return mutation.acquire(); },
           stop: async key => { stopped = key; await stopInstallation(key); },
@@ -1708,7 +1725,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             }
             committed = true;
           },
-          start: key => { suspended.delete(key); runtime.resetFuse(key); },
+          start: key => { resumeInstallation(key); runtime.resetFuse(key); },
           didChange: async (_targetId, nextEnabled) => {
             pauseForHeldLease();
             if (targetStoragePart && canWritePluginProjection()) {
@@ -1901,7 +1918,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             });
             if ('rejection' in result) throwHostPluginMutationError(result.rejection);
             committed = true;
-            suspended.delete(id);
+            resumeInstallation(id);
             commitMarketRemoval?.();
           };
           try {
@@ -2093,7 +2110,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         result = { ghost: await options.manager.confirmUpdatedInstanceNamespace(result.ghost) };
       }
       forge?.beforeStart?.(result.ghost);
-      suspended.delete(id);
+      resumeInstallation(id);
       runtime.resetFuse(id);
       await reconcile().catch(() => log.warn('plugin runtime reconciliation after update failed'));
       publish('ghosts:recommendations-changed', {});
@@ -2146,7 +2163,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const part = installedGhostStoragePart(ghost);
       try { markGhostRecommendationInstalled(part); refreshRoster(check); }
       catch { log.warn('ghost recommendation install history unavailable'); }
-      suspended.delete(part);
+      resumeInstallation(part);
       runtime.resetFuse(part);
       await reconcile().catch(() => log.warn('plugin runtime reconciliation after forge install failed'));
       publish('ghosts:recommendations-changed', {});
@@ -2161,6 +2178,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
     const invocationsClosed = finish(() => invocations.close());
     releaseReconnectLookup?.();
+    releaseRestartLookup?.();
     taskOrigins.reset(false);
     changeChecks.dispose();
     taskEvents.dispose();
@@ -2271,6 +2289,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   routineEvents.start();
+  releaseRestartLookup = provideGhostRestartLookup(storagePart => current() && retirement.hasFailed(storagePart));
   releaseReconnectLookup = provideGhostReconnectLookup(ghost => current()
     ? authorization.oauth.reconnectSuggestion(installedGhostStoragePart(ghost), ghost.manifest) : undefined);
   const targetReview = { attach: () => pipeQueries.targetReview.attach() };
@@ -2345,6 +2364,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     root,
     appContext: options.appContext,
     publish,
+    assertRestartNotRequired: (id: string) => retirement.assertRestartNotRequired(id),
     async reload(id: string): Promise<{ state: string }> {
       const assertRunEpoch = captureManagementMutation();
       if (!identityLookup.isGhostAvailableForActiveSession(id)) {
@@ -2354,6 +2374,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (!ghost) throwIpcError('NOT_FOUND', `未装入意识 ${id}`);
       if (!ghost.enabled) throwIpcError('INVALID_PARAMS', `意识 ${id} 处于沉睡态`);
       const storagePart = installedGhostStoragePart(ghost);
+      retirement.assertRestartNotRequired(storagePart);
       const expectedRevision = revision(ghost);
       runtime.resetFuse(storagePart);
       const result = await runtime.spawn(ghost);
@@ -2589,7 +2610,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     builtinChanges: {
       hold: (id: string) => retirement.holdAdmission(id),
       stop: (id: string) => stopInstallation(id, 'plugin-update'),
-      resume: (ghost: InstalledGhost) => suspended.delete(installedGhostStoragePart(ghost)),
+      resume: (ghost: InstalledGhost) => resumeInstallation(installedGhostStoragePart(ghost)),
     },
     marketInstalls, forgeInstall, setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, localUpdateSource, assertLocalPackageUpdate, updateLocalPackage, setSessionHidden,
     close() { return closing ??= dispose(); },

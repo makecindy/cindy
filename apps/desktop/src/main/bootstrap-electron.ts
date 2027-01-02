@@ -60,8 +60,8 @@ import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrors
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
-import { withoutReconnectSuggestions } from './cindy-brain/ghostOauthReconnectHints.js';
-import type { InstalledGhost } from '../shared/ghost.js';
+import { withoutTrustedGhostHints } from './cindy-brain/trustedGhostRosterHints.js';
+import type { DesktopInstalledGhost, InstalledGhost } from '../shared/ghost.js';
 import { taskPrPlugins } from '../shared/ghostCardTaskPr.js';
 import { getActiveGhostPanelGuestRegistry } from './cindy-brain/ghostPanelGuestRegistry.js';
 import { resolveGhostMediaHandoverTarget } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
@@ -3160,7 +3160,7 @@ function installHostClientMode(): boolean {
     map: (response) => ({ ghosts: Array.isArray(response) ? response : [] }),
     fallback: { ghosts: [] },
     replyFor: (event, value) => isTrustedAppRendererEvent(event as Electron.IpcMainEvent) ? value
-      : { ghosts: withoutReconnectSuggestions((value as { ghosts: InstalledGhost[] }).ghosts) },
+      : { ghosts: withoutTrustedGhostHints((value as { ghosts: DesktopInstalledGhost[] }).ghosts) },
     ipcMain,
   });
   const deliverPluginPush = (channel: string, payload: unknown, ownerStamp: unknown,

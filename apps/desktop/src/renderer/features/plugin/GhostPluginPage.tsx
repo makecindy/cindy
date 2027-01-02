@@ -87,7 +87,7 @@ import {
   tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
-import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
+import { ghostInstallErrorKey, pluginRestartRequiredKey } from '@/cindy-brain/installErrorKey';
 import { pickAndUpdateGhost } from '@/cindy-brain/installFlow';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
 import { Tip } from '@/components/ui/tooltip';
@@ -3244,7 +3244,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   const showDisabledStatus = !readOnly && !item.restartRequired && enabled === false && !item.retirement && !needsReapproval;
   const muted = enabled === false && !item.retirement && !needsReapproval;
   const warnings = [
-    item.restartRequired ? t('settings.ghosts.errors.restartRequired') : null,
+    item.restartRequired ? t(pluginRestartRequiredKey()) : null,
     needsReapproval ? t('settings.ghosts.reapproval.badge') : null,
     item.oauthAuthorizationExpired ? t('settings.ghosts.page.oauthAuthorizationExpired') : null,
     item.oauthReauthorizationSuggested && enabled !== false && !needsReapproval
