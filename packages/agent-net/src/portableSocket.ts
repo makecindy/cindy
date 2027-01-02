@@ -15,7 +15,7 @@ import { SessionPeer, type SessionConfig, type SessionRole } from './session/pee
 export type { SessionHandlers } from './session/peer.js';
 
 interface Peer { deviceId: string; key: string; channel: PeerChannel; outbound: boolean; since: number; connection: number; info?: PresenceSnapshot;
-  lastControllerDataAt?: number; openAnsweredElsewhere?: boolean; relayOffline?: boolean; declinedRedialAt?: number;
+  confirmedLinkOpen?: boolean; lastControllerDataAt?: number; openAnsweredElsewhere?: boolean; relayOffline?: boolean; declinedRedialAt?: number;
   controllerWait?: { start: number; generation: number }; presenceWait?: ReturnType<typeof setTimeout>; presenceFrames?: boolean; }
 
 const REDIAL_TAKEOVER_MS = 10_000;
@@ -1686,7 +1686,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.write(peer, item.frame, item.resend, item.wireGuard, item.handoffOnClose);
     }
     this.pending.delete(deviceId);
-    if (previous && !outbound && (peerRedialed || !previous.outbound || previous.info)) {
+    if (previous && !outbound && (peerRedialed || !previous.outbound || previous.info || previous.confirmedLinkOpen)) {
       this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
     } else if (!previous) {
       this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);
@@ -1937,13 +1937,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         code: 'REMOTE_DISABLED', message: 'REMOTE_DISABLED', dst: this.deviceId,
       } } as Envelope); return;
     }
-    if (this.options.shouldProbeControllerOpen && frame.kind === 'link-accept' && frame.id
-      && this.sentRequests.get(frame.id)?.peer === peer.deviceId) {
+    if (frame.kind === 'link-accept' && frame.id && this.sentRequests.get(frame.id)?.peer === peer.deviceId) {
       const last = this.lastLinkOpens.get(peer.deviceId);
       const current = this.peers.get(peer.deviceId);
       if (last?.id === frame.id && current && last.via === current.connection) {
-        if (current === peer) peer.lastControllerDataAt = performance.now();
-        else current.openAnsweredElsewhere = true;
+        if (current === peer) {
+          peer.confirmedLinkOpen = true;
+          if (this.options.shouldProbeControllerOpen) peer.lastControllerDataAt = performance.now();
+        } else if (this.options.shouldProbeControllerOpen) {
+          current.openAnsweredElsewhere = true;
+        }
       }
     }
     if (frame.id && ['invoke-result', 'link-accept'].includes(frame.kind)) this.sentRequests.delete(frame.id);
