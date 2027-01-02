@@ -762,3 +762,23 @@ it('re-syncs active turns on data owner hydration only after SidebarTabWindowLay
     setDataOwnerGeneration(null, 0);
   }
 });
+
+it('waits for host selection restore before executing reveal-session-tab in SidebarWindowLayout', async () => {
+  const { command, context, pending, restore, execute, change } = await showWithPendingContext();
+  const next = { ...context, sessionId: 'bot-b' };
+  const revealCmd = { type: 'reveal-session-tab', sessionId: 'bot-b', tabId: 'dm-1' } as const;
+
+  await act(async () => {
+    h.visibility?.({ visible: true });
+    command(revealCmd);
+  });
+  expect(execute).not.toHaveBeenCalled();
+
+  await act(async () => {
+    change(next);
+    pending.resolve(next);
+  });
+  expect(restore).toHaveBeenLastCalledWith('bot-b', { restoreSelection: true });
+  expect(execute).toHaveBeenCalledWith(revealCmd, undefined, expect.any(Function));
+  expect(restore.mock.invocationCallOrder.at(-1)!).toBeLessThan(execute.mock.invocationCallOrder[0]);
+});

@@ -36,6 +36,8 @@ vi.mock('../sidebarCommands', () => ({ requestRightSidebarVisibility: vi.fn() })
 vi.mock('../../store', () => ({
   patchTabState: vi.fn(async () => undefined),
   ensureHydrated: vi.fn(async () => undefined),
+  refreshSessionFromDb: vi.fn(async () => undefined),
+  setActiveTab: vi.fn(async () => undefined),
   addOrFocusSingletonTab: vi.fn(async (_sessionId: string, kind: string) => ({
     id: `${kind}-1`,
     kind,
@@ -363,5 +365,46 @@ describe('executeSidebarCommand', () => {
       focusTaskCommand: 'pnpm build',
       isTargetCurrent: expect.any(Function),
     });
+  });
+
+  it('refreshes from db when missing and reveals target tab on reveal-session-tab', async () => {
+    const { refreshSessionFromDb, setActiveTab } = await import('../../store');
+    let tabs = [{ id: 'review-1', kind: 'review' }];
+    bucket.mockImplementation(() => ({ tabs, activeTabId: 'review-1' }));
+    vi.mocked(refreshSessionFromDb).mockImplementationOnce(async () => {
+      tabs = [...tabs, { id: 'dm-1', kind: 'dm-thread' }];
+    });
+
+    await executeSidebarCommand({ type: 'reveal-session-tab', sessionId: 'bot-b', tabId: 'dm-1' });
+    expect(refreshSessionFromDb).toHaveBeenCalledWith('bot-b');
+    expect(setActiveTab).toHaveBeenCalledWith('bot-b', 'dm-1');
+    expect(requestRevealSessionTab).toHaveBeenCalledWith('bot-b', 'dm-1');
+  });
+
+  it('skips revealing on reveal-session-tab when selection changes while awaiting refresh', async () => {
+    const { refreshSessionFromDb, setActiveTab } = await import('../../store');
+    let current = true;
+    vi.mocked(captureSidebarSelection).mockReturnValueOnce(() => current);
+    let tabs = [{ id: 'review-1', kind: 'review' }];
+    bucket.mockImplementation(() => ({ tabs, activeTabId: 'review-1' }));
+    let finishRefresh!: () => void;
+    vi.mocked(refreshSessionFromDb).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishRefresh = () => {
+        tabs = [...tabs, { id: 'dm-1', kind: 'dm-thread' }];
+        resolve();
+      };
+    }));
+
+    const commandPromise = executeSidebarCommand(
+      { type: 'reveal-session-tab', sessionId: 'bot-b', tabId: 'dm-1' },
+      undefined,
+      () => true,
+    );
+    await vi.waitFor(() => expect(refreshSessionFromDb).toHaveBeenCalledWith('bot-b'));
+    current = false;
+    finishRefresh();
+    await commandPromise;
+    expect(setActiveTab).not.toHaveBeenCalled();
+    expect(requestRevealSessionTab).not.toHaveBeenCalled();
   });
 });

@@ -18,6 +18,7 @@ import { ensureRsbWindowStateLoaded, getRsbWindowUiState } from '@/lib/rightSide
 import { addHostedTabId, isTabHostedHere, removeHostedTabId } from './tabHosting';
 import { beginDmThreadOpen } from './dmThreadOpenIntent';
 import { requestRightSidebarVisibility } from './sidebarCommands';
+import { routeSidebarCommand } from './detachedSidebarRouting';
 import {
   addTab,
   closeTab,
@@ -66,6 +67,47 @@ async function focusPoppedOutTopicTab(
     userInitiated: true,
     ...(statePatch ? { statePatch } : {}),
   });
+}
+
+async function revealTopicTabInHost(
+  sessionId: string,
+  tabId: string,
+  opts?: { detached?: boolean; animate?: boolean; isCurrent?: () => boolean },
+): Promise<void> {
+  const fallback = () => {
+    if (opts?.isCurrent && !opts.isCurrent()) return;
+    setActiveGlobalTabId(null);
+    requestRightSidebarVisibility('open', {
+      sessionId,
+      userInitiated: true,
+      ...(opts?.animate === false ? { animate: false } : {}),
+    });
+  };
+  const detached = opts?.detached ?? (await ensureRsbWindowStateLoaded(), getRsbWindowUiState().detached);
+  if (opts?.isCurrent && !opts.isCurrent()) return;
+  if (!detached || !window.electronAPI?.rightSidebarWindow?.sendCommand) {
+    fallback();
+    return;
+  }
+  try {
+    const routeResult = await routeSidebarCommand({
+      type: 'reveal-session-tab',
+      sessionId,
+      tabId,
+    });
+    if (opts?.isCurrent && !opts.isCurrent()) return;
+    if (routeResult === 'attached') {
+      fallback();
+    } else if (routeResult === 'routed') {
+      requestRightSidebarVisibility('open', {
+        sessionId,
+        userInitiated: true,
+        ...(opts?.animate === false ? { animate: false } : {}),
+      });
+    }
+  } catch {
+    fallback();
+  }
 }
 
 export async function openGroupThreadTab(opts: {
@@ -139,8 +181,7 @@ export async function openGroupThreadTab(opts: {
       return existing.id;
     }
     await setActiveTab(sessionId, existing.id);
-    setActiveGlobalTabId(null);
-    requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+    await revealTopicTabInHost(sessionId, existing.id);
     return existing.id;
   }
 
@@ -164,8 +205,7 @@ export async function openGroupThreadTab(opts: {
   }
 
   const tab = await addTab(sessionId, 'group-thread', initialState, { memoryOnlyTabId: topicKey });
-  setActiveGlobalTabId(null);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+  await revealTopicTabInHost(sessionId, tab.id);
   return tab.id;
 }
 
@@ -228,8 +268,7 @@ export async function openGroupThreadListTab(opts: {
       return existing.id;
     }
     await setActiveTab(sessionId, existing.id);
-    setActiveGlobalTabId(null);
-    requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+    await revealTopicTabInHost(sessionId, existing.id);
     return existing.id;
   }
 
@@ -251,8 +290,7 @@ export async function openGroupThreadListTab(opts: {
   }
 
   const tab = await addTab(sessionId, 'group-thread-list', initialState, { memoryOnlyTabId: topicKey });
-  setActiveGlobalTabId(null);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+  await revealTopicTabInHost(sessionId, tab.id);
   return tab.id;
 }
 
@@ -388,8 +426,13 @@ export async function openDmThreadTab(opts: {
   await Promise.all([ensureHydrated(sessionId), ensureRsbWindowStateLoaded()]);
   if (!isCurrent()) return null;
   const detached = getRsbWindowUiState().detached;
-  const revealAfterActivation = (tabId: string) => {
-    if (detached && isCurrent() && getBucket(sessionId).activeTabId === tabId) reveal();
+  const revealAfterActivation = async (tabId: string) => {
+    if (!detached || !isCurrent() || getBucket(sessionId).activeTabId !== tabId) return;
+    await revealTopicTabInHost(sessionId, tabId, {
+      detached: true,
+      animate: opts.animate,
+      isCurrent: () => isCurrent() && getBucket(sessionId).activeTabId === tabId,
+    });
   };
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((tab) => {
@@ -434,7 +477,7 @@ export async function openDmThreadTab(opts: {
         else revealOptimistically();
       }
       await Promise.all([stateWrite, trackActivation(activation)]);
-      revealAfterActivation(existing.id);
+      await revealAfterActivation(existing.id);
     }
     return existing.id;
   }
@@ -454,6 +497,6 @@ export async function openDmThreadTab(opts: {
     onOptimisticAdd: revealOptimistically,
     onActivationRollback: markRollback,
   }));
-  revealAfterActivation(tab.id);
+  await revealAfterActivation(tab.id);
   return tab.id;
 }

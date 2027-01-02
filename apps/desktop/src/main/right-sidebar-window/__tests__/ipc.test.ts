@@ -338,6 +338,39 @@ describe('right-sidebar-window IPC', () => {
       allowOpen: true,
     });
 
+    await handler(
+      { sender: mainWebContents },
+      {
+        command: {
+          type: 'reveal-session-tab',
+          sessionId: 'bot-b',
+          tabId: 'dm-1',
+        },
+        allowOpen: true,
+      },
+    );
+    expect(controller.routeCommand).toHaveBeenNthCalledWith(3, {
+      command: {
+        type: 'reveal-session-tab',
+        sessionId: 'bot-b',
+        tabId: 'dm-1',
+      },
+      allowOpen: true,
+    });
+    await expect(
+      handler(
+        { sender: mainWebContents },
+        {
+          command: {
+            type: 'reveal-session-tab',
+            sessionId: 'bot-b',
+            tabId: '',
+          },
+          allowOpen: true,
+        },
+      ),
+    ).rejects.toThrow(/tabId/);
+
     await expect(
       handler(
         { sender: mainWebContents },

@@ -9,7 +9,7 @@ import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/righ
 import { captureSidebarSelection, getActiveGlobalTabId, getGlobalTabs, requestRevealSessionTab } from '../globalTabs';
 import { buildTabAvailabilities, projectAvailableTabs } from '../tabAvailability';
 import { getTabGroup } from '../tabGroups';
-import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
+import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket, refreshSessionFromDb, setActiveTab } from '../store';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
   ensureOrcaWorkersTab,
@@ -151,6 +151,18 @@ export async function executeSidebarCommand(
       hostSessionId: command.hostSessionId ?? null,
       isTargetCurrent: () => canReveal(),
     });
+    return;
+  }
+  if (command.type === 'reveal-session-tab') {
+    await ensureHydrated(command.sessionId);
+    if (!canReveal()) return;
+    if (!getBucket(command.sessionId).tabs.some((tab) => tab.id === command.tabId)) {
+      await refreshSessionFromDb(command.sessionId);
+    }
+    if (canReveal() && getBucket(command.sessionId).tabs.some((tab) => tab.id === command.tabId)) {
+      await setActiveTab(command.sessionId, command.tabId);
+      if (canReveal()) requestRevealSessionTab(command.sessionId, command.tabId);
+    }
     return;
   }
   if (command.type === 'toggle-review-tab') {

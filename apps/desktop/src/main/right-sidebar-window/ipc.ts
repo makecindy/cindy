@@ -149,6 +149,12 @@ function parseCommand(raw: unknown): RsbWindowCommand {
   if (r.type === 'toggle-review-tab') {
     return { type: 'toggle-review-tab', sessionId: r.sessionId };
   }
+  if (r.type === 'reveal-session-tab') {
+    if (typeof r.tabId !== 'string' || r.tabId.length === 0 || r.tabId.length > 128) {
+      throwIpcError('INVALID_PARAMS', 'command.tabId must be a 1–128 character string');
+    }
+    return { type: 'reveal-session-tab', sessionId: r.sessionId, tabId: r.tabId };
+  }
   if (r.type === 'open-media-preview') {
     const preview = parseSidebarMediaPreview(r.preview);
     if (!preview) throwIpcError('INVALID_PARAMS', 'Invalid media preview');

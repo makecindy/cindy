@@ -273,6 +273,32 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(animated).toEqual([false, undefined]);
   });
 
+  it('routes reveal-session-tab to the detached sidebar when opening a companion DM or group topic', async () => {
+    mocks.detached = true;
+    const sendCommand = vi.fn(async () => 'queued' as const);
+    Object.assign(window.electronAPI, { rightSidebarWindow: { sendCommand } });
+
+    const dmTabId = await openDmThreadTab({
+      botId: 'bot-b',
+      rootSessionId: 'dm-b',
+      rootClientId: 'root-1',
+    });
+    expect(dmTabId).toBeTruthy();
+    expect(sendCommand).toHaveBeenCalledWith({
+      command: { type: 'reveal-session-tab', sessionId: 'dm-b', tabId: dmTabId },
+      allowOpen: true,
+      userInitiated: true,
+    });
+    expect(mocks.visibilityRequests).toEqual([]);
+
+    const groupTabId = await openGroupThreadTab({ groupId: 'g-1', rootId: 'r-1' });
+    expect(sendCommand).toHaveBeenLastCalledWith({
+      command: { type: 'reveal-session-tab', sessionId: botGroupSidebarSessionId('g-1'), tabId: groupTabId },
+      allowOpen: true,
+      userInitiated: true,
+    });
+  });
+
   it('hands a simultaneous detached open to the winning window instead of hosting a second copy', async () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;
