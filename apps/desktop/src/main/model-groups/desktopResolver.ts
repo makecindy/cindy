@@ -233,6 +233,7 @@ function readPoolQuota(
     modelName: string;
     agentKind: ModelGroupAgentKind;
     reservePercent?: number;
+    session?: { sessionId?: string; nativeSessionId?: string };
   },
   now: number,
   quota?: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
@@ -280,7 +281,11 @@ function readPoolQuota(
   }
 
   if (source.agentKind === 'acp' && !hostProviderId) {
-    const live = listPluginEnginePoolSources?.(source.providerId, source.model) ?? null;
+    const live = listPluginEnginePoolSources?.(
+      source.providerId,
+      source.model,
+      source.session ? { session: source.session } : undefined,
+    ) ?? null;
     if (live !== null) {
       if (live.length === 0) return { available: false, windows: null };
       const prevById = new Map((matchedPool?.accounts ?? []).map((account) => [account.id, account]));

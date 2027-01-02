@@ -250,10 +250,17 @@ export async function evaluateModelGroupBeforeSend(
     && (current.lastTurnEndedAt ?? 0) > 0;
   const alignmentRoute = !sshHostId && !current.readOnlyLocal && !selection.deviceId && modelGroupUsesAlignment(route.strategy);
   const continuingSourceKey = hasRunNativeThread || (alignmentRoute && currentLocation) ? currentKey : undefined;
+  const continuingSession = current.agentKind === 'acp' && !currentLocation && !sshHostId && !current.readOnlyLocal
+    ? {
+        key: currentKey,
+        sessionId,
+        ...(nativeSessionId ? { nativeSessionId } : {}),
+      }
+    : undefined;
   const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
   const boundCandidate = bindingActive && !currentLocation && !sshHostId && route.candidates.find((candidate) =>
     !candidate.accountId && modelGroupCandidateKey(candidate) === currentKey && candidateReservePercent(route, candidate) > 0);
-  const boundQuotaAccount = boundCandidate ? deps.readTaskAccount?.(sessionId, current.providerId) : undefined;
+  const boundQuotaAccount = boundCandidate ? deps.readTaskAccount?.(sessionId, current.providerId, nativeSessionId) : undefined;
   const inspected = await deps.candidateFacts(
     route,
     context,
@@ -261,6 +268,7 @@ export async function evaluateModelGroupBeforeSend(
       ...(sshHostId ? { sshHostId } : {}),
       cachedQuota: true,
       continuingSourceKey,
+      ...(continuingSession ? { continuingSession } : {}),
       ...(boundQuotaAccount ? { boundQuotaSource: { key: currentKey, accountId: boundQuotaAccount } } : {}),
       ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
     },

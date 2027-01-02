@@ -84,7 +84,7 @@ export interface BoundScheduleModelGroupPorts {
     sessionId: string,
     permanentTarget: BoundSchedulePermanentTarget,
   ): Promise<ModelGroupSelection | null>;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): import('./sourceRoutes.js').SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
@@ -189,8 +189,11 @@ export async function resolveBoundScheduleModelGroup(
       }),
     };
     const currentLocation = request.target.agentDeviceId || undefined;
+    const nativeSessionId = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId
+      ? (request.target.sdkSessionId || undefined)
+      : undefined;
     const currentAccountId = !currentLocation
-      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId)
+      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId, nativeSessionId)
       : undefined;
     const currentBaseKey = modelGroupCandidateKey({
       agentKind: currentDbAgentKind,
@@ -214,10 +217,18 @@ export async function resolveBoundScheduleModelGroup(
     if (matchingIndices.length > 0) {
       const primaryCandidate = constrainedRoute.candidates[matchingIndices[0]];
       const currentKey = modelGroupCandidateKey(primaryCandidate);
+      const continuingSession = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId
+        ? {
+            key: currentKey,
+            sessionId: request.sessionId,
+            ...(nativeSessionId ? { nativeSessionId } : {}),
+          }
+        : undefined;
       const facts = await ports.candidateFacts(constrainedRoute, routeContext, {
         ...(sshHostId ? { sshHostId } : {}),
         cachedQuota: true,
         continuingSourceKey: currentKey,
+        ...(continuingSession ? { continuingSession } : {}),
         ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
       });
       const fullPick = pickModelGroupCandidate(constrainedRoute, facts, {

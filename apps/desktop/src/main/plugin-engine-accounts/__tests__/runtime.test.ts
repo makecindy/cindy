@@ -3844,6 +3844,234 @@ describe('plugin engine account pool', () => {
     expect(sent).toEqual(['reopened-on-a', 'cold-edit-on-a']);
   });
 
+  it('honors identity-bound live and closed session model support in Smart Routing probes without leaking across accounts', async () => {
+    const { createModelGroupResolver } = await import('../../model-groups/resolver.js');
+    const { evaluateModelGroupBeforeSend } = await import('../../model-groups/turnRouting.js');
+    const { resolveBoundScheduleModelGroup } = await import('../../model-groups/boundScheduleRouting.js');
+    const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
+
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, concurrencyLimit: 4 } : account),
+    }));
+
+    const seedA = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seedA!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seedA!.release();
+    const seedB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    seedB!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seedB!.release();
+
+    const sent: string[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        const sid = options.sessionId ?? 'unknown';
+        const isSibling = sid === 'sibling-hydrogen';
+        return {
+          id: `native-${sid}`,
+          model: options.model ?? '',
+          negotiatedCapabilities: {
+            availableModels: isSibling ? [] : [{ id: 'neon', displayName: 'Neon' }],
+          } as never,
+          send: async (input: { content: string }) => { sent.push(`${sid}:${input.content}`); },
+          events: async function* () {},
+          close: async () => {},
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    await writePluginEngineBindings(ENGINE, ['task:smart-neon-live', 'task:sibling-hydrogen'], A, PROVIDER);
+    const liveNeon = await agent.startSession({
+      sessionId: 'smart-neon-live',
+      providerId: PROVIDER,
+      model: 'neon',
+      workingDir: '/w',
+    } as StartSessionOptions);
+    const siblingHydrogen = await agent.startSession({
+      sessionId: 'sibling-hydrogen',
+      providerId: PROVIDER,
+      model: 'hydrogen',
+      workingDir: '/w',
+    } as StartSessionOptions);
+
+    try {
+      const liveSession = { sessionId: 'smart-neon-live', nativeSessionId: liveNeon.id };
+      expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', A, { mode: 'cached' }))
+        .toEqual({ available: false, pending: false });
+      expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', A, { mode: 'cached', session: liveSession }))
+        .toEqual({ available: true, pending: false });
+      expect(listPluginEnginePoolSources(PROVIDER, 'neon')?.find(entry => entry.id === A)?.usable).toBe(false);
+      expect(listPluginEnginePoolSources(PROVIDER, 'neon', { session: liveSession })?.find(entry => entry.id === A)?.usable).toBe(true);
+
+      await liveNeon.send({ type: 'user', content: 'still-healthy' });
+      expect(sent).toEqual(['smart-neon-live:still-healthy']);
+
+      const candA = { agentKind: 'acp' as const, providerId: PROVIDER, model: 'neon', accountId: A };
+      const candB = { agentKind: 'acp' as const, providerId: PROVIDER, model: 'neon', accountId: B };
+      const candPool = { agentKind: 'acp' as const, providerId: PROVIDER, model: 'neon' };
+      const perAccountRoute = {
+        id: 'route-neon-accounts',
+        name: 'Neon Auto',
+        strategy: 'order' as const,
+        candidates: [candA, candB],
+      };
+      const pooledRoute = {
+        id: 'route-neon-pool',
+        name: 'Neon Pooled',
+        strategy: 'order' as const,
+        candidates: [candPool],
+      };
+      const config = {
+        version: 1 as const,
+        routes: [perAccountRoute, pooledRoute],
+      };
+      const pluginView = {
+        key: ENGINE,
+        providerId: PROVIDER,
+        ghostId: 'test',
+        harnessId: 'acp',
+        name: 'Test',
+        availability: { state: 'available' as const },
+        models: [
+          { id: 'hydrogen', displayName: 'Hydrogen' },
+          { id: 'neon', displayName: 'Neon' },
+        ],
+        permissionModes: [{ id: 'default' as const, displayName: 'Default', description: '' }],
+        defaultPermissionMode: 'default' as const,
+        remoteUse: { supported: false, enabled: false, shareSupported: false },
+        accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' as const }] },
+      };
+      const resolver = createModelGroupResolver({
+        config: () => config,
+        views: async () => [],
+        pluginEngines: () => [pluginView],
+        agents: () => [],
+        harnessInstalled: async () => true,
+        quotaWindows: async () => new Map(),
+        poolQuota: (source) => {
+          const live = listPluginEnginePoolSources(
+            source.providerId,
+            source.model,
+            source.session ? { session: source.session } : undefined,
+          );
+          if (!live) return null;
+          return { available: live.some(entry => entry.usable), windows: null };
+        },
+        localPluginEngineAvailable: (providerId, model, accountId, options) =>
+          probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
+        scope: () => 'owner-a',
+        now: () => Date.now(),
+      });
+
+      const keyA = modelGroupCandidateKey(candA);
+      const turnDeps = {
+        readBinding: () => ({ selection: { type: 'route' as const, id: perAccountRoute.id }, pickedKey: keyA, at: Date.now() - 1_000 }),
+        readTaskAccount: (sessionId: string, providerId: string, nativeSessionId?: string | null) =>
+          readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId ?? undefined),
+        config: () => config,
+        candidateFacts: (r: typeof perAccountRoute, ctx: unknown, opts: unknown) =>
+          resolver.candidateFacts(r, ctx as never, opts as never),
+        now: () => Date.now(),
+      };
+      const liveTurn = await evaluateModelGroupBeforeSend(turnDeps, 'smart-neon-live', {
+        source: 'user',
+        agentKind: 'acp',
+        providerId: PROVIDER,
+        model: 'neon',
+        sdkSessionId: liveNeon.id,
+        lastTurnEndedAt: Date.now() - 500,
+      });
+      expect(liveTurn).toEqual({ action: 'keep', reason: 'cache-warm' });
+
+      const scheduledKeep = await resolveBoundScheduleModelGroup(
+        {
+          config: () => config,
+          now: () => Date.now(),
+          readPermanentBinding: async () => null,
+          readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+            readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId ?? undefined),
+          candidateFacts: (r, ctx, opts) => resolver.candidateFacts(r, ctx, opts),
+          resolve: (req, limits) => resolver.resolve(req, limits),
+        },
+        {
+          sessionId: 'smart-neon-live',
+          groupId: perAccountRoute.id,
+          localOnly: true,
+          target: {
+            source: 'schedule',
+            agentKind: 'acp',
+            providerId: PROVIDER,
+            model: 'neon',
+            sdkSessionId: liveNeon.id,
+            lastTurnEndedAt: Date.now() - 500,
+            scheduledModelBaseline: JSON.stringify({
+              scopeId: 'owner-a',
+              agentKind: 'acp',
+              providerId: PROVIDER,
+              model: 'neon',
+              effort: null,
+              fastMode: false,
+            }),
+          },
+        },
+      );
+      expect(scheduledKeep).toMatchObject({
+        kind: 'route',
+        route: { agentKind: 'acp', providerId: PROVIDER, model: 'neon', accountId: A },
+      });
+
+      const clearB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+      clearB!.observeModels([]);
+      clearB!.release();
+      expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B, { mode: 'cached', session: liveSession }))
+        .toEqual({ available: false, pending: false });
+      expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', undefined, { mode: 'cached', session: liveSession }))
+        .toEqual({ available: true, pending: false });
+      const pooledFacts = await resolver.candidateFacts(pooledRoute, undefined, {
+        continuingSourceKey: modelGroupCandidateKey(candPool),
+        continuingSession: { key: modelGroupCandidateKey(candPool), sessionId: 'smart-neon-live', nativeSessionId: liveNeon.id },
+      });
+      expect(pooledFacts[0]?.available).toBe(true);
+
+      await writePluginEngineBindings(ENGINE, ['task:smart-closed-upgraded', 'native:native-smart-closed-upgraded'], A, PROVIDER);
+      const closedUpgradedSession = { sessionId: 'smart-closed-upgraded', nativeSessionId: 'native-smart-closed-upgraded' };
+      expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', A, { mode: 'cached', session: closedUpgradedSession }))
+        .toEqual({ available: true, pending: false });
+      expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B, { mode: 'cached', session: closedUpgradedSession }))
+        .toEqual({ available: false, pending: false });
+
+      const reseedB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+      reseedB!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+      reseedB!.release();
+
+      h.status.set(A, { state: 'signed-in', identity: { email: 'c@example.com' } });
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', A, { mode: 'cached', session: liveSession }))
+        .toEqual({ available: false, pending: false });
+      const switchedAfterIdentityChange = await evaluateModelGroupBeforeSend(turnDeps, 'smart-neon-live', {
+        source: 'user',
+        agentKind: 'acp',
+        providerId: PROVIDER,
+        model: 'neon',
+        sdkSessionId: liveNeon.id,
+        lastTurnEndedAt: Date.now() - 500,
+      });
+      expect(switchedAfterIdentityChange).toMatchObject({
+        action: 'switch',
+        cause: 'preflight-unavailable',
+        crossAccount: true,
+        target: { agentKind: 'acp', providerId: PROVIDER, model: 'neon', accountId: B },
+      });
+    } finally {
+      await siblingHydrogen.close();
+      await liveNeon.close();
+    }
+  });
+
   it('hands off live handle on self-withdrawal via capabilities update', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });

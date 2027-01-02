@@ -372,7 +372,11 @@ export interface LocalPluginEngineAccountSource {
   usage?: GhostHarnessUsage | null;
 }
 
-export function listPluginEnginePoolSources(providerId: string, model?: string): LocalPluginEngineAccountSource[] | null {
+export function listPluginEnginePoolSources(
+  providerId: string,
+  model?: string,
+  options?: { session?: PluginEngineSessionLookup },
+): LocalPluginEngineAccountSource[] | null {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
   const state = currentRuntime();
@@ -383,6 +387,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
   const harness = liveEngine(ref.engineKey);
   const declaredModelIds = harness && supportsAccountModels(harness) ? new Set(harness.models?.map(item => item.id)) : undefined;
   const requireReport = pluginAccountModelSource(ref.engineKey, model) === 'reported';
+  const session = options?.session;
   const hasLegacyModels = ref.suffix === null && pool.accounts.length === 1 && pool.accounts[0]?.id === 'default'
     && getCachedPluginHarnessModels(ref.engineKey).length > 0;
   return raw.map((account) => {
@@ -415,7 +420,10 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       && (hasCachedSessionModels || (declaredModelIds && snapshot?.status?.models !== undefined)),
     );
     const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
-      && offersModel(snapshot, model, requireReport, now, context);
+      && accountOffersModelForSession(
+        state, ref.engineKey, pool, account, snapshot, model, requireReport, now,
+        { session, verifySessionOwnership: true },
+      );
     const scopes = currentCooling(state.cooling.get(key), now);
     const coolingScopes = Object.keys(scopes).length > 0 ? scopes : undefined;
     const usage = state.usage.get(key)?.usage ?? null;
@@ -424,7 +432,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       label,
       ...(fingerprint ? { accountKey: fingerprint } : {}),
       paused: account.paused,
-      usable: admissible && (model === undefined || !accountBlocked(state, ref.engineKey, account, model)),
+      usable: admissible && (model === undefined || !accountBlocked(state, ref.engineKey, account, model, undefined, false, session, true)),
       admissible,
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
@@ -515,6 +523,7 @@ export async function warmPluginEnginePoolAccounts(
 
 export interface LocalPluginEngineCandidateProbeOptions {
   mode?: 'cached' | 'budget' | 'wait';
+  session?: PluginEngineSessionLookup;
 }
 
 export interface LocalPluginEngineCandidateProbeResult {
@@ -563,7 +572,10 @@ export async function probeLocalPluginEngineCandidateAvailable(
       const usageFresh = !reportsUsage || isUsageFresh(usageCached, now);
       const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now, latestRef.engineKey).limited;
       if (usageFresh && usageLimited) return 'blocked';
-      const supported = admissibleFor(snapshot, account) && offersModel(snapshot, model, requireReport, now, { engineKey: latestRef.engineKey, pool, account });
+      const supported = admissibleFor(snapshot, account) && accountOffersModelForSession(
+        state, latestRef.engineKey, pool, account, snapshot, model, requireReport, now,
+        { session: options?.session, verifySessionOwnership: true },
+      );
       if (statusFresh && !supported) return 'blocked';
       if (supported && !usageLimited && ((statusFresh && usageFresh) || afterBudget)) return 'usable';
       return 'probe';
@@ -1729,6 +1741,48 @@ function modelQuotaView(state: AccountViewState, engineKey: string, accountId: s
   return !cached || !usage || usage === cached.usage ? state : { ...state, usage: new Map([[key, { ...cached, usage }]]) };
 }
 
+function accountOffersModelForSession(
+  view: AccountViewState,
+  engineKey: string,
+  pool: PluginEnginePoolConfig,
+  account: PluginEngineAccountConfig,
+  snapshot: StatusSnapshot | undefined,
+  model: string | undefined,
+  requireReport: boolean,
+  now: number,
+  options?: {
+    binding?: AccountBlockedBinding;
+    session?: PluginEngineSessionLookup;
+    verifySessionOwnership?: boolean;
+  },
+): boolean {
+  const context: SessionModelContext = { engineKey, pool, account };
+  const session = options?.session;
+  const liveSupport = inspectLiveSessionModelSupport(view, engineKey, account.id, snapshot, model, session);
+  const { provisional, verifiedBindings } = sessionBindingsForAccount(engineKey, account.id, options?.binding, session);
+  const matchedVerifiedBinding = verifiedBindings.find(entry => entry.verifiedModel === model) ?? verifiedBindings[0];
+  const verifiedModel = liveSupport === 'supported'
+    ? model
+    : liveSupport === 'none'
+      ? bindingVerifiedModel(snapshot, matchedVerifiedBinding)
+      : undefined;
+  const nativeBinding = session?.nativeSessionId
+    ? readPluginEngineBinding(engineKey, `native:${session.nativeSessionId}`)
+    : undefined;
+  const ownsNativeSession = !options?.verifySessionOwnership
+    || (nativeBinding?.accountId
+      ?? (session?.nativeSessionId ? (readPluginEngineTaskAccount(engineKey, session.sessionId)?.accountId ?? 'default') : undefined))
+      === account.id;
+  const canRevalidate = liveSupport === 'none'
+    && requireReport
+    && !provisional
+    && ownsNativeSession
+    && canRevalidateClosedNativeSession(
+      view, engineKey, account, snapshot, model, now, verifiedBindings, session?.nativeSessionId,
+    );
+  return canRevalidate || offersModel(snapshot, model, requireReport, now, context, verifiedModel);
+}
+
 function accountBlocked(
   view: AccountViewState,
   engineKey: string,
@@ -1737,6 +1791,7 @@ function accountBlocked(
   binding?: AccountBlockedBinding,
   skipReportedModelCheck = false,
   session?: PluginEngineSessionLookup,
+  verifySessionOwnership = false,
 ): boolean {
   const state = modelQuotaView(view, engineKey, account.id, model);
   if (accountCooling(state, engineKey, account.id, model)) return true;
@@ -1744,22 +1799,10 @@ function accountBlocked(
   const snapshot = state.status.get(key);
   const now = Date.now();
   const requireReport = !skipReportedModelCheck && pluginAccountModelSource(engineKey, model) === 'reported';
-  const context: SessionModelContext = { engineKey, pool: effectivePluginEnginePool(engineKey), account };
-  const liveSupport = inspectLiveSessionModelSupport(view, engineKey, account.id, snapshot, model, session);
-  const { provisional, verifiedBindings } = sessionBindingsForAccount(engineKey, account.id, binding, session);
-  const matchedVerifiedBinding = verifiedBindings.find(entry => entry.verifiedModel === model) ?? verifiedBindings[0];
-  const verifiedModel = liveSupport === 'supported'
-    ? model
-    : liveSupport === 'none'
-      ? bindingVerifiedModel(snapshot, matchedVerifiedBinding)
-      : undefined;
-  const canRevalidate = liveSupport === 'none'
-    && requireReport
-    && !provisional
-    && canRevalidateClosedNativeSession(
-      view, engineKey, account, snapshot, model, now, verifiedBindings, session?.nativeSessionId,
-    );
-  if (!canRevalidate && !offersModel(snapshot, model, requireReport, now, context, verifiedModel)) return true;
+  if (!accountOffersModelForSession(
+    view, engineKey, effectivePluginEnginePool(engineKey), account, snapshot, model, requireReport, now,
+    { binding, session, verifySessionOwnership },
+  )) return true;
   if (snapshot && !snapshot.failed
     && ((!signedInFor(snapshot, account) && !identityUnconfirmed(snapshot, account))
       || needsVerification(snapshot))) return true;
