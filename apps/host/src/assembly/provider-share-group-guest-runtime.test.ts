@@ -409,7 +409,7 @@ async function createJointFixture(t: TestContext, options: {
     legacyCodexProvider: () => ({ authenticated: true }),
     held: () => held,
     holdGeneration: () => holdGen,
-    changed() {},
+    changed() {}, loadChanged() {},
     assertWritable,
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
   });

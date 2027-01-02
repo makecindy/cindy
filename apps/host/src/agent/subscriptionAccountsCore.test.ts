@@ -88,7 +88,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     routeAllows: () => false, legacyCanRun: () => kind === 'openai', assertWritable: () => {}, rejectCredential: id => facts.rejectCredential('anthropic', id),
   });
   t.after(() => allocator.close());
-  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: { profile: async () => ({ configDir: tmp }) } as unknown as HostChatgptAccounts, readLegacySubscriptionBelowReserve: async () => undefined, readStandaloneReserveHold: async () => null, held: () => state.held, holdGeneration: () => state.generation,
+  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: { profile: async () => ({ configDir: tmp }) } as unknown as HostChatgptAccounts, readLegacySubscriptionBelowReserve: async () => undefined, routeAllowsModel: () => true, readStandaloneReserveHold: async () => null, held: () => state.held, holdGeneration: () => state.generation,
     changed: () => { state.changed++; }, firstReadMs: 0 });
   const start = (taskId: string, options = {}) => core.acquire('anthropic', MODEL, [`task:${taskId}`], false, options);
   const bound = (taskId: string) => readAccountBinding(`task:${taskId}`, 'anthropic')?.accountId;
@@ -112,9 +112,9 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
   return { ids: rows.map(row => row.id), known, next, state, core, start, bound, list, openClaude };
 }
 
-test('running out of quota stops the task on its own account, says when it resets, and never moves it', async t => {
+test('running out of quota stops the open task on its own account and says when it resets, and only a start without a conversation moves on', async t => {
   const f = await fixture(t, [{ facts: signedIn('a') }, { facts: signedIn('b') }]);
-  const [first] = f.ids;
+  const [first, second] = f.ids;
   const lease = await f.start('t1');
   await lease!.bind(['task:t1']);
   assert.equal(lease!.accountId, first);
@@ -123,10 +123,13 @@ test('running out of quota stops the task on its own account, says when it reset
   f.known.set(first!, signedIn('a', 100));
 
   assert.throws(() => lease!.assertDispatchable(), (error: Error) => LIMITED.test(error.message) && /resetAtMs=\d+/.test(error.message));
-  assert.equal(lease!.observeFailure(new Error('You have hit your usage limit'), MODEL, 'run'), false);
+  lease!.observeFailure(new Error('You have hit your usage limit'), MODEL, 'run');
   lease!.release();
-  await assert.rejects(async () => f.start('t1'), LIMITED);
+  await assert.rejects(async () => f.start('t1', { resuming: true }), LIMITED);
   assert.equal(f.bound('t1'), first);
+  const next = await f.start('t1', { resuming: false });
+  assert.equal(next!.accountId, second);
+  next!.release();
 });
 
 test('an open task waits for its account to be read again while another sign-in is expected or running', async t => {
@@ -492,7 +495,7 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
         return { rateLimits: { five_hour: window(login.limits.main), ...(login.limits.model === undefined ? {} : { seven_day: window(login.limits.model) }) } };
       },
     } as never,
-    codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => held, holdGeneration: () => 0, changed() {}, assertWritable() {}, remoteInvocationAllowed: () => false,
+    codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => held, holdGeneration: () => 0, changed() {}, loadChanged() {}, assertWritable() {}, remoteInvocationAllowed: () => false,
     outboundFetch: async () => { throw new Error('this fixture sends no request'); }, republish: async () => {}, codexAccounts: {} as never, codexBinary: () => null, profileDir: tmp,
   });
   t.after(() => accounts.close());

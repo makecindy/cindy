@@ -736,6 +736,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     onUserRouteSelectionLanded: async sessionId => {
       await updateScheduledPreference(sessionId, null);
       await markImSessionManualRouteOverride(sessionId);
+      const row = await getSessionRowSnapshot(sessionId);
+      if (row) await activeHostSubscriptionAccounts()?.forgetRemovedApiKey(sessionId, row);
     },
     log: deps.log,
   });

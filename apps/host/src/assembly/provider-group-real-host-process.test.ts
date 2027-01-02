@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import type { RemoteAgentFastPolicy } from '@cindy/device-link';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { accountDirectory, accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { requestHostStop } from '../control.mjs';
@@ -34,10 +35,10 @@ const option = name => {
   return inline ? inline.slice(name.length + 1) : args.includes(name) ? args[args.indexOf(name) + 1] : null;
 };
 const resume = option('--resume');
-const record = (kind, extra) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, host: process.ppid, resume, ...extra }) + '\\n');
+const record = (kind, extra) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, host: process.ppid, resume, home, ...extra }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 if (args.includes('status')) {
-  send({ loggedIn: true, authMethod: 'claude.ai', email: 'stand-in@example.com', subscriptionType: 'max' });
+  send({ loggedIn: true, authMethod: 'claude.ai', email: path.basename(home) + '@example.com', subscriptionType: 'max' });
 } else if (args.includes('--version')) {
   process.stdout.write('2.1.0 (Claude Code)\\n');
 } else if (args.includes('stream-json')) {
@@ -74,14 +75,14 @@ if (args.includes('status')) {
     });
     keep('user', message.message.content);
     if (readAccount().limited) {
-      record('limited', { sessionId });
+      record('limited', { sessionId, text: JSON.stringify(message.message.content) });
       const text = "You've hit your session limit · resets 3pm";
       send({ type: 'rate_limit_event', ...base, rate_limit_info: { status: 'rejected', resetsAt: Math.ceil(readAccount().resetAt / 1000), rateLimitType: 'five_hour' } });
       say(text, { error: 'rate_limit' });
       send({ ...result, subtype: 'success', is_error: true, api_error_status: 429, result: text });
       return;
     }
-    record('answered', { sessionId });
+    record('answered', { sessionId, text: JSON.stringify(message.message.content) });
     keep('assistant', [{ type: 'text', text: 'ok' }]);
     say('ok');
     send({ ...result, subtype: 'success', is_error: false, result: 'ok' });
@@ -91,7 +92,7 @@ if (args.includes('status')) {
 
 const options = { timeout: 300_000, skip: process.platform === 'win32' ? 'the stand-in engine is a POSIX executable script' : false } as const;
 type View = { config: { strategy: string; members: { key: string; limit: number }[] } };
-type Turn = { kind: string; host: number | string; resume?: string | null; sessionId?: string; text?: string; allowFast?: boolean };
+type Turn = { kind: string; host: number | string; resume?: string | null; sessionId?: string; text?: string; home?: string; allowFast?: boolean };
 
 async function openProfile(context: TestContext, account: { mode: 'local' | 'cloud'; owner: string; env?: NodeJS.ProcessEnv }) {
   const t = lifoCleanup(context);
@@ -111,9 +112,9 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
   fs.mkdirSync(ownerScopedUserDataPath(), { recursive: true, mode: 0o700 });
   fs.writeFileSync(ownerScopedUserDataPath('model-disable-prefs.json'), JSON.stringify({ disabledProviders: { xd: true } }));
   const home = path.join(profile, 'home', '.claude');
-  const setLimited = (limited: boolean, resetAt = Date.now() + 3 * 3_600_000) => {
-    fs.mkdirSync(home, { recursive: true });
-    const file = path.join(home, 'stand-in-account.json');
+  const setLimited = (limited: boolean, resetAt = Date.now() + 3 * 3_600_000, account = home) => {
+    fs.mkdirSync(account, { recursive: true });
+    const file = path.join(account, 'stand-in-account.json');
     fs.writeFileSync(file + '.tmp', JSON.stringify({ limited, resetAt }));
     fs.renameSync(file + '.tmp', file);
   };
@@ -173,13 +174,17 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
       },
     };
   };
-  const startTask = async (host: Awaited<ReturnType<typeof start>>) => {
+  const createTask = async (host: Awaited<ReturnType<typeof start>>) => {
     const task = randomUUID();
     await host.call('maker:create-session', {
       id: task, agentKind: 'claude-code', model: MODEL, workingDir: project, providerId: GROUP, permissionMode: 'default', deferRuntimeStart: true,
     });
     await host.say(task, 'first message');
     await host.waitUntil(() => turns().length === 1);
+    return task;
+  };
+  const startTask = async (host: Awaited<ReturnType<typeof start>>) => {
+    const task = await createTask(host);
     assert.deepEqual(await host.group({ action: 'session-group', sessionId: task }), { groupDeviceId: null, providerId: GROUP });
     return task;
   };
@@ -195,7 +200,14 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
       db.close();
     }
   };
-  return { start, startTask, setLimited, setOffline, turns, fastTold, userRows };
+  const addAccount = async () => {
+    const id = `cindy-${accountOwnerPrefix()}-22222222-2222-4222-8222-222222222222`;
+    const directory = path.join(path.dirname(home), path.basename(accountDirectory('anthropic', id)));
+    setLimited(false, undefined, directory);
+    await updatePool('anthropic', pool => ({ ...pool, accounts: ['default', id].map(account => ({ id: account, paused: false, limit: 4, weight: 1 })) }));
+    return { id, directory };
+  };
+  return { start, startTask, createTask, setLimited, setOffline, addAccount, home, turns, fastTold, userRows };
 }
 
 const save = (members: object[], strategy = 'order') => ({ action: 'save', providerId: GROUP, config: { strategy, autoSwitch: true, members } });
@@ -267,6 +279,34 @@ test('the real Host moves a grouped task to the other computer at the usage limi
   await after.stop();
   assert.deepEqual(userRows(task), ['first message', 'second message', { continuedOn: 'Mini', cause: 'usage-limit' }, 'third message']);
 });
+
+for (const grouped of [false, true]) {
+  test(`the real Host carries ${grouped ? 'a grouped' : 'an ordinary'} task on with another account at the usage limit, sends nothing twice and keeps that account after a restart`, options, async context => {
+    const { start, startTask, createTask, setLimited, addAccount, home, turns, userRows } = await openProfile(context, { mode: 'local', owner: LOCAL_OWNER });
+    const other = await addAccount();
+
+    const before = await start();
+    if (grouped) await before.group(save([LOCAL]));
+    const task = await (grouped ? startTask : createTask)(before);
+    assert.equal(turns()[0]!.home, home);
+    setLimited(true);
+    await before.say(task, 'second message');
+    await before.waitUntil(() => turns().length === 3);
+    assert.deepEqual(turns().map(turn => [turn.kind, turn.home]), [['answered', home], ['limited', home], ['answered', other.directory]]);
+    assert.match(turns()[2]!.text!, /first message/);
+    assert.match(turns()[2]!.text!, /second message/);
+    const conversation = turns()[2]!.sessionId;
+    await before.stop();
+
+    const after = await start();
+    setLimited(false);
+    await after.say(task, 'third message');
+    await after.waitUntil(() => turns().length === 4);
+    assert.deepEqual(turns().slice(3).map(turn => [turn.kind, turn.host, turn.home, turn.resume]), [['answered', after.pid, other.directory, conversation]]);
+    await after.stop();
+    assert.deepEqual(userRows(task), ['first message', 'second message', { continuedOn: undefined, cause: undefined }, 'third message']);
+  });
+}
 
 test('without Codex the real Host turns Fast off in a running task, and after a restart sends an offline computer the missed change by itself', options, async context => {
   const { start, startTask, setOffline, turns, fastTold } = await openProfile(context, {

@@ -17,10 +17,12 @@ import type { ClaudeSubscriptionUsageSnapshot } from '../../../../desktop/src/sh
 import { isProviderShareAgentDeviceId } from '../../../../desktop/src/shared/providerShare.js';
 import { DEFAULT_ACCOUNT_USAGE_SCOPE } from '../../../../desktop/src/shared/subscriptionAccounts.js';
 import type { XaiSubscriptionUsageSnapshot } from '../../../../desktop/src/shared/xaiSubscriptionUsage.js';
+import type { HostSubscriptionAccounts } from '../../agent/subscriptionAccountsCore.js';
 import type { HostUsageService } from '../../agent/usage-service.js';
 
 export const HOST_USAGE_RESET_NOTES = {
   order: '重置时间的取法与桌面共用 resolveSessionUsageReset：先认服务返回的时间，再读这个账号当前的用量窗口。读不到就返回 null，不猜时间，任务照常显示错误。',
+  account: '任务绑定了某个订阅账号时，读那个账号自己的用量；没有绑定才读供应商级的用量。',
   remote: '在别的电脑上跑的任务读那台电脑的用量。别人分享来的电脑不能读，只认错误里带的时间。',
   owner: '每次远程读取发出前复核账号没有变。',
 } as const;
@@ -30,6 +32,7 @@ type Reply = { ok: boolean; result?: unknown };
 
 export interface HostUsageResetSources {
   usage(): UsageReads | null;
+  taskUsage?: HostSubscriptionAccounts['readTaskUsage'];
   deviceLink(): { invokeRemoteAgent(deviceId: string, channel: string, args: unknown[], options: { beforeDispatch(): void }): Promise<Reply> } | null;
   log: { info(message: string, meta?: Record<string, unknown>): void };
   now?(): number;
@@ -88,7 +91,13 @@ export function createHostUsageReset(sources: HostUsageResetSources) {
       scopeKey: activeOwnerScopeKey,
       localFamilyOf: subscriptionFamily,
       readRemoteProviders: deviceId => readDeviceProviderViews(invokeRemote, deviceId),
-      async readLocalLimit({ agentKind, providerId, modelId }, family) {
+      async readLocalLimit({ agentKind, providerId, modelId, sdkSessionId }, family) {
+        if (family !== 'xai') {
+          const own = await sources.taskUsage?.(family === 'claude' ? 'anthropic' : 'openai', { sessionId, nativeSessionId: sdkSessionId });
+          if (own === null) return null;
+          if (own) return family === 'claude' ? claudeLimit(own.claudeUsage ?? null, modelId, now())
+            : hostCodexUsageLimit(own.codexUsage ? { ...own.codexUsage, nativeAccountPool: true } as unknown as CodexAccountUsagePayload : null, agentKind, modelId, now());
+        }
         const usage = sources.usage();
         if (!usage) return null;
         const id = providerId ?? undefined;

@@ -3,6 +3,7 @@ import { apiKeyMemberForConnection, apiKeyPoolMember, legacyApiKeyPoolBinding } 
 import { providerAccounts, resolveSubscriptionPoolProvider } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
 import { readAccountBinding, readPool } from '../../../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionAccountLease } from '../../../../../desktop/src/main/subscription-accounts/runtime.js';
+import { assertTaskApiKeyKept } from '../../removedApiKeyCore.js';
 
 type Account = Pick<SubscriptionAccountLease, 'accountId' | 'apiConnectionId' | 'assertDispatchable' |
   'release' | 'verifyLinkedLogin' | 'running' | 'observeFailure' | 'observeSuccess' | 'bind'>;
@@ -40,6 +41,7 @@ export async function reserveMixedAccount(input: MixedPoolRequest, acquire: Acqu
   const { sessionId, providerId, nativeId, agent, remote, resuming, exclude, model, reservePercent } = input;
   const task = 'task:' + sessionId, native = nativeId && 'native:' + nativeId;
   const keys = native ? [task, native] : [task];
+  assertTaskApiKeyKept(keys, providerId);
   const bound = () => keys.map(key => readAccountBinding(key, 'openai')?.accountId);
   const previous = bound();
   const legacy = legacyApiKeyPoolBinding(sessionId, providerId);

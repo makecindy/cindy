@@ -151,6 +151,7 @@ const week = (used: number) => ({ updatedAt: Date.now(), fiveHour: null, sevenDa
   scoped: [], rateLimitStatus: 'allowed', representativeClaim: null });
 
 interface Sources {
+  accountSwitch?: ProviderExecutionSources['accountSwitch'];
   execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean; lease?: boolean; shares?: boolean;
   shareExecutor?: 'none' | 'reachable' | 'real';
   routeReady?: false | ((target: ProviderGroupShareTarget, sessionId: string, executorDeviceId: string | null) => boolean);
@@ -357,6 +358,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
         executor: () => sources.shareExecutor === 'reachable' ? fake : null,
       }),
     } : {}),
+    ...(sources.accountSwitch ? { accountSwitch: sources.accountSwitch } : {}),
     ...(sources.lease === false ? {} : {
       recoveryLease: {
         leaseRecovery: (sessionId, token) => sessionId === id && token === 7 && state.recovery.current && state.recovery.candidate ? state.recovery.lease : null,
@@ -1630,6 +1632,129 @@ test('only a switchable failure on a bound group with another member and a recov
     assert.deepEqual([run.calls, g.state.relocations, g.state.recovery.armed, await g.where()], [expected, [], [], ON_MINI], name);
   }
 });
+
+const OVERLOAD = providerGroupFailureSignals({ message: 'API Error: 529 Overloaded', isTerminal: true, sdkError: 'overloaded_error' });
+const AUTH = providerGroupFailureSignals({ message: 'Failed to authenticate', isTerminal: true, sdkError: 'authentication_failed' });
+
+async function accountTask(t: TestContext, grouped: 'no group' | 'this computer' | 'accounts only', options: { autoSwitch?: boolean; others?: boolean } = {}) {
+  const accounts = { limited: 'first' as string | null, many: true, reads: 0, onRead: async () => {} };
+  const f = await fixture(t, false, false, { accountSwitch: {
+    multiAccountTurn: () => accounts.many,
+    async read() { accounts.reads++; await accounts.onRead(); return accounts.limited; },
+  } });
+  if (grouped !== 'no group') {
+    await f.storage.groups.writeProviderGroup('anthropic', { members: options.others ? [LOCAL, MINI] : [LOCAL], autoSwitch: options.autoSwitch !== false,
+      ...(grouped === 'accounts only' ? { localAccountIds: ['default', 'extra'] } : {}) } as never);
+    await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  } else assert.equal(f.binding(), null);
+  const fail = async (signals = LIMIT, hooks = hooked()) => {
+    f.state.recovery.candidate = true;
+    await f.core.onTurnError(f.id, signals, 7, hooks.hooks);
+    return hooks;
+  };
+  return { ...f, accounts, fail };
+}
+
+for (const grouped of ['no group', 'this computer', 'accounts only'] as const) {
+  for (const [cause, signals] of [['usage limit', LIMIT], ['login failure', AUTH]] as const) {
+    test(`a turn stopped by a ${cause} goes on once with another account on the same computer (${grouped})`, async t => {
+      const f = await accountTask(t, grouped, { others: grouped === 'this computer' });
+      const before = f.binding();
+      assert.equal(f.core.mayHandleTurnError(f.id, signals), true);
+
+      const run = await f.fail(signals);
+
+      assert.deepEqual([run.calls, run.ends(), f.state.relocations, f.binding()], [['continuing', 'resumed'], 1, [], before]);
+      assert.deepEqual([continued(f.state.recovery.armed), f.state.recovery.sent.length, f.state.recovery.cancelled], [1, 1, []]);
+      assert.deepEqual(Object.keys(f.state.recovery.sent[0]!.info).filter(key => key.startsWith('agent')), []);
+      assert.equal(f.core.runtime.router.coolingUntil('anthropic', 'local', 'claude-fable-5-2'), null);
+    });
+  }
+}
+
+test('each account is tried once: when the last one is limited too, the task waits for the reset instead of going round again', async t => {
+  const f = await accountTask(t, 'no group');
+  await f.fail();
+  f.accounts.limited = 'second';
+  await f.fail();
+  assert.equal(f.state.recovery.sent.length, 2);
+
+  f.accounts.limited = 'first';
+  const last = await f.fail(LIMIT, hooked({ accountsExhausted: true }));
+
+  assert.deepEqual([last.calls, last.ends(), f.state.recovery.sent.length], [['accountsExhausted 7 accepted'], 1, 2]);
+});
+
+test('with no other account able to answer, a usage limit waits for the reset, and an overload or a login failure is reported as before', async t => {
+  for (const [signals, expected] of [
+    [LIMIT, ['accountsExhausted 7', 'beforeFallback', 'fallback 7']], [OVERLOAD, DECLINED], [AUTH, ['beforeFallback', 'fallback 7']],
+  ] as const) {
+    const f = await accountTask(t, 'no group');
+    f.accounts.limited = null;
+    const run = await f.fail(signals);
+    assert.deepEqual([run.calls, run.ends(), f.state.recovery.sent, continued(f.state.recovery.armed)], [expected, 1, [], 0]);
+  }
+});
+
+test('a task on its only account, a dropped connection, and a group with automatic switching off never change accounts', async t => {
+  const single = await accountTask(t, 'no group');
+  single.accounts.many = false;
+  const dropped = await accountTask(t, 'no group');
+  const off = await accountTask(t, 'accounts only', { autoSwitch: false });
+  for (const [f, signals] of [[single, LIMIT], [dropped, LOST], [off, LIMIT]] as const) {
+    assert.equal(f.core.mayHandleTurnError(f.id, signals), false);
+    const run = await f.fail(signals);
+    assert.deepEqual([run.calls, f.accounts.reads, f.state.recovery.sent], [DECLINED, 0, []]);
+  }
+});
+
+for (const lost of ['the recovery lease', 'an account switch', 'a profile hold', 'a hold generation', 'the execution core closing', 'a newly joined group'] as const) {
+  test(`a turn that loses ${lost} while its accounts are being read sends nothing and ends once`, async t => {
+    const f = await accountTask(t, 'no group');
+    let closing: Promise<void> | undefined;
+    f.accounts.onRead = async () => {
+      if (lost === 'the recovery lease') f.state.recovery.current = false;
+      if (lost === 'an account switch') configureHostOwner({ userDataDir: host.profile, ownerId: 'next-' + f.id, mode: 'cloud' });
+      if (lost === 'a profile hold') f.state.held = true;
+      if (lost === 'a hold generation') f.state.generation++;
+      if (lost === 'the execution core closing') closing = f.core.close();
+      if (lost === 'a newly joined group') await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+    };
+    const run = await f.fail();
+    await closing;
+    assert.deepEqual([f.accounts.reads, run.ends(), f.state.recovery.sent, continued(f.state.recovery.armed)], [1, 1, [], 0]);
+  });
+}
+
+test('a new task whose first account is refused for quota tries this computer\'s other accounts before another computer', async t => {
+  const f = await accountTask(t, 'this computer', { others: true });
+  const attempts: string[] = [];
+  const answer = await f.core.execute(f.turn, async (route, beforeSend) => {
+    attempts.push(route.memberKey!);
+    if (attempts.length === 2) f.accounts.limited = null;
+    if (attempts.length < 3) return limited;
+    beforeSend();
+    return accepted('answered');
+  });
+  assert.deepEqual([answer, attempts], ['answered', ['local', 'local', MINI_KEY]]);
+});
+
+for (const crossed of [false, true]) {
+  test(`a grouped message refused for quota ${crossed ? 'after it was handed over is not sent again' : 'before it was handed over goes once to another account on the same computer'}`, async t => {
+    const f = await accountTask(t, 'this computer', { others: true });
+    const attempts: string[] = [], sent: string[] = [];
+    const running = f.core.execute({ ...f.turn, phase: 'continue', row: await f.row() }, async (route, beforeSend) => {
+      attempts.push(route.memberKey!);
+      if (attempts.length === 1 && !crossed) return limited;
+      beforeSend();
+      sent.push(route.memberKey!);
+      return crossed ? limited : accepted('answered');
+    });
+    if (crossed) await assert.rejects(running, error => error === limited.error);
+    else assert.equal(await running, 'answered');
+    assert.deepEqual([attempts, sent, f.state.relocations], [crossed ? ['local'] : ['local', 'local'], ['local'], []]);
+  });
+}
 
 test('a dropped computer is waited for with reconnect progress: one that returns keeps the task, one that stays away hands it to another member', async t => {
   const f = await continuing(t);

@@ -703,13 +703,15 @@ async function readPoolMemberUsageEntries(
   kind: SubscriptionProvider,
   members: NonNullable<ReturnType<typeof readPool>>['accounts'],
 ) {
+  const accounts = activeHostSubscriptionAccounts();
   return Promise.all(members.map(async (account) => {
-    const stored = await readStoredUsageRecord(kind, account.id);
-    const claudeUsage = kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
+    const [stored, info] = await Promise.all([readStoredUsageRecord(kind, account.id), accounts?.read(kind, account.id)]);
+    const live = info && !info.unavailable ? info : undefined;
+    const claudeUsage = live?.usage?.claudeUsage ?? (kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
       ? stored as ClaudeSubscriptionUsageSnapshot
-      : null;
-    const codexUsage = kind === 'openai' ? providerGroupCodexUsageSnapshot(stored) : null;
-    const authenticated = account.id === 'default'
+      : null);
+    const codexUsage = live?.usage?.codexUsage ?? (kind === 'openai' ? providerGroupCodexUsageSnapshot(stored) : null);
+    const authenticated = live ? live.authenticated : account.id === 'default'
       ? isNativeProviderAuthBound(kind, { repair: false })
       : Boolean(account.linkedLogin || account.lastConfirmedIdentity || claudeUsage || codexUsage);
     return { account, authenticated, claudeUsage, codexUsage };
@@ -815,12 +817,11 @@ export async function readDefaultSubscriptionPoolUsage(
   };
 
   if (ref.kind === 'anthropic') {
-    const withUsage = eligible.filter(entry => entry.claudeUsage !== null);
-    if (withUsage.length === 0) return null;
     const base = pickBest(entry =>
       providerGroupMemberUsageState({ claudeUsage: entry.claudeUsage }, undefined, now, 'claude-code'),
     );
-    const baseUsage = base?.claudeUsage ?? withUsage[0].claudeUsage!;
+    if (!base?.claudeUsage) return null;
+    const baseUsage = base.claudeUsage;
     const models = new Set(
       eligible.flatMap(entry => entry.claudeUsage?.scoped?.map(w => w.modelId ?? w.modelDisplayName) ?? []),
     );

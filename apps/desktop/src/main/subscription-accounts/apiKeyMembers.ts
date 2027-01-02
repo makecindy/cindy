@@ -79,6 +79,9 @@ function keyAccountId(connectionId: string): string {
   return `cindy-${hash.slice(0, 12)}-${hash.slice(12, 48)}`;
 }
 
+export const isRemovedApiKeyAccount = (id: string): boolean => /^cindy-[a-f0-9]{12}-[a-f0-9]{36}$/.test(id)
+  && !Object.values(store.readStrict().members).some(member => member.id === id);
+
 function read(): MembershipFile {
   store.invalidateIfChanged();
   return store.read();
@@ -136,10 +139,11 @@ export function legacyApiKeyPoolBinding(sessionId: string | undefined, source: s
     return apiKeyMemberForConnection(binding.connectionId)?.id;
 }
 
-export function legacyApiKeyPoolBindingRemoved(sessionId: string, source: string): boolean {
-  const saved = read().legacyBindings;
+export function legacyApiKeyPoolBindingRemoved(sessionId: string, source?: string): boolean {
+  const { legacyBindings: saved, members } = store.readStrict();
   const binding = saved && Object.hasOwn(saved, sessionId) ? saved[sessionId] : undefined;
-  return !!binding && [binding.source, binding.connectionId].includes(source) && !apiKeyMemberForConnection(binding.connectionId);
+  return !!binding && (source === undefined || [binding.source, binding.connectionId].includes(source))
+    && !Object.hasOwn(members, binding.connectionId);
 }
 
 export async function clearLegacyApiKeyPoolBinding(

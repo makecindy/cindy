@@ -40,7 +40,7 @@ export interface ProviderGroupContinuityTurn {
 }
 
 export type ProviderGroupTargetMove<T> = { moved: true; value: T } | { moved: false; error: unknown };
-export type ProviderGroupSwitch<T> = { moved: true; value: T; from: string | undefined; to: string } | { moved: false; failed: boolean; exhausted?: true };
+export type ProviderGroupSwitch<T> = { moved: true; value: T; from: string | undefined; to: string } | { moved: false; failed: boolean; exhausted?: true; stayed?: true };
 export type ProviderGroupAttempt = (attempt: number) => void;
 
 const pause: ProviderGroupSleep = (ms, signal) => delay(ms, undefined, { signal }).catch(() => undefined);
@@ -148,14 +148,15 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
     }
 
     async function switchAway<T>(from: string, move: (member: ProviderGroupMember) => Promise<ProviderGroupTargetMove<T>>,
-      onWait?: ProviderGroupAttempt): Promise<ProviderGroupSwitch<T>> {
-      router.markTried(sessionId, from);
+      onWait?: ProviderGroupAttempt, otherAccount = false): Promise<ProviderGroupSwitch<T>> {
+      if (!otherAccount) router.markTried(sessionId, from);
       const waiting: ProviderGroupMember[] = [];
       const retrying = new Set<string>();
       let failed = false;
       for (;;) {
         settle();
-        const exclude = new Set([...router.triedThisTurn(sessionId), from]);
+        const exclude = new Set(router.triedThisTurn(sessionId));
+        if (!otherAccount) exclude.add(from);
         for (const key of retrying) exclude.delete(key);
         for (const key of turn.unreachable?.() ?? []) exclude.add(key);
         const pick = await router.pick({
@@ -177,6 +178,10 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
           return pick.kind === 'member' ? { moved: false, failed } : { moved: false, failed, exhausted: true };
         }
         const member = pick.member;
+        if (member.key === from) {
+          router.releaseReservation?.(sessionId);
+          return { moved: false, failed, stayed: true };
+        }
         const result = await move(member);
         if (result.moved) {
           const left = pick.resolved.find(r => r.member.key === from);

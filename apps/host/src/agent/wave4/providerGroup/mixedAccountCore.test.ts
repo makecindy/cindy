@@ -8,6 +8,7 @@ import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../../.
 import { writeSubscriptionAccountCooling } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
 import { PROVIDER_GROUP_SUPERSEDED_ERROR } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { detachRemovedProviders } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
 import { defaultPool, readAccountBinding, updatePool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
@@ -22,9 +23,9 @@ const FULL = /SUBSCRIPTION_ACCOUNTS_FULL/;
 const NONE = /: No subscription account is available$/;
 const accountId = () => `cindy-0123456789ab-${randomUUID()}`;
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
-const limitedUsage = () => {
+const limitedUsage = (usedPercent = 100) => {
   const now = Date.now();
-  const window = (minutes: number, ms: number) => ({ usedPercent: 100, windowMinutes: minutes, resetsAt: (now + ms) / 1000 });
+  const window = (minutes: number, ms: number) => ({ usedPercent, windowMinutes: minutes, resetsAt: (now + ms) / 1000 });
   return { codexUsage: { appServerBuckets: { codex: { updatedAt: now, limitId: null, limitName: null,
     primary: window(300, 2 * 3_600_000), secondary: window(10_080, 3 * 86_400_000) } }, webSnapshot: null } } as MixedSubscriptionFacts['usage'];
 };
@@ -249,6 +250,82 @@ test('a fresh turn moves off an excluded, paused or exhausted bound account and 
   stay!.release();
   await assert.rejects(f.reserve('t1', { exclude: new Set([b!.id]) }), NONE);
   assert.equal(f.bound('t1'), b!.id);
+});
+
+for (const usage of [limitedUsage(95), undefined]) {
+  test(`a ChatGPT account that ${usage ? 'is down to the kept-back quota' : 'cannot show its quota'} gives way to another ChatGPT account, never to a paid API key`, async t => {
+    const f = await fixture(t, [{}, {}], [{ connectionId: 'work-key' }]);
+    const [a, b] = f.rows;
+    const send = (extra: Partial<MixedPoolRequest> = {}) => f.reserve('t1', { reservePercent: 10, ...extra });
+    const held = /MODEL_SELECTION_UNAVAILABLE.*(belowReserve|quotaUnreadable)/;
+    f.facts.set(a!.id, signedIn('alice', { usage }));
+    f.facts.set(b!.id, signedIn('bob', { usage: limitedUsage(95) }));
+    await writeAccountBindings(['task:t1'], 'openai', a!.id);
+
+    await assert.rejects(send(), held);
+    await assert.rejects(send({ resuming: true }), held);
+    assert.equal(f.bound('t1'), a!.id);
+    f.facts.set(b!.id, signedIn('bob', { usage: limitedUsage(50) }));
+    await assert.rejects(send({ resuming: true }), held);
+    const moved = await send();
+    assert.deepEqual([moved?.accountId, f.bound('t1')], [b!.id, b!.id]);
+    moved!.release();
+  });
+}
+
+for (const recorded of ['with its account', 'by an older version'] as const) {
+  test(`a task whose API key was deleted is refused while the connection still has another key and a subscription, until another account is chosen (recorded ${recorded})`, async t => {
+    const f = await fixture(t, [{ id: 'default' }], [{ connectionId: 'key-1' }, { connectionId: 'key-2' }]);
+    const [main] = f.rows, [lost, kept] = f.keys;
+    f.facts.set(main!.id, signedIn('alice'));
+    if (recorded === 'with its account') await writeAccountBindings(['task:t1', 'native:n1'], 'openai', lost!.id);
+    else await saveApiKeyPoolMembers('openai', [{ connectionId: 'key-1' }, { connectionId: 'key-2' }], () => {}, undefined,
+      { t1: { source: 'openai', connectionId: 'key-1' } });
+    await detachRemovedProviders(id => id === 'key-1', () => {});
+    const before = f.bound('t1');
+    const restarted = createMixedAccountAllocator(f.ports);
+    t.after(() => restarted.close());
+    const start = (allocator: typeof restarted, extra: Partial<MixedPoolRequest>) => reserveMixedAccount({ sessionId: 't1', providerId: 'openai',
+      model: MODEL, nativeId: null, agent: 'codex', remote: false, resuming: false, exclude: new Set(), ...extra }, allocator.acquire, f.check);
+
+    for (const allocator of [f.allocator, restarted]) for (const extra of [{}, { nativeId: 'n1' }, { nativeId: 'n1', resuming: true }])
+      await assert.rejects(start(allocator, extra), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    assert.equal(await f.allocator.canSwitchAccount('openai', 't1', MODEL, f.check), false);
+    assert.equal(f.bound('t1'), before);
+
+    await writeAccountBindings(['task:t1', 'native:n1'], 'openai', kept!.id);
+    const chosen = await start(f.allocator, { nativeId: 'n1', resuming: true });
+    assert.equal(chosen?.accountId, kept!.id);
+    chosen!.release();
+  });
+}
+
+test('a paused API key still gives way to another account of the connection', async t => {
+  const f = await fixture(t, [], [{ connectionId: 'key-1', paused: true }, { connectionId: 'key-2' }]);
+  const [paused, open] = f.keys;
+  await writeAccountBindings(['task:t1'], 'openai', paused!.id);
+  const moved = await f.reserve('t1');
+  assert.deepEqual([moved?.accountId, f.bound('t1')], [open!.id, open!.id]);
+  moved!.release();
+});
+
+test('while the list of API keys cannot be read, tasks are asked to try again, and go on with their key once it can', async t => {
+  const f = await fixture(t, [{ id: 'default' }], [{ connectionId: 'key-1' }, { connectionId: 'key-2' }]);
+  const [main] = f.rows, [key] = f.keys;
+  f.facts.set(main!.id, signedIn('alice'));
+  await writeAccountBindings(['task:t1'], 'openai', key!.id);
+  const file = ownerScopedUserDataPath('subscription-api-key-members.json');
+  const saved = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, saved.slice(0, -2));
+
+  for (const task of ['t1', 'unrecorded']) for (const resuming of [false, true])
+    await assert.rejects(f.reserve(task, { resuming }), /MODEL_CATALOG_UNCONFIRMED.*Try again/);
+  assert.deepEqual([f.bound('t1'), f.bound('unrecorded')], [key!.id, undefined]);
+
+  fs.writeFileSync(file, saved);
+  const again = await f.reserve('t1', { resuming: true });
+  assert.equal(again?.accountId, key!.id);
+  again!.release();
 });
 
 test('an account removed or re-keyed while selection or binding is pending, or a failing load listener, never leaves a binding or a held slot', async t => {
@@ -528,4 +605,59 @@ test('a closed allocator or a changed owner refuses before reading any account',
   await assert.rejects(reserveMixedAccount({ sessionId: 't2', providerId: 'openai', model: MODEL, nativeId: null, agent: 'codex',
     remote: false, resuming: false, exclude: new Set() }, next.acquire, f.check), /UNSUPPORTED_CAPABILITY/);
   assert.equal(f.state.reads, reads);
+});
+
+test('an account taken for a task that is about to start keeps its place until that start takes it over or thirty seconds pass', async t => {
+  const f = await fixture(t, [{ limit: 1, limitSet: true }, { limit: 1, limitSet: true }]);
+  const [first, second] = f.rows;
+  let at = Date.now();
+  f.ports.now = () => at;
+  f.facts.set(first!.id, signedIn('alice'));
+  f.facts.set(second!.id, signedIn('bob'));
+  const take = (task: string) => f.allocator.acquire('openai', MODEL, [`task:${task}`], false, {
+    includeApiKeys: true, remote: false, ownComputer: false, agent: 'codex', resuming: false, exclude: new Set(),
+  }, f.check);
+
+  const chosen = await take('t1');
+  assert.throws(() => chosen.reserveForTask('t1'), /Cannot transfer/);
+  await writeAccountBindings(['task:t1'], 'openai', first!.id);
+  chosen.reserveForTask('t1');
+  chosen.release();
+  assert.equal(f.allocator.load(first!.id), 1);
+  assert.equal((await take('t2')).accountId, second!.id);
+
+  const started = await take('t1');
+  assert.deepEqual([started.accountId, f.allocator.load(first!.id)], [first!.id, 1]);
+  started.release();
+  assert.equal(f.allocator.load(first!.id), 0);
+
+  const again = await take('t1');
+  again.reserveForTask('t1');
+  again.release();
+  at += 29_999;
+  assert.equal(f.allocator.load(first!.id), 1);
+  at += 1;
+  assert.equal(f.allocator.load(first!.id), 0);
+});
+
+test('an account is given up only for a reason of its own, and only while the connection has another account signed in as someone else', async t => {
+  const f = await fixture(t, [{}, {}]);
+  const [first, second] = f.rows;
+  f.ports.knownSubscription = id => f.facts.get(id) as MixedSubscriptionFacts ?? null;
+  const reason = () => f.allocator.readSwitchReason(first!.id, MODEL, 'codex');
+  f.facts.set(second!.id, signedIn('bob'));
+
+  for (const [facts, expected] of [
+    [signedIn('alice'), null], [signedIn('alice', { usage: limitedUsage() }), 'plan-exhausted'], [{ authenticated: false }, 'unusable'],
+    [{ authenticated: false, unavailable: true }, null], [signedIn('alice', { models: ['another-model'] }), 'unusable'],
+  ] as const) {
+    f.facts.set(first!.id, facts as MixedSubscriptionFacts);
+    assert.equal(reason(), expected, JSON.stringify(facts));
+  }
+
+  f.facts.set(first!.id, signedIn('bob', { usage: limitedUsage() }));
+  assert.equal(reason(), null, 'both rows are the same person');
+  f.facts.set(first!.id, signedIn('alice', { usage: limitedUsage() }));
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(row => row.id === second!.id ? { ...row, paused: true } : row) }));
+  assert.equal(reason(), null, 'the other account is paused');
 });

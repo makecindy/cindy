@@ -124,6 +124,7 @@ export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringS
   shareExecution?(): HostProviderGroupShareExecutionPort | null;
   readonly executionGate?: ProviderGroupExecutionGate;
   readonly recoveryLease?: ProviderExecutionSources['recoveryLease'];
+  readonly accountSwitch?: ProviderExecutionSources['accountSwitch'];
 }
 
 type AccountInjected = Pick<HostProviderGroupOwnerSources, 'pool' | 'accountFacts' | 'executionPrerequisites' | 'accounts'>;
@@ -142,7 +143,7 @@ export function hostProviderGroupOwnerAccountSources<T extends AccountInjected>(
 }
 
 export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupStore, 'execution'>,
-  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution' | 'recoveryLease'>, pool: HostPoolSchedulingSources | null,
+  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution' | 'recoveryLease' | 'accountSwitch'>, pool: HostPoolSchedulingSources | null,
 ): () => ProviderExecutionSources | undefined {
   const current = createHostProviderGroupDeviceAuthorization({ deviceLink: () => sources.deviceLink() });
   const assertDeviceAuthorized: ProviderExecutionSources['assertDeviceAuthorized'] = (peer, channel, sessionId, source) => {
@@ -156,7 +157,8 @@ export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupSto
     : prerequisites.shareHandoff;
   return () => (providerGroupExecutionOpen(sources.executionGate)
     ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}),
-      ...(sources.recoveryLease ? { recoveryLease: sources.recoveryLease } : {}), deviceAuthorization: () => assertDeviceAuthorized },
+      ...(sources.recoveryLease ? { recoveryLease: sources.recoveryLease } : {}),
+      ...(sources.accountSwitch ? { accountSwitch: sources.accountSwitch } : {}), deviceAuthorization: () => assertDeviceAuthorized },
       sessionId => sources.isMakerTurnRunning(sessionId), pool?.readBoundSubscriptionBelowReserve)
     : undefined);
 }

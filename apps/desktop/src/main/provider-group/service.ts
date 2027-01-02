@@ -51,6 +51,7 @@ import {
   PROVIDER_GROUP_TURN_WINDOW_MS,
   type ProviderGroupRouter,
 } from './router.js';
+import { createAccountSwitchRounds } from './accountSwitchRoundsCore.js';
 import {
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   ProviderGroupMemberBlockedError,
@@ -396,7 +397,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
   }
   const rebalanceBackoff = new Map<string, number>();
-  const accountSwitches = new Map<string, { at: number; accounts: Set<string> }>();
+  const accountSwitches = createAccountSwitchRounds(() => deps.now());
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
@@ -600,26 +601,12 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
   function resetRound(sessionId: string): void {
     router.resetTurn(sessionId);
     reconnects.delete(sessionId);
-    accountSwitches.delete(sessionId);
+    accountSwitches.reset(sessionId);
   }
 
   async function readAccountSwitch(sessionId: string, orphanOnly = false): Promise<string | null> {
     if (!deps.readAccountSwitch) return null;
-    const probe = orphanOnly ? deps.readAccountSwitch(sessionId, true) : deps.readAccountSwitch(sessionId);
-    const token = await withTimeout(probe.catch(() => null), PROVIDER_GROUP_ADOPT_TIMEOUT_MS);
-    if (!token) return null;
-    const now = deps.now();
-    for (const [id, round] of accountSwitches) {
-      if (now - round.at > PROVIDER_GROUP_TURN_WINDOW_MS) accountSwitches.delete(id);
-    }
-    return accountSwitches.get(sessionId)?.accounts.has(token) ? null : token;
-  }
-
-  function noteAccountSwitch(sessionId: string, token: string): void {
-    const round = accountSwitches.get(sessionId) ?? { at: deps.now(), accounts: new Set<string>() };
-    round.accounts.add(token);
-    round.at = deps.now();
-    accountSwitches.set(sessionId, round);
+    return accountSwitches.untried(sessionId, orphanOnly ? deps.readAccountSwitch(sessionId, true) : deps.readAccountSwitch(sessionId));
   }
 
   function trackRun(sessionId: string): { run: SwitchRun; done(): void } {
@@ -1269,7 +1256,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             handBack(cause === 'usage-limit');
             return;
           }
-          noteAccountSwitch(sessionId, accountSwitch);
+          accountSwitches.note(sessionId, accountSwitch);
           await continueWithAnotherAccount(sessionId, lease, isCurrent, hooks, localPoolTurn);
         });
         return !declined;
@@ -1669,7 +1656,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         };
       }
       if (accountSwitch !== null && pick.member.key === current.key) {
-        noteAccountSwitch(sessionId, accountSwitch);
+        accountSwitches.note(sessionId, accountSwitch);
         deps.log.info('provider group: continuing with another account on the same computer', {
           sessionId, cause, member: current.key,
         });
@@ -2008,7 +1995,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
       const sameComputerAccountSwitch = accountSwitch !== null && pick.member.key === context.member.key;
       if (sameComputerAccountSwitch) {
-        noteAccountSwitch(context.sessionId, accountSwitch);
+        accountSwitches.note(context.sessionId, accountSwitch);
       }
       const route = source.routeOf(pick.member, context.localProviderId);
       await deps.writeBinding(context.sessionId, bindingFor(source, context.groupProviderId, pick.member.key));

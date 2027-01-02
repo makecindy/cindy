@@ -62,7 +62,7 @@ if (args.includes('login')) {
 const saved = path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json');
 const read = () => fs.existsSync(saved) ? JSON.parse(fs.readFileSync(saved, 'utf8')) : { signedIn: false };
 const account = read();
-const record = kind => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, configDir, resume: args.find(arg => arg.startsWith('--resume='))?.slice('--resume='.length) ?? null }) + '\\n');
+const record = (kind, text) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, configDir, ...(text === undefined ? {} : { text }), resume: args.find(arg => arg.startsWith('--resume='))?.slice('--resume='.length) ?? null }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 if (args.includes('status')) {
   record('status');
@@ -81,13 +81,18 @@ if (args.includes('status')) {
       send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: subtype === 'get_usage'
         ? { subscription_type: 'max', rate_limits: account.rateLimits } : { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [] } } });
     } else if (message.type === 'user') {
-      record('turn');
+      const said = typeof message.message.content === 'string' ? message.message.content : message.message.content.map(block => block.text ?? '').join('');
+      record('turn', said);
       const base = { session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555' };
       send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model: '${MODEL}', permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
-      send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model: '${MODEL}', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
-      if (line.includes('hold the reply')) return;
+      send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model: '${MODEL}', content: [{ type: 'text', text: read().signedIn ? 'ok' : 'Failed to authenticate. API Error: 401 Invalid authentication credentials' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }, ...(read().signedIn ? {} : { error: 'authentication_failed' }) });
+      if (said.trim().endsWith('hold the reply')) return;
       if (line.includes('start a helper')) send({ type: 'system', subtype: 'task_started', ...base, task_id: 'helper', tool_use_id: 'helper-call', description: 'helper', task_type: 'local_agent' });
-      const { signedIn } = read();
+      const { signedIn, stopsAt } = read();
+      if (signedIn && stopsAt) {
+        send({ type: 'result', subtype: 'success', ...base, is_error: true, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: 'You have hit your usage limit · resets ' + stopsAt, stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
+        return;
+      }
       if (signedIn) record('reply');
       send({ type: 'result', subtype: 'success', ...base, is_error: !signedIn, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: signedIn ? 'ok' : 'Failed to authenticate. API Error: 401 Invalid authentication credentials', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
     }
@@ -96,7 +101,7 @@ if (args.includes('status')) {
 }
 `;
 
-interface FakeAccount { signedIn?: boolean; broken?: boolean; usedPercent?: number }
+interface FakeAccount { signedIn?: boolean; broken?: boolean; usedPercent?: number; stopsAt?: string }
 
 async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}, graphExtra: Record<string, unknown> = {}) {
   const t = lifoCleanup(context);
@@ -124,9 +129,9 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   bindNativeProviderAuth('anthropic', { sharedSystem: true });
 
   const directoryOf = (id: string) => id === 'default' ? path.join(home, '.claude') : accountDirectory('anthropic', id);
-  const setAccount = (id: string, { signedIn = true, broken = false, usedPercent = 10 }: FakeAccount = {}) => {
+  const setAccount = (id: string, { signedIn = true, broken = false, usedPercent = 10, stopsAt }: FakeAccount = {}) => {
     fs.mkdirSync(directoryOf(id), { recursive: true });
-    fs.writeFileSync(path.join(directoryOf(id), 'fake-account.json'), JSON.stringify({ signedIn, broken, email: `${id}@example.com`,
+    fs.writeFileSync(path.join(directoryOf(id), 'fake-account.json'), JSON.stringify({ signedIn, broken, stopsAt, email: `${id}@example.com`,
       rateLimits: { five_hour: { utilization: usedPercent, resets_at: new Date(Date.now() + 3_600_000).toISOString() } } }));
   };
   const ids = ['default', SECOND, THIRD];
@@ -235,25 +240,32 @@ for (const [name, account, reason] of [
   ['not readable', { broken: true }, /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/],
   ['out of quota', { usedPercent: 100 }, /SUBSCRIPTION_ACCOUNT_LIMITED/],
 ] as const) {
-  test(`a task whose account is ${name} is refused and no other account is started`, unix, async t => {
+  test(`a conversation kept on an account that is ${name} is refused, while a task without one starts on another account`, unix, async t => {
     const f = await fixture(t, { [SECOND]: account });
-    await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+    await writeAccountBindings(['task:old-task', 'task:new-start'], 'anthropic', SECOND);
+    f.writeHistory(SECOND);
 
-    await assert.rejects(f.runTask('old-task', 'anthropic'), reason);
-
+    await assert.rejects(f.runTask('old-task', 'anthropic', { resumeSessionId: HISTORY }), reason);
     assert.deepEqual(f.launchedAs(), []);
     assert.equal(readAccountBinding('task:old-task', 'anthropic')?.accountId, SECOND);
+
+    await f.runTask('new-start', 'anthropic');
+    assert.deepEqual(f.launchedAs(), [MAIN]);
+    assert.equal(readAccountBinding('task:new-start', 'anthropic')?.accountId, 'default');
   });
 }
 
-test('a task whose account was removed is refused and no other account is started', unix, async t => {
+test('a conversation kept on a removed account is refused, while a task without one starts on another account', unix, async t => {
   const f = await fixture(t);
-  await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+  await writeAccountBindings(['task:old-task', 'task:new-start'], 'anthropic', SECOND);
+  f.writeHistory(SECOND);
   await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== SECOND) }));
 
-  await assert.rejects(f.runTask('old-task', 'anthropic'));
-
+  await assert.rejects(f.runTask('old-task', 'anthropic', { resumeSessionId: HISTORY }));
   assert.deepEqual(f.launchedAs(), []);
+
+  await f.runTask('new-start', 'anthropic');
+  assert.deepEqual(f.launchedAs(), [MAIN]);
 });
 
 test('an old task that names no provider still runs on its own Claude account', unix, async t => {
@@ -273,11 +285,12 @@ for (const [name, accounts, reason] of [
   ['its account is signed out', { [SECOND]: { signedIn: false } }, /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/],
   ['the main account is signed out', { default: { signedIn: false } }, /claude-code not authenticated/],
 ] as const) {
-  test(`an old task that names no provider never starts on the main Claude account when ${name}`, unix, async t => {
+  test(`an old conversation that names no provider never goes on with the main Claude account when ${name}`, unix, async t => {
     const f = await fixture(t, accounts);
     await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+    f.writeHistory(SECOND);
 
-    await assert.rejects(f.runTask('old-task', null), reason);
+    await assert.rejects(f.runTask('old-task', null, { resumeSessionId: HISTORY }), reason);
 
     assert.deepEqual(f.launchedAs(), []);
     assert.equal(readAccountBinding('task:old-task', 'anthropic')?.accountId, SECOND);
@@ -305,7 +318,7 @@ test('the account list shows each account\'s real sign-in and quota', unix, asyn
 });
 
 test('an account moved into the main pool is still found by its earlier provider id', unix, async t => {
-  await fixture(t);
+  await fixture(t, { [SECOND]: { usedPercent: 35 } });
   const earlier = await createSubscriptionProvider('anthropic', SECOND, 'Work', () => 'aaaaaaaa');
   await placeSubscriptionAccount('anthropic', SECOND, 'anthropic');
   await writeStoredAccountUsage('anthropic', SECOND, { source: 'oauth-endpoint', updatedAt: Date.now(),
@@ -350,23 +363,25 @@ for (const next of ['message', 'task'] as const) {
       : { ...account, linkedLogin: { directory: linked, identity: `${SECOND}@example.com` } }) }));
     f.setAccount(SECOND);
     await writeAccountBindings(['task:first', 'task:second'], 'anthropic', SECOND);
+    f.writeHistory(SECOND);
 
     const running = await f.runTask('first', 'anthropic');
     fs.cpSync(path.join(accountDirectory('anthropic', THIRD), 'fake-account.json'), path.join(linked, 'fake-account.json'));
 
     if (next === 'message') await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
-    else await assert.rejects(f.runTask('second', 'anthropic'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    else await assert.rejects(f.runTask('second', 'anthropic', { resumeSessionId: HISTORY }), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
     assert.deepEqual(f.launchedAs(), [SECOND]);
   });
 }
 
-test('a paused account takes no new tasks, and its old ones stop instead of moving', unix, async t => {
+test('a paused account takes no new tasks and never goes on with a conversation it kept', unix, async t => {
   const f = await fixture(t);
   await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+  f.writeHistory(SECOND);
   await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== THIRD })) }));
 
   await f.runTask('new-task', 'anthropic');
-  await assert.rejects(f.runTask('old-task', 'anthropic'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  await assert.rejects(f.runTask('old-task', 'anthropic', { resumeSessionId: HISTORY }), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
 
   assert.deepEqual(f.launchedAs(), [THIRD]);
   assert.equal(readAccountBinding('task:old-task', 'anthropic')?.accountId, SECOND);
@@ -691,7 +706,7 @@ for (const account of ['main', 'extra']) test(`the ${account} account cannot be 
 test('an account signed in again as someone else keeps its task stopped until the right person signs in', unix, async t => {
   const f = await fixture(t, { [SECOND]: { signedIn: false } });
   await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === SECOND
-    ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : account) }));
+    ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : { ...account, paused: true }) }));
   await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
   const signInAgain = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: SECOND, loginKey: 'one' });
 
@@ -758,7 +773,7 @@ for (const open of [false, true]) {
   test(`a task that stopped ${open ? 'during a reply' : 'before it could start'} because its Claude login ended goes on with the same account once that signs in again, and answers once`, unix, async t => {
     const f = await fixture(t);
     await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === SECOND
-      ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : account) }));
+      ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : { ...account, paused: true }) }));
     await writeAccountBindings(['task:task'], 'anthropic', SECOND);
     const chat = await f.chat('task', 'anthropic');
     if (open) assert.equal(await chat.say('first'), null);
@@ -775,6 +790,112 @@ for (const open of [false, true]) {
     assert.ok(f.launchedAs().every(account => account === SECOND), JSON.stringify(f.launchedAs()));
     assert.equal(readAccountBinding('task:task', 'anthropic')?.accountId, SECOND);
     if (!open) assert.deepEqual(await chat.said(), ['question']);
+  });
+}
+
+const paused = (...ids: string[]) => updatePool('anthropic', pool => ({ ...pool,
+  accounts: pool.accounts.map(account => ({ ...account, paused: ids.includes(account.id) })) }));
+const removed = (id: string) => updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== id) }));
+
+async function talking(t: TestContext) {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'anthropic', SECOND);
+  const chat = await f.chat('task', 'anthropic');
+  assert.equal(await chat.say('the first question'), null);
+  const turns = () => f.calls('turn').map(call => [call.configDir, call.text] as const);
+  const sentTo = (id: string, text: string) => turns().filter(([dir, sent]) => dir === (id === 'default' ? '' : f.directoryOf(id)) && sent.includes(text)).length;
+  return { ...f, chat, turns, sentTo, account: () => readAccountBinding('task:task', 'anthropic')?.accountId };
+}
+
+for (const [name, block] of [
+  ['is paused', async () => { await paused(SECOND); }],
+  ['is removed', async () => { await removed(SECOND); }],
+  ['is signed out', async f => { f.setAccount(SECOND, { signedIn: false }); assert.match(await f.chat.say('hello?') ?? '', /401/); }],
+  ['reaches its limit during a reply', async f => { f.setAccount(SECOND, { stopsAt: '5pm' }); assert.match(await f.chat.say('hello?') ?? '', /hit your usage limit/); }],
+  ['is seen out of quota', async f => { f.setAccount(SECOND, { usedPercent: 100 }); await activeHostSubscriptionAccounts()!.facts.facts('anthropic', SECOND, () => {}, { fresh: true }); }],
+] satisfies [string, (f: Awaited<ReturnType<typeof talking>>) => Promise<unknown>][]) {
+  test(`when the account of an open conversation ${name}, the next message goes once to another account of the same connection, with the conversation`, unix, async t => {
+    const f = await talking(t);
+    await createSubscriptionProvider('anthropic', THIRD, 'Work', () => 'aaaaaaaa');
+    await block(f);
+
+    assert.equal(await f.chat.say('the second question'), null);
+
+    assert.deepEqual([f.launchedAs(), f.account()], [[SECOND, MAIN], 'default']);
+    assert.deepEqual([f.sentTo(SECOND, 'the second question'), f.sentTo('default', 'the second question')], [0, 1]);
+    assert.equal(f.sentTo('default', 'the first question'), 1, 'the new account gets the earlier conversation');
+    assert.deepEqual((await f.chat.said()).filter(text => text !== 'hello?'), ['the first question', 'the second question']);
+
+    if (name !== 'is removed') await f.config.subscriptionAccounts.change({ action: 'remove', providerId: 'anthropic', accountId: SECOND });
+    assert.equal(await f.chat.say('the third question'), null);
+    assert.deepEqual([f.launchedAs(), f.sentTo('default', 'the third question')], [[SECOND, MAIN], 1]);
+  });
+}
+
+test('a paused account with no other account on its connection stops the message, and unpausing it sends that message once', unix, async t => {
+  const f = await talking(t);
+  await createSubscriptionProvider('anthropic', THIRD, 'Work', () => 'aaaaaaaa');
+  await paused(SECOND, 'default');
+
+  assert.match(await f.chat.say('the second question') ?? '', /account/i);
+  assert.deepEqual([f.launchedAs(), f.account(), f.turns().length], [[SECOND], SECOND, 1]);
+
+  await paused('default');
+  assert.equal(await f.chat.retry(), null);
+  assert.deepEqual([f.sentTo(SECOND, 'the second question'), f.account(), f.turns().length], [1, SECOND, 2]);
+  assert.deepEqual(await f.chat.said(), ['the first question', 'the second question']);
+});
+
+for (const [name, block, reason] of [
+  ['is paused', async () => { await paused(SECOND); }, /account/i],
+  ['reaches its limit', async f => { f.setAccount(SECOND, { stopsAt: '5pm' }); await f.chat.say('hello?'); f.setAccount(SECOND, { stopsAt: '5pm', usedPercent: 100 }); }, /SUBSCRIPTION_ACCOUNT_LIMITED|usage limit/],
+] satisfies [string, (f: Awaited<ReturnType<typeof talking>>) => Promise<unknown>, RegExp][]) {
+  test(`a task given an account by the user keeps it when that account ${name}, and says so`, unix, async t => {
+    const f = await talking(t);
+    const key = modelGroupCandidateKey({ providerId: 'anthropic', model: MODEL, agentKind: 'claude-code', accountId: SECOND });
+    assert.equal(bindModelGroupSession('task', { type: 'route', id: 'smart' }, key), true);
+    await block(f);
+
+    assert.match(await f.chat.say('the second question') ?? '', reason);
+
+    assert.ok(f.launchedAs().every(account => account === SECOND), JSON.stringify(f.launchedAs()));
+    assert.deepEqual([f.account(), f.sentTo('default', 'the second question')], [SECOND, 0]);
+  });
+}
+
+test('with every account out of quota the message is not sent, the earliest reset is given, and it goes on once an account has quota again', unix, async t => {
+  const f = await talking(t);
+  const facts = activeHostSubscriptionAccounts()!.facts;
+  for (const id of ['default', SECOND, THIRD]) {
+    f.setAccount(id, { usedPercent: 100 });
+    await facts.facts('anthropic', id, () => {}, { fresh: true });
+  }
+
+  const stopped = await f.chat.say('the second question') ?? '';
+  assert.match(stopped, /SUBSCRIPTION_ACCOUNT_LIMITED/);
+  assert.match(stopped, /resetAtMs=\d+/);
+  assert.deepEqual([f.launchedAs(), f.account(), f.turns().length], [[SECOND], SECOND, 1]);
+
+  f.setAccount(THIRD);
+  await facts.facts('anthropic', THIRD, () => {}, { fresh: true });
+  assert.equal(await f.chat.retry(), null);
+  assert.deepEqual([f.account(), f.sentTo(THIRD, 'the second question'), f.turns().length], [THIRD, 1, 2]);
+});
+
+for (const change of ['the desktop app takes the profile back', 'Cindy switches accounts'] as const) {
+  test(`when ${change} while a paused account is being replaced, nothing is sent and the task keeps its account`, unix, async t => {
+    const f = await talking(t);
+    await paused(SECOND);
+    const saved = new Promise<void>(resolve => { f.onRebuild(() => { change === 'Cindy switches accounts' ? f.switchTo('another-owner') : f.hold(true); resolve(); }); });
+
+    const answer = f.chat.queue.enqueue('task', { clientId: 'the second question', text: 'the second question' });
+    await saved;
+    await Promise.resolve(answer).catch(() => undefined);
+    await f.chat.idle();
+
+    f.switchTo(OWNER);
+    assert.deepEqual([f.launchedAs(), f.turns().length], [[SECOND], 1]);
+    assert.equal(readAccountBinding('task:task', 'anthropic')?.accountId, SECOND);
   });
 }
 
@@ -814,7 +935,7 @@ test('a Claude account added while Cindy switches accounts is saved for neither 
   assert.deepEqual(files(), before);
 });
 
-test('an account a task is answering with cannot be removed, and once it is gone the task says so instead of using another', unix, async t => {
+test('an account a task is answering with cannot be removed, and once it is gone the next message goes to another account of the same connection', unix, async t => {
   const f = await fixture(t);
   await writeAccountBindings(['task:task'], 'anthropic', SECOND);
   const chat = await f.chat('task', 'anthropic');
@@ -826,8 +947,8 @@ test('an account a task is answering with cannot be removed, and once it is gone
   await chat.queue.stop('task', { keepQueue: false });
   await remove();
 
-  assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
-  assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[SECOND], 1]);
+  assert.equal(await chat.say('question'), null);
+  assert.deepEqual([f.launchedAs(), f.calls('turn').length, readAccountBinding('task:task', 'anthropic')?.accountId], [[SECOND, 'main'], 2, 'default']);
 });
 
 test('a plugin question right after Host starts does not start Claude', unix, async t => {

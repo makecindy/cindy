@@ -186,6 +186,9 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId });
       options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
     },
+    loadChanged: providerId => {
+      if (isCurrent()) options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId, change: 'load' });
+    },
   });
   const piGoogleAiUltra = createHostPiGoogleAiUltra({
     piBinaryPath: () => options.getPiBinary?.() ?? null, isCurrent, held: profileHeld, spawnTerminal: options.spawnPiTerminal,
