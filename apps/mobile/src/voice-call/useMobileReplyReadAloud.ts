@@ -56,6 +56,7 @@ export function useMobileReplyReadAloud(options: {
     const callId = randomUUID();
     const request = <T>(op: string, fields: Record<string, unknown> = {}) =>
       invoke<T>(deviceId, DL_VOICE_CALL_CHANNEL, [{ op, callId, ...fields }]);
+    let cancelReceive: (() => void) | undefined;
     let cancelPlayer: (() => void) | undefined;
     let keepalive: ReturnType<typeof setTimeout> | undefined;
     let opened = false;
@@ -64,17 +65,20 @@ export function useMobileReplyReadAloud(options: {
       if (active.current !== run) return;
       active.current = null;
       clearTimeout(keepalive);
+      cancelReceive?.();
       cancelPlayer?.();
       setPlayback(null);
       if (opened) await end();
     } };
+    let prefetchFailed = false;
+    const needsLease = () => active.current === run && !prefetchFailed;
     const renewLease = async () => {
-      if (active.current !== run) return;
+      if (!needsLease()) return;
       try {
         await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [{ op: 'ping', callId }], { noResultCache: true });
-        if (active.current === run) keepalive = setTimeout(renewLease, REMOTE_VOICE_CALL_PING_INTERVAL_MS);
+        if (needsLease()) keepalive = setTimeout(renewLease, REMOTE_VOICE_CALL_PING_INTERVAL_MS);
       } catch {
-        if (active.current === run) {
+        if (needsLease()) {
           failed.current();
           await run.stop();
         }
@@ -90,17 +94,43 @@ export function useMobileReplyReadAloud(options: {
       if (active.current !== run) { await end(); return; }
       if (!Number.isSafeInteger(count) || count < 1) throw new Error('invalid_audio');
       keepalive = setTimeout(renewLease, REMOTE_VOICE_CALL_PING_INTERVAL_MS);
-      for (let index = 0; index < count && active.current === run; index++) {
+      const receive = async (index: number) => {
+        let transferred: Promise<unknown> | undefined;
         const receiving = receiveRemoteVoiceClip({
           callId, deviceId, itemId: String(index), timeoutMs: REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
-          request: () => request('read-segment', { index }),
+          request: () => {
+            transferred = request('read-segment', { index });
+            return transferred;
+          },
         });
-        cancelPlayer = receiving.cancel;
+        cancelReceive = receiving.cancel;
         const clip = await receiving.promise;
-        if (active.current !== run) return;
-        const playing = playRemoteVoiceClip(clip, `read-${callId}`);
+        cancelReceive = undefined;
+        return { clip, transferred };
+      };
+      let segment = await receive(0);
+      for (let index = 0; index < count && active.current === run; index++) {
+        const { clip, transferred } = segment;
+        let next: Promise<typeof segment | null> | undefined;
+        const playing = playRemoteVoiceClip(clip, `read-${callId}`, {
+          onStarted() {
+            if (index + 1 >= count) return;
+            next = Promise.resolve(transferred)
+              .then(() => active.current === run ? receive(index + 1) : null)
+              .catch(() => {
+                prefetchFailed = true;
+                clearTimeout(keepalive);
+                return null;
+              });
+          },
+        });
         cancelPlayer = playing.cancel;
         await playing.promise;
+        cancelPlayer = undefined;
+        if (active.current !== run || index + 1 >= count) return;
+        const ready = await next;
+        if (!ready) throw new Error('audio_interrupted');
+        segment = ready;
       }
     } catch {
       if (active.current === run) failed.current();

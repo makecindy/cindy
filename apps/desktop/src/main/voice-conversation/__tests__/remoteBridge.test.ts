@@ -230,8 +230,11 @@ describe('RemoteVoiceCallBridge', () => {
     expect(fetchSpeech).not.toHaveBeenCalled();
     await expect(bridge.handleInvoke('phone', open, push)).resolves.toEqual({ count: 1 });
     await expect(bridge.handleInvoke('other-phone', next, push)).rejects.toThrow();
+    await expect(bridge.handleInvoke('phone', { ...next, index: 1 }, push)).rejects.toThrow('invalid_request');
     expect(fetchSpeech).not.toHaveBeenCalled();
-    await bridge.handleInvoke('phone', next, push);
+    const transfer = bridge.handleInvoke('phone', next, push);
+    await expect(bridge.handleInvoke('phone', next, push)).rejects.toThrow('invalid_request');
+    await transfer;
     expect(push).toHaveBeenCalledWith(DL_VOICE_CALL_EVENT_CHANNEL, expect.objectContaining({
       event: expect.objectContaining({ pcmBase64: 'AAE=', done: true }),
     }));
