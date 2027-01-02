@@ -285,6 +285,143 @@ test('session_search on the Host finds task history, with the desktop checks on 
   assert.match(stranger.content[0].text, /unavailable for this task/);
 });
 
+test('recall_current_session searches retained original messages beyond the compact summary', async t => {
+  const f = await hostMemoryFixture(t, 'memory-recall-owner');
+  const workdir = path.join(f.root, 'project');
+  fs.mkdirSync(workdir);
+  f.db.exec(`UPDATE sessions SET cleared_at = 10 WHERE id = 'task-memory';
+    INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('other-task','desktop','active',1,1);
+    INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES
+      ('other','other','other-task','user','"checklist outside-secret"',20,NULL),
+      ('cleared','cleared','task-memory','user','"checklist cleared-secret"',9,NULL),
+      ('rewound','rewound','task-memory','user','"checklist rewind-secret"',20,21),
+      ('old','old','task-memory','user','"checklist <keep> & spaces"',20,NULL),
+      ('blocks','blocks','task-memory','user','[{"type":"text","text":"structured <text>"},{"type":"image","data":"attachmentbytes"}]',20,NULL);`);
+  const call = await f.connect(workdir);
+  const body = result => JSON.parse(result.content[0].text);
+  const summary = 'We discussed a checklist.';
+  const recalled = await call('recall_current_session', { query: summary.match(/checklist/)[0] });
+  const excerpt = 'checklist <keep> & spaces';
+  assert.equal(summary.includes(excerpt), false);
+  assert.deepEqual(body(recalled).data.hits, [{
+    sessionId: 'task-memory',
+    sessionUrl: 'cindy://session/task-memory?device=host-device',
+    messageId: 'old', role: 'user', ts: 20, excerpt,
+  }]);
+  assert.equal((await call('recall_current_session', { query: 'checklist', sessionId: 'other-task' })).isError, true);
+  assert.deepEqual(body(await call('recall_current_session', { query: 'unmatched' })).data.hits, []);
+  assert.equal(body(await call('recall_current_session', { query: 'structured' })).data.hits[0].excerpt, 'structured <text>');
+  assert.deepEqual(body(await call('recall_current_session', { query: 'attachmentbytes' })).data.hits, []);
+
+  const insert = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,created_at)
+    VALUES (?,?,'task-memory','assistant',?,30)`);
+  for (let i = 0; i < 6; i += 1) {
+    insert.run(`more-${i}`, `more-${i}`, JSON.stringify('x'.repeat(500) + ' boundary ' + 'y'.repeat(500)));
+  }
+  const bounded = body(await call('recall_current_session', { query: 'boundary', limit: 5 })).data.hits;
+  assert.equal(bounded.length, 5);
+  assert.ok(bounded.every(hit => hit.excerpt.includes('boundary') && [...hit.excerpt].length <= 80));
+  assert.equal((await call('recall_current_session', { query: 'boundary', limit: 6 })).isError, true);
+
+  const extra = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,created_at)
+    VALUES (?,?,'task-memory','user',?,40)`);
+  extra.run('object', 'object', JSON.stringify({ text: 'checklist object-instruction', images: ['secret.png'] }));
+  extra.run('blocks-two', 'blocks-two', JSON.stringify([
+    { type: 'text', text: 'alpha beta' }, { type: 'text', text: 'gamma delta' },
+  ]));
+  extra.run('late', 'late', JSON.stringify('x'.repeat(20_000) + ' latekeyword'));
+  for (let i = 0; i < 4; i += 1) {
+    extra.run(`meta-${i}`, `meta-${i}`, JSON.stringify([{ type: 'image', data: 'rareword.png' }]));
+  }
+  extra.run('visible-rare', 'visible-rare', JSON.stringify('rareword ' + 'z'.repeat(600)));
+  const objectHits = body(await call('recall_current_session', { query: 'object-instruction' })).data.hits;
+  assert.equal(objectHits.length, 1);
+  assert.equal(objectHits[0].messageId, 'object');
+  assert.equal(objectHits[0].excerpt, 'checklist object-instruction');
+  const blockHits = body(await call('recall_current_session', { query: 'beta gamma' })).data.hits;
+  assert.equal(blockHits.length, 1);
+  assert.equal(blockHits[0].messageId, 'blocks-two');
+  const lateHits = body(await call('recall_current_session', { query: 'latekeyword' })).data.hits;
+  assert.equal(lateHits.length, 1);
+  assert.equal(lateHits[0].messageId, 'late');
+  assert.ok(lateHits[0].excerpt.includes('latekeyword') && [...lateHits[0].excerpt].length <= 80);
+  const rareHits = body(await call('recall_current_session', { query: 'rareword' })).data.hits;
+  assert.equal(rareHits.length, 1);
+  assert.equal(rareHits[0].messageId, 'visible-rare');
+
+  const extra2 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','user',?,?,50)`);
+  extra2.run('internal', 'internal', JSON.stringify('checklist internal-child'), '{"parentUuid":"toolu_child"}');
+  extra2.run('scalar', 'scalar', '42', null);
+  extra2.run('punct', 'punct', JSON.stringify('x'.repeat(48) + '边，界'), null);
+  extra2.run('many', 'many', JSON.stringify('a '.repeat(150_000)), null);
+  const scalarHits = body(await call('recall_current_session', { query: '42' })).data.hits;
+  assert.equal(scalarHits.length, 1);
+  assert.equal(scalarHits[0].messageId, 'scalar');
+  assert.equal(scalarHits[0].excerpt, '42');
+  const punctHits = body(await call('recall_current_session', { query: '边界' })).data.hits;
+  assert.equal(punctHits.length, 1);
+  assert.equal(punctHits[0].messageId, 'punct');
+  assert.ok(punctHits[0].excerpt.includes('边，界'));
+  const manyHits = body(await call('recall_current_session', { query: 'a' })).data.hits;
+  assert.ok(manyHits.length >= 1);
+  assert.ok(manyHits.every(hit => [...hit.excerpt].length <= 80));
+  const checklistHits = body(await call('recall_current_session', { query: 'internal-child' })).data.hits;
+  assert.deepEqual(checklistHits, []);
+
+  const extra3 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','user',?,?,60)`);
+  extra3.run('meta-normal', 'meta-normal', JSON.stringify('metadata checklist'), '{"uuid":"u-1","model":"claude"}');
+  extra3.run('stem', 'stem', JSON.stringify('We are running checks'), null);
+  extra3.run('accent', 'accent', JSON.stringify('café review'), null);
+  const metaHits = body(await call('recall_current_session', { query: 'metadata' })).data.hits;
+  assert.equal(metaHits.length, 1);
+  assert.equal(metaHits[0].messageId, 'meta-normal');
+  const stemHits = body(await call('recall_current_session', { query: 'run' })).data.hits;
+  assert.equal(stemHits.length, 1);
+  assert.equal(stemHits[0].messageId, 'stem');
+  assert.ok(stemHits[0].excerpt.includes('running'));
+  const accentHits = body(await call('recall_current_session', { query: 'cafe' })).data.hits;
+  assert.equal(accentHits.length, 1);
+  assert.equal(accentHits[0].messageId, 'accent');
+  assert.ok(accentHits[0].excerpt.includes('café'));
+
+  const extra4 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','user',?,?,70)`);
+  extra4.run('synthetic', 'synthetic', JSON.stringify('[UI_ACTION_TRIGGER] previous recovery'), '{"autoResume":1}');
+  extra4.run('parallel-one', 'parallel-one', JSON.stringify('parallelone visible'), null);
+  extra4.run('parallel-two', 'parallel-two', JSON.stringify('paralleltwo visible'), null);
+  extra4.run('anchor', 'anchor', JSON.stringify('running ' + 'x'.repeat(100) + ' brunch brunch'), null);
+  assert.deepEqual(body(await call('recall_current_session', { query: 'previous' })).data.hits, []);
+  const [p1, p2] = await Promise.all([
+    call('recall_current_session', { query: 'parallelone' }),
+    call('recall_current_session', { query: 'paralleltwo' }),
+  ]);
+  assert.equal(body(p1).data.hits[0].messageId, 'parallel-one');
+  assert.equal(body(p2).data.hits[0].messageId, 'parallel-two');
+  const anchorHit = body(await call('recall_current_session', { query: 'run', limit: 5 })).data.hits
+    .find(hit => hit.messageId === 'anchor');
+  assert.ok(anchorHit);
+  assert.ok(anchorHit.excerpt.includes('running'));
+  assert.equal(anchorHit.excerpt.includes('brunch'), false);
+
+  const extra5 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','assistant',?,?,80)`);
+  extra5.run('literal', 'literal', JSON.stringify({ name: 'Ada' }), null);
+  extra5.run('verdict', 'verdict', JSON.stringify('Done.\n{"goal_status":"complete","reason":"checkpointmetadata"}'), null);
+  extra5.run('private', 'private', JSON.stringify('hiddenprose bot-lane'), '{"botPrivateReply":true}');
+  const literalHits = body(await call('recall_current_session', { query: 'Ada' })).data.hits;
+  assert.equal(literalHits.length, 1);
+  assert.equal(literalHits[0].messageId, 'literal');
+  assert.ok(literalHits[0].excerpt.includes('Ada'));
+  assert.deepEqual(body(await call('recall_current_session', { query: 'checkpointmetadata' })).data.hits, []);
+  const doneHits = body(await call('recall_current_session', { query: 'Done' })).data.hits;
+  assert.equal(doneHits.length, 1);
+  assert.equal(doneHits[0].messageId, 'verdict');
+  assert.equal(doneHits[0].excerpt.includes('checkpointmetadata'), false);
+  assert.deepEqual(body(await call('recall_current_session', { query: 'hiddenprose' })).data.hits, []);
+});
+
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {
   const f = await hostMemoryFixture(t, 'memory-access-owner');
   const workdir = path.join(f.root, 'project');

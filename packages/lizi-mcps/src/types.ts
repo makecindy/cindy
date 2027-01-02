@@ -438,6 +438,7 @@ export interface SshMcpDeps {
 }
 
 export interface SessionSearchOptions {
+  currentSessionOnly?: boolean;
   sessionId?: string;
   role?: 'user' | 'assistant' | 'system';
   limit?: number;
@@ -451,6 +452,7 @@ export interface SessionSearchHit {
   messageId: string;
   role: string;
   snippet: string;
+  excerpt?: string;
   ts: number;
   score: number;
 }

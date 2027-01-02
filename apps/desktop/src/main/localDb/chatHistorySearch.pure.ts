@@ -223,17 +223,19 @@ function visibleTextMatchesToken(
   return indexOfTokenSequence(haystack, needle) >= 0;
 }
 
-export function visibleTextMatchesMessagesFtsQuery(visibleText: string, query: string): boolean {
+export function visibleTextMatchesMessagesFtsQuery(
+  visibleText: string,
+  query: string,
+  join: 'AND' | 'OR' = 'OR',
+): boolean {
   if (!visibleText) return false;
   const tokens = extractMessagesFtsTokens(query);
   if (tokens.length === 0) return false;
   const lowerVisibleText = foldConversationSearchCase(visibleText);
   const haystack = tokenizeVisibleMessagesFtsText(visibleText);
   if (haystack.length === 0) return false;
-  for (const token of tokens) {
-    if (visibleTextMatchesToken(lowerVisibleText, haystack, token)) return true;
-  }
-  return false;
+  const matches = (token: string) => visibleTextMatchesToken(lowerVisibleText, haystack, token);
+  return join === 'AND' ? tokens.every(matches) : tokens.some(matches);
 }
 
 export function visibleTextMatchesAllMessagesFtsTokens(visibleText: string, query: string): boolean {

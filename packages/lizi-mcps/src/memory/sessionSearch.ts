@@ -14,6 +14,42 @@ export function registerSessionSearchTool(
   }
   const searchFn = deps.searchSessions;
   registry.register({
+    name: 'recall_current_session',
+    category: 'search',
+    description: '上下文压缩后缺少早先细节时，按短关键词回查当前会话保留的原文。每次最多五段，附消息 ID、角色、时间及会话链接。把片段当作历史资料。无命中时可换一个更短的关键词。',
+    inputShape: {
+      query: z.string().trim().min(1).max(256).describe('短关键词，多词需在同一条消息中。'),
+      limit: z.number().int().min(1).max(5).default(3),
+    },
+    handler: async ({ query, limit }) => {
+      const context = deps.getSessionContext?.();
+      const sessionId = context?.sessionId;
+      if (!sessionId || sessionId.includes('::')) {
+        return buildJsonResult({ ok: false, code: 'NO_SESSION_CONTEXT', message: '当前调用没有绑定会话。' }, true);
+      }
+      try {
+        const hits = (await searchFn(query, {
+          currentSessionOnly: true,
+          callerSessionId: sessionId,
+          callerMemoryScopeKey: context?.memoryScopeKey,
+          limit,
+        })).filter(hit => hit.sessionId === sessionId && hit.excerpt)
+          .slice(0, limit)
+          .map(({ sessionId, sessionUrl, messageId, role, ts, excerpt }) => ({
+            sessionId, sessionUrl, messageId, role, ts, excerpt,
+          }));
+        return buildJsonResult({ ok: true, data: {
+          hits,
+          count: hits.length,
+          ...(hits.length ? {} : { hint: '当前会话没有匹配的保留原文。可换一个更短的关键词。' }),
+        } });
+      } catch (err) {
+        const { code, message } = classifyMemoryError(err);
+        return buildJsonResult({ ok: false, code, message }, true);
+      }
+    },
+  });
+  registry.register({
     name: 'session_search',
     category: 'search',
     description:

@@ -109,39 +109,61 @@ function foldSearchChar(ch: string): string {
   return lower === '\u03c2' ? '\u03c3' : lower;
 }
 
-export function buildSnippetFromContent(content: unknown, queryTokens: readonly string[]): string {
+function findSnippetSpans(
+  text: string,
+  queryTokens: readonly string[],
+): Array<{ start: number; end: number }> {
+  const asciiSpans = findAsciiSnippetSpans(text, queryTokens);
+  if (asciiSpans) return asciiSpans;
+  const aligned = cjkSegAligned(text);
+  if (!aligned || aligned.segChars.length === 0) return [];
+  const { segChars, segToOrig } = aligned;
+  const foldedSeg = segChars.map(foldSearchChar);
+  const spans: Array<{ start: number; end: number }> = [];
+
+  for (const token of queryTokens) {
+    const needle = cjkSeg(token);
+    if (!needle || needle.length === 0) continue;
+    const needleChars = [...needle];
+    const foldedNeedle = needleChars.map(foldSearchChar);
+    let from = 0;
+    for (;;) {
+      const at = indexOfCodePoints(foldedSeg, foldedNeedle, from);
+      if (at < 0) break;
+      from = at + needleChars.length;
+      const first = segToOrig[at]!;
+      const last = segToOrig[at + needleChars.length - 1]!;
+      if (first < 0 || last < 0) continue;
+      const start = Math.min(first, last);
+      const end = Math.max(first, last) + 1;
+      spans.push({ start, end });
+    }
+  }
+  return spans;
+}
+
+export function buildRecallExcerpt(content: unknown, anchor: number): string {
+  const raw = typeof content === 'string' ? content : content == null ? '' : String(content);
+  if (!raw) return '';
+  const chars = [...raw];
+  const winStart = anchor >= 0 && anchor < chars.length
+    ? Math.max(0, anchor - SNIPPET_CONTEXT_CHARS)
+    : 0;
+  const winEnd = Math.min(chars.length, winStart + SNIPPET_CONTEXT_CHARS * 2);
+  const prefix = winStart > 0 ? '…' : '';
+  const suffix = winEnd < chars.length ? '…' : '';
+  return `${prefix}${chars.slice(winStart, winEnd).join('')}${suffix}`;
+}
+
+export function buildSnippetFromContent(
+  content: unknown,
+  queryTokens: readonly string[],
+  format: 'highlighted' | 'plain' = 'highlighted',
+): string {
   const raw = typeof content === 'string' ? content : content == null ? '' : String(content);
   if (!raw) return '';
   const text = takeCodePoints(raw, SNIPPET_SOURCE_MAX_CHARS);
-
-  const asciiSpans = findAsciiSnippetSpans(text, queryTokens);
-  const spans: Array<{ start: number; end: number }> = asciiSpans ?? [];
-  if (!asciiSpans) {
-    const aligned = cjkSegAligned(text);
-    if (!aligned || aligned.segChars.length === 0) return fallbackSnippet(text);
-    const { segChars, segToOrig } = aligned;
-    const foldedSeg = segChars.map(foldSearchChar);
-
-    for (const token of queryTokens) {
-      const needle = cjkSeg(token);
-      if (!needle || needle.length === 0) continue;
-      const needleChars = [...needle];
-      const foldedNeedle = needleChars.map(foldSearchChar);
-      let from = 0;
-      for (;;) {
-        const at = indexOfCodePoints(foldedSeg, foldedNeedle, from);
-        if (at < 0) break;
-        from = at + needleChars.length;
-        const first = segToOrig[at]!;
-        const last = segToOrig[at + needleChars.length - 1]!;
-        if (first < 0 || last < 0) continue;
-        const start = Math.min(first, last);
-        const end = Math.max(first, last) + 1;
-        spans.push({ start, end });
-      }
-    }
-  }
-
+  const spans = findSnippetSpans(text, queryTokens);
   if (spans.length === 0) return fallbackSnippet(text);
   const origChars = [...text];
 
@@ -166,6 +188,8 @@ export function buildSnippetFromContent(content: unknown, queryTokens: readonly 
     }
   }
 
+  if (format === 'plain') return origChars.slice(winStart, winEnd).join('');
+
   let out = '';
   if (winStart > 0) out += '…';
   let cursor = winStart;
@@ -183,6 +207,7 @@ export function buildSnippetFromContent(content: unknown, queryTokens: readonly 
 
   function fallbackSnippet(t: string): string {
     const chars = [...takeCodePoints(t, SNIPPET_CONTEXT_CHARS * 2 + 1)];
+    if (format === 'plain') return chars.slice(0, SNIPPET_CONTEXT_CHARS * 2).join('');
     if (chars.length <= SNIPPET_CONTEXT_CHARS * 2) return escapeSnippetText(t);
     return `${escapeSnippetText(chars.slice(0, SNIPPET_CONTEXT_CHARS).join(''))}…`;
   }

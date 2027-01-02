@@ -21,6 +21,7 @@ import type { MemoryMcpDeps } from './types.js';
 const D_LIST_TOOLS =
   '探索 cindy_memory 可用工具 (渐进式发现入口)。不传 category → 返回所有类目+每个类目工具数量。' +
   '传 category=read/write/maintain/search → 返回该类目下所有工具的名称和简介。' +
+  '上下文压缩后需要当前会话的旧消息原文时，在 search 类目查找 recall_current_session。' +
   '获取工具名后用 call_tool({name, args}) 执行;参数错误会返回完整 JSON Schema 自纠。';
 
 const D_CALL_TOOL =
