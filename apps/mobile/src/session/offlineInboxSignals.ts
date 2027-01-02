@@ -130,6 +130,19 @@ export function createOfflineInboxSignalHold() {
       return true;
     },
     release,
+    releaseFlags(sessionId: string, flags: readonly InboxSignalFlag[]): boolean {
+      const current = held.get(sessionId);
+      if (!current || !flags.some(flag => current.signals[flag])) return false;
+      const next: Partial<Record<InboxSignalFlag, boolean>> = {};
+      for (const flag of INBOX_SIGNAL_FLAGS) {
+        if (current.signals[flag] && !flags.includes(flag)) next[flag] = true;
+      }
+      const signals = presentSignals(next, current.signals.turnInboxPolicy);
+      if (signals) held.set(sessionId, { deviceId: current.deviceId, signals });
+      else held.delete(sessionId);
+      index = null;
+      return true;
+    },
     releaseWhere(matches: (sessionId: string, deviceId: string) => boolean): boolean {
       let released = false;
       for (const [sessionId, { deviceId }] of held) {

@@ -9501,3 +9501,185 @@ describe('restored question cards in the input projection', () => {
   });
 });
 
+describe('offline waiting hold release on interaction settlement', () => {
+  beforeEach(() => remoteSessionStore.clear());
+
+  it.each([
+    ['setPendingInteractions empty', (id: string) => remoteSessionStore.setPendingInteractions(id, [], { deviceId: 'dev-1' })],
+    ['maker:interaction-dismissed', (id: string) => remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: id, requestId: 'req-1', reason: 'resolved',
+    })],
+  ])('clears offline waiting while keeping offline running via %s', (_label, settle) => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-1' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('wait-only'), session('run-and-wait'), session('run-only')]);
+    remoteSessionStore.setPendingInteractions('wait-only', [question], { deviceId: 'dev-1' });
+    pushMakerStatus('run-and-wait', { isRunning: true });
+    remoteSessionStore.setPendingInteractions('run-and-wait', [question], { deviceId: 'dev-1' });
+    pushMakerStatus('run-only', { isRunning: true });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('wait-only')).toEqual({ waiting: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('run-and-wait')).toEqual({ running: true, waiting: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('run-only')).toEqual({ running: true });
+
+    const notify = vi.fn();
+    const unsubscribe = remoteSessionStore.subscribeHomeStatus(notify);
+    try {
+      settle('wait-only');
+      expect(remoteSessionStore.getOfflineInboxSignals().get('wait-only')).toBeUndefined();
+      expect(notify).toHaveBeenCalledTimes(1);
+
+      settle('run-and-wait');
+      expect(remoteSessionStore.getOfflineInboxSignals().get('run-and-wait')).toEqual({ running: true });
+      expect(notify).toHaveBeenCalledTimes(2);
+
+      settle('run-only');
+      expect(remoteSessionStore.getOfflineInboxSignals().get('run-only')).toEqual({ running: true });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('clears offline asking hold on an orca worker when its interaction settles', () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-w1' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-1', { orcaRole: 'lead' }),
+      session('worker-1', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1' }),
+    ]);
+    remoteSessionStore.setPendingInteractions('worker-1', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-1')).toEqual({ asking: true });
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 'worker-1', requestId: 'req-w1', reason: 'resolved',
+    });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-1')).toBeUndefined();
+  });
+});
+
+describe('guest model display preservation across route changes', () => {
+  beforeEach(() => remoteSessionStore.clear());
+
+  it('preserves remoteModelDisplay and pluginEngineDisplay only while the model route is unchanged', () => {
+    const remoteDisplay = { modelName: 'GPT-5 Remote', effort: 'medium' as const };
+    const pluginDisplay = { engineName: 'Demo Engine', modelName: 'Demo Pro', effort: 'medium' as const };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-remote', {
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5',
+        effort: 'medium',
+        agentDeviceId: 'host-b',
+        remoteModelDisplay: remoteDisplay,
+      }),
+      session('s-plugin', {
+        agentKind: 'acp',
+        providerId: 'plugin-demo',
+        model: 'demo-pro',
+        effort: 'medium',
+        agentDeviceId: null,
+        pluginEngineDisplay: pluginDisplay,
+      }),
+    ]);
+
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-remote', {
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5',
+        effort: 'medium',
+        agentDeviceId: 'host-b',
+        title: 'Same route refresh',
+      }),
+      session('s-plugin', {
+        agentKind: 'acp',
+        providerId: 'plugin-demo',
+        model: 'demo-pro',
+        effort: 'medium',
+        agentDeviceId: null,
+        title: 'Same plugin route refresh',
+      }),
+    ]);
+    expect(remoteSessionStore.getVisibleSessions().find(s => s.id === 's-remote')?.remoteModelDisplay).toEqual(remoteDisplay);
+    expect(remoteSessionStore.getVisibleSessions().find(s => s.id === 's-plugin')?.pluginEngineDisplay).toEqual(pluginDisplay);
+
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-remote', {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        agentDeviceId: null,
+      }),
+      session('s-plugin', {
+        agentKind: 'acp',
+        providerId: 'plugin-demo',
+        model: 'demo-fast',
+        effort: 'medium',
+        agentDeviceId: null,
+      }),
+    ]);
+    expect(remoteSessionStore.getVisibleSessions().find(s => s.id === 's-remote')?.remoteModelDisplay).toBeUndefined();
+    expect(remoteSessionStore.getVisibleSessions().find(s => s.id === 's-plugin')?.pluginEngineDisplay).toBeUndefined();
+  });
+
+  it('drops stale remoteModelDisplay on an unenriched route patch while honoring non-route and explicit patches', () => {
+    const initialDisplay = { modelName: 'GPT-5 Remote', effort: 'medium' as const };
+    const updatedDisplay = { modelName: 'GPT-5 Pro', effort: 'high' as const };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s1', {
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5',
+        effort: 'medium',
+        agentDeviceId: 'host-b',
+        remoteModelDisplay: initialDisplay,
+      }),
+    ]);
+
+    remoteSessionStore.applySessionPatch('dev-1', 's1', { title: 'Renamed' });
+    expect(remoteSessionStore.getVisibleSessions()[0]?.remoteModelDisplay).toEqual(initialDisplay);
+
+    remoteSessionStore.applySessionPatch('dev-1', 's1', { model: 'gpt-5-mini' });
+    expect(remoteSessionStore.getVisibleSessions()[0]?.remoteModelDisplay).toBeUndefined();
+
+    remoteSessionStore.applySessionPatch('dev-1', 's1', {
+      model: 'gpt-5-pro',
+      effort: 'high',
+      remoteModelDisplay: updatedDisplay,
+    });
+    expect(remoteSessionStore.getVisibleSessions()[0]?.remoteModelDisplay).toEqual(updatedDisplay);
+  });
+});
+
+describe('mixed metadata and usage session patches', () => {
+  beforeEach(() => remoteSessionStore.clear());
+
+  it('notifies usage-only subscribers when a metadata patch also updates usage fields', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1', { totalCostUsd: 0.5 })]);
+    const usageListener = vi.fn();
+    const unsubscribe = remoteSessionStore.subscribeSessionUsage('s1', usageListener);
+    try {
+      remoteSessionStore.applySessionPatch('dev-1', 's1', { title: 'Metadata only' });
+      expect(usageListener).not.toHaveBeenCalled();
+
+      remoteSessionStore.applySessionPatch('dev-1', 's1', {
+        updatedAt: '2026-06-15T00:10:00.000Z',
+        totalCostUsd: 1.75,
+      });
+      expect(usageListener).toHaveBeenCalledTimes(1);
+      expect(remoteSessionStore.getVisibleSessions()[0]?.totalCostUsd).toBe(1.75);
+
+      remoteSessionStore.applySessionPatch('dev-1', 's1', {
+        title: 'With context',
+        contextTokens: 8192,
+      });
+      expect(usageListener).toHaveBeenCalledTimes(2);
+      expect(remoteSessionStore.getVisibleSessions()[0]?.contextTokens).toBe(8192);
+    } finally {
+      unsubscribe();
+    }
+  });
+});
+
+

@@ -1517,6 +1517,12 @@ function releaseInboxSignals(sessionId: string): boolean {
   return released;
 }
 
+function releaseInboxWaitingSignals(sessionId: string): boolean {
+  const released = offlineInboxHold.releaseFlags(sessionId, ['waiting', 'asking']);
+  if (released) bumpHomeStatusVersion();
+  return released;
+}
+
 function releaseInboxSignalsWhere(matches: (sessionId: string, deviceId: string) => boolean): boolean {
   const released = offlineInboxHold.releaseWhere(matches);
   if (released) bumpHomeStatusVersion();
@@ -2958,12 +2964,21 @@ function applyPendingTitlePreview(session: RemoteSession): RemoteSession {
   return session;
 }
 
+function sameSessionModelRoute(fresh: RemoteSession, local: RemoteSession): boolean {
+  return fresh.agentKind === local.agentKind
+    && (fresh.providerId ?? null) === (local.providerId ?? null)
+    && fresh.model === local.model
+    && fresh.effort === local.effort
+    && (fresh.agentDeviceId ?? null) === (local.agentDeviceId ?? null);
+}
+
 function preserveSessionRuntimeFields(
   fresh: RemoteSession,
   local: RemoteSession | undefined,
 ): RemoteSession {
   if (!local) return fresh;
   let next = fresh;
+  const routeUnchanged = sameSessionModelRoute(fresh, local);
   for (const key of [
     'companion',
     'taskTeammate',
@@ -2977,6 +2992,7 @@ function preserveSessionRuntimeFields(
     'runtimeEffective',
     'runtimePending',
   ] as const) {
+    if (!routeUnchanged && (key === 'pluginEngineDisplay' || key === 'remoteModelDisplay')) continue;
     if (!Object.prototype.hasOwnProperty.call(fresh, key) && local[key] !== undefined) {
       next = { ...next, [key]: local[key] };
     }
@@ -5451,21 +5467,33 @@ export const remoteSessionStore = {
     } else {
       const wasPinned = shard.sessions[idx].pinnedAt != null;
       const unpinned = Object.prototype.hasOwnProperty.call(patch, 'pinnedAt') && patch.pinnedAt == null;
-      const patched = preserveSessionRuntimeFields(
-        { ...shard.sessions[idx], ...patch } as RemoteSession,
-        shard.sessions[idx],
+      const currentSession = shard.sessions[idx];
+      let patched = preserveSessionRuntimeFields(
+        { ...currentSession, ...patch } as RemoteSession,
+        currentSession,
       );
-      if ('effort' in patch) {
-        noteModelEffortSnapshot(patched, shard.sessions[idx], sessionPendingWrites.pendingFields(sessionId));
+      if (!sameSessionModelRoute(patched, currentSession)) {
+        if (!Object.prototype.hasOwnProperty.call(patch, 'pluginEngineDisplay') && patched.pluginEngineDisplay !== undefined) {
+          const { pluginEngineDisplay: _droppedPluginDisplay, ...rest } = patched;
+          patched = rest;
+        }
+        if (!Object.prototype.hasOwnProperty.call(patch, 'remoteModelDisplay') && patched.remoteModelDisplay !== undefined) {
+          const { remoteModelDisplay: _droppedRemoteDisplay, ...rest } = patched;
+          patched = rest;
+        }
       }
-      if (patched.orcaHasPendingQuestion === true && shard.sessions[idx].orcaHasPendingQuestion !== true
+      if ('effort' in patch) {
+        noteModelEffortSnapshot(patched, currentSession, sessionPendingWrites.pendingFields(sessionId));
+      }
+      if (patched.orcaHasPendingQuestion === true && currentSession.orcaHasPendingQuestion !== true
         && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
         && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();
-      if (remoteSessionEqual(shard.sessions[idx], patched)) return;
+      if (remoteSessionEqual(currentSession, patched)) return;
       const nextShard = shard.sessions.slice();
       nextShard[idx] = patched;
       shard.sessions = nextShard;
-      if (Object.keys(patch).every((key) => SESSION_USAGE_FIELDS.has(key))) {
+      const patchKeys = Object.keys(patch);
+      if (patchKeys.every((key) => SESSION_USAGE_FIELDS.has(key))) {
         if (sessionDeviceIndex.get(sessionId) === deviceId) {
           const mergedIdx = mergedSessions.findIndex((session) => session.id === sessionId);
           if (mergedIdx >= 0) {
@@ -5482,7 +5510,7 @@ export const remoteSessionStore = {
         emit();
         return;
       }
-      if (Object.keys(patch).every((key) => SESSION_METADATA_FIELDS.has(key))) {
+      if (patchKeys.every((key) => SESSION_METADATA_FIELDS.has(key))) {
         const previous = mergedSessionById.get(sessionId);
         if (previous && sessionDeviceIndex.get(sessionId) === deviceId) {
           const updated = applyPendingTitlePreview({ ...patched, canonicalDeviceId: previous.canonicalDeviceId });
@@ -5495,6 +5523,9 @@ export const remoteSessionStore = {
             }
             mergedSessionById.set(sessionId, updated);
             pendingMessagePreviewSessionIds.add(sessionId);
+            if (patchKeys.some((key) => SESSION_USAGE_FIELDS.has(key))) {
+              pendingUsageSubSessionIds.add(sessionId);
+            }
             reconcileVisibleSessions();
             reconcileHomeSessions();
           }
@@ -6219,6 +6250,7 @@ export const remoteSessionStore = {
       : false;
     const authorityChanged = !pendingInteractionsAuthoritative.has(sessionId);
     pendingInteractionsAuthoritative.add(sessionId);
+    releaseInboxWaitingSignals(sessionId);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
       const learnedEmpty = next.length === 0 && !knownEmptyPendingInteractions.has(sessionId);
@@ -6992,8 +7024,13 @@ export const remoteSessionStore = {
         }
         clearIssueConfirmDraft(requestId);
         clearPluginPublishDraft(requestId);
+        const remainingAfterDismiss = (pendingInteractions.get(sessionId) ?? []).filter(
+          (item) => item.request.requestId !== requestId,
+        );
+        const waitingReleased = remainingAfterDismiss.length === 0
+          && releaseInboxWaitingSignals(sessionId);
         this.dismissInteraction(sessionId, requestId);
-        if (messageChanged && !pendingItem) emit();
+        if ((messageChanged || waitingReleased) && !pendingItem) emit();
       }
       return;
     }
