@@ -1,0 +1,8 @@
+{
+  "client_id": "https://cindy.app/oauth/mcp-client.json",
+  "client_name": "Cindy",
+  "redirect_uris": ["http://127.0.0.1/callback"],
+  "token_endpoint_auth_method": "none",
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"]
+}
