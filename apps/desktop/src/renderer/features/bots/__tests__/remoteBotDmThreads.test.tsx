@@ -2397,4 +2397,32 @@ describe('remote companion topic list', () => {
     expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
     expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(2);
   });
+
+  it('retries remote topic profile detection when reconnect fires while the first request is still in flight', async () => {
+    let rejectFirst!: (error: Error) => void;
+    let firstAttempt = true;
+    h.profilesByDevice = {
+      home: () => {
+        if (firstAttempt) {
+          firstAttempt = false;
+          return new Promise((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return supportedProfile('home');
+      },
+    };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+    await act(async () => {
+      rejectFirst(new Error('DEVICE_OFFLINE'));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(2);
+  });
 });

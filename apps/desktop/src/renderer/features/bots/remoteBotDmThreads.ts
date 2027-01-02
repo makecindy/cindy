@@ -93,28 +93,59 @@ export function useRemoteBotDmThreadProfile(
   const [state, setState] = useState<{ key: string; profile: RemoteBotDmThreadProfile | null; failed?: boolean }>();
   const [retryCount, setRetryCount] = useState(0);
   const failedRef = useRef(false);
-  failedRef.current = state?.key === key && state.failed === true;
+  const inFlightRef = useRef(false);
+  const pendingRecoveryRef = useRef(false);
   useEffect(() => {
-    if (!enabled || !deviceId || !botId) return;
+    if (!enabled || !deviceId || !botId) {
+      inFlightRef.current = false;
+      failedRef.current = false;
+      pendingRecoveryRef.current = false;
+      return;
+    }
     let cancelled = false;
+    inFlightRef.current = true;
+    failedRef.current = false;
+    pendingRecoveryRef.current = false;
     const currentOwner = getDataOwnerGeneration();
     void window.electronAPI.deviceLink.invoke(deviceId, 'local-db:bots:get', [botId]).then((raw) => {
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
+      inFlightRef.current = false;
+      failedRef.current = false;
+      pendingRecoveryRef.current = false;
       setState({ key, profile: parseRemoteBotDmThreadProfile(raw), failed: false });
     }).catch(() => {
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
+      inFlightRef.current = false;
+      if (pendingRecoveryRef.current) {
+        pendingRecoveryRef.current = false;
+        failedRef.current = false;
+        setRetryCount((count) => count + 1);
+        return;
+      }
+      failedRef.current = true;
       setState({ key, profile: null, failed: true });
     });
     return () => {
       cancelled = true;
+      inFlightRef.current = false;
+      pendingRecoveryRef.current = false;
     };
   }, [botId, deviceId, enabled, key, retryCount]);
-  useEffect(() => () => setState(undefined), [key]);
+  useEffect(() => () => {
+    failedRef.current = false;
+    inFlightRef.current = false;
+    pendingRecoveryRef.current = false;
+    setState(undefined);
+  }, [key]);
   useEffect(() => {
     if (!enabled || !deviceId || !botId) return;
     return onDmTopicDeviceRecovered((recoveredDeviceId) => {
-      if ((!recoveredDeviceId || recoveredDeviceId === deviceId) && failedRef.current) {
+      if (recoveredDeviceId && recoveredDeviceId !== deviceId) return;
+      if (failedRef.current) {
+        failedRef.current = false;
         setRetryCount((count) => count + 1);
+      } else if (inFlightRef.current) {
+        pendingRecoveryRef.current = true;
       }
     });
   }, [botId, deviceId, enabled]);
