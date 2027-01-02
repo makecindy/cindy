@@ -125,6 +125,7 @@ import {
 } from '@/features/right-sidebar/lib/closeDisplayedSidebarTab';
 import { releaseBrowserTabHost, trackTabHandoff } from '@/features/right-sidebar/lib/tabHosting';
 import {
+  captureSidebarSelection,
   findGlobalTab,
   rememberPluginWindowPlacement,
   requestRevealSessionTab,
@@ -1796,20 +1797,22 @@ function MainLayoutContent() {
     const focusGeneration = terminalFocusGenerationRef.current;
     const focused = document.activeElement;
     const canRefocus = () => terminalFocusGenerationRef.current === focusGeneration && document.activeElement === focused;
+    const selectionCurrent = captureSidebarSelection();
     const isCurrentSession = () => rightSidebarSessionIdRef.current === sessionId;
+    const canReveal = () => !abortController.signal.aborted && isCurrentSession() && canRefocus() && selectionCurrent();
     void openTerminalFromShortcut({
       signal: abortController.signal,
       isCurrentSession,
       routeCommand: () => routeSidebarCommand({ type: 'open-terminal', sessionId }),
       openAttachedTerminal: async () => {
         await ensureHydrated(sessionId);
-        if (rightSidebarSessionIdRef.current !== sessionId) return;
+        if (abortController.signal.aborted || !isCurrentSession()) return;
         const refocus = !isRightSidebarCollapsedRef.current && getBucket(sessionId).tabs.some((tab) => tab.kind === 'terminal');
         requestRightSidebarVisibility('open', { sessionId });
         const tab = await addOrFocusSingletonTab(sessionId, 'terminal');
-        if (!refocus || abortController.signal.aborted || !isCurrentSession() || rightSidebarWorkdirInfo.remoteHostId || rightSidebarWorkdirInfo.deviceLinkDeviceId) return;
-        if (!canRefocus()) return;
+        if (!canReveal()) return;
         requestRevealSessionTab(sessionId, tab.id);
+        if (!refocus || rightSidebarWorkdirInfo.remoteHostId || rightSidebarWorkdirInfo.deviceLinkDeviceId) return;
         const frame = requestAnimationFrame(() => {
           if (abortController.signal.aborted || !isCurrentSession() || !canRefocus()) return;
           const terminal = xtermEntries.get(tab.id)?.terminal;

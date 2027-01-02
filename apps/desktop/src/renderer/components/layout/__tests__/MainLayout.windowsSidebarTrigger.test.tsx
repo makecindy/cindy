@@ -925,7 +925,7 @@ it('surfaces the tab limit when a returned sidebar command cannot add a file tab
   expect(getBucket(sessionId).activeTabId).toBe('follow-up');
 });
 
-async function mountTerminalShortcut() {
+async function mountTerminalShortcut(opts?: { deviceLinkDeviceId?: string }) {
   terminalHarness.enabled = true;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback) => setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 50 }), 0));
@@ -934,7 +934,7 @@ async function mountTerminalShortcut() {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
   const sessionId = 'terminal-shortcut-task';
-  const mounted = await mountDraftRoute({ platform: 'darwin', sessionId });
+  const mounted = await mountDraftRoute({ platform: 'darwin', sessionId, deviceLinkDeviceId: opts?.deviceLinkDeviceId });
   const chat = screen.getByRole('textbox', { name: 'chat draft' });
   const shortcut = () => fireEvent.keyDown(document.activeElement!, { key: '`', code: 'Backquote', ctrlKey: true });
   chat.focus();
@@ -1205,4 +1205,102 @@ it('focuses a new terminal from the add menu after the menu restores focus to it
     }
   });
   expect(document.activeElement).toBe(terminal);
+});
+
+it('reveals a newly created terminal when covered by a same-group global plugin tab', async () => {
+  const { chat, shortcut, sessionId } = await mountTerminalShortcut();
+  await coverTerminalWithPinnedTab();
+  const revealed = vi.fn();
+  const unsubscribe = subscribeRevealSessionTab(revealed);
+  try {
+    chat.focus();
+    await act(async () => { shortcut(); });
+    await waitFor(() => expect(getBucket(sessionId).tabs.some((tab) => tab.kind === 'terminal')).toBe(true));
+    const terminalId = getBucket(sessionId).tabs.find((tab) => tab.kind === 'terminal')!.id;
+    await waitFor(() => expect(revealed).toHaveBeenCalledExactlyOnceWith(sessionId, terminalId));
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', sessionId)).toBe(terminalId);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('reveals a collapsed terminal covered by a same-group global plugin tab once', async () => {
+  const { api, trigger, chat, shortcut, sessionId } = await mountTerminalShortcut();
+  await act(async () => { shortcut(); });
+  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+  const terminalId = getBucket(sessionId).activeTabId!;
+  fireEvent.click(trigger.querySelector('button')!);
+  await waitFor(() => expect(trigger.querySelector('button')?.getAttribute('aria-expanded')).toBe('false'));
+  await coverTerminalWithPinnedTab();
+  const revealed = vi.fn();
+  const unsubscribe = subscribeRevealSessionTab(revealed);
+  try {
+    chat.focus();
+    terminalHarness.focus.mockClear();
+    await act(async () => { shortcut(); });
+    await waitFor(() => expect(trigger.querySelector('button')?.getAttribute('aria-expanded')).toBe('true'));
+    await waitFor(() => expect(revealed).toHaveBeenCalledExactlyOnceWith(sessionId, terminalId));
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', sessionId)).toBe(terminalId);
+    expect(api.terminal.create).toHaveBeenCalledOnce();
+    expect(getBucket(sessionId).tabs.filter((tab) => tab.kind === 'terminal')).toHaveLength(1);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('reveals a terminal on a paired device when covered by a same-group global plugin tab without local focus', async () => {
+  const { chat, shortcut, sessionId } = await mountTerminalShortcut({ deviceLinkDeviceId: 'paired-device-1' });
+  await coverTerminalWithPinnedTab();
+  const revealed = vi.fn();
+  const unsubscribe = subscribeRevealSessionTab(revealed);
+  try {
+    chat.focus();
+    terminalHarness.focus.mockClear();
+    await act(async () => { shortcut(); });
+    await waitFor(() => expect(getBucket(sessionId).tabs.some((tab) => tab.kind === 'terminal')).toBe(true));
+    const terminalId = getBucket(sessionId).tabs.find((tab) => tab.kind === 'terminal')!.id;
+    await waitFor(() => expect(revealed).toHaveBeenCalledExactlyOnceWith(sessionId, terminalId));
+    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', sessionId)).toBe(terminalId);
+    expect(document.activeElement).toBe(chat);
+    expect(terminalHarness.focus).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('preserves a newer global selection made while waiting for the attached terminal route', async () => {
+  const { api, chat, shortcut, sessionId } = await mountTerminalShortcut();
+  const firstPinnedId = await coverTerminalWithPinnedTab();
+  const secondGhost: InstalledGhost = {
+    dir: '/fixture/pinned-2', enabled: true, approval: { state: 'legacy-unapproved' },
+    manifest: { schemaVersion: 2, id: 'terminal-pinned-2', name: 'Pinned panel 2', version: '1.0.0', kind: 'chip', entry: 'index.js', mainView: { html: 'index.html' } },
+  };
+  terminalHarness.ghosts = [...terminalHarness.ghosts, secondGhost];
+  let secondPinnedId = '';
+  await act(async () => {
+    secondPinnedId = addGlobalPluginTab(installedGhostStoragePart(secondGhost), { groupId: 'right', ghost: secondGhost })!.id;
+    setActiveGlobalTabId(firstPinnedId);
+  });
+  const route = Promise.withResolvers<string>();
+  api.rightSidebarWindow.sendCommand.mockReturnValueOnce(route.promise);
+  const revealed = vi.fn();
+  const unsubscribe = subscribeRevealSessionTab(revealed);
+  try {
+    chat.focus();
+    await act(async () => { shortcut(); });
+    expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledOnce();
+    await act(async () => { setActiveGlobalTabId(secondPinnedId); });
+    expect(document.activeElement).toBe(chat);
+    await act(async () => { route.resolve('attached'); });
+    await waitFor(() => expect(getBucket(sessionId).tabs.some((tab) => tab.kind === 'terminal')).toBe(true));
+    expect(revealed).not.toHaveBeenCalled();
+    expect(getActiveGlobalTabId()).toBe(secondPinnedId);
+  } finally {
+    unsubscribe();
+  }
 });
