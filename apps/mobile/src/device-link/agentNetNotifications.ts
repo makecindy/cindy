@@ -75,7 +75,8 @@ export async function sendMobileAgentNetNotification(
       utf8(notificationKeyPayload(binding)), fromBase64Url(binding.signature))) throw new Error('UNTRUSTED_NOTIFICATION_KEY');
   const id = (await identity.signer.random()).slice(0, 24); guard();
   let ciphertext = '';
-  for (const payload of notificationCandidates(input)) {
+  const envelope = { networkId: c.networkId, from: api.identity.deviceId, to: c.deviceId, id };
+  for (const payload of notificationCandidates(input, envelope)) {
     try {
       ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
         text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });

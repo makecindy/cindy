@@ -210,6 +210,38 @@ it('carries the topic root only while that topic can be opened', async () => {
   expect(await readSessionNotificationPreview('topic')).not.toHaveProperty('threadRoot');
 });
 
+it.each([
+  { id: 'other', canonicalSessionId: 'main' },
+  { id: 'bot', canonicalSessionId: 'main', status: 'deleting' },
+  { id: 'bot', canonicalSessionId: 'other' },
+  { id: 'bot', sessions: [{ id: 'main', role: 'thread', threadLinkArchived: true }] },
+])('requires a current Host session link for a direct companion lookup (%j)', async bot => {
+  clearCurrentDbClient(client);
+  configureSessionNotificationPreviewHostReader({
+    readSession: async id => ({ id, source: 'bot', companion: { id: 'bot' } }),
+    readBot: async () => bot,
+    listBots: async () => [{ id: 'bot', canonicalSessionId: 'main' }],
+    listMessages: async () => [],
+  });
+  expect(await readSessionNotificationPreview('main')).toEqual({});
+});
+
+it('uses only the linked companion from the list on a Host without individual profile reads', async () => {
+  clearCurrentDbClient(client);
+  configureSessionNotificationPreviewHostReader({
+    readSession: async id => ({ id, source: 'bot', companion: { id: 'bot' } }),
+    readBot: async () => { throw new Error('NOT_FOUND'); },
+    listBots: async () => [
+      { id: 'other', canonicalSessionId: 'main' },
+      { id: 'bot', canonicalSessionId: 'main', name: 'Mochi', avatar: '🐱' },
+    ],
+    listMessages: async () => [],
+  });
+  expect(await readSessionNotificationPreview('main')).toEqual({
+    teammateBotId: 'bot', teammateName: 'Mochi', teammateAvatar: { kind: 'symbol', value: '🐱' },
+  });
+});
+
 it.each([[0, true], [undefined, false]])('carries the topic root from the Host only when it reports topic activity (%s)', async (unreadCount, opens) => {
   clearCurrentDbClient(client);
   const threadRoot = { rootSessionId: 'host-main', rootClientId: 'root-1' };

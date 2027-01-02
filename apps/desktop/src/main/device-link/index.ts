@@ -4528,7 +4528,8 @@ export function sendMobileSessionNotify(payload: {
     : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) {
     mobileNotifyDeduper.recordSent(payload.sessionId, payload.kind, now, payload.eventId);
-    log.debug(`mobile notify sent: session=${payload.sessionId.slice(0, 8)} kind=${payload.kind}`);
+    const portrait = notifyPayload.sender ? notifyPayload.sender.avatar?.kind ?? 'id-only' : 'no-sender';
+    log.debug(`mobile notify sent: session=${payload.sessionId.slice(0, 8)} kind=${payload.kind} inputPortrait=${portrait}`);
   }
   return sent;
 }
