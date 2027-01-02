@@ -18,6 +18,7 @@ import {
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
+  TURN_OUTCOME_UNKNOWN_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
@@ -97,7 +98,19 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || requiresConfigurationChange(message);
 }
 
+export function hasInputAttachments(value: unknown): boolean {
+  const input = value as { images?: unknown; files?: unknown } | null | undefined;
+  return [input?.images, input?.files].some((items) => Array.isArray(items) && items.length > 0);
+}
+
+export function localizeTurnOutcomeUnknown(reason: unknown, hasAttachments = false): string | null {
+  if (reason !== TURN_OUTCOME_UNKNOWN_REASON) return null;
+  return i18n.t(hasAttachments ? 'session.tail.turnOutcomeUnknownWithAttachments' : 'session.tail.turnOutcomeUnknown');
+}
+
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
+  const unknownOutcome = localizeTurnOutcomeUnknown(reason);
+  if (unknownOutcome) return unknownOutcome;
   if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
@@ -172,6 +185,8 @@ export function localizeAgentError(
     networkRecoveryWait?: { reason?: 'network' | 'remote-device' } | null;
   },
 ): string | null {
+  const unknownOutcome = localizeTurnOutcomeUnknown(reason);
+  if (unknownOutcome) return unknownOutcome;
   if (reason === ACP_POLICY_REFUSAL_REASON) {
     return message.trim() || i18n.t('session.tail.acpPolicyRefusal');
   }

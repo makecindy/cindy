@@ -90,6 +90,7 @@ import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
 export interface PluginEnginesPickerProps {
   engines: readonly PluginEngineChoice[];
   active: PluginEngineSelection | null;
+  inherited?: boolean;
   running?: PluginEngineSelection | null;
   speedConfigurable?: boolean;
   onSelect(
@@ -240,6 +241,7 @@ interface EngineBlockProps {
   engine: PluginEngineChoice;
   rows: readonly PluginEngineModelRow[];
   activeModelId: string | null;
+  inherited?: boolean;
   onChoose(modelId: string): void;
   effortOf(row: PluginEngineModelRow): PluginEngineEffort | null;
   speedOf(row: PluginEngineModelRow): FastMode;
@@ -843,6 +845,7 @@ function EngineBlockContent({
   engine,
   rows,
   activeModelId,
+  inherited,
   onChoose,
   effortOf,
   speedOf,
@@ -925,7 +928,7 @@ function EngineBlockContent({
         </div>
       )}
       {rows.map((row) => {
-        const selected = selectable && activeModelId === row.id;
+        const selected = selectable && !inherited && activeModelId === row.id;
         const label = labelOf(row);
         const singleViewDescription = row.isDefault
           ? t('newChat.pluginEngines.defaultModelHint')
@@ -1698,6 +1701,7 @@ export function PluginEnginesSection({
           engine={engine}
           rows={rows}
           activeModelId={activeModelId}
+          inherited={picker.inherited}
           onChoose={(modelId) => { void choose({
             providerId: engine.providerId, modelId, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
             ...pluginEngineSpeedField(rows.find((row) => row.id === modelId), fastMode),

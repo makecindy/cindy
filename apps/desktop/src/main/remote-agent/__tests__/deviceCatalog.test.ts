@@ -9,6 +9,11 @@ import {
   readRemoteProviderRoute,
   readRemoteVisibleProviders,
 } from '../controller/deviceCatalog.desktop.js';
+import {
+  isConnectionUnreachableError,
+  isRemoteLocationUnavailableError,
+  modelGroupFailureScope,
+} from '../../maker-ipc/botCandidateRecovery.js';
 
 const disabled = vi.hoisted(() => ({ providers: {} as Record<string, boolean> }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledProviders: disabled.providers }) }));
@@ -219,6 +224,27 @@ it('explains a remote Cindy update when checking whether a plugin engine can run
 });
 
 it.each([
+  ['CINDY_DAEMON_UPGRADING', 'Cindy is updating on the remote computer. Try again after the update finishes.'],
+  ['CINDY_UPSTREAM_DISCONNECTED', 'The Cindy app on the remote computer is not responding to its background service. Check that Cindy is running there, then try again.'],
+])('explains the exact remote marker %s without changing how the failure is classified', async (marker, reason) => {
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } });
+  const error = await readRemotePluginEngines('device-b', { forAdmission: true }).then(() => null, (caught: Error) => caught);
+  expect(error?.message).toBe(`[REMOTE_AGENT_UNAVAILABLE] ${reason}`);
+  const classify = (message: string) => {
+    const signals = { reason: 'LAZY_CREATE_FAILED', message };
+    return [isConnectionUnreachableError(signals), isRemoteLocationUnavailableError(signals), modelGroupFailureScope(signals)];
+  };
+  const generic = '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.';
+  for (const prefix of ['', 'schedule route unavailable: ']) {
+    expect(classify(`${prefix}${error?.message}`)).toEqual(classify(`${prefix}${generic}`));
+  }
+});
+
+it.each([
+  ['IPC_ERROR', 'CINDY_UPSTREAM_DISCONNECTED: extra details', { forAdmission: true }],
+  ['PERMISSION_DENIED', 'CINDY_UPSTREAM_DISCONNECTED', { forAdmission: true }],
+  ['IPC_ERROR', 'CINDY_UPSTREAM_DISCONNECTED', {}],
+  ['IPC_ERROR', 'CINDY_UPSTREAM_SUPERSEDED', { forAdmission: true }],
   ['IPC_ERROR', 'CINDY_APP_UPGRADING: extra details', { forAdmission: true }],
   ['PERMISSION_DENIED', 'CINDY_APP_UPGRADING', { forAdmission: true }],
   ['IPC_ERROR', 'CINDY_APP_UPGRADING', { catalog: true, forAdmission: true }],

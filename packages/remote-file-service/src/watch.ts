@@ -1,4 +1,4 @@
-import { watch as fsWatch, promises as fs, type FSWatcher } from 'node:fs';
+import { watch as fsWatch, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   createEventIgnoreMatcher,
@@ -41,7 +41,7 @@ interface RebuildToken {
 }
 
 interface WatchEntry {
-  watcher: FSWatcher;
+  watcher: ReturnType<WorkdirWatchFn>;
   matcher: Matcher;
   hideMetaFiles: boolean;
   showIgnoredDirs: boolean;
@@ -72,6 +72,12 @@ function sameWatchOptions(a: WatchFilterOptions, b: WatchFilterOptions): boolean
   return a.hideMetaFiles === b.hideMetaFiles && a.showIgnoredDirs === b.showIgnoredDirs;
 }
 
+export type WorkdirWatchFn = (
+  workdir: string,
+  options: { recursive: true },
+  listener: (event: string, filename: string | null) => void,
+) => { close(): void; on(event: 'error', listener: (error: Error) => void): unknown };
+
 const COALESCE_MS = 50;
 
 const RECONCILE_RETRY_BASE_MS = 500;
@@ -91,7 +97,10 @@ export class WorkdirWatchManager {
   private static readonly DEFAULT_CONSUMER = 'default';
   private readonly emit: (event: RemoteFileTreeEvent) => void;
 
-  constructor(emit: (event: RemoteFileTreeEvent) => void) {
+  constructor(
+    emit: (event: RemoteFileTreeEvent) => void,
+    private readonly watch: WorkdirWatchFn = (workdir, options, listener) => fsWatch(workdir, options, listener),
+  ) {
     this.emit = emit;
   }
 
@@ -221,7 +230,7 @@ export class WorkdirWatchManager {
     }
 
     const entry: WatchEntry = {
-      watcher: null as unknown as FSWatcher,
+      watcher: null as unknown as ReturnType<WorkdirWatchFn>,
       matcher,
       hideMetaFiles: opts.hideMetaFiles,
       showIgnoredDirs: opts.showIgnoredDirs,
@@ -230,7 +239,7 @@ export class WorkdirWatchManager {
       closed: false,
       rebuildToken: null,
     };
-    const watcher = fsWatch(workdir, { recursive: true }, (eventType, filename) => {
+    const watcher = this.watch(workdir, { recursive: true }, (eventType, filename) => {
       if (!filename || entry.closed) return;
       void this.handleRaw(workdir, entry, eventType, filename.toString());
     });

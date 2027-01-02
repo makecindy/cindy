@@ -22,6 +22,7 @@ export type MobileCheckoutBlock =
   | 'changed'
   | 'conflict'
   | 'dirty'
+  | 'dirtySubmodule'
   | 'diverged'
   | 'missing'
   | 'git';
