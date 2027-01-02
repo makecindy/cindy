@@ -9600,16 +9600,19 @@ describe('offline waiting hold release on interaction settlement', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       session('lead-1', { orcaRole: 'lead' }),
       session('worker-pending', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1' }),
+      session('worker-mirrored', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1', orcaHasPendingQuestion: true }),
       session('worker-flag', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1', orcaHasPendingQuestion: true }),
       session('worker-activity', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1' }),
     ]);
     remoteSessionStore.setPendingInteractions('worker-pending', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-mirrored', [question], { deviceId: 'dev-1' });
     remoteSessionStore.applySessionActivity('dev-1', {
       sessionId: 'worker-activity', phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: false,
     });
     remoteSessionStore.markDevicesOffline(['dev-1']);
 
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-pending')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored')).toEqual({ asking: true });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-flag')).toEqual({ asking: true });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-activity')).toEqual({ asking: true });
 
@@ -9623,6 +9626,9 @@ describe('offline waiting hold release on interaction settlement', () => {
       sessionId: 'worker-pending', requestId: 'req-w1', reason: 'resolved',
     });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-pending')).toBeUndefined();
+
+    remoteSessionStore.setPendingInteractions('worker-mirrored', [], { deviceId: 'dev-1' });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored')).toBeUndefined();
 
     remoteSessionStore.setPendingInteractions('worker-flag', [], { deviceId: 'dev-1' });
     remoteSessionStore.setPendingInteractions('worker-activity', [], { deviceId: 'dev-1' });

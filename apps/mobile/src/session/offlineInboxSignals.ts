@@ -86,13 +86,12 @@ export function readWorkerInboxSignalHold(
 ): { signals: OfflineInboxSignals | undefined; interactionWaitingOnly: boolean } {
   const signals = readWorkerInboxSignals(worker, lead, live);
   if (!signals?.asking || !lead) return { signals, interactionWaitingOnly: false };
-  const withoutPending: OrcaQuestionSignals = {
-    getPendingInteractions: () => [],
-    getSessionLiveActivity: (id, deviceId) => id === worker.id ? live.getSessionLiveActivity(id, deviceId) : null,
-    hasKnownPendingInteractions: () => false,
-  };
-  const nonInteractionAsking = projectOrcaQuestionRows([lead, worker], withoutPending, undefined, true).pendingCounts.has(lead.id);
-  return { signals, interactionWaitingOnly: !nonInteractionAsking };
+  const deviceId = worker.deviceLinkDeviceId ?? undefined;
+  const hasPendingQuestion = live.getPendingInteractions(worker.id, deviceId)
+    .some(item => item.request.kind === 'ask_user_question');
+  const activity = live.getSessionLiveActivity(worker.id, deviceId);
+  const nonInteractionActivity = activity?.phase === 'error' || activity?.phase === 'needs-interaction';
+  return { signals, interactionWaitingOnly: hasPendingQuestion && !nonInteractionActivity };
 }
 
 export function parseOfflineInboxSignals(raw: unknown): OfflineInboxSignals | undefined {
