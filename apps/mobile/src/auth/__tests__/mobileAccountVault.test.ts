@@ -189,8 +189,8 @@ describe('mobile account vault', () => {
       refreshToken: 'resource-old',
     });
     expect(reconciled.refreshCandidates).toEqual([
-      { version: 1, realm: 'global', refreshToken: 'resource-old' },
       { version: 1, realm: 'global', refreshToken: 'resource-new' },
+      { version: 1, realm: 'global', refreshToken: 'resource-old' },
     ]);
     expect(writePersistedSession).not.toHaveBeenCalled();
     expect(clearPersistedSession).not.toHaveBeenCalled();
