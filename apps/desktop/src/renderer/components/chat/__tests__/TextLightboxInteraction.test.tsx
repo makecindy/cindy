@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   parse: vi.fn(),
   pendingFile: null as Promise<void> | null,
   openInSidebar: vi.fn(),
+  fileLightboxForceModal: [] as Array<boolean | undefined>,
 }));
 vi.mock('@/features/right-sidebar/lib/openInSidebarFileBrowser', () => ({
   openFileInSidebarFileBrowser: state.openInSidebar,
@@ -42,7 +43,10 @@ vi.mock('../MarkdownRenderer', () => ({
 }));
 vi.mock('../useCopyAsImage', () => ({ useCopyAsImage: () => ({ canAnnotate: false }) }));
 vi.mock('../FileLightbox', () => ({
-  FileLightbox: () => state.pendingFile && <PendingFile ready={state.pendingFile} />,
+  FileLightbox: ({ forceModal }: { forceModal?: boolean }) => {
+    state.fileLightboxForceModal.push(forceModal);
+    return state.pendingFile && <PendingFile ready={state.pendingFile} />;
+  },
 }));
 
 function PendingFile({ ready }: { ready: Promise<void> }) {
@@ -57,6 +61,7 @@ afterEach(() => {
   vi.useRealTimers();
   state.pendingFile = null;
   state.openInSidebar.mockReset();
+  state.fileLightboxForceModal.length = 0;
   localStorage.clear();
   _resetMediaPreviewOpenPreferenceForTests();
   Reflect.deleteProperty(document, 'fullscreenElement');
@@ -574,4 +579,16 @@ it('tries the sidebar once and reports the failure once before staying in the mo
   expect(state.openInSidebar).toHaveBeenCalledOnce();
   expect(error).toHaveBeenCalledExactlyOnceWith(i18n.t('chat.markdownRenderer.openInSidebarFileBrowserFailed'));
   expect(screen.getByText('sidebar fallback body')).toBeTruthy();
+});
+
+it('keeps a file viewer modal after the sidebar open failed once for the same file', async () => {
+  localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, 'sidebar');
+  _resetMediaPreviewOpenPreferenceForTests();
+  state.openInSidebar.mockResolvedValue(false);
+  const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+  render(renderDocument('/alias/report.pdf'));
+  await waitFor(() => expect(error).toHaveBeenCalledOnce());
+  for (let flush = 0; flush < 5; flush++) await act(async () => {});
+  expect(state.openInSidebar).toHaveBeenCalledOnce();
+  expect(state.fileLightboxForceModal.at(-1)).toBe(true);
 });

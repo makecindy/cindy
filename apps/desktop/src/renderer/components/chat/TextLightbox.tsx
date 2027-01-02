@@ -188,7 +188,7 @@ export function TextLightbox(props: TextLightboxProps) {
     <Suspense
       fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
     >
-      <FileLightbox {...props} trackPresence={false} />
+      <FileLightbox {...props} trackPresence={false} forceModal={props.forceModal || sidebarFellBack} />
     </Suspense>
   );
 }
