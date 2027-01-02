@@ -138,7 +138,9 @@
     "clearSearch": "Clear search",
     "loadingDevices": "Loading computers…",
     "openFailedTitle": "Couldn’t receive this share",
-    "openFailedMessage": "Try sharing again from the original app."
+    "openFailedMessage": "Try sharing again from the original app.",
+    "openFailedTooLargeMessage": "This file is too large to open in Cindy. Try a smaller file.",
+    "openFailedNoSpaceMessage": "Not enough storage space on this phone to open this file. Free up some space and try again."
   },
   "holdToTalk": {
     "releaseToSend": "Release to send",

@@ -220,6 +220,24 @@ it('keeps a recently opened image while many others are opened, and drops it onc
   }
 });
 
+it('keeps the displayed copy of an image available when revalidating it with latest: true after idle', async () => {
+  const photo = (index: number) => ({ kind: 'image' as const, url: `xdt-file://open?path=/out/lightbox-${index}.png&v=1`, previewable: false });
+  const { browse } = computer({ mimeType: 'image/png' });
+  const files = browse();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const displayed = await files.resolve(photo(0));
+    for (let index = 1; index <= 16; index++) await files.resolve(photo(index));
+    vi.setSystemTime(Date.now() + 61_000);
+    const latest = await files.resolve(photo(0), { latest: true });
+    expect(latest.isAvailable?.()).toBe(true);
+    expect(displayed.isAvailable?.()).toBe(true);
+    expect(disk.files.has(displayed.url)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('revalidates overwritten PDFs at the same path and refreshes stale fileUrl maxBytes when the file grows', async () => {
   const uploads = vi.fn();
   const fileUrlCalls = vi.fn();

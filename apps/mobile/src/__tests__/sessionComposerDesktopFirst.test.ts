@@ -889,4 +889,20 @@ describe('mobile session composer desktop-first surface', () => {
     const group = readTextLf(resolve(process.cwd(), 'src/session/BotGroupComposer.tsx'), 'utf8');
     expect(group).toContain('{hint ? <Text numberOfLines={2} accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>');
   });
+
+  it('locks the new-session composer while the voice send bubble is displayed so tapping the input never duplicates the transcript', () => {
+    const create = readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
+    const composer = create.slice(
+      create.indexOf('function NewSessionComposerInput('),
+      create.indexOf('function NewSessionGoalSheetForm('),
+    );
+    expect(composer).toContain('const voiceBubbleShown = voiceSendBubble.item !== null;');
+    expect(composer).toContain('const draftMovedToBubble = voiceBubbleShown;');
+    expect(composer).not.toContain('voiceSendBubble.item !== null && !firstMessageInputFocused');
+    expect(composer).toContain("pointerEvents={voiceBubbleShown ? 'none' : 'auto'}");
+    expect(composer).toContain('collapsedOpensEditor={!voiceBubbleShown}');
+    expect(composer).toContain('onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress : composerPillOpen.onCollapsedPress}');
+    expect(composer).toContain('draftMovedToBubble');
+    expect(composer).toContain('Keyboard.dismiss();');
+  });
 });

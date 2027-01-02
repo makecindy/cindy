@@ -750,6 +750,7 @@
     "lineNumbers": "줄 번호",
     "copyCurrentPage": "현재 페이지 복사",
     "copyCurrentPageDone": "현재 페이지 복사됨 ({{page}} / {{count}} 페이지)",
+    "findFailed": "찾기 실패",
     "rendered": "문서 보기"
   },
   "modelMismatch": {

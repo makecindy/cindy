@@ -133,6 +133,24 @@ describe('history read ahead', () => {
     }
   });
 
+  it('joins overlapping pages once, retaining the newest copy across empty and duplicate pages', async () => {
+    const page = (nextCursor: string, ...items: HistoryViewItem<HistoryMessageSource>[]): HistoryViewPage<HistoryMessageSource> =>
+      ({ version: 1, items, nextCursor, hasMore: true });
+    const previous = page('previous', work('known', 'old'));
+    const latest = page('1', work('latest', 'new'));
+    const pages = [
+      page('2', work('middle', 'new'), work('latest', 'old')),
+      page('3'),
+      page('4', work('latest', 'old')),
+      page('5', work('known', 'new'), work('middle', 'old'), work('latest', 'old')),
+    ];
+    const readOlder = vi.fn(async (cursor: string) => pages[Number(cursor) - 1]);
+    const result = await readContinuousHistoryPage(latest, previous, readOlder, () => true);
+    expect(result).toEqual(page('5', work('known', 'new'), work('middle', 'new'), work('latest', 'new')));
+    expect(readOlder).toHaveBeenCalledTimes(4);
+    expect(latest.items).toEqual([work('latest', 'new')]);
+  });
+
   it('caps backward gap walks at maxPages and retains all fetched contiguous pages with diagnostics', async () => {
     const timedWork = (id: number): HistoryViewItem<HistoryMessageSource> => ({
       type: 'work',

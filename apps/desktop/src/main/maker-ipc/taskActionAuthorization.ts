@@ -5,7 +5,7 @@ import type { ToolCallAuthorizer } from '@cindy/mcps';
 import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
+import { rewriteQueuedMessageText, sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { DEFAULT_LOCALE, modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 import type { DispatchReceiptStatus } from './dispatchReceipt.js';
 
@@ -145,6 +145,7 @@ export const TASK_ACTION_INPUT_GUARD = Symbol('task-action-input-guard');
 export const LOCAL_TASK_ACTION_DELIVERY_BASELINE = Symbol('local-task-action-delivery-baseline');
 export const LOCAL_TASK_ACTION_INPUT_AUTH = Symbol('local-task-action-input-auth');
 const TASK_ACTION_RAW_DELIVERY_GUARD = Symbol('task-action-raw-delivery-guard');
+const TASK_ACTION_GHOST_REWRITE = Symbol('task-action-ghost-rewrite');
 
 export interface LocalTaskActionDeliveryBaseline {
   readonly senderSessionId: string;
@@ -177,6 +178,7 @@ type BoundLocalTaskActionAuth = {
 type GuardedInput = AgentInputQueuedMessage & {
   [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & TaskActionDeliveryCallbacks & {
     [TASK_ACTION_RAW_DELIVERY_GUARD]?: TaskActionDeliveryGuard;
+    [TASK_ACTION_GHOST_REWRITE]?: (target: string, item: AgentInputQueuedMessage, text: string) => boolean;
   };
   [LOCAL_TASK_ACTION_INPUT_AUTH]?: BoundLocalTaskActionAuth;
 };
@@ -456,7 +458,7 @@ const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED', reason?: strin
   ok: false,
   errorCode,
   message:
-    'The host could not admit this action for the current turn. Prepare the target, action and content for the owner instead of retrying.'
+    'The host could not admit this action for the current turn. Prepare the target, action and content for the task owner instead of retrying.'
     + (reason ? ` Reason: ${reason}` : ''),
 });
 
@@ -798,30 +800,58 @@ export function bindTaskActionInput(
   const previous = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
   const onSettled = deliveryGuard?.onSettled ?? previous?.onSettled;
   const onRecordedDispatchRejected = deliveryGuard?.onRecordedDispatchRejected ?? previous?.onRecordedDispatchRejected;
-  const text = item.text;
+  let text: string | null = item.text;
   const clientId = item.clientId;
   item.taskActionRequiresAuthorization = true;
   const baseline = (validate as TaskActionDeliveryGuard)[LOCAL_TASK_ACTION_DELIVERY_BASELINE];
-  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD] = async (actualTarget, actualItem) => {
-    if (actualItem.text !== text || actualItem.clientId !== clientId || actualTarget !== target)
-      throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  const matches = (actualTarget: string, actualItem: AgentInputQueuedMessage) =>
+    text !== null && actualItem.text === text && actualItem.clientId === clientId && actualTarget === target;
+  const guard: NonNullable<GuardedInput[typeof TASK_ACTION_INPUT_GUARD]> = async (actualTarget, actualItem) => {
+    if (!matches(actualTarget, actualItem)) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     await validate();
   };
-  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]![TASK_ACTION_RAW_DELIVERY_GUARD] = validate as TaskActionDeliveryGuard;
-  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onSettled = onSettled;
-  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onRecordedDispatchRejected = onRecordedDispatchRejected;
+  guard[TASK_ACTION_GHOST_REWRITE] = (actualTarget, actualItem, nextText) => {
+    text = matches(actualTarget, actualItem) ? nextText : null;
+    return text !== null;
+  };
+  guard[TASK_ACTION_RAW_DELIVERY_GUARD] = validate as TaskActionDeliveryGuard;
+  guard.onSettled = onSettled;
+  guard.onRecordedDispatchRejected = onRecordedDispatchRejected;
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD] = guard;
+  bindLocalTaskActionInputAuth(target, item, baseline);
+}
+
+function bindLocalTaskActionInputAuth(
+  target: string,
+  item: AgentInputQueuedMessage,
+  baseline: LocalTaskActionDeliveryBaseline | undefined,
+): void {
   if (baseline && isPersistableLocalTaskActionItem(item)) {
     (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH] = {
       target,
-      clientId,
+      clientId: item.clientId,
       auth: {
         ...baseline,
         textDigest: localTaskActionAuthDigest(target, item, baseline),
       },
     };
   } else {
-    Reflect.deleteProperty(item, LOCAL_TASK_ACTION_INPUT_AUTH);
+    clearLocalTaskActionInputAuth(item);
   }
+}
+
+export function applyGhostMessageRewrite(target: string, item: AgentInputQueuedMessage, text: string): void {
+  const rewritten = rewriteQueuedMessageText(item, text);
+  const guard = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  const valid = guard?.[TASK_ACTION_GHOST_REWRITE]?.(target, item, rewritten.text);
+  const auth = valid ? readPersistedLocalTaskActionAuth(target, item) : undefined;
+  Object.assign(item, rewritten);
+  if (!rewritten.manualMergeSections) delete item.manualMergeSections;
+  if (!rewritten.sessionRefs) delete item.sessionRefs;
+  if (!rewritten.trustedSessionReferenceContexts) delete item.trustedSessionReferenceContexts;
+  if (!rewritten.sessionReferencesRequireTrustedSnapshot) delete item.sessionReferencesRequireTrustedSnapshot;
+  delete item.agentReferences;
+  bindLocalTaskActionInputAuth(target, item, auth);
 }
 
 export function taskActionInputEditGuard(

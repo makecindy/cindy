@@ -618,6 +618,38 @@ describe('useAskUserDictation', () => {
     }
   });
 
+  it('keeps microphone names and device identifiers out of debug engine logs', async () => {
+    let captureOptions: CaptureSessionOptionsStub | undefined;
+    queueCaptureSession((options) => { captureOptions = options; });
+    const logToMain = vi.fn();
+    const start = vi.fn(async () => ({ ok: true, runId: 'ask-debug-run' }));
+    installVoiceInputApi({ start, logToMain });
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      act(() => {
+        captureOptions!.onStateChange?.('stream_started', {
+          label: 'USB headset',
+          sampleRate: 48_000,
+          echoCancellation: true,
+          settings: { deviceId: 'secret-device', groupId: 'secret-group', sampleRate: 48_000 },
+        });
+      });
+      const debugCalls = logToMain.mock.calls.filter(([level]) => level === 'debug');
+      expect(debugCalls).toHaveLength(1);
+      expect(JSON.stringify(debugCalls)).toContain('stream_started');
+      expect(JSON.stringify(debugCalls)).toContain('48000');
+      expect(JSON.stringify(debugCalls)).not.toMatch(/label|deviceId|groupId|USB headset|secret-device|secret-group/);
+    } finally {
+      await act(async () => { await hook.result.current.cancel(); });
+      hook.unmount();
+    }
+  });
+
   it.each([
     {
       name: 'a short silent recording',

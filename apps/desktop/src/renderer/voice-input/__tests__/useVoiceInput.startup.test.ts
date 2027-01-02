@@ -1184,7 +1184,7 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(mocks.logDebug).toHaveBeenCalledWith(
       'microphone engine',
       'track_muted',
-      expect.objectContaining({ label: 'USB headset' }),
+      { enabled: true, muted: true },
     );
 
     act(() => {
@@ -1202,7 +1202,7 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(mocks.logDebug).toHaveBeenLastCalledWith(
       'microphone engine',
       'context_state_changed',
-      expect.objectContaining({ state: 'running' }),
+      { sampleRate: 48000 },
     );
 
     await act(async () => {

@@ -730,6 +730,7 @@ export interface RemoteAgentSelectorOptions {
 
 export interface FollowOption {
   active: boolean;
+  allowEffortChange?: boolean;
   label: string;
   detail?: string;
   badge?: string;
@@ -2070,10 +2071,7 @@ function ModelSelectorContentView({
 
   const remoteClaudeSession = !!remoteAgent && actualRoute
     && (sessionEngineFilter?.currentAgent ?? currentAgentKind) === 'claude-code';
-  const remoteClaudeDeviceId = remoteClaudeSession && deviceId && deviceId !== homeDeviceId
-    && !isProviderShareAgentDeviceId(deviceId) && !isScopedPeer(deviceId) ? deviceId : null;
   const devices = remoteClaudeSession && pickerOpen ? readDeviceLinkDeviceList() : null;
-  const remoteModelVersions = remoteModelVersionMismatch(devices, homeDeviceId, remoteClaudeDeviceId);
   const remoteWindowNoticeOf = remoteClaudeSession
     ? (entry: UnifiedModelEntry, config: UnifiedRowConfig, rowDeviceId: string | null): ReactNode => {
         if (config.agent !== 'claude-code') return undefined;
@@ -2088,12 +2086,12 @@ function ModelSelectorContentView({
           : supplier === deviceId ? remoteProviders : remoteDeviceCatalogs.get(supplier);
         const verified = !catalog?.providerContinuity?.stale && capability.contextWindowVerified
           && Number.isFinite(capability.contextWindow) && capability.contextWindow > 0;
-        const versions = supplier === remoteClaudeDeviceId ? null : remoteModelVersionMismatch(devices, homeDeviceId, supplier);
-        if (verified && !versions) return undefined;
+        if (verified) return undefined;
+        const versions = remoteModelVersionMismatch(devices, homeDeviceId, supplier);
         return (
           <>
-            {!verified && <span>{t('newChat.modelSelector.unified.windowUnverified')}</span>}
-            {!verified && versions && ' · '}
+            <span>{t('newChat.modelSelector.unified.windowUnverified')}</span>
+            {versions && ' · '}
             {versions && <span>{t('chat.errorBanner.remoteModelVersions', versions)}</span>}
           </>
         );
@@ -3647,7 +3645,6 @@ function ModelSelectorContentView({
                 }
               : {})}
             deviceId={deviceId}
-            {...(remoteModelVersions ? { warningNotice: t('chat.errorBanner.remoteModelVersions', remoteModelVersions) } : {})}
             {...(remoteWindowNoticeOf ? { rowNoticeOf: remoteWindowNoticeOf } : {})}
             providerUsage={providerUsageScope}
             providerGroupUsage={providerGroupUsage}
@@ -3681,7 +3678,7 @@ function ModelSelectorContentView({
               : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
-            selected={followSession?.active || pluginModels?.active
+            selected={(followSession?.active && !followSession.allowEffortChange) || pluginModels?.active
               || (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
               || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
               || effectivePluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
@@ -6603,6 +6600,7 @@ export function ModelSelector({
         fallbackOption
           ? {
               active: fallbackOption.active,
+              allowEffortChange: fallbackOption.allowEffortChange,
               label: fallbackOption.label,
               ...(followDetail ? { detail: followDetail } : {}),
               onFollow: fallbackOption.onSelect,

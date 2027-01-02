@@ -113,6 +113,15 @@ describe('persisted provider usage hydration', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['StepFun', stepFunRoute, stepFun(NOW - 10_000, null)],
+    ['MiMo', mimoRoute, mimo(NOW - 10_000)],
+    ['Copilot', copilotRoute, copilot(NOW - 10_000)],
+  ])('refreshes hydrated %s snapshot when its reset elapsed after savedAt', async (_name, upstream, data) => {
+    expect(await readSaved(upstream, data)).toMatchObject({ status: 'ready', stale: true });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the raw credential out of the persisted key', async () => {
     await readKimiCodingAccountUsage({ providerId: 'kimi-custom' });
     expect(persisted.keys.length).toBeGreaterThan(0);

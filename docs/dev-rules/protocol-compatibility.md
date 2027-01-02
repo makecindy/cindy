@@ -12,9 +12,11 @@
 
 `NotifySender.avatarKey` 是可选的缓存标识。对受管头像，桌面端取 `SHA-256(JSON.stringify([accountKey, deviceId, mediaUrl]))` 的前 32 个小写十六进制字符。输入按 UTF-8 编码，`accountKey` 为 `JSON.stringify([realm, membershipId])`，设备为伙伴所属电脑，图片地址包含内容哈希。发送者 ID 不随头像更新而变化。通知不携带本地路径或受管图片地址。
 
-桌面端仅在直接通过 Agent-Net 加密发送时附带缓存标识。Device Link 主连接、混合连接的中转补发和可能改走中转的后台程序转发均沿用原有 `sender.avatar`，不发送缓存标识。Agent-Net 在图片超限时可单独保留缓存标识，仍超限时保留发送者 ID。
+桌面端仅在直接通过 Agent-Net 加密发送时附带缓存标识。Device Link 主连接、混合连接的中转补发和可能改走中转的后台程序转发均沿用原有 `sender.avatar`，不发送缓存标识。
 
-iOS 主应用保留应用内头像缓存，不向通知扩展共享头像。通知扩展通过钥匙串访问组读取 Agent-Net 通知密钥，无需 App Groups 权限。扩展忽略 `avatarKey`，按 `sender.avatar` 展示随包头像。只有缓存标识或头像不可用时，使用姓名首字。关闭通知预览时不得用发送者 ID 推断头像。
+Agent-Net 的签名与明文合计上限为 1889 字节。普通通知按实际路由、头像、JSON 转义和 UTF-8 字节数截取能随图发送的正文。缓存标识挤占前 80 个字符时优先去掉标识。权限和提问通知沿用手机可核验的预览长度。图片仍超限时可单独保留缓存标识，再超限时保留发送者 ID。不得为图片截断路由或改写操作选项。
+
+iOS 主应用保留应用内头像缓存，不向通知扩展共享头像。通知扩展通过钥匙串访问组读取 Agent-Net 通知密钥，无需 App Groups 权限。扩展忽略 `avatarKey`，按 `sender.avatar` 展示随包头像。只有缓存标识或头像不可用时，使用姓名首字。伙伴会话通知优先使用系统的 `threadIdentifier`，缺失时可用通知自带的 `collapseId` 作为通讯会话标识。缺少发送者时保留普通通知。关闭通知预览时不得用发送者 ID 推断头像。
 
 ## 伙伴会话活动通知
 
@@ -533,6 +535,14 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 - `file-browser:remote-op` 与 SSH 文件服务的 `readFile` 结果追加可选布尔字段 `notUtf8`，表示正文无法按 UTF-8 无损解码。编辑器据此只读打开；截断读取时，末尾不完整的字符不算。
 - 旧控制端忽略该字段，保存时仍由被控端返回 `FILE_NOT_UTF8` 拒绝。旧被控端不返回该字段，新控制端在正文含 U+FFFD 时按只读处理，因此原本就含有该字符的文件此时也只读。SSH 主机随文件服务打包版本更新。
+
+## 文件树的重新读取通知（`rescan`）
+
+- 被控端的目录监听说不清哪个文件变了时，`maker:file-browser:event` 与 SSH 文件服务的 `fileTree` 事件发出 `{ type: 'rescan', relPath: '' }`，表示可能漏了改动。每个持续监听的目录每分钟最多一次，期间的通知合并成一次补发。
+- 桌面控制端不因未知 `type` 丢弃事件，均按空 `relPath` 走既有刷新路径，但两个已发布版本的降级行为不同：
+  - 早于 `f02dabf2c1` 的旧桌面控制端：`useFileTree` 将空 `relPath` 归到根目录并重读根目录（不重读已展开子目录）；`useFileContent` 仅处理 `add` / `change` / `unlink` 且要求 `event.relPath` 与当前打开文件精确相等，因此不会清缓存，也不会重读当前打开的文件。
+  - 含 `f02dabf2c1` 及之后的桌面控制端：`useFileTree` 同样重读根目录（含指向根目录的目录符号链接别名，不重读其余已展开普通子目录）；`useFileContent` 不再过滤 `type`，遇到空 `relPath` 会清空该工作区文件内容缓存并静默重读当前打开的文件。
+- 手机端对任意事件都重读当前目录。旧被控端不发送该事件，行为不变。SSH 主机随文件服务打包版本更新。
 
 ## 移动端视频兼容转码（`videoCompat`）与流式上传复用（`reusable`）
 

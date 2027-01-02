@@ -802,7 +802,10 @@ export function createTurnRunner(
   const rebuildingRuntimeCloses = new WeakSet<MakerSession>();
   const observedCloses = new WeakMap<MakerSession, MakerSessionCloseReason>();
   const runtimeReplacements = new WeakMap<MakerSession, { next: MakerSession; account: number; reason: MakerSessionCloseReason }>();
-  const latestClosedSessions = new Map<string, MakerSession>();
+  const latestClosedSessions = new Map<string, WeakRef<MakerSession>>();
+  const releasedClosedSessions = new FinalizationRegistry<string>(sessionId => {
+    if (!latestClosedSessions.get(sessionId)?.deref()) latestClosedSessions.delete(sessionId);
+  });
   const sessionsWithUnpersistedInput = new Set<string>();
   const liveUnpersistedMakerSessions = new WeakSet<MakerSession>();
   const coldWiringVendorOptions = new Map<string, Record<string, unknown>>();
@@ -821,7 +824,8 @@ export function createTurnRunner(
     unsubscribeMakerEvents = maker.on((event) => {
       if (event.type !== 'session:closed') return;
       const state = sessionStates.get(event.sessionId);
-      latestClosedSessions.set(event.sessionId, event.session);
+      latestClosedSessions.set(event.sessionId, new WeakRef(event.session));
+      releasedClosedSessions.register(event.session, event.sessionId);
       observedCloses.set(event.session, event.reason);
       if (runtime.claimQueuedInput && state?.makerSession === event.session && event.reason === 'requested') {
         forgetClosedSession(event.sessionId, 'maker session retired');
@@ -1245,11 +1249,11 @@ export function createTurnRunner(
           coldWiringVendorOptions.set(target.row.id, adapter.buildVendorOptions(userId, target.scopeKey));
         }
         const targetRowId = target.row.id;
-        const dmRouteOverride = target.botOwned?.lane === 'canonical' && isImChatSettingsChannel(channel)
-          ? readImChatSettings(channel, imCompanionSettingsKey(botContextId, target.botOwned.botId), IM_CHAT_DM_KEY)?.route ?? null
+        const dmModelSettings = target.botOwned?.lane === 'canonical' && isImChatSettingsChannel(channel)
+          ? readImChatSettings(channel, imCompanionSettingsKey(botContextId, target.botOwned.botId), IM_CHAT_DM_KEY)
           : null;
         try {
-          blocked = await withCompanionImDmRouteOverride(dmRouteOverride, () => deps.companion!.prepareSend!(targetRowId));
+          blocked = await withCompanionImDmRouteOverride(dmModelSettings, () => deps.companion!.prepareSend!(targetRowId));
         } catch (err) {
           if (isImAccountScopeClosedError(err)) throw err;
           const recovery = await tryColdPreDispatchRecovery(targetRowId, err, {
@@ -1263,7 +1267,7 @@ export function createTurnRunner(
             blocked = null;
           } else if (recovery.kind === 'account-switched') {
             try {
-              blocked = await withCompanionImDmRouteOverride(dmRouteOverride, () => deps.companion!.prepareSend!(targetRowId));
+              blocked = await withCompanionImDmRouteOverride(dmModelSettings, () => deps.companion!.prepareSend!(targetRowId));
             } catch (retryErr) {
               if (isImAccountScopeClosedError(retryErr)) throw retryErr;
               const botFallbackRecovery = await tryColdPreDispatchRecovery(targetRowId, retryErr, {
@@ -2387,17 +2391,17 @@ export function createTurnRunner(
         await resolveNotificationTarget(rowId, item.turn.scopeKey);
       }
       if (state.botLane && deps.companion?.prepareSend) {
-        const dmRouteOverride = item.chatSettingsTarget?.companionId
+        const dmModelSettings = item.chatSettingsTarget?.companionId
           && item.chatSettingsTarget.chatId === IM_CHAT_DM_KEY
           && isImChatSettingsChannel(channel)
-          ? readLiveChatSettings(item)?.route ?? null
+          ? readLiveChatSettings(item) ?? null
           : null;
         let blocked: string | null;
         if (deps.acquirePendingAgentSwitch) {
           expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
             blocked = await withCompanionImDmRouteOverride(
-              dmRouteOverride,
+              dmModelSettings,
               () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
             );
           } finally {
@@ -2410,7 +2414,7 @@ export function createTurnRunner(
           }
         } else {
           blocked = await withCompanionImDmRouteOverride(
-            dmRouteOverride,
+            dmModelSettings,
             () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
           );
         }
@@ -3331,7 +3335,7 @@ export function createTurnRunner(
 
     const account = captureImAccountGeneration();
     const reason = observedCloses.get(previous);
-    if (runtime.claimQueuedInput && latestClosedSessions.get(sessionId) === previous && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
+    if (runtime.claimQueuedInput && latestClosedSessions.get(sessionId)?.deref() === previous && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
         (reason === 'agent-switch' || reason === 'runtime-refresh') && maker.getSessionCloseReason(previous) === reason) {
       runtimeReplacements.set(previous, { next: current, account, reason });
     }

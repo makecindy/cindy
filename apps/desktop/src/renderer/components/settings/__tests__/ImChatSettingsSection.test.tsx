@@ -194,6 +194,23 @@ it('交给伙伴时复用完整按群与私聊设置（项目、模型、权限�
   await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', 'oc_group1', { members: true }, '项目群'));
 });
 
+it('伙伴群只改推理强度时不固定继承的路由或项目模型', async () => {
+  const route = { agentKind: 'codex', model: 'live', providerId: 'openai', agentDeviceId: null, effort: 'high', modelGroup: 'current' } as const;
+  state.list.mockResolvedValue({
+    ...listOf([{ ...FOLLOWING, project: { name: 'demo', token: 'a', available: true, config: {
+      route: { ...route, model: 'project-model' }, permissionMode: null,
+    } } }]),
+    companionDefaults: { botId: 'bot', name: '伙伴', route, permissionMode: 'auto' },
+  });
+  render(<ImChatSettingsCard channel="feishu" companionId="bot" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:项目群' }));
+  expect((await screen.findByTestId('model-trigger')).textContent).toBe('live|high');
+  fireEvent.click(await screen.findByRole('button', { name: 'pick-low-effort' }));
+  await waitFor(() => expect(state.set).toHaveBeenCalledExactlyOnceWith(
+    'feishu', 'oc_group1', { route: null, inheritedEffort: 'low' }, '项目群',
+  ));
+});
+
 it('群成员权限两档单选：放开同我权限需二次确认，完全访问时展示明确警告，切回默认直接生效', async () => {
   let currentChat: ImChatSettingsView = {
     ...FOLLOWING,

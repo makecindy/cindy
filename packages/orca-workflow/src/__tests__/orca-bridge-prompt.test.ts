@@ -249,6 +249,17 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain('model_group');
     expect(prompt).toContain('set_worker_runtime');
   });
+
+  it('gates both silent-turn recovery paths on user attention or final delivery while keeping routine silent turns silent', () => {
+    const prompt = renderOrcaLeadSystemPrompt(null);
+    const rule11 = prompt.split('\n').find((line) => line.startsWith('11. Turn notifications:')) ?? '';
+    expect(rule11).toContain('silence applies to the whole turn');
+    expect(rule11).toContain('as the last step only when the entire turn needs no user attention');
+    expect(rule11).toContain('not early on one worker report');
+    expect(rule11).toMatch(
+      /When this turn needs user attention or a final deliverable, call notify_current_turn on cindy_helper and confirm ok=true before replying if either \(a\) the turn arrived silent \(marked \[静默轮次\]\) or \(b\) you called silence_current_turn earlier in this turn \(even with no \[静默轮次\] marker\); otherwise keep a silent turn silent\./,
+    );
+  });
 });
 
 describe('renderOrcaWorkerSystemPrompt', () => {

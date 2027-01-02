@@ -2946,6 +2946,8 @@ function CCAgentSessionContent({
       : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.modelGroupRecoveryStop : undefined
     : undefined;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
+  const failedInput = messages.findLast((message) => message.role === 'user');
+  const failedInputHasAttachments = Boolean(failedInput?.images?.length || failedInput?.files?.length);
   const livePersistedErrorProviderId = error && errorPersistId
     ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.errorProviderId
       : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.errorProviderId
@@ -7359,6 +7361,7 @@ function CCAgentSessionContent({
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   savedInterruptedReply={savedInterruptedReply}
+                  failedInputHasAttachments={failedInputHasAttachments}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
                   errorCreatedAt={errorTailMsg?.createdAt}
@@ -7452,6 +7455,7 @@ function CCAgentSessionContent({
                 failureId={toolFailureId}
                 pendingModelSwitch={pendingToolModel}
                 savedInterruptedReply={savedInterruptedReply}
+                failedInputHasAttachments={failedInputHasAttachments}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}

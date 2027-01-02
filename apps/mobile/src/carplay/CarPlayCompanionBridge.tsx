@@ -148,6 +148,7 @@ export function CarPlayCompanionBridge() {
     let saved: string | null = null;
     let reason = api.enabled ? 'connecting' : 'signIn';
     let baseReason = reason;
+    let busyFromLocalCall = false;
     let resolving = false;
     let ownsActiveCall = false;
     let reading: CarPlayTarget | null = null;
@@ -398,7 +399,8 @@ export function CarPlayCompanionBridge() {
       }
     };
 
-    const unavailable = (next: string) => {
+    const unavailable = (next: string, fromLocalCall = false) => {
+      busyFromLocalCall = fromLocalCall;
       reason = next;
       publish();
     };
@@ -436,6 +438,12 @@ export function CarPlayCompanionBridge() {
           ownsActiveCall = false;
           releaseStartup();
         }
+      }
+      if (busyFromLocalCall && (!call.target || isLiveCallPhase(call.snapshot.phase))) {
+        busyFromLocalCall = false;
+        if (reason === 'busy') reason = baseReason;
+        publish();
+        return;
       }
       publishStateOnly();
     });
@@ -476,8 +484,21 @@ export function CarPlayCompanionBridge() {
 
     const start = async (target?: CarPlayTarget, read = false) => {
       if (!isConnected() || !foreground || !api.enabled || resolving || reading) return;
+      const existingCall = mobileVoiceCallStore.getState();
+      if (busyFromLocalCall && !existingCall.target) {
+        busyFromLocalCall = false;
+        if (reason === 'busy') reason = baseReason;
+      }
       if (!target && (!selected || reason !== 'ready')) return;
-      if (mobileVoiceCallStore.getState().target) return;
+      if (existingCall.target) {
+        if (read) void car.stopReading?.(scope).catch(() => undefined);
+        if (isLiveCallPhase(existingCall.snapshot.phase)) {
+          publish();
+        } else {
+          unavailable('busy', true);
+        }
+        return;
+      }
       if (!read && !isMobileVoiceCallAudioSupported()) {
         unavailable('voiceFailed');
         return;
@@ -584,7 +605,7 @@ export function CarPlayCompanionBridge() {
           if (isLiveCallPhase(currentCall.snapshot.phase)) {
             publish();
           } else {
-            unavailable('busy');
+            unavailable('busy', true);
           }
           return;
         }
@@ -745,11 +766,22 @@ export function CarPlayCompanionBridge() {
         return;
       }
       if (event.action.startsWith('read:') || event.action.startsWith('resume:')) {
-        if (reading || resolving || mobileVoiceCallStore.getState().target) return;
+        if (reading || resolving) return;
+        const read = event.action.startsWith('read:');
+        const currentCall = mobileVoiceCallStore.getState();
+        if (currentCall.target) {
+          if (read) void car.stopReading?.(scope).catch(() => undefined);
+          if (isLiveCallPhase(currentCall.snapshot.phase)) {
+            publish();
+          } else {
+            unavailable('busy', true);
+          }
+          return;
+        }
         const id = event.action.slice(event.action.indexOf(':') + 1);
         const target = recentTargets().find(({ row }) => row.id === id);
-        const read = event.action.startsWith('read:');
         if (!target || !canUseCarPlayRow(target.row, read)) {
+          if (read) void car.stopReading?.(scope).catch(() => undefined);
           unavailable(target?.row.status === 'phoneOnly' ? 'phoneOnly' : 'unavailableTask');
           return;
         }
