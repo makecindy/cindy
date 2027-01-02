@@ -21,6 +21,7 @@ import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../con
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { bootNamed, windowsPortsNamed } from '../test-support/boot-identity.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { readHostProcessEvents } from '../test-support/host-cutover-process.js';
 import { admitHostProfile } from './handover-admission.js';
 import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
 
@@ -28,7 +29,9 @@ const OWNER = 'first-owner';
 const OTHER_OWNER = 'second-owner';
 const LOCK = 'cindy-local-v1.local-profile-migration.json.mutation-lock.sqlite';
 const hostDir = fileURLToPath(new URL('../../', import.meta.url));
-const realHost = { skip: process.platform === 'linux' && 'Linux takes over a dedicated import', timeout: 300_000 };
+const LOAD_LIMIT = 240_000;
+const READY_LIMIT = 90_000;
+const realHost = (starts: number) => ({ skip: process.platform === 'linux' && 'Linux takes over a dedicated import', timeout: 120_000 + starts * (LOAD_LIMIT + READY_LIMIT) });
 const everything = { tasks: true, projects: true, schedules: true, memory: true, partners: true, customProviders: true, nativeSubscriptions: false };
 const openGate = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
 
@@ -102,12 +105,23 @@ function startHost(env: Profile) {
     const status = await readHostProcessStatus(env.profile);
     return 'runtime' in status ? status.runtime : undefined;
   };
+  const spawned = performance.now();
+  let loaded: number | undefined;
+  const seconds = (from: number, to = performance.now()) => `${((to - from) / 1000).toFixed(1)} s`;
+  const codeLoaded = async () => {
+    // real-wait: the separate Host process loads its source on its own clock.
+    for (; !readHostProcessEvents(env.events).some(event => event.type === 'cutover_starting' && event.pid === child.pid); await delay(25)) {
+      assert.equal(child.exitCode, null, `Host stopped by itself while loading its code, ${seconds(spawned)} after it was started\n${log()}`);
+      assert.ok(performance.now() - spawned < LOAD_LIMIT, `Host was still loading its code ${seconds(spawned)} after it was started, before taking over the profile\n${log()}`);
+    }
+    return performance.now();
+  };
   const until = async (label: string, done: (runtime: Awaited<ReturnType<typeof running>>) => boolean) => {
-    const deadline = performance.now() + 90_000;
+    const from = loaded === undefined ? loaded = await codeLoaded() : performance.now();
     // real-wait: the separate Host process reaches this state on its own clock.
     for (; !done(await running()); await delay(25)) {
       assert.equal(child.exitCode, null, `Host stopped by itself before ${label}\n${log()}`);
-      assert.ok(performance.now() < deadline, `${label} never happened\n${log()}`);
+      assert.ok(performance.now() - from < READY_LIMIT, `${label} never happened in ${seconds(from)}, after ${seconds(spawned, loaded)} of loading code\n${log()}`);
     }
   };
   return {
@@ -153,7 +167,7 @@ async function desktopTakesTheLock(profile: string, killed = false) {
   assert.equal(fs.existsSync(path.join(profile, LOCK + '-journal')), killed);
 }
 
-test('an account that took over the local data keeps the Host running across restarts and account changes, and a desktop taking the lock still stops it', realHost, async context => {
+test('an account that took over the local data keeps the Host running across restarts and account changes, and a desktop taking the lock still stops it', realHost(2), async context => {
   const env = await localProfile(context);
   assert.equal((await adopt(env.profile)).kind, 'adopted');
   await takeOver(env.profile);
@@ -183,7 +197,7 @@ test('an account that took over the local data keeps the Host running across res
   await second.stopsByItself();
 });
 
-test('the first takeover of local data after the switch keeps the Host running, and its next start needs no restart of the computer', realHost, async context => {
+test('the first takeover of local data after the switch keeps the Host running, and its next start needs no restart of the computer', realHost(2), async context => {
   const env = await localProfile(context);
   await takeOver(env.profile);
   assert.equal(fs.existsSync(path.join(env.profile, LOCK)), false);
@@ -264,7 +278,7 @@ for (const [state, prepare, desktopKilled] of [
   ['a finished takeover', finished, true] as const,
   ['a takeover that was turned down after its database was in place', turnedDown, false] as const,
 ]) {
-  test(`the Host settles ${state}${desktopKilled ? ', left with the lock of a desktop that was killed,' : ''} and keeps running`, realHost, async context => {
+  test(`the Host settles ${state}${desktopKilled ? ', left with the lock of a desktop that was killed,' : ''} and keeps running`, realHost(1), async context => {
     const env = await localProfile(context);
     if (desktopKilled) await desktopTakesTheLock(env.profile);
     const assertFinished = await prepare(env.profile);

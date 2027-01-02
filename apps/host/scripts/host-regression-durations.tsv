@@ -48,6 +48,7 @@ src/agent/composer-drafts.test.mjs	5121	3647	9803
 src/agent/cutover-custom-version-recovery.test.ts	1602	1660	3485
 src/agent/cutover-g3-client-writes.test.ts	1249	1990	2754
 src/agent/cutover-g5-windows-paths.test.ts	1361	1060	995
+src/agent/cutover-own-lock-process.test.ts	3500	683000	800000
 src/agent/cutover-recovery-state.test.ts	3036	3035	6300
 src/agent/deviceGitReviewCore.guest-log.test.ts	3167	1052	3735
 src/agent/deviceHistoryQuery.test.ts	7832	4536	9187

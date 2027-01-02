@@ -234,6 +234,7 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       export async function captureCutoverStartup(profile, requested, windows) {
         const boot = process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test';
         const gate = process.platform === 'win32' ? { enabled: true, ports: windowsPortsNamed(boot, acquireDesktopStartupBarrier) } : windows;
+        logHostProcessEvent({ type: 'cutover_starting' });
         const snapshot = await realCapture(profile, requested, gate);
         if (snapshot && !('linux' in snapshot) && !('windows' in snapshot)) {
           const booted = process.env.CINDY_HOST_TEST_BOOTED_AT_NS;
