@@ -25,6 +25,18 @@ describe('project queries', () => {
     }, providers)).toBe(true);
     expect(permitsProjectQuery('mcp__cindy_memory__call_tool', { name: 'memory_read' }, providers)).toBe(true);
   });
+  it('requires an exact host and method at the first MCP separator', () => {
+    const nested = Array(8192).fill('section').join('__');
+    for (const name of [
+      'mcp__cindy', 'mcp____ghost_call', 'mcp__cindy__', 'mcp__cindy___ghost_call',
+      'mcp__cindy__other__ghost_call', 'mcp__cindy__ghost_call__other',
+      `mcp__cindy__${nested}.json`,
+    ]) {
+      expect(permitsProjectQuery(name, lookup, providers)).toBe(false);
+      expect(resolveProjectQueryToolInput(name, lookup, providers)).toBeNull();
+    }
+    expect(resolveProjectQueryToolInput('mcp__cindy_group_history__search', {}, providers)).toEqual({});
+  });
   it('pins omitted namespace to null for public root plugins while rejecting local or unsafe calls', () => {
     expect(resolveProjectQueryToolInput('mcp__cindy__ghost_info', { ghost_id: 'cindy-github' }, providers)).toEqual({
       updatedInput: { ghost_id: 'cindy-github', namespace: null },
