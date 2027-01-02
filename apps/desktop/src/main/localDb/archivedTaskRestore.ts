@@ -15,6 +15,29 @@ export interface ArchivedTaskRestorePorts<OwnerScope> {
   isOwnerScopeCurrent(scope: OwnerScope): boolean;
 }
 
+export async function restoreArchivedBotCanonicalForSend(
+  sessionId: string,
+  options: { ownerCurrent?: () => boolean } = {},
+): Promise<boolean> {
+  const client = getDbClient();
+  const db = client.drizzle;
+  if (options.ownerCurrent && !options.ownerCurrent()) throwIpcError('PRECONDITION_FAILED', 'Task owner changed');
+  const [row] = await db.select({ status: sessions.status, source: sessions.source })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  if (row?.status !== 'archived' || row.source !== 'bot') return false;
+  const links = await db.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt })
+    .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessionId)).limit(2);
+  if (links.length !== 1 || links[0]!.role !== 'canonical' || links[0]!.archivedAt !== null) return false;
+  await client.tx('bots.reconcileCanonicalLink', {
+    botId: links[0]!.botId,
+    now: Date.now(),
+  });
+  if (options.ownerCurrent && !options.ownerCurrent()) throwIpcError('PRECONDITION_FAILED', 'Task owner changed');
+  const [healed] = await db.select({ status: sessions.status }).from(sessions)
+    .where(eq(sessions.id, sessionId)).limit(1);
+  return healed?.status === 'active';
+}
+
 export async function restoreArchivedTaskForSend<OwnerScope>(
   sessionId: string,
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void },

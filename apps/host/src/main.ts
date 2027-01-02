@@ -554,6 +554,7 @@ import { createHostSessionMovePorts, createRecentWorkdirsChangedPush } from './a
 import { createHostTouchUserSend } from './agent/touch-user-send.ts';
 import { setLiveCcSessionBridge } from '../../desktop/src/main/maker-host/claude-transcript-relocation.ts';
 import { bindTaskRestoreRetention, createHostTaskRestore } from './agent/task-restore.ts';
+import { restoreArchivedBotCanonicalForSend } from '../../desktop/src/main/localDb/archivedTaskRestore.ts';
 import { bindHostUiText } from './ui-text.ts';
 import { createHostGeneratedImages } from './agent/generated-images.ts';
 import {
@@ -3623,6 +3624,16 @@ bindTaskRestoreRetention();
 const taskRestore = createHostTaskRestore({ getOwner: getCurrentDbClientSnapshot,
   isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
   publish: event => eventHub.publish(event) });
+const restoreArchivedSessionForSend = async (
+  sessionId: string,
+  options?: Parameters<typeof taskRestore.restoreArchivedSessionForSend>[1],
+) => {
+  const owner = getCurrentDbClientSnapshot();
+  await restoreArchivedBotCanonicalForSend(sessionId, {
+    ownerCurrent: () => owner === getCurrentDbClientSnapshot(),
+  });
+  return taskRestore.restoreArchivedSessionForSend(sessionId, options);
+};
 
 const pendingHandoff = createHostAgentHandoffPending({ getOwner: getCurrentDbClientSnapshot,
   publish: event => eventHub.publish(event), log: createLogger('agent-handoff-pending') });
@@ -3761,7 +3772,7 @@ const inputQueue = createInputQueue({
       void hostSsh?.management?.afterTurnSettled().catch(() => {});
     },
   }),
-  restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+  restoreArchivedSessionForSend,
   promoteProjectQuery: (id: string, signal?: AbortSignal, requestedDir?: string): Promise<string | undefined> => {
     if (!agentGraph) throw new Error('Agent runtime is not ready');
     const generation = inputQueue.profileHoldGeneration();
@@ -4069,12 +4080,12 @@ const hostScheduler = createHostScheduler({
     },
     captureHome: async botId => (await companionAssembly?.runtime()?.captureScheduleHome(botId)) ?? null,
   },
-  restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+  restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
   ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
-    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+    restoreArchivedSessionForSend,
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     usage: {
       deviceLink: () => deviceLink, held: () => inputQueue.isHeldForDesktop(),

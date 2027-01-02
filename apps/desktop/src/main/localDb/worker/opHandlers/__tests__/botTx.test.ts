@@ -756,6 +756,49 @@ describe('Bot named worker transactions', () => {
       .toBe(1);
   });
 
+  it('restores an archived canonical session only while its active bot still owns the canonical link', () => {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'bot-1', displayName: 'Hermes', description: '', avatar: '🤖', avatarColor: 'violet',
+      identitySource: 'identity', capabilitiesJson: '{}', now: 1,
+    } });
+    db.prepare(`INSERT INTO sessions
+      (id, title, workspace_kind, model, effort, permission_mode, status, total_token_usage,
+       total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled, agent_kind,
+       extra_dirs, source, created_at, updated_at, archived_at)
+      VALUES ('canonical', 'Hermes', 'dialogue', 'claude-sonnet-4-6', 'high', 'ask', 'archived',
+       0, 0, 0, 0, 0, 0, 'cc', '[]', 'bot', 2, 2, 2)`).run();
+    db.prepare(`INSERT INTO bot_session_links
+      (id, bot_id, session_id, profile_version, role, created_at)
+      VALUES ('link-canonical', 'bot-1', 'canonical', 1, 'canonical', 2)`).run();
+    db.prepare("UPDATE bot_profiles SET canonical_session_id = 'canonical' WHERE id = 'bot-1'").run();
+
+    expect(tx(db, { name: 'bots.reconcileCanonicalLink', args: { botId: 'bot-1', now: 3 } }))
+      .toEqual({ status: 'unchanged', canonicalSessionId: 'canonical' });
+    expect(db.prepare('SELECT status, archived_at FROM sessions WHERE id = ?').get('canonical'))
+      .toEqual({ status: 'active', archived_at: null });
+    expect(db.prepare("SELECT COUNT(*) FROM bot_session_links WHERE role = 'canonical'").pluck().get())
+      .toBe(1);
+    expect(tx(db, { name: 'bots.reconcileCanonicalLink', args: { botId: 'bot-1', now: 4 } }))
+      .toEqual({ status: 'unchanged', canonicalSessionId: 'canonical' });
+
+    db.prepare("UPDATE sessions SET status = 'archived', archived_at = 5 WHERE id = 'canonical'").run();
+    db.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-1'").run();
+    expect(tx(db, { name: 'bots.reconcileCanonicalLink', args: { botId: 'bot-1', now: 6 } }))
+      .toEqual({ status: 'unchanged', canonicalSessionId: 'canonical' });
+    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('canonical')).toBe('archived');
+
+    db.prepare("UPDATE bot_profiles SET status = 'active' WHERE id = 'bot-1'").run();
+    db.prepare('UPDATE bot_session_links SET archived_at = 7 WHERE session_id = ?').run('canonical');
+    expect(tx(db, { name: 'bots.reconcileCanonicalLink', args: { botId: 'bot-1', now: 8 } }))
+      .toEqual({ status: 'unchanged', canonicalSessionId: 'canonical' });
+    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('canonical')).toBe('archived');
+
+    db.prepare('UPDATE bot_session_links SET archived_at = NULL WHERE session_id = ?').run('canonical');
+    expect(tx(db, { name: 'bots.reconcileCanonicalLink', args: { botId: 'bot-1', now: 9, restoreArchived: false } }))
+      .toEqual({ status: 'unchanged', canonicalSessionId: 'canonical' });
+    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('canonical')).toBe('archived');
+  });
+
   it('fails closed when the legacy pointer is missing or points at an existing non-canonical link', () => {
     tx(db, { name: 'bots.createProfile', args: {
       id: 'bot-1', displayName: 'Hermes', description: '', avatar: '🤖', avatarColor: 'violet',
