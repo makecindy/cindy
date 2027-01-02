@@ -1324,4 +1324,44 @@ describe('handoffProvisioning', () => {
     await h.service.whenIdle('s-slow-ref');
     expect(h.boundWorktrees.get('s-slow-ref')?.sourceBranch).toBe('refs/remotes/origin/release/2.x');
   });
+
+  it('discards orphan worktree if cancelled while background settle is binding', async () => {
+    vi.useFakeTimers();
+    const createGate = deferred<PrepareHandoffWorktreeResult>();
+    const bindStarted = deferred<void>();
+    const bindRelease = deferred<void>();
+    const onWorktreeBound = vi.fn();
+
+    const h = await createHarness({
+      createWorktree: async () => createGate.promise,
+      bindWorktreeToSession: async () => {
+        bindStarted.resolve();
+        await bindRelease.promise;
+      },
+      onWorktreeBound,
+    });
+
+    const beginPromise = h.service.beginProvisioning({
+      sessionId: 's-cancel-during-bind',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await beginPromise).state).toBe('provisioning');
+
+    const meta = makeMeta('s-cancel-during-bind', '/repo/.cindy-worktrees/cancel-bind');
+    createGate.resolve({ ok: true, sessionId: 's-cancel-during-bind', meta });
+    await bindStarted.promise;
+
+    const idle = h.service.whenIdle('s-cancel-during-bind');
+    h.service.cancelProvisioning('s-cancel-during-bind');
+    bindRelease.resolve();
+    await idle;
+
+    expect(h.discarded).toEqual([
+      { sessionId: 's-cancel-during-bind', path: '/repo/.cindy-worktrees/cancel-bind' },
+    ]);
+    expect(onWorktreeBound).not.toHaveBeenCalled();
+    expect(h.locks.get('s-cancel-during-bind')).toBe(false);
+  });
 });

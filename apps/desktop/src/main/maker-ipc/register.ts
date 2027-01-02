@@ -16715,9 +16715,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               if (callerSignal?.aborted) {
                 if (provOutcome.state === 'provisioning') {
                   handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
-                } else {
-                  await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
                 }
+                await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
                 await rollbackNewTask(provisionedSessionId);
                 return cancelledResult();
               }
@@ -16856,6 +16855,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               if (provOutcome.state === 'provisioning') {
                 handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
               }
+              await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
               throw provErr;
             }
           }

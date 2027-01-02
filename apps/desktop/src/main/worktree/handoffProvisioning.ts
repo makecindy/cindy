@@ -406,6 +406,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           );
           persistToDisk();
           emitChange(sessionId, toSnapshot(entry));
+        } else if (attempt.cancelled && !attempt.yieldedToOtherOwner && !activeAttempts.has(sessionId)) {
+          await ports.discardOrphanWorktree(sessionId, result.meta.path, ...optionalAdmission(attempt.assertCurrent)).catch(() => undefined);
         }
         return;
       }
@@ -417,6 +419,9 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         !ports.isOwnerTokenCurrent(attempt.ownerToken)
       ) {
         if (activeAttempts.get(sessionId) === attempt && !attempt.cancelled) yieldActiveAttempts();
+        if (attempt.cancelled && !attempt.yieldedToOtherOwner && !activeAttempts.has(sessionId)) {
+          await ports.discardOrphanWorktree(sessionId, result.meta.path, ...optionalAdmission(attempt.assertCurrent)).catch(() => undefined);
+        }
         return;
       }
 
