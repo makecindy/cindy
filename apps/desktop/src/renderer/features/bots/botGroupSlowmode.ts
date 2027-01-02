@@ -11,6 +11,7 @@ import {
 interface SlowmodeBucket {
   lastSentAt?: number;
   serverRetryAt?: number;
+  serverRetryIntervalSeconds?: number;
   knownIntervalSeconds?: number;
 }
 
@@ -60,9 +61,12 @@ export function recordBotGroupSlowmodeLimit(
   if (!groupId || !Number.isFinite(retryAt)) return;
   const key = keyOf(groupId, scope);
   const current = buckets.get(key) ?? {};
+  const nextRetryAt = Math.max(current.serverRetryAt ?? 0, retryAt);
+  const updated = nextRetryAt > (current.serverRetryAt ?? 0);
   buckets.set(key, {
     ...current,
-    serverRetryAt: Math.max(current.serverRetryAt ?? 0, retryAt),
+    serverRetryAt: nextRetryAt,
+    ...(updated ? { serverRetryIntervalSeconds: current.knownIntervalSeconds } : {}),
   });
   notify();
 }
@@ -103,26 +107,26 @@ export function useBotGroupSlowmodeCooldown(input: {
     const current = buckets.get(key);
     if (!current) return;
     if (interval <= 0) {
-      if (current.serverRetryAt !== undefined) {
-        buckets.set(key, { ...current, serverRetryAt: undefined, knownIntervalSeconds: 0 });
+      if (current.serverRetryAt !== undefined || current.serverRetryIntervalSeconds !== undefined) {
+        buckets.set(key, {
+          ...current,
+          serverRetryAt: undefined,
+          serverRetryIntervalSeconds: undefined,
+          knownIntervalSeconds: 0,
+        });
         notify();
       }
       return;
     }
-    if (current.knownIntervalSeconds !== undefined && interval < current.knownIntervalSeconds && current.serverRetryAt !== undefined) {
-      const currentNow = Date.now();
-      const shortened = Math.min(
-        current.serverRetryAt - (current.knownIntervalSeconds - interval) * 1_000,
-        currentNow + interval * 1_000,
-      );
+    const nextRetryInterval = current.serverRetryAt !== undefined && current.serverRetryIntervalSeconds === undefined
+      ? interval
+      : current.serverRetryIntervalSeconds;
+    if (current.knownIntervalSeconds !== interval || nextRetryInterval !== current.serverRetryIntervalSeconds) {
       buckets.set(key, {
         ...current,
-        serverRetryAt: shortened > currentNow ? shortened : undefined,
+        serverRetryIntervalSeconds: nextRetryInterval,
         knownIntervalSeconds: interval,
       });
-      notify();
-    } else if (current.knownIntervalSeconds !== interval) {
-      buckets.set(key, { ...current, knownIntervalSeconds: interval });
     }
   }, [key, interval, version]);
 
@@ -131,8 +135,17 @@ export function useBotGroupSlowmodeCooldown(input: {
     bucket?.lastSentAt ?? 0,
     typeof input.selfLastSentAt === 'number' && Number.isFinite(input.selfLastSentAt) ? input.selfLastSentAt : 0,
   ) || undefined;
-  const serverRetryAt = interval > 0 ? bucket?.serverRetryAt : undefined;
   const currentNow = Math.max(now, Date.now());
+  const serverRetryAt = (() => {
+    if (interval <= 0 || bucket?.serverRetryAt === undefined) return undefined;
+    const baseInterval = bucket.serverRetryIntervalSeconds;
+    if (baseInterval === undefined || interval >= baseInterval) return bucket.serverRetryAt;
+    const shortened = Math.min(
+      bucket.serverRetryAt - (baseInterval - interval) * 1_000,
+      currentNow + interval * 1_000,
+    );
+    return shortened > currentNow ? shortened : undefined;
+  })();
   const remainingMs = computeBotGroupSlowmodeCooldownMs({
     intervalSeconds: interval,
     lastSentAt,

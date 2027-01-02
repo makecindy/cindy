@@ -105,3 +105,25 @@ it('recomputes serverRetryAt when slowmode interval is shortened after a 429 lim
   expect(hook.result.current.active).toBe(false);
   expect(hook.result.current.remainingSeconds).toBe(0);
 });
+
+it('preserves a 429 cooldown when the slowmode interval increases and returns to its original value', () => {
+  const hook = renderHook(
+    ({ intervalSeconds }: { intervalSeconds: number }) =>
+      useBotGroupSlowmodeCooldown({ groupId: 'room-oscillate', scope: 'message', intervalSeconds }),
+    { initialProps: { intervalSeconds: 60 } },
+  );
+  act(() => recordBotGroupSlowmodeLimit('room-oscillate', 'message', Date.now() + 60_000));
+  expect(hook.result.current.remainingSeconds).toBe(60);
+
+  hook.rerender({ intervalSeconds: 120 });
+  act(() => { vi.advanceTimersByTime(10_000); });
+  expect(hook.result.current.remainingSeconds).toBe(50);
+
+  hook.rerender({ intervalSeconds: 60 });
+  expect(hook.result.current.active).toBe(true);
+  expect(hook.result.current.remainingSeconds).toBe(50);
+
+  hook.rerender({ intervalSeconds: 30 });
+  expect(hook.result.current.active).toBe(true);
+  expect(hook.result.current.remainingSeconds).toBe(20);
+});
