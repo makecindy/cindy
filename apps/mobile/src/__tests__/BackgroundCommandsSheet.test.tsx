@@ -94,11 +94,11 @@ function computer(initial: Task[]) {
   return { state, invoke };
 }
 
-function Harness({ invoke, canStop = true, open = true, connectionEpoch = 1 }: {
-  invoke: ReturnType<typeof computer>['invoke']; canStop?: boolean; open?: boolean; connectionEpoch?: number;
+function Harness({ invoke, canStop = true, open = true, enabled = true, connectionEpoch = 1 }: {
+  invoke: ReturnType<typeof computer>['invoke']; canStop?: boolean; open?: boolean; enabled?: boolean; connectionEpoch?: number;
 }) {
   const background = useSessionBackgroundCommands({
-    enabled: true, interactive: open, deviceId: 'computer', sessionId: 'session', invoke: invoke as never, accountGeneration: 1, connectionEpoch,
+    enabled, interactive: open, deviceId: 'computer', sessionId: 'session', invoke: invoke as never, accountGeneration: 1, connectionEpoch,
   });
   return (
     <BackgroundCommandsSheet
@@ -453,5 +453,125 @@ describe('background commands sheet', () => {
 
     await settle(60000);
     expect(wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length).toBe(outputCallsAfterRefusal);
+  });
+
+  it('clears cached output and stops polling when the output channel returns structured forbidden', async () => {
+    const { state, invoke } = computer([task('a', 'npm run dev'), task('b', 'pytest -x')]);
+    state.outputs.a = 'secret output\n';
+    let forbidOutput = false;
+    const wrapped = vi.fn(async (device: string, channel: string, args: unknown[], options?: { background?: boolean }) => {
+      if (channel === 'maker:background-task:output-tail' && forbidOutput) {
+        return { ok: false, reason: 'forbidden' as const };
+      }
+      return invoke(device, channel, args, options);
+    });
+    render(<Harness invoke={wrapped as never} />);
+    await settle();
+    await click('session.backgroundCommands.toggle.a');
+    expect(screen.getByTestId('session.backgroundCommands.output.a').textContent).toBe('secret output');
+
+    forbidOutput = true;
+    await settle(5000);
+    expect(screen.getByTestId('session.backgroundCommands.output.a').textContent).toBe('session.backgroundCommands.outputUnavailable');
+    const outputCallsAfterForbidden = wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length;
+
+    await settle(60000);
+    expect(wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length).toBe(outputCallsAfterForbidden);
+  });
+
+  it('clears ended commands and cached outputs across revocation and recovery before the new snapshot arrives', async () => {
+    let resolveRecovery!: (value: { tasks: Task[]; pendingContinuations: number }) => void;
+    const { state, invoke } = computer([task('a', 'npm run dev'), task('b', 'pytest -x')]);
+    state.outputs.a = 'sensitive ended output\n';
+    let revokeList = false;
+    let holdRecovery = false;
+    const wrapped = vi.fn(async (device: string, channel: string, args: unknown[], options?: { background?: boolean }) => {
+      if (channel === 'maker:session-background-tasks:list') {
+        if (revokeList) throw new DeviceLinkError('ACCESS_REVOKED', 'revoked');
+        if (holdRecovery) {
+          holdRecovery = false;
+          return new Promise<{ tasks: Task[]; pendingContinuations: number }>(resolve => { resolveRecovery = resolve; });
+        }
+      }
+      return invoke(device, channel, args, options);
+    });
+    const view = render(<Harness invoke={wrapped as never} />);
+    await settle();
+    await click('session.backgroundCommands.toggle.a');
+    expect(screen.getByTestId('session.backgroundCommands.output.a').textContent).toBe('sensitive ended output');
+
+    state.tasks = [task('b', 'pytest -x')];
+    await settle(5000);
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).toContain('session.backgroundCommands.ended');
+
+    revokeList = true;
+    await settle(5000);
+    expect(screen.getByTestId('session.backgroundCommands.failure').textContent).toContain('session.backgroundCommands.failure.revoked');
+    expect(byTestId('session.backgroundCommands.row.a')).toBeNull();
+    expect(byTestId('session.backgroundCommands.output.a')).toBeNull();
+
+    view.rerender(<Harness invoke={wrapped as never} enabled={false} />);
+    await settle();
+    revokeList = false;
+    holdRecovery = true;
+    view.rerender(<Harness invoke={wrapped as never} enabled />);
+    await settle();
+    expect(byTestId('session.backgroundCommands.row.a')).toBeNull();
+    expect(byTestId('session.backgroundCommands.stop.a')).toBeNull();
+    expect(byTestId('session.backgroundCommands.output.a')).toBeNull();
+    expect(byTestId('session.backgroundCommands.row.b')).toBeNull();
+
+    resolveRecovery({ tasks: [task('b', 'pytest -x')], pendingContinuations: 0 });
+    await settle();
+    expect(byTestId('session.backgroundCommands.row.a')).toBeNull();
+    expect(screen.getByTestId('session.backgroundCommands.row.b')).toBeTruthy();
+    expect(screen.getByTestId('session.backgroundCommands.stop.b')).toBeTruthy();
+  });
+
+  it('keeps stopPending when a stale empty post-stop refresh finishes after a newer running poll', async () => {
+    let resolveStaleRefresh!: (value: { tasks: Task[]; pendingContinuations: number }) => void;
+    let resolveNewerPoll!: (value: { tasks: Task[]; pendingContinuations: number }) => void;
+    const runningTasks = [task('a', 'npm run dev'), task('b', 'pytest -x')];
+    let listCall = 0;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:agent-task:stop') return { ok: true };
+      if (channel === 'maker:session-background-tasks:list') {
+        listCall += 1;
+        if (listCall === 1) return { tasks: runningTasks, pendingContinuations: 0 };
+        if (listCall === 2) {
+          return new Promise<{ tasks: Task[]; pendingContinuations: number }>(resolve => {
+            resolveStaleRefresh = resolve;
+          });
+        }
+        if (listCall === 3) {
+          return new Promise<{ tasks: Task[]; pendingContinuations: number }>(resolve => {
+            resolveNewerPoll = resolve;
+          });
+        }
+        return { tasks: runningTasks, pendingContinuations: 0 };
+      }
+      return { ok: false, reason: 'not_found' as const };
+    });
+    render(<Harness invoke={invoke as never} />);
+    await settle();
+    expect(listCall).toBe(1);
+
+    fireEvent.click(screen.getByTestId('session.backgroundCommands.stop.a'));
+    await settle();
+    expect(listCall).toBe(2);
+    expect(resolveStaleRefresh).toBeTypeOf('function');
+
+    await settle(5000);
+    expect(listCall).toBe(3);
+    expect(resolveNewerPoll).toBeTypeOf('function');
+
+    resolveNewerPoll({ tasks: runningTasks, pendingContinuations: 0 });
+    await settle();
+
+    resolveStaleRefresh({ tasks: [], pendingContinuations: 0 });
+    await settle();
+
+    expect(screen.getByTestId('session.backgroundCommands.notice.a').textContent).toBe('session.backgroundCommands.stopPending');
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).not.toContain('session.backgroundCommands.ended');
   });
 });

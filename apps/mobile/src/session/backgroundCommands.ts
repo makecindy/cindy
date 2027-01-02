@@ -1,4 +1,4 @@
-import { DeviceLinkError } from '@cindy/device-link';
+import { extractRemoteIpcErrorCode } from '@cindy/maker-shared/device-link-contract';
 
 export interface BackgroundCommand {
   taskId: string;
@@ -42,28 +42,8 @@ export function sameBackgroundCommands(a: readonly BackgroundCommand[], b: reado
   return a.length === b.length && a.every((task, index) => sameBackgroundCommand(task, b[index]));
 }
 
-const SERIALIZED_IPC_ERROR_PREFIX_RE =
-  /^(?:Error invoking remote method '[^']+':\s*)?(?:Error:\s*)?(?:\[IPC_ERROR\]\s*)?\[([A-Z0-9_]+)\](?:\s|$)/;
-
-function extractBackgroundCommandErrorCode(error: unknown): string | null {
-  const structuredCode = error instanceof DeviceLinkError
-    ? error.code
-    : typeof (error as { code?: unknown } | null)?.code === 'string'
-      ? (error as { code: string }).code
-      : '';
-  if (structuredCode && structuredCode !== 'IPC_ERROR') {
-    return structuredCode;
-  }
-  const message = error instanceof Error
-    ? error.message
-    : typeof (error as { message?: unknown } | null)?.message === 'string'
-      ? (error as { message: string }).message
-      : typeof error === 'string' ? error : '';
-  return SERIALIZED_IPC_ERROR_PREFIX_RE.exec(message.trimStart())?.[1] ?? null;
-}
-
 export function classifyBackgroundCommandsFailure(error: unknown): BackgroundCommandsFailure {
-  const code = extractBackgroundCommandErrorCode(error);
+  const code = extractRemoteIpcErrorCode(error);
   if (
     code === 'CHANNEL_NOT_ALLOWED'
     || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'

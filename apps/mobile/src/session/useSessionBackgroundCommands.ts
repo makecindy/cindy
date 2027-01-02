@@ -89,7 +89,7 @@ export function useSessionBackgroundCommands({
             ? previous : { sessionScope, pollScope, commands, failure: null });
           return { accepted: true, commands };
         }
-        return { accepted: false, commands };
+        return { accepted: false, commands: null };
       } catch (error) {
         if (disposed) return { accepted: false, commands: null };
         const failure = classifyBackgroundCommandsFailure(error);

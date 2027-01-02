@@ -80,22 +80,23 @@ export function useBackgroundCommandsPanel({
   }, [scopeKey]);
 
   useEffect(() => {
-    if (!scopeKey) {
+    if (!scopeKey || failure === 'revoked' || !hasSnapshot) {
       setKnown([]);
       setExpandedId(null);
       setOutputs({});
+      setOutputTerminalFailure(null);
       setStopping([]);
       setNotices({});
       setStoppingAll(false);
       return;
     }
     setKnown(previous => mergeKnown(previous, commands));
-  }, [scopeKey, commands]);
+  }, [scopeKey, commands, failure, hasSnapshot]);
 
-  const shown = failure ? [] : mergeKnown(known, commands);
+  const shown = failure || !hasSnapshot ? [] : mergeKnown(known, commands);
   const runningIds = hasSnapshot
     ? new Set(commands.map(command => command.taskId))
-    : new Set(shown.map(command => command.taskId));
+    : new Set<string>();
   const effectiveExpanded = shown.length === 1 ? shown[0].taskId : expandedId;
   const expandedEnded = effectiveExpanded !== null && !runningIds.has(effectiveExpanded);
 
@@ -140,6 +141,10 @@ export function useBackgroundCommandsPanel({
       }
       if (disposed) return;
       if (!result || typeof result.ok !== 'boolean') result = { ok: false, reason: 'read_failed' };
+      if (!result.ok && result.reason === 'forbidden') {
+        setOutputs(previous => ({ ...previous, [readOutput]: result }));
+        return;
+      }
       setOutputs(previous => {
         if (!result.ok && previous[readOutput]?.ok) return previous;
         return { ...previous, [readOutput]: result };
