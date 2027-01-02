@@ -667,6 +667,7 @@
       "switchConfirm": "Weiter"
     },
     "menu": {
+      "browser": "Browser",
       "groupDialogue": "Chat",
       "groupAutomation": "Automatisierung",
       "dialogueFolder": "Chat",

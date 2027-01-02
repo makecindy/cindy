@@ -1,0 +1,19 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.cindyisolatedbrowser'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.cindyisolatedbrowser"
+  defaultConfig {
+    testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+  }
+}
+
+dependencies {
+  implementation 'androidx.webkit:webkit:1.14.0'
+  androidTestImplementation 'androidx.test:runner:1.7.0'
+}
