@@ -10,10 +10,20 @@ interface OriginClient {
 const MAX_PUBLISHED_ORIGIN_FLOORS = 256;
 const lastPublishedByScope = new Map<string, number>();
 const lastPublishedByClient = new WeakMap<OriginClient, number>();
+function normalizeOriginBase(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${pathname}`;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
 function originFloorKey(client: OriginClient, certificate: DeviceCertificate): string | null {
-  return typeof client.base === 'string' && client.base.length > 0
-    ? `${client.base}\0${certificate.networkId}\0${certificate.deviceId}`
-    : null;
+  const normalized = typeof client.base === 'string' ? normalizeOriginBase(client.base) : null;
+  return normalized ? `${normalized}\0${certificate.networkId}\0${certificate.deviceId}` : null;
 }
 function readOriginFloor(client: OriginClient, key: string | null): number {
   const scoped = key ? (lastPublishedByScope.get(key) ?? 0) : 0;

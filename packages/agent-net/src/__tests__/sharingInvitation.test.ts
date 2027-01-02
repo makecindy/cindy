@@ -530,7 +530,7 @@ it('keeps sharing origins issuedAt monotonic across HTTP Date truncation and ret
     expect(postedIssuedAt).toHaveLength(5);
     expect(postedIssuedAt[4]).toBeGreaterThanOrEqual(storedIssuedAt);
 
-    const followUpClient = new AgentNetClient('https://mono-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
+    const followUpClient = new AgentNetClient(' https://MONO-RELAY.example.test:443/ ', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
     followUpClient.syncClockOffsetFromDate(new Date(Math.floor((Date.now() + serverSkewMs) / 1_000) * 1_000).toUTCString());
     await syncAgentNetSharingOrigins({ client: followUpClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
     expect(postedIssuedAt).toHaveLength(6);
