@@ -153,6 +153,30 @@ function isUnsupportedSessionError(error: unknown): boolean {
   );
 }
 
+async function isRemoteDesktopDisabledByPeer(
+  invoke: MachineStatusInvoker,
+  deviceId: string,
+  code: string,
+): Promise<boolean> {
+  if (code === 'DESKTOP_DISABLED') return true;
+  if (code !== 'DESKTOP_UNAVAILABLE') return false;
+  try {
+    const raw = await invoke<unknown>(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op: 'capabilities' }], {
+      background: true,
+      noResultCache: true,
+    });
+    return (
+      typeof raw === 'object'
+      && raw !== null
+      && !Array.isArray(raw)
+      && (raw as { version?: unknown }).version === 1
+      && (raw as { enabled?: unknown }).enabled === false
+    );
+  } catch (capError) {
+    return errorCodeOf(capError) === 'DESKTOP_DISABLED';
+  }
+}
+
 export async function probeMobileRemoteDesktopSessions(
   invoke: MachineStatusInvoker,
   deviceId: string,
@@ -208,13 +232,19 @@ export async function probeMobileRemoteDesktopSessions(
         publish();
         return next;
       }
-      if (errorCodeOf(error) === 'DESKTOP_DISABLED') {
-        const next: MobileRemoteDesktopSessionEntry = { kind: 'disabled', fetchedAt };
-        probedAt.set(deviceId, fetchedAt);
+      if (await isRemoteDesktopDisabledByPeer(invoke, deviceId, errorCodeOf(error))) {
+        if (!isScopeCurrent()) {
+          return entries.get(deviceId) ?? { kind: 'unavailable', fetchedAt: now() };
+        }
+        const next: MobileRemoteDesktopSessionEntry = { kind: 'disabled', fetchedAt: now() };
+        probedAt.set(deviceId, next.fetchedAt);
         if (version) observedVersions.set(deviceId, version);
         entries.set(deviceId, next);
         publish();
         return next;
+      }
+      if (!isScopeCurrent()) {
+        return entries.get(deviceId) ?? { kind: 'unavailable', fetchedAt: now() };
       }
       const prior = entries.get(deviceId);
       if (!options.force && prior?.kind === 'ready') {
@@ -320,12 +350,15 @@ export async function lockMobileRemoteDesktopScreen(
     return { ok: true, locked: true };
   } catch (error) {
     const code = errorCodeOf(error);
-    if (code === 'DESKTOP_DISABLED' && isScopeCurrent()) {
-      const fetchedAt = Date.now();
-      bumpEpoch(deviceId);
-      probedAt.set(deviceId, fetchedAt);
-      entries.set(deviceId, { kind: 'disabled', fetchedAt });
-      publish();
+    if (isScopeCurrent() && await isRemoteDesktopDisabledByPeer(invoke, deviceId, code)) {
+      if (isScopeCurrent()) {
+        const fetchedAt = Date.now();
+        bumpEpoch(deviceId);
+        probedAt.set(deviceId, fetchedAt);
+        entries.set(deviceId, { kind: 'disabled', fetchedAt });
+        publish();
+      }
+      return { ok: false, code: 'DESKTOP_DISABLED' };
     }
     return { ok: false, code };
   }

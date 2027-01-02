@@ -720,3 +720,40 @@ it('stops 15s remote desktop session polling after DESKTOP_DISABLED and recovers
   });
   expect(sessionProbes).toBe(3);
 });
+
+it('revalidates a disabled peer when returning to the detail page within the 15s cooldown', async () => {
+  let remoteDesktopEnabled = false;
+  let sessionProbes = 0;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string, args?: unknown[]) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      const op = (args?.[0] as { op?: string })?.op;
+      if (op === 'capabilities') {
+        return { version: 1, enabled: remoteDesktopEnabled, canControl: false, platform: 'darwin', displays: [] };
+      }
+      sessionProbes += 1;
+      if (!remoteDesktopEnabled) {
+        throw new DeviceLinkError('INTERNAL', 'DESKTOP_UNAVAILABLE');
+      }
+      return { sessions: [] };
+    }
+    return null;
+  });
+
+  await render(true);
+  expect(sessionProbes).toBe(1);
+  expect(result.remoteSessionEntry?.kind).toBe('disabled');
+
+  await render(false);
+  remoteDesktopEnabled = true;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3_000);
+  });
+  await render(true);
+  expect(sessionProbes).toBe(2);
+  expect(result.remoteSessionEntry?.kind).toBe('ready');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(sessionProbes).toBe(3);
+});

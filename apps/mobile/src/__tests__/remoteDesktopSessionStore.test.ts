@@ -214,4 +214,39 @@ describe('mobileRemoteDesktopSessionStore', () => {
     expect(lockAttempt).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
     expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('mac-disabled')?.kind).toBe('disabled');
   });
+
+  it('marks desktop peers disabled when sessions or lockScreen returns DESKTOP_UNAVAILABLE and capabilities reports enabled=false', async () => {
+    let clock = 30_000;
+    let enabled = true;
+    const invoke = vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const op = (args?.[0] as { op?: string })?.op;
+      if (op === 'capabilities') {
+        return { version: 1, enabled, canControl: enabled, platform: 'darwin', displays: [] };
+      }
+      if (!enabled) {
+        throw new DeviceLinkError('INTERNAL', 'DESKTOP_UNAVAILABLE');
+      }
+      if (op === 'sessions') return { sessions: [] };
+      if (op === 'lockScreen') return { locked: true };
+      throw new Error('unexpected');
+    }) as unknown as MachineStatusInvoker;
+
+    const ready = await probeMobileRemoteDesktopSessions(invoke, 'desktop-off', { now: () => clock });
+    expect(ready.kind).toBe('ready');
+
+    enabled = false;
+    clock += MOBILE_REMOTE_DESKTOP_SESSION_COOLDOWN_MS + 1;
+    const disabled = await probeMobileRemoteDesktopSessions(invoke, 'desktop-off', { now: () => clock });
+    expect(disabled.kind).toBe('disabled');
+    expect(canLockMobileRemoteDesktop(true, disabled)).toBe(false);
+
+    enabled = true;
+    const recovered = await probeMobileRemoteDesktopSessions(invoke, 'desktop-off', { force: true, now: () => clock + 1_000 });
+    expect(recovered.kind).toBe('ready');
+
+    enabled = false;
+    const lockAttempt = await lockMobileRemoteDesktopScreen(invoke, 'desktop-off');
+    expect(lockAttempt).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-off')?.kind).toBe('disabled');
+  });
 });

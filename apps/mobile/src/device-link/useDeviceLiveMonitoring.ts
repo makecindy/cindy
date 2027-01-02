@@ -294,11 +294,16 @@ export function useSingleDeviceLiveMonitoring(
   const activeOnline = focused && foreground && link.status === 'online';
   const activeOnlineRef = useRef(activeOnline);
   activeOnlineRef.current = activeOnline;
+  const remoteSessionKind = remoteSessionEntry?.kind;
+  const remoteSessionKindRef = useRef(remoteSessionKind);
+  remoteSessionKindRef.current = remoteSessionKind;
 
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId) return;
     void probeMachineStatus(link.invoke, deviceId);
-    void probeMobileRemoteDesktopSessions(link.invoke, deviceId);
+    void probeMobileRemoteDesktopSessions(link.invoke, deviceId, {
+      force: remoteSessionKindRef.current === 'disabled',
+    });
     void probeMobileWolProxy(link.invoke, deviceId, { readPeer: readWolPeer });
   }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, readWolPeer, statusEligible]);
 
@@ -315,7 +320,6 @@ export function useSingleDeviceLiveMonitoring(
   }, [activeOnline, link.connectionEpoch, link.invoke, offlineWolProxyKey, readWolPeer]);
 
   const statusKind = statusEntry?.kind;
-  const remoteSessionKind = remoteSessionEntry?.kind;
   const remoteSessionPollStopped = remoteSessionKind === 'unsupported' || remoteSessionKind === 'disabled';
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId) return;
