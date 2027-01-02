@@ -2811,8 +2811,10 @@ export function startCompanionCloud(input: {
             || (currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self)) {
             throw homeConflict(latestActor?.homeDeviceId ?? currentActor?.homeDeviceId ?? null);
           }
-          if (latestActor && ((currentActor && latestActor.id !== currentActor.id)
-            || (latestActor.homeDeviceId != null && latestActor.homeDeviceId !== self))) {
+          if (currentActor && (!latestActor || latestActor.id !== currentActor.id)) {
+            throw homeConflict(latestActor?.homeDeviceId ?? currentActor.homeDeviceId ?? null);
+          }
+          if (latestActor && latestActor.homeDeviceId != null && latestActor.homeDeviceId !== self) {
             throw homeConflict(latestActor.homeDeviceId);
           }
           if (currentActor && installId && !currentInstallEpoch(botId, verifiedEpoch)) {

@@ -3120,4 +3120,61 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(readCompanionCloudSync(persistedConfig)).toEqual({ off: true, since: 5 });
     expect(t.sync()).toEqual({ off: true, since: 5 });
   });
+
+  it('rejects re-enabling cloud sync when the verified actor disappears during ownership verification', async () => {
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          t.actors.length = 0;
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = false;
+
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'desk',
+    });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+  });
+
+  it('rolls back persisted cloud sync when the verified actor disappears during the enable write', async () => {
+    let persistedConfig: Record<string, unknown> = { cloudSync: false, cloudSyncSince: 5 };
+    let t!: ReturnType<typeof setup>;
+    t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+      writeCloudSync: async (_botId, enabled, at, assertCurrent, options) => {
+        assertCurrent();
+        const next: Record<string, unknown> = {};
+        carryCompanionCloudSync(next, persistedConfig, { enabled, at, ...(options?.restoreSince ? { restoreSince: true } : {}) });
+        persistedConfig = next;
+        if (enabled) {
+          t.actors.length = 0;
+        }
+        assertCurrent();
+      },
+    });
+    t.actors[0]!.disabled = false;
+
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'desk',
+    });
+    expect(readCompanionCloudSync(persistedConfig)).toEqual({ off: true, since: 5 });
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+  });
 });
