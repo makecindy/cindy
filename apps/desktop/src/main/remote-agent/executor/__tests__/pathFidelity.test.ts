@@ -1031,11 +1031,15 @@ describe('remote provider file paths', () => {
     ['true integer test AND', 'part=-backup; test 2 -gt 1 && part=/sub; cat "@"$part/file', 'project/sub'],
     ['nested true test -n AND', `bash -c 'part=-backup; test -n x && part=/sub; cat "@"$part/file'`, 'project/sub'],
     ['dynamic variable test with unknown status', 'unset cindy_missing; part=-backup; test -n "$cindy_missing" && part=/sub; cat "@"$part/file', 'p-backup'],
+    ['unknown conditional both slash-prefixed (true)', 'part=/sub; test -d / && part=/other; cat "@"$part/file', 'project/other'],
+    ['unknown conditional both slash-prefixed (false)', 'part=/sub; test -f /dev/null/absent && part=/other; cat "@"$part/file', 'project/sub'],
+    ['uncertain export of slash-prefixed var (true)', `unset part; part=/sub; test -d / && export part; bash -c 'cat "@"$part/file'`, 'project/sub'],
+    ['uncertain export of slash-prefixed var (false)', `unset part; part=/sub; test -f /dev/null/absent && export part; bash -c 'cat "@"$part/file'`, 'project'],
     ['consecutive expansions', 'suffix=; tail=-backup; cat "@"${suffix}${tail}/file', 'p-backup'],
   ])('maps and reads the Bash path after %s', async (_case, script, destination) => {
     const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));
     try {
-      for (const dir of ['project', 'project/sub', 'project-backup', 'p', 'p/sub', 'p-backup']) {
+      for (const dir of ['project', 'project/sub', 'project/other', 'project-backup', 'p', 'p/sub', 'p/other', 'p-backup']) {
         fs.mkdirSync(path.join(parent, dir), { recursive: true });
         fs.writeFileSync(path.join(parent, dir, 'file'), dir);
       }
@@ -1107,8 +1111,16 @@ describe('remote provider file paths', () => {
         .toBe(`part=/sub; test -f /tmp/x && export part; cat "${localWorkspace}"$part/file`);
       expect(workspace.mapCommand(`part=/sub; test -f /tmp/x && export part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=/sub; test -f /tmp/x && export part=/sub; cat "${localWorkspace}"$part/file`);
+      expect(workspace.mapCommand(`part=/sub; test -f /tmp/x && part=/other; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; test -f /tmp/x && part=/other; cat "${localWorkspace}"$part/file`);
       expect(workspace.mapCommand(`part=/sub; test -f /tmp/x && export part; bash -c 'cat "${SHADOW}"$part/file'`))
-        .toBe(`part=/sub; test -f /tmp/x && export part; bash -c 'cat "${localSibling}"$part/file'`);
+        .toBe(`part=/sub; test -f /tmp/x && export part; bash -c 'cat "${localWorkspace}"$part/file'`);
+      expect(workspace.mapCommand(`part=/sub; test -f /tmp/x && export part; bash -c 'cat "${SHADOW}"$part-backup'`))
+        .toBe(`part=/sub; test -f /tmp/x && export part; bash -c 'cat "${localSibling}"$part-backup'`);
+      expect(workspace.mapCommand(`unset part; part=/sub; test -f /tmp/x && export part; bash -c 'cat "${SHADOW}"$part/file'`))
+        .toBe(`unset part; part=/sub; test -f /tmp/x && export part; bash -c 'cat "${localWorkspace}"$part/file'`);
+      expect(workspace.mapCommand(`unset part; part=/sub; test -f /tmp/x && export part; bash -c 'cat "${SHADOW}"$part-backup'`))
+        .toBe(`unset part; part=/sub; test -f /tmp/x && export part; bash -c 'cat "${localSibling}"$part-backup'`);
       expect(workspace.mapCommand(`export part=/sub; bash -c 'part=-backup; test -f /tmp/x && part=/other; cat "${SHADOW}"$part/file'`))
         .toBe(`export part=/sub; bash -c 'part=-backup; test -f /tmp/x && part=/other; cat "${localSibling}"$part/file'`);
       expect(workspace.mapCommand(`export part=''; test -f /tmp/x && unset part; cat "${SHADOW}"$part/file`))

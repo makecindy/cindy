@@ -479,6 +479,20 @@ function staticCommandStatus(simple: string, outerDoubleQuoted = false): boolean
   return status === undefined ? undefined : negated ? !status : status;
 }
 
+type VariableBoundaryKind = 'separator' | 'empty' | 'separator-or-empty' | 'other';
+
+function valueBoundaryKind(value: string | undefined): VariableBoundaryKind {
+  if (value === undefined) return 'other';
+  if (value === '') return 'empty';
+  return value[0] === '/' || value[0] === '\\' ? 'separator' : 'other';
+}
+
+function joinBoundaryKind(a: VariableBoundaryKind, b: VariableBoundaryKind): VariableBoundaryKind {
+  if (a === b) return a;
+  if (a === 'other' || b === 'other') return 'other';
+  return 'separator-or-empty';
+}
+
 function assignedVariableValue(
   command: string,
   start: number,
@@ -486,12 +500,12 @@ function assignedVariableValue(
   name: string,
   codeEnd: (index: number) => number | undefined,
   outerDoubleQuoted = false,
-  initialValue: string | undefined = undefined,
-): { value: string | undefined; exported: boolean | undefined; assigned: boolean } {
+  initialBoundary: VariableBoundaryKind = 'other',
+): { boundary: VariableBoundaryKind; exported: boolean | undefined; assigned: boolean } {
   type Scope = {
     exported: boolean | undefined;
     segmentStart: number;
-    value: string | undefined;
+    boundary: VariableBoundaryKind;
     assigned: boolean;
     status: boolean | undefined;
     connector: string;
@@ -499,7 +513,7 @@ function assignedVariableValue(
   let scope: Scope = {
     segmentStart: start,
     exported: false,
-    value: initialValue,
+    boundary: initialBoundary,
     assigned: false,
     status: undefined,
     connector: '',
@@ -519,7 +533,7 @@ function assignedVariableValue(
     const parent = parents.at(-1);
     if (operator === '(' || (operator === '\x60' && parent?.close !== operator)) {
       parents.push({ scope, close: operator === '(' ? ')' : operator });
-      scope = { segmentStart: index + 1, exported: scope.exported, value: scope.value, assigned: scope.assigned, status: undefined, connector: '' };
+      scope = { segmentStart: index + 1, exported: scope.exported, boundary: scope.boundary, assigned: scope.assigned, status: undefined, connector: '' };
       continue;
     }
     if (operator === ')' || operator === '\x60') {
@@ -549,21 +563,19 @@ function assignedVariableValue(
       const unsetNames = literalUnsetNames(simple);
       if (executes && synchronous) {
         if (standalone && prefix?.[2] === name) {
-          scope.value = assigned.value;
+          scope.boundary = valueBoundaryKind(assigned.value);
           scope.assigned = true;
           if (prefix[1]) scope.exported = true;
         }
         if (exportName?.[1] === name) scope.exported = true;
         if (unsetNames?.includes(name)) {
-          scope.value = '';
+          scope.boundary = 'empty';
           scope.assigned = true;
           scope.exported = false;
         }
       } else if (executes === undefined && synchronous) {
         if (standalone && prefix?.[2] === name) {
-          if (assigned.value !== scope.value) {
-            scope.value = undefined;
-          }
+          scope.boundary = joinBoundaryKind(scope.boundary, valueBoundaryKind(assigned.value));
           if (prefix[1] && scope.exported === false) {
             scope.exported = undefined;
           }
@@ -572,9 +584,7 @@ function assignedVariableValue(
           scope.exported = undefined;
         }
         if (unsetNames?.includes(name)) {
-          if (scope.value !== '') {
-            scope.value = undefined;
-          }
+          scope.boundary = joinBoundaryKind(scope.boundary, 'empty');
           if (scope.exported === true) {
             scope.exported = undefined;
           }
@@ -593,7 +603,7 @@ function assignedVariableValue(
 function variableSuffixReachesPathBoundary(
   command: string,
   expansion: number,
-  variableValue: (name: string) => string | undefined,
+  variableBoundary: (name: string) => VariableBoundaryKind,
   outerClose: string | undefined,
   isBoundary: (index: number, quoted: boolean) => boolean,
 ): boolean {
@@ -603,9 +613,9 @@ function variableSuffixReachesPathBoundary(
     variable.lastIndex = expansion;
     const matched = variable.exec(command);
     if (!matched) return false;
-    const value = variableValue(matched[1] ?? matched[2]);
-    if (value === undefined) return false;
-    if (value !== '') return value[0] === '/' || value[0] === '\\';
+    const kind = variableBoundary(matched[1] ?? matched[2]);
+    if (kind === 'other') return false;
+    if (kind === 'separator') return true;
     expansion = variable.lastIndex;
     while (command[expansion] !== outerClose) {
       const char = command[expansion];
@@ -1765,24 +1775,24 @@ export class ExecutorWorkspace {
           return scanner.commentStart ?? index;
         };
       };
-      const variableValue = (name: string): string | undefined => {
+      const variableBoundary = (name: string): VariableBoundaryKind => {
         if (payloadStart > 0 && state.quote === 'double') {
           let escapes = 0;
           for (let i = expansion - 1; i >= payloadStart && text[i] === '\\'; i -= 1) escapes += 1;
           if (escapes % 2 === 0) {
-            return assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0)).value;
+            return assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0)).boundary;
           }
         }
-        let initialValue: string | undefined;
+        let initialBoundary: VariableBoundaryKind = 'other';
         if (payloadStart > 0) {
           const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
           if (prefix.value !== undefined) {
-            initialValue = prefix.value;
+            initialBoundary = valueBoundaryKind(prefix.value);
           } else {
             const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
-            if (parent.exported === true) initialValue = parent.value;
-            else if (parent.exported === false) initialValue = parent.assigned ? '' : undefined;
-            else initialValue = parent.value === '' ? '' : undefined;
+            if (parent.exported === true) initialBoundary = parent.boundary;
+            else if (parent.exported === false) initialBoundary = parent.assigned ? 'empty' : 'other';
+            else initialBoundary = parent.assigned ? joinBoundaryKind(parent.boundary, 'empty') : 'other';
           }
         }
         return assignedVariableValue(
@@ -1792,11 +1802,11 @@ export class ExecutorWorkspace {
           name,
           codeEndAt(payloadStart),
           payloadStart > 0 && state.quote === 'double',
-          initialValue,
-        ).value;
+          initialBoundary,
+        ).boundary;
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
-      return variableSuffixReachesPathBoundary(text, expansion, variableValue, outerClose, (index, quoted) => {
+      return variableSuffixReachesPathBoundary(text, expansion, variableBoundary, outerClose, (index, quoted) => {
         const char = text[index];
         if (quoted || (char === "'" && char !== outerClose)) {
           const first = quoted ? index : index + 1;
