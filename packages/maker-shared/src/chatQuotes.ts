@@ -1,3 +1,5 @@
+import { isFenceClose, readFenceOpen } from './markdownCarousel.js';
+
 export interface ChatQuote {
   text: string;
   sourcePath?: string;
@@ -24,6 +26,149 @@ export function stripChatQuoteMarkerLines(content: string): string {
     .split('\n')
     .filter((_, index, lines) => quoteLineAt(lines, index).trimStart() !== QUOTE_BLOCK_MARKER_LINE)
     .join('\n');
+}
+
+interface ScannedQuoteBlock {
+  start: number;
+  markerLine: string;
+  encoded: boolean;
+  key: string;
+}
+
+function splitQuoteLines(text: string): string[] {
+  return text.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
+}
+
+function isBlockquoteLine(line: string | undefined, indent: string): boolean {
+  if (line === undefined) return false;
+  const prefix = `${indent}>`;
+  return line === prefix || line.startsWith(`${prefix} `);
+}
+
+function lineBlockquoteIndent(line: string): string | null {
+  const trimmed = line.trimStart();
+  if (trimmed === QUOTE_BLOCK_MARKER_LINE) return null;
+  if (trimmed === '>' || trimmed.startsWith('> ')) {
+    return line.slice(0, line.length - trimmed.length);
+  }
+  return null;
+}
+
+function fencedLineIndexes(lines: readonly string[]): ReadonlySet<number> {
+  const fenced = new Set<number>();
+  let fence: ReturnType<typeof readFenceOpen> = null;
+  lines.forEach((line, index) => {
+    if (!fence) {
+      fence = readFenceOpen(line);
+      return;
+    }
+    fenced.add(index);
+    if (isFenceClose(line, fence.char, fence.len)) fence = null;
+  });
+  return fenced;
+}
+
+function scanQuoteBlocks(
+  lines: readonly string[],
+  allowLegacyLeading: boolean,
+  fenced = fencedLineIndexes(lines),
+): ScannedQuoteBlock[] {
+  const blocks: ScannedQuoteBlock[] = [];
+  let legacyAllowed = allowLegacyLeading;
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trimStart();
+    const marked = trimmed === QUOTE_BLOCK_MARKER_LINE;
+    const indent = marked ? line.slice(0, line.length - trimmed.length) : lineBlockquoteIndent(line);
+    if (indent === null) {
+      if (line !== '') legacyAllowed = false;
+      index += 1;
+      continue;
+    }
+
+    const legacyLeading = !marked && legacyAllowed && line.startsWith('> ');
+    const encoded = marked || legacyLeading;
+    const markerLine = marked ? line : `${indent}${QUOTE_BLOCK_MARKER_LINE}`;
+    if (marked || !legacyLeading) legacyAllowed = false;
+    if (marked) index += 1;
+
+    const start = index;
+    const blockLines: string[] = [];
+    while (
+      index < lines.length &&
+      lines[index].trimStart() !== QUOTE_BLOCK_MARKER_LINE &&
+      isBlockquoteLine(lines[index], indent)
+    ) {
+      blockLines.push(lines[index]);
+      index += 1;
+    }
+    if (blockLines.length > 0) {
+      const key = `${fenced.has(start) ? 'code' : 'text'}\n${blockLines.join('\n')}`;
+      blocks.push({ start, markerLine, encoded, key });
+    }
+  }
+
+  return blocks;
+}
+
+export function restoreEncodedChatQuotes(
+  originalWireText: string,
+  editedVisibleText: string,
+  fencedLines?: { original: ReadonlySet<number>; edited: ReadonlySet<number> },
+): { text: string; quotesEncoded: boolean } {
+  const editedLines = splitQuoteLines(editedVisibleText);
+  if (editedLines.some((line) => line.trimStart() === QUOTE_BLOCK_MARKER_LINE)) {
+    return { text: editedVisibleText, quotesEncoded: false };
+  }
+
+  const originalBlocks = scanQuoteBlocks(
+    splitQuoteLines(originalWireText),
+    !originalWireText.includes(QUOTE_BLOCK_MARKER_LINE),
+    fencedLines?.original,
+  );
+  const plainKeys = new Set<string>();
+  const encodedCount = new Map<string, number>();
+  const markerByKey = new Map<string, string>();
+  for (const block of originalBlocks) {
+    if (block.encoded) {
+      encodedCount.set(block.key, (encodedCount.get(block.key) ?? 0) + 1);
+      if (!markerByKey.has(block.key)) markerByKey.set(block.key, block.markerLine);
+    } else {
+      plainKeys.add(block.key);
+    }
+  }
+  if (encodedCount.size === 0) {
+    return { text: editedVisibleText, quotesEncoded: false };
+  }
+
+  const editedBlocks = scanQuoteBlocks(editedLines, false, fencedLines?.edited);
+  const editedCount = new Map<string, number>();
+  for (const block of editedBlocks) {
+    editedCount.set(block.key, (editedCount.get(block.key) ?? 0) + 1);
+  }
+
+  const markerInsertions = new Map<number, string>();
+  for (const block of editedBlocks) {
+    if (plainKeys.has(block.key)) continue;
+    const originalTotal = encodedCount.get(block.key) ?? 0;
+    if (originalTotal === 0 || (editedCount.get(block.key) ?? 0) > originalTotal) continue;
+    markerInsertions.set(block.start, markerByKey.get(block.key) ?? block.markerLine);
+  }
+
+  if (markerInsertions.size === 0) {
+    return { text: editedVisibleText, quotesEncoded: false };
+  }
+
+  const rebuilt: string[] = [];
+  const markerEnd = editedVisibleText.includes('\r\n') ? '\r' : '';
+  editedVisibleText.split('\n').forEach((line, index) => {
+    const markerLine = markerInsertions.get(index);
+    if (markerLine !== undefined) rebuilt.push(`${markerLine}${markerEnd}`);
+    rebuilt.push(line);
+  });
+  return { text: rebuilt.join('\n'), quotesEncoded: true };
 }
 
 function isValidLine(line: number | undefined): line is number {
