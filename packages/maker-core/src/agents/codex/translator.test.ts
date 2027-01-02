@@ -6,6 +6,7 @@ import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation
 import {
   classifyCodexError,
   extractRolloutUpdatePlanFunctionCallEvent,
+  isAuthMissingErrorMessage,
   newCodexRuntimeState,
   finalizeCodexCitationText,
   normalizeCodexFileCitations,
@@ -930,7 +931,34 @@ describe('translateErrorNotification', () => {
     );
     const events = await collect(q);
     expect(events).toHaveLength(1);
+    expect(events[0].type).toBe('error');
     expect(events[0].data).toMatchObject({ isTerminal: true, willRetry: false });
+  });
+
+  it('recognizes refresh token reuse / invalidation messages as auth missing', async () => {
+    const refreshMsg =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+    expect(isAuthMissingErrorMessage(refreshMsg)).toBe(true);
+    expect(isAuthMissingErrorMessage('Your session has ended')).toBe(true);
+    expect(isAuthMissingErrorMessage('Your authentication token has been invalidated')).toBe(true);
+    expect(isAuthMissingErrorMessage('Error running remote compact task: {"code":"400","message":"unsupported field app_session_terminated"}')).toBe(false);
+
+    const rt = newCodexRuntimeState();
+    const warn = vi.fn();
+    const q = createAsyncQueue<AgentEvent>();
+    const ctx = { rt, log: { ...noopLog(), warn } };
+    translateErrorNotification(makeParams({ willRetry: true, message: refreshMsg }), q, ctx);
+    translateErrorNotification(makeParams({ willRetry: true, message: refreshMsg }), q, ctx);
+    translateErrorNotification(makeParams({ willRetry: false, message: refreshMsg }), q, ctx);
+
+    const events = await collect(q);
+    expect(events).toHaveLength(2);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true, message: refreshMsg });
+    expect(events[1].data).toMatchObject({ isTerminal: true, willRetry: false, message: refreshMsg });
+    expect(warn).toHaveBeenCalledWith(
+      'codex turn error',
+      expect.objectContaining({ isAuthMissing: true, willRetry: false }),
+    );
   });
 
   it('willRetry=false 模型容量不足 + agent 层接管 → 非终止 + 带重投进度', async () => {

@@ -680,8 +680,13 @@ export function translateOmittedItem(
   return terminalCollab;
 }
 
+const CODEX_AUTH_INVALIDATION_RE =
+  /access token could not be refreshed|authentication token has been (?:revoked|invalidated)|refresh token (?:was|has been) (?:revoked|already used)|refresh_token.*(?:revoked|already used)|token_(?:revoked|invalidated)|Your session has ended/i;
+
 export function isAuthMissingErrorMessage(message: string, errorStatus?: number): boolean {
-  return errorStatus === 401 || /\b401\b|Missing bearer/i.test(message);
+  return errorStatus === 401
+    || /\b401\b|Missing bearer/i.test(message)
+    || CODEX_AUTH_INVALIDATION_RE.test(message);
 }
 
 export function isAuthRelatedErrorMessage(message: string, errorStatus?: number): boolean {

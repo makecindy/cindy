@@ -228,6 +228,53 @@ export interface RequestProgressDeadline {
 }
 
 const MAX_ABANDONED_REQUEST_TOMBSTONES = 128;
+const MAX_TRACKED_CREDENTIAL_GENERATIONS = 512;
+const MAX_PENDING_TURN_STARTS_PER_THREAD = 32;
+const MAX_UNBOUND_TURN_STARTS_PER_THREAD = 32;
+
+function readNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function turnCredentialKey(threadId: string, turnId: string): string {
+  return `${threadId}\0${turnId}`;
+}
+
+function extractTurnIdFromContainer(value: unknown): string | undefined {
+  return isRecord(value) && isRecord(value.turn) ? readNonEmptyString(value.turn.id) : undefined;
+}
+
+function extractThreadIdFromContainer(value: unknown): string | undefined {
+  return isRecord(value) && isRecord(value.thread) ? readNonEmptyString(value.thread.id) : undefined;
+}
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value as K | undefined;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function resolveUniformGeneration(
+  values: Iterable<string | null>,
+): { found: true; value: string | null } | { found: false } {
+  let hasValue = false;
+  let uniform: string | null = null;
+  for (const value of values) {
+    if (!hasValue) {
+      hasValue = true;
+      uniform = value;
+      continue;
+    }
+    if (value !== uniform) {
+      return { found: false };
+    }
+  }
+  return hasValue ? { found: true, value: uniform } : { found: false };
+}
 function normalizeStderrLine(line: string): string {
   if (line.length <= MAX_STDERR_LOG_CHARS) return line;
   const omitted = line.length - MAX_STDERR_LOG_CHARS;
@@ -335,6 +382,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function classifyAuthDiagnosticReason(diagnostic: string): string {
+  if (/app_session_terminated|Your session has ended/i.test(diagnostic)) {
+    return 'app_session_terminated';
+  }
+  if (/token_invalidated|authentication token has been invalidated/i.test(diagnostic)) {
+    return 'token_invalidated';
+  }
+  if (
+    /token_revoked|authentication token has been revoked|refresh token (?:was|has been) revoked/i.test(
+      diagnostic,
+    )
+  ) {
+    return 'token_revoked';
+  }
+  if (/refresh token (?:was|has been) already used|refresh_token.*already used/i.test(diagnostic)) {
+    return 'refresh_token_reused';
+  }
+
+  return 'token_invalidated';
+}
+
 export function detectAuthInvalidationReason(
   error: JsonRpcErrorObject,
   method?: string,
@@ -374,24 +442,39 @@ export function detectAuthInvalidationReason(
     typeof nestedError?.code === 'string' ? nestedError.code : '',
   ].join('\n');
 
-  if (/app_session_terminated|Your session has ended/i.test(diagnostic)) {
-    return 'app_session_terminated';
-  }
-  if (/token_invalidated|authentication token has been invalidated/i.test(diagnostic)) {
-    return 'token_invalidated';
-  }
-  if (
-    /token_revoked|authentication token has been revoked|refresh token (?:was|has been) revoked/i.test(
-      diagnostic,
-    )
-  ) {
-    return 'token_revoked';
-  }
-  if (/refresh token was already used|refresh_token.*already used/i.test(diagnostic)) {
-    return 'refresh_token_reused';
-  }
+  return classifyAuthDiagnosticReason(diagnostic);
+}
 
-  return 'token_invalidated';
+const NOTIFICATION_UNAUTHORIZED_INVALIDATION_RE =
+  /token_revoked|token_invalidated|authentication token has been (?:revoked|invalidated)|refresh token (?:was|has been) (?:revoked|already used)|refresh_token.*already used|app_session_terminated|Your session has ended/i;
+
+export function detectNotificationAuthInvalidationReason(
+  method: string,
+  params: unknown,
+): string | null {
+  if (!isRecord(params)) return null;
+  let err: unknown = null;
+  if (method === 'error') {
+    err = params.error;
+  } else if (method === 'turn/completed') {
+    const turn = isRecord(params.turn) ? params.turn : null;
+    if (turn?.status !== 'failed') return null;
+    err = turn.error;
+  } else {
+    return null;
+  }
+  if (!isRecord(err)) return null;
+  const diagnostic = [
+    typeof err.message === 'string' ? err.message : '',
+    typeof err.additionalDetails === 'string' ? err.additionalDetails : '',
+  ].filter(Boolean).join('\n');
+  if (!diagnostic) return null;
+  const isRefreshFailure = /Your access token could not be refreshed/i.test(diagnostic);
+  const isUnauthorizedInvalidation =
+    err.codexErrorInfo === 'unauthorized' &&
+    NOTIFICATION_UNAUTHORIZED_INVALIDATION_RE.test(diagnostic);
+  if (!isRefreshFailure && !isUnauthorizedInvalidation) return null;
+  return classifyAuthDiagnosticReason(diagnostic);
 }
 
 export interface AppServerClientOptions {
@@ -415,10 +498,32 @@ export type ServerRequestHandler = (
   meta: { id: JsonRpcId; method: string },
 ) => Promise<unknown>;
 
+interface PendingTurnStart {
+  requestId: JsonRpcId;
+  credentialGeneration: string | null;
+  turnId?: string;
+  timedOut?: boolean;
+  completed?: boolean;
+}
+
+interface TurnCredentialRecord {
+  generation: string | null;
+  completed: boolean;
+}
+
+interface ThreadCredentialState {
+  pendingTurnStarts: PendingTurnStart[];
+  unboundTurnGenerations: Array<string | null>;
+  activeTurnGenerations: Map<string, string | null>;
+  lastKnownGeneration?: string | null;
+  inheritedFromParent: boolean;
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   method: string;
+  threadId?: string;
   credentialGeneration?: string | null;
   timeoutId: ReturnType<typeof setTimeout> | null;
   delivery?: RequestDelivery;
@@ -443,7 +548,7 @@ export class AppServerClient {
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
   private readonly abandonedRequestTombstones = new Map<
     JsonRpcId,
-    { reason: 'write-failed' | 'timed-out'; method: string; credentialGeneration?: string | null }
+    { reason: 'write-failed' | 'timed-out'; method: string; threadId?: string; credentialGeneration?: string | null }
   >();
   private readonly notificationHandlers = new Map<string, NotificationHandler>();
   private readonly requestHandlers = new Map<string, ServerRequestHandler>();
@@ -451,6 +556,9 @@ export class AppServerClient {
   private initialized = false;
   private closed = false;
   private closePromise: Promise<void> | null = null;
+  private startCredentialGeneration: string | null | undefined = undefined;
+  private readonly threadCredentials = new Map<string, ThreadCredentialState>();
+  private readonly turnCredentialGenerations = new Map<string, TurnCredentialRecord>();
 
   constructor(opts: AppServerClientOptions) {
     if (typeof opts.createTransport !== 'function') {
@@ -475,6 +583,7 @@ export class AppServerClient {
       throw new Error('AppServerClient: cannot start after close()');
     }
     this.started = true;
+    this.startCredentialGeneration = this.readCredentialGeneration();
     const transport: Transport & Partial<BoundedLineReader> = this.createTransport();
     this.transport = transport;
     if (transport.readBoundedLines) {
@@ -545,6 +654,8 @@ export class AppServerClient {
       }
       this.pending.clear();
       this.abandonedRequestTombstones.clear();
+      this.threadCredentials.clear();
+      this.turnCredentialGenerations.clear();
     }
     try {
       await this.closePromise;
@@ -573,15 +684,8 @@ export class AppServerClient {
     } catch (error) {
       return Promise.reject(error);
     }
-    let credentialGeneration: string | null | undefined;
-    try {
-      credentialGeneration = this.captureCredentialGeneration?.();
-    } catch (error) {
-      credentialGeneration = null;
-      this.logger.warn('credential generation capture failed', {
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const credentialGeneration = this.readCredentialGeneration();
+    const requestThreadId = isRecord(params) ? readNonEmptyString(params.threadId) : undefined;
     const timeoutMs = opts?.timeoutMs;
     if (
       timeoutMs !== undefined &&
@@ -596,11 +700,17 @@ export class AppServerClient {
         resolve: resolve as (v: unknown) => void,
         reject,
         method,
+        threadId: requestThreadId,
         credentialGeneration,
         timeoutId: null,
         delivery: opts?.delivery,
       };
       this.pending.set(id, pending);
+      if (credentialGeneration !== undefined && method === Method.TurnStart && requestThreadId) {
+        this.recordPendingTurnStart(requestThreadId, id, credentialGeneration);
+      } else if (credentialGeneration !== undefined && method === Method.ThreadResume && requestThreadId) {
+        this.recordThreadBootstrapGeneration(requestThreadId, credentialGeneration);
+      }
       if (timeoutMs !== undefined) {
         const progress = opts?.extendWhileProgress;
         const startedAt = Date.now();
@@ -630,7 +740,10 @@ export class AppServerClient {
             }
           }
           this.pending.delete(id);
-          this.rememberAbandonedRequest(id, 'timed-out', method, credentialGeneration);
+          if (method === Method.TurnStart && requestThreadId) {
+            this.markPendingTurnStartTimedOut(requestThreadId, id);
+          }
+          this.rememberAbandonedRequest(id, 'timed-out', method, credentialGeneration, requestThreadId);
           let detail: string | undefined;
           try {
             detail = progress?.describe?.();
@@ -646,7 +759,10 @@ export class AppServerClient {
         if (this.pending.get(id) !== pending) return;
         this.pending.delete(id);
         if (pending.timeoutId) clearTimeout(pending.timeoutId);
-        this.rememberAbandonedRequest(id, 'write-failed', method, credentialGeneration);
+        if (method === Method.TurnStart && requestThreadId) {
+          this.removePendingTurnStart(requestThreadId, id);
+        }
+        this.rememberAbandonedRequest(id, 'write-failed', method, credentialGeneration, requestThreadId);
         reject(err);
       });
     });
@@ -796,6 +912,13 @@ export class AppServerClient {
             hasError: error !== null,
           });
         }
+        if (abandoned.method === Method.TurnStart && abandoned.threadId) {
+          if (error) {
+            this.removePendingTurnStart(abandoned.threadId, id);
+          } else if (abandoned.reason === 'timed-out' && abandoned.credentialGeneration !== undefined) {
+            this.recordTurnStartResponse(abandoned.threadId, id, result, abandoned.credentialGeneration);
+          }
+        }
         if (error) {
           this.notifyAuthInvalidated(
             error,
@@ -812,9 +935,26 @@ export class AppServerClient {
     if (pending.delivery) pending.delivery.awaitingReply = false;
     if (pending.timeoutId) clearTimeout(pending.timeoutId);
     if (error) {
+      if (pending.method === Method.TurnStart && pending.threadId) {
+        this.removePendingTurnStart(pending.threadId, id);
+      }
       this.notifyAuthInvalidated(error, pending.method, pending.credentialGeneration);
       pending.reject(new AppServerResponseError(pending.method, error));
       return;
+    }
+    if (pending.credentialGeneration !== undefined) {
+      if (pending.method === Method.TurnStart && pending.threadId) {
+        this.recordTurnStartResponse(pending.threadId, id, result, pending.credentialGeneration);
+      } else if (
+        pending.method === Method.ThreadStart ||
+        pending.method === Method.ThreadResume ||
+        pending.method === Method.ThreadFork
+      ) {
+        const threadId = extractThreadIdFromContainer(result) ?? pending.threadId;
+        if (threadId) {
+          this.recordThreadBootstrapGeneration(threadId, pending.credentialGeneration);
+        }
+      }
     }
     pending.resolve(result);
   }
@@ -824,12 +964,378 @@ export class AppServerClient {
     reason: 'write-failed' | 'timed-out',
     method: string,
     credentialGeneration?: string | null,
+    threadId?: string,
   ): void {
-    this.abandonedRequestTombstones.set(id, { reason, method, credentialGeneration });
+    this.abandonedRequestTombstones.set(id, { reason, method, threadId, credentialGeneration });
     while (this.abandonedRequestTombstones.size > MAX_ABANDONED_REQUEST_TOMBSTONES) {
       const oldestId = this.abandonedRequestTombstones.keys().next().value as JsonRpcId | undefined;
       if (oldestId === undefined) break;
       this.abandonedRequestTombstones.delete(oldestId);
+    }
+  }
+
+  private getOrCreateThreadCredentialState(threadId: string): ThreadCredentialState {
+    const existing = this.threadCredentials.get(threadId);
+    if (existing) {
+      setBoundedMapEntry(this.threadCredentials, threadId, existing, MAX_TRACKED_CREDENTIAL_GENERATIONS);
+      return existing;
+    }
+    const created: ThreadCredentialState = {
+      pendingTurnStarts: [],
+      unboundTurnGenerations: [],
+      activeTurnGenerations: new Map(),
+      inheritedFromParent: false,
+    };
+    setBoundedMapEntry(this.threadCredentials, threadId, created, MAX_TRACKED_CREDENTIAL_GENERATIONS);
+    return created;
+  }
+
+  private collectThreadInFlightGenerations(state: ThreadCredentialState): Array<string | null> {
+    return [
+      ...state.activeTurnGenerations.values(),
+      ...state.pendingTurnStarts.map((entry) => entry.credentialGeneration),
+      ...state.unboundTurnGenerations,
+    ];
+  }
+
+  private getUnclaimedPendingTurnStarts(state: ThreadCredentialState): PendingTurnStart[] {
+    return state.pendingTurnStarts.filter((entry) => entry.turnId === undefined);
+  }
+
+  private syncThreadLastKnownGeneration(state: ThreadCredentialState, generation: string | null): void {
+    const inFlight = this.collectThreadInFlightGenerations(state);
+    if (inFlight.length === 0) {
+      state.lastKnownGeneration = generation;
+      return;
+    }
+    const uniform = resolveUniformGeneration(inFlight);
+    if (uniform.found) {
+      state.lastKnownGeneration = uniform.value;
+    }
+  }
+
+  private recordPendingTurnStart(
+    threadId: string,
+    requestId: JsonRpcId,
+    credentialGeneration: string | null,
+  ): void {
+    const state = this.getOrCreateThreadCredentialState(threadId);
+    state.inheritedFromParent = false;
+    state.pendingTurnStarts.push({ requestId, credentialGeneration });
+    while (state.pendingTurnStarts.length > MAX_PENDING_TURN_STARTS_PER_THREAD) {
+      state.pendingTurnStarts.shift();
+    }
+  }
+
+  private markPendingTurnStartTimedOut(threadId: string, requestId: JsonRpcId): void {
+    const state = this.threadCredentials.get(threadId);
+    if (!state) return;
+    const entry = state.pendingTurnStarts.find((item) => item.requestId === requestId);
+    if (entry) entry.timedOut = true;
+  }
+
+  private removePendingTurnStart(threadId: string, requestId: JsonRpcId): void {
+    const state = this.threadCredentials.get(threadId);
+    if (!state) return;
+    const index = state.pendingTurnStarts.findIndex((item) => item.requestId === requestId);
+    if (index !== -1) state.pendingTurnStarts.splice(index, 1);
+  }
+
+  private recordThreadBootstrapGeneration(threadId: string, credentialGeneration: string | null): void {
+    const state = this.getOrCreateThreadCredentialState(threadId);
+    if (this.collectThreadInFlightGenerations(state).length === 0) {
+      state.lastKnownGeneration = credentialGeneration;
+      state.inheritedFromParent = false;
+    }
+  }
+
+  private recordTurnStartResponse(
+    threadId: string,
+    requestId: JsonRpcId,
+    result: unknown,
+    credentialGeneration: string | null,
+  ): void {
+    const state = this.getOrCreateThreadCredentialState(threadId);
+    state.inheritedFromParent = false;
+    const pendingIndex = state.pendingTurnStarts.findIndex((item) => item.requestId === requestId);
+    const pendingEntry = pendingIndex !== -1 ? state.pendingTurnStarts.splice(pendingIndex, 1)[0] : undefined;
+    const responseTurnId = extractTurnIdFromContainer(result);
+    const resolvedTurnId = responseTurnId ?? pendingEntry?.turnId;
+    if (resolvedTurnId) {
+      const key = turnCredentialKey(threadId, resolvedTurnId);
+      const existing = this.turnCredentialGenerations.get(key);
+      const completed =
+        existing?.completed === true ||
+        (pendingEntry?.completed === true && pendingEntry.turnId === resolvedTurnId);
+      setBoundedMapEntry(
+        this.turnCredentialGenerations,
+        key,
+        { generation: credentialGeneration, completed },
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+      if (completed) {
+        state.activeTurnGenerations.delete(resolvedTurnId);
+      } else {
+        setBoundedMapEntry(
+          state.activeTurnGenerations,
+          resolvedTurnId,
+          credentialGeneration,
+          MAX_TRACKED_CREDENTIAL_GENERATIONS,
+        );
+      }
+      this.syncThreadLastKnownGeneration(state, credentialGeneration);
+      return;
+    }
+    state.unboundTurnGenerations.push(credentialGeneration);
+    while (state.unboundTurnGenerations.length > MAX_UNBOUND_TURN_STARTS_PER_THREAD) {
+      state.unboundTurnGenerations.shift();
+    }
+    this.syncThreadLastKnownGeneration(state, credentialGeneration);
+  }
+
+  private recordThreadStarted(params: unknown): void {
+    if (!isRecord(params) || !isRecord(params.thread)) return;
+    const childThreadId = readNonEmptyString(params.thread.id);
+    const parentThreadId = readNonEmptyString(params.thread.parentThreadId);
+    if (!childThreadId || !parentThreadId || childThreadId === parentThreadId) return;
+    if (this.threadCredentials.has(childThreadId)) return;
+    const parent = this.threadCredentials.get(parentThreadId);
+    if (!parent) return;
+    const parentInFlight = this.collectThreadInFlightGenerations(parent);
+    let inherited: string | null | undefined;
+    if (parentInFlight.length > 0) {
+      const uniform = resolveUniformGeneration(parentInFlight);
+      if (uniform.found) inherited = uniform.value;
+    } else {
+      inherited = parent.lastKnownGeneration;
+    }
+    if (inherited === undefined) return;
+    setBoundedMapEntry(
+      this.threadCredentials,
+      childThreadId,
+      {
+        pendingTurnStarts: [],
+        unboundTurnGenerations: [],
+        activeTurnGenerations: new Map(),
+        lastKnownGeneration: inherited,
+        inheritedFromParent: true,
+      },
+      MAX_TRACKED_CREDENTIAL_GENERATIONS,
+    );
+  }
+
+  private recordTurnStarted(params: unknown): void {
+    if (!isRecord(params)) return;
+    const threadId = readNonEmptyString(params.threadId);
+    const turnId = readNonEmptyString(params.turnId) ?? extractTurnIdFromContainer(params);
+    if (!threadId || !turnId) return;
+    const key = turnCredentialKey(threadId, turnId);
+    const existing = this.turnCredentialGenerations.get(key);
+    if (existing) {
+      if (!existing.completed) {
+        const state = this.getOrCreateThreadCredentialState(threadId);
+        setBoundedMapEntry(
+          state.activeTurnGenerations,
+          turnId,
+          existing.generation,
+          MAX_TRACKED_CREDENTIAL_GENERATIONS,
+        );
+      }
+      return;
+    }
+    const state = this.threadCredentials.get(threadId);
+    if (!state) return;
+    const unclaimed = this.getUnclaimedPendingTurnStarts(state);
+    if (unclaimed.length > 0) {
+      const uniform = resolveUniformGeneration(unclaimed.map((entry) => entry.credentialGeneration));
+      if (!uniform.found) return;
+      const target = unclaimed.find((entry) => !entry.timedOut) ?? unclaimed[0];
+      if (!target) return;
+      target.turnId = turnId;
+      setBoundedMapEntry(
+        this.turnCredentialGenerations,
+        key,
+        { generation: uniform.value, completed: false },
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+      setBoundedMapEntry(
+        state.activeTurnGenerations,
+        turnId,
+        uniform.value,
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+      return;
+    }
+    if (state.unboundTurnGenerations.length > 0) {
+      const uniform = resolveUniformGeneration(state.unboundTurnGenerations);
+      if (!uniform.found) return;
+      state.unboundTurnGenerations.shift();
+      setBoundedMapEntry(
+        this.turnCredentialGenerations,
+        key,
+        { generation: uniform.value, completed: false },
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+      setBoundedMapEntry(
+        state.activeTurnGenerations,
+        turnId,
+        uniform.value,
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+      return;
+    }
+    if (state.inheritedFromParent && state.lastKnownGeneration !== undefined) {
+      setBoundedMapEntry(
+        this.turnCredentialGenerations,
+        key,
+        { generation: state.lastKnownGeneration, completed: false },
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+      setBoundedMapEntry(
+        state.activeTurnGenerations,
+        turnId,
+        state.lastKnownGeneration,
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+    }
+  }
+
+  private recordTurnCompleted(params: unknown): void {
+    if (!isRecord(params)) return;
+    const threadId = readNonEmptyString(params.threadId);
+    const turnId = readNonEmptyString(params.turnId) ?? extractTurnIdFromContainer(params);
+    if (!threadId || !turnId) return;
+    const key = turnCredentialKey(threadId, turnId);
+    const existing = this.turnCredentialGenerations.get(key);
+    const state = this.threadCredentials.get(threadId);
+    if (existing) {
+      setBoundedMapEntry(
+        this.turnCredentialGenerations,
+        key,
+        { generation: existing.generation, completed: true },
+        MAX_TRACKED_CREDENTIAL_GENERATIONS,
+      );
+      if (state) {
+        state.activeTurnGenerations.delete(turnId);
+        this.syncThreadLastKnownGeneration(state, existing.generation);
+      }
+      return;
+    }
+    if (!state) return;
+    const unclaimed = this.getUnclaimedPendingTurnStarts(state);
+    if (unclaimed.length > 0) {
+      const target = unclaimed.find((entry) => !entry.timedOut) ?? unclaimed[0];
+      if (target) {
+        target.turnId = turnId;
+        target.completed = true;
+      }
+      const uniform = resolveUniformGeneration(unclaimed.map((entry) => entry.credentialGeneration));
+      if (uniform.found) {
+        setBoundedMapEntry(
+          this.turnCredentialGenerations,
+          key,
+          { generation: uniform.value, completed: true },
+          MAX_TRACKED_CREDENTIAL_GENERATIONS,
+        );
+        this.syncThreadLastKnownGeneration(state, uniform.value);
+      }
+      return;
+    }
+    if (state.unboundTurnGenerations.length > 0) {
+      const uniform = resolveUniformGeneration(state.unboundTurnGenerations);
+      state.unboundTurnGenerations.shift();
+      if (uniform.found) {
+        setBoundedMapEntry(
+          this.turnCredentialGenerations,
+          key,
+          { generation: uniform.value, completed: true },
+          MAX_TRACKED_CREDENTIAL_GENERATIONS,
+        );
+        this.syncThreadLastKnownGeneration(state, uniform.value);
+      }
+    }
+  }
+
+  private resolveNotificationCredentialGeneration(
+    _method: string,
+    params: unknown,
+  ): string | null | undefined {
+    if (!this.captureCredentialGeneration) return undefined;
+    const threadId = isRecord(params) ? readNonEmptyString(params.threadId) : undefined;
+    const turnId = isRecord(params)
+      ? (readNonEmptyString(params.turnId) ?? extractTurnIdFromContainer(params))
+      : undefined;
+    if (threadId && turnId) {
+      const exact = this.turnCredentialGenerations.get(turnCredentialKey(threadId, turnId));
+      if (exact) return exact.generation;
+      const thread = this.threadCredentials.get(threadId);
+      if (thread) {
+        const pendingOrUnbound = resolveUniformGeneration([
+          ...this.getUnclaimedPendingTurnStarts(thread).map((entry) => entry.credentialGeneration),
+          ...thread.unboundTurnGenerations,
+        ]);
+        if (pendingOrUnbound.found) return pendingOrUnbound.value;
+        if (
+          thread.inheritedFromParent &&
+          thread.pendingTurnStarts.length === 0 &&
+          thread.unboundTurnGenerations.length === 0 &&
+          thread.activeTurnGenerations.size === 0 &&
+          thread.lastKnownGeneration !== undefined
+        ) {
+          return thread.lastKnownGeneration;
+        }
+      }
+      return this.startCredentialGeneration;
+    }
+    if (turnId) {
+      const suffix = `\0${turnId}`;
+      const matches: Array<string | null> = [];
+      for (const [key, record] of this.turnCredentialGenerations) {
+        if (key.endsWith(suffix)) matches.push(record.generation);
+      }
+      const uniform = resolveUniformGeneration(matches);
+      return uniform.found ? uniform.value : this.startCredentialGeneration;
+    }
+    if (threadId) {
+      const thread = this.threadCredentials.get(threadId);
+      if (thread) {
+        const inFlight = this.collectThreadInFlightGenerations(thread);
+        if (inFlight.length > 0) {
+          const uniform = resolveUniformGeneration(inFlight);
+          return uniform.found ? uniform.value : this.startCredentialGeneration;
+        }
+        if (thread.lastKnownGeneration !== undefined) {
+          return thread.lastKnownGeneration;
+        }
+      }
+      return this.startCredentialGeneration;
+    }
+    return this.startCredentialGeneration;
+  }
+
+  private readCredentialGeneration(): string | null | undefined {
+    if (!this.captureCredentialGeneration) return undefined;
+    try {
+      return this.captureCredentialGeneration();
+    } catch (error) {
+      this.logger.warn('credential generation capture failed', {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  private fireAuthInvalidated(reason: string, credentialGeneration?: string | null): void {
+    if (this.authInvalidatedFired || !this.onAuthInvalidated) return;
+    this.authInvalidatedFired = true;
+    try {
+      if (credentialGeneration === undefined) {
+        this.onAuthInvalidated(reason);
+      } else {
+        this.onAuthInvalidated(reason, { credentialGeneration });
+      }
+    } catch (e) {
+      this.logger.warn('onAuthInvalidated handler threw', { message: (e as Error).message });
     }
   }
 
@@ -839,20 +1345,26 @@ export class AppServerClient {
     credentialGeneration?: string | null,
   ): void {
     const authInvalidationReason = detectAuthInvalidationReason(error, method);
-    if (this.authInvalidatedFired || !this.onAuthInvalidated || !authInvalidationReason) return;
-    this.authInvalidatedFired = true;
-    try {
-      if (credentialGeneration === undefined) {
-        this.onAuthInvalidated(authInvalidationReason);
-      } else {
-        this.onAuthInvalidated(authInvalidationReason, { credentialGeneration });
-      }
-    } catch (e) {
-      this.logger.warn('onAuthInvalidated handler threw', { message: (e as Error).message });
-    }
+    if (!authInvalidationReason) return;
+    this.fireAuthInvalidated(authInvalidationReason, credentialGeneration);
   }
 
   private async dispatchNotification(method: string, params: unknown): Promise<void> {
+    if (method === 'thread/started') {
+      this.recordThreadStarted(params);
+    } else if (method === 'turn/started') {
+      this.recordTurnStarted(params);
+    }
+    const notificationAuthReason = detectNotificationAuthInvalidationReason(method, params);
+    if (notificationAuthReason) {
+      this.fireAuthInvalidated(
+        notificationAuthReason,
+        this.resolveNotificationCredentialGeneration(method, params),
+      );
+    }
+    if (method === 'turn/completed') {
+      this.recordTurnCompleted(params);
+    }
     const handler = this.notificationHandlers.get(method);
     if (!handler) {
       this.logger.debug('unhandled notification', { method });

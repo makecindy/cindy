@@ -6,6 +6,7 @@ import {
   codexThreadStartupRejection,
   classifyStderrLine,
   detectAuthInvalidationReason,
+  detectNotificationAuthInvalidationReason,
   type OversizedNotification,
 } from './client.js';
 import type { Logger } from '../../../interfaces/logger.js';
@@ -463,6 +464,420 @@ describe('AppServerClient auth invalidation', () => {
     });
 
     expect(onAuthInvalidated).not.toHaveBeenCalled();
+  });
+
+  it('detects refresh-token reuse in structured error and failed turn/completed notifications', () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+    expect(
+      detectNotificationAuthInvalidationReason('error', { error: { message: refreshMessage } }),
+    ).toBe('refresh_token_reused');
+    expect(
+      detectNotificationAuthInvalidationReason('turn/completed', {
+        threadId: 't1',
+        turn: { id: 'turn-1', status: 'failed', error: { message: refreshMessage } },
+      }),
+    ).toBe('refresh_token_reused');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'token_revoked', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('token_revoked');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'Your session has ended', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('app_session_terminated');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'authentication token has been invalidated', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('token_invalidated');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'refresh token has been already used', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('refresh_token_reused');
+    expect(
+      detectNotificationAuthInvalidationReason('turn/completed', {
+        threadId: 't1',
+        turn: { id: 'turn-1', status: 'completed', error: { message: refreshMessage } },
+      }),
+    ).toBeNull();
+    expect(
+      detectNotificationAuthInvalidationReason('item/completed', {
+        item: { message: refreshMessage },
+      }),
+    ).toBeNull();
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'token_revoked', codexErrorInfo: 'other' },
+      }),
+    ).toBeNull();
+
+    const transport = new FakeTransport();
+    const onAuthInvalidated = vi.fn();
+    const onErrorNotification = vi.fn();
+    const client = new AppServerClient({
+      createTransport: () => transport,
+      logger,
+      onAuthInvalidated,
+      captureCredentialGeneration: () => 'gen-1',
+    });
+    client.onNotification('error', onErrorNotification);
+    client.start();
+
+    transport.emitStderr(refreshMessage);
+    expect(onAuthInvalidated).not.toHaveBeenCalled();
+
+    transport.emitLine({ method: 'error', params: { error: { message: refreshMessage } } });
+    transport.emitLine({
+      method: 'turn/completed',
+      params: { threadId: 't1', turn: { id: 'turn-1', status: 'failed', error: { message: refreshMessage } } },
+    });
+
+    expect(onAuthInvalidated).toHaveBeenCalledTimes(1);
+    expect(onAuthInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+    expect(onErrorNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('attributes notification auth invalidation to the generation captured at start or turn/start', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+
+    let generation = 'gen-1';
+    const staleTransport = new FakeTransport();
+    const staleInvalidated = vi.fn();
+    const staleClient = new AppServerClient({
+      createTransport: () => staleTransport,
+      logger,
+      onAuthInvalidated: staleInvalidated,
+      captureCredentialGeneration: () => generation,
+    });
+    staleClient.start();
+    generation = 'gen-2';
+    staleTransport.emitLine({ method: 'error', params: { error: { message: refreshMessage } } });
+    expect(staleInvalidated).toHaveBeenCalledTimes(1);
+    expect(staleInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+    await staleClient.close();
+
+    generation = 'gen-1';
+    const turnTransport = new FakeTransport();
+    const turnInvalidated = vi.fn();
+    const turnClient = new AppServerClient({
+      createTransport: () => turnTransport,
+      logger,
+      onAuthInvalidated: turnInvalidated,
+      captureCredentialGeneration: () => generation,
+    });
+    turnClient.start();
+    generation = 'gen-2';
+    const turnStart = turnClient.request('turn/start', { threadId: 't1', input: [] });
+    const sent = JSON.parse(turnTransport.lines[0]!) as { id: number };
+    generation = 'gen-3';
+    turnTransport.emitLine({ id: sent.id, result: {} });
+    await turnStart;
+    turnTransport.emitLine({
+      method: 'turn/completed',
+      params: { threadId: 't1', turn: { id: 'turn-1', status: 'failed', error: { message: refreshMessage } } },
+    });
+    expect(turnInvalidated).toHaveBeenCalledTimes(1);
+    expect(turnInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-2' });
+    await turnClient.close();
+  });
+
+  it('does not drop error notifications when captureCredentialGeneration throws', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+    const transport = new FakeTransport();
+    const onAuthInvalidated = vi.fn();
+    const onErrorNotification = vi.fn();
+    const warn = vi.fn();
+    const recording = { ...logger, warn, child: () => recording };
+    const client = new AppServerClient({
+      createTransport: () => transport,
+      logger: recording,
+      onAuthInvalidated,
+      captureCredentialGeneration: () => {
+        throw new Error('disk unreadable');
+      },
+    });
+    client.onNotification('error', onErrorNotification);
+    expect(() => client.start()).not.toThrow();
+    expect(() => {
+      transport.emitLine({ method: 'error', params: { error: { message: refreshMessage } } });
+    }).not.toThrow();
+    expect(onErrorNotification).toHaveBeenCalledTimes(1);
+    expect(onAuthInvalidated).toHaveBeenCalledTimes(1);
+    expect(onAuthInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: null });
+    expect(warn).toHaveBeenCalledWith('credential generation capture failed', { message: 'disk unreadable' });
+    await client.close();
+  });
+
+  it('attributes notifications per thread and turn on a shared client across credential rotations', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+
+    let generation = 'gen-1';
+    const transportA = new FakeTransport();
+    const invalidatedA = vi.fn();
+    const clientA = new AppServerClient({
+      createTransport: () => transportA,
+      logger,
+      onAuthInvalidated: invalidatedA,
+      captureCredentialGeneration: () => generation,
+    });
+    clientA.start();
+    const startA = clientA.request('turn/start', { threadId: 'thread-A', input: [] });
+    const reqA = JSON.parse(transportA.lines[0]!) as { id: number };
+    transportA.emitLine({ id: reqA.id, result: { turn: { id: 'turn-A1' } } });
+    await startA;
+    generation = 'gen-2';
+    const startB = clientA.request('turn/start', { threadId: 'thread-B', input: [] });
+    const reqB = JSON.parse(transportA.lines[1]!) as { id: number };
+    transportA.emitLine({ id: reqB.id, result: { turn: { id: 'turn-B1' } } });
+    await startB;
+    transportA.emitLine({
+      method: 'error',
+      params: { threadId: 'thread-A', turnId: 'turn-A1', error: { message: refreshMessage } },
+    });
+    expect(invalidatedA).toHaveBeenCalledTimes(1);
+    expect(invalidatedA).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+    await clientA.close();
+
+    for (const [targetThread, expectedGeneration] of [
+      ['thread-A', 'gen-1'],
+      ['thread-B', 'gen-2'],
+    ] as const) {
+      generation = 'gen-1';
+      const transport = new FakeTransport();
+      const invalidated = vi.fn();
+      const client = new AppServerClient({
+        createTransport: () => transport,
+        logger,
+        onAuthInvalidated: invalidated,
+        captureCredentialGeneration: () => generation,
+      });
+      client.start();
+      const t1 = client.request('turn/start', { threadId: 'thread-A', input: [] });
+      const id1 = (JSON.parse(transport.lines[0]!) as { id: number }).id;
+      transport.emitLine({ id: id1, result: { turn: { id: 'turn-1' } } });
+      await t1;
+      generation = 'gen-2';
+      const t2 = client.request('turn/start', { threadId: 'thread-B', input: [] });
+      const id2 = (JSON.parse(transport.lines[1]!) as { id: number }).id;
+      transport.emitLine({ id: id2, result: { turn: { id: 'turn-1' } } });
+      await t2;
+      transport.emitLine({
+        method: 'turn/completed',
+        params: {
+          threadId: targetThread,
+          turn: { id: 'turn-1', status: 'failed', error: { message: refreshMessage } },
+        },
+      });
+      expect(invalidated).toHaveBeenCalledTimes(1);
+      expect(invalidated).toHaveBeenCalledWith('refresh_token_reused', {
+        credentialGeneration: expectedGeneration,
+      });
+      await client.close();
+    }
+  });
+
+  it('tracks multiple turns on the same thread and avoids ambiguous turn-less attribution', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+
+    let generation = 'gen-1';
+    const transport1 = new FakeTransport();
+    const invalidated1 = vi.fn();
+    const client1 = new AppServerClient({
+      createTransport: () => transport1,
+      logger,
+      onAuthInvalidated: invalidated1,
+      captureCredentialGeneration: () => generation,
+    });
+    client1.start();
+    const req1 = client1.request('turn/start', { threadId: 'thread-A', input: [] });
+    const id1 = (JSON.parse(transport1.lines[0]!) as { id: number }).id;
+    transport1.emitLine({ id: id1, result: { turn: { id: 'turn-1' } } });
+    await req1;
+    generation = 'gen-2';
+    const req2 = client1.request('turn/start', { threadId: 'thread-A', input: [] });
+    const id2 = (JSON.parse(transport1.lines[1]!) as { id: number }).id;
+    transport1.emitLine({ id: id2, result: { turn: { id: 'turn-2' } } });
+    await req2;
+    transport1.emitLine({
+      method: 'error',
+      params: { threadId: 'thread-A', turnId: 'turn-1', error: { message: refreshMessage } },
+    });
+    expect(invalidated1).toHaveBeenCalledTimes(1);
+    expect(invalidated1).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+    await client1.close();
+
+    generation = 'gen-1';
+    const transport2 = new FakeTransport();
+    const invalidated2 = vi.fn();
+    const client2 = new AppServerClient({
+      createTransport: () => transport2,
+      logger,
+      onAuthInvalidated: invalidated2,
+      captureCredentialGeneration: () => generation,
+    });
+    client2.start();
+    const o1 = client2.request('turn/start', { threadId: 'thread-A', input: [] });
+    const oid1 = (JSON.parse(transport2.lines[0]!) as { id: number }).id;
+    transport2.emitLine({ id: oid1, result: { turn: { id: 'turn-1' } } });
+    await o1;
+    generation = 'gen-2';
+    const o2 = client2.request('turn/start', { threadId: 'thread-A', input: [] });
+    const oid2 = (JSON.parse(transport2.lines[1]!) as { id: number }).id;
+    transport2.emitLine({ id: oid2, result: { turn: { id: 'turn-2' } } });
+    await o2;
+    transport2.emitLine({
+      method: 'error',
+      params: { threadId: 'thread-A', error: { message: refreshMessage } },
+    });
+    expect(invalidated2).toHaveBeenCalledTimes(1);
+    expect(invalidated2).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+    await client2.close();
+  });
+
+  it('falls back to the start generation for unattributed notifications', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+    const cases: Array<Record<string, unknown>> = [
+      { error: { message: refreshMessage } },
+      { threadId: 'thread-unknown', error: { message: refreshMessage } },
+      { threadId: 'thread-B', turnId: 'turn-unknown', error: { message: refreshMessage } },
+    ];
+    for (const params of cases) {
+      let generation = 'gen-1';
+      const transport = new FakeTransport();
+      const invalidated = vi.fn();
+      const client = new AppServerClient({
+        createTransport: () => transport,
+        logger,
+        onAuthInvalidated: invalidated,
+        captureCredentialGeneration: () => generation,
+      });
+      client.start();
+      generation = 'gen-2';
+      const startB = client.request('turn/start', { threadId: 'thread-B', input: [] });
+      const idB = (JSON.parse(transport.lines[0]!) as { id: number }).id;
+      transport.emitLine({ id: idB, result: { turn: { id: 'turn-B1' } } });
+      await startB;
+      transport.emitLine({ method: 'error', params });
+      expect(invalidated).toHaveBeenCalledTimes(1);
+      expect(invalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+      await client.close();
+    }
+  });
+
+  it('tracks pending turn/start and early turn/started notifications before responses arrive', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+
+    let generation = 'gen-1';
+    const transport1 = new FakeTransport();
+    const invalidated1 = vi.fn();
+    const client1 = new AppServerClient({
+      createTransport: () => transport1,
+      logger,
+      onAuthInvalidated: invalidated1,
+      captureCredentialGeneration: () => generation,
+    });
+    client1.start();
+    generation = 'gen-2';
+    const startA1 = client1.request('turn/start', { threadId: 'thread-A', input: [] });
+    const idA1 = (JSON.parse(transport1.lines[0]!) as { id: number }).id;
+    generation = 'gen-3';
+    const startB1 = client1.request('turn/start', { threadId: 'thread-B', input: [] });
+    const idB1 = (JSON.parse(transport1.lines[1]!) as { id: number }).id;
+    transport1.emitLine({ id: idB1, result: { turn: { id: 'turn-B1' } } });
+    await startB1;
+    transport1.emitLine({
+      method: 'error',
+      params: { threadId: 'thread-A', turnId: 'turn-A1', error: { message: refreshMessage } },
+    });
+    expect(invalidated1).toHaveBeenCalledTimes(1);
+    expect(invalidated1).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-2' });
+    transport1.emitLine({ id: idA1, result: { turn: { id: 'turn-A1' } } });
+    await startA1;
+    await client1.close();
+
+    generation = 'gen-1';
+    const transport2 = new FakeTransport();
+    const invalidated2 = vi.fn();
+    const client2 = new AppServerClient({
+      createTransport: () => transport2,
+      logger,
+      onAuthInvalidated: invalidated2,
+      captureCredentialGeneration: () => generation,
+    });
+    client2.start();
+    generation = 'gen-2';
+    const pendingA1 = client2.request('turn/start', { threadId: 'thread-A', input: [] });
+    const pidA1 = (JSON.parse(transport2.lines[0]!) as { id: number }).id;
+    transport2.emitLine({
+      method: 'turn/started',
+      params: { threadId: 'thread-A', turn: { id: 'turn-A1' } },
+    });
+    generation = 'gen-3';
+    const startA2 = client2.request('turn/start', { threadId: 'thread-A', input: [] });
+    const pidA2 = (JSON.parse(transport2.lines[1]!) as { id: number }).id;
+    transport2.emitLine({ id: pidA2, result: { turn: { id: 'turn-A2' } } });
+    await startA2;
+    transport2.emitLine({
+      method: 'turn/completed',
+      params: {
+        threadId: 'thread-A',
+        turn: { id: 'turn-A1', status: 'failed', error: { message: refreshMessage } },
+      },
+    });
+    expect(invalidated2).toHaveBeenCalledTimes(1);
+    expect(invalidated2).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-2' });
+    transport2.emitLine({ id: pidA1, result: { turn: { id: 'turn-A1' } } });
+    await pendingA1;
+    await client2.close();
+  });
+
+  it('inherits parent thread credential generation for child thread notifications', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+    let generation = 'gen-1';
+    const transport = new FakeTransport();
+    const invalidated = vi.fn();
+    const client = new AppServerClient({
+      createTransport: () => transport,
+      logger,
+      onAuthInvalidated: invalidated,
+      captureCredentialGeneration: () => generation,
+    });
+    client.start();
+    generation = 'gen-2';
+    const startA = client.request('turn/start', { threadId: 'thread-A', input: [] });
+    const idA = (JSON.parse(transport.lines[0]!) as { id: number }).id;
+    transport.emitLine({ id: idA, result: { turn: { id: 'turn-A1' } } });
+    await startA;
+    transport.emitLine({
+      method: 'thread/started',
+      params: { thread: { id: 'child-A', parentThreadId: 'thread-A' } },
+    });
+    generation = 'gen-3';
+    const startB = client.request('turn/start', { threadId: 'thread-B', input: [] });
+    const idB = (JSON.parse(transport.lines[1]!) as { id: number }).id;
+    transport.emitLine({ id: idB, result: { turn: { id: 'turn-B1' } } });
+    await startB;
+    transport.emitLine({
+      method: 'turn/completed',
+      params: {
+        threadId: 'child-A',
+        turn: { id: 'child-turn-1', status: 'failed', error: { message: refreshMessage } },
+      },
+    });
+    expect(invalidated).toHaveBeenCalledTimes(1);
+    expect(invalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-2' });
+    await client.close();
   });
 });
 
