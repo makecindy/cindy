@@ -19,10 +19,18 @@ export class PluginTaskError extends Error {
   }
 }
 
+function requiredPublicPermissionMode(value: unknown): PluginTaskPermissionMode | undefined {
+  if (isPluginTaskPermissionMode(value)) return value;
+  if (value === 'acceptEdits') return 'auto';
+  if (value === 'default' || value === 'plan') return 'ask';
+  return undefined;
+}
+
 export function pluginTaskPermissionCeilingDetails(requiredPermissionMode: unknown): PluginTaskErrorDetails {
+  const required = requiredPublicPermissionMode(requiredPermissionMode);
   return {
     reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON,
-    ...(isPluginTaskPermissionMode(requiredPermissionMode) ? { requiredPermissionMode } : {}),
+    ...(required ? { requiredPermissionMode: required } : {}),
   };
 }
 
