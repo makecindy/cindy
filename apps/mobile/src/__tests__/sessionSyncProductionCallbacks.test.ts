@@ -1394,6 +1394,150 @@ describe('production session recovery callbacks', () => {
     remoteSessionStore.clear();
   });
 
+  it('does not overwrite a newer queue projection from the computer when an optimistic queue action is refused', async () => {
+    const queue = await import('@/session/optimisticInputProjection');
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-stale', queuePaused: true, pendingQueue: [message('a')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-stale', before);
+    const answer = deferred<InputProjection>();
+    const setError = vi.fn();
+    const bindings = {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-stale', setError, setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    };
+    const run = pageCallback('runOptimisticQueueAction', bindings)({
+      ...queue.resumedQueue(before), action: () => answer.promise,
+    });
+    await tick();
+    expect(remoteSessionStore.getInputProjection('s-stale').queuePaused).toBe(false);
+    remoteSessionStore.setInputProjection('s-stale', {
+      ...before, queuePaused: false, pendingQueue: [message('a'), message('b')],
+    });
+    answer.reject(new Error('offline'));
+    await run;
+    expect(setError).toHaveBeenCalledWith('Error: offline');
+    const shown = remoteSessionStore.getInputProjection('s-stale');
+    expect(shown.queuePaused).toBe(false);
+    expect(shown.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
+    remoteSessionStore.clear();
+  });
+
+  it('still rolls back a refused optimistic queue action after a terminal running event or local client withdrawal', async () => {
+    const queue = await import('@/session/optimisticInputProjection');
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-term', queuePaused: true, pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-term', before);
+    const answer = deferred<InputProjection>();
+    const setError = vi.fn();
+    const bindings = {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-term', setError, setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    };
+    const run = pageCallback('runOptimisticQueueAction', bindings)({
+      ...queue.resumedQueue(before), action: () => answer.promise,
+    });
+    await tick();
+    expect(remoteSessionStore.getInputProjection('s-term').queuePaused).toBe(false);
+    remoteSessionStore.setSessionRunning('s-term', false);
+    remoteSessionStore.withdrawInputProjectionClientId('s-term', 'b');
+    const afterWithdraw = remoteSessionStore.getInputProjection('s-term');
+    remoteSessionStore.setInputProjectionOptimistically('s-term', {
+      ...afterWithdraw,
+      pendingQueue: [...afterWithdraw.pendingQueue, message('failed-send')],
+    });
+    const afterFailedSend = remoteSessionStore.getInputProjection('s-term');
+    remoteSessionStore.setInputProjectionOptimistically('s-term', {
+      ...afterFailedSend,
+      pendingQueue: afterFailedSend.pendingQueue.filter((item) => item.clientId !== 'failed-send'),
+    });
+    answer.reject(new Error('rejected'));
+    await run;
+    expect(setError).toHaveBeenCalledWith('Error: rejected');
+    const shown = remoteSessionStore.getInputProjection('s-term');
+    expect(shown.queuePaused).toBe(true);
+    expect(shown.pendingQueue.map((item) => item.clientId)).toEqual(['a']);
+    remoteSessionStore.clear();
+  });
+
+  it('clears locallyRemovedQueueClientIds on failed deletion even when a newer projection skips rollback', async () => {
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-rm', pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-rm', before);
+    const answer = deferred<InputProjection>();
+    let locallyRemoved = new Set<string>();
+    const setLocallyRemovedQueueClientIds = (updater: (current: Set<string>) => Set<string>) => {
+      locallyRemoved = updater(locallyRemoved);
+    };
+    const runOptimisticQueueAction = pageCallback('runOptimisticQueueAction', {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-rm', setError: vi.fn(), setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    });
+    const removeQueueItem = pageCallback('removeQueueItem', {
+      remoteSessionStore, sessionId: 's-rm', setLocallyRemovedQueueClientIds,
+      runQueueAction: vi.fn(), runOptimisticQueueAction,
+      maker: { input: { remove: () => answer.promise } },
+    });
+    removeQueueItem('a');
+    await tick();
+    expect(locallyRemoved.has('a')).toBe(true);
+    remoteSessionStore.setInputProjection('s-rm', {
+      ...before, pendingQueue: [message('a'), message('b'), message('c')],
+    });
+    answer.reject(new Error('cannot delete'));
+    await tick();
+    expect(locallyRemoved.has('a')).toBe(false);
+    expect(remoteSessionStore.getInputProjection('s-rm').pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b', 'c']);
+    remoteSessionStore.clear();
+  });
+
+  it('does not reinsert a queue item withdrawn while its deletion was in flight', async () => {
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-rm-wd', pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-rm-wd', before);
+    const answer = deferred<InputProjection>();
+    let locallyRemoved = new Set<string>();
+    const setLocallyRemovedQueueClientIds = (updater: (current: Set<string>) => Set<string>) => {
+      locallyRemoved = updater(locallyRemoved);
+    };
+    const runOptimisticQueueAction = pageCallback('runOptimisticQueueAction', {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-rm-wd', setError: vi.fn(), setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    });
+    const removeQueueItem = pageCallback('removeQueueItem', {
+      remoteSessionStore, sessionId: 's-rm-wd', setLocallyRemovedQueueClientIds,
+      runQueueAction: vi.fn(), runOptimisticQueueAction,
+      maker: { input: { remove: () => answer.promise } },
+    });
+    removeQueueItem('a');
+    await tick();
+    remoteSessionStore.withdrawInputProjectionClientId('s-rm-wd', 'a');
+    answer.reject(new Error('already removed'));
+    await tick();
+    expect(locallyRemoved.has('a')).toBe(false);
+    expect(remoteSessionStore.getInputProjection('s-rm-wd').pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+    remoteSessionStore.clear();
+  });
+
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
     const {
       recoverOptimisticControlPatch,
