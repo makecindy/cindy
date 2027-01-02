@@ -705,13 +705,10 @@ export async function setMainViewHidden(
 export async function setLocalMainViewHidden(
   ghostId: string,
   hidden: boolean,
-  assertCurrent: () => void,
+  guard: Required<SidebarWriteGuard>,
 ): Promise<void> {
   const { dataOwnerId, ownerGeneration } = loadSidebarSettingsSnapshot();
-  await setMainViewHidden({ dataOwnerId, ownerGeneration, ghostId, hidden }, {
-    assertWritable: assertCurrent,
-    assertResultCurrent: assertCurrent,
-  });
+  await setMainViewHidden({ dataOwnerId, ownerGeneration, ghostId, hidden }, guard);
 }
 
 type SidebarPathState = 'missing' | 'regular-file' | 'blocked';

@@ -6,6 +6,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { buildManualPinnedReorder } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
+import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
+import type { RemotePluginPreferenceSnapshot } from '../../shared/pluginPreferences.js';
+import { bindRosterCallback } from '../cindy-brain/__tests__/rosterCallbackFixture.js';
+import { RemotePluginManagement } from '../cindy-brain/remotePluginManagement.js';
+import { RemotePluginPreferences } from '../cindy-brain/remotePluginPreferences.js';
+
 type TestMode = 'signed-out' | 'local' | 'cloud';
 
 const harness = vi.hoisted(() => ({
@@ -918,6 +924,161 @@ describe('sidebarSettingsStore', () => {
           expect(loadSnapshot()).toMatchObject({ ...originalWindowOwner, [field]: value });
         } else {
           expect(result).toMatchObject({ error: { code: 'PRECONDITION_FAILED' } });
+        }
+      },
+    );
+  });
+
+  describe('remote sidebar visibility through the Desktop ports', () => {
+    const id = 'sample';
+    const hiddenChannel = 'sidebar-settings:hidden-main-view-ghost-ids-changed';
+
+    async function fixture() {
+      const { loadSidebarSettingsSnapshot, setLocalMainViewHidden } = await import('../sidebarSettingsStoreCore.js');
+      const desktopSidebar = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'sidebar', {
+        loadSidebarSettingsSnapshot, setLocalMainViewHidden,
+      });
+      const sidebar = bindRosterCallback(new URL('../cindy-brain/index.ts', import.meta.url), 'sidebar', {
+        requireRemotePluginManagementServices: () => ({ sidebar: desktopSidebar }),
+      });
+      const ghost: InstalledGhost = {
+        manifest: { schemaVersion: 3, minCindyVersion: '0.1.61', id, name: 'Sample', kind: 'chip',
+          entry: 'main.js', version: '1.0.0', mainView: { html: 'main.html' } },
+        dir: path.join(harness.root, id),
+        namespace: null, namespaceState: 'confirmed', enabled: true,
+        approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+      };
+      const file = ownerFile();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+      let revoked = false;
+      const capture = () => {
+        const owner = request({});
+        return () => !revoked && !harness.boundaryPending &&
+          owner.dataOwnerId === harness.session.dataOwnerId && owner.ownerGeneration === harness.session.generation;
+      };
+      const service = new RemotePluginManagement({
+        list: () => [ghost],
+        capture, captureReceipt: capture,
+        setEnabled: vi.fn(), uninstall: vi.fn(),
+        preferences: new RemotePluginPreferences({
+          auxiliaryModelLabel: () => null,
+          tasks: { read: vi.fn(), update: vi.fn() },
+          sidebar,
+        }),
+      });
+      const expectedInstalledApproval = ghostInstallApprovalToken(ghost.approval);
+      async function invoke(actionId: string, input: Record<string, unknown> = {}) {
+        const response = await service.invoke('fixture-desktop', {
+          collectionId: 'plugins',
+          actionId,
+          input: { ...input, expectedInstalledApproval },
+          client: { protocolVersion: 1, primitives: ['action'] },
+          resourceRef: { collectionId: 'plugins', kind: 'plugin', id },
+        });
+        return response.result as RemotePluginPreferenceSnapshot;
+      }
+      return {
+        file, lock: `${file}.lock`,
+        read: () => invoke('management:preferences'),
+        write: (visible: boolean, expectedRevision: string) =>
+          invoke('management:preferences-set', { kind: 'sidebar', visible, expectedRevision }),
+        revoke: () => { revoked = true; },
+      };
+    }
+
+    it.each([false, true])('returns a new revision and broadcasts after persisting visible=%s', async (visible) => {
+      const f = await fixture();
+      if (visible) fs.writeFileSync(f.file, JSON.stringify({ hiddenMainViewGhostIds: [id] }));
+      const initial = await f.read();
+      expect(initial.sidebarVisible).toBe(!visible);
+      const hidden = visible ? [] : [id];
+      let hiddenAtRelease: string[] | undefined;
+      const rename = fs.promises.rename;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (from === f.lock && String(to).startsWith(`${f.lock}.release-`)) {
+          hiddenAtRelease = JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds;
+        }
+        return rename(from, to);
+      });
+
+      const result = await f.write(visible, initial.revision).then(value => ({ value }), error => ({ error: error.code }));
+      expect(hiddenAtRelease).toEqual(hidden);
+      expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual(hidden);
+      const expected = await f.read();
+      expect(result).toEqual({ value: expected });
+      expect(expected.sidebarVisible).toBe(visible);
+      expect(expected.revision).not.toBe(initial.revision);
+      expect(harness.send.mock.calls).toEqual([[hiddenChannel, hidden, request({})]]);
+      expect(harness.sendSecond.mock.calls).toEqual(harness.send.mock.calls);
+      await expect(f.write(!visible, initial.revision)).rejects.toThrow('PLUGIN_SETTINGS_CHANGED');
+      expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual(hidden);
+      expect(harness.send).toHaveBeenCalledOnce();
+    });
+
+    it('lets only the first concurrent write consume the same revision', async () => {
+      const f = await fixture();
+      const { revision } = await f.read();
+      const [first, second] = await Promise.allSettled([f.write(false, revision), f.write(true, revision)]);
+      expect(first).toMatchObject({ status: 'fulfilled', value: { sidebarVisible: false } });
+      expect(second).toMatchObject({ status: 'rejected' });
+      expect(harness.loggerError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        message: 'PLUGIN_SETTINGS_CHANGED',
+      }));
+      expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual([id]);
+      expect(harness.send.mock.calls).toEqual([[hiddenChannel, [id], request({})]]);
+    });
+
+    it('rechecks the revision under the lock before publishing', async () => {
+      const f = await fixture();
+      const { revision } = await f.read();
+      const committedByOtherWriter = JSON.stringify({ hiddenMainViewGhostIds: [id] });
+      const open = fs.promises.open;
+      let locked = false;
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof open>) => {
+        if (args[0] === f.lock && args[1] === 'wx' && !locked) {
+          fs.writeFileSync(f.file, committedByOtherWriter);
+          locked = true;
+        }
+        return open(...args);
+      });
+
+      await expect(f.write(true, revision)).rejects.toMatchObject({ code: 'INTERNAL' });
+      expect(locked).toBe(true);
+      expect(harness.loggerError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        message: 'PLUGIN_SETTINGS_CHANGED',
+      }));
+      expect(fs.readFileSync(f.file, 'utf-8')).toBe(committedByOtherWriter);
+      expect(harness.send).not.toHaveBeenCalled();
+    });
+
+    it.each(['owner change', 'generation change', 'revocation'] as const)(
+      'fences response and broadcast after durable publication and %s',
+      async (transition) => {
+        const f = await fixture();
+        const { revision } = await f.read();
+        let hiddenAtRelease: string[] | undefined;
+        const rename = fs.promises.rename;
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+          if (from === f.lock && String(to).startsWith(`${f.lock}.release-`)) {
+            hiddenAtRelease = JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds;
+            if (transition === 'owner change') setSession('cloud', 'owner-b');
+            if (transition === 'generation change') setSession('cloud', 'owner-a');
+            if (transition === 'revocation') f.revoke();
+          }
+          return rename(from, to);
+        });
+
+        await expect(f.write(false, revision)).rejects.toMatchObject({
+          code: transition === 'revocation' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
+        });
+        expect(hiddenAtRelease).toEqual([id]);
+        expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual([id]);
+        expect(fs.existsSync(ownerFile('owner-b'))).toBe(false);
+        expect(harness.send).not.toHaveBeenCalled();
+        expect(harness.sendSecond).not.toHaveBeenCalled();
+        if (transition === 'revocation') {
+          await expect(f.write(true, revision)).rejects.toMatchObject({ code: 'NOT_FOUND' });
         }
       },
     );

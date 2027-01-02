@@ -5,15 +5,18 @@ import {
   pluginHasModelPreferences,
   type RemotePluginPreferenceSnapshot,
 } from '../../shared/pluginPreferences.js';
+import type { SidebarWriteGuard } from '../sidebarSettingsStoreCore.js';
 import type { MobileTaskSettings } from './mobileTaskSettings.js';
+
+export interface RemotePluginPreferenceSidebar {
+  read(id: string): boolean;
+  write(id: string, visible: boolean, guard: Required<SidebarWriteGuard>): Promise<void>;
+}
 
 interface Dependencies {
   auxiliaryModelLabel(): string | null;
   tasks: Pick<MobileTaskSettings, 'read' | 'update'>;
-  sidebar: {
-    read(id: string): boolean;
-    write(id: string, visible: boolean, assertCurrent: () => void): Promise<void>;
-  };
+  sidebar: RemotePluginPreferenceSidebar;
 }
 
 export class RemotePluginPreferences {
@@ -72,7 +75,10 @@ export class RemotePluginPreferences {
       case 'sidebar':
         if (!ghost.manifest.mainView?.html || typeof input.visible !== 'boolean')
           throw new Error('PLUGIN_SETTINGS_INVALID');
-        await this.deps.sidebar.write(id, input.visible, check);
+        await this.deps.sidebar.write(id, input.visible, {
+          assertWritable: check,
+          assertResultCurrent: assertCurrent,
+        });
         break;
       default:
         throw new Error('PLUGIN_SETTINGS_INVALID');

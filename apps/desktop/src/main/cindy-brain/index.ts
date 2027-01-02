@@ -53,7 +53,7 @@ import { pluginAutomationHostKey } from '../../shared/pluginIdentity.js';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
 import { createPluginAutomationHostAccess } from './pluginAutomationHostAccessCore.js';
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
-import { RemotePluginPreferences } from './remotePluginPreferences.js';
+import { RemotePluginPreferences, type RemotePluginPreferenceSidebar } from './remotePluginPreferences.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
 import { isSharedTaskPeer, isProviderSharePeer, PLUGIN_PREVIEW_OPEN_CAPABILITY, PLUGIN_PREVIEW_OPEN_CHANNEL } from '@cindy/device-link';
 import { RemotePluginManagement, type RemotePluginManagementDeps } from './remotePluginManagement.js';
@@ -94,7 +94,7 @@ interface RemotePluginManagementServices {
   market: NonNullable<RemotePluginManagementDeps['market']>;
   installShare: NonNullable<RemotePluginManagementDeps['installShare']>;
   listProjects(): Promise<Array<{ path: string; exists: boolean }>>;
-  sidebar: { read(id: string): boolean; write(id: string, visible: boolean, assertCurrent: () => void): Promise<void> };
+  sidebar: RemotePluginPreferenceSidebar;
 }
 let remotePluginManagementServices: RemotePluginManagementServices | null = null;
 export function setRemotePluginManagementServices(services: RemotePluginManagementServices): void {
@@ -9243,7 +9243,7 @@ export function registerGhostIpc(
       tasks: taskSettings,
       sidebar: {
         read: id => requireRemotePluginManagementServices().sidebar.read(id),
-        write: (id, visible, assertCurrent) => requireRemotePluginManagementServices().sidebar.write(id, visible, assertCurrent),
+        write: (id, visible, guard) => requireRemotePluginManagementServices().sidebar.write(id, visible, guard),
       },
     }),
     projects: {

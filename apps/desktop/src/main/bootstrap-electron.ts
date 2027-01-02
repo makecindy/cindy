@@ -5055,7 +5055,7 @@ setRemotePluginManagementServices({
   listProjects: listRecentWorkdirs,
   sidebar: {
     read: id => !loadSidebarSettingsSnapshot().hiddenMainViewGhostIds.includes(id),
-    write: async (id, visible, assertCurrent) => { await setLocalMainViewHidden(id, !visible, assertCurrent); },
+    write: (id, visible, guard) => setLocalMainViewHidden(id, !visible, guard),
   },
   market: {
     captureInstallationReporter: () => getPluginMarketService().captureInstallationReporter(),
