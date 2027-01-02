@@ -39,10 +39,13 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     sessionId: string,
     baselineOverride?: SessionRuntimeProfile,
     opts?: { publishRowRoute?: boolean },
+    assertCurrent?: () => void,
   ): Promise<void> => {
+    assertCurrent?.();
     const [saved] = await getDbClient().drizzle
       .select({ value: sessions.scheduledModelBaseline, pendingModelChoice: sessions.pendingModelChoice, sdkSessionId: sessions.sdkSessionId }).from(sessions)
       .where(eq(sessions.id, sessionId)).limit(1);
+    assertCurrent?.();
     const scheduledBaseline = parseScheduledModelBaseline(saved?.value);
     if (scheduledBaseline) {
       const projected = projectScheduledPreferences(sessionId, scheduledBaseline) as Record<string, unknown>;
@@ -80,6 +83,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
+      assertCurrent?.();
       if (!row) return;
       rowPermissionMode = row.permissionMode;
       if (row.agentKind === 'acp') {
@@ -402,7 +406,7 @@ export function createRetargetScheduledBaseline(ports: {
     const updated = await updateScheduledModelBaselineIfUnchanged(getDbClient(), sessionId, next, expectedBaseline);
     if (!updated) return false;
     assertCurrent?.();
-    await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true }).catch((error) => {
+    await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true }, assertCurrent).catch((error) => {
       log.warn('scheduled baseline retarget projection failed', { sessionId, code: safeErrorCode(error) });
     });
     assertCurrent?.();
