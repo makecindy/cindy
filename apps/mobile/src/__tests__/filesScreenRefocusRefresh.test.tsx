@@ -51,6 +51,8 @@ const state = vi.hoisted(() => {
     deleted: [] as string[],
     exportFile: vi.fn(async (..._args: unknown[]) => ''),
     downloadShare: vi.fn(async (..._args: unknown[]) => ''),
+    resolveFileMedia: vi.fn(async (..._args: unknown[]) => ({ url: '', mimeType: 'image/png' })),
+    shareAsync: vi.fn(async (..._args: unknown[]) => {}),
     lightboxProps: null as null | Record<string, unknown>,
     captureBanner: false,
     banner: null as { error: string | null; onSync: () => void } | null,
@@ -218,7 +220,8 @@ vi.mock('@/session/fileBrowserGallery', () => ({
   buildFileBrowserGalleryImages: vi.fn(() => []),
   remoteFileMediaUrl: vi.fn(() => ''),
 }));
-vi.mock('@/session/useFileBrowserMedia', () => ({ useFileBrowserMedia: () => async () => ({}) }));
+vi.mock('@/session/useFileBrowserMedia', () => ({ useFileBrowserMedia: () => (...args: unknown[]) => state.resolveFileMedia(...args) }));
+vi.mock('expo-sharing', () => ({ shareAsync: (...args: unknown[]) => state.shareAsync(...args) }));
 vi.mock('@/session/attachments', () => ({ buildMobileRemoteFileAttachment: () => null }));
 vi.mock('@/session/composerAttachmentInbox', () => ({
   queueComposerAnnotationSubmission: async () => {}, queueComposerAttachment: async () => {},
@@ -332,6 +335,8 @@ beforeEach(() => {
   state.deleted = [];
   state.exportFile = vi.fn(async () => '');
   state.downloadShare = vi.fn(async () => '');
+  state.resolveFileMedia = vi.fn(async () => ({ url: '', mimeType: 'image/png' }));
+  state.shareAsync = vi.fn(async () => {});
   state.lightboxProps = null;
   state.listDir.mockReset();
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => {
@@ -683,9 +688,10 @@ describe('Android files screen save to phone', () => {
     expect(node('files.context.share')).not.toBeNull();
   });
 
-  it('offers and performs image Save to Phone in the file browser lightbox', async () => {
+  it('offers and performs image Save to Phone in the file browser lightbox using latest remote media', async () => {
     state.renderRows = true;
     state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    state.resolveFileMedia.mockResolvedValueOnce({ url: 'file:///cache/pic-v2.png', mimeType: 'image/png' });
     state.downloadShare.mockResolvedValueOnce('file:///cache/share/img/pic.png');
     storeCachedListing(state.scopeHolder.scope, '/repo', '', [
       { name: 'pic.png', relPath: 'pic.png', type: 'file', size: 1200, mtimeMs: 1 },
@@ -703,17 +709,43 @@ describe('Android files screen save to phone', () => {
     const props = state.lightboxProps as { onSaveFile?: (...args: unknown[]) => Promise<void> } | null;
     expect(props?.onSaveFile).toBeDefined();
     const { signal } = new AbortController();
+    const media = { kind: 'image', url: 'xdt-file://open?path=pic.png', title: 'pic.png', previewable: false };
     await act(async () => {
-      await props!.onSaveFile!(
-        { kind: 'image', url: 'xdt-file://open?path=pic.png', title: 'pic.png', previewable: false },
-        'file:///cache/pic.png',
-        'image/png',
-        signal,
-      );
+      await props!.onSaveFile!(media, 'file:///cache/pic-stale.png', 'image/png', signal);
       for (let i = 0; i < 6; i++) await Promise.resolve();
     });
-    expect(state.downloadShare).toHaveBeenCalledExactlyOnceWith('file:///cache/pic.png', 'image/png', 'pic.png', signal);
+    expect(state.resolveFileMedia).toHaveBeenCalledExactlyOnceWith(media, { latest: true, signal });
+    expect(state.downloadShare).toHaveBeenCalledExactlyOnceWith('file:///cache/pic-v2.png', 'image/png', 'pic.png', signal);
     expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/pic.png', 'pic.png', 'image/png');
+  });
+
+  it('revalidates with latest: true before sharing an image from the file browser lightbox', async () => {
+    state.renderRows = true;
+    state.resolveFileMedia.mockResolvedValueOnce({ url: 'file:///cache/pic-v2.png', mimeType: 'image/png' });
+    state.downloadShare.mockResolvedValueOnce('file:///cache/share/img/pic-v2.png');
+    storeCachedListing(state.scopeHolder.scope, '/repo', '', [
+      { name: 'pic.png', relPath: 'pic.png', type: 'file', size: 1200, mtimeMs: 1 },
+    ]);
+    await renderScreen();
+    await resolveListing(0, { entries: [{ name: 'pic.png', relPath: 'pic.png', type: 'file', size: 1200, mtimeMs: 1 }] });
+    const { buildFileBrowserGalleryImages } = await import('@/session/fileBrowserGallery');
+    vi.mocked(buildFileBrowserGalleryImages).mockReturnValue([{
+      key: 'file:pic.png', title: 'pic.png', url: '',
+      payload: { kind: 'media', media: { kind: 'image', url: 'xdt-file://open?path=pic.png', previewable: false } },
+    }] as never);
+    const cell = node('files.cell.pic.png');
+    expect(cell).not.toBeNull();
+    await act(async () => { cell!.click(); });
+    const props = state.lightboxProps as { onShareImage?: (...args: unknown[]) => Promise<void> } | null;
+    expect(props?.onShareImage).toBeDefined();
+    const media = { kind: 'image', url: 'xdt-file://open?path=pic.png', title: 'pic.png', previewable: false };
+    await act(async () => {
+      await props!.onShareImage!(media, 'file:///cache/pic-stale.png', 'image/png');
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    expect(state.resolveFileMedia).toHaveBeenCalledExactlyOnceWith(media, { latest: true });
+    expect(state.downloadShare).toHaveBeenCalledExactlyOnceWith('file:///cache/pic-v2.png', 'image/png', 'pic.png');
+    expect(state.shareAsync).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/pic-v2.png', { mimeType: 'image/png' });
   });
 });
 
