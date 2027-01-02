@@ -886,4 +886,45 @@ describe('Cindy message inbox', () => {
     expect(h.deliveries[0]).toMatchObject({ messageId: scheduled.id });
     h.inbox.dispose();
   });
+
+  it('keeps immediate claim retries bounded across 15-minute schedule windows while allowing scheduled messages to retry in the next window', async () => {
+    let failScheduled = true;
+    const h = harness({
+      preferences: { arrival: 'now', scheduleMinutes: 15, people: { [KAI]: { arrival: 'scheduled' } } },
+      beforeRequest: async (path) => {
+        if (!path.endsWith('/claim')) return;
+        if (path.includes(immediate.id)) throw new Error('persistent immediate claim failure');
+        if (path.includes(scheduled.id) && failScheduled) throw new Error('persistent scheduled claim failure');
+      },
+    });
+    const immediate = h.add(LIN, 'immediate bounded');
+    const scheduled = h.add(KAI, 'scheduled next window');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(1));
+    await vi.waitFor(() => expect(h.posted(`/${scheduled.id}/claim`)).toHaveLength(1));
+
+    for (let step = 0; step < 4; step += 1) {
+      const delay = [60_000, 120_000, 240_000, 480_000][step]!;
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(step + 2));
+    }
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(5);
+
+    for (let window = 0; window < 3; window += 1) {
+      h.advance(15 * 60_000);
+      h.tick(60_000);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    await h.inbox.sync();
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(5);
+    expect(h.posted(`/${scheduled.id}/claim`).length).toBeGreaterThan(5);
+
+    failScheduled = false;
+    h.advance(15 * 60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: scheduled.id })));
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(5);
+    h.inbox.dispose();
+  });
 });
