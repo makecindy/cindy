@@ -21,9 +21,9 @@ export interface GuestReviewScopeDirPorts {
   isProfileWorkspaceDir(profile: string, dir: string): boolean;
 }
 
-function isStrictWin32Subdir(root: string, candidate: string): boolean {
-  const rel = path.win32.relative(root, candidate);
-  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.win32.sep}`) && !path.win32.isAbsolute(rel);
+function isStrictSubdir(paths: typeof path.posix, root: string, candidate: string): boolean {
+  const rel = paths.relative(root, candidate);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${paths.sep}`) && !paths.isAbsolute(rel);
 }
 
 export async function resolveGuestReviewScopeDir(
@@ -32,12 +32,12 @@ export async function resolveGuestReviewScopeDir(
   ports: GuestReviewScopeDirPorts,
 ): Promise<string> {
   const fallback = scope.workingDir ?? scope.repoRoot;
-  const platform = ports.platform ?? process.platform;
-  if (platform !== 'win32' || !scope.workingDir || (scope.source !== 'workingDir' && scope.source !== 'telemetry')) {
+  if (!scope.workingDir || (scope.source !== 'workingDir' && scope.source !== 'telemetry')) {
     return fallback;
   }
   const task = await ports.resolveRealPath(scope.workingDir);
-  if (!isStrictWin32Subdir(realRepoRoot, task)) return fallback;
+  const paths = (ports.platform ?? process.platform) === 'win32' ? path.win32 : path.posix;
+  if (!isStrictSubdir(paths, realRepoRoot, task)) return fallback;
   const profiles = await ports.resolveProfileDirs();
   return profiles.some(profile => ports.isProfileWorkspaceDir(profile, realRepoRoot)) ? realRepoRoot : fallback;
 }
