@@ -889,13 +889,14 @@ public class XdtMobileRealtimeAudioModule: Module {
         allowCarRouteFallback: allowBackgroundCapture,
         forceReactivate: true
       )
+      let carRouteFallback = isCarAudioRoute(session)
       _ = try capture.start(
         withSampleRate: targetSampleRate,
         voiceProcessing: true,
         playbackSampleRate: voicePlaybackSampleRate,
-        allowCarRouteFallback: isCarAudioRoute(session)
+        allowCarRouteFallback: carRouteFallback
       )
-      guard voiceCallCanContinueLocked() else {
+      guard voiceCallCanContinueLocked(allowCarRouteFallback: carRouteFallback) else {
         failVoiceCallRecoveryLocked(reason, .voiceProcessingOff)
         return
       }
@@ -922,12 +923,12 @@ public class XdtMobileRealtimeAudioModule: Module {
     capture.finishInterruptedPlayback()
   }
 
-  private func voiceCallCanContinueLocked() -> Bool {
+  private func voiceCallCanContinueLocked(allowCarRouteFallback: Bool? = nil) -> Bool {
     recoveryState.canContinueVoiceCallRecovery(
       isCapturing: isCapturing,
       ownedVoiceProcessing: ownedVoiceProcessing,
       voiceProcessingActive: capture.voiceProcessingActive,
-      allowCarRouteFallback: isCarAudioRoute(AVAudioSession.sharedInstance())
+      allowCarRouteFallback: allowCarRouteFallback ?? isCarAudioRoute(AVAudioSession.sharedInstance())
     )
   }
 

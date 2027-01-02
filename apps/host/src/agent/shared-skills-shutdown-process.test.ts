@@ -95,7 +95,7 @@ function builtInLinks(profile: string): Map<string, { ino: bigint; target: strin
   return links;
 }
 
-async function createHostProfile(context: TestContext, label: string, stableProjection: boolean): Promise<HostProfile> {
+async function createHostProfile(context: TestContext, label: string, stableProjection: boolean, reusedPid?: number): Promise<HostProfile> {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(mkdtempSync(path.join(os.tmpdir(), `cindy-shared-skills-${label}-`)));
   const appData = path.join(root, 'app-data');
@@ -132,6 +132,10 @@ async function createHostProfile(context: TestContext, label: string, stableProj
     assert.deepEqual(await once(seed, 'exit'), [0, null]);
   }
 
+  if (reusedPid) await writeFile(path.join(profile, '.dev-instances', `${reusedPid}.json`), JSON.stringify({
+    schemaVersion: 1, instanceId: 'force-quit', pid: reusedPid, startedAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_000,
+    rootDir: '/Applications/Cindy.app/Contents/Resources/app.asar', state: 'ready', userDataDir: profile,
+  }));
   await retireDesktopTransports(profile, () => ({ dataOwnerId: OWNER_ID, generation: 1 }), () => true, async () => {});
   const initial = await captureCutoverStartup(profile, true);
   assert.ok(initial && !('linux' in initial) && !('windows' in initial));
@@ -359,6 +363,26 @@ test('with proxy auto-configuration on, the helper starts only after the takeove
     finally { store.close(); }
   }
   assertIsolated(env, pids);
+});
+
+for (const owner of [OWNER_ID, '']) test(`opening a window ${owner ? 'signed in' : 'in local mode'} leaves the registration of a force-quit Cindy alone when another program now has its process number, and the Host keeps running`, darwinOnly, async context => {
+  const other = spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1_000)'], { stdio: 'ignore' });
+  context.after(() => other.kill());
+  const env = await createHostProfile(context, 'window', false, other.pid);
+  const registrations = path.join(env.profile, '.dev-instances');
+  const host = await spawnHost(context, env, 'window');
+  await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+  const windowData = path.join(env.root, 'window');
+  await mkdir(windowData);
+  const window = spawn(process.execPath, ['--import', 'tsx', 'src/test-support/attached-window.ts', env.profile, windowData, owner],
+    { cwd: hostDir, stdio: ['ignore', 'pipe', 'inherit'], env: { PATH: process.env.PATH, HOME: env.home, TMPDIR: process.env.TMPDIR } });
+  let answers = '';
+  window.stdout.on('data', chunk => { answers += chunk; });
+  assert.deepEqual(await once(window, 'close'), [0, null]);
+  assert.deepEqual(fs.readdirSync(registrations), [`${other.pid}.json`]);
+  await host.stopClean('window');
+  assert.equal(answers, owner ? '[true,false]' : '');
+  assertIsolated(env, [host.pid]);
 });
 
 test('a Host without a built-in Skill projection shuts down cleanly and its successor is admitted', darwinOnly, async context => {

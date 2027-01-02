@@ -720,7 +720,12 @@ describe('a round that is overtaken while it runs', () => {
   });
   function hold<T>() {
     let release!: (value: T) => void;
-    return { promise: new Promise<T>(resolve => { release = resolve; }), release: (value: T) => release(value) };
+    let fail!: (error: Error) => void;
+    return {
+      promise: new Promise<T>((resolve, reject) => { release = resolve; fail = reject; }),
+      release: (value: T) => release(value),
+      fail: (error: Error) => fail(error),
+    };
   }
   async function leave(remaining: SharedTaskListItem[]) {
     state.api.list.mockResolvedValue(remaining);
@@ -736,6 +741,59 @@ describe('a round that is overtaken while it runs', () => {
     expect(state.api.list).toHaveBeenCalledTimes(2);
     expect(state.link.invoke).not.toHaveBeenCalled();
     expect(state.link.readDeviceList).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps owned shares when an overtaken poll fails, and clears them if the replacement poll fails', async () => {
+    const updated = { ...owned, sharedTaskId: 'owned-next', sessionId: 'owned-next-task', title: 'Updated share' };
+    const stale1 = hold<SharedTaskListItem[]>();
+    const replacement1 = hold<SharedTaskListItem[]>();
+    const stale2 = hold<SharedTaskListItem[]>();
+    const replacement2 = hold<SharedTaskListItem[]>();
+    state.store.getSessions.mockReturnValue([{ id: 'owned-task', deviceLinkDeviceId: 'desktop', source: 'desktop' } as RemoteSession]);
+    state.api.list
+      .mockResolvedValueOnce([owned])
+      .mockReturnValueOnce(stale1.promise)
+      .mockReturnValueOnce(replacement1.promise)
+      .mockReturnValueOnce(stale2.promise)
+      .mockReturnValueOnce(replacement2.promise);
+    await render();
+    expect(ownedTasks).toEqual([confirmedOwned]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { notifySharedTaskMembershipChanged(); });
+    await act(async () => { stale1.fail(new Error('stale timeout')); });
+    expect(ownedTasks).toEqual([confirmedOwned]);
+    expect(state.api.list).toHaveBeenCalledTimes(3);
+    await act(async () => { replacement1.release([updated]); });
+    expect(ownedTasks).toEqual([{ ...updated, source: 'desktop' }]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { notifySharedTaskMembershipChanged(); });
+    await act(async () => { stale2.fail(new Error('second stale timeout')); });
+    expect(ownedTasks).toEqual([{ ...updated, source: 'desktop' }]);
+    await act(async () => { replacement2.fail(new Error('replacement offline')); });
+    expect(ownedTasks).toEqual([]);
+  });
+
+  it('keeps owned shares when an overtaken poll fails after moving to the background', async () => {
+    const updated = { ...owned, sharedTaskId: 'owned-bg', sessionId: 'owned-bg-task', title: 'After resume' };
+    const stale = hold<SharedTaskListItem[]>();
+    state.store.getSessions.mockReturnValue([{ id: 'owned-task', deviceLinkDeviceId: 'desktop', source: 'desktop' } as RemoteSession]);
+    state.api.list
+      .mockResolvedValueOnce([owned])
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce([updated]);
+    await render();
+    expect(ownedTasks).toEqual([confirmedOwned]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { notifySharedTaskMembershipChanged(); });
+    state.appState = 'background';
+    await act(async () => { state.appStateListener?.(); });
+    await act(async () => { stale.fail(new Error('stale timeout in background')); });
+    expect(state.api.list).toHaveBeenCalledTimes(2);
+    expect(ownedTasks).toEqual([confirmedOwned]);
+    state.appState = 'active';
+    await act(async () => { state.appStateListener?.(); });
+    expect(state.api.list).toHaveBeenCalledTimes(3);
+    expect(ownedTasks).toEqual([{ ...updated, source: 'desktop' }]);
   });
 
   it('does not connect to a later task that was left while an earlier one was still connecting', async () => {

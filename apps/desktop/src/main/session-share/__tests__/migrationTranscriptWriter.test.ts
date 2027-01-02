@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrationNativeContext } from '../migrationNativeContext';
 import { writeMigratedTranscript } from '../migrationTranscriptWriter';
+import { copyNativeFile } from '../../session-import/sources/codex';
 import { pinDirectory } from '../../utils/pinnedDirectory';
 
 const original = '12345678-1234-4234-a234-123456789012';
@@ -199,5 +200,45 @@ describe('writeMigratedTranscript', () => {
     expect(swapped).toBe(true);
     expect(fs.existsSync(path.join(first, 'projects', 'new-project', 'session.jsonl'))).toBe(false);
     expect(fs.existsSync(path.join(second, 'projects', 'new-project', 'session.jsonl'))).toBe(false);
+  });
+
+  it('defers lazy source factories until pipeline starts and destroys eager sources on pre-pipeline failure', async () => {
+    const target = path.join(dir, 'lazy.jsonl');
+    const openFactory = vi.fn(() => chunked(Buffer.from(`${ccRow}\n`), 4));
+    await expect(
+      writeMigratedTranscript(openFactory, target, null, () => {
+        throw new Error('OWNER_REVOKED');
+      }),
+    ).rejects.toThrow('OWNER_REVOKED');
+    expect(openFactory).not.toHaveBeenCalled();
+    expect(fs.readdirSync(dir)).toEqual([]);
+
+    await writeMigratedTranscript(openFactory, target, null);
+    expect(openFactory).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(target, 'utf8')).toBe(`${ccRow}\n`);
+
+    const throwingFactory = vi.fn(() => {
+      throw new Error('FACTORY_OPEN_FAILED');
+    });
+    const failedTarget = path.join(dir, 'factory-fail.jsonl');
+    await expect(writeMigratedTranscript(throwingFactory, failedTarget, null)).rejects.toThrow('FACTORY_OPEN_FAILED');
+    expect(fs.existsSync(failedTarget)).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual(['lazy.jsonl']);
+
+    const eager = chunked(Buffer.from(`${ccRow}\n`), 4);
+    await expect(
+      writeMigratedTranscript(eager, path.join(dir, 'eager-fail.jsonl'), null, () => {
+        throw new Error('OWNER_REVOKED');
+      }),
+    ).rejects.toThrow('OWNER_REVOKED');
+    expect(eager.destroyed).toBe(true);
+
+    let checks = 0;
+    await expect(
+      copyNativeFile(path.join(dir, 'missing-source.jsonl'), path.join(dir, 'nested', 'out.jsonl'), () => {
+        checks += 1;
+        if (checks > 2) throw new Error('OWNER_REVOKED_AFTER_MKDIR');
+      }),
+    ).rejects.toThrow('OWNER_REVOKED_AFTER_MKDIR');
   });
 });

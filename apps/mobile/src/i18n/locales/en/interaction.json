@@ -520,7 +520,8 @@
       "titleFileRead": "Allow reading files?",
       "titleFileWrite": "Allow changing files?",
       "titleBrowser": "Allow this browser step?",
-      "titlePlugin": "Allow the {{plugin}} plugin?"
+      "titlePlugin": "Allow the {{plugin}} plugin?",
+      "titlePluginRemote": "Allow the {{plugin}} plugin on {{device}}?"
     },
     "ask": {
       "progress": "Question {{current}} of {{total}}",

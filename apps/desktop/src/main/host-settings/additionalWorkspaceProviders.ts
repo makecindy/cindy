@@ -56,7 +56,7 @@ export const nativeWorkspaceProviderSettings = {
         teamId: key.teamId,
         workspace: key.workspace,
         providerId: row.providerId,
-        ...(changed ? { modelGroup: undefined } : {}),
+        ...(changed ? { agentDeviceId: undefined, modelGroup: undefined, adoptionProof: undefined } : {}),
       };
     });
     const kept = raw.value.entries.filter(row => !shared(row));

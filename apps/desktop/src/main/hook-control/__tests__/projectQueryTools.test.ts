@@ -24,4 +24,12 @@ describe('project query tools', () => {
     expect(search).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it('omits remote custom MCP guidance when supportsRemoteCustomMcp is false', () => {
+    const claudeNote = queryTurn('/repo', { supportsRemoteCustomMcp: true }).note;
+    const codexNote = queryTurn('/repo', { supportsRemoteCustomMcp: false }).note;
+    expect(claudeNote).toContain('remote custom MCP servers');
+    expect(codexNote).not.toContain('remote custom MCP servers');
+    expect(codexNote).toContain('MCP servers unavailable in read-only mode');
+  });
 });

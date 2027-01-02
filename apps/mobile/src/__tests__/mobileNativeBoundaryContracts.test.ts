@@ -172,6 +172,30 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
     expect(iosModule).toContain('guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }');
 
+    const rebuildStart = iosModule.indexOf('private func rebuildVoiceCallCaptureLocked(reason: String)');
+    const rebuildEnd = iosModule.indexOf('private func voiceCallEngineRecoveredLocked', rebuildStart);
+    expect(rebuildStart).toBeGreaterThan(-1);
+    expect(rebuildEnd).toBeGreaterThan(rebuildStart);
+    const rebuildBlock = iosModule.slice(rebuildStart, rebuildEnd);
+    const activateIdx = rebuildBlock.indexOf('try activateAudioSessionLocked(');
+    const carRouteIdx = rebuildBlock.indexOf('let carRouteFallback = isCarAudioRoute(session)');
+    const captureStartIdx = rebuildBlock.indexOf('try capture.start(');
+    const canContinueIdx = rebuildBlock.indexOf('voiceCallCanContinueLocked(');
+    expect(activateIdx).toBeGreaterThan(-1);
+    expect(carRouteIdx).toBeGreaterThan(activateIdx);
+    expect(captureStartIdx).toBeGreaterThan(carRouteIdx);
+    expect(canContinueIdx).toBeGreaterThan(captureStartIdx);
+    expect(rebuildBlock.slice(captureStartIdx, canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+    expect(rebuildBlock.slice(canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+
+    const canContinueFnStart = iosModule.indexOf('private func voiceCallCanContinueLocked(');
+    const canContinueFnEnd = iosModule.indexOf('private func failVoiceCallRecoveryLocked(', canContinueFnStart);
+    expect(canContinueFnStart).toBeGreaterThan(-1);
+    expect(canContinueFnEnd).toBeGreaterThan(canContinueFnStart);
+    const canContinueFnBlock = iosModule.slice(canContinueFnStart, canContinueFnEnd);
+    expect(canContinueFnBlock).toContain('recoveryState.canContinueVoiceCallRecovery(');
+    expect(canContinueFnBlock).toContain('allowCarRouteFallback: allowCarRouteFallback ?? isCarAudioRoute(AVAudioSession.sharedInstance())');
+
     const carPlayStrings = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/en.lproj/Localizable.strings'),
       'utf8',

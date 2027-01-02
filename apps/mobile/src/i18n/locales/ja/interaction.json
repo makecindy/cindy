@@ -520,7 +520,8 @@
       "titleFileRead": "ファイルの読み取りを許可しますか？",
       "titleFileWrite": "ファイルの変更を許可しますか？",
       "titleBrowser": "このブラウザ操作を許可しますか？",
-      "titlePlugin": "プラグイン「{{plugin}}」の使用を許可しますか？"
+      "titlePlugin": "プラグイン「{{plugin}}」の使用を許可しますか？",
+      "titlePluginRemote": "「{{device}}」でプラグイン「{{plugin}}」の使用を許可しますか？"
     },
     "ask": {
       "progress": "質問 {{current}}/{{total}}",
