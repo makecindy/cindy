@@ -140,7 +140,7 @@ describe('createHostPanelSlotClient', () => {
     registry.dispose();
   });
 
-  it('reclaims wedged guest after timeout and cleans up tracked holder on document abort', async () => {
+  it('drops the expired slot record without closing the wedged guest and cleans up the next holder on abort', async () => {
     vi.useFakeTimers();
     const warn = vi.fn();
     const registry = new GhostPanelGuestRegistry({ log: { warn } });
@@ -156,22 +156,29 @@ describe('createHostPanelSlotClient', () => {
       acquired: true,
       token: 'gp-host-2',
     }));
-    const guest = { id: 100, isDestroyed: () => false, once: () => {}, removeListener: () => {} };
+    const guest = { id: 100, isDestroyed: () => false, once: () => {}, removeListener: () => {}, close: vi.fn() };
     expect(registry.attachGuest('mivo-canvas', 55, guest, { token: 'gp-host-2', scope: 'scope-x' })).toBe(true);
 
     const hostRelease = vi.fn(async () => ({ released: true }));
     const releasing = client.release(sender, doc, ['mivo-canvas', 'gp-host-2', 'scope-x'], hostRelease);
-    vi.advanceTimersByTime(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS);
+    expect(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS).toBe(3_000);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(registry.activeToken('mivo-canvas', 'scope-x')).toBe('gp-host-2');
+    expect(hostRelease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     await expect(releasing).resolves.toEqual({ released: true });
     expect(warn).toHaveBeenCalledOnce();
+    expect(registry.activeToken('mivo-canvas', 'scope-x')).toBeNull();
+    expect(guest.close).not.toHaveBeenCalled();
+    expect(guest.isDestroyed()).toBe(false);
 
-    await client.acquire(sender, doc, ['mivo-canvas', 'req-3'], async () => ({
+    await client.acquire(sender, doc, ['mivo-canvas', 'req-3', 'scope-x'], async () => ({
       acquired: true,
       token: 'gp-host-3',
     }));
-    expect(registry.activeToken('mivo-canvas')).toBe('gp-host-3');
+    expect(registry.activeToken('mivo-canvas', 'scope-x')).toBe('gp-host-3');
     controller.abort();
-    expect(registry.activeToken('mivo-canvas')).toBeNull();
+    expect(registry.activeToken('mivo-canvas', 'scope-x')).toBeNull();
     registry.dispose();
   });
 });

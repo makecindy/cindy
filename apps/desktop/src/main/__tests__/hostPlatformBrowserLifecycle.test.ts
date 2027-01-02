@@ -10,8 +10,9 @@ const f = vi.hoisted(() => ({
   inputPauseResult: null as { release: ReturnType<typeof vi.fn> } | null,
   inputPauseError: null as Error | null,
   inputPauseCalls: 0,
+  contents: [] as Array<EventEmitter & { isDestroyed(): boolean; getType(): string }>,
 }));
-vi.mock('electron', () => ({ app: { on() {}, once() {}, removeListener() {} }, webContents: { getAllWebContents: () => [] } }));
+vi.mock('electron', () => ({ app: { on() {}, once() {}, removeListener() {} }, webContents: { getAllWebContents: () => f.contents } }));
 vi.mock('ws', () => ({ WebSocket: class extends EventEmitter {
   constructor() { super(); f.sockets.push(this); }
   terminate() { this.emit('close'); }
@@ -86,6 +87,45 @@ describe('client embedded browser lifecycle', () => {
       await client.close();
       expect(f.backends[1].dispose).toHaveBeenCalledTimes(1);
     } finally { await client.close(); vi.useRealTimers(); }
+  });
+
+  it('blocks freeze for a live webview, then guards attachments while a native popup exists', async () => {
+    let guestDestroyed = false;
+    const pluginGuest = Object.assign(new EventEmitter(), {
+      isDestroyed: () => guestDestroyed,
+      getType: () => 'webview',
+    });
+    const nativePopup = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      getType: () => 'window',
+    });
+    f.contents = [pluginGuest, nativePopup];
+    f.inputPauseResult = { release: vi.fn() };
+    f.inputPauseCalls = 0;
+    resetComputerDriverMaintenanceLeaseForTests();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    try {
+      const signal = new AbortController().signal;
+      await f.execute({ method: 'identity', ownerId: 'owner' }, signal);
+      await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
+      expect(f.inputPauseCalls).toBe(0);
+
+      guestDestroyed = true;
+      pluginGuest.emit('destroyed');
+      await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(true);
+      const preventDefault = vi.fn();
+      nativePopup.emit('will-attach-webview', { preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+
+      await expect(f.execute({ method: 'resume' }, signal)).resolves.toBe(true);
+      nativePopup.emit('will-attach-webview', { preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+    } finally {
+      await client.close();
+      f.contents = [];
+      f.inputPauseResult = null;
+      resetComputerDriverMaintenanceLeaseForTests();
+    }
   });
 
   it('refuses freeze during CuaDriver maintenance or permission guide and blocks new maintenance until resume/close', async () => {
