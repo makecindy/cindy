@@ -275,6 +275,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
+import { getPendingTabHandoff } from '@/features/right-sidebar/lib/tabHosting';
 import * as rightSidebarStore from '@/features/right-sidebar/store';
 import { _resetStore, addOrFocusSingletonTab, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
 import { toast } from '@/lib/toast';
@@ -1370,6 +1371,8 @@ it('preserves a newer global selection made while waiting for the attached toggl
   api.rightSidebarWindow.sendCommand.mockClear();
   const route = Promise.withResolvers<string>();
   api.rightSidebarWindow.sendCommand.mockReturnValueOnce(route.promise);
+  const tabDeferred = Promise.withResolvers<typeof reviewTab>();
+  const addTabSpy = vi.spyOn(rightSidebarStore, 'addOrFocusSingletonTab').mockReturnValueOnce(tabDeferred.promise);
   const revealed = vi.fn();
   const unsubscribe = subscribeRevealSessionTab(revealed);
   try {
@@ -1377,16 +1380,18 @@ it('preserves a newer global selection made while waiting for the attached toggl
       dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
     });
     expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledOnce();
-    await act(async () => { setActiveGlobalTabId(secondPinnedId); });
     await act(async () => { route.resolve('attached'); });
-    await waitFor(() => expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledOnce());
+    await waitFor(() => expect(addTabSpy).toHaveBeenCalledWith(sessionId, 'review', null));
+    await act(async () => { setActiveGlobalTabId(secondPinnedId); });
     await act(async () => {
-      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      tabDeferred.resolve(reviewTab);
+      await tabDeferred.promise.then(() => undefined);
     });
     expect(revealed).not.toHaveBeenCalled();
     expect(getBucket(sessionId).tabs.some((tab) => tab.id === reviewTab.id)).toBe(true);
     expect(getActiveGlobalTabId()).toBe(secondPinnedId);
   } finally {
+    addTabSpy.mockRestore();
     unsubscribe();
   }
 });
@@ -1427,6 +1432,8 @@ it('reveals a merged-back session tab over a restored same-group global plugin t
     await act(async () => {
       returnListener?.({ sessionId, tabId: terminalId, snapshot: null, reason: 'merge' });
     });
+    const pendingHandoff = getPendingTabHandoff(terminalId);
+    expect(pendingHandoff).toBeDefined();
     await act(async () => {
       setActiveGlobalTabId(secondPinnedId);
       setGroupActiveTabId('left', sessionId, 'other-left');
@@ -1435,7 +1442,7 @@ it('reveals a merged-back session tab over a restored same-group global plugin t
       setActiveGlobalTabId(null);
       setActiveGlobalTabId(secondPinnedId);
       refreshDeferred.resolve();
-      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      await pendingHandoff!.catch(() => undefined).then(() => undefined);
     });
     expect(refreshSpy).toHaveBeenCalledWith(sessionId, { forceTabIds: [terminalId] });
     expect(revealed).not.toHaveBeenCalled();
