@@ -58,7 +58,7 @@ export function currentMobileAgentNetModeIdentity(): typeof modeIdentity {
   try { modeIdentity?.guard(); return modeIdentity; } catch { return null; }
 }
 export async function clearMobileAgentNetIdentity(): Promise<void> {
-  const previous = cached; cached = null; modeIdentity = null;
+  const previous = cached; cached = null; modeIdentity = null; modeIdentityRetry = null;
   clearMobileAgentNetMediaRoutes();
   const draining = [...drainingDisposers];
   drainingDisposers.clear();
@@ -70,7 +70,18 @@ export async function clearMobileAgentNetIdentity(): Promise<void> {
 function officialSlot(owner: MobileAuthOwnerGeneration, base: string): string {
   return bytesToHex(sha256(utf8(JSON.stringify(['cindy-agent-net/mobile-official-vault/2', owner.accountKey, base]))));
 }
+const MODE_IDENTITY_RETRY_MS = 30_000;
+let modeIdentityRetry: { deviceId: string; after: number } | null = null;
+export function retryMobileAgentNetModeIdentity(): void {
+  if (!modeIdentityRetry || Date.now() < modeIdentityRetry.after) return;
+  void loadExistingMobileAgentNetModeIdentity(modeIdentityRetry.deviceId).catch(() => undefined);
+}
 export async function loadExistingMobileAgentNetModeIdentity(deviceId: string): Promise<void> {
+  modeIdentityRetry = { deviceId, after: Date.now() + MODE_IDENTITY_RETRY_MS };
+  await readMobileAgentNetModeIdentity(deviceId);
+  modeIdentityRetry = null;
+}
+async function readMobileAgentNetModeIdentity(deviceId: string): Promise<void> {
   if (getActiveSelfHostedRelay()) return;
   const base = getOfficialAgentNetApiBaseUrl();
   if (!base) return;

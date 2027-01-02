@@ -8,7 +8,7 @@ import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
-import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
+import { AgentNetClient, createDelegationApprover, createDeviceSigner, createTransportModeProof, exportDeviceSigningKey, type DeviceSigningSource } from '@cindy/agent-net-relay/client';
 import { CERT_LIFETIME_MS, agentNetStunServer, extractDateHeader, type DeviceView } from '@cindy/agent-net-protocol';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -17,7 +17,7 @@ import { activeSelfHostedRelay, isAgentNetOnlyRelay } from './selfHostedRelayRou
 import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
-import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, forgetOfficialDeviceSigningKey, officialDeviceSigningSource, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
 import { AgentNetDialFailures, type AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import { agentNetMediaPeerUnavailable, type MediaSlotFailure } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
@@ -543,6 +543,7 @@ export function onAgentNetRemoved(listener: () => void): () => void {
 }
 export function noteOfficialAgentNetRemoved(): void { noteAgentNetRemoved(); }
 function noteAgentNetRemoved(): void {
+  forgetDeviceSigningKeys();
   if (activeSelfHostedRelay() || agentNetRequiresEncryption() || readDeviceLinkSettings().agentNetEnabled !== true) return;
   for (const listener of [...removalListeners]) {
     try { listener(); } catch (error) { agentNetLog.error('agent-net removal listener threw', error); }
@@ -695,6 +696,31 @@ export function agentNetTransportAttestation(peer: string, requestId: string): u
     const keys = !relay && !isAgentNetActive() ? officialAgentNetStatementIdentity() : null;
     return keys ? createTransportModeProof(keys, peer, requestId, false) : undefined;
   } catch { return undefined; }
+}
+let relaySigningMemo: { secrets: NonNullable<ReturnType<typeof readRelaySecrets>>; identity: Identity } | null = null;
+export function forgetDeviceSigningKeys(): void {
+  relaySigningMemo = null;
+  forgetOfficialDeviceSigningKey();
+}
+function deviceSigningSource(): DeviceSigningSource | null {
+  const held = relaySigningMemo;
+  relaySigningMemo = null;
+  const relay = activeSelfHostedRelay();
+  if (!relay) return officialDeviceSigningSource();
+  forgetOfficialDeviceSigningKey();
+  const secrets = readRelaySecrets(relay.relayId), certificate = secrets?.agentNet?.certificate;
+  if (!secrets || !certificate || isAppSessionBoundaryPending() || certificate.deviceId !== relay.deviceId
+    || certificate.subject !== authManager.getCurrentUserId()) return null;
+  relaySigningMemo = held?.secrets === secrets ? held : { secrets, identity: decodeIdentity(secrets) };
+  return { identity: relaySigningMemo.identity, base: relay.baseUrl };
+}
+export const desktopDeviceSigner = createDeviceSigner(deviceSigningSource);
+export function exportedDesktopDeviceKey(): ReturnType<typeof exportDeviceSigningKey> {
+  return exportDeviceSigningKey(() => {
+    const slot = activeSelfHostedRelay()?.relayId ?? (officialAgentNetBase() && officialAgentNetSlot());
+    if (slot) readRelaySecrets(slot, { retryMissingAgentNet: true });
+    return deviceSigningSource();
+  });
 }
 export type AgentNetAttestationRejectReason = TransportStatementRejectReason | 'no-client' | 'exception';
 export interface AgentNetAttestationRejection {

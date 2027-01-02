@@ -52,6 +52,20 @@ function client(base: string, secrets: RelaySecrets): AgentNetClient | null {
     mediaRoute: desktopAgentNetMediaRoute(base),
   });
 }
+let signingMemo: { secrets: RelaySecrets; subject: string; deviceId: string; keys: Identity } | null = null;
+export function forgetOfficialDeviceSigningKey(): void { signingMemo = null; }
+export function officialDeviceSigningSource(): { identity: Identity; base: string } | null {
+  const held = signingMemo;
+  signingMemo = null;
+  const subject = getCurrentUserId();
+  if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !subject) return null;
+  const base = officialAgentNetBase(); if (!base) return null;
+  const slot = officialAgentNetSlot(base), secrets = readRelaySecrets(slot), deviceId = getDeviceId();
+  if (!secrets || !currentEnrollment(secrets)) return null;
+  signingMemo = held?.secrets === secrets && held.subject === subject && held.deviceId === deviceId
+    ? held : { secrets, subject, deviceId, keys: identity(slot, secrets) };
+  return { identity: signingMemo.keys, base };
+}
 export function officialAgentNetStatementIdentity(): Identity | null {
   if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !getCurrentUserId()) return null;
   const base = officialAgentNetBase(); if (!base) return null;

@@ -197,6 +197,7 @@ export type LinkCloseReason = 'user' | 'toggle-off' | 'shutdown' | 'revoked' | '
 
 export interface LinkClosePayload {
   reason: LinkCloseReason;
+  openId?: string;
 }
 
 export interface InvokePayload {

@@ -352,8 +352,8 @@ import {
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
-import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
-  agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
+import { isAgentNetActive, forgetDeviceSigningKeys, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
+  agentNetTransportAttestation, desktopDeviceSigner, exportedDesktopDeviceKey, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   refreshAgentNetLocalCandidates,
   agentNetPeerRoute, agentNetRelayStalled, agentNetDirectStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, RETURN_TRAFFIC_LOG_SCOPE, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -1588,6 +1588,7 @@ export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false, 
     wsUrl: officialWsUrl(),
     accessToken,
     expiresAt: decodeJwtExpiresAtMs(accessToken),
+    ...exportedDesktopDeviceKey(),
   };
 }
 
@@ -1638,6 +1639,7 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
 
 export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null): void {
   const wasConnected = daemonEdgeState?.connected === true;
+  if (edge?.issue === 'device-removed' && daemonEdgeState?.issue !== 'device-removed') forgetDeviceSigningKeys();
   daemonEdgeState = edge;
   if (!delegatedToDaemon) return;
   if (edge === null) {
@@ -1878,6 +1880,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     transportCapabilities: agentNetTransportCapabilities,
     transportAttestation: agentNetTransportAttestation,
     verifyTransportAttestation: verifyAgentNetTransportAttestation,
+    deviceSigner: () => desktopDeviceSigner,
     isPeerBusy: hasRemoteInvokeWorkForPeer,
     retainDirectPathsOnRelayLoss: true,
     getWsUrl: wsUrl,
@@ -1899,6 +1902,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     directRuntimeEnabled: () => !primaryUsesEncryptedTransport && agentNetAllowsLegacy(),
     reliablePeerTransport: () => primaryUsesEncryptedTransport,
     frameAuth: () => primaryUsesEncryptedTransport ? null : currentRelayFrameAuth(),
+    deviceSigner: () => primaryUsesEncryptedTransport ? null : desktopDeviceSigner,
     verifyTransportAttestation: (peer, requestId, proof) => primaryUsesEncryptedTransport
       || verifyAgentNetTransportAttestation(peer, requestId, proof),
     getToken: async () => {
@@ -2359,6 +2363,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }
     broadcast(DEVICE_LINK_PUSH.CONNECTION_ISSUE, { issue: connectionIssueForRenderer(issue ?? agentNetRelayIssue) });
     if (issue?.kind === 'auth-failed') recoverFromRelayAuthFailure();
+    if (issue?.kind === 'device-removed') forgetDeviceSigningKeys();
     if (issue?.kind === 'device-removed' && primaryUsesEncryptedTransport && noteAgentNetIdentityRefused('relay closed 4410')) {
       if (!activeSelfHostedRelay()) noteOfficialAgentNetRemoved();
       setTimeout(() => restartDeviceLinkForRelayChange(), 0);
@@ -2890,6 +2895,7 @@ let authSettingsGeneration = 0;
 let appliedAuthOwner: string | null = null;
 function syncWithAuthState(isAuthenticated: boolean): void {
   const generation = ++authSettingsGeneration;
+  if (!isAuthenticated) forgetDeviceSigningKeys();
   if (isHostClientMode()) {
     if (isAuthenticated && !isAppSessionBoundaryPending()) {
       void activateRemoteControlAccount(() => {
@@ -2937,7 +2943,7 @@ function restartDeviceLinkForAuthRealmChange(): void {
   const generation = authSettingsGeneration;
   authRealmReconnectGeneration += 1;
   const released = delegatedToDaemon ? revokeRemoteDaemonEdge('account-switch') : stopArbitrationAndTeardown();
-  void released.then(() => {
+  void released.finally(forgetDeviceSigningKeys).then(() => {
     if (generation !== authSettingsGeneration) return;
     appliedAuthOwner = null;
     syncWithAuthState(authManager.getAuthState().isAuthenticated);
@@ -2945,6 +2951,7 @@ function restartDeviceLinkForAuthRealmChange(): void {
 }
 
 export function restartDeviceLinkForRelayChange(): void {
+  forgetDeviceSigningKeys();
   if (!mayConnect()) return;
   if (delegatedToDaemon) {
     if (authManager.getAuthState().isAuthenticated) {

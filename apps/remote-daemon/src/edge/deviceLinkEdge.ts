@@ -69,6 +69,7 @@ export interface DeviceLinkEdgeOptions {
   deviceName?: string;
   authorizationScheme?: DeviceLinkClientOptions['authorizationScheme'];
   frameAuth?: DeviceLinkClientOptions['frameAuth'];
+  deviceSigner?: DeviceLinkClientOptions['deviceSigner'];
   createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   agentNet?: AgentNetEdgeConfig;
   initialConnectionEpoch?: number;
@@ -163,6 +164,7 @@ export class DeviceLinkEdge {
         authorizationScheme: options.authorizationScheme,
         frameAuth: (socket) => (socket && relaySockets.has(socket) ? options.frameAuth?.(socket) ?? null : null),
         transportCapabilities: () => [AGENT_NET_NODE_V2_CAPABILITY],
+        deviceSigner: options.deviceSigner,
         getHello,
         createWebSocket: createRelayWebSocket,
       };
@@ -185,7 +187,7 @@ export class DeviceLinkEdge {
         frameAuth: (socket) => (socket && relaySockets.has(socket) ? options.frameAuth?.(socket) ?? null : null),
         getHello,
         createWebSocket: options.agentNet ? openAgentNetOnlySocket : createRelayWebSocket,
-        ...(options.agentNet ? { reliablePeerTransport: () => true } : {}),
+        ...(options.agentNet ? { reliablePeerTransport: () => true } : { deviceSigner: options.deviceSigner }),
       });
     }
 

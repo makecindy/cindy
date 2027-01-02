@@ -2963,17 +2963,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     targetAllowed: deviceId => deps.canRegister() && deviceId !== client.getSelfDeviceId() &&
       !settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
   });
+  const storedIdentityRead = (node: NonNullable<typeof agentNet>): Promise<void> => Promise.race([
+    node.prepareTransportStatement().catch(() => undefined),
+    new Promise<void>((resolve) => { setTimeout(resolve, TRANSPORT_STATEMENT_WAIT_MS).unref?.(); }),
+  ]);
   function agentNetClient(node: NonNullable<typeof agentNet>): PeerLinks {
     let encrypted = false;
     primaryEncrypted = () => encrypted;
     const routed = new RoutedDeviceLinkClient({ ...relayOptions,
       reliablePeerTransport: () => encrypted,
       transportAttestation: node.transportAttestation,
+      deviceSigner: () => encrypted ? null : node.deviceSigner,
       verifyTransportAttestation: (peer, requestId, proof) => encrypted || node.verifyTransportAttestation(peer, requestId, proof),
       getToken: async () => {
-        await Promise.race([node.prepareTransportStatement(), new Promise<void>((resolve) => {
-          setTimeout(resolve, TRANSPORT_STATEMENT_WAIT_MS).unref?.();
-        })]);
+        await storedIdentityRead(node);
         if (current() && deps.canRegister()) await prepareDeviceInfo();
         return node.active() ? (current() && deps.canRegister() ? 'agent-net-local-node' : null) : relayOptions.getToken();
       },
@@ -2999,6 +3002,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       options: { ...relayOptions, transportCapabilities: () => (node.active() ? ['agent-net-node-v2'] : []),
         transportAttestation: (peer, requestId) => (isScopedPeer(peer) ? undefined : node.transportAttestation(peer, requestId)),
         verifyTransportAttestation: node.verifyTransportAttestation,
+        deviceSigner: () => node.deviceSigner,
         getToken: () => readRelayToken(compatibilityIssue) },
     });
     routedClient = routed;
@@ -3373,6 +3377,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let authRecovery: Promise<void> | null = null;
   const offIssue = client.onConnectionIssue(value => {
     const previousConnectionIssue = effectiveConnectionIssue();
+    if (value?.kind === 'device-removed') agentNet?.forgetSigningIdentity();
     issue = value?.kind ?? null;
     currentConnectionIssue = value;
     publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
@@ -3387,6 +3392,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   });
   const offCompatibilityIssue = compatibility.watch?.((value) => {
+    if (value?.kind === 'device-removed') agentNet?.forgetSigningIdentity();
     compatibilityIssue = value?.kind ?? null;
     if (value) log.warn(`compatibility connection issue: ${value.kind}`);
     if (value?.kind === 'device-removed') syncRemoteDesktop(settings.readDeviceLinkSettings());
@@ -4833,6 +4839,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const previousIssue = daemonEdgeStatus?.issue ?? null;
       daemonEdgeStatus = edge;
       if (edge.issue !== previousIssue) daemonConnectionIssue = daemonRendererConnectionIssue(edge.issue);
+      if (edge.issue === 'device-removed' && edge.issue !== previousIssue) agentNet?.forgetSigningIdentity();
       if (deps.maintenance?.closed && wasConnected !== edge.connected) deps.maintenance.invalidate();
       if (delegatedToDaemon && daemonInboundBridgeAttached && wasConnected && !edge.connected) {
         daemonOutboundLinks.clear();
@@ -4881,12 +4888,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       const accessToken = desktopOnly ? null : await deps.getToken();
       if (!accessToken || !canSync()) return null;
+      if (agentNet) await storedIdentityRead(agentNet);
+      if (!canSync()) return null;
       return {
         mode: 'delegated-relay' as const,
         deviceName: reportedName,
         wsUrl: deps.getWsUrl(),
         accessToken,
         expiresAt: decodeJwtExpMs(accessToken),
+        ...agentNet?.exportedDeviceKey(),
       };
     },
     async setEnabled(enabled: boolean) {

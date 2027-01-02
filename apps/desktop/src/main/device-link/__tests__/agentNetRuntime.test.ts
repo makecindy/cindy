@@ -9,7 +9,8 @@ import { MAX_GRANT_LIFETIME_MS, type DelegationRequest } from '@cindy/agent-net-
 import { AgentNetClient, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 const state = vi.hoisted(() => ({ owner: 'membership-a', generation: 0, pending: false, enabled: true, onlyEncrypted: false, removed: false, secrets: null as any, writes: [] as any[],
-  official: false, officialBase: 'https://agent-net.example.test', officialSlot: 'unit-slot', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn() }));
+  official: false, officialBase: 'https://agent-net.example.test', officialSlot: 'unit-slot', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn(), forgetOfficialKey: vi.fn(),
+  retrySecrets: vi.fn(), officialSigning: null as any }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostics, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { getAppPath: () => '/unit-only-app' } }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.owner, getDeviceId: () => 'device-a' }));
@@ -20,20 +21,23 @@ vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => st
   credential: state.relayCredential, deviceId: 'device-a', ownerPublicKey: state.secrets?.agentNet?.rootPublicKey,
 }), isAgentNetOnlyRelay: (relay: { credential?: string } | null) => relay !== null && relay.credential === '' }));
 vi.mock('../selfHostedRelayConfig.js', () => ({
-  readRelaySecrets: () => state.secrets,
+  readRelaySecrets: (id: string, options?: { retryMissingAgentNet?: boolean }) => {
+    if (options?.retryMissingAgentNet && !state.secrets?.agentNet) state.retrySecrets(id);
+    return state.secrets;
+  },
   writeRelaySecrets: (_id: string, value: unknown) => { state.writes.push(value); state.secrets = value; },
   relayDataPath: () => '/unit-only-never-written',
 }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ createOutboundHttpAgent: vi.fn(), outboundFetch: vi.fn() }));
 vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.official ? state.officialBase : '',
   currentOfficialAgentNetClient: () => state.officialApi, ensureOfficialAgentNetClient: state.officialEnsure, officialAgentNetSlot: () => state.officialSlot,
-  officialAgentNetStatementIdentity: () => null }));
+  officialAgentNetStatementIdentity: () => null, officialDeviceSigningSource: () => state.officialSigning, forgetOfficialDeviceSigningKey: state.forgetOfficialKey }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetDialEvidence, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
   isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, agentNetIdentityUnreadable, agentNetReenrollmentApprovalRequired, clearAgentNetLocalIdentityRefusal, onAgentNetIdentityRefusedChange,
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
-  agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
+  agentNetTransportCapabilities, agentNetTransportAttestation, desktopDeviceSigner, exportedDesktopDeviceKey, forgetDeviceSigningKeys, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
   setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute, agentNetMediaTarget } from '../agentNetRuntime.js';
 import { agentNetMediaFailureReason } from '../agentNetMediaFailure.js';
@@ -53,6 +57,44 @@ it('omits the V2 capability and proof while initial enrollment has no certificat
   expect(isAgentNetActive()).toBe(true);
   expect(agentNetTransportCapabilities()).toEqual([]);
   expect(agentNetTransportAttestation('peer', 'request')).toBeUndefined();
+});
+it('reads a signing key that could not be read earlier before handing it to the background service', () => {
+  const previous = { secrets: state.secrets, owner: state.owner, official: state.official };
+  const identity = generateIdentity('device-a');
+  state.official = true; state.secrets = null;
+  try {
+    expect(exportedDesktopDeviceKey()).toEqual({});
+    state.retrySecrets.mockReset().mockImplementation((slot: string) => {
+      state.secrets = { agentNet: {} };
+      if (slot === state.officialSlot) state.officialSigning = { identity, base: state.officialBase };
+    });
+    expect(exportedDesktopDeviceKey()).toMatchObject({ deviceSigningKey: { deviceId: 'device-a', baseUrl: state.officialBase } });
+    expect(state.retrySecrets).toHaveBeenCalledOnce();
+  } finally { Object.assign(state, previous, { officialSigning: null }); state.retrySecrets.mockReset(); }
+});
+it('keeps the signing key of a self-hosted relay only while it may be used', () => {
+  const previous = { secrets: state.secrets, owner: state.owner, official: state.official };
+  const keys = generateIdentity('device-a');
+  const pem = (key: typeof keys.signingPrivateKey) => String(key.export({ type: 'pkcs8', format: 'pem' }));
+  let decoded = 0;
+  state.official = false; state.owner = 'membership-a';
+  state.secrets = { credential: 'unit', agentNet: { version: 2, get signingPrivateKey() { decoded++; return pem(keys.signingPrivateKey); },
+    transportPrivateKey: pem(keys.transportPrivateKey), certificate: { deviceId: 'device-a', subject: 'membership-a' } } };
+  const decodes = () => { const before = decoded; expect(desktopDeviceSigner.key()?.deviceId).toBe('device-a'); return decoded > before; };
+  const unavailable = (begin: () => void, end: () => void) => { begin(); expect(desktopDeviceSigner.key()).toBeNull(); end(); };
+  try {
+    expect([decodes(), decodes()]).toEqual([true, false]);
+    unavailable(() => { state.pending = true; }, () => { state.pending = false; });
+    expect([decodes(), decodes()]).toEqual([true, false]);
+    unavailable(() => { state.owner = 'membership-b'; }, () => { state.owner = 'membership-a'; });
+    expect([decodes(), decodes()]).toEqual([true, false]);
+    unavailable(() => { state.official = true; }, () => { state.official = false; });
+    expect([decodes(), decodes()]).toEqual([true, false]);
+    state.forgetOfficialKey.mockClear();
+    forgetDeviceSigningKeys();
+    expect(state.forgetOfficialKey).toHaveBeenCalledOnce();
+    expect(decodes()).toBe(true);
+  } finally { Object.assign(state, previous); }
 });
 it('runs on Device Link once Agent-Net refuses this identity, per account, and not with 「仅使用 Agent-Net」', async () => {
   state.official = true; state.enabled = true; state.onlyEncrypted = false; state.owner = 'refused-account';

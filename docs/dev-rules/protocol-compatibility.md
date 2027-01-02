@@ -8,6 +8,19 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 请求附带设备签名
+
+- `payload` 追加可选字段 `deviceSignature: { v: 1, at, o, n?, s }`，用于同账号设备之间的请求、建链与断开消息、直连信号，以及除订阅内容外的全部推送。推送是否附带只看频道名：`packages/device-link/src/deviceSignedPushes.ts` 的 `SUBSCRIPTION_CONTENT_PUSH_CHANNELS` 明确列出不附带的频道，其余（包括未登记的新频道）一律附带，新增频道须在该文件归类。旧端忽略该字段，中转无需升级。跨账号分享等独立授权的连接、Agent-Net 加密连接和 remote-daemon 的 `self-hosted-relay` 模式不附带。自建中转的成员取得设备证书之前也不附带。
+- 传输层的送达确认（`__cindy/device-link/transport-ack` 推送）与占位帧，以及中转认证握手（`device-link:relay-auth`）都不附带签名。
+- 签名原文为 `JSON.stringify(['cindy-device-link/device-signature/1', from, to, kind, channel, id, at, o, digest])`，`s` 为设备签名密钥的 Ed25519 签名（base64url）。`channel` 缺省为空串，`digest` 为去掉 `deviceSignature` 后 `JSON.stringify(payload)` 的 SHA-256（base64url）。签名覆盖整个 `payload`，接收方不认识的字段也要计入；以后增加字段不改变签名格式。
+- 签名原文的 `id` 按消息类型取：`push` 和 `link-close` 一律取 `n`，`invoke`、`link-open` 和 `link-accept` 一律取外层 `id` 且不带 `n`。附带签名的只有这五种。`push` 和 `link-close` 发出时也有外层 `id`，它在签名之后才生成，不在签名范围内，核对时须忽略。
+- 计算 `digest` 时保持收到的键顺序，数字和字符串按 ECMAScript 2019 的 `JSON.stringify` 书写，不成对的代理字符写成小写的 `\uxxxx`。Node 与手机端的 Hermes 均已核对。其他语言的实现须得到逐字节相同的文本，不能用会改变键顺序或数字写法的解析器重新序列化，也可以从收到的原文中去掉 `deviceSignature` 后直接计算。用途标记、字段顺序与编码发布后不可更改，需要变更时使用新版本号。
+- 签名密钥按账号、服务地址或自建中转分别生成和保存，不在不同账号、官方服务与自建中转之间共用，所以签名原文不含这些信息。以后若要共用密钥，须先使用新版本号把它们写进原文。
+- `at` 使用服务器时间校正后的毫秒时间，与对端消息无关。`o` 为整数顺序值，平时等于 `at`，只按下文的 `after` 调整，不表示时间。同一请求标识只签一次，重发沿用原内容。设备没有可用密钥或签名失败时照常发送，不带该字段。
+- 设备关闭、退出登录、切换账号或恢复账号状态的过程中，发出的消息可能不带签名，接收方不能假定一定带；这期间也可能不回复签名询问。
+- 收到 `device-link:device-signature:request` 推送 `{ n }` 的设备以 `device-link:device-signature:response` 回复同一个 `n` 并附带签名，每个连接每 10 秒对同一对端最多回复 10 次，对全部对端合计最多 50 次，超出时不回复。旧端忽略该推送。询问可带可选的 `after`（0 到 2^52 的整数）：回答方此后给该对端签名的 `o` 须大于它，`at` 已大于它时仍取 `at`，否则从它开始逐条加一。以最近一次询问为准，数值变小时随之降回，进程重启后清零，超出范围时忽略。`after` 不改变 `at`。
+- `link-close` 可带可选的 `openId`，只表示对方这次没有接受标识为 `openId` 的 `link-open`：发起方按超时结束这次等待，不改变已有链路，也不通知上层断开。只发给附带设备签名的发起方，旧端不会收到。
+
 ## 伙伴通知头像
 
 `NotifySender.avatarKey` 是可选的缓存标识。对受管头像，桌面端取 `SHA-256(JSON.stringify([accountKey, deviceId, mediaUrl]))` 的前 32 个小写十六进制字符。输入按 UTF-8 编码，`accountKey` 为 `JSON.stringify([realm, membershipId])`，设备为伙伴所属电脑，图片地址包含内容哈希。发送者 ID 不随头像更新而变化。通知不携带本地路径或受管图片地址。

@@ -7,7 +7,7 @@ import {
   INSTANCE_HEADER, RECONNECT_NOTICE, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
   DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
-  AgentNetClockOffsetStore, extractDateHeader, sharedAgentNetClockOffsets,
+  AgentNetClockOffsetStore, agentNetProofNow, extractDateHeader, sharedAgentNetClockOffsets,
   type Delegation, type DeviceCertificate, type DeviceView, type JoinRequest, type EnrollmentRequest, type TransportModeProof,
 } from '@cindy/agent-net-protocol';
 import { createDelegation, createRequestProof, sha256, signature, verifySignature, verifyCertificate, verifyDelegation, type Identity, type TenantJoinRequest } from './identity.js';
@@ -97,6 +97,28 @@ export function acceptEnrollment(identity: Identity, response: unknown, subject:
   if (!certificate.networkId.startsWith('account:') || certificate.subject !== subject || certificate.deviceId !== identity.deviceId
     || certificate.signingKey !== identity.signingKey || certificate.transportKey !== identity.transportKey) throw new Error('ENROLLMENT_IDENTITY_MISMATCH');
   return { rootPublicKey: value.rootPublicKey, certificate };
+}
+export interface DeviceSigningSource { identity: Pick<Identity, 'deviceId' | 'signingPrivateKey'>; base: string }
+export function createDeviceSigner(current: () => DeviceSigningSource | null) {
+  return {
+    key() {
+      const source = current();
+      return source && {
+        deviceId: source.identity.deviceId,
+        now: () => agentNetProofNow(source.base),
+        sign: (text: string) => signature(source.identity.signingPrivateKey, text),
+      };
+    },
+    digest: (body: string) => sha256(body),
+  };
+}
+export interface ExportedDeviceSigningKey { deviceId: string; signingPrivateKey: string; baseUrl: string }
+export function exportDeviceSigningKey(current: () => DeviceSigningSource | null): { deviceSigningKey?: ExportedDeviceSigningKey } {
+  try {
+    const source = current();
+    return source ? { deviceSigningKey: { deviceId: source.identity.deviceId, baseUrl: source.base,
+      signingPrivateKey: String(source.identity.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })) } } : {};
+  } catch { return {}; }
 }
 export function createTransportModeProof(identity: Identity, to: string, requestId: string, enabled: boolean): TransportModeProof {
   const plain = { v: 2 as const, deviceId: identity.deviceId, to, requestId, enabled, at: Date.now() };
