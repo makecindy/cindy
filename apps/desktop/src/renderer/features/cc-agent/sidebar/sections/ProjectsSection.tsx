@@ -68,6 +68,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import { ProjectNode } from './ProjectNode';
+import { ProjectFolder, ProjectFolderMenu, ProjectFolderNameDialog } from './ProjectFolder';
 import { UnclassifiedSection } from './UnclassifiedSection';
 import { getSessionListCollapseView } from '../../lib/sessionListCollapse';
 import {
@@ -104,6 +105,13 @@ import {
   type ViewedPriorityHoldState,
 } from '../../lib/mainListModel';
 import { useMainListEntries } from '../../hooks/useMainListEntries';
+import { useSidebarProjectFolders } from '../../hooks/useSidebarProjectFolders';
+import {
+  groupProjectFolderRows,
+  projectFolderByProjectKey,
+  type SidebarProjectFolder,
+  type SidebarProjectFolderChange,
+} from '../../lib/sidebarProjectFolders';
 import { useProjectOrderHold } from '../../hooks/useProjectOrderHold';
 import { applyProjectOrderHold } from '../../lib/projectOrderHold';
 import { sidebarPriorityContext, useRemoteActiveWorkerLinks, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
@@ -166,6 +174,10 @@ const MANUAL_PROJECT_SORT_HANDLE = '[data-project-header]';
 const MANUAL_PROJECT_SORT_FILTER = 'button, input, textarea, select, a, [data-no-drag]';
 
 const deviceSectionKey = (deviceId: string | null) => deviceId ?? 'local';
+
+type ProjectFolderNameEdit =
+  | { kind: 'create'; projectKey: string }
+  | { kind: 'rename'; folder: SidebarProjectFolder };
 
 export const viewedPriorityHold: ViewedPriorityHoldState = {
   prevViewedId: undefined,
@@ -330,6 +342,24 @@ export function ProjectsSection({
     (projectKey: string) => projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey,
     [localPlatform],
   );
+  const { folders, change: changeFolders, owner: folderOwner } = useSidebarProjectFolders();
+  const foldersByProject = useMemo(() => projectFolderByProjectKey(folders), [folders]);
+  const [folderNameEdit, setFolderNameEdit] = useState<{
+    owner: typeof folderOwner;
+    edit: ProjectFolderNameEdit;
+  } | null>(null);
+  const activeFolderNameEdit = folderNameEdit?.owner === folderOwner ? folderNameEdit.edit : null;
+  const editFolderName = (edit: ProjectFolderNameEdit) => setFolderNameEdit({ owner: folderOwner, edit });
+  const saveFolderChange = (action: SidebarProjectFolderChange): boolean => {
+    const saved = changeFolders(action);
+    if (!saved) toast.error(t('ccAgent.sidebar.projectFolder.saveFailed'));
+    return saved;
+  };
+  const folderForProject = useCallback((project: ProjectNodeData) =>
+    filter.groupBy !== 'flat' && project.scope === 'local' && project.deviceLinkDeviceId === null
+      ? foldersByProject.get(projectComparisonKey(project.projectKey))
+      : undefined,
+  [filter.groupBy, foldersByProject, projectComparisonKey]);
   const reducedMotion = useReducedMotion();
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
   const localHostProjectOrder = useLocalHostProjectOrder();
@@ -685,9 +715,14 @@ export function ProjectsSection({
     revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
       ? revealedProject.comparisonKey
       : null;
+  useLayoutEffect(() => {
+    if (!pendingFocus || revealedProject?.nonce !== pendingFocus.nonce || !revealedComparisonKey) return;
+    const folder = foldersByProject.get(revealedComparisonKey);
+    if (folder?.collapsed) changeFolders({ kind: 'collapse', ids: [folder.id], collapsed: false });
+  }, [changeFolders, foldersByProject, pendingFocus, revealedComparisonKey, revealedProject?.nonce]);
   const collapseEntries = useCallback(
-    (entries: readonly MainListEntry[], showAll: boolean) =>
-      getSessionListCollapseView({
+    (entries: readonly MainListEntry[], showAll: boolean) => {
+      const view = getSessionListCollapseView({
         entries,
         minVisibleCount: getProjectCollapseLimit(),
         showAll,
@@ -699,8 +734,19 @@ export function ProjectsSection({
             && entry.kind === 'project'
             && projectComparisonKey(entry.project.projectKey) === revealedComparisonKey),
         hasAttentionEntry: (entry) => entrySessions(entry).some((s) => lampFoldExemptIds.has(s.id)),
-      }),
-    [viewedIdForSort, entrySessions, lampFoldExemptIds, revealedComparisonKey, projectComparisonKey],
+      });
+      if (!view.isOverflowing || foldersByProject.size === 0) return view;
+      const folderId = (entry: MainListEntry) =>
+        entry.kind === 'project' ? folderForProject(entry.project)?.id : undefined;
+      const visibleFolders = new Set(view.visibleEntries.map(folderId));
+      visibleFolders.delete(undefined);
+      if (visibleFolders.size === 0) return view;
+      const visible = new Set(view.visibleEntries);
+      const visibleEntries = entries.filter((entry) => visible.has(entry) || visibleFolders.has(folderId(entry)));
+      const hiddenCount = view.totalCount - visibleEntries.length;
+      return { ...view, visibleEntries, hiddenCount, isOverflowing: hiddenCount > 0 };
+    },
+    [viewedIdForSort, entrySessions, lampFoldExemptIds, revealedComparisonKey, projectComparisonKey, folderForProject, foldersByProject.size],
   );
   const {
     visibleEntries: visibleMixedEntries,
@@ -888,7 +934,25 @@ export function ProjectsSection({
     });
   }, []);
 
-  const hasGroupLayer = mixedEntries.some((entry) => entry.kind !== 'session');
+  const canShowEmptyFolders = filter.groupBy !== 'flat'
+    && (selectedMachineId === MACHINE_ALL || selectedMachineId.includes(MACHINE_LOCAL));
+  const emptyFolders = canShowEmptyFolders ? folders.filter((folder) => folder.projectKeys.length === 0) : [];
+  const hasGroupLayer = mixedEntries.some((entry) => entry.kind !== 'session') || emptyFolders.length > 0;
+  const visibleProjectFolderIds = useMemo(() => {
+    if (filter.groupBy === 'flat') return [];
+    const ids = new Set<string>();
+    for (const entry of mixedEntries) {
+      if (entry.kind !== 'project') continue;
+      const folder = folderForProject(entry.project);
+      if (folder) ids.add(folder.id);
+    }
+    if (canShowEmptyFolders) {
+      for (const folder of folders) {
+        if (folder.projectKeys.length === 0) ids.add(folder.id);
+      }
+    }
+    return [...ids];
+  }, [canShowEmptyFolders, filter.groupBy, folderForProject, folders, mixedEntries]);
   const visibleSessionGroupKeys = useMemo<string[]>(() => {
     const keysFor = (entries: readonly MainListEntry[], scope: string) =>
       entries.flatMap((entry) => {
@@ -953,7 +1017,8 @@ export function ProjectsSection({
     allVisibleProjectGroupsCollapsed &&
     allVisibleWorktreeGroupsCollapsed &&
     allSessionGroupsCollapsed &&
-    allAutomationGroupsCollapsed;
+    allAutomationGroupsCollapsed &&
+    folders.every((folder) => folder.collapsed || !visibleProjectFolderIds.includes(folder.id));
   const hasDeviceLayer = deviceGroupingActive && deviceSections.length > 0;
   const allDevicesCollapsed =
     hasDeviceLayer &&
@@ -970,6 +1035,9 @@ export function ProjectsSection({
       setDialogueCollapsed(visibleSessionGroupKeys, true);
       setWorktreeCollapsed(visibleWorktreeGroupKeys, true);
       setAllAutomationGroupsCollapsed(true);
+      if (visibleProjectFolderIds.length) {
+        changeFolders({ kind: 'collapse', ids: visibleProjectFolderIds, collapsed: true });
+      }
       return;
     }
     if (foldState === 'collapse-devices') {
@@ -984,9 +1052,14 @@ export function ProjectsSection({
     setDialogueCollapsed(visibleSessionGroupKeys, false);
     setWorktreeCollapsed(visibleWorktreeGroupKeys, false);
     setAllAutomationGroupsCollapsed(false);
+    if (visibleProjectFolderIds.length) {
+      changeFolders({ kind: 'collapse', ids: visibleProjectFolderIds, collapsed: false });
+    }
   }, [
     foldState,
+    changeFolders,
     deviceSections,
+    visibleProjectFolderIds,
     visibleSessionGroupKeys,
     visibleWorktreeGroupKeys,
     onCollapseAll,
@@ -1106,6 +1179,7 @@ export function ProjectsSection({
     ) : null;
 
   const hasMainListContent =
+    emptyFolders.length > 0 ||
     (deviceGroupingActive && deviceSections.length > 0) ||
     allProjectKeysForOrder.length > 0 ||
     unclassified.length > 0 ||
@@ -1127,6 +1201,10 @@ export function ProjectsSection({
     const entry = projectEntriesByKey.get(project.projectKey);
     const worktreeGroups = entry?.kind === 'project' ? entry.worktreeGroups : undefined;
     const directSessions = entry?.kind === 'project' ? entry.directSessions : undefined;
+    const folderKey = folderOwner.dataOwnerId && filter.groupBy !== 'flat'
+      && project.scope === 'local' && project.deviceLinkDeviceId === null
+      ? projectComparisonKey(project.projectKey)
+      : null;
     return (
       <ProjectNode
         key={project.projectKey}
@@ -1142,6 +1220,14 @@ export function ProjectsSection({
         }
         parentSectionCollapsed={false}
         lamp={lampAgg(project.sessions)}
+        projectFolderMenu={folderKey ? (
+          <ProjectFolderMenu
+            folders={folders}
+            currentId={foldersByProject.get(folderKey)?.id ?? null}
+            onCreate={() => editFolderName({ kind: 'create', projectKey: folderKey })}
+            onMove={(id) => saveFolderChange({ kind: 'move', id, projectKey: folderKey })}
+          />
+        ) : undefined}
         foldExemptSessionIds={
           lampFoldExemptIds.size > 0 && project.sessions.some((session) => lampFoldExemptIds.has(session.id))
             ? lampFoldExemptIds
@@ -1176,6 +1262,64 @@ export function ProjectsSection({
         onBrowseFiles={onBrowseFiles}
         onArchiveAll={onArchiveAll}
       />
+    );
+  };
+
+  const renderProjectFolder = (
+    folder: SidebarProjectFolder,
+    folderProjects: readonly ProjectNodeData[],
+    children?: ReactNode,
+  ) => {
+    const sessions = folderProjects.flatMap((project) => project.sessions);
+    return (
+      <ProjectFolder
+        key={folder.id}
+        folder={folder}
+        sessions={sessions}
+        lamp={folder.collapsed ? lampAgg(sessions) : undefined}
+        onCollapse={(collapsed) => saveFolderChange({ kind: 'collapse', ids: [folder.id], collapsed })}
+        onRename={() => editFolderName({ kind: 'rename', folder })}
+        onRemove={() => saveFolderChange({ kind: 'remove', id: folder.id })}
+      >
+        {children ?? folderProjects.map(renderProjectNode)}
+      </ProjectFolder>
+    );
+  };
+
+  const renderSortableProjects = (
+    projectsToSort: ProjectNodeData[],
+    collapsedEntries?: readonly MainListEntry[],
+  ) => {
+    const renderList = (items: ProjectNodeData[], collapseScope?: readonly MainListEntry[]) => {
+      const visibleBefore = items.map(getProjectId);
+      return (
+        <SortableList
+          items={items}
+          getId={getProjectId}
+          onReorder={(newOrder) => handleReorder(newOrder, { visibleBefore, collapsedEntries: collapseScope })}
+          onReorderMove={(move: SortableReorderMove) =>
+            handleReorder(move.newOrderIds, { visibleBefore, collapsedEntries: collapseScope, move })
+          }
+          disabled={!projectDragEnabled}
+          reducedMotion={reducedMotion}
+          handle={MANUAL_PROJECT_SORT_HANDLE}
+          filter={MANUAL_PROJECT_SORT_FILTER}
+          className="flex flex-col gap-1"
+          renderItem={(project) => renderProjectNode(project)}
+        />
+      );
+    };
+    const rows = groupProjectFolderRows(projectsToSort, folderForProject);
+    const foldersInList = rows.filter((row) => row.kind === 'folder');
+    if (!foldersInList.length) return renderList(projectsToSort, collapsedEntries);
+    const looseProjects = rows.flatMap((row) => row.kind === 'item' ? [row.item] : []);
+    return (
+      <>
+        {looseProjects.length ? renderList(looseProjects) : null}
+        {foldersInList.map(({ folder, items }) =>
+          renderProjectFolder(folder, items, renderList(items)),
+        )}
+      </>
     );
   };
 
@@ -1329,9 +1473,35 @@ export function ProjectsSection({
     return null;
   };
 
+  const renderMixedProjectRows = (
+    entries: readonly MainListEntry[],
+    key: string,
+    deviceTarget?: DialogueDeviceTarget | null,
+  ) => groupProjectFolderRows(entries, (entry) =>
+    entry.kind === 'project' ? folderForProject(entry.project) : undefined,
+  ).map((row) => row.kind === 'folder'
+    ? renderProjectFolder(row.folder, row.items.flatMap((item) => item.kind === 'project' ? [item.project] : []))
+    : row.item.kind === 'project'
+      ? renderProjectNode(row.item.project)
+      : renderNonProjectEntry(row.item, key, deviceTarget));
+
   return (
     <div className="flex flex-col gap-0.5 w-full">
       <SidebarScrollAnchorProbe tracker={scrollAnchor} />
+      {activeFolderNameEdit && (
+        <ProjectFolderNameDialog
+          initialName={activeFolderNameEdit.kind === 'rename' ? activeFolderNameEdit.folder.name : undefined}
+          onClose={() => setFolderNameEdit(null)}
+          onSave={(name) => {
+            const saved = activeFolderNameEdit.kind === 'create'
+              ? saveFolderChange({
+                  kind: 'create', id: crypto.randomUUID(), name, projectKey: activeFolderNameEdit.projectKey,
+                })
+              : saveFolderChange({ kind: 'rename', id: activeFolderNameEdit.folder.id, name });
+            if (saved) setFolderNameEdit(null);
+          }}
+        />
+      )}
       {makeCreateOpen && (
         <Suspense fallback={null}>
           <CindyMakeCreateDialog onOpenChange={setMakeCreateOpen} />
@@ -1384,35 +1554,19 @@ export function ProjectsSection({
           {customProjectOrder && !deviceGroupingActive ? (
             <>
               {renderProjectImportRows(visibleProjectImports, false)}
-              <SortableList
-                items={visibleProjectNodes}
-                getId={getProjectId}
-                onReorder={(newOrder) =>
-                  handleReorder(newOrder, {
-                    visibleBefore: visibleProjectNodes.map(getProjectId),
-                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
-                  })
-                }
-                onReorderMove={(move: SortableReorderMove) =>
-                  handleReorder(move.newOrderIds, {
-                    visibleBefore: visibleProjectNodes.map(getProjectId),
-                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
-                    move,
-                  })
-                }
-                disabled={!projectDragEnabled}
-                reducedMotion={reducedMotion}
-                handle={MANUAL_PROJECT_SORT_HANDLE}
-                filter={MANUAL_PROJECT_SORT_FILTER}
-                className="flex flex-col gap-1"
-                renderItem={(project) => renderProjectNode(project)}
-              />
+              {renderSortableProjects(
+                visibleProjectNodes,
+                projectsOverflow && !showAllProjects ? mixedEntries : undefined,
+              )}
+              {emptyFolders.map((folder) => renderProjectFolder(folder, []))}
               {visibleMixedEntries
                 .filter((entry) => entry.kind !== 'project' && entry.kind !== 'cindy-make-group')
                 .map((entry) => renderNonProjectEntry(entry, DIALOGUE_GROUP_ALL_KEY))}
             </>
           ) : deviceGroupingActive ? (
             <div className="flex flex-col gap-1">
+              {!deviceSections.some((section) => section.deviceId === null)
+                && emptyFolders.map((folder) => renderProjectFolder(folder, []))}
               {deviceSections.map((section, sectionIndex) => {
                 const key = deviceSectionKey(section.deviceId);
                 const prevSection = sectionIndex > 0 ? deviceSections[sectionIndex - 1] : undefined;
@@ -1554,29 +1708,7 @@ export function ProjectsSection({
                                     .map((entry) =>
                                       renderNonProjectEntry(entry, key, sectionDialogueTarget),
                                     )}
-                                  <SortableList
-                                    items={sectionProjects}
-                                    getId={getProjectId}
-                                    onReorder={(newOrder) =>
-                                      handleReorder(newOrder, {
-                                        visibleBefore: sectionProjects.map(getProjectId),
-                                        collapsedEntries,
-                                      })
-                                    }
-                                    onReorderMove={(move: SortableReorderMove) =>
-                                      handleReorder(move.newOrderIds, {
-                                        visibleBefore: sectionProjects.map(getProjectId),
-                                        collapsedEntries,
-                                        move,
-                                      })
-                                    }
-                                    disabled={!projectDragEnabled}
-                                    reducedMotion={reducedMotion}
-                                    handle={MANUAL_PROJECT_SORT_HANDLE}
-                                    filter={MANUAL_PROJECT_SORT_FILTER}
-                                    className="flex flex-col gap-1"
-                                    renderItem={(project) => renderProjectNode(project)}
-                                  />
+                                  {renderSortableProjects(sectionProjects, collapsedEntries)}
                                   {sectionView.visibleEntries
                                     .filter(
                                       (entry) =>
@@ -1588,12 +1720,10 @@ export function ProjectsSection({
                                     )}
                                 </>
                               ) : (
-                                sectionView.visibleEntries.map((entry) =>
-                                  entry.kind === 'project'
-                                    ? renderProjectNode(entry.project)
-                                    : renderNonProjectEntry(entry, key, sectionDialogueTarget),
-                                )
+                                renderMixedProjectRows(sectionView.visibleEntries, key, sectionDialogueTarget)
                               )}
+                              {section.deviceId === null
+                                && emptyFolders.map((folder) => renderProjectFolder(folder, []))}
                               {sectionView.isOverflowing && (
                                 <ShowAllEntriesButton
                                   count={sectionView.totalCount}
@@ -1614,13 +1744,11 @@ export function ProjectsSection({
           ) : (
             <div className="flex flex-col gap-1">
               {renderProjectImportRows(visibleProjectImports, false)}
-              {visibleMixedEntries
-                .filter((entry) => entry.kind !== 'cindy-make-group')
-                .map((entry) =>
-                  entry.kind === 'project'
-                    ? renderProjectNode(entry.project)
-                    : renderNonProjectEntry(entry, DIALOGUE_GROUP_ALL_KEY),
-                )}
+              {renderMixedProjectRows(
+                visibleMixedEntries.filter((entry) => entry.kind !== 'cindy-make-group'),
+                DIALOGUE_GROUP_ALL_KEY,
+              )}
+              {emptyFolders.map((folder) => renderProjectFolder(folder, []))}
             </div>
           )}
           {!deviceGroupingActive && projectsOverflow && (

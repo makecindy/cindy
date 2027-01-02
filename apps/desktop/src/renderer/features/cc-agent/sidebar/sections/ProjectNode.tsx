@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -90,6 +90,7 @@ export interface ProjectNodeProps {
   hideRemoteMachineLabel?: boolean;
   lamp?: SessionLampAggregate;
   foldExemptSessionIds?: ReadonlySet<string>;
+  projectFolderMenu?: ReactNode;
   onToggle: (projectKey: string) => void;
   onSettings: (project: ProjectNodeData) => void;
   onRenameProject: (project: ProjectNodeData, alias: string) => Promise<void>;
@@ -131,6 +132,7 @@ export const ProjectNode = memo(function ProjectNode({
   hideRemoteMachineLabel = false,
   lamp,
   foldExemptSessionIds,
+  projectFolderMenu,
   onToggle,
   onSettings,
   onRenameProject,
@@ -160,6 +162,7 @@ export const ProjectNode = memo(function ProjectNode({
         collapsedAttentionTone={collapsedAttentionTone}
         hideRemoteMachineLabel={hideRemoteMachineLabel}
         lamp={lamp}
+        projectFolderMenu={projectFolderMenu}
         sessionVariant={sessionVariant}
         onToggle={onToggle}
         onSettings={onSettings}
@@ -366,6 +369,7 @@ type ProjectHeaderProps = Pick<
   | 'collapsedAttentionTone'
   | 'hideRemoteMachineLabel'
   | 'lamp'
+  | 'projectFolderMenu'
   | 'sessionVariant'
   | 'onToggle'
   | 'onSettings'
@@ -381,6 +385,7 @@ type ProjectRenamePhase = 'idle' | 'editing' | 'saving';
 
 const ProjectHeader = memo(function ProjectHeader({
   lamp,
+  projectFolderMenu,
   project,
   statusFilter,
   isCollapsed,
@@ -675,8 +680,9 @@ const ProjectHeader = memo(function ProjectHeader({
         <DropdownMenuContent
           align="start"
           sideOffset={2}
-          className="min-w-[160px] overflow-hidden"
+          className="max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[160px] overflow-y-auto"
         >
+          {projectFolderMenu}
           <ProjectMenuItems
             project={project}
             statusFilter={statusFilter}
