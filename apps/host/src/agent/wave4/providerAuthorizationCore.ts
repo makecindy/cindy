@@ -293,6 +293,7 @@ export function createProviderAuthorization(ports: Ports) {
                 setDiscoveredProviderModels(id, 'claude-code', []);
                 setXaiDiscoveredModels(null, id);
                 clearSubscriptionCache(id, guard);
+                if (entry) await config.xaiModelDiscovery.refreshAccount(id, guard).catch(() => false);
               }
               if (source.auth.native === 'codex' && current(guard)) await config.list({ migrate: false });
               if (entry && id === PI_GOOGLE_AI_ULTRA_PROVIDER) await config.piGoogleAiUltra.refreshModels().catch(() => undefined);

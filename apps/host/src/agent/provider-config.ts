@@ -1,6 +1,5 @@
 import { setCustomProviderKeyReader, setCustomProviderHeaderReader, setOAuthTokenReader, setProviderOAuthTokenReader, setProviderViewsReader } from '../../../desktop/src/main/maker-host/provider-route.js';
 import { createXaiProviderTokenReader } from '../../../desktop/src/main/maker-host/xaiProviderToken.js';
-import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -38,6 +37,9 @@ import {
 } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { readPool, readProviderBoundAccountIds } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { createHostNativeModelDiscovery } from '../assembly/native-model-discovery.js';
+import { createHostXaiModelDiscovery } from './wave4/xaiModelDiscovery.js';
+import { createHostMediaModelDiscovery } from './wave4/mediaModelDiscovery.js';
+import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
 import { readModelCatalogOverrides } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
@@ -138,8 +140,32 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   const builtinStore: Pick<ProviderSecretStore, 'get' | 'set' | 'remove'> = {
     get: id => { check(); return options.credentials.read(key(providerSecretStorageKey(id))); },
-    set: (id, value) => { options.credentials.write(key(providerSecretStorageKey(id)), value); return true; },
-    remove: id => { options.credentials.remove(key(providerSecretStorageKey(id))); return { success: true }; },
+    set: (id, value) => { changeBuiltinCredential(id, value, () => options.credentials.write(key(providerSecretStorageKey(id)), value)); return true; },
+    remove: id => { changeBuiltinCredential(id, null, () => options.credentials.remove(key(providerSecretStorageKey(id)))); return { success: true }; },
+  };
+  const xaiLoginIdentity = (raw: string | null): string | null => {
+    if (raw === null) return null;
+    try {
+      const identity = (JSON.parse(raw) as { identity?: unknown }).identity;
+      return typeof identity === 'string' ? identity : '';
+    } catch { return ''; }
+  };
+  const readXaiIdentity = (): string | null | undefined => {
+    try { return xaiLoginIdentity(options.credentials.read(key(providerSecretStorageKey('xai')))); } catch { return undefined; }
+  };
+  const changeBuiltinCredential = (id: ProviderSecretId, value: string | null, write: () => void) => {
+    const previous = id === 'xai' ? readXaiIdentity() : undefined;
+    write();
+    if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
+    if (id !== 'xai') return;
+    noteXaiAccountChange(previous, xaiLoginIdentity(value));
+  };
+  const noteXaiAccountChange = (previous: string | null | undefined, next: string | null) => {
+    const sameKnownAccount = previous !== undefined && previous !== null && previous !== '' && previous === next;
+    if (sameKnownAccount) return;
+    const otherAccount = previous === null || next === null || (previous !== undefined && previous !== '' && next !== '' && previous !== next);
+    xaiModelDiscovery.accountChanged({ clear: otherAccount });
+    mediaModelDiscovery.xaiAccountChanged({ clear: otherAccount });
   };
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
@@ -192,7 +218,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     changed: () => { if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: PI_GOOGLE_AI_ULTRA_PROVIDER }); },
   });
   let claudeOAuthCommitPending = false;
-  const nativeModelDiscovery = createHostNativeModelDiscovery({
+  const hostNativeModelDiscovery = createHostNativeModelDiscovery({
     profileDir: options.profileDir,
     codexHome: () => path.join(options.profileDir, 'codex-home'),
     codexCatalogVersion,
@@ -209,6 +235,74 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
     },
   });
+  const xaiModelDiscovery = createHostXaiModelDiscovery({
+    grok,
+    fetchImpl: hostOutbound.outboundFetch,
+    accountIds: () => getActiveCatalog().providers.map(provider => provider.id).filter(id => id !== 'xai' && isXaiSubscriptionProviderId(id)),
+    isCurrent,
+    isHeld: profileHeld,
+  });
+  const mediaModelDiscovery = createHostMediaModelDiscovery({
+    grok,
+    readImagesApiKey: () => {
+      try { return builtinStore.get('openai-images'); } catch {
+        log.warn('The saved images API key cannot be read; treating it as not configured');
+        return null;
+      }
+    },
+    fetchImpl: hostOutbound.outboundFetch,
+    isCurrent,
+    isHeld: profileHeld,
+  });
+  let mediaDiscoveryOwed = false;
+  let grokIdentitiesBeforeHold: Map<string, string | null | undefined> | undefined;
+  const readGrokIdentity = (id: string): string | null | undefined => {
+    if (id === 'xai') return readXaiIdentity();
+    try { return grok.hasGrokOAuthLogin(id) ? grok.grokAccountIdentity(id) : null; } catch { return undefined; }
+  };
+  const recordGrokIdentitiesBeforeHold = () => {
+    grokIdentitiesBeforeHold ??= new Map(['xai', ...xaiModelDiscovery.knownAccountIds()].map(id => [id, readGrokIdentity(id)]));
+  };
+  const resumeGrokAndMediaDiscovery = () => {
+    if (profileHeld()) { mediaDiscoveryOwed = true; recordGrokIdentitiesBeforeHold(); return; }
+    mediaDiscoveryOwed = false;
+    const before = grokIdentitiesBeforeHold;
+    grokIdentitiesBeforeHold = undefined;
+    for (const [id, was] of before ?? []) {
+      const now = readGrokIdentity(id);
+      if (was === undefined || now === undefined || (was !== null && was !== '' && was === now)) continue;
+      if (id !== 'xai') { xaiModelDiscovery.dropAccount(id); continue; }
+      xaiModelDiscovery.accountChanged({ clear: true });
+      mediaModelDiscovery.xaiAccountChanged({ clear: true });
+    }
+    void xaiModelDiscovery.resume().catch(() => undefined);
+    mediaModelDiscovery.resume();
+  };
+  const nativeModelDiscovery = {
+    ...hostNativeModelDiscovery,
+    resume: (...args: Parameters<typeof hostNativeModelDiscovery.resume>) => {
+      const result = hostNativeModelDiscovery.resume(...args);
+      try { resumeGrokAndMediaDiscovery(); } catch {
+        log.warn('Grok and image model refresh at start-up failed');
+      }
+      return result;
+    },
+    pauseForHold() {
+      hostNativeModelDiscovery.pauseForHold();
+      recordGrokIdentitiesBeforeHold();
+      xaiModelDiscovery.pauseForHold();
+      mediaModelDiscovery.pauseForHold();
+      mediaDiscoveryOwed = true;
+    },
+    async onProfileWritable() {
+      try { await hostNativeModelDiscovery.onProfileWritable(); } catch {
+        log.warn('Resuming the native model discovery after the hold failed');
+      }
+      if (mediaDiscoveryOwed) {
+        try { resumeGrokAndMediaDiscovery(); } catch { log.warn('Grok and image model refresh after the hold failed'); }
+      }
+    },
+  };
   const captureMigrationGuard = (): (() => void) => {
     const generationAtStart = holdGeneration();
     return () => {
@@ -367,7 +461,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     }
   };
   const api = {
-    piGoogleAiUltra, nativeModelDiscovery, onNativeOAuthCommitted,
+    piGoogleAiUltra, nativeModelDiscovery, xaiModelDiscovery, mediaModelDiscovery, onNativeOAuthCommitted,
     list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
@@ -386,10 +480,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           }
         },
         store(id, value, assertCommit) {
-          options.credentials.write(key(providerSecretStorageKey(id)), value, assertCommit);
+          changeBuiltinCredential(id, value, () => options.credentials.write(key(providerSecretStorageKey(id)), value, assertCommit));
         },
         remove(id, assertCommit) {
-          options.credentials.remove(key(providerSecretStorageKey(id)), assertCommit);
+          changeBuiltinCredential(id, null, () => options.credentials.remove(key(providerSecretStorageKey(id)), assertCommit));
         },
       };
     },
@@ -411,6 +505,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     async close() {
       closed = true;
       nativeModelDiscovery.close();
+      xaiModelDiscovery.close();
+      mediaModelDiscovery.close();
       await Promise.all([subscriptionAccounts.close(), cancelLogins()]);
     },
     remoteBridgeToken() {
@@ -439,6 +535,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       setActiveCatalog(result.catalog, result);
       await list();
       await nativeModelDiscovery.hydrateFromCache();
+      await xaiModelDiscovery.hydrateFromCache();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {
       const readOnly = () => viewOptions.readOnly === true || profileHeld();

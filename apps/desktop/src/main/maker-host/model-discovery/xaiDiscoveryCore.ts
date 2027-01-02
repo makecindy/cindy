@@ -1,0 +1,285 @@
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+
+import { parseXaiAccountModels, parseCachedXaiModels, type XaiDiscoveredModel } from './xai-models.js';
+
+import type { Logger } from '../../logger.js';
+import type {
+  XaiBridgeAuthFailure,
+  XaiBridgeAuthInvalidationResult,
+} from '../xai-bridge-auth-invalidation.js';
+import type { AuthoritativeAccountModelSnapshot } from './connection-source.js';
+import {
+  XAI_ACCOUNT_USER_URL,
+  XAI_ACCOUNT_MODELS_URL,
+  buildXaiCliProxyHeaders,
+} from './xaiHeaders.js';
+
+function stringField(record: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const HTTP_TIMEOUT_MS = 15_000;
+const MAX_ERROR_BODY_BYTES = 8 * 1024;
+let cacheMutationQueue: Promise<void> = Promise.resolve();
+let cacheTempSequence = 0;
+let refreshInflight: Promise<boolean> | null = null;
+let refreshInflightScope: string | number | null = null;
+let refreshInflightToken: string | null = null;
+
+export interface XaiModelDiscoveryDeps {
+  fetchImpl: typeof fetch;
+  getAccessToken(): Promise<string>;
+  peekAccessToken(): string | null;
+  hasLogin(): boolean;
+  getConnectionSource(): 'explicit-provider-oauth' | null;
+  getScopeKey(): string | number;
+  cacheFilePath(): string;
+  applySnapshot(models: readonly XaiDiscoveredModel[]): void;
+  invalidateAuth(failure: XaiBridgeAuthFailure): Promise<XaiBridgeAuthInvalidationResult>;
+  log: Pick<Logger, 'info' | 'warn'>;
+}
+
+interface XaiUserIdentity {
+  userId: string;
+  email?: string;
+}
+
+class XaiDiscoveryHttpError extends Error {
+  constructor(
+    readonly stage: 'user' | 'models',
+    readonly status: number,
+    readonly responseBody: string,
+  ) {
+    super(`xAI account model discovery ${stage} request failed (${status})`);
+  }
+}
+
+function enqueueCacheMutation(
+  task: () => Promise<void>,
+  deps: XaiModelDiscoveryDeps,
+): Promise<void> {
+  cacheMutationQueue = cacheMutationQueue.then(task).catch((error) => {
+    deps.log.warn('xAI models cache mutation failed', { error: String(error) });
+  });
+  return cacheMutationQueue;
+}
+
+function isCurrent(deps: XaiModelDiscoveryDeps, scopeKey: string | number, token: string): boolean {
+  return deps.getScopeKey() === scopeKey && deps.hasLogin() && deps.peekAccessToken() === token;
+}
+
+async function persistSnapshot(
+  deps: XaiModelDiscoveryDeps,
+  scopeKey: string | number,
+  token: string,
+  models: readonly XaiDiscoveredModel[],
+): Promise<void> {
+  const payload = JSON.stringify({ fetchedAt: new Date().toISOString(), models }, null, 2);
+  await enqueueCacheMutation(async () => {
+    if (!isCurrent(deps, scopeKey, token)) return;
+    const file = deps.cacheFilePath();
+    const temp = `${file}.${process.pid}.${(cacheTempSequence += 1)}.tmp`;
+    try {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await fsp.writeFile(temp, payload, 'utf-8');
+      if (!isCurrent(deps, scopeKey, token)) return;
+      await fsp.rename(temp, file);
+    } finally {
+      await fsp.rm(temp, { force: true }).catch(() => undefined);
+    }
+  }, deps);
+}
+
+export async function loadXaiModelsFromDiskCache(deps: XaiModelDiscoveryDeps): Promise<boolean> {
+  if (!deps.hasLogin() || deps.getConnectionSource() !== 'explicit-provider-oauth') return false;
+  const scopeKey = deps.getScopeKey();
+  const token = deps.peekAccessToken();
+  if (!token) return false;
+  try {
+    await cacheMutationQueue;
+    if (!isCurrent(deps, scopeKey, token)) return false;
+    const parsed = parseCachedXaiModels(JSON.parse(await fsp.readFile(deps.cacheFilePath(), 'utf-8')));
+    if (parsed === null || !isCurrent(deps, scopeKey, token)) return false;
+    deps.applySnapshot(parsed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readErrorBody(response: Response): Promise<string> {
+  const text = await response.text().catch(() => '');
+  return text.slice(0, MAX_ERROR_BODY_BYTES);
+}
+
+async function fetchJson(
+  deps: XaiModelDiscoveryDeps,
+  stage: 'user' | 'models',
+  url: string,
+  headers: Record<string, string>,
+): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await deps.fetchImpl(url, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    });
+  } catch {
+    throw new Error(`xAI account model discovery ${stage} request failed`);
+  }
+  if (!response.ok)
+    throw new XaiDiscoveryHttpError(stage, response.status, await readErrorBody(response));
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`xAI account model discovery ${stage} returned invalid JSON`);
+  }
+}
+
+function baseHeaders(accessToken: string): Record<string, string> {
+  return buildXaiCliProxyHeaders(accessToken);
+}
+
+function parseUserIdentity(payload: unknown): XaiUserIdentity {
+  if (!isRecord(payload))
+    throw new Error('xAI account model discovery returned an invalid user payload');
+  const userId = stringField(payload, 'userId');
+  if (!userId) throw new Error('xAI account model discovery user payload omitted userId');
+  const email = stringField(payload, 'email');
+  return { userId, ...(email ? { email } : {}) };
+}
+
+async function discoverOnce(
+  deps: XaiModelDiscoveryDeps,
+  scopeKey: string | number,
+  token: string,
+): Promise<XaiDiscoveredModel[] | null> {
+  const identity = parseUserIdentity(
+    await fetchJson(deps, 'user', XAI_ACCOUNT_USER_URL, baseHeaders(token)),
+  );
+  if (!isCurrent(deps, scopeKey, token)) return null;
+  const models = await fetchJson(deps, 'models', XAI_ACCOUNT_MODELS_URL, {
+    ...baseHeaders(token),
+    'x-userid': identity.userId,
+    ...(identity.email ? { 'x-email': identity.email } : {}),
+  });
+  if (!isCurrent(deps, scopeKey, token)) return null;
+  return parseXaiAccountModels(models);
+}
+
+async function runRefresh(
+  deps: XaiModelDiscoveryDeps,
+  onAccessTokenResolved?: (token: string) => void,
+): Promise<boolean> {
+  const connectionSource = deps.getConnectionSource();
+  if (connectionSource !== 'explicit-provider-oauth') return false;
+  const scopeKey = deps.getScopeKey();
+  let token: string;
+  try {
+    token = await deps.getAccessToken();
+  } catch (error) {
+    deps.log.warn('xAI account model discovery skipped: no usable access token', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+  onAccessTokenResolved?.(token);
+  if (!isCurrent(deps, scopeKey, token)) return false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const models = await discoverOnce(deps, scopeKey, token);
+      if (models === null || !isCurrent(deps, scopeKey, token)) return false;
+      const snapshot: AuthoritativeAccountModelSnapshot<XaiDiscoveredModel> = {
+        source: connectionSource,
+        authoritative: true,
+        models,
+      };
+      deps.applySnapshot(snapshot.models);
+      await persistSnapshot(deps, scopeKey, token, models);
+      deps.log.info('xAI account model discovery applied', { modelCount: models.length });
+      return true;
+    } catch (error) {
+      if (!(error instanceof XaiDiscoveryHttpError) || attempt > 0) {
+        deps.log.warn('xAI account model discovery failed; keeping current/LKG snapshot', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+      if (error.status !== 401 && error.status !== 403) return false;
+      const outcome = await deps.invalidateAuth({
+        status: error.status,
+        body: error.responseBody,
+        failedAccessToken: token,
+      });
+      if (outcome !== 'refreshed' && outcome !== 'superseded') return false;
+      if (deps.getScopeKey() !== scopeKey || !deps.hasLogin()) return false;
+      try {
+        token = await deps.getAccessToken();
+      } catch (tokenError) {
+        deps.log.warn('xAI account model discovery: token refresh after invalidate failed', {
+          error: tokenError instanceof Error ? tokenError.message : String(tokenError),
+        });
+        return false;
+      }
+      if (!isCurrent(deps, scopeKey, token)) return false;
+    }
+  }
+  return false;
+}
+
+export async function refreshXaiModelsFromHttp(deps: XaiModelDiscoveryDeps): Promise<boolean> {
+  const scopeKey = deps.getScopeKey();
+  const currentToken = deps.peekAccessToken();
+  if (
+    refreshInflight &&
+    currentToken &&
+    refreshInflightScope === scopeKey &&
+    refreshInflightToken === currentToken
+  ) {
+    return refreshInflight;
+  }
+  let flight!: Promise<boolean>;
+  flight = runRefresh(deps, (resolvedToken) => {
+    if (refreshInflight === flight) refreshInflightToken = resolvedToken;
+  }).finally(() => {
+    if (refreshInflight === flight) {
+      refreshInflight = null;
+      refreshInflightScope = null;
+      refreshInflightToken = null;
+    }
+  });
+  refreshInflight = flight;
+  refreshInflightScope = scopeKey;
+  refreshInflightToken = currentToken;
+  return flight;
+}
+
+export async function discardXaiModelsDiskCache(deps: XaiModelDiscoveryDeps): Promise<void> {
+  const scopeKey = deps.getScopeKey();
+  const file = deps.cacheFilePath();
+  await enqueueCacheMutation(async () => {
+    if (deps.getScopeKey() !== scopeKey) return;
+    await fsp.rm(file, { force: true });
+  }, deps);
+}
+
+export function waitForXaiDiscoveryIdleForTest(): Promise<void> {
+  return cacheMutationQueue;
+}
+
+export function resetXaiDiscoveryForTest(): void {
+  refreshInflight = null;
+  refreshInflightScope = null;
+  refreshInflightToken = null;
+  cacheMutationQueue = Promise.resolve();
+}

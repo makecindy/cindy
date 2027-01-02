@@ -635,8 +635,13 @@ export function batchOneSources(s: BatchSource, source: {
     nativeModelDiscovery?: Pick<import('../native-model-discovery.js').HostNativeModelDiscovery,
       'noteClaudeModels' | 'noteCodexModels' | 'discoverAnthropicScoped'>;
   } | undefined)?.nativeModelDiscovery;
-  const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
-    scope => (source.discovery?.[kind] ?? missing())(scope);
+  const xaiDiscovery = (source.config as {
+    xaiModelDiscovery?: Pick<import('../../agent/wave4/xaiModelDiscovery.js').HostXaiModelDiscovery, 'discoverScoped'>;
+  } | undefined)?.xaiModelDiscovery;
+  const mediaDiscovery = (source.config as {
+    mediaModelDiscovery?: Pick<import('../../agent/wave4/mediaModelDiscovery.js').HostMediaModelDiscovery,
+      'discoverXaiMediaScoped' | 'discoverOpenAiMediaScoped'>;
+  } | undefined)?.mediaModelDiscovery;
   const profilePorts = s.companionProfilePorts;
   const botUpdate: NonNullable<BatchOnePorts['records']>['botUpdate'] = profilePorts && {
     readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
@@ -776,9 +781,12 @@ export function batchOneSources(s: BatchSource, source: {
       discovery: {
         anthropic: scope => source.discovery?.anthropic ? source.discovery.anthropic(scope)
           : nativeDiscovery ? nativeDiscovery.discoverAnthropicScoped(scope) : missing(),
-        xai: discovery('xai'),
-        openaiMedia: discovery('openaiMedia'),
-        xaiMedia: discovery('xaiMedia'),
+        xai: scope => source.discovery?.xai ? source.discovery.xai(scope)
+          : xaiDiscovery ? xaiDiscovery.discoverScoped(scope) : missing(),
+        openaiMedia: scope => source.discovery?.openaiMedia ? source.discovery.openaiMedia(scope)
+          : mediaDiscovery ? mediaDiscovery.discoverOpenAiMediaScoped(scope) : missing(),
+        xaiMedia: scope => source.discovery?.xaiMedia ? source.discovery.xaiMedia(scope)
+          : mediaDiscovery ? mediaDiscovery.discoverXaiMediaScoped(scope) : missing(),
       },
       async catalog(scope) {
         const result = await loadCatalogWithSource({
