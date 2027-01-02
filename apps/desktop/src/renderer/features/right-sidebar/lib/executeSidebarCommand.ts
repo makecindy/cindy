@@ -30,8 +30,18 @@ export async function executeSidebarCommand(
     await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput);
     return;
   }
+  const host = command.type === 'open-turn-review' ? command.hostSessionId ?? command.sessionId : command.sessionId;
+  const selectionCurrent = captureSidebarSelection();
+  const canReveal = () => selectionCurrent() && (isTargetCurrent?.(host) ?? true);
+  const revealActive = (kind: 'review' | 'background-tasks' | 'mail-preview' | 'file-browser' | 'web-browser') => {
+    if (!canReveal()) return;
+    const bucket = getBucket(host);
+    const tab = bucket.tabs.find(item => item.id === bucket.activeTabId && item.kind === kind);
+    if (tab) requestRevealSessionTab(host, tab.id);
+  };
   if (command.type === 'open-mail-card') {
     await openMailCard(command.sessionId, command.callId);
+    revealActive('mail-preview');
     return;
   }
   if (command.type === 'open-media-preview') {
@@ -40,6 +50,7 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-mail-preview') {
     await openMailPreview(command.sessionId, command.url);
+    revealActive('mail-preview');
     return;
   }
   if (command.type === 'open-plugin-task') {
@@ -56,12 +67,13 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-web-browser') {
     if (command.pluginPreview) {
-      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, {
+      const result = await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, {
         forwarded: true,
         ...(command.pluginPreview.remoteCard ? { isCurrent: () => isTargetCurrent?.(command.sessionId) === true } : {}),
       });
+      if (result === 'opened') revealActive('web-browser');
     } else {
-      await openUrlInSidebarBrowser(command.sessionId, command.url);
+      if (await openUrlInSidebarBrowser(command.sessionId, command.url) === 'opened') revealActive('web-browser');
     }
     return;
   }
@@ -70,6 +82,7 @@ export async function executeSidebarCommand(
       await openExternalFileInSidebarFileBrowser(command.sessionId, command.absPath);
     } else if (command.targetKind === 'directory') {
       await openDirInSidebarFileBrowser(command.sessionId, command.relPath);
+      revealActive('file-browser');
     } else {
       await openFileInSidebarFileBrowser(command.sessionId, command.relPath);
     }
@@ -91,6 +104,7 @@ export async function executeSidebarCommand(
     await openBackgroundTasksTab(command.sessionId, {
       ...(command.focusTaskId ? { focusTaskId: command.focusTaskId } : {}),
     });
+    revealActive('background-tasks');
     return;
   }
   if (command.type === 'open-subagents-tab') {
@@ -111,10 +125,9 @@ export async function executeSidebarCommand(
       requestNonce: command.requestNonce,
       hostSessionId: command.hostSessionId ?? null,
     });
+    revealActive('review');
     return;
   }
-  const selectionCurrent = captureSidebarSelection();
-  const canReveal = () => selectionCurrent() && (isTargetCurrent?.(command.sessionId) ?? true);
   if (command.type === 'toggle-review-tab') {
     const context = attachedContext ?? await window.electronAPI.rightSidebarWindow.getContext();
     if (context?.sessionId !== command.sessionId || context.deviceLinkDeviceId === undefined) return;

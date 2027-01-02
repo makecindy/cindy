@@ -2,12 +2,20 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const bucket = vi.hoisted(() => vi.fn(() => ({
+  tabs: [{ id: 'review-1', kind: 'review' }],
+  activeTabId: 'review-1',
+})));
+
 vi.mock('../../globalTabs', () => ({
   captureSidebarSelection: vi.fn(() => () => true),
   getActiveGlobalTabId: vi.fn(() => null),
   requestRevealSessionTab: vi.fn(),
 }));
+vi.mock('../detachedSidebarRouting', () => ({ routeSidebarCommand: vi.fn(async () => 'attached') }));
+vi.mock('../sidebarCommands', () => ({ requestRightSidebarVisibility: vi.fn() }));
 vi.mock('../../store', () => ({
+  patchTabState: vi.fn(async () => undefined),
   ensureHydrated: vi.fn(async () => undefined),
   addOrFocusSingletonTab: vi.fn(async (_sessionId: string, kind: string) => ({
     id: `${kind}-1`,
@@ -15,10 +23,7 @@ vi.mock('../../store', () => ({
     state: null,
   })),
   closeTab: vi.fn(async () => undefined),
-  getBucket: vi.fn(() => ({
-    tabs: [{ id: 'review-1', kind: 'review' }],
-    activeTabId: 'review-1',
-  })),
+  getBucket: bucket,
 }));
 vi.mock('../openInSidebarBrowser', () => ({
   openPluginPreviewInSidebar: vi.fn(async () => 'opened'),
@@ -64,8 +69,37 @@ describe('executeSidebarCommand', () => {
   const getContext = vi.fn();
   beforeEach(() => {
     vi.clearAllMocks();
+    bucket.mockReset();
     getContext.mockResolvedValue({ available: true, sessionId: 's1', deviceLinkDeviceId: null });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { rightSidebarWindow: { getContext } } });
+  });
+
+  const review = {
+    type: 'open-turn-review' as const, sessionId: 'worker', hostSessionId: 'lead', changeSetIds: ['change'], requestNonce: 1,
+  };
+
+  it('reveals the change card review in the host session over its restored global page', async () => {
+    await executeSidebarCommand(review, undefined, id => id === 'lead');
+    expect(addOrFocusSingletonTab).toHaveBeenCalledWith('lead', 'review', null);
+    expect(requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith('lead', 'review-1');
+  });
+
+  it('reveals background tasks over the restored global page', async () => {
+    bucket.mockReturnValue({
+      tabs: [{ id: 'tasks', kind: 'background-tasks' }], activeTabId: 'tasks',
+    });
+    await executeSidebarCommand({ type: 'open-background-tasks-tab', sessionId: 's1' });
+    expect(requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith('s1', 'tasks');
+  });
+
+  it('does not reveal after the user changes selection or the host goes away', async () => {
+    let current = true;
+    vi.mocked(captureSidebarSelection).mockReturnValueOnce(() => current);
+    const pending = executeSidebarCommand(review);
+    current = false;
+    await pending;
+    await executeSidebarCommand(review, undefined, () => false);
+    expect(requestRevealSessionTab).not.toHaveBeenCalled();
   });
 
   it('opens the global named resource in the actual sidebar renderer', async () => {
