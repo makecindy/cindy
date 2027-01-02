@@ -24,7 +24,7 @@ function createFakeOAuthMcpServer() {
   let activeAccessTokens = new Set<string>(['desktop-access-1']);
   let expectedRefreshToken = 'desktop-refresh-1';
   let tokenCounter = 1;
-  let listMode: 'ok' | 'pagination' | 'invalid' | 'forbidden' | 'revoked' = 'ok';
+  let listMode: 'ok' | 'pagination' | 'invalid' | 'missing' | 'timeout' | 'unknown' | 'forbidden' | 'revoked' = 'ok';
   let rejectRefresh = false;
   let refreshGate: Promise<void> | null = null;
   let onTokenRequest: (() => void) | null = null;
@@ -148,6 +148,11 @@ function createFakeOAuthMcpServer() {
         return;
       }
       if (message.method === 'tools/list') {
+        if (listMode === 'missing' || listMode === 'timeout' || listMode === 'unknown') {
+          const code = { missing: -32601, timeout: -32001, unknown: -32080 }[listMode];
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code, message: 'private-message' } }));
+          return;
+        }
         if (listMode === 'forbidden' || listMode === 'revoked') {
           res.writeHead(listMode === 'forbidden' ? 403 : 401).end();
           return;
@@ -438,14 +443,16 @@ test('refresh failure marks needs_relogin, re-auth recovers end-to-end, and forg
   const recovered = JSON.parse(Buffer.from(fs.readFileSync(encPath, 'utf8'), 'base64').toString('utf8')) as { value: string };
   assert.match(JSON.parse(recovered.value).tokens.access_token, /^authorized-access-/);
 
-  for (const mode of ['pagination', 'invalid'] as const) {
+  for (const mode of ['pagination', 'invalid', 'missing', 'timeout'] as const) {
     fakeServer.setListMode(mode);
     assert.equal(await hostOAuth.authorizeMcp(config), 'tools_unavailable');
     assert.equal(hostOAuth.oauthState(config), 'connected');
     assert.equal(reloginEvents, 1);
   }
-  fakeServer.setListMode('forbidden');
-  await assert.rejects(hostOAuth.authorizeMcp(config), /MCP_OAUTH_FAILED/);
+  for (const mode of ['forbidden', 'unknown'] as const) {
+    fakeServer.setListMode(mode);
+    await assert.rejects(hostOAuth.authorizeMcp(config), /MCP_OAUTH_FAILED/);
+  }
   fakeServer.setListMode('revoked');
   fakeServer.setRejectRefresh(true);
   await assert.rejects(hostOAuth.authorizeMcp(config), /MCP_OAUTH_FAILED/);

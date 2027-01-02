@@ -7,6 +7,7 @@ import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validat
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
+  ErrorCode,
   McpError,
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
@@ -280,8 +281,12 @@ export class AppConnection {
     } catch (error) {
       signal?.throwIfAborted();
       oauth.assertCurrent?.();
-      if (this.closed || this.toolCheck.denied || error instanceof McpError ||
-          (error instanceof Error && error.name === 'AbortError') || !oauth.read()) throw error;
+      if (this.closed || this.toolCheck.denied || (error instanceof Error && error.name === 'AbortError')) throw error;
+      if (error instanceof McpError && ![
+        ErrorCode.RequestTimeout, ErrorCode.MethodNotFound, ErrorCode.InvalidParams,
+        ErrorCode.ParseError, ErrorCode.InternalError,
+      ].includes(error.code)) throw error;
+      if (!oauth.read()) throw error;
       return 'tools_unavailable';
     } finally {
       this.toolCheck = undefined;
