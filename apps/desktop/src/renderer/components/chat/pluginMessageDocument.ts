@@ -53,18 +53,6 @@ function readable(node: PhrasingContent): string {
   }
 }
 
-function headingSlugText(node: PhrasingContent): string {
-  switch (node.type) {
-    case 'text':
-    case 'inlineCode':
-    case 'inlineMath': return node.value;
-    case 'image':
-    case 'imageReference':
-    case 'break': return '';
-    default: return 'children' in node ? node.children.map(headingSlugText).join('') : '';
-  }
-}
-
 function tableCellCopyText(node: PhrasingContent): string {
   return 'children' in node ? node.children.map(tableCellCopyText).join('') : readable(node);
 }
@@ -139,16 +127,20 @@ function insertInline(block: InlineBlock, id: string, positions: ReadonlySet<Pos
 const ORIGINAL_HEADING = 'data-cindy-original-heading';
 const runRehypeSlug = (rehypeSlug as unknown as () => (tree: HastRoot) => void);
 
+const isOriginalHeadingContent = (node: ElementContent) =>
+  node.type === 'element' && node.properties[ORIGINAL_HEADING] !== undefined;
+
 export const rehypeSlugWithOriginalHeadings: Plugin<[], HastRoot> = () => {
   const slug = runRehypeSlug();
   return tree => {
     const replaced: Array<[Element, ElementContent[]]> = [];
     const mark = (node: HastRoot | HastRootContent | ElementContent) => {
-      if (node.type === 'element' && node.properties[ORIGINAL_HEADING] !== undefined) {
-        replaced.push([node, node.children]);
-        node.children = [{ type: 'text', value: String(node.properties[ORIGINAL_HEADING]) }];
-        delete node.properties[ORIGINAL_HEADING];
-      } else if ('children' in node) node.children.forEach(mark);
+      if (!('children' in node)) return;
+      const original = node.type === 'element' ? node.children.find(isOriginalHeadingContent) : undefined;
+      if (node.type === 'element' && original?.type === 'element') {
+        replaced.push([node, node.children.filter(child => child !== original)]);
+        node.children = original.children;
+      } else node.children.forEach(mark);
     };
     mark(tree);
     slug(tree);
@@ -166,11 +158,10 @@ export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, 
           node.data ??= {};
           node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(tableCellCopyText).join('') };
         }
-        if (node.type === 'heading') {
-          node.data ??= {};
-          node.data.hProperties = { ...node.data.hProperties, [ORIGINAL_HEADING]: node.children.map(headingSlugText).join('') };
-        }
-        node.children = [slot(id, 'replace')];
+        node.children = node.type === 'heading'
+          ? [{ type: 'emphasis', children: node.children, data: { hName: 'span', hProperties: { [ORIGINAL_HEADING]: 'true' } } },
+            slot(id, 'replace')]
+          : [slot(id, 'replace')];
       } else insertInline(node, id, positions);
       if (positions.has('before')) node.children.unshift(slot(id, 'before'));
       if (positions.has('after')) node.children.push(slot(id, 'after'));

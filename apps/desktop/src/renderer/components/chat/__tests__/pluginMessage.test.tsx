@@ -135,12 +135,16 @@ it('rejects unclicked replacements, lets Cindy restore the reply and ignores lat
 });
 
 it('keeps the original heading anchors when a transform replaces heading text', async () => {
-  const content = '# Release notes\n\nBody\n\n## Release notes\n\n### `code` title\n\nMore';
+  const content = '# Release notes\n\nBody\n\n## Release notes\n\n### `code` title\n\nMore\n\n' +
+    '#### Cited[^1] topic\n\n##### Look ![pic][nope] and [link][nope] here\n\n###### Release notes\n\n[^1]: Footnote.';
   const surface = new PluginMessageSurface('s', 'm', content, () => readMessageBlocks(content, true), true);
   const { container } = mounted(surface, content);
-  const ids = () => Array.from(container.querySelectorAll('h1, h2, h3'), heading => heading.id);
+  const ids = () => Array.from(container.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+    .filter(heading => !heading.closest('[data-footnotes]')).map(heading => heading.id);
   const original = ids();
-  expect(original).toEqual(['release-notes', 'release-notes-1', 'code-title']);
+  expect(original).toHaveLength(6);
+  expect(original.slice(0, 3)).toEqual(['release-notes', 'release-notes-1', 'code-title']);
+  expect(original[5]).toBe('release-notes-2');
   const action = entry('transform');
   const { version, blocks } = await surface.prepare(action);
   const headings = blocks.filter(block => block.kind === 'heading');
@@ -148,7 +152,7 @@ it('keeps the original heading anchors when a transform replaces heading text', 
     version,
     items: headings.map(({ id }) => ({ block: id, position: 'replace' as const, text: 'Changed' })),
   }, new AbortController().signal));
-  expect(screen.getAllByText('Changed')).toHaveLength(3);
+  expect(screen.getAllByText('Changed')).toHaveLength(6);
   expect(container.querySelector('[data-cindy-original-heading]')).toBeNull();
   expect(ids()).toEqual(original);
 });
