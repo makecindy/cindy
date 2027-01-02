@@ -6550,7 +6550,7 @@ const startupGate = runSingleInstanceStartupGate({
     app.quit();
   },
   onLockAcquired: () => {
-    windowsHandoff?.start();
+    const activationListening = windowsHandoff?.start();
     app.once('will-quit', () => windowsHandoff?.close());
     enrollDesktopOutboxRootOnLockAcquired({
       profileDir: realUserDataDirForLock,
@@ -6565,7 +6565,7 @@ const startupGate = runSingleInstanceStartupGate({
         });
       },
     });
-    finishCindyVersionStartup();
+    finishCindyVersionStartup(activationListening);
     app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
       const launchAction = resolveDesktopLaunchAction(argv, workingDirectory);
       if (launchAction?.type === 'deep-link') {

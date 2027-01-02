@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { matchDeepLinkPrefix } from '../../shared/deepLinkSchemes';
-import { createWindowsDeepLinkHandoff, deepLinkRequestData } from '../windowsDeepLinkHandoff';
+import { DEEP_LINK_URL_PREFIX, matchDeepLinkPrefix } from '../../shared/deepLinkSchemes';
+import { createWindowsDeepLinkHandoff, deepLinkRequestData, forwardWindowsLaunchActivation } from '../windowsDeepLinkHandoff';
 
 function setup(elevated = true, lockScopeDir = 'C:\\fixture\\profile') {
   let receive: (message: string) => void = () => { throw new Error('listener not started'); };
@@ -24,6 +24,56 @@ function setup(elevated = true, lockScopeDir = 'C:\\fixture\\profile') {
 }
 
 afterEach(() => vi.useRealTimers());
+
+function setupLaunch(argv: readonly string[] = ['Cindy.exe']) {
+  const lockScopeDir = 'C:\\fixture\\profile';
+  const sender = setup(false, lockScopeDir);
+  const loadNative = vi.fn(() => sender.native);
+  const onFailure = vi.fn();
+  const forward = () => forwardWindowsLaunchActivation({
+    argv, lockScopeDir, deepLinkPrefix: DEEP_LINK_URL_PREFIX, loadNative, onFailure,
+  });
+  return { ...sender, loadNative, onFailure, forward };
+}
+
+describe('Windows taskbar relaunch handoff', () => {
+  it('hands an argument-free launch to the existing instance as a focus-only intent', () => {
+    const receiver = setup();
+    const sender = setupLaunch();
+    sender.native.sendDeepLink.mockImplementation((scope, message) => {
+      if (scope !== receiver.native.startDeepLinkServer.mock.calls[0][0]) return false;
+      receiver.receive(message);
+      return true;
+    });
+    expect(sender.forward()).toBe(true);
+    expect(receiver.dispatch).toHaveBeenCalledExactlyOnceWith('cindy://focus', 'windows-handoff');
+  });
+
+  it.each([
+    ['cindy://focus/oauth'],
+    ['--open-folder', 'C:\\fixture'],
+    ['C:\\fixture\\file.cindy'],
+    ['--restore-original'],
+  ])('leaves launches with %s to the existing startup path', (...args) => {
+    const sender = setupLaunch(['Cindy.exe', ...args]);
+    expect(sender.forward()).toBe(false);
+    expect(sender.loadNative).not.toHaveBeenCalled();
+  });
+
+  it('continues normal startup when the pipe does not acknowledge the launch', () => {
+    const sender = setupLaunch();
+    sender.native.sendDeepLink.mockReturnValue(false);
+    expect(sender.forward()).toBe(false);
+    expect(sender.onFailure).not.toHaveBeenCalled();
+  });
+
+  it('leaves elevated launches on Electron single-instance arbitration', () => {
+    const sender = setupLaunch();
+    sender.native.isProcessElevated.mockReturnValue(true);
+    expect(sender.forward()).toBe(false);
+    expect(sender.native.sendDeepLink).not.toHaveBeenCalled();
+  });
+});
 
 describe('Windows elevated-instance deep-link handoff', () => {
   it.each(['electron-first', 'pipe-first'])('handles one launch once with %s arrival order, while allowing a fresh click', (order) => {

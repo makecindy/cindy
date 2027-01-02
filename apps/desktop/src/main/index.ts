@@ -71,7 +71,20 @@ import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { collectPreReadyGpuPolicyDirs, configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
-import { bufferCindyVersionOpenEvents, prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
+import {
+  bufferCindyVersionOpenEvents,
+  prepareCindyVersionStartup,
+  dispatchCindyVersionStartup,
+  resolveWindowsPersonalActivationProfile,
+} from './cindy-make/versionStartup.js';
+import { getCindyVersionLockScope } from './cindy-make/versionRuntimeIdentity.js';
+import { DEEP_LINK_URL_PREFIX } from '../shared/deepLinkSchemes.js';
+import {
+  forwardWindowsLaunchActivation,
+  WINDOWS_PERSONAL_ACTIVATION_ACK,
+  WINDOWS_PERSONAL_ACTIVATION_FLAG,
+} from './windowsDeepLinkHandoff.js';
+import { loadPackagedWindowsShellNative } from './windowsTaskbarNative.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
 import { installPathWatchHost } from './path-watch-host/index.js';
@@ -96,6 +109,15 @@ import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.j
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
 } else {
+  if (
+    process.platform === 'win32'
+    && app.isPackaged
+    && process.argv.length === 2
+    && process.argv[1] === WINDOWS_PERSONAL_ACTIVATION_FLAG
+  ) {
+    const profile = resolveWindowsPersonalActivationProfile();
+    exit(profile && forwardTaskbarActivation(profile) ? WINDOWS_PERSONAL_ACTIVATION_ACK : 1);
+  }
   void launchDesktop(protocol, startDesktop).catch((err) => {
     if (isStartupAborted(err)) return;
     stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
@@ -103,10 +125,21 @@ if (isPackagedNativeAbiSmoke()) {
   });
 }
 
+function forwardTaskbarActivation(lockScopeDir: string): boolean {
+  return forwardWindowsLaunchActivation({
+    argv: [process.execPath],
+    lockScopeDir,
+    deepLinkPrefix: DEEP_LINK_URL_PREFIX,
+    loadNative: loadPackagedWindowsShellNative,
+    onFailure: () => createLogger('deepLink:handoff').warn('Windows launch activation handoff failed'),
+  });
+}
+
 async function startDesktop(): Promise<void> {
   const abort = (code: number): never => abortStartup(value => app.exit(value), code);
   const preReadyRelaunch = takePreReadyRelaunchFlags(process.argv);
   const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
+  const windowsTaskbarLaunch = process.platform === 'win32' && app.isPackaged && process.argv.length === 1;
   bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
   const instanceConfig = initializeInstanceConfig();
@@ -828,8 +861,24 @@ async function startDesktop(): Promise<void> {
   });
 
   async function dispatch(): Promise<void> {
-    if (await dispatchCindyVersionStartup()) return;
+    const forwardPersonalActivation = windowsTaskbarLaunch
+      ? (resolveExecutable: () => string, activePid: number) => {
+          const native = loadPackagedWindowsShellNative();
+          return native?.launchPersonalTaskbarActivation && !native.isProcessElevated()
+            ? native.launchPersonalTaskbarActivation(resolveExecutable(), activePid)
+            : false;
+        }
+      : undefined;
+    if (await dispatchCindyVersionStartup(forwardPersonalActivation)) return;
     const registrationDir = authenticatedClientSingleton(desktopDevInstanceOptions.userDataDir, process.env);
+    if (
+      windowsTaskbarLaunch
+      && getCindyVersionLockScope() !== 'dev'
+      && forwardTaskbarActivation(registrationDir ?? desktopDevInstanceOptions.userDataDir)
+    ) {
+      app.exit(0);
+      return;
+    }
     const cleanupDevInstance = await beginDesktopDevInstance({
       ...desktopDevInstanceOptions, userDataDir: registrationDir ?? desktopDevInstanceOptions.userDataDir,
     });
