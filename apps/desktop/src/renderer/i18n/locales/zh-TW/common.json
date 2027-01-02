@@ -27074,6 +27074,7 @@
       "computerCount_other": "{{count}} 台電腦",
       "addMember": "新增成員",
       "addToComputer": "新增成員到 {{name}}",
+      "remoteLeadWorkerOnly": "主任務在另一台電腦上執行時，只能新增 Worker，暫時無法選擇既有夥伴。",
       "removeMember": "移除 {{name}}",
       "removeComputer": "移除電腦 {{name}}",
       "anotherComputer": "使用另一台電腦",

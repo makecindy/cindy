@@ -27074,6 +27074,7 @@
       "computerCount_other": "コンピューター {{count}} 台",
       "addMember": "メンバーを追加",
       "addToComputer": "{{name}} にメンバーを追加",
+      "remoteLeadWorkerOnly": "リードタスクが別のコンピューターで実行される場合は、Worker のみ追加できます。ここでは既存のバディを選べません。",
       "removeMember": "{{name}} を削除",
       "removeComputer": "コンピューター {{name}} を削除",
       "anotherComputer": "別のコンピューターを使う",

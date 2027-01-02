@@ -131,6 +131,7 @@ export interface WorkerTeamViewProps {
   roles: readonly string[];
   removeRole?: (role: string) => Promise<void>;
   companions: readonly SelectableCompanion[];
+  addMemberHint?: string;
   limits: WorkerTeamLimits | null;
   onOpenLimitSettings?: (runningRunId?: string) => void;
   restoreMember: (seed: WorkerTeamMemberSeed) => WorkerDraftValues;
@@ -212,7 +213,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
+  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, addMemberHint, limits, onOpenLimitSettings,
   restoreMember, changeRole, validateMember, memberWarning, memberNeedsGoal, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
@@ -1226,7 +1227,10 @@ export function WorkerTeamView({
     const add = !progress && <TeamAddMember
       name={name}
       portalContainer={dialogContent}
-      description={device ? <DeviceStatus status={status} /> : subtitle}
+      description={<>
+        {device ? <DeviceStatus status={status} /> : subtitle}
+        {addMemberHint && <p className="mt-1">{addMemberHint}</p>}
+      </>}
       label={device && !residents.length ? t('orca.teamView.addToComputer', { name }) : t('orca.teamView.addMember')}
       refreshing={deviceId !== null && loadingDevices}
       open={canAddHere && addDeviceId === deviceId}

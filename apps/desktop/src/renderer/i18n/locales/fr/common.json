@@ -27598,6 +27598,7 @@
       "computerCount_other": "{{count}} ordinateurs",
       "addMember": "Ajouter un membre",
       "addToComputer": "Ajouter un membre sur {{name}}",
+      "remoteLeadWorkerOnly": "Si la tâche principale s’exécute sur un autre ordinateur, vous pouvez uniquement ajouter des Workers. Les Buddies existants ne sont pas disponibles ici.",
       "removeMember": "Retirer {{name}}",
       "removeComputer": "Retirer l’ordinateur {{name}}",
       "anotherComputer": "Utiliser un autre ordinateur",

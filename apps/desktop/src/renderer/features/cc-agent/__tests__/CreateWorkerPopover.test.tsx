@@ -2634,6 +2634,13 @@ describe('CreateWorkerPopover', () => {
     expect(send.disabled).toBe(supported !== true);
     expect(screen.getAllByText('orca.teamView.favorites.unavailable').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.saveNew' })).toBeNull();
+    if (supported) {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.addMember' }));
+      const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+      expect(picker.getByText('orca.teamView.remoteLeadWorkerOnly')).toBeTruthy();
+      expect(picker.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+      fireEvent.click(picker.getByRole('button', { name: 'orca.teamView.closeAddMember' }));
+    }
     fireEvent.click(send);
     if (supported) {
       expect(submit).toHaveBeenCalledExactlyOnceWith([
@@ -11879,6 +11886,7 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     await user.click(canvas.getByRole('button', { name: /^Win Studio / }));
     const winDevice = within(await screen.findByRole('dialog', { name: 'orca.teamView.addToComputer' }));
     expect(winDevice.queryByRole('radio', { name: /旧机搭子/ })).toBeNull();
+    expect(winDevice.queryByText('orca.teamView.remoteLeadWorkerOnly')).toBeNull();
     await user.click(winDevice.getByRole('radio', { name: /Win 测试搭子/ }));
     expect(winDevice.getByText('负责 Windows 测试')).toBeTruthy();
     expect(winDevice.getByText(/orca.createWorker.remoteCompanionHint/)).toBeTruthy();

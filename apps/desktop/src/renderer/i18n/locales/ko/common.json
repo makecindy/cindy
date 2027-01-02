@@ -27074,6 +27074,7 @@
       "computerCount_other": "컴퓨터 {{count}}대",
       "addMember": "구성원 추가",
       "addToComputer": "{{name}}에 구성원 추가",
+      "remoteLeadWorkerOnly": "리드 작업이 다른 컴퓨터에서 실행될 때는 Worker만 추가할 수 있어요. 여기서는 기존 버디를 선택할 수 없어요.",
       "removeMember": "{{name}} 제거",
       "removeComputer": "컴퓨터 {{name}} 제거",
       "anotherComputer": "다른 컴퓨터 사용",

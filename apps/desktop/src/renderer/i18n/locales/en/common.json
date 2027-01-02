@@ -27258,6 +27258,7 @@
       "computerCount_other": "{{count}} computers",
       "addMember": "Add member",
       "addToComputer": "Add a member to {{name}}",
+      "remoteLeadWorkerOnly": "When the lead task runs on another computer, you can add Workers only. Existing Buddies are unavailable here.",
       "removeMember": "Remove {{name}}",
       "removeComputer": "Remove computer {{name}}",
       "anotherComputer": "Use another computer",
