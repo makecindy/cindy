@@ -48,6 +48,7 @@ import {
   readCustomMcpToken,
   readCustomMcpTokenCommitted,
   releaseCommittedCustomMcpTokenOverrides,
+  resolvePendingCustomMcpTokens,
   captureCustomMcpTokenMutation,
   botEnvironmentSecretIo,
   readCustomProviderHeadersForMutation,
@@ -77,6 +78,7 @@ import {
   PROVIDER_SECRET_IDS,
   REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY,
 } from '../../../shared/providerSecrets';
+import { customMcpConnectionBinding } from '../../../shared/customMcp';
 
 function createMemoryIo(): SecretStorageIo & { store: Map<string, string> } {
   const store = new Map<string, string>();
@@ -741,7 +743,7 @@ describe('custom MCP token replacement', () => {
     },
   );
 
-  it('publishes a replacement token only after provider refresh and removes tokens immediately', () => {
+  it('publishes a staged replacement token only after commit and provider refresh', () => {
     const previousSession = { ...sessionState };
     const previousElectron = { ...electronState };
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-generation-'));
@@ -769,6 +771,44 @@ describe('custom MCP token replacement', () => {
       expect(readCustomMcpToken('test-mcp')).toBe(null);
       removeTx.rollback();
       expect(readCustomMcpToken('test-mcp')).toBe('new-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      const commitRemoveTx = mutation.remove()!;
+      commitRemoveTx.commit();
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe(null);
+      expect(fs.existsSync(target)).toBe(false);
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves a staged token on startup only when the persisted connection binding matches', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-pending-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const oldConfig = { id: 'test-mcp', transport: 'http' as const, url: 'https://old.example', headers: {} };
+      const newConfig = { ...oldConfig, url: 'https://new.example' };
+      const binding = customMcpConnectionBinding(newConfig);
+      const mutation = captureCustomMcpTokenMutation('test-mcp', binding)!;
+      mutation.write('crash-token');
+      resolvePendingCustomMcpTokens([oldConfig]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('old-token').toString('base64'));
+
+      mutation.write('crash-token');
+      resolvePendingCustomMcpTokens([newConfig]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('crash-token').toString('base64'));
     } finally {
       encryptSpy.mockRestore(); decryptSpy.mockRestore();
       Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
@@ -853,7 +893,7 @@ describe('custom MCP token replacement', () => {
       const mutation = captureCustomMcpTokenMutation('test-mcp')!;
       const transaction = mutation.remove()!;
       expect(readCustomMcpToken('test-mcp')).toBe(null);
-      expect(fs.existsSync(target)).toBe(false);
+      expect(fs.readFileSync(target, 'utf8')).toBe('old-A-ciphertext');
       sessionState.dataOwnerId = 'owner-b';
       transaction.rollback();
       expect(fs.readFileSync(target, 'utf8')).toBe('old-A-ciphertext');

@@ -47,6 +47,7 @@ import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import { customMcpSecretStorageKey } from '../../desktop/src/shared/providerSecrets.ts';
+import { customMcpConnectionBinding } from '../../desktop/src/shared/customMcp.ts';
 import { removeCustomMcpToken, writeCustomMcpToken } from './plugins/customMcpTokenMutation.ts';
 import { listInstalledPlugins } from './plugins.mjs';
 import { Session } from '../../../packages/maker-core/src/session.ts';
@@ -524,6 +525,7 @@ test('Host gateway token overrides keep retry baselines and release committed re
     createPluginAppRegistry: () => ({ setPluginPageToolRunner() {} }),
     dataOwnerStorageKey: value => value,
     customMcpSecretStorageKey,
+    customMcpConnectionBinding,
     writeCustomMcpToken,
     removeCustomMcpToken,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
@@ -578,29 +580,45 @@ test('Host gateway token overrides keep retry baselines and release committed re
   assert.equal(registryOptions.onProvidersRefreshed instanceof Function, true);
 
   await seed('remove', 'old-token');
+  const liveRemoveKey = [...files.keys()].find(key => key.endsWith(customMcpSecretStorageKey('remove')));
   const removal = removeToken('remove');
   assert.ok(removal);
   removal.commit();
-  files.set(keys.at(-1), 'recreated-token');
+  assert.equal(files.get(liveRemoveKey), undefined);
+  files.set(liveRemoveKey, 'recreated-token');
   await refreshProviders();
   assert.equal(readToken('remove'), 'recreated-token');
 
   await seed('restore', 'old-token');
+  const liveRestoreKey = [...files.keys()].find(key => key.endsWith(customMcpSecretStorageKey('restore')));
   const third = writeToken('restore', 'tok3');
   assert.ok(third);
   failRestore = true;
   third.rollback();
   failRestore = false;
   assert.equal(readToken('restore'), 'old-token');
-  assert.equal(files.get(keys.at(-1)), 'tok3');
+  assert.equal(files.get(liveRestoreKey), 'old-token');
 
   await seed('partial', 'old-token');
   failCredentialWrite = true;
-  failRestore = true;
-  assert.throws(() => writeToken('partial', 'new-token'), /MCP_TOKEN_RESTORE_FAILED/);
-  assert.equal(readToken('partial'), 'old-token');
+  assert.equal(writeToken('partial', 'new-token'), null);
   failCredentialWrite = false;
-  failRestore = false;
+  assert.equal(readToken('partial'), 'old-token');
+
+  const oldConfig = { id: 'crash', name: 'Crash', transport: 'http', url: 'https://old.example/mcp', headers: {} };
+  const newConfig = { ...oldConfig, url: 'https://new.example/mcp' };
+  const liveCrashKey = `owner_owner_${customMcpSecretStorageKey('crash')}`;
+  const staged = writeToken('crash', 'crash-token', customMcpConnectionBinding(newConfig));
+  assert.ok(staged);
+  assert.equal(files.get(liveCrashKey), undefined);
+  registryOptions.resolvePendingMcpTokens([oldConfig]);
+  assert.equal(files.get(liveCrashKey), undefined);
+  assert.equal(files.has(`${liveCrashKey}_pending`), false);
+  const stagedAgain = writeToken('crash', 'crash-token', customMcpConnectionBinding(newConfig));
+  assert.ok(stagedAgain);
+  registryOptions.resolvePendingMcpTokens([newConfig]);
+  assert.equal(files.get(liveCrashKey), 'crash-token');
+  assert.equal(files.has(`${liveCrashKey}_pending`), false);
 });
 
 test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {

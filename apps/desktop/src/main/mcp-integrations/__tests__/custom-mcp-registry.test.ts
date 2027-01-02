@@ -37,6 +37,7 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => null,
   readCustomMcpTokenCommitted: () => null,
   releaseCommittedCustomMcpTokenOverrides: () => {},
+  resolvePendingCustomMcpTokens: () => {},
   customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
 }));
 

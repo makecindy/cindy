@@ -5,7 +5,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isCloudManagementInvocation } from '../host-settings/managementCalls.js';
 import { ALL_MAKER_ENGINE_KINDS, type MakerAgentKindWire } from '../../shared/agentKindConversion.js';
-import type { CustomMcpListContext, CustomMcpOAuthState } from '../../shared/customMcp.js';
+import { customMcpConnectionBinding, type CustomMcpListContext, type CustomMcpOAuthState } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
 import { BOT_MODEL_CHAIN_INPUT_MAX, normalizeBotModelRoute, type BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProfileRuntimeDeps } from './botProfileRuntime.js';
@@ -38,7 +38,7 @@ export interface McpHandlerDeps {
   invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
   storeMcpToken?(mcpId: string, token: string): boolean;
-  captureMcpTokenMutation?(mcpId: string): { write(token: string): { commit(): void; release(): void; rollback(): void } | null; remove(): { commit(): void; release(): void; rollback(): void } | null } | null;
+  captureMcpTokenMutation?(mcpId: string, binding: string): { write(token: string): { commit(): void; release(): void; rollback(): void } | null; remove(): { commit(): void; release(): void; rollback(): void } | null } | null;
   captureOwnerCurrent?(): () => boolean;
 }
 
@@ -248,7 +248,9 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const ownerCurrent = deps.captureOwnerCurrent?.() ?? (() => true);
     return withMcpUpdateLock(config.id, async () => {
       if (!ownerCurrent()) throwIpcError('PRECONDITION_FAILED', 'MCP owner changed');
-      const tokenMutation = changesToken ? deps.captureMcpTokenMutation?.(config.id) ?? null : null;
+      const tokenMutation = changesToken
+        ? deps.captureMcpTokenMutation?.(config.id, customMcpConnectionBinding(config)) ?? null
+        : null;
       if (changesToken && !tokenMutation) {
         throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
       }

@@ -23,6 +23,14 @@ export interface CustomMcpConfig {
   headersUnreadable?: boolean;
 }
 
+export function customMcpConnectionBinding(config: Pick<CustomMcpConfig, 'transport' | 'url' | 'headers' | 'stdio'>): string {
+  const headers = Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const stdio = config.stdio
+    ? [config.stdio.command, config.stdio.args, Object.entries(config.stdio.env ?? {}).sort(([a], [b]) => a.localeCompare(b))]
+    : null;
+  return JSON.stringify([config.transport, config.url, headers, stdio]);
+}
+
 export interface CustomMcpListContext {
   agentKind: EngineKind;
   botSessionId?: string;

@@ -50,6 +50,7 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => null,
   readCustomMcpTokenCommitted: () => null,
   releaseCommittedCustomMcpTokenOverrides: () => {},
+  resolvePendingCustomMcpTokens: () => {},
   customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
 }));
 
@@ -630,7 +631,7 @@ describe('MCP token update ownership', () => {
     await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
     order.length = 0;
     await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Renamed' }, { clearToken: true });
-    expect(deps.captureMcpTokenMutation).toHaveBeenCalledWith(validConfig.id);
+    expect(deps.captureMcpTokenMutation).toHaveBeenCalledWith(validConfig.id, expect.any(String));
     expect(order).toEqual(['remove', 'refresh']);
     order.length = 0;
     await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Again' }, { token: ' new-token ' });

@@ -22,6 +22,7 @@ export function createCustomMcpRegistry(ports: {
   listCustomMcpServers: ReturnType<typeof import('../maker-host/custom-mcp-store.js').createCustomMcpStore>['listCustomMcpServers'];
   oauth?(config: CustomMcpConfig): McpOAuth | undefined;
   readCustomMcpToken(id: string): string | null;
+  resolvePendingMcpTokens?(configs: readonly CustomMcpConfig[]): void;
   createAppServerProxy: ReturnType<typeof import('../mcp-apps/serverProxy.js').createAppServerProxyFactory>;
   onProvidersRefreshed?(): void;
 } & Pick<ReturnType<typeof import('../mcp-apps/runtimeCore.js').createMcpAppsRuntime>, 'registerAppServer' | 'resetAppServers' | 'clearAppServerConfigs'>) {
@@ -119,6 +120,7 @@ async function refreshProviders(
   try {
     const configs = await listCustomMcpServers();
     if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
+    ports.resolvePendingMcpTokens?.(configs.filter(config => !config.headersUnreadable && !config.readError));
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       if (config.headersUnreadable || config.readError === 'stdio-unreadable') {

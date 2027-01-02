@@ -8,17 +8,18 @@ import {
   normalizeBotModelRoute,
   type BotModelRoute,
 } from '../../../desktop/src/shared/botModelChain.js';
-import type {
-  CustomMcpConfig,
-  CustomMcpInitializeIssue,
-  CustomMcpListContext,
-  CustomMcpListEntry,
-  CustomMcpListResult,
-  CustomMcpOAuthState,
-  McpDuplicateChoice,
-  McpDuplicateConnection,
-  McpDuplicateReport,
-  McpTransport,
+import {
+  customMcpConnectionBinding,
+  type CustomMcpConfig,
+  type CustomMcpInitializeIssue,
+  type CustomMcpListContext,
+  type CustomMcpListEntry,
+  type CustomMcpListResult,
+  type CustomMcpOAuthState,
+  type McpDuplicateChoice,
+  type McpDuplicateConnection,
+  type McpDuplicateReport,
+  type McpTransport,
 } from '../../../desktop/src/shared/customMcp.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../desktop/src/shared/pluginEngines.js';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -55,8 +56,8 @@ export interface HostCustomMcpIpcPort {
   ): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
-  writeCustomMcpToken?(id: string, token: string): { commit(): void; release(): void; rollback(): void } | null;
-  removeCustomMcpToken?(id: string): { commit(): void; release(): void; rollback(): void } | null;
+  writeCustomMcpToken?(id: string, token: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
+  removeCustomMcpToken?(id: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
@@ -577,6 +578,7 @@ export function makerMcpIpcBindings(
       throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
     }
     const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
+    const binding = customMcpConnectionBinding(config);
     return withUpdateLock(config.id, async () => {
       if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
       const tokenState: { result: { commit(): void; release(): void; rollback(): void } | null } = { result: null };
@@ -587,11 +589,11 @@ export function makerMcpIpcBindings(
           if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
           const token = tokenUpdate?.token?.trim();
           if (token) {
-            const result = customMcp.writeCustomMcpToken?.(config.id, token) ?? null;
+            const result = customMcp.writeCustomMcpToken?.(config.id, token, binding) ?? null;
             if (!result) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
             tokenState.result = result;
           } else if (tokenUpdate?.clearToken) {
-            const result = customMcp.removeCustomMcpToken?.(config.id) ?? null;
+            const result = customMcp.removeCustomMcpToken?.(config.id, binding) ?? null;
             if (!result) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
             tokenState.result = result;
           }
