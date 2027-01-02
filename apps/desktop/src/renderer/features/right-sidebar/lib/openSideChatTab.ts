@@ -36,7 +36,17 @@ import type { NavigateFunction } from 'react-router-dom';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
-import { getActiveGlobalTabId, getActiveSidebarSessionId, isSidebarSessionActive, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import {
+  clearGlobalSelectionForSession,
+  getActiveGlobalTabId,
+  getActiveSidebarSessionId,
+  isGlobalSelectionUnscoped,
+  isSidebarSessionActive,
+  readGlobalSelectionForSession,
+  requestRevealSessionTab,
+  restoreGlobalSelectionForSession,
+  setActiveGlobalTabId,
+} from '../globalTabs';
 import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
@@ -484,12 +494,14 @@ export async function openSideChatTab(
     setGroupActiveTabId(previousGroupActive.groupId, sessionId, previousGroupActive.tabId);
     if (
       clearedGlobalTabId &&
-      isSidebarSessionActive(sessionId) &&
-      getActiveGlobalTabId() === null &&
       getTabGroup(clearedGlobalTabId) === previousGroupActive.groupId &&
       !isTabPoppedOut(clearedGlobalTabId)
     ) {
-      setActiveGlobalTabId(clearedGlobalTabId);
+      if (isSidebarSessionActive(sessionId)) {
+        if (getActiveGlobalTabId() === null) setActiveGlobalTabId(clearedGlobalTabId);
+      } else if (options.activateTargetSession) {
+        restoreGlobalSelectionForSession(sessionId, clearedGlobalTabId);
+      }
     }
   };
   try {
@@ -535,15 +547,35 @@ export async function openSideChatTab(
       pendingReveal.previousGroupActive = { groupId, tabId: getGroupActiveTabId(groupId, sessionId) };
       setGroupActiveTabId(groupId, sessionId, tabId);
       const globalTabId = getActiveGlobalTabId();
-      if (
-        (options.activateTargetSession ?? isSidebarSessionActive(sessionId)) &&
-        globalTabId &&
-        globalTabId === globalTabAtRequest &&
-        getTabGroup(globalTabId) === groupId &&
-        !isTabPoppedOut(globalTabId)
-      ) {
-        pendingReveal.clearedGlobalTabId = globalTabId;
-        setActiveGlobalTabId(null);
+      if (isSidebarSessionActive(sessionId)) {
+        if (
+          globalTabId &&
+          globalTabId === globalTabAtRequest &&
+          getTabGroup(globalTabId) === groupId &&
+          !isTabPoppedOut(globalTabId)
+        ) {
+          pendingReveal.clearedGlobalTabId = globalTabId;
+          setActiveGlobalTabId(null);
+        }
+      } else if (options.activateTargetSession) {
+        const rememberedGlobalTabId = readGlobalSelectionForSession(sessionId);
+        if (
+          rememberedGlobalTabId &&
+          getTabGroup(rememberedGlobalTabId) === groupId &&
+          !isTabPoppedOut(rememberedGlobalTabId)
+        ) {
+          pendingReveal.clearedGlobalTabId = rememberedGlobalTabId;
+          clearGlobalSelectionForSession(sessionId);
+        } else if (
+          isGlobalSelectionUnscoped() &&
+          globalTabId &&
+          globalTabId === globalTabAtRequest &&
+          getTabGroup(globalTabId) === groupId &&
+          !isTabPoppedOut(globalTabId)
+        ) {
+          pendingReveal.clearedGlobalTabId = globalTabId;
+          setActiveGlobalTabId(null);
+        }
       }
       requestRevealSessionTab(sessionId, tabId);
     };

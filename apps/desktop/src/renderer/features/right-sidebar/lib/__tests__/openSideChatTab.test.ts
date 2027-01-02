@@ -1110,4 +1110,47 @@ describe('side chat task entry', () => {
     await vi.waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
     expect(mocks.createRemote).not.toHaveBeenCalled();
   });
+
+  it('clears the target session remembered global page without touching the active session', async () => {
+    const globalB = addGlobalPluginTab('alpha')!;
+    const globalA = addGlobalPluginTab('beta')!;
+    setTabGroup(globalB.id, 'right');
+    setTabGroup(globalA.id, 'right');
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    setActiveGlobalTabId(globalB.id);
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(globalA.id);
+
+    const revealed: Array<[string, string]> = [];
+    const off = subscribeRevealSessionTab((sessionId, tabId) => revealed.push([sessionId, tabId]));
+    try {
+      expect(await openSideChatTab('session-b', { deviceId: null, activateTargetSession: true })).toBe(true);
+      expect(getActiveGlobalTabId()).toBe(globalA.id);
+      expect(revealed).toEqual([['session-b', 'tab-0']]);
+      setActiveSidebarSessionId('session-b', { restoreSelection: true });
+      expect(getActiveGlobalTabId()).toBeNull();
+    } finally {
+      off();
+    }
+  });
+
+  it('restores the target session remembered global page when creation fails before navigation', async () => {
+    const globalB = addGlobalPluginTab('alpha')!;
+    const globalA = addGlobalPluginTab('beta')!;
+    setTabGroup(globalB.id, 'right');
+    setTabGroup(globalA.id, 'right');
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    setActiveGlobalTabId(globalB.id);
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(globalA.id);
+    mocks.add.mockImplementationOnce(async (_parent, _kind, _state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      opts?.onOptimisticAdd?.('tab-fail');
+      throw new Error('add failed');
+    });
+
+    expect(await openSideChatTab('session-b', { deviceId: null, activateTargetSession: true })).toBe(false);
+    expect(getActiveGlobalTabId()).toBe(globalA.id);
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(globalB.id);
+  });
 });

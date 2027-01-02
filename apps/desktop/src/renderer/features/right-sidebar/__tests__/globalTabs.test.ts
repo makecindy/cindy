@@ -15,12 +15,14 @@ import {
   hasPluginPlacementMemory,
   isPluginWindowPlacement,
   isPluginMaximizedPlacement,
+  readGlobalSelectionForSession,
   rememberPluginMaximized,
   rememberPluginWindowPlacement,
   removeGlobalTab,
   reconcileGlobalPluginTabs,
   reorderGlobalTabs,
   resetPluginPlacement,
+  restoreGlobalSelectionForSession,
   sanitizeGlobalTabsSnapshot,
   setActiveGlobalTabId,
   tabShowsPluginView,
@@ -88,6 +90,25 @@ describe('globalTabs', () => {
       set.mockRestore();
       warn.mockRestore();
     }
+  });
+
+  it('reads and restores a non-active session selection without altering the active session', () => {
+    const tabA = addGlobalPluginTab('alpha')!;
+    const tabB = addGlobalPluginTab('beta')!;
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    setActiveGlobalTabId(tabB.id);
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(tabA.id);
+
+    expect(readGlobalSelectionForSession('session-b')).toBe(tabB.id);
+    expect(getActiveGlobalTabId()).toBe(tabA.id);
+
+    restoreGlobalSelectionForSession('session-b', tabA.id);
+    expect(readGlobalSelectionForSession('session-b')).toBe(tabB.id);
+    expect(getActiveGlobalTabId()).toBe(tabA.id);
+
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tabB.id);
   });
 
   it('retains a plugin selected before session declaration until a session takes over', () => {

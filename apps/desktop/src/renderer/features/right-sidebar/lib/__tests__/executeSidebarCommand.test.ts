@@ -7,9 +7,28 @@ const bucket = vi.hoisted(() => vi.fn(() => ({
   activeTabId: 'review-1',
 })));
 
+const installedGhosts = vi.hoisted(() => vi.fn(() => [
+  {
+    manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } },
+    enabled: true,
+  },
+]));
+const globalTabsMock = vi.hoisted(() => vi.fn(() => [
+  { id: 'global-1', kind: 'plugin-view', state: { instanceId: 'alpha' } },
+]));
+const poppedOutMock = vi.hoisted(() => vi.fn(() => false));
+
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
+  readInstalledGhostsSnapshot: installedGhosts,
+}));
+vi.mock('@/lib/sidebarTabWindowState', () => ({
+  isTabPoppedOut: poppedOutMock,
+}));
 vi.mock('../../globalTabs', () => ({
   captureSidebarSelection: vi.fn(() => () => true),
   getActiveGlobalTabId: vi.fn(() => null),
+  getGlobalTabs: globalTabsMock,
+  isGlobalTabCapableGhost: vi.fn((ghost: { enabled?: boolean }) => ghost.enabled !== false),
   requestRevealSessionTab: vi.fn(),
 }));
 vi.mock('../detachedSidebarRouting', () => ({ routeSidebarCommand: vi.fn(async () => 'attached') }));
@@ -70,6 +89,16 @@ describe('executeSidebarCommand', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     bucket.mockReset();
+    installedGhosts.mockReturnValue([
+      {
+        manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } },
+        enabled: true,
+      },
+    ]);
+    globalTabsMock.mockReturnValue([
+      { id: 'global-1', kind: 'plugin-view', state: { instanceId: 'alpha' } },
+    ]);
+    poppedOutMock.mockReturnValue(false);
     getContext.mockResolvedValue({ available: true, sessionId: 's1', deviceLinkDeviceId: null });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { rightSidebarWindow: { getContext } } });
   });
@@ -221,6 +250,31 @@ describe('executeSidebarCommand', () => {
     await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
     expect(closeTab).not.toHaveBeenCalled();
     expect(requestRevealSessionTab).toHaveBeenCalledWith('s1', 'review-1');
+  });
+
+  it('closes Review when the same-group global plugin is disabled or popped out', async () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    installedGhosts.mockReturnValue([
+      {
+        manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } },
+        enabled: false,
+      },
+    ]);
+    vi.mocked(getActiveGlobalTabId).mockReturnValueOnce('global-1');
+    await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
+    expect(closeTab).toHaveBeenCalledWith('s1', 'review-1');
+
+    vi.clearAllMocks();
+    installedGhosts.mockReturnValue([
+      {
+        manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } },
+        enabled: true,
+      },
+    ]);
+    poppedOutMock.mockReturnValue(true);
+    vi.mocked(getActiveGlobalTabId).mockReturnValueOnce('global-1');
+    await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
+    expect(closeTab).toHaveBeenCalledWith('s1', 'review-1');
   });
 
   it('honors a newer selection while the terminal opens in the same session', async () => {

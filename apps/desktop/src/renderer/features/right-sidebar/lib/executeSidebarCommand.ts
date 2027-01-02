@@ -3,8 +3,11 @@ import { openPluginUiView } from './openPluginUiView';
 import { openMailPreview, openMailCard } from './mailPreview';
 import { openMediaPreview } from './openMediaPreview';
 
+import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
+import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
-import { captureSidebarSelection, getActiveGlobalTabId, requestRevealSessionTab } from '../globalTabs';
+import { captureSidebarSelection, getActiveGlobalTabId, getGlobalTabs, requestRevealSessionTab } from '../globalTabs';
+import { buildTabAvailabilities, projectAvailableTabs } from '../tabAvailability';
 import { getTabGroup } from '../tabGroups';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
 import {
@@ -137,8 +140,22 @@ export async function executeSidebarCommand(
     const reviewTab = bucket.tabs.find((tab) => tab.kind === 'review');
     const hostAlreadyVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
     const globalId = getActiveGlobalTabId();
-    if (reviewTab && bucket.activeTabId === reviewTab.id && hostAlreadyVisible
-      && (!globalId || getTabGroup(globalId) !== getTabGroup(reviewTab.id))) {
+    const globalCoversReview = Boolean(
+      globalId &&
+      reviewTab &&
+      getTabGroup(globalId) === getTabGroup(reviewTab.id) &&
+      !isTabPoppedOut(globalId) &&
+      projectAvailableTabs(
+        getGlobalTabs(),
+        null,
+        buildTabAvailabilities({
+          installedGhosts: readInstalledGhostsSnapshot(),
+          remoteHostId: null,
+          deviceLinkDeviceId: context.deviceLinkDeviceId,
+        }).global,
+      ).tabs.some((tab) => tab.id === globalId),
+    );
+    if (reviewTab && bucket.activeTabId === reviewTab.id && hostAlreadyVisible && !globalCoversReview) {
       await closeTab(command.sessionId, reviewTab.id);
       return;
     }

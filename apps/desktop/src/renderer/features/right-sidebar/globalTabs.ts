@@ -532,6 +532,34 @@ export function setActiveGlobalTabId(tabId: string | null): void {
   applyGlobalSelection(next, !activeSidebarSessionId);
 }
 
+function readRememberedGlobalSelection(sessionId: string): string | null {
+  try {
+    return window.sessionStorage.getItem(globalSelectionKey(sessionId));
+  } catch (error) {
+    warnSelectionStorage('read', error);
+    return null;
+  }
+}
+
+export function readGlobalSelectionForSession(sessionId: string): string | null {
+  if (activeSidebarSessionId === sessionId) return activeGlobalTabId;
+  const remembered = readRememberedGlobalSelection(sessionId);
+  return remembered && isGlobalTabId(remembered) ? remembered : null;
+}
+
+export function restoreGlobalSelectionForSession(sessionId: string, tabId: string): void {
+  if (!isGlobalTabId(tabId)) return;
+  if (activeSidebarSessionId === sessionId) {
+    if (activeGlobalTabId === null) setActiveGlobalTabId(tabId);
+    return;
+  }
+  if (readRememberedGlobalSelection(sessionId) === null) persistGlobalSelection(sessionId, tabId);
+}
+
+export function isGlobalSelectionUnscoped(): boolean {
+  return activeGlobalTabId !== null && unscopedSelectionOwner === getDataOwnerGeneration();
+}
+
 export function clearGlobalSelectionForSession(sessionId: string): void {
   persistGlobalSelection(sessionId, null);
   if (activeSidebarSessionId === sessionId || (!activeSidebarSessionId && unscopedSelectionOwner === getDataOwnerGeneration())) {
@@ -560,12 +588,7 @@ export function setActiveSidebarSessionId(
     for (const listener of [...sidebarSessionLeaveListeners]) listener(previous);
   });
   if (!options?.restoreSelection || !sessionId) return;
-  let remembered: string | null = null;
-  try {
-    remembered = window.sessionStorage.getItem(globalSelectionKey(sessionId));
-  } catch (error) {
-    warnSelectionStorage('read', error);
-  }
+  let remembered = readRememberedGlobalSelection(sessionId);
   if (remembered && !isGlobalTabId(remembered)) {
     persistGlobalSelection(sessionId, null);
     remembered = null;
