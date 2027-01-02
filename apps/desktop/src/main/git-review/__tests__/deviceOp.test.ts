@@ -208,4 +208,132 @@ describe('git-review device-op', () => {
     readReviewDataMock.mockResolvedValue({ blob: randomBytes(2_500_000).toString('base64') });
     expect(await handleRemoteOp({ op: 'get', payload: { sessionId: 's1' } })).toEqual({ ok: false, code: 'OVERSIZE' });
   });
+
+  it('replaces raw whole-read errors for guests while preserving error codes, fixed messages, OVERSIZE, and owner errors', async () => {
+    const guest = {
+      author: { sharedTaskId: 'share', sessionId: 's1', memberId: 'member', accountId: 'guest', displayName: 'Guest' },
+      isCurrent: () => true,
+      authorize: () => true,
+    } as SharedTaskPeerCapture;
+    const call = (op: string, more: object, sharedTask?: SharedTaskPeerCapture) =>
+      runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'peer', channel: 'git-review:remote-op', sharedTask },
+        () => handleRemoteOp({ op, payload: { sessionId: 's1', ...more } }),
+      );
+    const outcome = (op: string, more: object, sharedTask?: SharedTaskPeerCapture) =>
+      call(op, more, sharedTask).then(
+        res => !res.ok && 'message' in res ? res.message : 'no error',
+        (err: Error & { code?: string }) => {
+          if (sharedTask) expect(err.message.startsWith(`[${err.code}] `)).toBe(true);
+          return err.message;
+        },
+      );
+    const reads = [['get', {}], ['file-diff', { source: 'unstaged', path: 'app.ts' }]] as const;
+
+    for (const code of ['PRECONDITION_FAILED', 'INVALID_PARAMS', 'PERMISSION_DENIED', 'STALE_DIFF', 'NOT_FOUND']) {
+      const raw = `[${code}] cannot open /Users/alice/private/note.txt`;
+      withSessionReviewExecutionMock.mockRejectedValue(new Error(raw));
+      for (const [op, more] of reads) {
+        expect(await outcome(op, more)).toBe(raw);
+        expect(await outcome(op, more, guest)).toBe(`[${code}] Git review could not be read`);
+      }
+    }
+
+    withSessionReviewExecutionMock.mockRejectedValue(new Error('fatal: unable to read /Users/alice/.git/index'));
+    for (const [op, more] of reads) {
+      expect(await outcome(op, more)).toBe('fatal: unable to read /Users/alice/.git/index');
+      expect(await outcome(op, more, guest)).toBe('[INTERNAL] Git review could not be read');
+    }
+
+    for (const fixed of [
+      '[PERMISSION_DENIED] Shared review workspace unavailable',
+      '[OWNER_CHANGED] Git request belongs to an inactive account',
+    ]) {
+      withSessionReviewExecutionMock.mockRejectedValue(new Error(fixed));
+      for (const [op, more] of reads) {
+        expect(await outcome(op, more, guest)).toBe(fixed);
+      }
+    }
+
+    withSessionReviewExecutionMock.mockRejectedValue(
+      new Error('[SSH_AUTH_FAILED] Identity file C:\\Users\\alice\\.ssh\\id_ed25519'),
+    );
+    expect(await call('get', {}, guest)).toEqual({
+      ok: false,
+      message: 'SSH workspace review is unavailable on the controlled device',
+    });
+
+    withSessionReviewExecutionMock.mockImplementation((_id: string, task: () => Promise<unknown>) => task());
+    for (const more of [{ ignoreWhitespace: 1 }, { path: '' }, { path: '../out' }, { oldPath: 1 }, { oldPath: '../out' }]) {
+      const payload = { source: 'unstaged', path: 'app.ts', ...more };
+      const owner = await outcome('file-diff', payload);
+      expect(owner).toMatch(/^\[INVALID_PARAMS\] (ignoreWhitespace|path|oldPath) /);
+      expect(await outcome('file-diff', payload, guest)).toBe(owner);
+    }
+
+    readReviewDataMock.mockResolvedValue({ blob: randomBytes(2_500_000).toString('base64') });
+    expect(await call('get', {}, guest)).toEqual({ ok: false, code: 'OVERSIZE' });
+  });
+
+  it('strips raw unrenderable diff errors for guests in staged and unstaged get responses including gzipped replies', async ({ onTestFinished }) => {
+    const guest = {
+      author: { sharedTaskId: 'share', sessionId: 's1', memberId: 'member', accountId: 'guest', displayName: 'Guest' },
+      isCurrent: () => true,
+      authorize: () => true,
+    } as SharedTaskPeerCapture;
+    const scope = { sessionId: 's1', repoRoot: null, workingDir: null, source: null } as ReviewScope;
+    const rawDiff = (source: 'staged' | 'unstaged') => ({
+      id: `${source}:app.ts`,
+      source,
+      path: 'app.ts',
+      oldPath: null,
+      status: 'modified',
+      kind: 'unrenderable',
+      size: null,
+      additions: 0,
+      deletions: 0,
+      isBinary: false,
+      isSubmodule: false,
+      isTooLarge: false,
+      mode: { old: null, new: null },
+      index: { oldOid: null, newOid: null },
+      rawHeader: '',
+      rawPatch: '',
+      hunks: [],
+      error: `fatal: cannot open /Users/alice/${source}.txt`,
+    });
+    const filler = 'context line\n'.repeat(300_000);
+    const readDiffsSpy = vi.spyOn(panelReadDeps, 'readDiffs').mockResolvedValue({
+      staged: [rawDiff('staged')],
+      unstaged: [rawDiff('unstaged'), { ...rawDiff('unstaged'), id: 'unstaged:big.ts', path: 'big.ts', kind: 'text', rawPatch: filler, error: null }],
+    } as never);
+    onTestFinished(() => readDiffsSpy.mockRestore());
+    readReviewDataMock.mockImplementation(async (_id: string, _options: unknown, deps: GitReviewDeps) => ({
+      scope,
+      status: null,
+      diffs: await deps.readDiffs(scope, { scope, files: [] } as unknown as ReviewStatus, {}),
+    }));
+
+    const decode = (reply: Awaited<ReturnType<typeof handleRemoteOp>>) => {
+      expect(reply.ok).toBe(true);
+      if (!reply.ok) throw new Error('expected ok');
+      return 'resultGz' in reply
+        ? JSON.parse(gunzipSync(Buffer.from(reply.resultGz, 'base64')).toString('utf8'))
+        : reply.result;
+    };
+
+    const ownerData = decode(await handleRemoteOp({ op: 'get', payload: { sessionId: 's1' } }));
+    expect(ownerData.diffs.staged[0].error).toBe('fatal: cannot open /Users/alice/staged.txt');
+    expect(ownerData.diffs.unstaged[0].error).toBe('fatal: cannot open /Users/alice/unstaged.txt');
+
+    const guestReply = await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'peer', channel: 'git-review:remote-op', sharedTask: guest },
+      () => handleRemoteOp({ op: 'get', payload: { sessionId: 's1' } }),
+    );
+    expect('resultGz' in guestReply).toBe(true);
+    const guestData = decode(guestReply);
+    expect(guestData.diffs.staged[0].error).toBeNull();
+    expect(guestData.diffs.unstaged[0].error).toBeNull();
+    expect(JSON.stringify(guestData)).not.toContain('/Users/alice/');
+  });
 });
