@@ -822,4 +822,42 @@ describe('UsageScreen scope switching', () => {
     expect(container.querySelector('[data-testid="usage.waiting"]')).not.toBeNull();
     expect(container.textContent).not.toContain('devices.list.syncFailed');
   });
+
+  it('ignores a stale remote-control-off autoDeviceId when only one offline enabled computer remains', async () => {
+    const studioSnap = makeSnapshot({ sources: [makeSource({ id: 'studio-src', name: 'Studio Disabled Source' })] });
+    const laptopSnap = makeSnapshot({ sources: [makeSource({ id: 'laptop-src', name: 'Laptop Active Source' })] });
+    setMockStore({
+      version: 2,
+      accountId: 'user-a',
+      autoDeviceId: 'studio',
+      remoteControlOff: ['studio'],
+      computers: [{ id: 'laptop', name: 'Laptop' }],
+      states: {
+        studio: { kind: 'snapshot', receivedAtMs: Date.now(), deviceName: 'Studio', snapshot: studioSnap },
+      },
+    });
+    storeMock.refresh.mockResolvedValue(true);
+    act(() => { root.render(<UsageScreen />); });
+    await settle();
+
+    expect(container.textContent).not.toContain('Studio Disabled Source');
+    expect(container.querySelector('[data-testid="usage.waiting"]')).not.toBeNull();
+
+    setMockStore({
+      version: 2,
+      accountId: 'user-a',
+      autoDeviceId: 'studio',
+      remoteControlOff: ['studio'],
+      computers: [{ id: 'laptop', name: 'Laptop' }],
+      states: {
+        studio: { kind: 'snapshot', receivedAtMs: Date.now(), deviceName: 'Studio', snapshot: studioSnap },
+        laptop: { kind: 'snapshot', receivedAtMs: Date.now(), deviceName: 'Laptop', snapshot: laptopSnap },
+      },
+    });
+    act(() => { root.render(<UsageScreen />); });
+    await settle();
+
+    expect(container.textContent).not.toContain('Studio Disabled Source');
+    expect(container.textContent).toContain('Laptop Active Source');
+  });
 });
