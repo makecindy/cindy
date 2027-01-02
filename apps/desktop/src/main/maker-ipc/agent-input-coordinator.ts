@@ -4449,6 +4449,7 @@ export class AgentInputCoordinator {
       ? state.pendingQueue.find((queued) => queued.clientId === item.clientId)
       : undefined;
     const steersStoredQueueItem = storedItem !== undefined;
+    let queuedSteerItem = storedItem;
     if (opts?.removeFromQueue) {
       if (sharedTask) assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.edit', storedItem);
       if (storedItem) {
@@ -4585,7 +4586,10 @@ export class AgentInputCoordinator {
         if (steersStoredQueueItem) {
           const latestState = this.getState(sessionId);
           const idx = latestState.pendingQueue.findIndex((queued) => queued.clientId === item.clientId);
-          if (idx >= 0) latestState.pendingQueue[idx] = item;
+          if (idx >= 0) {
+            latestState.pendingQueue[idx] = item;
+            queuedSteerItem = item;
+          }
         }
       }
     }
@@ -4755,7 +4759,10 @@ export class AgentInputCoordinator {
         steerGeneration,
         steerRequestToken,
       );
-      if (!ownsCurrentRequest || !matchesExpectedTurn()) {
+      const rewriteIndex = queuedSteerItem && verdict.action === 'rewrite'
+        ? cur.pendingQueue.indexOf(queuedSteerItem)
+        : undefined;
+      if (!ownsCurrentRequest || !matchesExpectedTurn() || rewriteIndex === -1) {
         if (
           ownsCurrentRequest &&
           this.clearSteeringMarker(cur, item.clientId, {
@@ -4812,6 +4819,10 @@ export class AgentInputCoordinator {
       if (verdict.action === 'rewrite') {
         const originalText = item.text;
         applyGhostMessageRewrite(sessionId, item, verdict.text);
+        if (rewriteIndex !== undefined && item !== queuedSteerItem) {
+          if (storedItem && this.restoredQueueItems.has(storedItem)) this.restoredQueueItems.add(item);
+          cur.pendingQueue[rewriteIndex] = item;
+        }
         this.deps.onUserMessageRewritten?.(sessionId, item, {
           ghostId: verdict.ghostId,
           ghostName: verdict.ghostName,
