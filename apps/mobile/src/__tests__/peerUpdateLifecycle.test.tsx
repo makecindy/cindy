@@ -2,9 +2,10 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DeviceLinkError, PEER_APP_UPDATE_CHANNEL, type DeviceView, type PeerAppUpdateRequest } from '@cindy/device-link';
+import { DeviceLinkError, PEER_APP_UPDATE_CHANNEL, REMOTE_DESKTOP_CHANNEL, type DeviceView, type PeerAppUpdateRequest } from '@cindy/device-link';
 import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList.ios';
-import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
+import { mobileRemoteDesktopSessionStore } from '@/device-link/remoteDesktopSessionStore';
+import { useMultiDeviceLiveMonitoring, useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
 import {
   PEER_UPDATE_PROBE_COOLDOWN_MS,
   peerAppUpdateStore,
@@ -144,13 +145,19 @@ const device = {
 let root: ReturnType<typeof createRoot>;
 let result: ReturnType<typeof useSingleDeviceLiveMonitoring>;
 
-function Probe({ focused }: { focused: boolean }) {
-  result = useSingleDeviceLiveMonitoring(device, true, focused);
+function Probe({
+  focused,
+  allRows,
+}: {
+  focused: boolean;
+  allRows?: Parameters<typeof useSingleDeviceLiveMonitoring>[3];
+}) {
+  result = useSingleDeviceLiveMonitoring(device, true, focused, allRows);
   return null;
 }
 
-async function render(focused = true) {
-  await act(async () => root.render(createElement(Probe, { focused })));
+async function render(focused = true, allRows?: Parameters<typeof useSingleDeviceLiveMonitoring>[3]) {
+  await act(async () => root.render(createElement(Probe, { focused, allRows })));
 }
 
 beforeEach(() => {
@@ -158,6 +165,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
   peerAppUpdateStore.resetForTests();
+  mobileRemoteDesktopSessionStore.resetForTests();
   Object.assign(fixture.link, { status: 'online', connectionEpoch: 1, peerEpoch: 1, peerOnline: true });
   fixture.link.invoke.mockReset();
   root = createRoot(document.createElement('div'));
@@ -166,6 +174,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   peerAppUpdateStore.resetForTests();
+  mobileRemoteDesktopSessionStore.resetForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -682,4 +691,158 @@ it('keeps saved auto-update policy when a background update watcher receives a d
     autoUpdateWindow: { startHour: 3, durationHours: 2 },
     timeZone: 'Asia/Shanghai',
   });
+});
+
+it('stops 15s remote desktop session polling after DESKTOP_DISABLED and recovers on manual refresh', async () => {
+  let remoteDesktopEnabled = false;
+  let sessionProbes = 0;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      sessionProbes += 1;
+      if (!remoteDesktopEnabled) {
+        throw new DeviceLinkError('INTERNAL', 'DESKTOP_DISABLED');
+      }
+      return { sessions: [] };
+    }
+    return null;
+  });
+
+  await render(true);
+  expect(sessionProbes).toBe(1);
+  expect(result.remoteSessionEntry?.kind).toBe('disabled');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(45_000);
+  });
+  expect(sessionProbes).toBe(1);
+
+  remoteDesktopEnabled = true;
+  await act(async () => {
+    await result.refreshAll();
+  });
+  expect(sessionProbes).toBe(2);
+  expect(result.remoteSessionEntry?.kind).toBe('ready');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(sessionProbes).toBe(3);
+});
+
+it('revalidates a disabled peer when returning to the detail page within the 15s cooldown', async () => {
+  let remoteDesktopEnabled = false;
+  let sessionProbes = 0;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string, args?: unknown[]) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      const op = (args?.[0] as { op?: string })?.op;
+      if (op === 'capabilities') {
+        return { version: 1, enabled: remoteDesktopEnabled, canControl: false, platform: 'darwin', displays: [] };
+      }
+      sessionProbes += 1;
+      if (!remoteDesktopEnabled) {
+        throw new DeviceLinkError('INTERNAL', 'DESKTOP_UNAVAILABLE');
+      }
+      return { sessions: [] };
+    }
+    return null;
+  });
+
+  await render(true);
+  expect(sessionProbes).toBe(1);
+  expect(result.remoteSessionEntry?.kind).toBe('disabled');
+
+  await render(false);
+  remoteDesktopEnabled = true;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3_000);
+  });
+  await render(true);
+  expect(sessionProbes).toBe(2);
+  expect(result.remoteSessionEntry?.kind).toBe('ready');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(sessionProbes).toBe(3);
+});
+
+it('keeps an in-flight remote desktop probe when directory rows lag behind a presence-overridden online device', async () => {
+  let resolveSessions!: (reply: unknown) => void;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      return new Promise((resolve) => {
+        resolveSessions = resolve;
+      });
+    }
+    return null;
+  });
+
+  const staleDirectoryRows = [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+    typeof useSingleDeviceLiveMonitoring
+  >[3];
+  await render(true, staleDirectoryRows);
+  expect(resolveSessions).toBeTypeOf('function');
+
+  await render(true, [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+    typeof useSingleDeviceLiveMonitoring
+  >[3]);
+  await act(async () => {
+    resolveSessions({ version: 1, sessions: [] });
+  });
+  expect(result.remoteSessionEntry?.kind).toBe('ready');
+});
+
+it('writes disabled and stops polling when unfocused management list re-renders with stale offline directory while detail presence is online', async () => {
+  vi.useFakeTimers();
+  let rejectSessions!: (error: Error) => void;
+  let sessionProbes = 0;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      sessionProbes += 1;
+      return new Promise((_resolve, reject) => {
+        rejectSessions = reject;
+      });
+    }
+    return null;
+  });
+
+  const CombinedHarness = ({
+    listRows,
+    detailRows,
+  }: {
+    listRows: Parameters<typeof useMultiDeviceLiveMonitoring>[0];
+    detailRows: Parameters<typeof useSingleDeviceLiveMonitoring>[3];
+  }) => {
+    useMultiDeviceLiveMonitoring(listRows, false, true);
+    result = useSingleDeviceLiveMonitoring(device, true, true, detailRows);
+    return null;
+  };
+
+  const renderCombined = async () => {
+    const staleListRows = [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+      typeof useMultiDeviceLiveMonitoring
+    >[0];
+    const staleDetailRows = [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+      typeof useSingleDeviceLiveMonitoring
+    >[3];
+    await act(async () => {
+      root.render(createElement(CombinedHarness, { listRows: staleListRows, detailRows: staleDetailRows }));
+    });
+  };
+
+  await renderCombined();
+  expect(sessionProbes).toBe(1);
+  expect(rejectSessions).toBeTypeOf('function');
+
+  await renderCombined();
+
+  await act(async () => {
+    rejectSessions(new DeviceLinkError('INTERNAL', 'DESKTOP_DISABLED'));
+  });
+  expect(result.remoteSessionEntry?.kind).toBe('disabled');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(sessionProbes).toBe(1);
 });

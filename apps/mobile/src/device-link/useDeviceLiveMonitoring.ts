@@ -129,8 +129,10 @@ export function useMultiDeviceLiveMonitoring(
     for (const row of rows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
     const devices = rows.map((row) => row.device);
     syncMobileWolOnlineDevices(devices, { loaded: directoryLoaded });
-    syncMobileRemoteDesktopPeers(devices, { loaded: directoryLoaded });
-  }, [rows, directoryLoaded]);
+    if (focused) {
+      syncMobileRemoteDesktopPeers(devices, { loaded: directoryLoaded });
+    }
+  }, [rows, directoryLoaded, focused]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
   const canProbeNowRef = useRef(canProbeNow);
@@ -287,18 +289,30 @@ export function useSingleDeviceLiveMonitoring(
     if (allRows && allRows.length > 0) {
       const devices = allRows.map((row) => row.device);
       syncMobileWolOnlineDevices(devices, { loaded: true });
-      syncMobileRemoteDesktopPeers(devices, { loaded: true });
+      if (focused) {
+        syncMobileRemoteDesktopPeers(
+          device
+            ? devices.map((item) => (item.deviceId === device.deviceId ? device : item))
+            : devices,
+          { loaded: true },
+        );
+      }
     }
-  }, [allRows]);
+  }, [allRows, device, focused]);
 
   const activeOnline = focused && foreground && link.status === 'online';
   const activeOnlineRef = useRef(activeOnline);
   activeOnlineRef.current = activeOnline;
+  const remoteSessionKind = remoteSessionEntry?.kind;
+  const remoteSessionKindRef = useRef(remoteSessionKind);
+  remoteSessionKindRef.current = remoteSessionKind;
 
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId) return;
     void probeMachineStatus(link.invoke, deviceId);
-    void probeMobileRemoteDesktopSessions(link.invoke, deviceId);
+    void probeMobileRemoteDesktopSessions(link.invoke, deviceId, {
+      force: remoteSessionKindRef.current === 'disabled',
+    });
     void probeMobileWolProxy(link.invoke, deviceId, { readPeer: readWolPeer });
   }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, readWolPeer, statusEligible]);
 
@@ -315,20 +329,20 @@ export function useSingleDeviceLiveMonitoring(
   }, [activeOnline, link.connectionEpoch, link.invoke, offlineWolProxyKey, readWolPeer]);
 
   const statusKind = statusEntry?.kind;
-  const remoteSessionKind = remoteSessionEntry?.kind;
+  const remoteSessionPollStopped = remoteSessionKind === 'unsupported' || remoteSessionKind === 'disabled';
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId) return;
-    if (statusKind === 'update-required' && remoteSessionKind === 'unsupported') return;
+    if (statusKind === 'update-required' && remoteSessionPollStopped) return;
     const timer = setInterval(() => {
       if (statusKind !== 'update-required') {
         void probeMachineStatus(link.invoke, deviceId, { force: true });
       }
-      if (remoteSessionKind !== 'unsupported') {
+      if (!remoteSessionPollStopped) {
         void probeMobileRemoteDesktopSessions(link.invoke, deviceId, { force: true });
       }
     }, DETAIL_LIVE_STATUS_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, remoteSessionKind, statusEligible, statusKind]);
+  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, remoteSessionPollStopped, statusEligible, statusKind]);
 
   const verificationOnline = link.status === 'online' && updateEligible;
   const lastVerificationConnection = useRef<{

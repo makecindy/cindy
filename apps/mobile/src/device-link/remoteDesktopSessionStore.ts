@@ -20,8 +20,16 @@ import {
 
 export type MobileRemoteDesktopSessionEntry =
   | { kind: 'ready'; sessions: RemoteDesktopActiveSession[]; fetchedAt: number }
+  | { kind: 'disabled'; fetchedAt: number }
   | { kind: 'unsupported'; fetchedAt: number }
   | { kind: 'unavailable'; fetchedAt: number };
+
+export function canLockMobileRemoteDesktop(
+  statusEligible: boolean,
+  entry: MobileRemoteDesktopSessionEntry | undefined,
+): boolean {
+  return statusEligible && entry?.kind !== 'unsupported' && entry?.kind !== 'disabled';
+}
 
 export type MobileRemoteDesktopActionResult =
   | { ok: true; stopped?: number; locked?: boolean }
@@ -38,8 +46,11 @@ const entries = new Map<string, MobileRemoteDesktopSessionEntry>();
 const probedAt = new Map<string, number>();
 const observedVersions = new Map<string, string>();
 const probeEpoch = new Map<string, number>();
+const committedSeq = new Map<string, number>();
+let nextRequestSeq = 0;
 const inflight = new Map<string, Promise<MobileRemoteDesktopSessionEntry>>();
 const inflightEpoch = new Map<string, number>();
+const inflightLocks = new Map<string, Set<object>>();
 let snapshot: Snapshot = { entries: new Map() };
 const listeners = new Set<() => void>();
 
@@ -47,6 +58,10 @@ function bumpEpoch(deviceId: string): number {
   const next = (probeEpoch.get(deviceId) ?? 0) + 1;
   probeEpoch.set(deviceId, next);
   return next;
+}
+
+function canCommitRequest(deviceId: string, seq: number): boolean {
+  return seq > (committedSeq.get(deviceId) ?? 0);
 }
 
 function publish(): void {
@@ -59,8 +74,10 @@ function clearAllState(): void {
   probedAt.clear();
   observedVersions.clear();
   probeEpoch.clear();
+  committedSeq.clear();
   inflight.clear();
   inflightEpoch.clear();
+  inflightLocks.clear();
   publish();
 }
 
@@ -98,20 +115,28 @@ export function syncMobileRemoteDesktopPeers(
   options: { readonly loaded: boolean },
 ): void {
   const byId = new Map(devices.map((device) => [device.deviceId, device]));
+  const trackedIds = new Set<string>([
+    ...entries.keys(),
+    ...inflight.keys(),
+    ...inflightLocks.keys(),
+  ]);
   let changed = false;
-  for (const [deviceId, entry] of entries) {
+  for (const deviceId of trackedIds) {
+    const entry = entries.get(deviceId);
     const peer = byId.get(deviceId);
     const offline = peer === undefined ? options.loaded : !peer.online;
     const nextVersion = peer?.appVersion?.trim() ?? '';
     const prevVersion = observedVersions.get(deviceId) ?? '';
     const versionChanged = Boolean(nextVersion && prevVersion && nextVersion !== prevVersion);
-    if (offline || (entry.kind === 'unsupported' && versionChanged)) {
-      entries.delete(deviceId);
+    if (offline || (entry?.kind === 'unsupported' && versionChanged)) {
+      if (entry !== undefined) {
+        entries.delete(deviceId);
+        changed = true;
+      }
       probedAt.delete(deviceId);
       observedVersions.delete(deviceId);
       bumpEpoch(deviceId);
-      changed = true;
-    } else if (nextVersion) {
+    } else if (entry !== undefined && nextVersion) {
       observedVersions.set(deviceId, nextVersion);
     }
   }
@@ -145,6 +170,30 @@ function isUnsupportedSessionError(error: unknown): boolean {
   );
 }
 
+async function isRemoteDesktopDisabledByPeer(
+  invoke: MachineStatusInvoker,
+  deviceId: string,
+  code: string,
+): Promise<boolean> {
+  if (code === 'DESKTOP_DISABLED') return true;
+  if (code !== 'DESKTOP_UNAVAILABLE') return false;
+  try {
+    const raw = await invoke<unknown>(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op: 'capabilities' }], {
+      background: true,
+      noResultCache: true,
+    });
+    return (
+      typeof raw === 'object'
+      && raw !== null
+      && !Array.isArray(raw)
+      && (raw as { version?: unknown }).version === 1
+      && (raw as { enabled?: unknown }).enabled === false
+    );
+  } catch (capError) {
+    return errorCodeOf(capError) === 'DESKTOP_DISABLED';
+  }
+}
+
 export async function probeMobileRemoteDesktopSessions(
   invoke: MachineStatusInvoker,
   deviceId: string,
@@ -163,10 +212,12 @@ export async function probeMobileRemoteDesktopSessions(
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const seq = ++nextRequestSeq;
   const isScopeCurrent = () =>
     isMobileAuthOwnerCurrent(owner)
     && getSelfHostedRelayRouteGeneration() === relayGeneration
-    && (probeEpoch.get(deviceId) ?? 0) === epoch;
+    && (probeEpoch.get(deviceId) ?? 0) === epoch
+    && canCommitRequest(deviceId, seq);
   const version = options.appVersion?.trim() ?? '';
 
   const req = (async (): Promise<MobileRemoteDesktopSessionEntry> => {
@@ -182,6 +233,7 @@ export async function probeMobileRemoteDesktopSessions(
       const next: MobileRemoteDesktopSessionEntry = parsed
         ? { kind: 'ready', sessions: parsed.sessions, fetchedAt: now() }
         : { kind: 'unavailable', fetchedAt: now() };
+      committedSeq.set(deviceId, seq);
       probedAt.set(deviceId, next.fetchedAt);
       if (version) observedVersions.set(deviceId, version);
       entries.set(deviceId, next);
@@ -194,11 +246,27 @@ export async function probeMobileRemoteDesktopSessions(
       const fetchedAt = now();
       if (isUnsupportedSessionError(error)) {
         const next: MobileRemoteDesktopSessionEntry = { kind: 'unsupported', fetchedAt };
+        committedSeq.set(deviceId, seq);
         probedAt.set(deviceId, fetchedAt);
         if (version) observedVersions.set(deviceId, version);
         entries.set(deviceId, next);
         publish();
         return next;
+      }
+      if (await isRemoteDesktopDisabledByPeer(invoke, deviceId, errorCodeOf(error))) {
+        if (!isScopeCurrent()) {
+          return entries.get(deviceId) ?? { kind: 'unavailable', fetchedAt: now() };
+        }
+        const next: MobileRemoteDesktopSessionEntry = { kind: 'disabled', fetchedAt: now() };
+        committedSeq.set(deviceId, seq);
+        probedAt.set(deviceId, next.fetchedAt);
+        if (version) observedVersions.set(deviceId, version);
+        entries.set(deviceId, next);
+        publish();
+        return next;
+      }
+      if (!isScopeCurrent()) {
+        return entries.get(deviceId) ?? { kind: 'unavailable', fetchedAt: now() };
       }
       const prior = entries.get(deviceId);
       if (!options.force && prior?.kind === 'ready') {
@@ -206,6 +274,7 @@ export async function probeMobileRemoteDesktopSessions(
         return prior;
       }
       const next: MobileRemoteDesktopSessionEntry = { kind: 'unavailable', fetchedAt };
+      committedSeq.set(deviceId, seq);
       probedAt.set(deviceId, fetchedAt);
       entries.set(deviceId, next);
       publish();
@@ -292,8 +361,19 @@ export async function lockMobileRemoteDesktopScreen(
 ): Promise<MobileRemoteDesktopActionResult> {
   const owner = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const epoch = probeEpoch.get(deviceId) ?? 0;
+  const seq = ++nextRequestSeq;
   const isScopeCurrent = () =>
     isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
+  const isDeviceCurrent = () =>
+    isScopeCurrent() && (probeEpoch.get(deviceId) ?? 0) === epoch && canCommitRequest(deviceId, seq);
+  const lockToken = {};
+  let activeLocks = inflightLocks.get(deviceId);
+  if (!activeLocks) {
+    activeLocks = new Set();
+    inflightLocks.set(deviceId, activeLocks);
+  }
+  activeLocks.add(lockToken);
   try {
     const raw = await invoke<unknown>(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op: 'lockScreen' }], {
       noResultCache: true,
@@ -303,6 +383,23 @@ export async function lockMobileRemoteDesktopScreen(
     if (!reply) return { ok: false, code: 'DESKTOP_LOCK_FAILED' };
     return { ok: true, locked: true };
   } catch (error) {
-    return { ok: false, code: errorCodeOf(error) };
+    const code = errorCodeOf(error);
+    if (isDeviceCurrent() && await isRemoteDesktopDisabledByPeer(invoke, deviceId, code)) {
+      if (isDeviceCurrent()) {
+        const fetchedAt = Date.now();
+        committedSeq.set(deviceId, seq);
+        probedAt.set(deviceId, fetchedAt);
+        entries.set(deviceId, { kind: 'disabled', fetchedAt });
+        publish();
+      }
+      return { ok: false, code: 'DESKTOP_DISABLED' };
+    }
+    return { ok: false, code };
+  } finally {
+    const tracked = inflightLocks.get(deviceId);
+    if (tracked) {
+      tracked.delete(lockToken);
+      if (tracked.size === 0) inflightLocks.delete(deviceId);
+    }
   }
 }

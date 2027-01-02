@@ -56,6 +56,7 @@ import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { useSlowDeviceIds } from '@/device-link/useSlowDeviceIds';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
+import { canLockMobileRemoteDesktop } from '@/device-link/remoteDesktopSessionStore';
 import {
   isStalePeerUpdateTarget,
   type PeerUpdateConfirmTarget,
@@ -609,9 +610,9 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     ? (controlFeedback?.message ?? null)
     : null;
 
-  const canLockScreen = Boolean(
-    monitoring.statusEligible
-    && monitoring.remoteSessionEntry?.kind !== 'unsupported',
+  const canLockScreen = canLockMobileRemoteDesktop(
+    monitoring.statusEligible,
+    monitoring.remoteSessionEntry,
   );
   const canSleep = monitoring.remotePowerActions.includes('sleep');
   const canRestart = monitoring.remotePowerActions.includes('restart');
