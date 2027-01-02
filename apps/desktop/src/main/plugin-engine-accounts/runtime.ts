@@ -185,10 +185,25 @@ interface PluginUsageEntry {
   lastQuota?: { usage: GhostHarnessUsage; at: number };
 }
 
+interface LiveSessionModelSupport {
+  engineKey: string;
+  accountId: string;
+  modelCatalog: { key?: string; pending?: unknown[] } | undefined;
+  sessionId?: string;
+  nativeSessionId?: string;
+  supportsModel(model: string): boolean;
+}
+
+export interface PluginEngineSessionLookup {
+  sessionId?: string;
+  nativeSessionId?: string;
+}
+
 interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
   modelCatalogs: Map<string, { key?: string; pending?: unknown[] }>;
+  liveModelSupport: Map<string, LiveSessionModelSupport>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
   usage: Map<string, PluginUsageEntry>;
   usageGeneration: Map<string, number>;
@@ -234,6 +249,7 @@ function currentRuntime(): RuntimeState {
       owner,
       status: new Map(),
       modelCatalogs: new Map(),
+      liveModelSupport: new Map(),
       statusFlights: new Map(),
       usage: new Map(),
       usageGeneration: new Map(),
@@ -1474,7 +1490,12 @@ export function accountOffersSwitchModel(
   return !!account.supportedModelIds?.has(model) || !!account.inheritsEngineModels;
 }
 
-export async function needsPluginAccountModelHandoff(providerId: string, accountId: string, model: string): Promise<boolean> {
+export async function needsPluginAccountModelHandoff(
+  providerId: string,
+  accountId: string,
+  model: string,
+  session?: PluginEngineSessionLookup,
+): Promise<boolean> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginAccountModelSource(ref.engineKey, model)) return false;
   const state = currentRuntime();
@@ -1483,13 +1504,75 @@ export async function needsPluginAccountModelHandoff(providerId: string, account
     await readStatus(state, ref, accountId);
     assertOwner(state);
   }
-  return !accountOffersSwitchModel(providerId, accountId, model, 'bound');
+  if (accountOffersSwitchModel(providerId, accountId, model, 'bound')) return false;
+  if (!session) return true;
+  const latestPool = effectivePluginEnginePool(ref.engineKey);
+  const latestAccount = providerAccounts(latestPool, ref.suffix).find(entry => entry.id === accountId);
+  if (!latestAccount || latestAccount.paused || hasActiveLogin(state, ref.engineKey, accountId)) return true;
+  const snapshot = state.status.get(accountKey(ref.engineKey, accountId));
+  if (!admissibleFor(snapshot, latestAccount)) return true;
+  const requireReport = pluginAccountModelSource(ref.engineKey, model) === 'reported';
+  const liveSupport = inspectLiveSessionModelSupport(state, ref.engineKey, accountId, snapshot, model, session);
+  if (liveSupport !== 'supported') return true;
+  return !offersModel(snapshot, model, requireReport, Date.now(), { engineKey: ref.engineKey, pool: latestPool, account: latestAccount }, model, true);
 }
 
 interface SessionModelContext {
   engineKey: string;
   pool: PluginEnginePoolConfig;
   account: PluginEngineAccountConfig;
+}
+
+function sameModelCatalog(
+  currentCatalog: { key?: string; pending?: unknown[] } | undefined,
+  leaseCatalog: { key?: string; pending?: unknown[] } | undefined,
+  snapshot: StatusSnapshot | undefined,
+): boolean {
+  return Boolean(
+    leaseCatalog?.key
+    && currentCatalog === leaseCatalog
+    && snapshot?.status?.state === 'signed-in'
+    && !snapshot.failed
+    && !needsVerification(snapshot)
+    && snapshot.catalogKey === leaseCatalog.key,
+  );
+}
+
+function matchesLiveSession(
+  entry: LiveSessionModelSupport,
+  session: PluginEngineSessionLookup,
+): boolean {
+  const sessionId = session.sessionId || undefined;
+  const nativeSessionId = session.nativeSessionId || undefined;
+  if (!sessionId && !nativeSessionId) return false;
+  if (nativeSessionId && entry.nativeSessionId) {
+    if (entry.nativeSessionId !== nativeSessionId) return false;
+    return !sessionId || !entry.sessionId || entry.sessionId === sessionId;
+  }
+  if (nativeSessionId) return Boolean(sessionId && entry.sessionId === sessionId);
+  return Boolean(sessionId && entry.sessionId === sessionId);
+}
+
+function inspectLiveSessionModelSupport(
+  view: AccountViewState,
+  engineKey: string,
+  accountId: string,
+  snapshot: StatusSnapshot | undefined,
+  model: string | undefined,
+  session?: PluginEngineSessionLookup,
+): 'none' | 'supported' | 'unsupported' {
+  if (!model || !session || (!session.sessionId && !session.nativeSessionId)) return 'none';
+  const key = accountKey(engineKey, accountId);
+  const currentCatalog = view.modelCatalogs.get(key);
+  let matched = false;
+  for (const entry of view.liveModelSupport.values()) {
+    if (entry.engineKey !== engineKey || entry.accountId !== accountId || !matchesLiveSession(entry, session)) continue;
+    matched = true;
+    if (sameModelCatalog(currentCatalog, entry.modelCatalog, snapshot) && entry.supportsModel(model)) {
+      return 'supported';
+    }
+  }
+  return matched ? 'unsupported' : 'none';
 }
 
 function legacySingleDefaultModels(
@@ -1542,11 +1625,12 @@ export function readPluginEngineAccountBlocked(
   accountId: string,
   model: string | undefined,
   binding?: Pick<PluginEngineBinding, 'verifiedModel' | 'verifiedCatalogKey'>,
+  session?: PluginEngineSessionLookup,
 ): boolean {
   const state = currentRuntime();
   const account = readPluginEnginePool(engineKey)?.accounts.find(entry => entry.id === accountId)
     ?? (accountId === 'default' ? DEFAULT_PLUGIN_ENGINE_ACCOUNT : undefined);
-  return !account || accountBlocked(state, engineKey, account, model, binding);
+  return !account || accountBlocked(state, engineKey, account, model, binding, false, session);
 }
 
 function modelQuotaView(state: AccountViewState, engineKey: string, accountId: string, model: string | undefined): AccountViewState {
@@ -1563,6 +1647,7 @@ function accountBlocked(
   model: string | undefined,
   binding?: Pick<PluginEngineBinding, 'verifiedModel' | 'verifiedCatalogKey'>,
   skipReportedModelCheck = false,
+  session?: PluginEngineSessionLookup,
 ): boolean {
   const state = modelQuotaView(view, engineKey, account.id, model);
   if (accountCooling(state, engineKey, account.id, model)) return true;
@@ -1570,7 +1655,13 @@ function accountBlocked(
   const snapshot = state.status.get(key);
   const requireReport = !skipReportedModelCheck && pluginAccountModelSource(engineKey, model) === 'reported';
   const context: SessionModelContext = { engineKey, pool: effectivePluginEnginePool(engineKey), account };
-  if (!offersModel(snapshot, model, requireReport, undefined, context, bindingVerifiedModel(snapshot, binding))) return true;
+  const liveSupport = inspectLiveSessionModelSupport(view, engineKey, account.id, snapshot, model, session);
+  const verifiedModel = liveSupport === 'supported'
+    ? model
+    : liveSupport === 'none'
+      ? bindingVerifiedModel(snapshot, binding)
+      : undefined;
+  if (!offersModel(snapshot, model, requireReport, undefined, context, verifiedModel, liveSupport === 'supported')) return true;
   if (snapshot && !snapshot.failed
     && ((!signedInFor(snapshot, account) && !identityUnconfirmed(snapshot, account))
       || needsVerification(snapshot))) return true;
@@ -1637,6 +1728,7 @@ export interface PluginEngineAccountLease {
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
   bind(keys: string[], via?: string, assertWritable?: () => void, provisional?: boolean, verifiedModel?: string): Promise<void>;
   syncVerifiedModel(keys: string[], verifiedModel?: string): Promise<void>;
+  setLiveModelSupport(session: PluginEngineSessionLookup, supportsModel: ((model: string) => boolean) | null): void;
   reserveForTask(taskId: string): void;
   prepareQuotaDispatch(): void;
   running(active: boolean, model?: string): void;
@@ -2001,11 +2093,8 @@ export async function acquirePluginEngineAccount(
   const verifiedBindingFor = (verifiedModel?: string): { model: string; catalogKey: string } | undefined => {
     if (!verifiedModel || pluginAccountModelSource(engineKey, verifiedModel) !== 'reported') return undefined;
     const snapshot = state.status.get(key);
-    const catalogKey = modelCatalog?.key;
-    if (!catalogKey || state.modelCatalogs.get(key) !== modelCatalog) return undefined;
-    if (!snapshot || snapshot.failed || snapshot.status?.state !== 'signed-in' || needsVerification(snapshot)) return undefined;
-    if (snapshot.catalogKey !== catalogKey) return undefined;
-    return { model: verifiedModel, catalogKey };
+    if (!sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot)) return undefined;
+    return { model: verifiedModel, catalogKey: modelCatalog!.key! };
   };
   return {
     accountId: selected,
@@ -2045,7 +2134,7 @@ export async function acquirePluginEngineAccount(
       const snapshot = state.status.get(key);
       if (account.reloginIdentity) assertBoundIdentity(snapshot, account);
       const requireReport = pluginAccountModelSource(engineKey, dispatchModel) === 'reported';
-      const sameCatalog = !!modelCatalog?.key && snapshot?.catalogKey === modelCatalog.key;
+      const sameCatalog = sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot);
       const context: SessionModelContext = { engineKey, pool: latestPool, account };
       if ((requireReport || (options.stayOnProvider && snapshot && !snapshot.failed))
         && (!offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined, true)
@@ -2125,6 +2214,27 @@ export async function acquirePluginEngineAccount(
       assertCurrent();
       await updatePluginEngineBindingVerifiedModel(engineKey, ids, selected, verifiedBindingFor(verifiedModel), assertCurrent);
     },
+    setLiveModelSupport(session, supportsModel) {
+      if (!supportsModel || released) {
+        state.liveModelSupport.delete(token);
+        return;
+      }
+      if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
+      const sessionId = session.sessionId || undefined;
+      const nativeSessionId = session.nativeSessionId || undefined;
+      if (!sessionId && !nativeSessionId) {
+        state.liveModelSupport.delete(token);
+        return;
+      }
+      state.liveModelSupport.set(token, {
+        engineKey,
+        accountId: selected,
+        modelCatalog,
+        sessionId,
+        nativeSessionId,
+        supportsModel,
+      });
+    },
     reserveForTask(taskId) {
       assertCurrent();
       if (released || readPluginEngineBinding(engineKey, `task:${taskId}`)?.accountId !== selected)
@@ -2159,6 +2269,7 @@ export async function acquirePluginEngineAccount(
     },
     release() {
       released = true;
+      state.liveModelSupport.delete(token);
       if (!handedOff && active.delete(token)) changed(engineKey, 'load');
     },
   };
@@ -2377,7 +2488,7 @@ export async function readPluginEngineSessionAccount(
   }
 
   const latestBinding = resolveBinding();
-  const blocked = !latestAccount.paused && readPluginEngineAccountBlocked(ref.engineKey, latestAccount.id, keys.model, latestBinding);
+  const blocked = !latestAccount.paused && readPluginEngineAccountBlocked(ref.engineKey, latestAccount.id, keys.model, latestBinding, keys);
   const switchAvailable = (blocked || latestAccount.paused) ? await canReplace(latestAccount.id) : undefined;
   const finalPool = effectivePluginEnginePool(ref.engineKey);
   const finalAccount = finalPool.accounts.find(entry => entry.id === latestAccount.id);
@@ -2622,7 +2733,7 @@ export async function readPluginEnginePoolAccountUsages(
     });
 }
 
-type AccountViewState = Pick<RuntimeState, 'status' | 'usage' | 'cooling' | 'running' | 'logins'>;
+type AccountViewState = Pick<RuntimeState, 'status' | 'usage' | 'cooling' | 'running' | 'logins' | 'modelCatalogs' | 'liveModelSupport'>;
 
 function accountStatus(
   state: AccountViewState,
@@ -2822,6 +2933,8 @@ function cachedAccountRuntime(): AccountViewState {
     running: cached?.running ?? new Map(),
     cooling: cached?.cooling ?? new Map(),
     logins: cached?.logins ?? new Map(),
+    modelCatalogs: cached?.modelCatalogs ?? new Map(),
+    liveModelSupport: cached?.liveModelSupport ?? new Map(),
   };
 }
 
@@ -2861,7 +2974,7 @@ export function readPluginEngineSessionAccountSnapshot(
       && (state.running.get(key)?.size ?? 0) < effectiveConcurrencyLimit(candidate);
   });
   if (!account) return { providerId, state: 'unavailable', switchAvailable: canReplace() };
-  const blocked = !account.paused && accountBlocked(state, ref.engineKey, account, keys.model);
+  const blocked = !account.paused && accountBlocked(state, ref.engineKey, account, keys.model, binding, false, keys);
   const displayed = displayedPluginEngineAccounts(state, ref.engineKey, siblings, suffix, account.id);
   return {
     providerId,

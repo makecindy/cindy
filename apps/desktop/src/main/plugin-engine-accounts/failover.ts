@@ -119,7 +119,8 @@ export async function preparePluginEngineModelSwitch(
   const task = taskAccount(sessionId, row);
   if (!task) return false;
   const owner = activeOwnerScopeKey();
-  if (!await needsPluginAccountModelHandoff(task.providerId, task.accountId, model)) return false;
+  const session = { sessionId, nativeSessionId: row.sdkSessionId || undefined };
+  if (!await needsPluginAccountModelHandoff(task.providerId, task.accountId, model, session)) return false;
   if (task.providerId !== task.routeProviderId || deps.isRunning(sessionId)
     || (!deps.detachModelGroup && await readModelGroupRoutedAccount(sessionId, task.routeProviderId)))
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Cannot switch the task subscription account');
@@ -190,7 +191,8 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     if (pool.accounts.filter(entry => (pool.placement?.[entry.id] ?? null) === placement).length < 2) return false;
     await refreshPluginEngineAccountForSend(task.engineKey, task.accountId, task.model);
     assertOwner();
-    const reason = readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model, task.binding) ? 'blocked'
+    const session = { sessionId, nativeSessionId: row.sdkSessionId || undefined };
+    const reason = readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model, task.binding, session) ? 'blocked'
       : await readPluginEngineAccountReserveHold(task.engineKey, task.accountId, task.model, reservePercent);
     assertOwner();
     if (!reason || deps.isRunning(sessionId)) return false;
@@ -225,7 +227,8 @@ export async function canSwitchPluginEngineTaskAccount(
   }
   if (!local) return false;
   const task = taskAccount(sessionId, row);
-  if (!task || !readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model, task.binding)) return false;
+  const session = { sessionId, nativeSessionId: row?.sdkSessionId || undefined };
+  if (!task || !readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model, task.binding, session)) return false;
   if (await readModelGroupRoutedAccount(sessionId, task.routeProviderId)) return false;
   return canSwitchPluginEngineAccount(task.providerId, sessionId, task.model, {
     nativeSessionId: row?.sdkSessionId ?? undefined,

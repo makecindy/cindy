@@ -206,6 +206,23 @@ function wrapHandle(
       () => lease.syncVerifiedModel(ids, nextModel),
     ).catch(() => {});
   };
+  const verifiedEmptyCatalogModel = () => (
+    emptyCatalogModel && handle.model === emptyCatalogModel && selection.model === emptyCatalogModel
+      ? emptyCatalogModel : undefined
+  );
+  const supportsLiveModel = (model: string) => (
+    !closing && (verifiedEmptyCatalogModel() === model || Boolean(offeredModels?.has(model)))
+  );
+  const syncLiveModelSupport = () => {
+    if (closing) {
+      lease.setLiveModelSupport({}, null);
+      return;
+    }
+    lease.setLiveModelSupport(
+      { sessionId: options.sessionId, nativeSessionId: handle.id || undefined },
+      supportsLiveModel,
+    );
+  };
   const syncHandleModelSupport = (capabilities: AgentSessionHandle['negotiatedCapabilities']) => {
     if (!capabilities || capabilities.availableModelsOmitted === true) {
       offeredModels = undefined;
@@ -213,22 +230,18 @@ function wrapHandle(
         emptyCatalogModel = undefined;
         syncPersistedVerifiedModel(undefined);
       }
+      syncLiveModelSupport();
       return;
     }
     const models = Array.isArray(capabilities.availableModels) ? capabilities.availableModels : [];
     offeredModels = models.length ? new Set(models.map(entry => entry.id)) : undefined;
     emptyCatalogModel = emptyCatalogVerifiedModel(capabilities, handle.model, selection.model);
     syncPersistedVerifiedModel(emptyCatalogModel);
+    syncLiveModelSupport();
   };
-  const verifiedEmptyCatalogModel = () => (
-    emptyCatalogModel && handle.model === emptyCatalogModel && selection.model === emptyCatalogModel
-      ? emptyCatalogModel : undefined
+  selection.verifiedModel = () => (
+    selection.model && supportsLiveModel(selection.model) ? selection.model : undefined
   );
-  selection.verifiedModel = () => {
-    const empty = verifiedEmptyCatalogModel();
-    if (empty) return empty;
-    return selection.model && offeredModels?.has(selection.model) ? selection.model : undefined;
-  };
   const guard = createLocalReserveGuard(options, ref, lease.accountId, () => selection.model);
   const untrack = trackSessionModel(options.sessionId, owner, handle, selection, () => {
     if (!closing) syncHandleModelSupport(currentCapabilities());
@@ -308,6 +321,7 @@ function wrapHandle(
               closing = true;
               emptyCatalogModel = undefined;
               offeredModels = undefined;
+              lease.setLiveModelSupport({}, null);
               untrack();
               stopModelUpdates?.();
               lease.running(true);
@@ -322,7 +336,10 @@ function wrapHandle(
         return async function* () {
           for await (const event of target.events()) {
             if (event.type === 'error' && isTerminalTurnEvent(event)) lease.observeFailure(event.data, selection.model, 'run');
-            if (event.type === 'session_id') await lease.bind([`native:${target.id}`], undefined, undefined, false, verifiedEmptyCatalogModel());
+            if (event.type === 'session_id') {
+              syncLiveModelSupport();
+              await lease.bind([`native:${target.id}`], undefined, undefined, false, verifiedEmptyCatalogModel());
+            }
             if (!closing) {
               const models = quotaReceiptModels(event);
               if (models) lease.observeQuotaUse(models);
