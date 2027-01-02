@@ -3,7 +3,7 @@ import { createTaskActionConfirmation } from '../taskActionConfirmation.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { AutoReviewDecision, PermissionMode, SendOrigin } from '@cindy/maker-core';
+import type { AutoReviewDecision, PermissionMode, SendOrigin, SessionSendOptions } from '@cindy/maker-core';
 import { getDesktopMcpToolApprovalPolicy } from '../../maker-host/mcp-tool-approval-policy.js';
 import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
 import { createOrcaMcpServer, createWorkerBatchStore, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/index.js';
@@ -343,6 +343,7 @@ import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.j
 import { peerSourcePlugin } from '@cindy/maker-shared/message-source';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { readTaskActionInput } from '../taskActionInput.js';
+import { sendDirectTurn, type DirectTurnInput } from '../directTurnSend.js';
 import * as credentialGrants from '../../remote-agent/executor/credentialGrants.js';
 
 const releases: Array<() => void> = [];
@@ -2130,6 +2131,80 @@ describe('restorable local task action delivery authorization', () => {
         });
       }
     }
+  });
+
+  describe('a message sent straight to an idle task', () => {
+    const sessionId = 'direct-task';
+    async function direct(turn: Partial<DirectTurnInput>) {
+      let generation = 0;
+      const live = {
+        id: sessionId,
+        getTurnGeneration: () => generation,
+        async send(_message: unknown, opts?: SessionSendOptions) {
+          generation += 1;
+          opts?.onDispatching?.();
+          return { accepted: true as const };
+        },
+      };
+      const coord = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {}, sendToAgent: vi.fn(), steerToAgent: async () => {}, abortSession: async () => {},
+        isTurnRunning: () => true, hasPendingInteraction: () => false, getAgentKind: () => 'acp', getSdkSessionId: async () => 'sdk',
+        createUserMessage: vi.fn(), touchUserSend: async () => {}, emitProjection: () => {},
+        getTurnSessionIdentity: () => live, getTurnGeneration: () => generation,
+      });
+      await sendDirectTurn(coord, live, { type: 'user', content: 'go' }, { clientId: 'direct', ...turn }, {});
+      const h = desktopFixture('automatic');
+      h.caller.botId = null;
+      h.caller.source = 'desktop';
+      Object.assign(h.activeInput, readTaskActionInput(sessionId, () => undefined, coord));
+      const request = (tool: string, args?: object) => {
+        const base = call(tool);
+        return h.authorize({ ...base, sessionId, args: args ?? base.args });
+      };
+      return { h, request };
+    }
+    const handoff = { origin: { kind: 'session' as const, senderSessionId: 'dispatcher', displayText: 'go' },
+      autoReviewUserText: { kind: 'agent-request' } };
+
+    it.each<[string, Partial<DirectTurnInput>]>([
+      ['another task', handoff],
+      ['the host after an input handoff', { clientId: 'input-handoff-result:request' }],
+    ])('needs the task permission for a message from %s, as a queued message does', async (_label, turn) => {
+      const { request } = await direct(turn);
+      await expect(request('send_to_session', { target_session_id: 'elsewhere', message: 'hi' })).resolves
+        .toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED' });
+    });
+
+    it('can report back to the task that sent it', async () => {
+      const { request } = await direct(handoff);
+      await expect(request('send_to_session', { target_session_id: 'dispatcher', message: 'finished', receipt_status: 'done' }))
+        .resolves.toMatchObject({ ok: true });
+    });
+
+    it('lets an Orca lead act on a report from its own worker only', async () => {
+      const origin = { kind: 'orca' as const, senderLabel: 'Worker', senderSessionId: 'worker' };
+      const own = await direct({ origin });
+      own.h.rows.team = { id: 'team' };
+      const action = { ...call('send_to_worker'), server: 'cindy_orca' as const, sessionId };
+      await expect(own.h.authorize(action)).resolves.toMatchObject({ ok: true });
+      const other = await direct({ origin });
+      await expect(other.h.authorize(action)).resolves.toMatchObject({ ok: false });
+    });
+
+    it('leaves the owner unaffected', async () => {
+      const { request } = await direct({ autoReviewUserText: 'go' });
+      await expect(request('send_to_session', { target_session_id: 'elsewhere', message: 'hi' })).resolves.toMatchObject({ ok: true });
+    });
+
+    it.each<[string, Partial<DirectTurnInput>]>([
+      ['Feishu', { feishuGuestScope: 'mutating' }],
+      ['channel', { channelGuestInput: true }],
+      ['peer inbox', { peerInbox: { messageId: 'peer' } }],
+    ])('denies a %s guest', async (_label, guest) => {
+      const { request } = await direct({ ...handoff, ...guest });
+      await expect(request('send_to_session', { target_session_id: 'elsewhere', message: 'hi' })).resolves
+        .toMatchObject({ ok: false, message: expect.stringContaining('External surface') });
+    });
   });
 });
 

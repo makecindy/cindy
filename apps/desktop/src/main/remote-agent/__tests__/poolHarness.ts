@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
 import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../../maker-ipc/queuedInputOrigin.js';
+import { sendDirectTurn } from '../../maker-ipc/directTurnSend.js';
 import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
@@ -192,7 +193,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
     isSessionAgentRequestReceipt, restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: async () => ({}), sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
+    hostPluginInputSource: noop, readSenderIdentity: async () => ({}), sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery, sendDirectTurn,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     awaitAgentInputQueueSnapshotPersistence: none,

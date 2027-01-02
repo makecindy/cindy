@@ -41,7 +41,7 @@ import {
 } from '../sendToSessionLock.js';
 import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
 import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import { Session, type AgentSessionHandle } from '@cindy/maker-core';
+import { AcpAgent, Session, type AcpLineTransport, type AgentSessionHandle } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
   captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
@@ -59,6 +59,9 @@ import {
   resolveHostExecutionSubject,
 } from '@cindy/maker-shared/execution-policy';
 import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../queuedInputOrigin.js';
+import { sendDirectTurn } from '../directTurnSend.js';
+import { readTaskActionInput } from '../taskActionInput.js';
+import { createSharedTaskTools } from '../../mcp-integrations/sharedTaskTools.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
@@ -389,7 +392,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
-    canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
+    canRecoverDirectSessionOrigin, isKeyedScriptDelivery, sendDirectTurn,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
@@ -464,8 +467,13 @@ function botTaskDispatchHarness(
   };
   Object.assign(stubs, overrides);
   const inputCoordinator = stubs.inputCoordinator as Record<string, unknown>;
-  if (typeof inputCoordinator.wakeSession !== 'function') {
-    stubs.inputCoordinator = { ...inputCoordinator, wakeSession: noop };
+  if (typeof inputCoordinator.wakeSession !== 'function' || typeof inputCoordinator.trackDirectTurn !== 'function') {
+    stubs.inputCoordinator = {
+      getInputAbortSignal: () => new AbortController().signal,
+      wakeSession: noop,
+      trackDirectTurn: () => noop,
+      ...inputCoordinator,
+    };
   }
   const scope = new Proxy(stubs, {
     has: (target, key) => key in target || !(key in globalThis),
@@ -4890,5 +4898,126 @@ describe('task receipt dispatch through production send admission', () => {
     const opts = h.sendOptions[0]!;
     expect(opts[AUTO_REVIEW_USER_INTENT]).toBe('');
     expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+  });
+});
+
+describe('task receipts sent straight to an idle ACP task', () => {
+  const id = 'acp-partner';
+  const origin = { kind: 'session' as const, senderSessionId: 'child', displayText: 'done' };
+  const row = { id, permissionMode: 'auto', planModeEnabled: false };
+
+  async function acpTask() {
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const prompts: Array<{ meta: unknown; ownerCheck: unknown }> = [];
+    const answers: Array<(outcome: { result: object } | { error: object }) => void> = [];
+    const transport: AcpLineTransport = (() => {
+      let onLine: ((line: string) => void) | undefined;
+      return {
+        write(line) {
+          const request = JSON.parse(line) as { id?: number; method: string; params: { _meta?: unknown } };
+          const reply = (outcome: object) => queueMicrotask(() =>
+            onLine?.(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...outcome })));
+          if (request.method === 'initialize') reply({ result: { protocolVersion: 1, agentCapabilities: {} } });
+          if (request.method === 'session/new') reply({ result: { sessionId: 'native' } });
+          if (request.method === 'session/prompt') {
+            answers.push(reply);
+            void sharedTask({ agentKind: 'acp', workingDir: '/fixture', sessionId: id, sessionInstanceId: session.instanceId }, 'state')
+              .then(ownerCheck => prompts.push({ meta: request.params._meta, ownerCheck }));
+          }
+        },
+        onLine(listener) { onLine = listener; return () => { onLine = undefined; }; },
+        onClose: () => () => {},
+        close: async () => {},
+      };
+    })();
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger, clientInfo: { name: 'test', version: '1' },
+      endpoints: { connect: async () => transport },
+    });
+    const handle = await engine.startSession({ sessionId: id, workingDir: '/fixture', model: '', providerId: 'acp-plugin:example:example' });
+    const session: Session = new Session({
+      id, agentKind: 'acp', workDir: '/fixture', permissionMode: 'auto', logger, handle,
+      capabilities: { planMode: { supported: false }, permissionModes: [{ id: 'auto' }] } as never,
+    });
+    onTestFinished(() => session.close());
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, sendToAgent: async () => { throw new Error('unexpected queue dispatch'); },
+      steerToAgent: async () => {}, abortSession: async () => {}, createUserMessage: async () => { throw new Error('unexpected queue dispatch'); },
+      touchUserSend: async () => {}, emitProjection: () => {}, isTurnRunning: () => session.isTurnRunning(),
+      hasPendingInteraction: () => false, getAgentKind: () => 'acp', getSdkSessionId: async () => 'native',
+      getTurnSessionIdentity: () => session, getTurnGeneration: () => session.getTurnGeneration(),
+      getObservedCurrentTurnTerminal: () => session.getObservedCurrentTurnTerminal(),
+    });
+    const sharedTask = createSharedTaskTools({
+      caller: context => {
+        const input = readTaskActionInput(id, () => session, coordinator);
+        return { key: input.key, accountScoped: input.accountScoped,
+          current: context.sessionInstanceId === session.instanceId, planMode: false };
+      },
+      captureGroupAccess: async () => null,
+      assertActionCurrent: async () => {},
+      captureCommand: () => async () => ({ available: true, detail: null }),
+    });
+    return { session, coordinator, prompts, answers };
+  }
+
+  function dispatch(task: Awaited<ReturnType<typeof acpTask>>, wakeKind: string, input: Record<string, unknown> = {}) {
+    const open = { row, value: { session: task.session } };
+    const h = botTaskDispatchHarness({ [id]: row }, wakeKind === 'already-active' ? { [id]: task.session } : {}, {
+      inputCoordinator: task.coordinator,
+      sessionQueueOriginForDispatcher: () => input.origin ?? origin,
+      bootstrapSession: async () => ({ session: task.session }),
+      openSession: async () => open,
+      getSessionRowSnapshotStrict: async () => row,
+      broadcastSessionCreated: () => {},
+      assertDesktopSendDispatched,
+      buildSessionControlInputItem: async (item: object) => ({ ...item, createOpts: {} }),
+    });
+    return h.sendToSessionInternal({
+      message: 'The child task is done.', autoReviewUserText: { kind: 'agent-request' },
+      ...(wakeKind === 'created'
+        ? { createDefaults: { agentKind: 'codex', model: 'fixture', workingDir: '/fixture', permissionMode: 'auto' } }
+        : { targetSessionId: id }),
+      ...input,
+    });
+  }
+
+  it.each(['already-active', 'resumed', 'created'])('confirms the owner and names the actor (%s)', async wakeKind => {
+    const task = await acpTask();
+    await expect(dispatch(task, wakeKind)).resolves.toMatchObject({ ok: true, wakeKind });
+    await vi.waitFor(() => expect(task.prompts).toHaveLength(1));
+    expect(task.prompts[0]).toMatchObject({
+      meta: { cindy: { actor: { version: 1, kind: 'automation', surface: 'session-handoff' } } },
+      ownerCheck: { ok: true, available: true },
+    });
+    expect(task.coordinator.getAcceptedInputProvenance(id)).toBeNull();
+  });
+
+  it.each([
+    ['completes', { result: { stopReason: 'end_turn' } }],
+    ['fails', { error: { code: -32000, message: 'fixture failure' } }],
+  ])('drops the account scope once the turn %s', async (_label, outcome) => {
+    const task = await acpTask();
+    await dispatch(task, 'already-active');
+    expect(task.coordinator.isActiveInputAccountScoped(id)).toBe(true);
+    await vi.waitFor(() => expect(task.answers).toHaveLength(1));
+    task.answers[0]!(outcome);
+    await vi.waitFor(() => expect(task.session.isTurnRunning()).toBe(false));
+    await vi.waitFor(() => expect(task.coordinator.isActiveInputAccountScoped(id)).toBe(false));
+  });
+
+  it.each([
+    ['a Feishu guest', { feishuGuestScope: 'mutating' }, { kind: 'guest' }],
+    ['a plugin chat guest', { sourcePlugin: { pluginId: 'chat', relay: { platform: 'wechat', chatType: 'group',
+      sender: { id: 'guest', name: 'Guest', isOwner: false } } } }, { kind: 'automation', surface: 'plugin-task' }],
+  ])('keeps account access from %s', async (_label, input, actor) => {
+    const task = await acpTask();
+    await expect(dispatch(task, 'already-active', input)).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(task.prompts).toHaveLength(1));
+    expect(task.prompts[0]).toMatchObject({
+      meta: { cindy: { actor } }, ownerCheck: { ok: false, errorCode: 'PERMISSION_DENIED' },
+    });
   });
 });

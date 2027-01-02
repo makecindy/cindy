@@ -14,6 +14,7 @@ import {
   type OrcaLifecycleDeps,
 } from '../orcaLifecycleService';
 import { createOrcaMemberCommands } from '../orcaMemberCommandsCore';
+import { orcaWorkerReadyInput, sendDirectTurn } from '../directTurnSend';
 import { throwOrcaServiceFailure } from '../orcaServiceFailure';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import type { DispatchWorkerTaskResult } from '../orcaTeamService';
@@ -364,7 +365,7 @@ describe('OrcaLifecycleService', () => {
         insideSend = true; allowed = !revoked;
         try { await runAcceptedCallback(opts.onAccepted, 'worker-session-1', 'placeholder'); nativeCalls++; return { dispatched: true }; }
         finally { insideSend = false; }
-      } }) }, ORCA_WORKER_READY_MESSAGE, AcceptedCallbackDispatchCancelled, assertDesktopSendDispatched: vi.fn(), log: { info: vi.fn() }, orcaRemoteWorkers: { runtime: { isRemote: () => false } } };
+      } }) }, ORCA_WORKER_READY_MESSAGE, orcaWorkerReadyInput, sendDirectTurn, inputCoordinator: undefined, AcceptedCallbackDispatchCancelled, assertDesktopSendDispatched: vi.fn(), log: { info: vi.fn() }, orcaRemoteWorkers: { runtime: { isRemote: () => false } } };
       const js = ts.transpileModule(`return ({${callback}}).sendWorkerReadyPlaceholder;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
       deps.sendWorkerReadyPlaceholder = new Function(...Object.keys(bindings), js)(...Object.values(bindings));
       deps.rollbackCreatedWorker = vi.fn(async () => { expect(insideSend).toBe(false); return true; });
