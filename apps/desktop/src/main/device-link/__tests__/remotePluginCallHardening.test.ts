@@ -2488,14 +2488,22 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
     expect(pushedSnapshots).toHaveLength(2);
   });
 
-  it('evicts oldest cached receipts when total cached bytes exceed maxReceiptCacheBytes', async () => {
+  it('drops oldest receipt bodies on byte pressure but keeps dedupe so the same callId never re-executes', async () => {
     let nowMs = 1_000;
+    const executed: string[] = [];
+    const sent: Array<{ callId: string; ok: boolean; errorCode?: string }> = [];
     const manager = new RemotePluginCallManager({
-      execute: async (_caller, req) => ({
-        ok: true,
-        result: { blob: 'x'.repeat(2_000), id: req.callId },
-      }),
-      sendReceipt: () => {},
+      execute: async (_caller, req) => {
+        executed.push(req.callId);
+        return { ok: true, result: { blob: 'x'.repeat(2_000), id: req.callId } };
+      },
+      sendReceipt: (_caller, frame) => {
+        sent.push({
+          callId: frame.callId,
+          ok: frame.response.ok,
+          ...(frame.response.ok ? {} : { errorCode: frame.response.errorCode }),
+        });
+      },
       now: () => nowMs,
       maxReceiptCacheBytes: 5_000,
     });
@@ -2516,9 +2524,31 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
       await new Promise((r) => setImmediate(r));
     }
 
+    expect(manager.getStatus('dev-caller', 'c-1')).toMatchObject({
+      ok: true,
+      state: 'done',
+      response: { ok: false, errorCode: 'RECEIPT_EVICTED' },
+    });
+    expect(manager.getStatus('dev-caller', 'c-2')).toMatchObject({ ok: true, state: 'done', response: { ok: true } });
+    expect(manager.getStatus('dev-caller', 'c-3')).toMatchObject({ ok: true, state: 'done', response: { ok: true } });
+
+    const resubmit = manager.submit('dev-caller', {
+      version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+      op: 'call-submit',
+      callId: 'c-1',
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read',
+      args: {},
+      expectedApprovalToken: 'approved:rev-1',
+    });
+    expect(resubmit).toMatchObject({ ok: true, accepted: true, deduped: true });
+    await new Promise((r) => setImmediate(r));
+    expect(executed).toEqual(['c-1', 'c-2', 'c-3']);
+    expect(sent.at(-1)).toEqual({ callId: 'c-1', ok: false, errorCode: 'RECEIPT_EVICTED' });
+
+    manager.cancelForCaller('dev-caller', { clearReceipts: true });
     expect(manager.getStatus('dev-caller', 'c-1')).toEqual({ ok: true, state: 'not_found' });
-    expect(manager.getStatus('dev-caller', 'c-2')).toMatchObject({ ok: true, state: 'done' });
-    expect(manager.getStatus('dev-caller', 'c-3')).toMatchObject({ ok: true, state: 'done' });
   });
 
   it('hides cached catalog entries immediately when a peer becomes ineligible for control', async () => {

@@ -687,7 +687,7 @@ interface StoredReceipt {
   callerDeviceId: string;
   callId: string;
   generation: number;
-  response: RemotePluginReceiptPushFrame['response'];
+  response: RemotePluginReceiptPushFrame['response'] | null;
   completedAt: number;
   bytes: number;
 }
@@ -734,14 +734,34 @@ export class RemotePluginCallManager {
       if (entry.completedAt < cutoff) this.deleteReceipt(key);
     }
     const maxCacheBytes = this.deps.maxReceiptCacheBytes ?? REMOTE_PLUGIN_RECEIPT_CACHE_MAX_BYTES;
-    while (
-      this.receipts.size > REMOTE_PLUGIN_RECEIPT_CACHE_MAX
-      || (this.receipts.size > 1 && this.receiptBytesTotal > maxCacheBytes)
-    ) {
+    while (this.receipts.size > REMOTE_PLUGIN_RECEIPT_CACHE_MAX) {
       const oldest = this.receipts.keys().next().value;
       if (oldest === undefined) break;
       this.deleteReceipt(oldest);
     }
+    if (this.receiptBytesTotal <= maxCacheBytes) return;
+    let bodies = 0;
+    for (const entry of this.receipts.values()) if (entry.response !== null) bodies += 1;
+    for (const entry of this.receipts.values()) {
+      if (bodies <= 1 || this.receiptBytesTotal <= maxCacheBytes) break;
+      if (entry.response === null) continue;
+      this.receiptBytesTotal = Math.max(0, this.receiptBytesTotal - entry.bytes);
+      entry.response = null;
+      entry.bytes = 0;
+      bodies -= 1;
+    }
+  }
+
+  private buildReceiptEvictedResponse(): RemotePluginReceiptPushFrame['response'] {
+    return {
+      ok: false,
+      errorCode: 'RECEIPT_EVICTED',
+      message: uiText('remotePluginCall.receiptEvicted', '该调用已执行完成，但结果已超出缓存被清理，不会重复执行。请在插件所在电脑确认结果，或使用新的调用重新查询。'),
+    };
+  }
+
+  private responseOf(receipt: StoredReceipt): RemotePluginReceiptPushFrame['response'] {
+    return receipt.response ?? this.buildReceiptEvictedResponse();
   }
 
   private storeReceipt(
@@ -835,7 +855,7 @@ export class RemotePluginCallManager {
 
     const done = this.receipts.get(key);
     if (done && done.generation === currentGen) {
-      const frame = this.guardFrameSize(callId, done.response);
+      const frame = this.guardFrameSize(callId, this.responseOf(done));
       this.deliverReceipt(callerDeviceId, callId, currentGen, frame);
       return { ok: true, accepted: true, callId, deduped: true };
     }
@@ -918,7 +938,7 @@ export class RemotePluginCallManager {
       if (done.generation !== currentGen) {
         this.deleteReceipt(key);
       } else {
-        return { ok: true, state: 'done', response: this.guardFrameSize(callId, done.response).response };
+        return { ok: true, state: 'done', response: this.guardFrameSize(callId, this.responseOf(done)).response };
       }
     }
     const active = this.inFlight.get(key);
