@@ -166,6 +166,7 @@ export interface NewSessionVoiceComposerInput {
   firstMessage: string;
   firstMessageSelection: Selection;
   composerPlaceholder: string;
+  draftMovedToBubble?: boolean;
   voiceStopGestureSelectionGuardRef: RefObject<boolean>;
   voicePendingSelectionEchoesRef: RefObject<Selection[]>;
   finishVoiceRecording(): unknown;
@@ -174,6 +175,7 @@ export interface NewSessionVoiceComposerInput {
 export function newSessionVoiceComposerProps(
   input: NewSessionVoiceComposerInput,
 ) {
+  const draftMovedToBubble = input.draftMovedToBubble === true;
   return {
     inputStyle:
       input.voiceIsListening && input.platform !== "ios"
@@ -182,13 +184,15 @@ export function newSessionVoiceComposerProps(
           : hiddenVoiceInputStyle
         : undefined,
     caretHidden: input.voiceIsListening,
-    value: input.firstMessage,
+    editable: !draftMovedToBubble,
+    value: draftMovedToBubble ? "" : input.firstMessage,
     placeholder: input.voiceIsListening ? "" : input.composerPlaceholder,
-    selection: input.firstMessageSelection,
+    selection: draftMovedToBubble ? undefined : input.firstMessageSelection,
     onKeyPress: () => {
       input.voicePendingSelectionEchoesRef.current = [];
     },
     onPressIn: () => {
+      if (draftMovedToBubble) return;
       if (input.voiceIsListening) {
         input.voiceStopGestureSelectionGuardRef.current = true;
         setTimeout(() => {
@@ -203,6 +207,7 @@ export function newSessionVoiceComposerProps(
     MobileComposerInputRowProps,
     | "inputStyle"
     | "caretHidden"
+    | "editable"
     | "value"
     | "placeholder"
     | "selection"

@@ -21231,6 +21231,8 @@
       "switchClaudeSubscriptionTitle": "Diese Aufgabe auf das Claude.ai-Abonnement umstellen und erneut versuchen",
       "switchingClaudeSubscription": "Wechsel zu Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Wechsel zu Claude.ai oder erneuter Versuch dieser Aufgabe fehlgeschlagen: {{msg}}",
+      "turnOutcomeUnknown": "Diese Nachricht wurde möglicherweise bereits ausgeführt. Prüfe zuerst, ob es Änderungen gibt. Wenn du sie erneut ausführen möchtest, kopiere die ursprüngliche Nachricht und sende sie.",
+      "turnOutcomeUnknownWithAttachments": "Diese Nachricht wurde möglicherweise bereits ausgeführt. Prüfe zuerst, ob es Änderungen gibt. Wenn du sie erneut ausführen möchtest, kopiere die ursprüngliche Nachricht und sende sie. Füge die Anhänge erneut hinzu.",
       "codexAppServerRetired": "Die Verbindung zu Codex wurde getrennt. Die laufende Anfrage wurde unterbrochen. Du kannst in dieser Aufgabe fortfahren.",
       "codexAuthMissing": "Remote-Codex ist noch nicht angemeldet (401 Unauthorized). Klicke auf „Authentifizierung synchronisieren“, um deine lokalen Codex-Zugangsdaten in das entfernte Cindy Codex home zu übertragen, und versuch es dann erneut.",
       "codexAuthMissingLocal": "Die Verbindung „{{provider}}“ auf diesem Computer konnte nicht authentifiziert werden. Prüfe ihren Anmeldestatus in den Einstellungen und kehre nach der Wiederherstellung zu dieser Aufgabe zurück.",

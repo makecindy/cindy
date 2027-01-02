@@ -153,7 +153,12 @@ export function createProviderMediaSources(ports: ProviderMediaSourcePorts) {
       getActiveCatalog().providers.map((provider) => [provider.id, provider] as const),
     );
     const providerModels: CindyMediaPreferenceModel[] = selectExecutableCoreMediaModels(
-      kind === 'video' ? listLocalProviderVideoModels(true) : listProviderMediaModels(),
+      kind === 'video'
+        ? [
+            ...listLocalProviderVideoModels(true),
+            ...listGuideMediaModels(true, [coreCapability]).filter((model) => model.mode === 'video_generation'),
+          ]
+        : listProviderMediaModels(),
       kind,
       (model) => supportsMediaCapability(model.modalities, coreCapability),
     ).map((model) => {

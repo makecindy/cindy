@@ -943,6 +943,31 @@ describe('Scheduler', () => {
     );
   });
 
+  it('reads the clock independently of the number of idle schedules without a deadline', async () => {
+    const clock = vi.spyOn(h.clock, 'now');
+    const readsPerTick = async () => {
+      clock.mockClear();
+      await h.scheduler.tick();
+      return clock.mock.calls.length;
+    };
+    await h.scheduler.start();
+    try {
+      const empty = await readsPerTick();
+      for (let i = 0; i < 32; i++) {
+        await h.scheduler.create({ ...baseInput, name: `manual-${i}`, manual: true });
+      }
+      expect(await readsPerTick()).toBe(empty);
+      const expireAt = h.clock.now() + 1000;
+      const expiring = await h.scheduler.create({ ...baseInput, expireAt });
+      h.clock.setTo(expireAt);
+      await h.scheduler.tick();
+      expect(await h.storage.get(expiring.id)).toMatchObject({ status: 'expired' });
+      expect(h.fireCalls).toHaveLength(0);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
   it('skips dispatch of an expired schedule when its persist await never settles', async () => {
     const warn = vi.fn();
     const local = makeHarness({ logger: { warn }, preGateStorageTimeoutMs: 20 });
@@ -12178,6 +12203,41 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       }
       expect((await storage.get(sch.id))!.status).toBe('active');
       mode = 'blocked';
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('resets the permission-block streak when the schedule is updated', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => ({ sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } }),
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+
+      await scheduler.update(sch.id, { prompt: 'Updated prompt after adjusting permissions' });
+
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+
       clock.setTo((await storage.get(sch.id))!.nextFireAt!);
       await scheduler.tick();
       expect((await storage.get(sch.id))!.status).toBe('paused');

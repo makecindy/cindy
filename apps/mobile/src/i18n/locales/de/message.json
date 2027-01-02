@@ -750,6 +750,7 @@
     "lineNumbers": "Zeilennummern",
     "copyCurrentPage": "Aktuelle Seite kopieren",
     "copyCurrentPageDone": "Aktuelle Seite kopiert ({{page}} von {{count}})",
+    "findFailed": "Suche fehlgeschlagen",
     "rendered": "Dokument anzeigen"
   },
   "modelMismatch": {

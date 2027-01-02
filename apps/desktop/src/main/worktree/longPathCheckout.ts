@@ -16,14 +16,32 @@ export function canRetryLongPathCheckout(meta: WorktreeMeta, failure?: Error): b
   return isConfirmedLongPathCheckoutFailure(failure);
 }
 
+const LONG_PATH_CHECKOUT_PROGRESS_RE =
+  /^(?:Updating files|Checking out files):\s*\d{1,3}%\s*\(\d+\/\d+\)(?:,\s*[\d.]+\s*(?:bytes|[KMGT]i?B|B)(?:\s*\|\s*[\d.]+\s*(?:bytes|[KMGT]i?B|B)\/s)?)?(?:,\s*done\.)?$/i;
+const LONG_PATH_CHECKOUT_ERROR_RE = /^error: unable to create file .+: file ?name too long$/i;
+
 export function isConfirmedLongPathCheckoutFailure(failure: unknown): failure is GitExecError {
-  return os.platform() === 'win32' && failure instanceof GitExecError && !failure.aborted && !failure.timedOut && !failure.cleanupUnconfirmed
-    && failure.exitCode === 255
-    && (failure.args.slice(-6).join(' ') === 'read-tree -m -u -v --no-recurse-submodules HEAD'
-      || failure.args.slice(-5).join(' ') === 'checkout --progress --no-recurse-submodules --force HEAD'
-      || failure.args.slice(-8).join(' ') === 'checkout --progress --no-recurse-submodules HEAD -- . :(exclude).claude :(exclude).sivi'
-      || failure.args.slice(-7).join(' ') === 'checkout --no-recurse-submodules HEAD -- . :(exclude).claude :(exclude).sivi')
-    && failure.stderr.trimEnd().split(/\r?\n/).every(line => /^error: unable to create file .+: file ?name too long$/i.test(line));
+  if (
+    os.platform() !== 'win32'
+    || !(failure instanceof GitExecError)
+    || failure.aborted
+    || failure.timedOut
+    || failure.cleanupUnconfirmed
+    || failure.exitCode !== 255
+  ) {
+    return false;
+  }
+  const matchesCommand =
+    failure.args.slice(-6).join(' ') === 'read-tree -m -u -v --no-recurse-submodules HEAD'
+    || failure.args.slice(-5).join(' ') === 'checkout --progress --no-recurse-submodules --force HEAD'
+    || failure.args.slice(-8).join(' ') === 'checkout --progress --no-recurse-submodules HEAD -- . :(exclude).claude :(exclude).sivi'
+    || failure.args.slice(-7).join(' ') === 'checkout --no-recurse-submodules HEAD -- . :(exclude).claude :(exclude).sivi';
+  if (!matchesCommand) return false;
+  const errorLines = failure.stderr
+    .split(/\r?\n|\r/)
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && !LONG_PATH_CHECKOUT_PROGRESS_RE.test(line));
+  return errorLines.length > 0 && errorLines.every(line => LONG_PATH_CHECKOUT_ERROR_RE.test(line));
 }
 
 function isLongCheckoutPath(root: string, file: string): boolean {

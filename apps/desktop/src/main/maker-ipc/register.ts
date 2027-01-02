@@ -201,6 +201,7 @@ import {
   setPluginObserveAdapter,
   setPluginCompanionAdapter,
   assertPluginTargetQueuedDelivery,
+  isPluginTargetDeliveryAuthorizationError,
   getPluginTaskSourceSessionId,
   setPluginTaskUninstaller,
   setArchivedPluginPageActivityCleaner,
@@ -1171,6 +1172,7 @@ import {
   createMemorySettingsSection,
   type NativeMemoryPatch,
   updateMakerMemorySettings,
+  updateNativeMemorySettings,
 } from '../app-settings/memory.js';
 import type { AppSettingsWriteGuard } from '../app-settings/service.js';
 import {
@@ -22606,7 +22608,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   idleReleaseWatcher?.stop();
   idleReleaseWatcher = createOrcaIdleReleaseWatcher({
     readIdleReleaseMinutes: () => readCollaborationSettings().workerIdleReleaseMinutes,
-    ...createOrcaIdleReleaseWorkerStore(getDbClient),
+    ...createOrcaIdleReleaseWorkerStore(getDbClient, () => maker.listActiveSessions()),
     getSession: (sessionId) => maker.getSession(sessionId) ?? null,
     withSessionLock: withSendToSessionLock,
     hasPendingInput: hasPendingIdleReleaseInput,
@@ -22625,7 +22627,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   piIdleReleaseWatcher = createPiIdleReleaseWatcher({
     closeSession: createPiIdleReleaseClose(maker, withRehydrateCloseSuppressed),
     readIdleReleaseMinutes: () => DEFAULT_PI_IDLE_RELEASE_MINUTES,
-    ...createPiIdleReleaseCandidateQueries(getDbClient),
+    ...createPiIdleReleaseCandidateQueries(getDbClient, () => maker.listActiveSessions()),
     getSession: (sessionId) => maker.getSession(sessionId) ?? null,
     withSessionLock: withSendToSessionLock,
     hasPendingInput: hasPendingIdleReleaseInput,
@@ -23824,6 +23826,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId,
         modelId: read.modelId,
         bounds: read.bounds,
+        storedBudget: read.storedBudget,
+        storedBudgetCustomized: read.storedBudgetCustomized,
         compactionPercent: resolveSessionContextWindowCompactionPercent({
           agentDeviceId: read.agentDeviceId,
           agent: read.agent,
@@ -27459,7 +27463,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
       if (item.clientId.startsWith('plugin-target:')) {
         try { await assertPluginTargetQueuedDelivery(sessionId, item.clientId); }
-        catch { throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized'); }
+        catch (error) {
+          if (isPluginTargetDeliveryAuthorizationError(error)) {
+            throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
+          }
+          throw error;
+        }
       }
       if (restoredFromSnapshot && item.clientId.startsWith('bot-dm:')) {
         throw new AcceptedCallbackDispatchCancelled('Buddy direct messages were retired');
@@ -27682,7 +27691,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         settleTerminalChildTaskFailure(sessionId);
       }
     },
-    persistTerminalSendError: (sessionId, message, attemptToken, actionRequired) => {
+    persistTerminalSendError: (sessionId, message, attemptToken, actionRequired, reason) => {
       if (attemptToken !== undefined) {
         autoResumeBookkeeping.stashSuppressedError(sessionId, { message }, attemptToken);
         return;
@@ -27695,6 +27704,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message,
           ...(actionRequired ? { reason: ACP_ACTION_REQUIRED_REASON, actionRequired } : {}),
           ...(!actionRequired && isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
+          ...(reason ? { reason } : {}),
         },
         null,
       );
@@ -30491,7 +30501,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function readSessionContextWindowBoundsForSession(
     sessionId: string,
     requestedRoute: ReturnType<typeof normalizeSessionContextWindowBoundsRoute> = null,
-  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string; agentDeviceId: string | null; settledElsewhere: boolean } | null> {
+  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string; agentDeviceId: string | null; settledElsewhere: boolean; storedBudget: number | null; storedBudgetCustomized: boolean } | null> {
     const [row] = await getDbClient()
       .drizzle.select({
         agentKind: sessions.agentKind,
@@ -30538,7 +30548,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
         },
       });
-      return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true };
+      return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true, storedBudget: budget, storedBudgetCustomized: budgetCustomized };
     }
     const bounds = resolveSessionContextWindowBoundsAcrossCatalogs({
       catalogs: [getDesktopProviderModelAccessCatalog, getDesktopProviderLastConfirmedCatalog],
@@ -30551,7 +30561,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         budgetCustomized,
       }),
     });
-    return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false };
+    return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false, storedBudget: budget, storedBudgetCustomized: budgetCustomized };
   }
 
   ipcMain.handle(
@@ -31051,29 +31061,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throwIpcError('INVALID_PARAMS', 'enabled required (boolean)');
     }
     log.info('memory:set', { agentKind, enabled });
-    const settingKey = agentKind === 'claude-code' ? 'claudeCode' : agentKind;
-    guard?.assertUnchanged();
-    const result = await maker.setAgentMemory(agentKind, enabled);
-    try { guard?.assertUnchanged(); } catch (error) {
-      await maker.setAgentMemory(agentKind, readMemorySettingsState().value[settingKey]).catch(() => {});
-      throw error;
-    }
-    let settingsState = readMemorySettingsState();
-    try {
-      settingsState = writeMemorySetting(settingKey, enabled);
-    } catch (err) {
-      log.warn('memory:set persistence failed (in-session change still applied)', {
-        agentKind,
-        enabled,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    return {
-      ...result,
-      isCustomized: settingsState.isCustomized,
-      customizedKeys: settingsState.customizedKeys,
-      defaults: settingsState.defaults,
-    };
+    return updateNativeMemorySettings(agentKind, enabled, { maker, writeMemorySetting, log }, guard);
   };
   ipcMain.handle(MAKER_INVOKE.MEMORY_SET, async (_e, agentKind: unknown, enabled: unknown) => { return updateNativeMemorySetting(agentKind, enabled); });
 

@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { dataOwnerStorageKey, type AppSessionMode } from './appSessionState.js';
+import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
 import {
   GHOST_MANIFEST_FILE,
@@ -319,6 +320,7 @@ function refreshStaleProcessProofs(userDataDir: string): void {
 export async function warmStaleProcessProvenance(
   userDataDir = getUserDataDir(),
 ): Promise<void> {
+  if (isHostClientMode()) return;
   try {
     await findConcurrentLiveInstancePids(productionDeps, userDataDir);
   } catch (error) {
@@ -528,6 +530,7 @@ function hasConcurrentLiveInstanceSync(
   readProcessIdentity?: ProcessIdentityReader,
   readOnly = false,
 ): boolean {
+  if (isHostClientMode()) return true;
   const selfPid = process.pid;
   const registryDir = path.join(userDataDir, '.dev-instances');
   const lockPath = path.join(userDataDir, 'SingletonLock');

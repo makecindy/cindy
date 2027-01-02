@@ -821,6 +821,8 @@
     "retry": "Erneut versuchen",
     "dismissNotice": "Hinweis schließen",
     "ignore": "Ignorieren",
+    "turnOutcomeUnknown": "Diese Nachricht wurde möglicherweise bereits ausgeführt. Prüfe zuerst, ob es Änderungen gibt. Wenn du sie erneut ausführen möchtest, kopiere die ursprüngliche Nachricht und sende sie.",
+    "turnOutcomeUnknownWithAttachments": "Diese Nachricht wurde möglicherweise bereits ausgeführt. Prüfe zuerst, ob es Änderungen gibt. Wenn du sie erneut ausführen möchtest, kopiere die ursprüngliche Nachricht und sende sie. Füge die Anhänge erneut hinzu.",
     "executionResultUnavailable": "Das Ausführungsergebnis konnte nicht abgerufen werden. Die automatische Fortsetzung wurde gestoppt. Bitte den Assistenten, das vorhandene Ausführungsergebnis zu prüfen.",
     "codexUnrecoverableToolCall": "Das Modell hat einen nicht wiederherstellbaren Werkzeugaufruf zurückgegeben. Prüfe vor dem Fortfahren die vorhandenen Ergebnisse. Führe bereits übermittelte Werkzeugaufrufe nicht erneut aus.",
     "worktreeReservationConflict": "Zusätzliche Dateien oder Ordner haben den Checkout blockiert. Alles blieb erhalten. Nur wenn der Checkout für diesen Arbeitsbereich noch aussteht, prüfe auch versteckte Einträge auf dem ausführenden Computer. Lass .git an Ort und Stelle, verschiebe nur eindeutig zusätzliche Einträge und versuche es erneut.",

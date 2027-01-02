@@ -821,6 +821,8 @@
     "retry": "Retry",
     "dismissNotice": "Dismiss notice",
     "ignore": "Ignore",
+    "turnOutcomeUnknown": "This message may already have run. Check for changes first. To run it again, copy the original message and send it.",
+    "turnOutcomeUnknownWithAttachments": "This message may already have run. Check for changes first. To run it again, copy the original message and send it. Add the attachments again.",
     "executionResultUnavailable": "Unable to retrieve the execution result. Automatic continuation has stopped. Ask the assistant to check the existing execution result.",
     "codexUnrecoverableToolCall": "The model returned an unrecoverable tool call. Check existing results before continuing. Do not repeat tool calls that were already delivered.",
     "worktreeReservationConflict": "Extra files or folders blocked checkout. All were kept. Only if this session’s workspace is still awaiting checkout, check hidden items on the computer running the session. Leave .git in place, move only confirmed extras out and retry.",

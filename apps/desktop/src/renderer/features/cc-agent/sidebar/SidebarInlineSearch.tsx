@@ -37,6 +37,7 @@ export function SidebarInlineSearch({
   const [forceOpen, setForceOpen] = useState(false);
 
   const expanded = hovered || focusWithin || menuOpen || forceOpen || search.pinnedOnly || search.query.length > 0;
+  const inputLabel = t(expanded ? 'ccAgent.search.placeholder' : 'ccAgent.search.open');
 
   const lockedProject = search.lockedProjectKey
     ? (allKnownProjects.find((project) => project.projectKey === search.lockedProjectKey) ?? null)
@@ -59,12 +60,6 @@ export function SidebarInlineSearch({
   useEffect(() => {
     if (search.trimmed) onSearchActiveRef.current?.();
   }, [search.trimmed]);
-
-  const activate = () => {
-    search.resume();
-    setForceOpen(true);
-    window.setTimeout(() => inputRef.current?.focus(), 0);
-  };
 
   return (
     <div
@@ -94,40 +89,58 @@ export function SidebarInlineSearch({
       ) : (
         <Search size={15} strokeWidth={1.8} className="shrink-0 text-[var(--sidebar-nav-text)]" />
       )}
-      {expanded ? (
+      {expanded && (search.lockedProjectKey || search.lockedSessionGroupName) && (
+        <span className="flex min-w-0 max-w-[48%] shrink items-center gap-1 rounded-full bg-[var(--surface-chip)] py-0.5 pl-2 pr-0.5 text-xs text-[var(--text-secondary)]">
+          <span className="min-w-0 truncate">{lockedProjectLabel}</span>
+          <Tip text={t('ccAgent.search.filter.reset')} side="bottom">
+            <button
+              type="button"
+              onClick={() => {
+                search.clearLock();
+                inputRef.current?.focus({ preventScroll: true });
+              }}
+              aria-label={t('ccAgent.search.filter.reset')}
+              className={cn(
+                'flex size-4 shrink-0 items-center justify-center rounded-full',
+                'text-[var(--text-tertiary)] hover:bg-sidebar-item-hover hover:text-[var(--text-primary)]',
+              )}
+            >
+              <X size={11} />
+            </button>
+          </Tip>
+        </span>
+      )}
+      <div className="relative flex h-full min-w-0 flex-1 flex-wrap gap-x-2.5 overflow-hidden">
+        <input
+          ref={inputRef}
+          onFocus={search.resume}
+          onClick={search.resume}
+          onContextMenu={(event) => event.stopPropagation()}
+          value={search.query}
+          onChange={(event) => search.setQuery(event.target.value)}
+          placeholder={expanded ? inputLabel : undefined}
+          aria-label={inputLabel}
+          className="h-full min-w-0 grow bg-transparent pb-px text-sm leading-none text-[var(--text-primary)] outline-none [field-sizing:content] placeholder:text-[var(--text-placeholder)] placeholder-shown:text-ellipsis"
+        />
+        {!expanded && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex items-center text-sm font-normal leading-none text-[var(--sidebar-nav-text)]"
+          >
+            {inputLabel}
+          </span>
+        )}
+        {expanded && !search.query && searchShortcut ? (
+          <span
+            aria-hidden="true"
+            className="flex h-full shrink-0 items-center text-11 font-normal tracking-wider text-[var(--cmd-palette-item-meta)]"
+          >
+            {searchShortcut}
+          </span>
+        ) : null}
+      </div>
+      {expanded && (
         <>
-          {(search.lockedProjectKey || search.lockedSessionGroupName) && (
-            <span className="flex min-w-0 max-w-[48%] shrink items-center gap-1 rounded-full bg-[var(--surface-chip)] py-0.5 pl-2 pr-0.5 text-xs text-[var(--text-secondary)]">
-              <span className="min-w-0 truncate">{lockedProjectLabel}</span>
-              <Tip text={t('ccAgent.search.filter.reset')} side="bottom">
-                <button
-                  type="button"
-                  onClick={() => {
-                    search.clearLock();
-                    inputRef.current?.focus({ preventScroll: true });
-                  }}
-                  aria-label={t('ccAgent.search.filter.reset')}
-                  className={cn(
-                    'flex size-4 shrink-0 items-center justify-center rounded-full',
-                    'text-[var(--text-tertiary)] hover:bg-sidebar-item-hover hover:text-[var(--text-primary)]',
-                  )}
-                >
-                  <X size={11} />
-                </button>
-              </Tip>
-            </span>
-          )}
-          <input
-            ref={inputRef}
-            onFocus={search.resume}
-            onClick={search.resume}
-            onContextMenu={(event) => event.stopPropagation()}
-            value={search.query}
-            onChange={(event) => search.setQuery(event.target.value)}
-            placeholder={t('ccAgent.search.placeholder')}
-            aria-label={t('ccAgent.search.placeholder')}
-            className="min-w-0 flex-1 bg-transparent text-sm leading-none text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
-          />
           {search.query && (
             <Tip text={t('ccAgent.search.clear')} side="bottom">
               <button
@@ -146,14 +159,6 @@ export function SidebarInlineSearch({
               </button>
             </Tip>
           )}
-          {!search.query && searchShortcut ? (
-            <span
-              aria-hidden="true"
-              className="shrink-0 text-11 font-normal tracking-wider text-[var(--cmd-palette-item-meta)]"
-            >
-              {searchShortcut}
-            </span>
-          ) : null}
           <SearchFilterMenu
             matchAll={search.matchAll}
             onMatchAllChange={search.setMatchAll}
@@ -177,16 +182,6 @@ export function SidebarInlineSearch({
             compact
           />
         </>
-      ) : (
-        <button
-          type="button"
-          onClick={activate}
-          onFocus={activate}
-          aria-label={t('ccAgent.search.open')}
-          className="min-w-0 flex-1 truncate text-left text-sm font-normal leading-none text-[var(--sidebar-nav-text)]"
-        >
-          {t('ccAgent.search.open')}
-        </button>
       )}
     </div>
   );

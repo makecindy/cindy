@@ -305,7 +305,7 @@ export function createProviderShareService(repo: ProviderShareRepository, option
             if (!requestToken) return respond(existing, 'approved', { shareId: share.shareId, memberId: existing.memberId });
             if (tx.rotateApprovedRequestToken
               ? await tx.rotateApprovedRequestToken(existing.requestId, at, sha256hex(requestToken))
-              : true) {
+              : false) {
               return respond(existing, 'approved', { shareId: share.shareId, memberId: existing.memberId });
             }
           }

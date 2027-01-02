@@ -753,6 +753,7 @@
     "lineNumbers": "Números de línea",
     "copyCurrentPage": "Copiar página actual",
     "copyCurrentPageDone": "Página actual copiada ({{page}} de {{count}})",
+    "findFailed": "Error al buscar",
     "rendered": "Ver documento"
   },
   "modelMismatch": {

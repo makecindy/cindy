@@ -172,6 +172,22 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
     expect(iosModule).toContain('guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }');
 
+    const recoverStart = iosModule.indexOf('private func recoverVoiceCallCaptureLocked(reason: String)');
+    const recoverEnd = iosModule.indexOf('private func handleEngineConfigurationChange', recoverStart);
+    expect(recoverStart).toBeGreaterThan(-1);
+    expect(recoverEnd).toBeGreaterThan(recoverStart);
+    const recoverBlock = iosModule.slice(recoverStart, recoverEnd);
+    const activateIdx = recoverBlock.indexOf('try activateAudioSessionLocked(');
+    const carRouteIdx = recoverBlock.indexOf('let carRouteFallback = isCarAudioRoute(session)');
+    const captureStartIdx = recoverBlock.indexOf('try capture.start(');
+    const canContinueIdx = recoverBlock.indexOf('recoveryState.canContinueVoiceCallRecovery(');
+    expect(activateIdx).toBeGreaterThan(-1);
+    expect(carRouteIdx).toBeGreaterThan(activateIdx);
+    expect(captureStartIdx).toBeGreaterThan(carRouteIdx);
+    expect(canContinueIdx).toBeGreaterThan(captureStartIdx);
+    expect(recoverBlock.slice(captureStartIdx, canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+    expect(recoverBlock.slice(canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+
     const carPlayStrings = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/en.lproj/Localizable.strings'),
       'utf8',

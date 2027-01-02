@@ -60,6 +60,7 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
   const language = i18n?.language;
   const listExtraData = useMemo(
     () => ({
+      hasOlder: model.hasOlder,
       loadingEarlier: model.loadingEarlier,
       loadErrorText,
       currentId,
@@ -68,14 +69,15 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
       bubbleBorder,
       language,
     }),
-    [model.loadingEarlier, loadErrorText, currentId, colors, bubbleBackground, bubbleBorder, language],
+    [model.hasOlder, model.loadingEarlier, loadErrorText, currentId, colors, bubbleBackground, bubbleBorder, language],
   );
   useEffect(() => {
     if (loadErrorText && Platform.OS === 'ios') {
       AccessibilityInfo.announceForAccessibilityWithOptions(loadErrorText, { queue: true });
     }
   }, [loadErrorText]);
-  const rows = useMemo<readonly Row[]>(() => model.hasOlder ? [EARLIER, ...model.questions] : model.questions, [model.hasOlder, model.questions]);
+  const showEarlierRow = model.hasOlder || !!loadErrorText;
+  const rows = useMemo<readonly Row[]>(() => showEarlierRow ? [EARLIER, ...model.questions] : model.questions, [showEarlierRow, model.questions]);
   const ref = useRef<LegendListRef>(null);
   const positionedHeight = useRef<number | undefined>(undefined);
   const hasInteracted = useRef(false);
@@ -99,11 +101,13 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
     renderItem={({ item }) => {
       if ('earlier' in item) return (
         <>
-          <Pressable style={styles.earlier} accessibilityRole="button" testID="session.myQuestions.loadEarlier"
-            disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
-            onPress={() => { hasInteracted.current = true; onLoadEarlier(); }}>
-            <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
-          </Pressable>
+          {model.hasOlder ? (
+            <Pressable style={styles.earlier} accessibilityRole="button" testID="session.myQuestions.loadEarlier"
+              disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
+              onPress={() => { hasInteracted.current = true; onLoadEarlier(); }}>
+              <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
+            </Pressable>
+          ) : null}
           {loadErrorText ? <Text style={styles.loadError} accessibilityRole="alert" testID="session.myQuestions.loadError">{loadErrorText}</Text> : null}
         </>
       );

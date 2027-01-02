@@ -28,12 +28,128 @@ import {
   scheduleClearSchedulerOwnedRun,
   scheduleClearSilencedRun,
 } from '@/lib/silencedSessionDoneStore';
+import type { FailedScheduleRunSnapshot } from '../../scheduler/lib/failedScheduleDismissal';
 import type { AutomationScheduleSessionInfo } from '../lib/automationSidebarGrouping';
 import { loadScheduleSidebarIndexSnapshot } from '../../scheduler/lib/scheduleSidebarIndexRuns';
 import { subscribeScheduleRunReadSync } from '../../scheduler/lib/scheduleRunReadSync';
 import { projectScheduleSidebarIndex } from '../../scheduler/lib/projectScheduleSidebarIndex';
 
 const log = createLogger('AutomationScheduleSessionIndex');
+
+type Primitive = string | number | boolean | symbol | bigint | null | undefined;
+
+type FieldComparators<T extends object> = {
+  readonly [K in keyof Required<T>]: (a: T[K], b: T[K]) => boolean;
+};
+
+function samePrimitive<T extends Primitive>(a: T, b: T): boolean {
+  return a === b;
+}
+
+function sameStringArray(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function createObjectComparator<T extends object>(
+  comparators: FieldComparators<T>,
+): (a: T | undefined, b: T | undefined) => boolean {
+  const entries = Object.entries(comparators) as Array<[keyof T, (a: unknown, b: unknown) => boolean]>;
+  return (a, b) => {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    for (let i = 0; i < entries.length; i += 1) {
+      const [key, equal] = entries[i];
+      if (!equal(a[key], b[key])) return false;
+    }
+    return true;
+  };
+}
+
+const samePrecheckContext = createObjectComparator<NonNullable<FailedScheduleRunSnapshot['precheckContext']>>({
+  script: samePrimitive,
+  failures: samePrimitive,
+  code: samePrimitive,
+});
+
+const sameMissingPlugin = createObjectComparator<NonNullable<FailedScheduleRunSnapshot['missingPlugin']>>({
+  ghostId: samePrimitive,
+  namespace: samePrimitive,
+  pluginId: samePrimitive,
+  name: samePrimitive,
+  installed: samePrimitive,
+});
+
+const samePrCheckDiagnosis = createObjectComparator<NonNullable<FailedScheduleRunSnapshot['prCheckDiagnosis']>>({
+  kind: samePrimitive,
+  host: samePrimitive,
+  device: samePrimitive,
+  failures: samePrimitive,
+  retryAt: samePrimitive,
+});
+
+const sameFailedScheduleRunSnapshot = createObjectComparator<FailedScheduleRunSnapshot>({
+  runId: samePrimitive,
+  firedAt: samePrimitive,
+  finishedAt: samePrimitive,
+  nextFireAt: samePrimitive,
+  scheduleId: samePrimitive,
+  scheduleStatus: samePrimitive,
+  failureKind: samePrimitive,
+  preRunBlocked: samePrimitive,
+  scheduleName: samePrimitive,
+  precheckContext: samePrecheckContext,
+  errorMsg: samePrimitive,
+  missingPlugin: sameMissingPlugin,
+  prCheckDiagnosis: samePrCheckDiagnosis,
+});
+
+const sameAutomationScheduleSessionInfo = createObjectComparator<AutomationScheduleSessionInfo>({
+  scheduleId: samePrimitive,
+  scheduleName: samePrimitive,
+  scheduleStatus: samePrimitive,
+  scheduleSource: samePrimitive,
+  nextFireAt: samePrimitive,
+  workingDir: samePrimitive,
+  projectConfigId: samePrimitive,
+  unreadRunIds: sameStringArray,
+  hasUnreadRun: samePrimitive,
+  canSwitchPluginEngine: samePrimitive,
+  unreadFailedRunIds: sameStringArray,
+  failedScheduleIds: sameStringArray,
+  hasFailedRun: samePrimitive,
+  latestFailedRun: sameFailedScheduleRunSnapshot,
+  latestUnreadFailedRunId: samePrimitive,
+  hasUnreadFailedRun: samePrimitive,
+});
+
+export function reconcileAutomationScheduleSessionIndex(
+  prev: ReadonlyMap<string, AutomationScheduleSessionInfo>,
+  next: Map<string, AutomationScheduleSessionInfo>,
+): ReadonlyMap<string, AutomationScheduleSessionInfo> {
+  let changed = prev.size !== next.size;
+  const prevEntries = prev.entries();
+  for (const [sessionId, info] of next) {
+    const prevOrderEntry = prevEntries.next();
+    if (!changed && (prevOrderEntry.done || prevOrderEntry.value[0] !== sessionId)) {
+      changed = true;
+    }
+    const prevInfo = prev.get(sessionId);
+    if (prevInfo && sameAutomationScheduleSessionInfo(prevInfo, info)) {
+      next.set(sessionId, prevInfo);
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : prev;
+}
 
 let publishedIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
 const publishedIndexListeners = new Set<() => void>();
@@ -119,6 +235,7 @@ function applyOptimisticUnreads(next: Map<string, AutomationScheduleSessionInfo>
 }
 
 function publishIndex(next: ReadonlyMap<string, AutomationScheduleSessionInfo>): void {
+  if (next === publishedIndex) return;
   publishedIndex = next;
   syncFailedScheduleSessionIds(next);
   for (const listener of publishedIndexListeners) listener();
@@ -194,6 +311,7 @@ export function useAutomationScheduleSessionIndex(
   const [index, setIndex] = useState<ReadonlyMap<string, AutomationScheduleSessionInfo>>(
     () => new Map(),
   );
+  const indexRef = useRef(index);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const refreshSeqRef = useRef(0);
@@ -230,9 +348,14 @@ export function useAutomationScheduleSessionIndex(
         }, RECONCILE_RECHECK_DELAY_MS);
       }
 
-      const next = projectScheduleSidebarIndex(runs);
-      applyOptimisticUnreads(next);
-      setIndex(next);
+      const built = projectScheduleSidebarIndex(runs);
+      applyOptimisticUnreads(built);
+      const next = reconcileAutomationScheduleSessionIndex(publishedIndex, built);
+      const current = indexRef.current;
+      if (current !== next && !(current.size === 0 && next.size === 0)) {
+        indexRef.current = next;
+        setIndex(next);
+      }
       publishIndex(next);
       retryAttemptRef.current = 0;
     } catch (error) {
