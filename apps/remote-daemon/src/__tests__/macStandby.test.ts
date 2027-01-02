@@ -652,13 +652,28 @@ it('does not downgrade active version when restoreLatestActivePointer sees an al
   await fs.writeFile(lockPath, JSON.stringify({ pid: 999_999_999, token: 'dead-lock' }), 'utf8');
   let activeInCritical = 0;
   let maxConcurrent = 0;
+  let enteredFirst!: () => void;
+  let releaseFirst!: () => void;
+  const firstEntered = new Promise<void>((resolve) => { enteredFirst = resolve; });
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let enteredCount = 0;
   const runCritical = () =>
     (store as unknown as { withUpgradeRecordLock: <T>(op: () => Promise<T>) => Promise<T> }).withUpgradeRecordLock(async () => {
       activeInCritical += 1;
       maxConcurrent = Math.max(maxConcurrent, activeInCritical);
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      enteredCount += 1;
+      if (enteredCount === 1) {
+        enteredFirst();
+        await firstGate;
+      }
       activeInCritical -= 1;
     });
-  await Promise.all([runCritical(), runCritical(), runCritical()]);
+  const pending = Promise.all([runCritical(), runCritical(), runCritical()]);
+  await firstEntered;
+  await Promise.resolve();
+  expect(activeInCritical).toBe(1);
+  releaseFirst();
+  await pending;
   expect(maxConcurrent).toBe(1);
+  expect(enteredCount).toBe(3);
 });

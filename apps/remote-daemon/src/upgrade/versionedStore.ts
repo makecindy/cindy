@@ -152,6 +152,7 @@ function isStaleDowngradeStage(stagedVersion: string, activeVersion: string): bo
 const UPGRADE_RECORD_LOCK_TIMEOUT_MS = 15_000;
 const UPGRADE_RECORD_LOCK_STALE_MS = 30_000;
 const UPGRADE_RECORD_RECLAIM_STALE_MS = 5_000;
+const UPGRADE_RECORD_RECLAIM_MAX_ATTEMPTS = 8;
 
 function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -163,54 +164,76 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function isLockFileStale(lockFilePath: string, staleMs: number): Promise<boolean> {
+interface LockSnapshot {
+  key: string;
+  stale: boolean;
+}
+
+async function readLockSnapshot(lockFilePath: string, staleMs: number): Promise<LockSnapshot | null> {
   const stat = await fs.stat(lockFilePath).catch(() => null);
-  if (!stat) return false;
+  if (!stat) return null;
   const raw = await fs.readFile(lockFilePath, 'utf8').catch(() => null);
-  if (raw === null) return false;
+  if (raw === null) return null;
   try {
-    const parsed = JSON.parse(raw) as { pid?: unknown };
+    const parsed = JSON.parse(raw) as { pid?: unknown; token?: unknown };
     if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-      return !isProcessAlive(parsed.pid);
+      const token =
+        typeof parsed.token === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(parsed.token)
+          ? parsed.token
+          : `pid-${parsed.pid}-${Math.floor(stat.mtimeMs)}`;
+      return { key: token, stale: !isProcessAlive(parsed.pid) };
     }
   } catch {
   }
-  return Date.now() - stat.mtimeMs > staleMs;
+  return {
+    key: `corrupt-${Math.floor(stat.mtimeMs)}`,
+    stale: Date.now() - stat.mtimeMs > staleMs,
+  };
 }
 
-async function tryReclaimStaleLock(lockPath: string): Promise<boolean> {
-  const reclaimPath = `${lockPath}.reclaim`;
-  const reclaimToken = crypto.randomUUID();
-  let reclaimHandle: fs.FileHandle | null = null;
-  try {
-    reclaimHandle = await fs.open(reclaimPath, 'wx', 0o600);
-    await reclaimHandle.writeFile(JSON.stringify({ pid: process.pid, token: reclaimToken }), 'utf8');
-  } catch (error) {
-    if (reclaimHandle) {
-      await reclaimHandle.close().catch(() => {});
-      await fs.unlink(reclaimPath).catch(() => {});
-    }
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      if (await isLockFileStale(reclaimPath, UPGRADE_RECORD_RECLAIM_STALE_MS)) {
-        await fs.unlink(reclaimPath).catch(() => {});
+async function tryReclaimStaleLock(lockPath: string, observed: LockSnapshot): Promise<boolean> {
+  if (!observed.stale) return false;
+  for (let attempt = 0; attempt < UPGRADE_RECORD_RECLAIM_MAX_ATTEMPTS; attempt += 1) {
+    const reclaimPath = `${lockPath}.reclaim-${observed.key}-${attempt}`;
+    let reclaimHandle: fs.FileHandle | null = null;
+    try {
+      reclaimHandle = await fs.open(reclaimPath, 'wx', 0o600);
+      await reclaimHandle.writeFile(JSON.stringify({ pid: process.pid }), 'utf8');
+      await reclaimHandle.close();
+      reclaimHandle = null;
+    } catch (error) {
+      if (reclaimHandle) {
+        await reclaimHandle.close().catch(() => {});
       }
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        const reclaimSnapshot = await readLockSnapshot(reclaimPath, UPGRADE_RECORD_RECLAIM_STALE_MS);
+        if (reclaimSnapshot?.stale) {
+          continue;
+        }
+      }
+      return false;
     }
-    return false;
-  }
-  try {
-    if (!(await isLockFileStale(lockPath, UPGRADE_RECORD_LOCK_STALE_MS))) {
+    const current = await readLockSnapshot(lockPath, UPGRADE_RECORD_LOCK_STALE_MS);
+    if (!current || !current.stale || current.key !== observed.key) {
       return false;
     }
     await fs.unlink(lockPath).catch(() => {});
     return true;
-  } finally {
-    const reclaimOwned = await fs
-      .readFile(reclaimPath, 'utf8')
-      .then((raw) => (JSON.parse(raw) as { token?: unknown }).token === reclaimToken)
-      .catch(() => false);
-    await reclaimHandle.close().catch(() => {});
-    if (reclaimOwned) {
-      await fs.unlink(reclaimPath).catch(() => {});
+  }
+  return false;
+}
+
+async function pruneOldReclaimTombstones(lockPath: string): Promise<void> {
+  const dir = path.dirname(lockPath);
+  const prefix = `${path.basename(lockPath)}.reclaim-`;
+  const entries = await fs.readdir(dir).catch(() => [] as string[]);
+  const cutoff = Date.now() - UPGRADE_RECORD_LOCK_STALE_MS;
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
+    const full = path.join(dir, entry);
+    const stat = await fs.stat(full).catch(() => null);
+    if (stat && stat.mtimeMs < cutoff) {
+      await fs.unlink(full).catch(() => {});
     }
   }
 }
@@ -240,10 +263,9 @@ export class VersionedDaemonStore {
           throw error;
         }
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (await isLockFileStale(lockPath, UPGRADE_RECORD_LOCK_STALE_MS)) {
-          if (await tryReclaimStaleLock(lockPath)) {
-            continue;
-          }
+        const snapshot = await readLockSnapshot(lockPath, UPGRADE_RECORD_LOCK_STALE_MS);
+        if (snapshot?.stale && (await tryReclaimStaleLock(lockPath, snapshot))) {
+          continue;
         }
         if (Date.now() >= deadline) {
           throw new Error('UPGRADE_RECORD_LOCK_TIMEOUT');
@@ -252,6 +274,7 @@ export class VersionedDaemonStore {
       }
     }
     try {
+      await pruneOldReclaimTombstones(lockPath);
       return await operation();
     } finally {
       const stillOwned = await fs
@@ -438,18 +461,27 @@ export class VersionedDaemonStore {
         if (latestFailed?.version === version && latestFailed.sha256 === expectedSha) {
           throw new Error('RELEASE_PREVIOUSLY_ROLLED_BACK');
         }
-        const backupDir = `${targetDir}.replacing-${process.pid}-${crypto.randomUUID()}`;
-        const hadTarget = await fs.rename(targetDir, backupDir).then(() => true, () => false);
-        try {
-          await fs.rename(stagingDir, targetDir);
-        } catch (renameErr) {
-          if (hadTarget) {
-            await fs.rename(backupDir, targetDir).catch(() => {});
+        const existing = await fs
+          .stat(targetDir)
+          .then(() => true)
+          .catch(() => false);
+        if (existing) {
+          const existingSha = await computeDirectorySha256(targetDir).catch(() => '');
+          if (existingSha === expectedSha) {
+            await fs.rm(stagingDir, { recursive: true, force: true });
+          } else {
+            const backupDir = `${targetDir}.replacing-${process.pid}-${crypto.randomUUID()}`;
+            await fs.rename(targetDir, backupDir);
+            try {
+              await fs.rename(stagingDir, targetDir);
+            } catch (renameErr) {
+              await fs.rename(backupDir, targetDir).catch(() => {});
+              throw renameErr;
+            }
+            await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
           }
-          throw renameErr;
-        }
-        if (hadTarget) {
-          await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+        } else {
+          await fs.rename(stagingDir, targetDir);
         }
         const next: PersistedUpgradeRecord = {
           ...latest,
