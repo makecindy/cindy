@@ -9,6 +9,7 @@ import {
   resolveMemoryScopeKey,
   validateSlug,
   type MakerMemoryStore,
+  type MemoryRecord,
   type WriteOptions,
 } from '@cindy/maker-core';
 
@@ -34,16 +35,24 @@ export type WithStoreContext = {
   manager: MakerMemoryManager;
   scopes: { user: string | null; project: string | null };
   projectOnly: boolean;
+  parents: readonly MakerMemoryStore[];
+  approvedUser: readonly MemoryRecord[];
   open(scope: MemoryScopeName, opts?: { createIfMissing?: boolean }): Promise<MakerMemoryStore | null>;
 };
 
 export type MemoryScopeName = 'user' | 'project';
+export type ReadScopeName = MemoryScopeName | 'parent';
 const SCOPE_NAMES: readonly MemoryScopeName[] = ['project', 'user'];
 
 export const memoryScopeArg = z
   .enum(['user', 'project'])
   .optional()
   .describe('哪一份记忆: user = 关于用户本人、每个项目都生效; project = 只属于当前仓库或目录');
+
+export const memoryReadScopeArg = z
+  .enum(['user', 'project', 'parent'])
+  .optional()
+  .describe('哪一份记忆: user = 关于用户本人、每个项目都生效; project = 只属于当前仓库或目录; parent = 当前仓库外层文件夹的记忆 (只读, 索引里列出时才有)');
 
 export const memoryProjectArg = z
   .string()
@@ -207,19 +216,19 @@ export async function storeHolding(
 export async function withStore(
   deps: MemoryMcpDeps,
   fn: (store: MakerMemoryStore, ctx: WithStoreContext) => Promise<unknown>,
-  options?: { project?: string; accountWide?: boolean; createIfMissing?: true; mutating?: boolean },
+  options?: { project?: string; accountWide?: boolean; createIfMissing?: true; mutating?: boolean; reading?: boolean },
 ): Promise<MemoryToolResult>;
 export async function withStore(
   deps: MemoryMcpDeps,
   fn: (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>,
-  options: { project?: string; accountWide?: boolean; createIfMissing: false; mutating?: boolean },
+  options: { project?: string; accountWide?: boolean; createIfMissing: false; mutating?: boolean; reading?: boolean },
 ): Promise<MemoryToolResult>;
 export async function withStore(
   deps: MemoryMcpDeps,
   fn:
     | ((store: MakerMemoryStore, ctx: WithStoreContext) => Promise<unknown>)
     | ((store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>),
-  options: { project?: string; accountWide?: boolean; createIfMissing?: boolean; mutating?: boolean } = {},
+  options: { project?: string; accountWide?: boolean; createIfMissing?: boolean; mutating?: boolean; reading?: boolean } = {},
 ): Promise<MemoryToolResult> {
   const runWithStore = async (): Promise<MemoryToolResult> => {
     let store: MakerMemoryStore | null;
@@ -227,6 +236,8 @@ export async function withStore(
     let scopeKey: string;
     let scopes: WithStoreContext['scopes'];
     let projectOnly = false;
+    const parents: MakerMemoryStore[] = [];
+    let approvedUser: readonly MemoryRecord[] = [];
     let scopeAtEntry: string | null = null;
     const assertMemoryAccess = (): void => {
       const live = deps.getSessionContext?.();
@@ -302,6 +313,14 @@ export async function withStore(
       store = options.createIfMissing === false
         ? await manager.getStore(primaryKey, { createIfMissing: false })
         : await manager.getStore(primaryKey);
+      if (options.reading && projectOnly) {
+        approvedUser = await manager.listSharedUserMemories();
+      } else if (options.reading && options.project === undefined && scopes.user && scopes.project) {
+        for (const key of await manager.findParentScopes(scopes.project)) {
+          const parent = await manager.getStore(key, { createIfMissing: false });
+          if (parent) parents.push(parent);
+        }
+      }
       assertMemoryAccess();
     } catch (err) {
       return buildJsonResult({ ok: false, ...classifyMemoryError(err) }, true);
@@ -330,7 +349,7 @@ export async function withStore(
       assertMemoryAccess();
       const data = await (fn as (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>)(
         store,
-        { store, scopeKey, manager, scopes, projectOnly, open },
+        { store, scopeKey, manager, scopes, projectOnly, parents, approvedUser, open },
       );
       assertMemoryAccess();
       if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {

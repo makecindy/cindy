@@ -188,6 +188,24 @@ test('maker-memory-entries Host IPC serves scopes, list, read, update, delete an
   const updated = (updateRes.body as { result: { title: string; updatedAt: string } }).result;
   assert.equal(updated.title, 'Concise replies v2');
 
+  const habit = await userStore.write({
+    type: 'feedback', name: 'plain-words', title: 'Plain words', description: 'Use plain words', body: 'Use plain words.',
+  });
+  const habitVersion = (await userStore.read(habit.filename)).frontmatter.updatedAt;
+  const choose = (filename: string, expectedUpdatedAt: string, shared: boolean) =>
+    f.invoke('maker:memory-entries:set-sharing', { filename, expectedUpdatedAt, shared });
+  const approved = (res: { body: unknown }) => (res.body as { result: { approved: string[] } }).result.approved;
+  assert.deepEqual(approved(await f.invoke('maker:memory-entries:sharing')), []);
+  assert.notEqual((await choose(seeded.filename, updated.updatedAt, true)).status, 200, 'identity entries cannot be shared');
+  f.setHeld(true);
+  assert.equal((await choose(habit.filename, habitVersion, true)).status, 409);
+  f.setHeld(false);
+  assert.deepEqual(approved(await f.invoke('maker:memory-entries:sharing')), []);
+  assert.deepEqual(approved(await choose(habit.filename, habitVersion, true)), [habit.filename]);
+  assert.deepEqual(approved(await f.invoke('maker:memory-entries:sharing')), [habit.filename]);
+  assert.deepEqual(approved(await choose(habit.filename, habitVersion, false)), []);
+  await userStore.delete(habit.filename);
+
   f.setHeld(true);
   assert.equal((await f.invoke('maker:memory-entries:scopes')).status, 409);
   assert.equal((await f.invoke('maker:memory-entries:list', USER_MEMORY_SCOPE_KEY)).status, 409);

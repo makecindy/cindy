@@ -135,7 +135,7 @@ it.each(['lead', 'worker'].flatMap(sessionId => (['codex', 'claude-code', 'pi'] 
     const f = fixture();
     const privateData = [{ id: 'private', displayName: 'Synthetic private contact', prompt: 'Synthetic private schedule' }];
     const read = vi.fn(async () => privateData);
-    const manager = vi.fn(() => ({ isEnabled: () => true, memoryScopesFor: (scopeKey: string) => ({ user: 'user:account', project: scopeKey }),
+    const manager = vi.fn(() => ({ isEnabled: () => true, memoryScopesFor: (scopeKey: string) => ({ user: 'user:account', project: scopeKey }), findParentScopes: async () => [],
       getStore: () => ({ list: async () => (await read()).map(item => ({ filename: 'private.md', frontmatter: { title: item.displayName } })) }) }));
     const scheduler = vi.fn(() => ({ list: read }));
     const getBridge = vi.fn(() => ({ availability: () => ({ bound: true, connected: true, serverSupportsTools: true }),

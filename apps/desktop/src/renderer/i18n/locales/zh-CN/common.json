@@ -979,7 +979,7 @@
       "detailNote": "Agent 在 {{name}} 的电脑或 {{name}} 安排的其他电脑上运行，用的是对方的登录和配额。对话内容和 Agent 读取的文件内容会经过 {{name}} 的电脑，并保存在实际运行任务的那台电脑上。新建任务时在模型列表里选择它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，并允许普通项目使用本机项目记忆（不含个人与其他项目记忆）。只对这台电脑生效。",
+        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，并允许普通项目使用本机项目记忆（不含其他项目的记忆，个人记忆只含你在「关于你」里逐条允许的要求）。只对这台电脑生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能保存信任设置"
       },
@@ -6719,7 +6719,10 @@
         "openInSettings": "在记忆页中查看",
         "missing": "这条记忆已被删除或不再存在。",
         "remoteUnsupported": "这台电脑上的 Cindy 版本暂不支持远程查看已存记忆，更新后即可直接查看与编辑。",
-        "remoteScopeNote": "位于另一台电脑"
+        "remoteScopeNote": "位于另一台电脑",
+        "sharedTag": "共享可用",
+        "shareLabel": "也给信任的共享供应商参考",
+        "shareHint": "用你信任的共享供应商时，Cindy 也会参考这条，内容会经过对方的电脑。内容改动后需要重新打开。"
       },
       "maker": {
         "label": "Cindy",

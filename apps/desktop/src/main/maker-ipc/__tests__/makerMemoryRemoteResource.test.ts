@@ -43,6 +43,8 @@ function createFixture() {
   const projectStore = wrapStore(projectStorage);
   const service = createMakerMemoryEntriesService({
     getManager: () => ({
+      listSharedUserMemories: async () => [],
+      setUserMemorySharing: async () => [],
       listScopes: async () => [
         { scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user' as const, count: (await userStorage.list()).length },
         { scopeKey: PROJECT_KEY, kind: 'project' as const, count: (await projectStorage.list()).length },

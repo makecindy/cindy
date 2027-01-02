@@ -8105,6 +8105,10 @@ interface ElectronAPI {
         body: import('../shared/makerMemoryEntries').MakerMemoryEntryUpdateInput,
       ) => Promise<import('../shared/botMemory').BotMemoryDetail>;
       delete: (body: import('../shared/makerMemoryEntries').MakerMemoryEntryDeleteInput) => Promise<void>;
+      sharing: () => Promise<import('../shared/makerMemoryEntries').MakerMemorySharingResult>;
+      setSharing: (
+        body: import('../shared/makerMemoryEntries').MakerMemorySharingInput,
+      ) => Promise<import('../shared/makerMemoryEntries').MakerMemorySharingResult>;
     };
 
     /** 启动期拉 main 持久化的 memory 开关 — 见 preload memoryGetSettings 注释 */

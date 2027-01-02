@@ -44,6 +44,11 @@ const entryDetail: HostIpcSchema = {
   },
 };
 
+const sharingResult: HostIpcSchema = {
+  type: 'object',
+  properties: { approved: { type: 'array', items: str } },
+};
+
 const taskLocation: HostIpcSchema = {
   type: 'object',
   optional: true,
@@ -87,6 +92,21 @@ export const MAKER_MEMORY_ENTRIES_IPC: readonly HostIpcEntry[] = [
         taskScopeKey: nullableStr,
       },
     },
+  },
+  {
+    ...write,
+    channel: 'maker:memory-entries:set-sharing',
+    params: [{
+      type: 'object',
+      properties: { filename, expectedUpdatedAt: updatedAt, shared: { type: 'boolean' } },
+    }],
+    result: sharingResult,
+  },
+  {
+    ...read,
+    channel: 'maker:memory-entries:sharing',
+    params: [],
+    result: sharingResult,
   },
   {
     ...write,

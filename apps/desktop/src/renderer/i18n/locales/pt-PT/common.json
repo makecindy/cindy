@@ -994,7 +994,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou noutro computador indicado por {{name}}, utilizando a sessão iniciada e a quota dessa pessoa. O conteúdo da conversa e os ficheiros que o Agent lê passam pelo computador de {{name}} e são guardados no computador que executa a tarefa. Para o utilizar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que utilizam esta partilha deixam de pedir autorização antes de ler chaves ou outras informações sensíveis, e os projetos normais podem usar a memória local do projeto (sem memórias pessoais nem de outros projetos). Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que utilizam esta partilha deixam de pedir autorização antes de ler chaves ou outras informações sensíveis, e os projetos normais podem usar a memória local do projeto (sem memórias de outros projetos; das pessoais, só as que permitir uma a uma). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível guardar a definição de confiança"
       },
@@ -6859,7 +6859,10 @@
         "openInSettings": "Ver em Memórias guardadas",
         "missing": "Esta memória foi eliminada ou já não existe.",
         "remoteUnsupported": "O Cindy neste computador ainda não suporta ver memórias guardadas remotamente. Atualize-o para ver e editar memórias aqui.",
-        "remoteScopeNote": "Guardada noutro computador"
+        "remoteScopeNote": "Guardada noutro computador",
+        "sharedTag": "Partilhada",
+        "shareLabel": "Usar também com fornecedores partilhados de confiança",
+        "shareHint": "Quando utilizar um fornecedor partilhado em que confia, o Cindy também segue esta memória, e o texto passa pelo computador de quem partilhou. Volte a ativar se o texto mudar."
       },
       "maker": {
         "label": "Cindy",

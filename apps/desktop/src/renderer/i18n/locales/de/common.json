@@ -983,7 +983,7 @@
       "detailNote": "Der Agent läuft auf dem Computer von {{name}} oder einem anderen von {{name}} bereitgestellten Computer und nutzt die Anmeldung und das Kontingent dieser Person. Chatinhalte und Dateien, die der Agent liest, werden über den Computer von {{name}} übertragen und auf dem Computer gespeichert, auf dem die Aufgabe läuft. Wähle den Anbieter in der Modellliste aus, wenn du eine Aufgabe startest, um ihn zu nutzen.",
       "credentialConsent": {
         "label": "{{name}} vertrauen",
-        "description": "Wenn aktiviert, fragen Aufgaben, die diese Freigabe nutzen, nicht mehr nach, bevor sie Schlüssel oder andere sensible Informationen lesen, und normale Projekte dürfen den lokalen Projektspeicher nutzen (ohne persönliche oder projektübergreifende Erinnerungen). Gilt nur für diesen Computer.",
+        "description": "Wenn aktiviert, fragen Aufgaben, die diese Freigabe nutzen, nicht mehr nach, bevor sie Schlüssel oder andere sensible Informationen lesen, und normale Projekte dürfen den lokalen Projektspeicher nutzen (ohne Erinnerungen aus anderen Projekten; persönliche nur, soweit du sie einzeln erlaubt hast). Gilt nur für diesen Computer.",
         "ariaLabel": "{{name}} ({{provider}}) vertrauen",
         "writeFailed": "Vertrauenseinstellung konnte nicht gespeichert werden"
       },
@@ -6781,7 +6781,10 @@
         "openInSettings": "In Gespeicherte Erinnerungen öffnen",
         "missing": "Diese Erinnerung wurde gelöscht oder existiert nicht mehr.",
         "remoteUnsupported": "Cindy auf diesem Computer unterstützt das Anzeigen gespeicherter Erinnerungen aus der Ferne noch nicht. Aktualisiere Cindy dort, um sie hier anzuzeigen und zu bearbeiten.",
-        "remoteScopeNote": "Auf einem anderen Computer gespeichert"
+        "remoteScopeNote": "Auf einem anderen Computer gespeichert",
+        "sharedTag": "Geteilt",
+        "shareLabel": "Auch bei vertrauenswürdigen geteilten Anbietern nutzen",
+        "shareHint": "Bei geteilten Anbietern, denen du vertraust, berücksichtigt Cindy auch diese Erinnerung. Ihr Text läuft dabei über den Computer der teilenden Person. Nach einer Textänderung musst du dies erneut aktivieren."
       },
       "maker": {
         "label": "Cindy",

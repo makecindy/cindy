@@ -265,6 +265,37 @@ describe('cindy_memory projectOnly shared-provider isolation', () => {
     expect(deleteProject.isError).not.toBe(true);
   });
 
+  it('reads only the approved account entries, and never lets the task change them', async () => {
+    const store = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+    for (const name of ['reply-style', 'private-habit']) {
+      await store.write({ type: 'feedback', name, title: name, description: name, body: `BODY_${name}` });
+    }
+    const { frontmatter } = await store.read('feedback_reply-style.md');
+    await manager.setUserMemorySharing({
+      filename: 'feedback_reply-style.md', expectedUpdatedAt: frontmatter.updatedAt, shared: true,
+    });
+    const { registry, readReceipt } = setupRegistry();
+
+    for (const args of [{}, { scope: 'user' }]) {
+      const read = await registry.call('memory_read', { filename: 'feedback_reply-style.md', force: true, ...args });
+      expect(JSON.stringify(read)).toContain('BODY_reply-style');
+    }
+    expect(readReceipt).toHaveBeenCalledWith({ key: 'feedback_reply-style.md', title: 'reply-style', scope: 'user' });
+    const listed = parseToolText(await registry.call('memory_list', {})).data as unknown as Array<{ scope: string; filename: string }>;
+    expect(listed.filter((item) => item.scope === 'user').map((item) => item.filename)).toEqual(['feedback_reply-style.md']);
+
+    for (const args of [{}, { scope: 'user' }]) {
+      const denied = await registry.call('memory_read', { filename: 'feedback_private-habit.md', ...args });
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied)).not.toContain('BODY_private-habit');
+    }
+    expect((await registry.call('memory_delete', { filename: 'feedback_reply-style.md' })).isError).toBe(true);
+    expect((await registry.call('memory_write', {
+      type: 'feedback', name: 'reply-style', title: 'x', description: 'x', body: 'x', mode: 'update', scope: 'user',
+    })).isError).toBe(true);
+    expect((await store.read('feedback_reply-style.md')).body).toBe('BODY_reply-style');
+  });
+
   it('immediately revokes all memory and session_search calls when shared-provider trust is turned off', async () => {
     let trusted = true;
     const { registry } = setupRegistry({ allowed: () => trusted });

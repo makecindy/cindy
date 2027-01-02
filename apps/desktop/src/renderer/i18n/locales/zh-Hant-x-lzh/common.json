@@ -979,7 +979,7 @@
       "detailNote": "Agent 於 {{name}} 之機，或 {{name}} 所排之他機上執行，所用乃彼之登入與限額。言談內容與 Agent 所讀之檔案內容，將經 {{name}} 之機，並存於實際執行差事之機。新開差事時於模型列表中擇之即可用。",
       "credentialConsent": {
         "label": "信 {{name}}",
-        "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，且許常項用本機專案記憶（不含個人及他項記憶）。僅及此機。",
+        "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，且許常項用本機專案記憶（不含他項記憶；個人者，唯君逐條所許）。僅及此機。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
         "writeFailed": "信任之設未能存"
       },
@@ -6719,7 +6719,10 @@
         "openInSettings": "於憶錄頁覽之",
         "missing": "此條記憶已刪或已不存。",
         "remoteUnsupported": "此機上 Cindy 版本暫未支援遙覽所存記憶，更新後即可徑直閱修。",
-        "remoteScopeNote": "存諸他機"
+        "remoteScopeNote": "存諸他機",
+        "sharedTag": "可共參",
+        "shareLabel": "所信之共享供應商亦可參此",
+        "shareHint": "用所信之共享供應商時，Cindy 亦參此條，其文經彼機。文有改，須復啟之。"
       },
       "maker": {
         "label": "Cindy",

@@ -11,6 +11,7 @@ import type { BotMemoryDetail, BotMemorySummary } from '../../shared/botMemory.j
 import type {
   MakerMemoryScopesResult,
   MakerMemoryScopeSummary,
+  MakerMemorySharingResult,
 } from '../../shared/makerMemoryEntries.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
@@ -28,7 +29,7 @@ const SSH_SCOPE_KEY_RE = /^ssh:([^:]*):(.*)$/s;
 const SCOPE_KEY_MAX = 4096;
 
 export interface MakerMemoryEntriesDeps {
-  getManager(): Pick<MakerMemoryManager, 'listScopes'> & {
+  getManager(): Pick<MakerMemoryManager, 'listScopes' | 'listSharedUserMemories' | 'setUserMemorySharing'> & {
     getStore(scopeKey: string, opts?: { skipDisabledCheck?: boolean }): Promise<MakerMemoryStore>;
   };
   resolveTaskScopeKey(workingDir: string, remoteHostId: string | null): Promise<string | null>;
@@ -157,6 +158,31 @@ export function createMakerMemoryEntriesService(deps: MakerMemoryEntriesDeps) {
         return trackManualTeammateWrite({ workspace: opened.lockKey }, () => access.delete(opened, target));
       });
     },
+
+    async sharing(): Promise<MakerMemorySharingResult> {
+      return bound(async () => {
+        const records = await deps.getManager().listSharedUserMemories().catch(translateMemoryStoreError);
+        return { approved: records.map((record) => record.filename) };
+      });
+    },
+
+    async setSharing(raw: unknown): Promise<MakerMemorySharingResult> {
+      const body = requireObject(raw);
+      const { filename, expected } = parseMemoryEntryDelete({
+        filename: body.filename,
+        expectedUpdatedAt: body.expectedUpdatedAt,
+      });
+      const { shared } = body;
+      if (typeof shared !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid memory sharing');
+      const owner = deps.captureOwner();
+      return access.serialized('sharing', async () => {
+        owner.assertCurrent();
+        const records = await deps.getManager()
+          .setUserMemorySharing({ filename, expectedUpdatedAt: expected, shared }, () => owner.assertCurrent())
+          .catch(translateMemoryStoreError);
+        return { approved: records.map((record) => record.filename) };
+      });
+    },
   };
 }
 
@@ -189,5 +215,13 @@ export function registerMakerMemoryEntriesIpc(
   ipc.handle(MAKER_INVOKE.MEMORY_ENTRIES_DELETE, async (event, body: unknown) => {
     assertTrustedSender(event);
     await service.delete(body);
+  });
+  ipc.handle(MAKER_INVOKE.MEMORY_ENTRIES_SHARING, async (event) => {
+    assertTrustedSender(event);
+    return service.sharing();
+  });
+  ipc.handle(MAKER_INVOKE.MEMORY_ENTRIES_SET_SHARING, async (event, body: unknown) => {
+    assertTrustedSender(event);
+    return service.setSharing(body);
   });
 }

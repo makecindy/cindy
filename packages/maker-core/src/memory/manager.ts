@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
+import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 
@@ -15,10 +16,13 @@ import {
   USER_MEMORY_SCOPE_KEY,
 } from './storage.js';
 import {
-  assertLocalScopeDirectory, localScopeDirectory, prepareLocalScopeDirectory, readStoredScope,
+  activeMemoryScopeDirNames, assertLocalScopeDirectory, localScopeDirectory, prepareLocalScopeDirectory, readStoredScope,
   SUBSCOPE_MERGE_RECEIPT, unknownMemoryScope,
 } from './scope-directory.js';
 import { localMemoryPathIdentity, normalizeLocalMemoryPath, resolveMemoryScopeKey } from './scope-resolver.js';
+import {
+  approvedUserMemories, isShareableUserMemory, readSharedApprovals, sharedMemoryFingerprint, writeSharedApprovals,
+} from './shared-approvals.js';
 import {
   MemoryError,
   type MemoryConfig,
@@ -110,6 +114,7 @@ export interface MakerMemoryManagerDeps {
   config?: Partial<MemoryConfig>;
   initialEnabled?: boolean;
   maxOpenStores?: number;
+  homeDir?: () => string;
 }
 
 export interface MakerMemoryState {
@@ -264,6 +269,18 @@ function hasLegacyShardsSync(dir: string): boolean {
   return false;
 }
 
+async function countCuratedShards(dir: string): Promise<number> {
+  try {
+    return (await fsSync.promises.readdir(dir, { withFileTypes: true })).filter((entry) => {
+      if (!entry.isFile()) return false;
+      const parsed = parseFilename(entry.name);
+      return parsed !== null && parsed.type !== 'digest';
+    }).length;
+  } catch {
+    return 0;
+  }
+}
+
 export const USER_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — user (scope "user": applies in every project)`;
 const PROJECT_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — project (scope "project": this repository or folder)`;
 const WITHHELD_USER_INDEX = [
@@ -278,6 +295,12 @@ const PROJECT_ONLY_USER_INDEX = [
   '_(unavailable in this task: account-level ("user") and cross-project memories stay on this computer when running on a shared provider; only this project\'s memory (scope "project") is available here.)_',
   '',
 ].join('\n');
+const PROJECT_ONLY_APPROVED_NOTE =
+  '_(running on a shared provider: only the account-level entries the user approved for trusted shared providers are listed. They are read-only here; the other account-level and all cross-project memories stay on this computer.)_';
+
+function parentIndexHeading(parentKey: string): string {
+  return `${MEMORY_INDEX_HEADING} — parent folder (scope "parent": ${JSON.stringify(path.basename(parentKey))}, the folder that contains this project; read-only here)`;
+}
 
 type MemoryRequestAdmission = (directory?: string, opening?: boolean) => void;
 const requestAdmission = new AsyncLocalStorage<{ check?: MemoryRequestAdmission }>();
@@ -823,8 +846,14 @@ export class MakerMemoryManager {
         MEMORY_INDEX_HEADING,
         PROJECT_INDEX_HEADING,
       );
+      const approved = await this.listSharedUserMemories();
       this.assertScopeUnchanged(scopeAtEntry);
-      return `${PROJECT_ONLY_USER_INDEX.trimEnd()}\n\n${project}`;
+      const account = approved.length === 0
+        ? PROJECT_ONLY_USER_INDEX
+        : renderMemoryIndex(approved).replace(
+            MEMORY_INDEX_HEADING, `${USER_INDEX_HEADING}\n\n${PROJECT_ONLY_APPROVED_NOTE}`,
+          );
+      return `${account.trimEnd()}\n\n${project}`;
     }
     if (!scopes.user) {
       if (projectInFolder) return '';
@@ -851,8 +880,73 @@ export class MakerMemoryManager {
       MEMORY_INDEX_HEADING,
       PROJECT_INDEX_HEADING,
     );
+    const sections = [user, project];
+    for (const key of options.withholdUser === true ? [] : await this.findParentScopes(scopes.project)) {
+      const store = await this.getStore(key, { createIfMissing: false });
+      if (store) sections.push((await store.getIndex()).replace(MEMORY_INDEX_HEADING, () => parentIndexHeading(key)));
+    }
     this.assertScopeUnchanged(scopeAtEntry);
-    return `${user.trimEnd()}\n\n${project}`;
+    return sections.map((text, i) => (i < sections.length - 1 ? text.trimEnd() : text)).join('\n\n');
+  }
+
+  async findParentScopes(projectKey: string): Promise<string[]> {
+    const found: string[] = [];
+    if (!path.isAbsolute(projectKey) || this.deps.isIndependentScope?.(projectKey) === true) return found;
+    this.ensureOwnerScope();
+    const memoryRoot = path.join(this.resolvedBasePath!, MEMORY_SUBDIR);
+    const home = localMemoryPathIdentity(normalizeLocalMemoryPath((this.deps.homeDir ?? homedir)()));
+    let child = normalizeLocalMemoryPath(projectKey);
+    if (localMemoryPathIdentity(child) === home) return found;
+    for (;;) {
+      const dir = path.dirname(child);
+      if (dir === child || dir === path.parse(dir).root || localMemoryPathIdentity(dir) === home) return found;
+      child = dir;
+      if (this.deps.isProjectlessScope?.(dir) === true || this.deps.isIndependentScope?.(dir) === true) continue;
+      for (const name of activeMemoryScopeDirNames(memoryRoot, dir)) {
+        const stored = await readStoredScope(path.join(memoryRoot, name));
+        if (!stored || localMemoryPathIdentity(stored) !== localMemoryPathIdentity(dir)) continue;
+        if (await countCuratedShards(path.join(memoryRoot, name)) === 0) continue;
+        found.push(stored);
+        break;
+      }
+    }
+  }
+
+  async listSharedUserMemories(): Promise<MemoryRecord[]> {
+    this.ensureOwnerScope();
+    const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+    const approvals = readSharedApprovals(path.join(this.resolvedBasePath!, USER_MEMORY_SUBDIR));
+    if (approvals.size === 0) return [];
+    const store = await this.getStore(USER_MEMORY_SCOPE_KEY, { createIfMissing: false, skipDisabledCheck: true });
+    const approved = store ? approvedUserMemories(await store.list(), approvals) : [];
+    this.assertScopeUnchanged(scopeAtEntry);
+    return approved;
+  }
+
+  async setUserMemorySharing(
+    input: { filename: string; expectedUpdatedAt: string; shared: boolean },
+    assertWritable?: () => void,
+  ): Promise<MemoryRecord[]> {
+    this.ensureOwnerScope();
+    const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+    const userDir = path.join(this.resolvedBasePath!, USER_MEMORY_SUBDIR);
+    const store = await this.getStore(USER_MEMORY_SCOPE_KEY, { createIfMissing: false, skipDisabledCheck: true });
+    if (!store) throw new MemoryError('not-found', `memory not found: ${input.filename}`);
+    const record = await store.read(input.filename);
+    if (record.frontmatter.updatedAt !== input.expectedUpdatedAt) {
+      throw new MemoryError('version-conflict', 'Memory changed since it was opened');
+    }
+    if (input.shared && !isShareableUserMemory(record)) {
+      throw new MemoryError('invalid-type', `${record.filename} cannot be used with shared providers`);
+    }
+    const records = await store.list();
+    this.assertScopeUnchanged(scopeAtEntry);
+    assertWritable?.();
+    const kept = approvedUserMemories(records, readSharedApprovals(userDir))
+      .filter((item) => item.filename !== record.filename);
+    const next = input.shared ? [...kept, record] : kept;
+    writeSharedApprovals(userDir, new Map(next.map((item) => [item.filename, sharedMemoryFingerprint(item)])));
+    return next;
   }
 
   async listScopes(): Promise<Array<{ scopeKey: string; kind: 'user' | 'project'; count: number }>> {
@@ -860,17 +954,6 @@ export class MakerMemoryManager {
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
     const generationAtEntry = this.poolGeneration;
     const root = this.resolvedBasePath!;
-    const countCurated = async (dir: string): Promise<number> => {
-      try {
-        return (await fsSync.promises.readdir(dir, { withFileTypes: true })).filter((entry) => {
-          if (!entry.isFile()) return false;
-          const parsed = parseFilename(entry.name);
-          return parsed !== null && parsed.type !== 'digest';
-        }).length;
-      } catch {
-        return 0;
-      }
-    };
     const userDir = path.join(root, USER_MEMORY_SUBDIR);
     if (this.deps.isProjectlessScope && this.resetInFlight === 0) {
       const plan = await this.findProjectlessLegacySources(root);
@@ -884,7 +967,7 @@ export class MakerMemoryManager {
       }
     }
     const scopes: Array<{ scopeKey: string; kind: 'user' | 'project'; count: number }> = [
-      { scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: await countCurated(userDir) },
+      { scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: await countCuratedShards(userDir) },
     ];
     const memoryRoot = path.join(root, MEMORY_SUBDIR);
     let entries: string[] = [];
@@ -912,7 +995,7 @@ export class MakerMemoryManager {
       const absPath = await readStoredScope(dir, { name: entry });
       if (!absPath || parseBotMemoryScopeKey(absPath) !== null || this.deps.isProjectlessScope?.(absPath) === true) continue;
       if (this.deps.isIndependentScope?.(absPath) === true) continue;
-      const count = await countCurated(dir);
+      const count = await countCuratedShards(dir);
       if (count > 0) scopes.push({ scopeKey: absPath, kind: 'project', count });
     }
     this.assertScopeUnchanged(scopeAtEntry);

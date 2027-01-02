@@ -1010,6 +1010,7 @@ describe('dynamic lizi MCP session context', () => {
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      findParentScopes: async () => [],
       memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })
@@ -1053,6 +1054,7 @@ describe('dynamic lizi MCP session context', () => {
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      findParentScopes: async () => [],
       memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })
@@ -1114,6 +1116,7 @@ describe('dynamic lizi MCP session context', () => {
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      findParentScopes: async () => [],
       memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })
@@ -1161,6 +1164,7 @@ describe('dynamic lizi MCP session context', () => {
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      findParentScopes: async () => [],
       memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })

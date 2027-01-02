@@ -7,6 +7,8 @@ import type { MakerMemoryStore, WriteOptions, WriteResult } from '@cindy/maker-c
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RECENT_MAX = 5;
+const CORRECTED_AGAIN_HINT =
+  'The user had to repeat a correction that was already saved, so the note alone is not enough. Finish the current request first, then propose one concrete change that does not depend on memory being read — a setting, a step in a Skill, or an automated check — and say what it would do. Do not make that change until the user agrees.';
 
 async function recentlySaved(
   store: MakerMemoryStore,
@@ -50,10 +52,14 @@ export function registerMemoryWriteTool(registry: MemoryToolRegistry, deps: Memo
         .describe('一行 hook, 无换行, 用作 MEMORY.md 索引'),
       body: z.string().min(1),
       mode: z.enum(['create', 'update', 'append']).optional(),
+      correctedAgain: z
+        .boolean()
+        .optional()
+        .describe('用户又纠正了一次已经记过的事时传 true (配合 mode: update/append); 返回里会说明下一步该提议什么'),
       scope: memoryScopeArg,
       project: memoryProjectArg,
     },
-    handler: async ({ scope, project, ...args }) => {
+    handler: async ({ scope, project, correctedAgain, ...args }) => {
       const saved = deps.beginWrite?.(deps.getSessionContext?.());
       let written: WriteResult | undefined;
       let writtenScope: MemoryScopeName | undefined;
@@ -66,7 +72,13 @@ export function registerMemoryWriteTool(registry: MemoryToolRegistry, deps: Memo
         const savedRecently = args.mode === 'update' || args.mode === 'append'
           ? []
           : await recentlySaved(target.store, written.filename).catch(() => []);
-        return { ...written, scope: target.scope, ...(savedRecently.length ? { savedRecently } : {}) };
+        const repeated = correctedAgain === true && (args.mode === 'update' || args.mode === 'append');
+        return {
+          ...written,
+          scope: target.scope,
+          ...(savedRecently.length ? { savedRecently } : {}),
+          ...(repeated ? { nextStep: CORRECTED_AGAIN_HINT } : {}),
+        };
       }, { project: project as string | undefined, createIfMissing: false, mutating: true });
       if (!result.isError && written) saved?.({ key: written.filename, title: args.title as string,
         action: args.mode === 'update' || args.mode === 'append' ? 'updated' : 'created',

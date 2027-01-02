@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Input, Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
@@ -56,6 +57,10 @@ export interface MemoryEntriesSource {
     expectedUpdatedAt: string;
   }): Promise<BotMemoryDetail>;
   delete(input: { filename: string; expectedUpdatedAt: string }): Promise<void>;
+  sharing?: {
+    approved: ReadonlySet<string>;
+    set(input: { filename: string; expectedUpdatedAt: string; shared: boolean }): Promise<void>;
+  };
 }
 
 export interface MemoryEntriesTexts {
@@ -408,6 +413,9 @@ function MemoryList({
                           {entry.title}
                         </span>
                         <span className="shrink-0 pt-0.5 text-11 tabular-nums text-[var(--text-tertiary)]">
+                          {source.sharing?.approved.has(entry.filename)
+                            ? `${t('settings.memory.entries.sharedTag')} · `
+                            : null}
                           {day(entry.updatedAt)}
                         </span>
                       </span>
@@ -457,6 +465,7 @@ function MemoryDetail({
   const [failed, setFailed] = useState(false);
   const [changed, setChanged] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sharingTo, setSharingTo] = useState<boolean | null>(null);
   const [reload, setReload] = useState(0);
   const preloadedRef = useRef<BotMemoryDetail | null>(initialDetail);
   preloadedRef.current = initialDetail;
@@ -488,6 +497,23 @@ function MemoryDetail({
       cancelled = true;
     };
   }, [source.key, filename, reload, onLoaded, onMissing]);
+
+  const share = async (shared: boolean) => {
+    if (!detail || !source.sharing || sharingTo !== null) return;
+    setSharingTo(shared);
+    try {
+      await source.sharing.set({ filename, expectedUpdatedAt: detail.updatedAt, shared });
+    } catch (error) {
+      if (isConflict(error)) {
+        setChanged(true);
+        setReload((value) => value + 1);
+      } else {
+        toast.error(t('bots.memory.saveFailed'));
+      }
+    } finally {
+      setSharingTo(null);
+    }
+  };
 
   const remove = async () => {
     if (!detail || busy) return;
@@ -557,6 +583,25 @@ function MemoryDetail({
       <div className="mt-4 text-14 leading-[1.75] text-[var(--text-primary)]">
         <MarkdownRenderer workingDir="" content={detail.body} allowPrivilegedLinks={false} />
       </div>
+      {source.sharing && detail.type === 'feedback' ? (
+        <label className="mt-6 flex cursor-pointer items-start gap-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-13 font-medium text-[var(--text-primary)]">
+              {t('settings.memory.entries.shareLabel')}
+            </span>
+            <span className="mt-0.5 block text-12 leading-[1.5] text-[var(--text-secondary)]">
+              {t('settings.memory.entries.shareHint')}
+            </span>
+          </span>
+          <Switch
+            data-settings-search-action="Let trusted shared providers use this memory"
+            checked={sharingTo ?? source.sharing.approved.has(filename)}
+            disabled={busy || sharingTo !== null}
+            onCheckedChange={(next) => void share(next)}
+            aria-label={t('settings.memory.entries.shareLabel')}
+          />
+        </label>
+      ) : null}
       <div className="mt-6 flex items-center gap-2 border-t border-[var(--border-default)] pt-4">
         <Button variant="secondary" size="md" onClick={onEdit} disabled={busy}>
           <PenLine size={14} aria-hidden="true" />
