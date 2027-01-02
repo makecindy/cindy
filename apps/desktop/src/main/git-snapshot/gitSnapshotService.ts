@@ -1167,12 +1167,21 @@ async function pathExists(filePath: string): Promise<boolean> {
 
 type SnapshotWriteOptions = Pick<GitExecOpts, 'assertBeforeSpawn' | 'repairSafeDirectory'>;
 
+export async function withSnapshotTreeIndex<T>(
+  repoPath: string,
+  tree: string,
+  fn: (extraEnv: Record<string, string>) => Promise<T>,
+): Promise<T> {
+  return withTemporaryIndex(repoPath, fn, undefined, undefined, false, tree);
+}
+
 async function withTemporaryIndex<T>(
   repoPath: string,
   fn: (extraEnv: Record<string, string>) => Promise<T>,
   deadlineAtMs?: number,
   writeOptions?: SnapshotWriteOptions,
   isolateObjects = false,
+  tree = 'HEAD',
 ): Promise<T> {
   checkSnapshotCaptureDeadline(deadlineAtMs);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-snapshot-index-'));
@@ -1188,7 +1197,7 @@ async function withTemporaryIndex<T>(
       extraEnv.GIT_OBJECT_DIRECTORY = objects;
       extraEnv.GIT_OPTIONAL_LOCKS = '0';
     }
-    await seedTemporaryIndex(repoPath, extraEnv, deadlineAtMs, writeOptions);
+    await seedTemporaryIndex(repoPath, tree, extraEnv, deadlineAtMs, writeOptions);
     return await fn(extraEnv);
   } finally {
     if (isolateObjects) await nativeFs.rm(dir, { recursive: true, force: true });
@@ -1198,16 +1207,17 @@ async function withTemporaryIndex<T>(
 
 async function seedTemporaryIndex(
   repoPath: string,
+  tree: string,
   extraEnv: Record<string, string>,
   deadlineAtMs?: number,
   writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   try {
-    await isolatedGitExec(['read-tree', 'HEAD'], repoPath, {
+    await isolatedGitExec(['read-tree', tree], repoPath, {
       ...writeOptions, extraEnv: { ...extraEnv, ...GIT_DIAGNOSTIC_ENV }, deadlineAtMs,
     });
   } catch (err) {
-    if (err instanceof GitExecError && isUnbornHeadError(err)) return;
+    if (tree === 'HEAD' && err instanceof GitExecError && isUnbornHeadError(err)) return;
     throw err;
   }
 }
