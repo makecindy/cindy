@@ -461,7 +461,9 @@ export function distinctRemoteSubscriptions(
   const added: MenubarSubscriptionInput[] = [];
   const ordered = [...remote]
     .filter((source) => source.windows.length > 0 || (source.balances?.length ?? 0) > 0)
-    .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
+    .sort((a, b) =>
+      Number(a.lastSeenAtMs != null) - Number(b.lastSeenAtMs != null)
+      || (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
   const displayedConnections = new Set<string>();
   for (const source of ordered) {
     const id = source.routingAgent && source.device ? ['remote', source.device.id, source.providerId].join(':') : source.id;

@@ -245,6 +245,34 @@ describe('collectMenubarInputs', () => {
     });
   }
 
+  it('shows the online same-account computer instead of a newer retained offline cache', async () => {
+    const key = 'codex:identity:same@example.com';
+    const base: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'remote:studio:openai', providerId: 'openai', family: 'codex', logoSvg: '', brand: 'Codex',
+      account: 'same@example.com', plan: 'Plus',
+      windows: [{ kind: 'week', usedPercent: 40, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW - 60_000, lastSeenAtMs: NOW - 60_000,
+      device: { id: 'studio', name: 'Studio' }, accountKeys: [key],
+    };
+    const online: MenubarSubscriptionInput = {
+      ...base, id: 'remote:laptop:openai', device: { id: 'laptop', name: 'Laptop' },
+      windows: [{ kind: 'week', usedPercent: 35, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
+      updatedAtMs: NOW - 600_000, lastSeenAtMs: undefined,
+    };
+    const remoteDeps = () => deps({
+      listProviders: async () => [],
+      readRemoteSubscriptions: async () => [base, online],
+    });
+    const collected = await collectMenubarInputs(remoteDeps());
+    const view = await panel(remoteDeps(), 'en', collected);
+    expect(collected.sources.map((source) => [source.id, source.kind === 'subscription' ? source.lastSeenAtMs ?? null : null])).toEqual([
+      ['remote:laptop:openai', null],
+    ]);
+    expect(view.sources.map((source) => [source.id, source.value, source.stale ?? false])).toEqual([
+      ['remote:laptop:openai', '65', false],
+    ]);
+  });
+
   it('leads the 30-day card with tokens and shows recorded spend only when actual spend exists', async () => {
     const input = usage([]);
     const money = input.modelDaily[0].money;
@@ -2096,6 +2124,26 @@ describe('distinctRemoteSubscriptions', () => {
     const fresh = remote('studio', { windows: [week(10)] });
     const back = retainRemoteSubscriptions(seen, { sources: [fresh], unreachable: new Set(), failed: new Set(), incomplete: false }, NOW);
     expect(back.sources).toEqual([fresh]);
+  });
+
+  it('prefers an online reading over a newer retained offline cache', () => {
+    const online = remote('laptop', { accountKeys: ['claude:fp:abc'], updatedAtMs: NOW - 600_000, windows: [week(10)] });
+    const offline = remote('studio', { accountKeys: ['claude:fp:abc'], updatedAtMs: NOW - 30_000, lastSeenAtMs: NOW - 30_000, windows: [week(40)] });
+    expect(distinctRemoteSubscriptions([], [offline, online]).map((source) => source.id)).toEqual(['remote:laptop']);
+  });
+
+  it('uses the newest reading when all sources are retained offline', () => {
+    const older = remote('studio', { accountKeys: ['claude:fp:abc'], updatedAtMs: NOW - 600_000, lastSeenAtMs: NOW - 1000 });
+    const newer = remote('laptop', { accountKeys: ['claude:fp:abc'], updatedAtMs: NOW - 120_000, lastSeenAtMs: NOW - 5000 });
+    expect(distinctRemoteSubscriptions([], [older, newer]).map((source) => source.id)).toEqual(['remote:laptop']);
+  });
+
+  it('does not let an online source without data hide an offline source with data', () => {
+    const offline = remote('studio', { accountKeys: ['claude:fp:abc'], updatedAtMs: NOW - 600_000, lastSeenAtMs: NOW - 1000 });
+    const emptyOnline = { ...remote('laptop', { accountKeys: ['claude:fp:abc'], updatedAtMs: NOW }), windows: [] };
+    expect(distinctRemoteSubscriptions([], [emptyOnline, offline]).map((source) => [source.id, source.lastSeenAtMs])).toEqual([
+      ['remote:studio', NOW - 1000],
+    ]);
   });
 });
 
