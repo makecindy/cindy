@@ -524,7 +524,6 @@ export function createTurnExecutor(deps) {
         const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
         const groupInputClientIds = Array.from(new Set([
           ...(turn.acceptedInputClientIds ?? []),
-          ...(deps.activeInputClientIds?.(sessionId) ?? []),
           ...(groupClientId ? [groupClientId] : []),
         ]));
         const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
