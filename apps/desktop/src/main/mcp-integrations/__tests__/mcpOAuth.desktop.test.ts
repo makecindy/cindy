@@ -56,6 +56,7 @@ afterEach(() => {
   state.secrets.clear();
   state.failRead = false;
   state.failWrite = false;
+  state.log.warn.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -70,10 +71,12 @@ it('keeps discovery schema failures distinct from authorization failures', async
   await expect(authorizeMcp(config)).rejects.toBe(schemaError);
   expect(desktopMcpOAuth(config)?.state()).toBe('connected');
   expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn.mock.calls).toEqual([['tools/list MCP_TOOL_SCHEMA_INVALID']]);
 
   authorize.mockRejectedValueOnce(new Error('authorization challenge failed'));
   await expect(authorizeMcp(config)).rejects.toThrow('MCP_OAUTH_FAILED');
   expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn).toHaveBeenLastCalledWith('MCP_OAUTH_FAILED');
 });
 
 function grant(origin: string, tokens: { access_token?: string; refresh_token?: string } = {}) {
