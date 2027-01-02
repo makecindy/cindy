@@ -110,10 +110,18 @@ export function monitorOriginalRegistration(profile: string, recovery?: WatchRec
     if (name === registrationLock) intact();
     else if (names.includes(name)) lose('registration-change', name);
   };
+  let recheck: NodeJS.Timeout | undefined;
+  const unlisted = () => {
+    if (!intact()) return;
+    clearTimeout(recheck);
+    recheck = setTimeout(intact, 1_000).unref();
+  };
+  const close = () => { clearTimeout(recheck); watches.close(); };
   const watches = keepWatching({
     open(track) {
       track(watch(profile, { persistent: false }, (_, name) => {
         if (name != null) changed(name.split(/[\\/]/, 1)[0]);
+        else if (process.platform === 'win32') unlisted();
         else if (watches.recovering()) intact();
         else lose('registration-change', 'unnamed');
       }));
@@ -146,9 +154,9 @@ export function monitorOriginalRegistration(profile: string, recovery?: WatchRec
         else lose('registration-stamp');
         lifetime.signal.throwIfAborted();
       },
-      close: watches.close,
+      close,
     };
-  } catch (error) { watches.close(); throw error; }
+  } catch (error) { close(); throw error; }
 }
 
 export async function listenForCutoverClient(lease: AdmissionLease, endpoint: CutoverEndpoint, token: string,

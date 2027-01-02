@@ -6,6 +6,7 @@ import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathS
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -19,10 +20,12 @@ import { acquireDesktopStartupBarrier } from './platform-startup-barrier.js';
 import { captureCutoverStartup, monitorOriginalRegistration, openProductionCutover } from './production-cutover.js';
 import { createCoexistenceMonitor } from './profile-coexistence.js';
 import { observeProfileLoss } from './profile-loss.js';
+import { registerDesktop } from '../test-support/register-desktop.js';
 
 type Loss = Parameters<Parameters<typeof observeProfileLoss>[1]>[0];
 const registrationName = 'cindy-local-v1.local-profile-migration.json.mutation-lock.sqlite';
 const onMac = { skip: process.platform !== 'darwin', timeout: 20_000 };
+const onWindows = { skip: process.platform !== 'win32', timeout: 40_000 };
 const quick = { checkMs: 5, reopenMs: 40, giveUpMs: 60_000 };
 
 async function until(done: () => boolean) {
@@ -291,7 +294,7 @@ test('closing the registration monitor ends the rebuilding', { timeout: 15_000 }
   assert.deepEqual(losses, []);
 });
 
-test('an unnamed change is only checked against the files while the watches are being rebuilt', { timeout: 15_000 }, async t => {
+test('an unnamed change is only checked against the files while the watches are being rebuilt', { skip: process.platform === 'win32', timeout: 15_000 }, async t => {
   const { service, monitor, emit, losses } = registration(t, { ...quick, reopenMs: 400 });
   service.stop();
   service.down = false;
@@ -303,6 +306,82 @@ test('an unnamed change is only checked against the files while the watches are 
     return monitor.signal.aborted;
   });
   assert.deepEqual(losses, [{ place: 'registration-change', detail: 'unnamed' }]);
+});
+
+function unlistedChanges(t: TestContext) {
+  const profile = profileDirectory(t);
+  const service = watchService(t);
+  let unlisted = 0;
+  const watchProfile = () => {
+    const monitor = monitorOriginalRegistration(profile);
+    t.after(() => monitor.close());
+    [...service.open][0].on('change', (_, name) => { if (name == null) unlisted++; });
+    return { monitor, ...losing(monitor.signal) };
+  };
+  const write = (enough: () => boolean) => {
+    const deadline = performance.now() + 30_000;
+    for (let index = 0; index < 2_000 || !enough(); index++) {
+      assert.ok(performance.now() < deadline, 'timed out');
+      writeFileSync(join(profile, `copied-${index % 100}.tmp`), String(index));
+    }
+  };
+  return { profile, service, watchProfile, write, unlisted: () => unlisted };
+}
+
+test('a burst of writes that Windows cannot list does not stop the Host', onWindows, async t => {
+  const { watchProfile, write, unlisted } = unlistedChanges(t);
+  const { monitor, losses } = watchProfile();
+  write(() => true);
+  await until(() => unlisted() > 0);
+  // real-wait: the second check runs on a real one-second timer
+  await delay(1_500);
+  monitor.assertCurrent();
+  assert.equal(losses.length, 0);
+});
+
+for (const registry of ['already there', 'made by it'] as const) test(`a desktop that registers and leaves during a burst Windows cannot list still stops the Host (registrations ${registry})`, {
+  ...onWindows, timeout: 60_000,
+}, async t => {
+  const { profile, watchProfile, write, unlisted } = unlistedChanges(t);
+  if (registry === 'already there') mkdirSync(join(profile, '.dev-instances'));
+  const left = join(profileDirectory(t), 'left');
+  const { monitor, losses, lost } = watchProfile();
+  const desktop = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', `
+    import { writeFileSync } from 'node:fs';
+    import { registerDesktop } from './src/test-support/register-desktop.ts';
+    (await registerDesktop(${JSON.stringify(profile)}))();
+    writeFileSync(${JSON.stringify(left)}, '');
+  `], { cwd: fileURLToPath(new URL('../../', import.meta.url)), stdio: ['ignore', 'inherit', 'inherit'] });
+  const exited = once(desktop, 'exit');
+  write(() => existsSync(left) || desktop.exitCode !== null);
+  await lost();
+  assert.deepEqual(await exited, [0, null]);
+  await until(() => unlisted() > 0);
+  assert.equal(losses.length, 1);
+  assert.throws(monitor.assertCurrent, { code: 'WRITER_STILL_RUNNING' });
+});
+
+test('a change Windows cannot list is checked again a second later', onWindows, async t => {
+  const { file, service, monitor, emit, losses, lost } = registration(t);
+  emit(null);
+  monitor.assertCurrent();
+  for (const watcher of [...service.open]) watcher.close();
+  writeFileSync(file, 'changed');
+  assert.equal(losses.length, 0);
+  await lost();
+  assert.deepEqual(losses, [{ place: 'registration-stamp' }]);
+});
+
+test('registering a desktop and removing it at once changes the registry times every time', onWindows, async t => {
+  const profile = profileDirectory(t);
+  const registry = join(profile, '.dev-instances');
+  mkdirSync(registry);
+  const times = () => { const { mtimeNs, ctimeNs } = lstatSync(registry, { bigint: true }); return `${mtimeNs}/${ctimeNs}`; };
+  for (let round = 1; round <= 20; round++) {
+    const before = times();
+    (await registerDesktop(profile))();
+    assert.notEqual(times(), before, `round ${round}`);
+  }
 });
 
 test('a broken coexistence watch raises nothing and is reopened by the next scan', { timeout: 15_000 }, async t => {
