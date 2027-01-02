@@ -130,7 +130,7 @@ export interface RestoredBotOrigin {
   avatarFallback?: boolean;
   replacesUnfinishedMeeting?: true;
   allowSameName?: true;
-  cloudSync?: { enabled: boolean; at: number | undefined };
+  cloudSync?: { enabled: boolean; at: number | undefined; restoreSince?: boolean };
   assertCurrent?: () => void;
   onMissingDefaultModel?: () => void;
 }

@@ -114,19 +114,20 @@ export function createBotCommitRuntime(ports: BotCommitPorts) {
       write();
       const hold = ports.authority.profileHoldGeneration();
       let committed = false;
-      const result = await binding.observeWrite(commit => async (id, next, at, assertCurrent) => {
-        if (id !== botId || (next !== enabled && !(enabled === false && next === true))) throwIpcError('PRECONDITION_FAILED', 'Unexpected sync target');
+      const result = await binding.observeWrite(commit => async (id, next, at, assertCurrent, writeOptions) => {
+        const isRollback = (enabled === false && next === true) || (enabled === true && next === false);
+        if (id !== botId || (next !== enabled && !isRollback)) throwIpcError('PRECONDITION_FAILED', 'Unexpected sync target');
         write();
         const before = syncState(id);
         try {
-          await commit(id, next, at, () => { assertCurrent(); write(); });
-          committed = true;
+          await commit(id, next, at, () => { assertCurrent(); write(); }, writeOptions);
+          committed = next === enabled;
         } catch (error) {
           deliver();
           if (before && before.off === next && hold !== ports.authority.profileHoldGeneration()) {
             const after = syncState(id);
-            committed = after?.version === before.version + 1 && after.off !== next &&
-              (next ? after.since === at : after.since === before.since);
+            committed = next === enabled && after?.version === before.version + 1 && after.off !== next &&
+              (next || writeOptions?.restoreSince ? after.since === at : after.since === before.since);
           }
           throw error;
         }

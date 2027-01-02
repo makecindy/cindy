@@ -150,9 +150,15 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     throw new Error(`unexpected ${method} ${route}`);
   });
   const { state } = memoryState();
-  const writeCloudSync = vi.fn(async (botId: string, enabled: boolean, at: number | undefined, assertCurrent: () => void) => {
+  const writeCloudSync = vi.fn(async (
+    botId: string,
+    enabled: boolean,
+    at: number | undefined,
+    assertCurrent: () => void,
+    writeOptions?: { restoreSince?: boolean },
+  ) => {
     order.push(`write ${enabled}`);
-    await options.writeCloudSync?.(botId, enabled, at, assertCurrent);
+    await options.writeCloudSync?.(botId, enabled, at, assertCurrent, writeOptions);
   });
   const rows = (options.rows ?? []).map(row => ({ ...row, clientId: `c-${row.id}`, role: 'user', content: `said ${row.id}`, agentMeta: null }));
   const local = fakeLocal();
@@ -3056,5 +3062,119 @@ describe('turning a companion\'s cloud sync off and on', () => {
     const scansAfterRetry = t.calls.filter(call => call.route.includes(`/conversations/${ROOM}/messages?`)).length;
     expect(scansAfterRetry).toBe(1);
     expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:report-delayed']);
+  });
+
+  it('rechecks actor and home ownership after ownership verification when re-enabling an already-active actor', async () => {
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          t.actors[0] = { ...t.actors[0]!, homeDeviceId: 'laptop' };
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = false;
+
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'laptop',
+    });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+  });
+
+  it('rolls back persisted cloud sync if home ownership changes during the enable write', async () => {
+    let persistedConfig: Record<string, unknown> = { cloudSync: false, cloudSyncSince: 5 };
+    let t!: ReturnType<typeof setup>;
+    t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+      writeCloudSync: async (_botId, enabled, at, assertCurrent, options) => {
+        assertCurrent();
+        const next: Record<string, unknown> = {};
+        carryCompanionCloudSync(next, persistedConfig, { enabled, at, ...(options?.restoreSince ? { restoreSince: true } : {}) });
+        persistedConfig = next;
+        if (enabled) {
+          t.actors[0] = { ...t.actors[0]!, homeDeviceId: 'laptop' };
+        }
+        assertCurrent();
+      },
+    });
+    t.actors[0]!.disabled = false;
+
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'laptop',
+    });
+    expect(readCompanionCloudSync(persistedConfig)).toEqual({ off: true, since: 5 });
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+  });
+
+  it('rejects re-enabling cloud sync when the verified actor disappears during ownership verification', async () => {
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          t.actors.length = 0;
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = false;
+
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'desk',
+    });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+  });
+
+  it('rolls back persisted cloud sync when the verified actor disappears during the enable write', async () => {
+    let persistedConfig: Record<string, unknown> = { cloudSync: false, cloudSyncSince: 5 };
+    let t!: ReturnType<typeof setup>;
+    t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+      writeCloudSync: async (_botId, enabled, at, assertCurrent, options) => {
+        assertCurrent();
+        const next: Record<string, unknown> = {};
+        carryCompanionCloudSync(next, persistedConfig, { enabled, at, ...(options?.restoreSince ? { restoreSince: true } : {}) });
+        persistedConfig = next;
+        if (enabled) {
+          t.actors.length = 0;
+        }
+        assertCurrent();
+      },
+    });
+    t.actors[0]!.disabled = false;
+
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'desk',
+    });
+    expect(readCompanionCloudSync(persistedConfig)).toEqual({ off: true, since: 5 });
+    expect(t.sync()).toEqual({ off: true, since: 5 });
   });
 });

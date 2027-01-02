@@ -94,7 +94,13 @@ export interface CompanionCloudHost {
   installationId?: () => string;
   shadows?: { read: () => string[]; write: (ids: string[]) => void };
   readCloudSync?: () => Promise<Map<string, CompanionCloudSyncSetting>>;
-  writeCloudSync?: (botId: string, enabled: boolean, at: number | undefined, assertCurrent: () => void) => Promise<void>;
+  writeCloudSync?: (
+    botId: string,
+    enabled: boolean,
+    at: number | undefined,
+    assertCurrent: () => void,
+    options?: { restoreSince?: boolean },
+  ) => Promise<void>;
 }
 
 export interface CompanionCloudBot { botId: string; actorId: string; name: string }
@@ -2798,25 +2804,29 @@ export function startCompanionCloud(input: {
           return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor?.homeDeviceId ?? null };
         if (state.bot(botId)?.cloudClear) return { ok: false, code: 'BUSY' };
         const verifiedEpoch = currentActor ? await verifyLocalOnlyInstallOwner(currentActor, input.api) : 0;
+        const assertEnableCurrent = () => {
+          fence.assertCurrent();
+          const latestActor = cloudActor(botId);
+          if (state.isDemoted(botId) || installOwner(botId) === 'other'
+            || (currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self)) {
+            throw homeConflict(latestActor?.homeDeviceId ?? currentActor?.homeDeviceId ?? null);
+          }
+          if (currentActor && (!latestActor || latestActor.id !== currentActor.id)) {
+            throw homeConflict(latestActor?.homeDeviceId ?? currentActor.homeDeviceId ?? null);
+          }
+          if (latestActor && latestActor.homeDeviceId != null && latestActor.homeDeviceId !== self) {
+            throw homeConflict(latestActor.homeDeviceId);
+          }
+          if (currentActor && installId && !currentInstallEpoch(botId, verifiedEpoch)) {
+            const settled = settledInstallOwner(botId, currentActor.id);
+            if (settled === 'other' || settled === 'handed') throw homeConflict((latestActor ?? currentActor).homeDeviceId);
+            dropStaleMineInstall(botId, installEpochs.get(botId) ?? verifiedEpoch + 1);
+            throw new Error('INSTALL_CHECK_SUPERSEDED');
+          }
+        };
+        assertEnableCurrent();
+        if (state.bot(botId)?.cloudClear) return { ok: false, code: 'BUSY' };
         if (currentActor?.disabled) {
-          const assertEnableCurrent = () => {
-            fence.assertCurrent();
-            const latestActor = cloudActor(botId);
-            if (state.isDemoted(botId) || installOwner(botId) === 'other'
-              || (currentActor.homeDeviceId != null && currentActor.homeDeviceId !== self)) {
-              throw homeConflict(latestActor?.homeDeviceId ?? currentActor.homeDeviceId);
-            }
-            if (latestActor && (latestActor.id !== currentActor.id || (latestActor.homeDeviceId != null && latestActor.homeDeviceId !== self))) {
-              throw homeConflict(latestActor.homeDeviceId);
-            }
-            if (installId && !currentInstallEpoch(botId, verifiedEpoch)) {
-              const settled = settledInstallOwner(botId, currentActor.id);
-              if (settled === 'other' || settled === 'handed') throw homeConflict((latestActor ?? currentActor).homeDeviceId);
-              dropStaleMineInstall(botId, installEpochs.get(botId) ?? verifiedEpoch + 1);
-              throw new Error('INSTALL_CHECK_SUPERSEDED');
-            }
-          };
-          assertEnableCurrent();
           try {
             await withCompanionRequestGuard(
               assertEnableCurrent,
@@ -2831,8 +2841,46 @@ export function startCompanionCloud(input: {
           currentActor.disabled = false;
           currentActor.deleteDisposition = null;
         }
+        const before = syncOf(botId);
         const at = Date.now();
         await write(botId, true, at, fence.assertCurrent);
+        try {
+          assertEnableCurrent();
+        } catch (error) {
+          if (live() && errorCode(error) !== 'OWNER_CHANGED') {
+            try {
+              await write(botId, false, before.since, fence.assertCurrent, { restoreSince: true });
+              sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });
+              publish();
+            } catch (rollbackError) {
+              if (live() && errorCode(rollbackError) !== 'OWNER_CHANGED') {
+                const persisted = await input.host.readCloudSync?.().catch(() => undefined);
+                if (live()) {
+                  const nextSetting: CompanionCloudSyncSetting = persisted
+                    ? (persisted.get(botId) ?? { off: false })
+                    : { off: false, since: at };
+                  sync.set(botId, {
+                    off: nextSetting.off,
+                    ...(nextSetting.since !== undefined ? { since: nextSetting.since } : {}),
+                  });
+                  publish();
+                }
+              }
+              const controlledCode = (err: unknown, fallback: string) => {
+                const structured = structuredErrorCode(err);
+                if (structured) return structured;
+                const raw = errorCode(err);
+                return /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : fallback;
+              };
+              input.log?.warn('Companion cloud sync enable rollback failed after actor change', {
+                botId,
+                code: controlledCode(rollbackError, 'SYNC_ROLLBACK_FAILED'),
+                cause: controlledCode(error, 'SYNC_ROLLBACK_TRIGGERED'),
+              });
+            }
+          }
+          throw error;
+        }
         sync.set(botId, { off: false, since: at });
         if (currentActor && state.bot(botId)?.actorId === currentActor.id)
           state.update(botId, currentActor.id, entry => { delete entry.cloudCleared; });
