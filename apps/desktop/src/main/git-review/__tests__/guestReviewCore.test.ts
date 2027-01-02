@@ -161,22 +161,27 @@ describe('resolveGuestReviewScopeDir', () => {
     expect(isProfileWorkspaceDir).toHaveBeenCalledWith(profileDir, repoRoot);
   });
 
-  it.each(['darwin', 'linux'] as const)('keeps workingDir on non-Windows platforms without probing realpath or profiles (%s)', async (platform) => {
-    const posixProfile = '/opt/test-home/CindyGlobal';
+  it.each(['darwin', 'linux'] as const)('uses the managed repository only for a real task subdirectory (%s)', async (platform) => {
+    const posixProfile = '/private/var/test-home/CindyGlobal';
     const repoRoot = `${posixProfile}/owners/owner-a/dialogues/2026-12-27/shared`;
-    const workingDir = `${repoRoot}/task`;
-    const resolveRealPath = vi.fn(async (dir: string) => dir);
+    const workingDir = '/var/test-home/task-link';
+    const resolveRealPath = vi.fn(async (_dir: string) => `${repoRoot}/task`);
     const resolveProfileDirs = vi.fn(async () => [posixProfile]);
     const isProfileWorkspaceDir = vi.fn(() => true);
+    const deps = { platform, resolveRealPath, resolveProfileDirs, isProfileWorkspaceDir };
+    const task = { repoRoot, workingDir, source: 'workingDir' } as const;
 
-    const resolved = await resolveGuestReviewScopeDir({ repoRoot, workingDir, source: 'workingDir' }, repoRoot, {
-      platform, resolveRealPath, resolveProfileDirs, isProfileWorkspaceDir,
-    });
-
-    expect(resolved).toBe(workingDir);
-    expect(resolveRealPath).not.toHaveBeenCalled();
-    expect(resolveProfileDirs).not.toHaveBeenCalled();
-    expect(isProfileWorkspaceDir).not.toHaveBeenCalled();
+    expect(await resolveGuestReviewScopeDir(task, repoRoot, deps)).toBe(repoRoot);
+    expect(resolveRealPath).toHaveBeenCalledWith(workingDir);
+    expect(isProfileWorkspaceDir).toHaveBeenCalledWith(posixProfile, repoRoot);
+    for (const target of [repoRoot, `${repoRoot}-sibling/task`, `${repoRoot.toUpperCase()}/task`, '/outside/task']) {
+      resolveRealPath.mockResolvedValueOnce(target);
+      expect(await resolveGuestReviewScopeDir(task, repoRoot, deps), target).toBe(workingDir);
+    }
+    expect(resolveProfileDirs).toHaveBeenCalledTimes(1);
+    expect(await resolveGuestReviewScopeDir({ ...task, source: 'worktree' }, repoRoot, deps)).toBe(workingDir);
+    isProfileWorkspaceDir.mockReturnValue(false);
+    expect(await resolveGuestReviewScopeDir(task, repoRoot, deps)).toBe(workingDir);
   });
 
   it('does not widen for independent worktree sources, equal/escaped task paths, or missing workingDir', async () => {

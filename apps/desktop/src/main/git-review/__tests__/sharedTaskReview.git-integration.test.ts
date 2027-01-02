@@ -116,7 +116,7 @@ it('keeps every change of a managed workspace visible wherever the last edit was
   expect((await review<ReviewData>('get', {}, guest)).status!.files.map(file => file.path)).toEqual(['notes/plan.md']);
 });
 
-it.runIf(process.platform === 'win32')('reviews ordinary sibling changes from a managed task subdirectory without exposing protected links', async () => {
+it('reviews ordinary sibling changes from a managed task subdirectory without exposing protected links', async () => {
   const managed = (owner: string) => path.join(appData, 'CindyGlobal', 'owners', dataOwnerStorageKey(owner), 'dialogues', '2026-12-27', 'shared');
   const workspace = managed('owner-a');
   const inside = (name: string) => path.relative(home, path.join(workspace, name));
@@ -131,16 +131,27 @@ it.runIf(process.platform === 'win32')('reviews ordinary sibling changes from a 
   const seen = await review<ReviewData>('get', {}, guest);
   expect(seen.status!.files.map(file => file.path).sort()).toEqual(['sibling/outside.txt', 'task/inside.txt']);
   expect(seen.summary).toMatchObject({ totalFiles: 2, stagedFiles: 2, unstagedFiles: 1, untrackedFiles: 0 });
+  expect(seen.diffs.staged.map(diff => diff.path).sort()).toEqual(['sibling/outside.txt', 'task/inside.txt']);
   expect(seen.diffs.unstaged.map(diff => diff.path)).toEqual(['sibling/outside.txt']);
   const request = { source: 'unstaged', path: 'sibling/outside.txt' };
   expect((await review<ReviewFileDiffData>('file-diff', request, guest)).diff?.rawPatch).toContain('+two');
   expect(JSON.stringify(seen)).not.toContain('synthetic-');
 
+  const alias = path.join(workspace, 'task-link');
+  await fs.symlink(session.workingDir, alias, 'junction');
+  session.workingDir = alias;
+  session.edited = path.join(workspace, 'sibling');
+  expect((await review<ReviewData>('get', {}, guest)).diffs.staged).toEqual(seen.diffs.staged);
+  session.edited = '';
+
   const other = managed('owner-b');
   await fs.mkdir(path.dirname(other), { recursive: true });
   await fs.rename(workspace, other);
   session.workingDir = path.join(other, 'task');
-  expect((await review<ReviewData>('get', {}, guest)).status!.files).toEqual([]);
+  const hidden = await review<ReviewData>('get', {}, guest);
+  expect(hidden.status!.files).toEqual([]);
+  expect(hidden.summary.totalFiles).toBe(0);
+  expect(hidden.diffs).toMatchObject({ staged: [], unstaged: [] });
   expect((await review<ReviewFileDiffData>('file-diff', request, guest)).diff).toBeNull();
 });
 
