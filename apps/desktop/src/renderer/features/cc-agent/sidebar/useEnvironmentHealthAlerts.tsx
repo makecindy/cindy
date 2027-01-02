@@ -273,6 +273,7 @@ export function useEnvironmentHealthAlerts({
         activeTurnStartedAt: session.activeTurnStartedAt,
         lastTurnEndedAt: session.lastTurnEndedAt,
         hasErrorTail: errorSessionIds?.has(session.id) === true,
+        archived: session.status === 'archived',
       });
     }
     return next;

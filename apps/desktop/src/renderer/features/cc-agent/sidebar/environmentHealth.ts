@@ -91,6 +91,7 @@ export interface AuxiliaryHealthInput {
 
 export interface EnvironmentHealthSessionInput extends ScheduleSessionProgress {
   id: string;
+  archived?: boolean;
 }
 
 export interface EnvironmentHealthInputs {
@@ -347,7 +348,9 @@ export function buildEnvironmentHealthAlerts(
         ? new Map(inputs.scheduleSessions.map((session) => [session.id, session]))
         : null;
     for (const run of scheduleRuns) {
-      if (run.status !== 'failed' || run.sessionId || !isMissedOnceRunId(run.runId)) continue;
+      if (run.status !== 'failed' || !isMissedOnceRunId(run.runId)) continue;
+      // An archived task never reaches Pending, so the strip asks in its place.
+      if (run.sessionId && !(scheduleSessionById?.get(run.sessionId)?.archived)) continue;
       const plannedAt = run.firedAt ?? 0;
       alerts.push({
         id: `automation-missed:${run.runId}`,
