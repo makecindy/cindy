@@ -708,6 +708,64 @@ describe('sessionActiveTurn', () => {
     expect(row).toEqual({ p: 'silent', h: t1 + 100 });
   });
 
+  it('accepts same-turn steering inputs and late subagent rows, while rejecting a just-started same-millisecond turn', async () => {
+    const {
+      markSessionTurnStarted,
+      markSessionTurnEnded,
+      drainSessionActiveTurnWrites,
+      recordSessionTurnDeliveredElsewhere,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-steer-and-samems');
+    const t1 = Date.now() - 2_000;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'initial', ?),
+              (?, ?, ?, 'assistant', 'streamed reply', ?),
+              (?, ?, ?, 'user', 'steer mid-stream', ?),
+              (?, ?, ?, 'assistant', 'late background subagent', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-steer-and-samems', t1,
+        'm-main', 'cid-main', 's-steer-and-samems', t1 + 5,
+        'm-steer', 'cid-steer', 's-steer-and-samems', t1 + 10,
+        'm-bg', 'cid-bg', 's-steer-and-samems', t1 + 30,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ?, last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      [t1, t1 + 20, 's-steer-and-samems'],
+    );
+
+    const accepted = await recordSessionTurnDeliveredElsewhere('s-steer-and-samems', t1 + 40, {
+      clientIds: ['cid-u1', 'cid-steer'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(accepted).toBe(true);
+
+    await client.exec(
+      'UPDATE sessions SET last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      ['s-steer-and-samems'],
+    );
+    const sameMs = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(sameMs);
+    try {
+      markSessionTurnStarted('s-steer-and-samems');
+      markSessionTurnEnded('s-steer-and-samems');
+      await drainSessionActiveTurnWrites('s-steer-and-samems');
+      markSessionTurnStarted('s-steer-and-samems');
+      await drainSessionActiveTurnWrites('s-steer-and-samems');
+      const rejected = await recordSessionTurnDeliveredElsewhere('s-steer-and-samems', sameMs + 10, {
+        clientIds: ['cid-u1', 'cid-steer'],
+        resultMessageClientId: 'cid-main',
+        settledAt: sameMs,
+      });
+      expect(rejected).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('freezes the notify context before an async barrier settles', async () => {
     const { markSessionTurnEndedAfterBarrier, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');
