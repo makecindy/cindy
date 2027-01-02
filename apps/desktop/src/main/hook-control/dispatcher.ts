@@ -127,6 +127,7 @@ export interface HookSessionRunner {
 
 export interface HookContinuationWatchRequest {
   uploadAttachment?: AttachmentUpload;
+  cancelSignal?: AbortSignal;
   sessionId: string;
   workingDir: string;
   source?: TaskSource;
@@ -883,11 +884,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
   const uploads = new Map<string, AttachmentUpload>();
   const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
-    ? Object.defineProperty(async (...args: Parameters<AttachmentUpload>) => {
+    ? Object.defineProperties(async (...args: Parameters<AttachmentUpload>) => {
       const current = uploads.get(connectionId);
       if (!current) throw new Error('UPLOAD_FAILED');
       return current(...args);
-    }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
+    }, {
+      maxBytes: { get: () => uploads.get(connectionId)?.maxBytes },
+      isAvailable: { value: () => uploads.has(connectionId) },
+    }) as AttachmentUpload
     : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
@@ -1149,6 +1153,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       cancel: (silent: boolean, noRemember: boolean) => void;
     }
   >();
+  const settlingContinuations = new Set<{
+    sessionId: string;
+    connectionId: string;
+    cancel: (silent: boolean, noRemember: boolean) => void;
+  }>();
   let suppressReopenFor: string | null = null;
   const unsubscribeUiContinuation =
     subscribeUiContinuation?.((sessionId, clientId) => {
@@ -1536,13 +1545,21 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       pendingClaims.delete(sessionId);
     }
     const watching = activeContinuations.get(sessionId);
-    if (!watching) return;
-    activeContinuations.delete(sessionId);
-    if (!remember) suppressReopenFor = sessionId;
-    try {
-      watching.cancel(silent, !remember);
-    } finally {
-      suppressReopenFor = null;
+    if (watching) {
+      activeContinuations.delete(sessionId);
+      if (!remember) suppressReopenFor = sessionId;
+      try {
+        watching.cancel(silent, !remember);
+      } finally {
+        suppressReopenFor = null;
+      }
+    }
+    if (silent) {
+      for (const settling of [...settlingContinuations]) {
+        if (settling.sessionId !== sessionId) continue;
+        settlingContinuations.delete(settling);
+        settling.cancel(true, !remember);
+      }
     }
     if (!remember) pendingReopens.delete(sessionId);
   }
@@ -1607,22 +1624,50 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     let revoked = false;
     let denyRemember = false;
     let handle: NonNullable<ReturnType<typeof activeContinuations.get>> | null = null;
+    let settlingHandle: {
+      sessionId: string;
+      connectionId: string;
+      cancel: (silent: boolean, noRemember: boolean) => void;
+    } | null = null;
+    let cancelWatch: (() => void) | null = null;
+    const cancelAbort = new AbortController();
+    const cancelContinuation = (silent: boolean, noRemember: boolean): void => {
+      cancelAbort.abort();
+      if (silent) {
+        revoked = true;
+        turnCarrier?.close();
+      }
+      if (noRemember) denyRemember = true;
+      cancelWatch?.();
+    };
     const detach = (): void => {
       settledEarly = true;
       if (handle && activeContinuations.get(sessionId) === handle) {
         activeContinuations.delete(sessionId);
       }
     };
+    const enterSettling = (): void => {
+      detach();
+      if (!revoked && !settlingHandle) {
+        settlingHandle = { sessionId, connectionId: entry.connectionId, cancel: cancelContinuation };
+        settlingContinuations.add(settlingHandle);
+      }
+    };
     const cleanup = (): void => {
       runningByRequest.delete(requestKey);
       cancelRequested.delete(requestKey);
+      if (settlingHandle) {
+        settlingContinuations.delete(settlingHandle);
+        settlingHandle = null;
+      }
       turnCarrier?.close();
       detach();
     };
-    const cancelWatch = watch({
+    cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
       uploadAttachment: liveUpload(entry.connectionId),
+      cancelSignal: cancelAbort.signal,
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1646,7 +1691,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           return;
         }
         pendingReopens.delete(sessionId);
-        runningByRequest.set(requestKey, { sessionId, connectionId: entry.connectionId });
+        runningByRequest.set(requestKey, { sessionId, connectionId: entry.connectionId, cancelAbort });
       },
       onProgress: (text, meta) => {
         if (revoked || !claimed || settledEarly || !isCurrentGeneration(entry.accountGeneration)) return;
@@ -1655,19 +1700,19 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (send) send(makeTurnProgress({ requestId, text }));
         turnCarrier?.update(text, meta);
       },
-      onSettling: detach,
+      onSettling: enterSettling,
       onEnd: (outcome) => {
         void (async () => {
-        const wasCancelled = cancelRequested.has(requestKey);
-        const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+        let status: 'ok' | 'error' | 'cancelled' = cancelRequested.has(requestKey) ? 'cancelled' : outcome.status;
+        let attachments = status === 'cancelled' ? undefined : outcome.attachments;
         let clientFinal: TurnEndClientFinal | null = null;
         try {
           if (turnCarrier && !revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
             clientFinal = await turnCarrier?.publishFinal({
               status,
               finalText: outcome.finalText,
-              ...(outcome.attachments !== undefined && outcome.attachments.length > 0
-                ? { attachments: outcome.attachments }
+              ...(attachments !== undefined && attachments.length > 0
+                ? { attachments }
                 : {}),
               ...(outcome.process ? { process: outcome.process } : {}),
             }) ?? null;
@@ -1679,6 +1724,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               (err instanceof Error ? err.message : String(err)),
           );
         } finally {
+          if (cancelRequested.has(requestKey)) {
+            status = 'cancelled';
+            attachments = undefined;
+          }
           cleanup();
         }
         if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;
@@ -1687,19 +1736,22 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         const send = sendFns.get(entry.connectionId);
         const delivered =
           send?.(
-            makeTurnEnd({
-              requestId,
-              externalKey: entry.externalKey,
-              sessionId,
-              status,
-              finalText: outcome.finalText,
-              errorMessage: isError ? outcome.errorMessage || 'unknown error' : null,
-              usage: { durationMs: outcome.durationMs },
-              ...(outcome.attachments !== undefined && outcome.attachments.length > 0
-                ? { attachments: outcome.attachments }
-                : {}),
-              ...(clientFinal ? { clientFinal } : {}),
-            }),
+            compatibleEnd(
+              entry.connectionId,
+              makeTurnEnd({
+                requestId,
+                externalKey: entry.externalKey,
+                sessionId,
+                status,
+                finalText: outcome.finalText,
+                errorMessage: isError ? outcome.errorMessage || 'unknown error' : null,
+                usage: { durationMs: outcome.durationMs },
+                ...(attachments !== undefined && attachments.length > 0
+                  ? { attachments }
+                  : {}),
+                ...(clientFinal ? { clientFinal } : {}),
+              }),
+            ),
           ) === true;
         if (!delivered) {
           if (messageLifecycle && finalIntent) messageLifecycle.markFinalFailed(finalIntent);
@@ -1735,6 +1787,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       },
     });
     if (revoked) {
+      cancelAbort.abort();
+      if (settlingHandle) {
+        settlingContinuations.delete(settlingHandle);
+        settlingHandle = null;
+      }
       cancelWatch();
       return;
     }
@@ -1743,14 +1800,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         connectionId: entry.connectionId,
         clientId,
         isClaimed: () => claimed,
-        cancel: (silent: boolean, noRemember: boolean) => {
-          if (silent) {
-            revoked = true;
-            turnCarrier?.close();
-          }
-          if (noRemember) denyRemember = true;
-          cancelWatch();
-        },
+        cancel: cancelContinuation,
       };
       activeContinuations.set(sessionId, handle);
     }
@@ -3270,6 +3320,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       for (const sessionId of [...activeContinuations.keys()]) {
         dropContinuation(sessionId, { silent: true, remember: false });
       }
+      for (const settling of [...settlingContinuations]) {
+        settlingContinuations.delete(settling);
+        settling.cancel(true, true);
+      }
       pendingReopens.clear();
 
       const drain = (async (): Promise<void> => {
@@ -3572,6 +3626,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           dropContinuation(sessionId, { silent: true, remember: false });
         }
       }
+      for (const settling of [...settlingContinuations]) {
+        if (settling.connectionId === connectionId) {
+          settlingContinuations.delete(settling);
+          settling.cancel(true, true);
+        }
+      }
       serverFeatures.delete(connectionId);
     },
     dispose() {
@@ -3588,6 +3648,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       pendingClaims.clear();
       for (const sessionId of [...activeContinuations.keys()]) {
         dropContinuation(sessionId, { silent: true, remember: false });
+      }
+      for (const settling of [...settlingContinuations]) {
+        settlingContinuations.delete(settling);
+        settling.cancel(true, true);
       }
       pendingReopens.clear();
       staleTakeoverReplacements.clear();

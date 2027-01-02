@@ -5596,6 +5596,95 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === 'req-1')).toHaveLength(1);
   });
 
+  it('续跑透传 cancelSignal 并在收到取消时中止', async () => {
+    const { cr, sig, c, d, sessionId } = await failOneTask();
+    sig.retry(sessionId);
+    await tick();
+    const watch = cr.latest();
+    const reopenId = c.last('turn.reopen')!.payload.requestId;
+    expect(watch.cancelSignal).toBeDefined();
+    expect(watch.cancelSignal?.aborted).toBe(false);
+
+    d.cancel('conn-1', reopenId);
+    expect(watch.cancelSignal?.aborted).toBe(true);
+
+    watch.onEnd({
+      status: 'ok',
+      finalText: 'done',
+      errorMessage: null,
+      durationMs: 10,
+      attachments: [{ name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('v').toString('base64') }],
+    });
+    await tick();
+    const end = c.last('turn.end');
+    expect(end?.payload.status).toBe('cancelled');
+    expect(end?.payload.attachments).toBeUndefined();
+  });
+
+  it('续跑进入 onSettling 后断连仍会中止 cancelSignal', async () => {
+    const { cr, sig, d, sessionId } = await failOneTask();
+    sig.retry(sessionId);
+    await tick();
+    const watch = cr.latest();
+    watch.onSettling?.();
+    expect(watch.cancelSignal?.aborted).toBe(false);
+
+    d.onDisconnected('conn-1');
+    expect(watch.cancelSignal?.aborted).toBe(true);
+  });
+
+  it('降级重连后关闭 liveUpload 且续跑 turn.end 经 compatibleEnd 改写上传引用', async () => {
+    const cr = continuationRunner();
+    const sig = signalSource();
+    const c = collector();
+    const upload = Object.assign(vi.fn(async () => '00000000-0000-4000-8000-000000000001'), { maxBytes: 1024 * 1024 });
+    const { d } = makeDispatcher({
+      runner: cr.runner,
+      subscribeUiContinuation: sig.subscribe,
+      subscribeUiSessionIntervention: sig.subscribeIntervention,
+      subscribeUiTurnDispatching: sig.subscribeDispatching,
+      subscribeUiTurnUndispatched: sig.subscribeUndispatched,
+    });
+    d.onConnected('conn-1', c.send, REOPEN_FEATURES, upload);
+    d.handleDispatch('conn-1', dispatch(), c.send);
+    await tick();
+    const firstUpload = cr.calls[0].uploadAttachment;
+    expect(firstUpload?.isAvailable?.()).toBe(true);
+    const sessionId = c.last('task.ack')!.payload.sessionId!;
+    cr.finish({ status: 'error', finalText: '', errorMessage: 'boom' });
+    await tick();
+
+    sig.retry(sessionId);
+    await tick();
+    const watch = cr.latest();
+    const reopenId = c.last('turn.reopen')!.payload.requestId;
+    expect(watch.uploadAttachment?.isAvailable?.()).toBe(true);
+
+    d.onConnected('conn-1', c.send, REOPEN_FEATURES);
+    expect(firstUpload?.isAvailable?.()).toBe(false);
+    expect(watch.uploadAttachment?.isAvailable?.()).toBe(false);
+
+    watch.onEnd({
+      status: 'ok',
+      finalText: '附件已生成',
+      errorMessage: null,
+      durationMs: 15,
+      attachments: [
+        {
+          name: 'report.pdf',
+          mimeType: 'application/pdf',
+          dataBase64: '',
+          attachmentUploadId: '00000000-0000-4000-8000-000000000001',
+        },
+      ],
+    });
+    await tick();
+    const end = c.ofType('turn.end').at(-1)!.payload;
+    expect(end.requestId).toBe(reopenId);
+    expect(end.attachments).toBeUndefined();
+    expect(end.finalText).toContain('report.pdf');
+  });
+
   it.each([true, false])('官方飞书续跑保留 Markdown 兼容帧并按协商显示计划面板 (%s)', async (negotiated) => {
     vi.useFakeTimers();
     try {
@@ -6242,6 +6331,46 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(sig.listenerCount()).toBe(1);
     d.dispose();
     expect(sig.listenerCount()).toBe(0);
+  });
+
+  it('continuation turn.end becomes cancelled without attachments if cancelled while awaiting publishFinal', async () => {
+    const { cr, sig, c, d, sessionId } = await failOneTask({
+      features: [
+        ...REOPEN_FEATURES,
+        HOOK_FEATURE_MESSAGE_OPS,
+        HOOK_FEATURE_TELEGRAM_PROGRESS_OPS,
+        HOOK_FEATURE_TELEGRAM_FINAL_OPS,
+      ],
+      dispatchOverrides: { externalKey: 'telegram:dm:bot:user:g0', source: { im: 'telegram' } },
+    });
+    sig.retry(sessionId);
+    await tick();
+    const { requestId } = c.last('turn.reopen')!.payload;
+
+    cr.latest().onEnd({
+      status: 'ok',
+      finalText: 'continuation final answer',
+      errorMessage: null,
+      durationMs: 1,
+    });
+    await vi.waitFor(() =>
+      expect(
+        c.ofType('msg.op').some((op) => op.payload.requestId === requestId && op.payload.purpose === 'turn-final'),
+      ).toBe(true),
+    );
+    const finalOp = c.ofType('msg.op').find(
+      (op) => op.payload.requestId === requestId && op.payload.purpose === 'turn-final',
+    )!;
+
+    d.cancel('conn-1', requestId);
+    d.onMessageOpResult({ opId: finalOp.payload.opId, ok: true, messageId: '801' });
+    await vi.waitFor(() =>
+      expect(c.ofType('turn.end').some((m) => m.payload.requestId === requestId)).toBe(true),
+    );
+
+    const end = c.ofType('turn.end').find((m) => m.payload.requestId === requestId)!;
+    expect(end.payload.status).toBe('cancelled');
+    expect(end.payload.attachments).toBeUndefined();
   });
 });
 

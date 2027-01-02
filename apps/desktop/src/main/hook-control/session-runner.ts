@@ -879,7 +879,7 @@ async function collectOutboundForFinalText(
       provider: provider ?? 'slack',
       ...(canReadLocal && transfer?.uploadAttachment ? {
         uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
-      } : {}),
+      } : canReadLocal && transfer?.cancelSignal ? { signal: transfer.cancelSignal } : {}),
       ...(canReadLocal && relayXVideo ? { relayVideo: relayXVideo } : {}),
       ...(wholeTurn !== publicText ? { refScanText: wholeTurn } : {}),
       formatIncompleteNotice: names => formatHookIncompleteNotice(ports, names),

@@ -202,9 +202,10 @@ const X_MEDIA_ID_RE = /^\d{1,19}$/;
 function validateAttachments(v: unknown, label: string): string | null {
   if (v === undefined) return null;
   if (!Array.isArray(v)) return `${label}.attachments must be an array when present`;
-  if (v.length > MAX_ATTACHMENT_UPLOADS + MAX_ATTACHMENTS) return 'too many outstanding attachment references';
-  const relay = label === 'turn.end' && v.some(a => isPlainObject(a) && (a.telegramUploadId !== undefined || a.attachmentUploadId !== undefined));
-  if (v.length > MAX_ATTACHMENTS && (!relay || v.filter(a => !isPlainObject(a) || !(a.telegramUploadId || a.attachmentUploadId)).length > MAX_ATTACHMENTS)) {
+  const uploadRefCount = v.filter(a => isPlainObject(a) && (a.telegramUploadId !== undefined || a.attachmentUploadId !== undefined)).length;
+  const relay = label === 'turn.end' && uploadRefCount > 0;
+  if (uploadRefCount > MAX_ATTACHMENT_UPLOADS) return 'too many outstanding attachment references';
+  if (v.length > MAX_ATTACHMENTS && (!relay || v.length - uploadRefCount > MAX_ATTACHMENTS)) {
     return `${label}.attachments must have at most ${MAX_ATTACHMENTS} items`;
   }
   for (let i = 0; i < v.length; i++) {

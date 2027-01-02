@@ -829,4 +829,226 @@ describe('Telegram video attachments', () => {
     expect(result.attachments).toHaveLength(1);
     expect(result.text).toBe(`${prefix}\nclip`);
   });
+
+  it('falls back to inline attachment delivery when live upload becomes unavailable after turn start', async () => {
+    const upload = Object.assign(
+      vi.fn(async () => {
+        throw new Error('UPLOAD_FAILED');
+      }),
+      { isAvailable: () => false },
+    );
+    const result = await collectOutboundAttachments(
+      '[clip](cindy-media://blobs/clip.mp4)',
+      [],
+      {
+        ...deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') }),
+        provider: 'telegram',
+        uploadAttachment: upload,
+      },
+    );
+    expect(upload).not.toHaveBeenCalled();
+    expect(result.skipped).toBe(0);
+    expect(result.attachments).toEqual([
+      { name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('video').toString('base64') },
+    ]);
+  });
+
+  it('keeps WeCom managed media fallback inline when upload becomes unavailable before collection', async () => {
+    const upload = Object.assign(
+      vi.fn(async () => {
+        throw new Error('UPLOAD_FAILED');
+      }),
+      { isAvailable: () => false },
+    );
+    const result = await collectOutboundAttachments(
+      '[clip](cindy-media://blobs/clip.mp4)',
+      [],
+      {
+        ...deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') }),
+        provider: 'wecom',
+        uploadAttachment: upload,
+      },
+    );
+    expect(upload).not.toHaveBeenCalled();
+    expect(result.skipped).toBe(0);
+    expect(result.text).toBe('clip');
+    expect(result.attachments).toEqual([
+      { name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('video').toString('base64') },
+    ]);
+  });
+
+  it('does not count already uploaded items against the inline fallback budget after upload degrades', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-inline-budget-'));
+    try {
+      let available = true;
+      let uploaded = 0;
+      const files: Record<string, Buffer> = {};
+      const lines: string[] = [];
+      for (let i = 1; i <= 9; i++) {
+        const filePath = path.join(root, `clip-${i}.mp4`);
+        await fs.writeFile(filePath, Buffer.from(`v${i}`));
+        files[filePath] = Buffer.from(`v${i}`);
+        lines.push(`[clip-${i}](cindy-media://blobs/clip-${i}.mp4)`);
+      }
+      const upload = Object.assign(
+        vi.fn(async () => {
+          uploaded += 1;
+          if (uploaded >= 8) available = false;
+          return `00000000-0000-4000-8000-00000000000${uploaded}`;
+        }),
+        { isAvailable: () => available },
+      );
+      const result = await collectOutboundAttachments(
+        lines.join('\n'),
+        [],
+        {
+          resolveImageUrl: (url) => ({
+            absPath: path.join(root, path.basename(url)),
+            mimeType: 'video/mp4',
+          }),
+          readFile: async (p) => files[p] ?? Buffer.from(''),
+          provider: 'slack',
+          uploadAttachment: upload,
+          log,
+        },
+      );
+      expect(upload).toHaveBeenCalledTimes(8);
+      expect(result.skipped).toBe(0);
+      expect(result.attachments).toHaveLength(9);
+      expect(result.attachments[8]).toEqual({
+        name: 'clip-9.mp4',
+        mimeType: 'video/mp4',
+        dataBase64: Buffer.from('v9').toString('base64'),
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to inline delivery when upload becomes unavailable and rejects during send', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-mid-send-degrade-'));
+    try {
+      const filePath = path.join(root, 'clip.mp4');
+      await fs.writeFile(filePath, Buffer.from('video-bytes'));
+      let available = true;
+      const upload = Object.assign(
+        vi.fn(async () => {
+          available = false;
+          throw new Error('UPLOAD_FAILED');
+        }),
+        { isAvailable: () => available },
+      );
+      const result = await collectOutboundAttachments(
+        '[clip](cindy-media://blobs/clip.mp4)',
+        [],
+        {
+          resolveImageUrl: () => ({ absPath: filePath, mimeType: 'video/mp4' }),
+          readFile: async () => Buffer.from('video-bytes'),
+          provider: 'slack',
+          uploadAttachment: upload,
+          log,
+        },
+      );
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(result.skipped).toBe(0);
+      expect(result.attachments).toEqual([
+        {
+          name: 'clip.mp4',
+          mimeType: 'video/mp4',
+          dataBase64: Buffer.from('video-bytes').toString('base64'),
+        },
+      ]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips inline fallback reading when aborted before or during async file read after downgrade', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preRead = vi.fn(async () => Buffer.from('video'));
+    const preUpload = Object.assign(vi.fn(async () => 'id'), { isAvailable: () => false });
+    const preResult = await collectOutboundAttachments(
+      '[clip](cindy-media://blobs/clip.mp4)',
+      [],
+      {
+        resolveImageUrl: () => ({ absPath: '/blobs/blobs/clip.mp4', mimeType: 'video/mp4' }),
+        readFile: preRead,
+        provider: 'slack',
+        uploadAttachment: preUpload,
+        signal: preAborted.signal,
+        log,
+      },
+    );
+    expect(preRead).not.toHaveBeenCalled();
+    expect(preResult.attachments).toEqual([]);
+
+    const midAbort = new AbortController();
+    let releaseRead!: (buf: Buffer) => void;
+    const midRead = vi.fn(
+      () => new Promise<Buffer>((resolve) => {
+        releaseRead = resolve;
+      }),
+    );
+    const midPromise = collectOutboundAttachments(
+      '[clip](cindy-media://blobs/clip.mp4)',
+      [],
+      {
+        resolveImageUrl: () => ({ absPath: '/blobs/blobs/clip.mp4', mimeType: 'video/mp4' }),
+        readFile: midRead,
+        provider: 'slack',
+        uploadAttachment: preUpload,
+        signal: midAbort.signal,
+        log,
+      },
+    );
+    await vi.waitFor(() => expect(midRead).toHaveBeenCalledTimes(1));
+    midAbort.abort();
+    releaseRead(Buffer.from('video'));
+    const midResult = await midPromise;
+    expect(midResult.attachments).toEqual([]);
+  });
+
+  it('rejects an image larger than MAX_SHRINK_INPUT_BYTES before readFile when upload degrades to inline', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-oversize-img-degrade-'));
+    try {
+      const filePath = path.join(root, 'huge.png');
+      const fh = await fs.open(filePath, 'w');
+      try {
+        await fh.truncate(49 * 1024 * 1024);
+      } finally {
+        await fh.close();
+      }
+      let available = true;
+      const upload = Object.assign(
+        vi.fn(async () => {
+          available = false;
+          throw new Error('UPLOAD_DEGRADED');
+        }),
+        { isAvailable: () => available },
+      );
+      const readFile = vi.fn(async () => Buffer.from('should-not-read'));
+      const shrinkImage = vi.fn(async () => ({ buffer: Buffer.from('small'), mime: 'image/jpeg' }));
+      const result = await collectOutboundAttachments(
+        '![huge](cindy-media://blobs/huge.png)',
+        [],
+        {
+          resolveImageUrl: () => ({ absPath: filePath, mimeType: 'image/png' }),
+          readFile,
+          shrinkImage,
+          provider: 'slack',
+          uploadAttachment: upload,
+          log,
+        },
+      );
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(readFile).not.toHaveBeenCalled();
+      expect(shrinkImage).not.toHaveBeenCalled();
+      expect(result.attachments).toEqual([]);
+      expect(result.skipped).toBe(1);
+      expect(result.text).toContain('huge');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
