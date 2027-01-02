@@ -40,7 +40,6 @@ const customHttpToolListSchema = z.unknown().transform((value) => {
       for (const schema of [tool.inputSchema, tool.outputSchema]) {
         if (!isJsonObject(schema) || !isJsonObject(schema.properties)) continue;
         for (const [key, property] of Object.entries(schema.properties)) {
-          // JSON Schema 2020-12 §4.3.2 defines these object equivalents.
           if (typeof property === 'boolean') schema.properties[key] = property ? {} : { not: {} };
         }
       }
@@ -57,8 +56,7 @@ const customHttpToolListSchema = z.unknown().transform((value) => {
 
 class CustomHttpMcpClient extends Client {
   override request<T extends AnySchema>(request: Request, resultSchema: T, options?: RequestOptions): Promise<SchemaOutput<T>> {
-    // Keep SDK listTools() responsible for capabilities and caching output validators.
-    const schema = request.method === 'tools/list' && resultSchema === ListToolsResultSchema
+    const schema = request.method === 'tools/list' && Object.is(resultSchema, ListToolsResultSchema)
       ? customHttpToolListSchema as unknown as T
       : resultSchema;
     return super.request(request, schema, options);
