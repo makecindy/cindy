@@ -23,7 +23,7 @@ const state = vi.hoisted(() => {
     fileBrowser: {
       get cacheScope() { return scopeHolder.scope; },
       listDir,
-      listAllFiles: async () => ({ files: [], truncated: false }),
+      listAllFiles: async () => ({ files: state.indexedFiles, truncated: false }),
     },
   };
   const deviceLink = {
@@ -49,6 +49,7 @@ const state = vi.hoisted(() => {
     renderRows: false,
     saveFileAs: undefined as undefined | ((...args: unknown[]) => Promise<string>),
     deleted: [] as string[],
+    indexedFiles: [] as string[],
     exportFile: vi.fn(async (..._args: unknown[]) => ''),
     downloadShare: vi.fn(async (..._args: unknown[]) => ''),
     lightboxProps: null as null | Record<string, unknown>,
@@ -77,8 +78,12 @@ vi.mock('react-native', async () => {
     AccessibilityInfo: { announceForAccessibility: () => {} },
     ActivityIndicator: () => createElement('div', { 'data-testid': 'files.activityIndicator' }),
     AppState: { addEventListener: () => ({ remove: () => {} }) },
-    FlatList: ({ data, ListEmptyComponent, refreshControl }: { data: unknown[]; ListEmptyComponent?: ReactNode; refreshControl?: ReactNode }) =>
-      createElement('div', { 'data-testid': 'files.listFixture' }, data.length === 0 ? ListEmptyComponent : null, refreshControl),
+    FlatList: ({ data, ListEmptyComponent, ListFooterComponent, refreshControl }: {
+      data: unknown[]; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; refreshControl?: ReactNode;
+    }) =>
+      createElement('div', { 'data-testid': 'files.listFixture', 'data-count': data.length },
+        data.length === 0 ? ListEmptyComponent : null,
+        createElement('div', { 'data-testid': 'files.listFooter' }, ListFooterComponent), refreshControl),
     Image: () => null,
     Keyboard: { addListener: () => ({ remove: () => {} }), removeListener: () => {} },
     LayoutAnimation: {},
@@ -330,6 +335,7 @@ beforeEach(() => {
   state.renderRows = false;
   state.saveFileAs = undefined;
   state.deleted = [];
+  state.indexedFiles = [];
   state.exportFile = vi.fn(async () => '');
   state.downloadShare = vi.fn(async () => '');
   state.lightboxProps = null;
@@ -642,6 +648,26 @@ describe('file directory empty-state accuracy', () => {
 
 });
 
+
+describe('file name search result summary', () => {
+  it.each([
+    { matching: 3, listed: 3, truncated: false },
+    { matching: 50, listed: 50, truncated: false },
+    { matching: 51, listed: 50, truncated: true },
+    { matching: 120, listed: 50, truncated: true },
+  ])('lists $listed of $matching matches and marks truncation: $truncated', async ({ matching, listed, truncated }) => {
+    state.indexedFiles = Array.from({ length: matching }, (_, index) => `src/m${index}/index.ts`);
+    await renderScreen();
+    await act(async () => { node('files.searchButton')!.click(); });
+    await act(async () => { state.searchInput.onChange('index'); });
+    await settle();
+    expect(node('files.listFixture')!.getAttribute('data-count')).toBe(String(listed));
+    expect(node('files.listFooter')!.textContent).toBe(
+      i18n.t('files.browser.nameResultSummary', { n: listed })
+      + (truncated ? i18n.t('files.browser.contentSummaryTruncated') : ''),
+    );
+  });
+});
 
 describe('Android files screen save to phone', () => {
   it('offers Save to Phone in the file context menu and writes the exported original with cleanup', async () => {

@@ -842,10 +842,11 @@ function RemoteFileBrowserContent() {
     () => (fileIndex ? precomputeFileNameSearchIndex(fileIndex.files) : null),
     [fileIndex],
   );
-  const searchMatches = useMemo(
-    () => (searchOpen && searchMode === 'name' && nameSearchIndex ? filterFileNameMatchesFromIndex(nameSearchIndex, query) : []),
+  const nameMatches = useMemo(
+    () => (searchOpen && searchMode === 'name' && nameSearchIndex ? filterFileNameMatchesFromIndex(nameSearchIndex, query, 51) : []),
     [nameSearchIndex, query, searchMode, searchOpen],
   );
+  const searchMatches = useMemo(() => nameMatches.slice(0, 50), [nameMatches]);
 
   useFocusEffect(useCallback(() => {
     if (!searchOpen || searchMode !== 'content' || !searchReady || searchQuery.length < 2) return;
@@ -1111,7 +1112,7 @@ function RemoteFileBrowserContent() {
           ) : undefined}
           ListFooterComponent={
             (searchMatches.length > 0 ? (
-              <Text style={styles.footerText}>{t('files.browser.nameResultSummary', { n: searchMatches.length })}</Text>
+              <Text style={styles.footerText}>{t('files.browser.nameResultSummary', { n: searchMatches.length })}{nameMatches.length > searchMatches.length ? t('files.browser.contentSummaryTruncated') : ''}</Text>
             ) : null) ?? undefined
           }
           renderItem={({ item }) => (
