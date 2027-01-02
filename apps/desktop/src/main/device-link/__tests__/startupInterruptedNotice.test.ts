@@ -243,3 +243,25 @@ it('does not persist a notice or close the boot window when sending to phones re
   nextBoot.update(activity([broken]), allowed);
   expect(send).toHaveBeenCalledTimes(2);
 });
+
+it('does not resend the same interruption in the same process when persisting fails after send succeeds', () => {
+  const send = vi.fn(() => true);
+  let failSave = true;
+  const notice = createStartupInterruptedNotice(
+    send,
+    vi.fn(),
+    () => [],
+    () => {
+      if (failSave) throw new Error('disk write failed');
+    },
+    vi.fn(),
+  );
+  const broken = task('broken-save', 'broken-save:1');
+  notice.online();
+  expect(() => notice.update(activity([broken]), allowed)).toThrow('disk write failed');
+  expect(send).toHaveBeenCalledTimes(1);
+
+  failSave = false;
+  notice.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+});

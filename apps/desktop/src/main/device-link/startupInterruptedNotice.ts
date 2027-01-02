@@ -41,7 +41,13 @@ export function createStartupInterruptedNotice(
   retire = retireMobileNotification,
 ) {
   const boots = new Map<string, { deadline: number; closed: boolean; timer?: ReturnType<typeof setTimeout> }>();
-  function reconcile(activity: StartupInterruptedActivity, eligible?: Parameters<FinishNotice>[1]): boolean {
+  const sentInProcess = new Map<string, Set<string>>();
+  function reconcile(
+    account: string,
+    activity: StartupInterruptedActivity,
+    eligible?: Parameters<FinishNotice>[1],
+    onSent?: () => void,
+  ): boolean {
     const now = Date.now();
     const unresolved = activity.unresolved && new Set(activity.unresolved);
     const stored = read();
@@ -55,12 +61,21 @@ export function createStartupInterruptedNotice(
     if (dirty || notices.length !== stored.length) save(notices);
     if (!eligible || notices.length >= MAX_NOTICES) return true;
     const seen = new Set(notices.flatMap(notice => notice.interruptions));
+    for (const key of sentInProcess.get(account) ?? []) seen.add(key);
     const unseen = (task: StartupInterruptedTask) => task.interruptions.map(key => JSON.stringify(key)).filter(key => !seen.has(key));
     const tasks = activity.tasks.filter(task => eligible(task) && unseen(task).length);
     if (!tasks.length) return true;
     const id = randomUUID();
+    const keys = tasks.flatMap(unseen);
     if (send(id, tasks) === false) return false;
-    save([...notices, { id, interruptions: tasks.flatMap(unseen) }]);
+    let accountSent = sentInProcess.get(account);
+    if (!accountSent) {
+      accountSent = new Set();
+      sentInProcess.set(account, accountSent);
+    }
+    for (const key of keys) accountSent.add(key);
+    onSent?.();
+    save([...notices, { id, interruptions: keys }]);
     return true;
   }
   return {
@@ -70,7 +85,7 @@ export function createStartupInterruptedNotice(
       const timer = setTimeout(() => {
         boot.closed = true;
         void Promise.resolve().then(() => refresh(account, (activity, eligible) => {
-          if (activity.unresolved !== null && Date.now() < boot.deadline + NOTICE_READ_TIMEOUT_MS) reconcile(activity, eligible);
+          if (activity.unresolved !== null && Date.now() < boot.deadline + NOTICE_READ_TIMEOUT_MS) reconcile(account, activity, eligible);
         })).catch(() => undefined);
       }, NOTICE_WINDOW_MS);
       timer.unref?.();
@@ -81,8 +96,14 @@ export function createStartupInterruptedNotice(
       const boot = boots.get(account);
       if (!boot) return;
       const ready = !boot.closed && Date.now() < boot.deadline && !activity.waiting;
-      const settled = reconcile(activity, ready ? eligible : undefined);
-      if (ready && settled) { boot.closed = true; clearTimeout(boot.timer); }
+      const closeBoot = () => {
+        if (ready) {
+          boot.closed = true;
+          clearTimeout(boot.timer);
+        }
+      };
+      const settled = reconcile(account, activity, ready ? eligible : undefined, closeBoot);
+      if (ready && settled) closeBoot();
     },
   };
 }
