@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
 
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
@@ -119,6 +120,42 @@ describe('mobile message media thumbnail wiring', () => {
     expect(pending).toContain('item.fileNames.map(renderFile)');
     expect(pending).not.toContain('height: 72');
     expect(pending).not.toContain('contentFit="cover"');
+  });
+
+  it('passes an existing string MIME hint to the ordinary file icon without changing the file name', () => {
+    const tree = ts.createSourceFile('MessageRenderer.tsx', rendererSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const findTag = (ownerName: string, tagName: string) => {
+      const owner = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === ownerName);
+      if (!owner) throw new Error('Missing production function ' + ownerName);
+      const tags: ts.JsxSelfClosingElement[] = [];
+      function visit(node: ts.Node) {
+        if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === tagName) tags.push(node);
+        ts.forEachChild(node, visit);
+      }
+      visit(owner);
+      expect(tags).toHaveLength(1);
+      return tags[0]!;
+    };
+    const findAttribute = (tag: ts.JsxSelfClosingElement, name: string) => {
+      const attributes = tag.attributes.properties.filter(ts.isJsxAttribute).filter(attribute => attribute.name.getText(tree) === name);
+      expect(attributes).toHaveLength(1);
+      return attributes[0]!;
+    };
+    const stripChip = findTag('AttachmentStrip', 'FileChip');
+    expect(findAttribute(stripChip, 'mimeType').initializer?.getText(tree)).toBe('{item.mimeType}');
+
+    const icon = findTag('FileChip', 'FileTypeIcon');
+    expect(findAttribute(icon, 'name').initializer?.getText(tree)).toBe('{name || path}');
+    const initializer = findAttribute(icon, 'mimeType').initializer;
+    if (!initializer || !ts.isJsxExpression(initializer) || !initializer.expression) throw new Error('Missing production file icon MIME expression');
+    const expression = initializer.expression.getText(tree);
+    expect(expression).toBe("typeof mimeType === 'string' ? mimeType : undefined");
+    const selectMime = new Function('mimeType', 'return (' + expression + ');');
+    const sheet = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    expect(selectMime(sheet)).toBe(sheet);
+    expect(selectMime('application/pdf')).toBe('application/pdf');
+    expect(selectMime('')).toBe('');
+    for (const value of [undefined, null, 42, { mimeType: sheet }]) expect(selectMime(value)).toBeUndefined();
   });
 
   it('does not expose a managed-media press handler without a payload viewer', () => {
