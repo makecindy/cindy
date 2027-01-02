@@ -1820,9 +1820,10 @@ export async function acquirePluginEngineAccount(
   if (ref.suffix !== null && !pool.providers?.[ref.suffix] && !binding)
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
   const verifiedAccountId = routedAccountId ?? binding?.accountId;
-  const verifiedBinding = !options.modelSwitch && verifiedAccountId
-    ? bindings.find(entry => entry!.accountId === verifiedAccountId && !entry!.provisional && entry!.verifiedModel && entry!.verifiedCatalogKey)
-    : undefined;
+  const verifiedBindings = !options.modelSwitch && verifiedAccountId
+    ? bindings.filter(entry => entry!.accountId === verifiedAccountId && !entry!.provisional && entry!.verifiedModel && entry!.verifiedCatalogKey)
+    : [];
+  const verifiedBinding = verifiedBindings.find(entry => entry!.verifiedModel === model) ?? verifiedBindings[0];
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
@@ -2004,18 +2005,19 @@ export async function acquirePluginEngineAccount(
         const report = state.statusFlights.get(accountKey(engineKey, effectivePinnedTarget));
         if (report) return { waitFor: report };
       }
-      const canRevalidateLegacyResume = !!options.resuming && requireReportedModel && !member.modelSupported
-        && !verifiedBinding && keys.some(key => key.startsWith('native:'))
+      const canRevalidateResume = !!options.resuming && requireReportedModel && !member.modelSupported
+        && (!verifiedBindings.length || verifiedBindings.every(entry => entry!.verifiedCatalogKey === member.snapshot?.catalogKey))
+        && keys.some(key => key.startsWith('native:'))
         && !!account && !account.paused
         && isStatusFresh(member.snapshot, now)
         && admissibleFor(member.snapshot, account)
         && signedInFor(member.snapshot, account)
         && member.snapshot?.status?.models === undefined;
       if (!account
-        || (requireReportedModel && ((!member.modelSupported && !canRevalidateLegacyResume) || account.paused || !admissibleFor(member.snapshot, account)))
+        || (requireReportedModel && ((!member.modelSupported && !canRevalidateResume) || account.paused || !admissibleFor(member.snapshot, account)))
         || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
         || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
-          || accountBlocked(state, engineKey, account, model, choice === effectivePinnedTarget ? verifiedBinding : undefined, canRevalidateLegacyResume))))
+          || accountBlocked(state, engineKey, account, model, choice === effectivePinnedTarget ? verifiedBinding : undefined, canRevalidateResume))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');

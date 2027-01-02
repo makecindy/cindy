@@ -3586,6 +3586,119 @@ describe('plugin engine account pool', () => {
     expect(sent).toEqual(['resumed-after-sibling-hydrogen', 'resumed-after-restart', 'legacy-nonempty-resumed']);
   });
 
+  it('revalidates a cold-edited closed task under the same login identity after another session replaces the shared cache', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    const seedA = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seedA!.observeModels([
+      { id: 'neon', displayName: 'Neon' },
+      { id: 'krypton', displayName: 'Krypton' },
+    ]);
+    seedA!.release();
+
+    let caps: AgentSessionHandle['negotiatedCapabilities'] = {
+      availableModels: [
+        { id: 'neon', displayName: 'Neon' },
+        { id: 'krypton', displayName: 'Krypton' },
+      ],
+    } as never;
+    let handleModel = 'neon';
+    let starts = 0;
+    let closes = 0;
+    const sent: string[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        starts += 1;
+        return {
+          id: options.resumeSessionId ?? 'native-cold-edit',
+          model: handleModel,
+          negotiatedCapabilities: caps,
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          events: async function* () {},
+          close: async () => { closes += 1; },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    await writePluginEngineBindings(ENGINE, ['task:cold-edit'], A, PROVIDER);
+    const initial = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'cold-edit', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await initial.close();
+    expect(readPluginEngineBinding(ENGINE, 'task:cold-edit')?.verifiedModel).toBe('neon');
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cold-edit')?.verifiedModel).toBe('neon');
+
+    const rebuild = vi.fn(async () => {});
+    expect(await preparePluginEngineModelSwitch('cold-edit', {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-cold-edit',
+    }, 'krypton', {
+      isRunning: () => false,
+      rebuild,
+      assertSelectionCurrent: () => {},
+    })).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:cold-edit')?.verifiedModel).toBe('neon');
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cold-edit')?.verifiedModel).toBe('neon');
+
+    const replaceCache = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    replaceCache!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    replaceCache!.release();
+
+    const startsBeforeRejects = starts;
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen'] });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'cold-edit', resumeSessionId: 'native-cold-edit', model: 'krypton', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(starts).toBe(startsBeforeRejects);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, lastConfirmedIdentity: 'other@example.com' } : account),
+    }));
+    h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'cold-edit', resumeSessionId: 'native-cold-edit', model: 'krypton', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(starts).toBe(startsBeforeRejects);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, lastConfirmedIdentity: 'a@example.com' } : account),
+    }));
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    const replaceAgain = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    replaceAgain!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    replaceAgain!.release();
+
+    handleModel = 'krypton';
+    const resumed = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'cold-edit', resumeSessionId: 'native-cold-edit', model: 'krypton', workingDir: '/w',
+    } as StartSessionOptions);
+    await resumed.send({ type: 'user', content: 'cold-edit-krypton' } as never);
+    await resumed.close();
+    expect(readPluginEngineBinding(ENGINE, 'task:cold-edit')?.verifiedModel).toBe('krypton');
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cold-edit')?.verifiedModel).toBe('krypton');
+
+    const replaceThird = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    replaceThird!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    replaceThird!.release();
+    caps = { availableModels: [{ id: 'neon', displayName: 'Neon' }] } as never;
+    handleModel = 'neon';
+    const closesBeforeReject = closes;
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'cold-edit', resumeSessionId: 'native-cold-edit', model: 'argon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(closes).toBe(closesBeforeReject + 1);
+    expect(readPluginEngineBinding(ENGINE, 'task:cold-edit')?.verifiedModel).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cold-edit')?.verifiedModel).toBeUndefined();
+    expect(sent).toEqual(['cold-edit-krypton']);
+  });
+
   it('hands off live handle on self-withdrawal via capabilities update', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
