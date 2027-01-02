@@ -374,6 +374,11 @@ import {
   type SessionScopedRequestGuard,
 } from './sessionScopedRequestGuard';
 import {
+  beginManualCompact,
+  takeManualCompactOutcome,
+  useManualCompactState,
+} from './manualCompactStore';
+import {
   useDeviceLinkConnectionIssue,
   useRemoteSessionConnection,
 } from '@/features/cc-agent/hooks/useRemoteSessionConnection';
@@ -6000,8 +6005,21 @@ function CCAgentSessionContent({
     compactRequestGuardRef.current = createSessionScopedRequestGuard();
   }
   const compactRequestGuard = compactRequestGuardRef.current;
-  const [pendingContextCompactions, setPendingContextCompactions] = useState<ReadonlySet<string>>(() => new Set());
-  const contextCompactionPending = !!sessionId && pendingContextCompactions.has(sessionId);
+  const manualCompactState = useManualCompactState(remoteDeviceId, sessionId);
+  const contextCompactionPending = manualCompactState === 'pending';
+  useEffect(() => {
+    if (!viewVisible || !sessionId) return;
+    const outcome = takeManualCompactOutcome(remoteDeviceId, sessionId);
+    if (outcome === 'nothing') {
+      toast.info(t('ccAgent.sidebar.sessionMenu.compactNothing'));
+    } else if (outcome === 'success') {
+      toast.success(t('ccAgent.sidebar.sessionMenu.compactSuccess'));
+    } else if (outcome === 'failed') {
+      toast.warning(t('ccAgent.sidebar.sessionMenu.compactFailed'));
+    } else if (outcome === 'resume-first') {
+      toast.warning(t('ccAgent.sidebar.sessionMenu.compactResumeFirst'));
+    }
+  }, [manualCompactState, remoteDeviceId, sessionId, t, viewVisible]);
   useLayoutEffect(() => {
     const committedSessionId = sessionId ?? null;
     compactRequestGuard.setCurrentSession(committedSessionId);
@@ -6048,29 +6066,14 @@ function CCAgentSessionContent({
       if (channelNow === 'compact-session' && isRunningRef.current) return;
       if (channelNow === 'compact-session') {
         const maker = makerApiForSticky(sourceSessionId);
-        setPendingContextCompactions((pending) => new Set(pending).add(sourceSessionId));
+        const finish = beginManualCompact(getStickySessionDeviceId(sourceSessionId), sourceSessionId);
+        if (!finish) return;
         try {
           const result = await maker.compactSession(sourceSessionId);
-          if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
-          if (result?.noop) {
-            toast.info(t('ccAgent.sidebar.sessionMenu.compactNothing'));
-          } else if (result) {
-            toast.success(t('ccAgent.sidebar.sessionMenu.compactSuccess'));
-          } else {
-            toast.warning(t('ccAgent.sidebar.sessionMenu.compactFailed'));
-          }
+          finish(result?.noop ? 'nothing' : result ? 'success' : 'failed');
         } catch (err) {
-          if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
           log.warn('context ring compact-session failed', err);
-          toast.warning(t(extractIpcError(err)?.code === 'NOT_FOUND'
-            ? 'ccAgent.sidebar.sessionMenu.compactResumeFirst'
-            : 'ccAgent.sidebar.sessionMenu.compactFailed'));
-        } finally {
-          setPendingContextCompactions((pending) => {
-            const next = new Set(pending);
-            next.delete(sourceSessionId);
-            return next;
-          });
+          finish(extractIpcError(err)?.code === 'NOT_FOUND' ? 'resume-first' : 'failed');
         }
         return;
       }
