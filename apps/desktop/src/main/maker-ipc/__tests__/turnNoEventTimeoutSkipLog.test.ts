@@ -78,7 +78,10 @@ function createHarness(options: {
   } as never);
 
   const coordinator = new AgentInputCoordinator({
-    sendToAgent: vi.fn(async () => { running = true; }),
+    sendToAgent: vi.fn(async () => {
+      running = true;
+      return { kind: 'session-dispatch' as const, source: 'acp', dispatched: true as const };
+    }),
     steerToAgent: vi.fn(async () => {}),
     abortSession: vi.fn(async () => { running = false; }),
     isTurnRunning: () => running,
@@ -86,6 +89,7 @@ function createHarness(options: {
     getAgentKind: () => 'acp',
     getSdkSessionId: async () => 'native-30106',
     getTurnSessionIdentity: () => runtime,
+    closeSessionForRebuild: vi.fn(async () => {}),
     hasAssistantProgressAfter: async () => false,
     isResumableTurnErrorCandidate: (...args) => hooks.canRecoverTurn(...args),
     ...(options.withHook === false ? {} : { onResumableTurnError: (...args) => hooks.onResumableTurnError!(...args) }),
