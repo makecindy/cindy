@@ -3921,47 +3921,69 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       upstreamAttempt += 1;
       const attempt = attemptFields();
       void (async () => {
-        const outbound = await resolveOutboundForTarget(target, reqId, attempt);
-        if (settled || clientSocket.destroyed) return;
+        let attemptTarget = target;
         let outboundHeaders = headers;
+        let preparedUpstreamPath: string | undefined;
+        let preparedAuthorization: (() => boolean) | undefined;
+        const revoke = (): void => {
+          settle('host-authorization-revoked', 'cancelled');
+          upstreamReqForEarlyClose?.destroy();
+          connection.upstreamSocket?.destroy();
+          clientSocket.destroy();
+        };
         if (opts.prepareWebSocketRequest) {
           const prepared = await opts.prepareWebSocketRequest(webSocketCtx);
           if (settled || clientSocket.destroyed) return;
-          const revoke = (): void => {
-            settle('host-authorization-revoked', 'cancelled');
-            upstreamReqForEarlyClose?.destroy();
-            connection.upstreamSocket?.destroy();
-            clientSocket.destroy();
-          };
           if (prepared.signal.aborted) { revoke(); return; }
           removeAuthorizationListener?.();
           prepared.signal.addEventListener('abort', revoke, { once: true });
           removeAuthorizationListener = () => prepared.signal.removeEventListener('abort', revoke);
           outboundHeaders = prepared.headers;
+          if (prepared.upstreamUrl !== undefined) {
+            try {
+              attemptTarget = parseUpstream(prepared.upstreamUrl);
+            } catch {
+              throw new Error('prepareWebSocketRequest returned an invalid upstreamUrl');
+            }
+          }
+          if (prepared.upstreamPath !== undefined) {
+            if (!isSafePathOverride(prepared.upstreamPath)) {
+              throw new Error('prepareWebSocketRequest returned an unsafe upstreamPath');
+            }
+            preparedUpstreamPath = prepared.upstreamPath;
+          }
           authorizeWebSocket = prepared.authorize;
+          preparedAuthorization = prepared.authorize;
           onUpgradeFailure = prepared.onUpgradeFailure;
           if (prepared.transforms && !opts.webSocketTransforms) throw new Error('WEBSOCKET_TRANSFORMS_REQUIRE_UNCOMPRESSED_NEGOTIATION');
           preparedTransforms = prepared.transforms;
         }
+        const outbound = await resolveOutboundForTarget(attemptTarget, reqId, attempt);
+        if (settled || clientSocket.destroyed) return;
+        if (preparedAuthorization) {
+          let authorized = false;
+          try { authorized = preparedAuthorization(); } catch { authorized = false; }
+          if (!authorized) { revoke(); return; }
+        }
         let attemptSettled = false;
 
       const inboundPath = url.replace(/^\/v1(?=\/|$)/, '') || '/';
-      const upstreamPath =
-        `${target.basePath}${inboundPath.startsWith('/') ? inboundPath : `/${inboundPath}`}`;
-      const reqFn = target.protocol === 'https:' ? httpsRequest : httpRequest;
+      const upstreamPath = preparedUpstreamPath
+        ?? `${attemptTarget.basePath}${inboundPath.startsWith('/') ? inboundPath : `/${inboundPath}`}`;
+      const reqFn = attemptTarget.protocol === 'https:' ? httpsRequest : httpRequest;
 
       logger.info?.('▶ upgrade to upstream', {
         ...attempt, viaProxy: Boolean(outbound),
       });
 
       const upstreamReq = reqFn({
-        hostname: target.hostname,
-        port: target.port,
+        hostname: attemptTarget.hostname,
+        port: attemptTarget.port,
         method: req.method ?? 'GET',
         path: upstreamPath,
         headers: {
           ...outboundHeaders,
-          host: formatHostHeader(target.hostname, target.port, target.protocol),
+          host: formatHostHeader(attemptTarget.hostname, attemptTarget.port, attemptTarget.protocol),
           connection: 'Upgrade',
           upgrade: 'websocket',
         },

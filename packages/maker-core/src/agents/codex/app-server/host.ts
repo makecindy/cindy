@@ -457,6 +457,18 @@ export class AppServerHost {
     return route?.responseModels.includes(model) ? route.modelProviderId : null;
   }
 
+  getCustomProviderWebSocketsEnabled(
+    providerId: string | null | undefined,
+    model: string | null | undefined,
+  ): boolean {
+    if (!providerId || !model) return false;
+    const route = this.opts.codexCustomProviderRoutes?.find(
+      (candidate) =>
+        candidate.providerId === providerId && candidate.responseModels.includes(model),
+    );
+    return route?.capabilities.websockets === true;
+  }
+
   getCustomProviderThreadPolicy(
     providerId: string | null | undefined,
     model: string | null | undefined,
@@ -472,6 +484,10 @@ export class AppServerHost {
         )
       : undefined;
     if (!route) {
+      return { dynamicIdentity: false, disableSubagents: false, disableModelOverrides: false };
+    }
+    const imageGeneration = route.capabilities.imageGeneration === true;
+    if (!imageGeneration) {
       return { dynamicIdentity: false, disableSubagents: false, disableModelOverrides: false };
     }
     const child = this.opts.subagentRoute;

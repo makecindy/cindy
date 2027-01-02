@@ -250,6 +250,7 @@ export async function listProviderManagement(caller: ManagementCaller): Promise<
                   wireProtocol: runtime!.wireProtocol,
                   requestPath: runtime!.requestPath,
                   supportsImageGeneration: runtime!.supportsImageGeneration,
+                  supportsWebSockets: runtime!.supportsWebSockets,
                   models: runtime!.models,
                   headers: runtime!.headers,
                   modelsUrl: runtime!.modelsUrl,

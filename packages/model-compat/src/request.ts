@@ -12,7 +12,32 @@ import { stripResponsesOnlyEncryptedMarker } from './upstream/adapters/responses
 import { normalizeOpenCodeGoAdditionalTools } from './upstream/adapters/opencode-go-additional-tools';
 import { normalizeUnsupportedCodexWebSearch } from './providers/mimo';
 
-export function normalizeProviderRequest(body: unknown, route: CompatibilityRoute, options: { reasoningEffortAlreadyMapped?: boolean } = {}): unknown {
+function normalizeResponsesEndpointRequest(body: unknown, route: CompatibilityRoute): unknown {
+  if (!isPlainObject(body) || route.protocol !== 'openai-responses') return body;
+  let next = normalizeUnsupportedCodexWebSearch(body, route);
+  if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
+  const xaiSearch = normalizeXaiResponsesWebSearch(next, { baseUrl: route.upstreamBase });
+  if (isPlainObject(xaiSearch)) next = xaiSearch;
+  let baseEnd = route.upstreamBase.length;
+  while (baseEnd > 0 && route.upstreamBase.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+  const promoted = normalizeOpenCodeGoAdditionalTools(next, route.upstreamBase.slice(0, baseEnd) + '/responses');
+  if (isPlainObject(promoted)) next = promoted;
+  if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
+    const rewriteTools = (tools: unknown[]): unknown[] => tools.map(tool => {
+      if (!isPlainObject(tool) || tool.type !== 'function' || !Object.hasOwn(tool, 'parameters')) return tool;
+      const parameters = normalizeXaiToolParameters(stripResponsesOnlyEncryptedMarker(tool.parameters));
+      if (parameters === undefined) throw new Error('xAI subscription cannot represent this function tool schema');
+      return { ...tool, parameters };
+    });
+    if (Array.isArray(next.tools)) next = { ...next, tools: rewriteTools(next.tools) };
+    if (Array.isArray(next.input)) next = { ...next, input: next.input.map(item =>
+      isPlainObject(item) && item.type === 'additional_tools' && Array.isArray(item.tools)
+        ? { ...item, tools: rewriteTools(item.tools) } : item) };
+  }
+  return next;
+}
+
+export function normalizeProviderRequest(body: unknown, route: CompatibilityRoute, options: { reasoningEffortAlreadyMapped?: boolean; omitStatelessResponsesContinuation?: boolean } = {}): unknown {
   if (!isPlainObject(body)) return body;
   const profile = resolveProviderCompatibilityProfile(route);
   let next = normalizeUnsupportedCodexWebSearch(body, route);
@@ -58,7 +83,7 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
         }
         if (JSON.stringify(reasoning) !== JSON.stringify(next.reasoning)) set('reasoning', Object.keys(reasoning).length ? reasoning : undefined);
       }
-      if (profile.statelessResponses === true) {
+      if (profile.statelessResponses === true && options.omitStatelessResponsesContinuation !== true) {
         set('store', false);
         if (typeof next.previous_response_id === 'string') throw new Error('stateless provider requires expanded Responses continuation history');
       }
@@ -107,24 +132,5 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
   if (route.harness === 'codex' && (profile?.id === 'openai' || profile?.id === 'openai-apikey')) {
     next = compactOversizedCodexExec(next) ?? next;
   }
-  if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
-  const normalized = normalizeXaiResponsesWebSearch(next, { baseUrl: route.upstreamBase });
-  if (isPlainObject(normalized)) next = normalized;
-  let baseEnd = route.upstreamBase.length;
-  while (baseEnd > 0 && route.upstreamBase.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
-  const promoted = normalizeOpenCodeGoAdditionalTools(next, route.upstreamBase.slice(0, baseEnd) + '/responses');
-  if (isPlainObject(promoted)) next = promoted;
-  if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
-    const rewriteTools = (tools: unknown[]): unknown[] => tools.map(tool => {
-      if (!isPlainObject(tool) || tool.type !== 'function' || !Object.hasOwn(tool, 'parameters')) return tool;
-      const parameters = normalizeXaiToolParameters(stripResponsesOnlyEncryptedMarker(tool.parameters));
-      if (parameters === undefined) throw new Error('xAI subscription cannot represent this function tool schema');
-      return { ...tool, parameters };
-    });
-    if (Array.isArray(next.tools)) next = { ...next, tools: rewriteTools(next.tools) };
-    if (Array.isArray(next.input)) next = { ...next, input: next.input.map(item =>
-      isPlainObject(item) && item.type === 'additional_tools' && Array.isArray(item.tools)
-        ? { ...item, tools: rewriteTools(item.tools) } : item) };
-  }
-  return next;
+  return normalizeResponsesEndpointRequest(next, route);
 }

@@ -5216,6 +5216,10 @@
           "runtimeSupportsImageGenerationEndpoints": "La passerelle doit traiter ces requêtes :",
           "runtimeSupportsImageGenerationPermissionsTitle": "Accès et échecs",
           "runtimeSupportsImageGenerationPermissions": "La clé API, le compte ou le groupe d'utilisateurs actuel doit avoir accès au modèle d'images. Cette option déclare uniquement la capacité de la passerelle et n'accorde pas d'accès en amont. Si une requête échoue, Cindy affiche l'erreur réelle renvoyée en amont et ne bascule pas vers un autre service d'images.",
+
+          "runtimeSupportsWebSockets": "Utiliser le transport WebSocket Responses",
+
+          "runtimeSupportsWebSocketsHint": "À activer uniquement si l’upstream prend en charge nativement Codex Responses WebSocket et le format d’outils personnalisés de Codex. Si l’upstream ne prend pas en charge la mise à niveau, les requêtes reviennent automatiquement en HTTP.",
           "modelSupportsReasoning": "Prend en charge le raisonnement",
           "modelSupportsReasoningHelp": "Activez uniquement si le modèle accepte un effort de raisonnement, puis sélectionnez chaque niveau pris en charge. Les modifications prennent effet à la prochaine session Agent Pi.",
           "modelReasoningEfforts": "Niveaux d'effort de raisonnement pris en charge",

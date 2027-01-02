@@ -5,6 +5,7 @@ import { createServer, request as httpRequest, type ServerResponse } from 'node:
 import { Transform } from 'node:stream';
 import { gzipSync, brotliCompressSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
+import type { RequestTransform } from '@cindy/anthropic-compat-proxy';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11525,6 +11526,430 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     }
   });
 
+  it('applies endpoint request normalization to custom Provider WebSocket frames', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'xai-ws-provider', name: 'xAI WebSocket',
+      runtimes: { codex: {
+        baseUrl: 'https://api.x.ai/v1',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'grok-code', name: 'Grok Code' }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-xai-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'xai-ws-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({
+        type: 'response.create',
+        model: 'grok-code',
+        tools: [
+          { type: 'web_search_preview', external_web_access: true, search_context_size: 'medium', search_content_types: ['image'] },
+          { type: 'web_search', external_web_access: false },
+        ],
+        tool_choice: { type: 'web_search_preview' },
+        input: 'hello',
+      }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.tools).toEqual([
+        { type: 'web_search', search_content_types: ['image'], enable_image_search: true },
+      ]);
+      expect(frame.tool_choice).toEqual({ type: 'web_search' });
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('applies profile-level normalization to custom Provider WebSocket frames', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'xai-ws-profile-provider', name: 'xAI WebSocket profile',
+      runtimes: { codex: {
+        baseUrl: 'https://api.x.ai/v1',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'grok-build-0.1', name: 'Grok Build' }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-xai-profile-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'xai-ws-profile-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({
+        type: 'response.create', model: 'grok-build-0.1',
+        reasoning: { effort: 'medium', summary: 'auto' },
+        text: { verbosity: 'high' },
+        input: 'hello',
+      }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.reasoning).toBeUndefined();
+      expect(frame.text).toBeUndefined();
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it.each([
+    { label: 'MiniMax', slug: 'minimax-reasoning', baseUrl: 'https://api.minimaxi.com/v1', model: 'MiniMax-E2E', reasoning: { effort: 'xhigh', summary: 'auto' }, expected: { effort: 'high' } },
+    { label: 'ByteDance Seed', slug: 'seed-reasoning', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2.0-pro', reasoning: { effort: 'high', summary: 'auto' }, expected: { effort: 'high' } },
+  ])('normalizes $label provider reasoning options on custom Provider WebSocket frames', async ({ slug, baseUrl, model, reasoning, expected }) => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const provider = buildUserProvider({
+      id: `ws-${slug}-provider`, name: 'WebSocket reasoning provider',
+      runtimes: { codex: {
+        baseUrl,
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: model, name: model, reasoning: true, reasoningEfforts: ['high'] }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-reasoning-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    host.registerComposed(`${slug}-session`, `${slug}-thread`, 'PROMPT');
+    setSessionProvider(`${slug}-session`, provider.id);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': `${slug}-thread` },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({ type: 'response.create', model, reasoning, input: 'hello' }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.reasoning).toEqual(expected);
+    } finally {
+      clearSessionProvider(`${slug}-session`);
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('repairs strict gateway tool history on custom Provider WebSocket frames and namespaced HTTP fallback', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'ws-strict-history-provider', name: 'WebSocket strict history',
+      runtimes: { codex: {
+        baseUrl: 'https://gateway.invalid/v1',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'moonshot/kimi-k3', name: 'Kimi K3' }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-strict-history-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+        transformRequest: RequestTransform[];
+      };
+      const call = { type: 'function_call', name: 'exec_command', call_id: 'call_strict_1', arguments: '{"cmd":"pwd"}' };
+      const assistant = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking.' }] };
+      const output = { type: 'function_call_output', call_id: 'call_strict_1', output: '/repo' };
+      const user = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Continue' }] };
+      const history = [call, assistant, output, user];
+      const expected = [call, output, assistant, user];
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'strict-history-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({ type: 'response.create', model: 'moonshot/kimi-k3', input: history }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.input).toEqual(expected);
+
+      const httpCtx = {
+        method: 'POST', url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: {}, upstreamBase: 'https://gateway.invalid/v1', reqId: 7,
+      };
+      let forwardedHttp: unknown = { model: 'moonshot/kimi-k3', input: history };
+      for (const transform of proxyOpts.transformRequest) {
+        const next = transform(forwardedHttp, httpCtx);
+        if (next !== null && next !== undefined) forwardedHttp = next;
+      }
+      expect((forwardedHttp as { input: unknown }).input).toEqual(expected);
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('preserves native tool declarations on ByteDance Seed provider WebSocket frames', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'ws-seed-tools-provider', name: 'WebSocket Seed tools provider',
+      runtimes: { codex: {
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'doubao-seed-2.0-pro', name: 'doubao-seed-2.0-pro', reasoning: true, reasoningEfforts: ['high'] }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-seed-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'seed-tools-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const execTool = { type: 'custom', name: 'exec', format: { type: 'text' } };
+      const namespaceTool = {
+        type: 'namespace', name: 'collaboration',
+        tools: [{ type: 'function', name: 'followup_task', parameters: { type: 'object' } }],
+      };
+      const waitTool = { type: 'function', name: 'wait', parameters: { type: 'object' } };
+      const payload = Buffer.from(JSON.stringify({
+        type: 'response.create', model: 'doubao-seed-2.0-pro',
+        reasoning: { effort: 'high', summary: 'auto' },
+        tools: [execTool, namespaceTool, waitTool],
+        tool_choice: { type: 'custom', name: 'exec' },
+        input: [{ role: 'user', content: 'hello' }],
+      }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.tools).toEqual([execTool, namespaceTool, waitTool]);
+      expect(frame.tool_choice).toEqual({ type: 'custom', name: 'exec' });
+      expect(frame.reasoning).toEqual({ effort: 'high' });
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('keeps custom Provider WebSocket frames free of stateless-provider continuation errors', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'opencode-ws-provider', name: 'OpenCode WebSocket',
+      runtimes: { codex: {
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'opencode/model', name: 'OpenCode model' }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-opencode-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'opencode-ws-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({
+        type: 'response.create',
+        model: 'opencode/model',
+        previous_response_id: 'resp_previous',
+        input: [{ type: 'additional_tools', tools: [{ type: 'function', name: 'lookup' }] }],
+      }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.previous_response_id).toBe('resp_previous');
+      expect(frame.tools).toEqual([{ type: 'function', name: 'lookup' }]);
+      expect(frame.input).toEqual([]);
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   const sevenEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
   it.each([
     { efforts: [], requested: 'max', expected: undefined },
@@ -11611,6 +12036,75 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(body.reasoning.effort).toBe(requested);
     } finally {
       await host.releaseCodexCustomContextProxy('frozen-effort');
+      await host.disposeCodexProxy();
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('repairs foreign compaction history on the namespaced HTTP fallback of WebSocket-enabled text routes', async () => {
+    const received: Array<{ path: string; body: string }> = [];
+    const upstream = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        received.push({ path: req.url ?? '', body: Buffer.concat(chunks).toString('utf8') });
+        res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const host = await freshCodexProxyHost();
+    const actualProxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>(
+      '@cindy/anthropic-compat-proxy',
+    );
+    mockState.createAnthropicCompatProxy.mockImplementationOnce(actualProxy.createAnthropicCompatProxy);
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'ws-fallback-provider', name: 'WebSocket fallback',
+      runtimes: { codex: {
+        baseUrl: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`,
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'ws-fallback/native-model', name: 'WS fallback model', reasoning: true, reasoningEfforts: ['high'] }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-ws-fallback-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexCustomContextProxyReady('ws-fallback', 'env-key', [route]);
+      const endpoint = host.getCodexCustomContextProxyEndpoint('ws-fallback');
+      const response = await fetch(`${endpoint}/_cindy/custom-provider/${route.routeId}/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'ws-fallback/native-model', stream: false,
+          input: [
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }] },
+            { type: 'compaction', encrypted_content: 'opaque' },
+          ],
+        }),
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+      expect(received[0]?.path).toBe('/v1/responses');
+      const forwarded = JSON.parse(received[0]!.body);
+      expect(forwarded.input).toHaveLength(2);
+      expect(forwarded.input[0]).toEqual({
+        type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }],
+      });
+      expect(forwarded.input[1]).toMatchObject({
+        type: 'message', role: 'user',
+        content: [{ type: 'input_text', text: expect.stringContaining('Earlier conversation history was compacted into an encrypted snapshot') }],
+      });
+    } finally {
+      await host.releaseCodexCustomContextProxy('ws-fallback');
       await host.disposeCodexProxy();
       host.setCodexAppliedCustomProviderRoutes([]);
       setCustomProviderKeyReader(() => null);

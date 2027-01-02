@@ -186,6 +186,8 @@ export interface ProxyOptions {
   }) => string | null;
   prepareWebSocketRequest?: (ctx: WebSocketTransformCtx) => Promise<{
     headers: Record<string, string>;
+    upstreamUrl?: string;
+    upstreamPath?: string;
     signal: AbortSignal;
     authorize?: () => boolean;
     onUpgradeFailure?: (status: number, body: string) => Promise<void>;
