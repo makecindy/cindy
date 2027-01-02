@@ -111,7 +111,6 @@ const installedGhostSchema = object({
   approvedRuntimeDefaultOn: optional(flag),
   approvedComposerPet: optional(text),
   approvedFileOpenerExtensions: optional({ type: 'array', items: text }),
-  approvedSelfUpdate: optional(text),
   checksCapabilityApproved: optional({ ...flag, literal: true }),
 });
 
