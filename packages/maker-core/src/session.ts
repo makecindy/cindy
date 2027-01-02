@@ -559,6 +559,7 @@ export class Session {
 
   private readonly beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
   private readonly onMcpRequiresRecycle?: (session: Session) => void;
+  private readonly unsubscribeHostOperationSettled?: () => void;
   private readonly assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   private pendingMcpSyncGeneration: number | null = null;
   private appliedMcpSyncGeneration = 0;
@@ -682,6 +683,9 @@ export class Session {
         }
         return await (signal ? this.interactionListener(req, signal) : this.interactionListener(req));
       });
+    });
+    this.unsubscribeHostOperationSettled = this.handle.onHostOperationSettled?.(() => {
+      this.flushPendingMcpSyncIfSettled();
     });
   }
 
@@ -924,17 +928,23 @@ export class Session {
         : null;
     const alreadyCancelled = cancelledBeforeReservation();
     if (alreadyCancelled !== null) return alreadyCancelled;
-    while (this.hostTurnLeases.size > 0) {
-      if (await this.waitForGateOrAbort(Promise.all([...this.hostTurnLeases]), handleOpts.signal)) {
-        return { accepted: false, reason: 'cancelled-before-dispatch' };
+    while (
+      this.hostTurnLeases.size > 0
+      || this.externalPermissionModeChangesInFlight > 0
+      || this.permissionModeChangesInFlight > 0
+    ) {
+      if (this.hostTurnLeases.size > 0) {
+        if (await this.waitForGateOrAbort(Promise.all([...this.hostTurnLeases]), handleOpts.signal)) {
+          return { accepted: false, reason: 'cancelled-before-dispatch' };
+        }
+        continue;
       }
-    }
-    while (this.externalPermissionModeChangesInFlight > 0) {
-      if (await this.waitForGateOrAbort(this.externalPermissionModeChangeChain, handleOpts.signal)) {
-        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      if (this.externalPermissionModeChangesInFlight > 0) {
+        if (await this.waitForGateOrAbort(this.externalPermissionModeChangeChain, handleOpts.signal)) {
+          return { accepted: false, reason: 'cancelled-before-dispatch' };
+        }
+        continue;
       }
-    }
-    while (this.permissionModeChangesInFlight > 0) {
       if (await this.waitForGateOrAbort(this.permissionModeChangeChain, handleOpts.signal)) {
         return { accepted: false, reason: 'cancelled-before-dispatch' };
       }
@@ -1373,6 +1383,7 @@ export class Session {
         this.retireAbortRecoveryForGeneration(abortGeneration);
       }
       this.settleHostTurnContinuation(abortGeneration);
+      this.finishRetirementIfSettled();
     }
   }
 
@@ -1703,6 +1714,8 @@ export class Session {
       && this.sendReservation === null
       && this.hostTurnLeases.size === 0
       && this.retirementContinuationGeneration !== this.turnGeneration
+      && this.externalPermissionModeChangesInFlight === 0
+      && this.planModeChangesInFlight === 0
       && !this.hasPendingHostOperation();
   }
 
@@ -1793,11 +1806,14 @@ export class Session {
   private isIdleForRuntimeRecycling(): boolean {
     if (this.status !== 'active' || this.closePromise || this.isTurnRunning() || this.hasUnsettledTurn()
       || this.retirementContinuationGeneration === this.turnGeneration
+      || this.externalPermissionModeChangesInFlight > 0
+      || this.planModeChangesInFlight > 0
       || this.hasPendingHostOperation()) {
       return false;
     }
     try {
-      if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) {
+      if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0
+        || this.handle.hasActiveBackgroundWork?.() === true) {
         return false;
       }
     } catch {
@@ -1844,6 +1860,7 @@ export class Session {
       this.turnControlState = null;
       this.eventListeners.clear();
       this.runtimeRecoveryListeners.clear();
+      this.unsubscribeHostOperationSettled?.();
       this.interactionListener = null;
       if (closeSucceeded) {
         this.setStatus('closed');
@@ -1925,6 +1942,7 @@ export class Session {
       this.cancelAbortRecovery();
       this.eventListeners.clear();
       this.runtimeRecoveryListeners.clear();
+      this.unsubscribeHostOperationSettled?.();
       this.interactionListener = null;
       if (detachSucceeded) {
         this.setStatus('closed');
@@ -2158,7 +2176,11 @@ export class Session {
     if (!this.handle.setModel) {
       throw new NotSupportedError('switchModel', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setModel(model, opts);
+    try {
+      await this.handle.setModel(model, opts);
+    } finally {
+      this.flushPendingMcpSyncIfSettled();
+    }
   }
 
   async previewModelSwitch(
@@ -2182,7 +2204,11 @@ export class Session {
     if (!this.handle.setEffort) {
       throw new NotSupportedError('effort', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setEffort(effort);
+    try {
+      await this.handle.setEffort(effort);
+    } finally {
+      this.flushPendingMcpSyncIfSettled();
+    }
   }
 
   async setPermissionMode(mode: PermissionMode, assertCurrent?: () => void): Promise<void> {
@@ -2193,6 +2219,7 @@ export class Session {
     });
     const tracked = operation.finally(() => {
       this.externalPermissionModeChangesInFlight -= 1;
+      this.flushPendingMcpSyncIfSettled();
     });
     this.externalPermissionModeChangeChain = tracked.then(
       () => undefined,
@@ -2226,6 +2253,7 @@ export class Session {
     });
     const tracked = operation.finally(() => {
       this.permissionModeChangesInFlight -= 1;
+      this.flushPendingMcpSyncIfSettled();
     });
     this.permissionModeChangeChain = tracked.then(
       () => undefined,
@@ -2255,6 +2283,7 @@ export class Session {
     });
     const tracked = operation.finally(() => {
       this.permissionModeChangesInFlight -= 1;
+      this.flushPendingMcpSyncIfSettled();
     });
     this.permissionModeChangeChain = tracked.then(
       () => undefined,
@@ -2293,7 +2322,11 @@ export class Session {
     if (!this.handle.setFastMode) {
       throw new NotSupportedError('fastMode', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setFastMode(enabled);
+    try {
+      await this.handle.setFastMode(enabled);
+    } finally {
+      this.flushPendingMcpSyncIfSettled();
+    }
   }
 
   async setThinkingEnabled(enabled: boolean): Promise<void> {
@@ -2317,6 +2350,7 @@ export class Session {
       await this.handle.setPlanMode(enabled);
     } finally {
       this.planModeChangesInFlight -= 1;
+      this.flushPendingMcpSyncIfSettled();
     }
   }
 
@@ -2359,7 +2393,11 @@ export class Session {
       }
       if (this.agentKind === 'codex') this.cancelAbortRecovery();
     }
-    return this.handle.compactSession(instructions, beforeDispatch, reading);
+    try {
+      return await this.handle.compactSession(instructions, beforeDispatch, reading);
+    } finally {
+      this.flushPendingMcpSyncIfSettled();
+    }
   }
 
   async getActiveBranchUserEntryIds(): Promise<string[]> {
@@ -2545,7 +2583,11 @@ export class Session {
       throw new NotSupportedError('previewRewindFiles', { supported: false, reason: 'not-implemented' });
     }
     this.ensureActive();
-    return this.handle.previewRewindFiles(userUuid);
+    try {
+      return await this.handle.previewRewindFiles(userUuid);
+    } finally {
+      this.flushPendingMcpSyncIfSettled();
+    }
   }
 
   get supportsGuardedRewind(): boolean {
@@ -2571,15 +2613,19 @@ export class Session {
       (err as { code?: string }).code = 'SESSION_RUNNING';
       throw err;
     }
-    if (!beforeDispatch) return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts);
-    if (!this.supportsGuardedRewind) {
-      throw new NotSupportedError('commitRewindFiles', { supported: false, reason: 'not-implemented' });
+    try {
+      if (!beforeDispatch) return await this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts);
+      if (!this.supportsGuardedRewind) {
+        throw new NotSupportedError('commitRewindFiles', { supported: false, reason: 'not-implemented' });
+      }
+      return await this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts, () => {
+        this.ensureActive();
+        if (this.isTurnRunning()) throw new Error('SESSION_RUNNING');
+        beforeDispatch();
+      });
+    } finally {
+      this.flushPendingMcpSyncIfSettled();
     }
-    return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts, () => {
-      this.ensureActive();
-      if (this.isTurnRunning()) throw new Error('SESSION_RUNNING');
-      beforeDispatch();
-    });
   }
 
   onEvent(listener: SessionEventListener): () => void {
@@ -3868,6 +3914,7 @@ export class Session {
     this.eventListeners.clear();
     this.runtimeRecoveryListeners.clear();
     this.statusListeners.clear();
+    this.unsubscribeHostOperationSettled?.();
     this.interactionListener = null;
   }
 

@@ -75,6 +75,7 @@ export class AcpConnection {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly incoming = new Set<AbortController>();
   private readonly closeListeners = new Set<(info: AcpTransportClosed) => void>();
+  private readonly requestsIdleListeners = new Set<() => void>();
   private closedInfo: AcpTransportClosed | null = null;
   private ignoredLines = 0;
   private readonly unsubscribe: Array<() => void>;
@@ -90,6 +91,10 @@ export class AcpConnection {
     return this.closedInfo;
   }
 
+  get hasPendingRequests(): boolean {
+    return this.pending.size > 0 || this.incoming.size > 0;
+  }
+
   nextRequestBytes(method: string, params: AcpRecord): number {
     return Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: this.nextId, method, params }));
   }
@@ -102,6 +107,23 @@ export class AcpConnection {
     }
     this.closeListeners.add(listener);
     return () => this.closeListeners.delete(listener);
+  }
+
+  onRequestsIdle(listener: () => void): () => void {
+    if (this.closedInfo) return () => {};
+    this.requestsIdleListeners.add(listener);
+    return () => this.requestsIdleListeners.delete(listener);
+  }
+
+  private notifyRequestsIdle(): void {
+    if (this.closedInfo || this.hasPendingRequests) return;
+    for (const listener of [...this.requestsIdleListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        this.options.logger?.error('acp: requests idle listener failed', { error: String(error) });
+      }
+    }
   }
 
   request(
@@ -129,8 +151,13 @@ export class AcpConnection {
           }
         }
         resolve(value);
+        this.notifyRequestsIdle();
       };
-      entry.reject = (error) => { settle(); reject(error); };
+      entry.reject = (error) => {
+        settle();
+        reject(error);
+        this.notifyRequestsIdle();
+      };
       if (timeoutMs !== null) {
         entry.timer = setTimeout(() => entry.reject(new AcpRequestTimeoutError(method, timeoutMs)), timeoutMs);
       }
@@ -243,7 +270,11 @@ export class AcpConnection {
       } catch { }
     } finally {
       this.incoming.delete(controller);
-      replySettled?.();
+      try {
+        replySettled?.();
+      } finally {
+        this.notifyRequestsIdle();
+      }
     }
   }
 
@@ -255,6 +286,7 @@ export class AcpConnection {
     this.incoming.clear();
     const error = new AcpConnectionClosedError(info);
     for (const entry of [...this.pending.values()]) entry.reject(error);
+    this.requestsIdleListeners.clear();
     const listeners = [...this.closeListeners];
     this.closeListeners.clear();
     for (const listener of listeners) {

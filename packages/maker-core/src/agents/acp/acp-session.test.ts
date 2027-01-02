@@ -37,7 +37,14 @@ import {
   type OpenAcpSessionOptions,
 } from './session.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
-import { ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD, ACP_REQUEST_RUNTIME_REFRESH_METHOD, asRecord, type AcpRecord } from './protocol.js';
+import {
+  ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
+  ACP_REQUEST_RUNTIME_REFRESH_METHOD,
+  ACP_SET_MCP_SERVERS_METHOD,
+  asRecord,
+  type AcpMcpServer,
+  type AcpRecord,
+} from './protocol.js';
 import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
   defusePluginEngineSlashMentions,
@@ -5481,6 +5488,554 @@ describe('AcpSession model and effort', () => {
     });
     await session.setModel('default');
     await expect(session.setModel('gpt-x')).rejects.toThrow('does not offer');
+  });
+
+  it('keeps the runtime open across in-flight ACP model and effort config requests', async () => {
+    const modelChoice = deferred<AcpRecord>();
+    const effortChoice = deferred<AcpRecord>();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      configOptions,
+      handlers: {
+        'session/set_config_option': (params) =>
+          params.configId === 'model' ? modelChoice.promise : effortChoice.promise,
+      },
+    });
+    const handle = await openAcpSession({ transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' } });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    const changing = session.setModel('v4-pro', { effort: 'low' });
+    try {
+      expect(agent.methods().at(-1)).toBe('session/set_config_option');
+      expect(session.hasPendingHostOperation()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      modelChoice.resolve({});
+      expect(session.hasPendingHostOperation()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(2));
+      expect(session.hasPendingHostOperation()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      effortChoice.resolve({});
+      await changing;
+      expect(session.hasPendingHostOperation()).toBe(false);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      modelChoice.resolve({});
+      effortChoice.resolve({});
+      await changing.catch(() => {});
+      await session.close();
+    }
+  });
+
+  it('keeps the runtime open while compactSession awaits pre-dispatch work before sending /compact', async () => {
+    const beforeDispatch = deferred<void>();
+    const agent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    agent.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact' }] }, 'old-1');
+    const compact = session.compactSession(undefined, () => beforeDispatch.promise);
+    try {
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(true));
+      expect(agent.prompts).toHaveLength(0);
+      expect(await session.closeIfIdle()).toBe(false);
+      beforeDispatch.resolve();
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(await session.closeIfIdle()).toBe(false);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({});
+      expect(session.hasPendingHostOperation()).toBe(false);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      beforeDispatch.resolve();
+      agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+      await compact.catch(() => {});
+      await session.close();
+    }
+  });
+
+  it('keeps the runtime open during async prompt preparation without marking an unstarted turn running', async () => {
+    const image = deferred<Uint8Array>();
+    const refresh = deferred<string>();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      readFile: () => image.promise,
+      refreshDurableBriefing: () => refresh.promise,
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    const preparing = handle.send({
+      type: 'user',
+      content: [{ type: 'image', path: '/w/pic.png' }],
+    });
+    try {
+      expect(handle.isTurnRunning()).toBe(false);
+      expect(handle.hasPendingHostOperation()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      image.resolve(new Uint8Array([1, 2, 3]));
+      await preparing;
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await handle.send({ type: 'user', content: 'follow-up after compaction' });
+      agent.update({ sessionUpdate: 'usage_update', size: 1000, used: 100, _meta: { cindy: { compacted: true } } });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(agent.prompts).toHaveLength(1);
+      expect(handle.isTurnRunning()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      refresh.resolve('refreshed briefing');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(handle.isTurnRunning()).toBe(false));
+      expect(handle.hasPendingHostOperation()).toBe(false);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      image.resolve(new Uint8Array([1, 2, 3]));
+      refresh.resolve('refreshed briefing');
+      await preparing.catch(() => {});
+      for (const prompt of agent.prompts) prompt.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    }
+  });
+
+  it('keeps the runtime open while an incoming background permission request or background tool is active', async () => {
+    let now = 1_000;
+    const permission = deferred<InteractionDecision>();
+    const agent = createFakeAgent({ agentCapabilities: { loadSession: true } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, now: () => now,
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    session.setInteractionListener(() => permission.promise);
+    let reply: Promise<AcpRecord> | undefined;
+    try {
+      await session.send('run background tool');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'git push', status: 'in_progress' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+      expect(handle.hasActiveBackgroundWork()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-1', status: 'completed' });
+      now += 30_001;
+      expect(handle.hasActiveBackgroundWork()).toBe(false);
+
+      reply = agent.requestPermission({
+        toolCall: { toolCallId: 'bg-perm', title: 'write file', kind: 'edit' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(true));
+      expect(await session.closeIfIdle()).toBe(false);
+
+      permission.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(reply).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(false));
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-perm', status: 'completed' });
+      now += 30_001;
+      expect(handle.hasActiveBackgroundWork()).toBe(false);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      permission.resolve({ kind: 'permission', behavior: 'deny' });
+      await reply?.catch(() => {});
+      for (const prompt of agent.prompts) prompt.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    }
+  });
+
+  it('wakes deferred MCP sync once in-flight ACP model and effort operations settle', async () => {
+    const modelChoice = deferred<AcpRecord>();
+    const effortChoice = deferred<AcpRecord>();
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const slackServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_slack',
+      url: 'http://127.0.0.1:4100/mcp/cindy_slack',
+      headers: [],
+    };
+    const commit = vi.fn();
+    const agent = createFakeAgent({
+      configOptions,
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+          _meta: { mcpHotReload: { supported: true } },
+        }),
+        'session/set_config_option': (params) =>
+          params.configId === 'model' ? modelChoice.promise : effortChoice.promise,
+        [ACP_SET_MCP_SERVERS_METHOD]: () => ({ ok: true }),
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async () => ({
+        servers: [helperServer, slackServer],
+        commit,
+        discard: vi.fn(),
+      }),
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    const changing = session.setModel('v4-pro', { effort: 'low' });
+    try {
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+      expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(0);
+
+      modelChoice.resolve({});
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(2));
+      expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(0);
+
+      effortChoice.resolve({});
+      await changing;
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(1));
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+    } finally {
+      modelChoice.resolve({});
+      effortChoice.resolve({});
+      await changing.catch(() => {});
+      await session.close();
+    }
+  });
+
+  it('wakes deferred MCP sync once an incoming out-of-turn ACP permission request settles', async () => {
+    const permission = deferred<InteractionDecision>();
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const slackServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_slack',
+      url: 'http://127.0.0.1:4100/mcp/cindy_slack',
+      headers: [],
+    };
+    const commit = vi.fn();
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+          _meta: { mcpHotReload: { supported: true } },
+        }),
+        [ACP_SET_MCP_SERVERS_METHOD]: () => ({ ok: true }),
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async () => ({
+        servers: [helperServer, slackServer],
+        commit,
+        discard: vi.fn(),
+      }),
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    session.setInteractionListener(() => permission.promise);
+    let reply: Promise<AcpRecord> | undefined;
+    try {
+      reply = agent.requestPermission({
+        toolCall: { toolCallId: 'bg-perm-mcp', title: 'write file', kind: 'edit' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(true));
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+      expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(0);
+
+      permission.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(reply).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(1));
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+    } finally {
+      permission.resolve({ kind: 'permission', behavior: 'deny' });
+      await reply?.catch(() => {});
+      await session.close();
+    }
+  });
+
+  it('drains queued permission mode changes before flushing deferred MCP sync recycle', async () => {
+    const firstChoice = deferred<AcpRecord>();
+    const secondChoice = deferred<AcpRecord>();
+    let currentMode = 'default';
+    let modeCalls = 0;
+    const modeConfigOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'accept-edits', name: 'Accept edits' },
+        ],
+      },
+    ];
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const slackServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_slack',
+      url: 'http://127.0.0.1:4100/mcp/cindy_slack',
+      headers: [],
+    };
+    const agent = createFakeAgent({
+      configOptions: modeConfigOptions,
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+        }),
+        'session/set_config_option': ({ value }) => {
+          modeCalls += 1;
+          const gate = modeCalls === 1 ? firstChoice.promise : secondChoice.promise;
+          return gate.then(() => {
+            if (typeof value === 'string') currentMode = value;
+            return {
+              configOptions: modeConfigOptions.map((opt) => ({ ...opt, currentValue: currentMode })),
+            };
+          });
+        },
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async () => ({
+        servers: [helperServer, slackServer],
+        commit: vi.fn(),
+        discard: vi.fn(),
+      }),
+    });
+    const onMcpRequiresRecycle = vi.fn((targetSession: Session) => {
+      void targetSession.closeAfterCurrentTurn();
+    });
+    const session = new Session({
+      id: 'task',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      capabilities: handle.capabilities,
+      logger: silentLogger,
+      onMcpRequiresRecycle,
+    });
+    const firstChange = session.setPermissionMode('plan');
+    const secondChange = session.setPermissionMode('acceptEdits');
+    try {
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(1));
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+      expect(onMcpRequiresRecycle).not.toHaveBeenCalled();
+
+      firstChoice.resolve({});
+      await firstChange;
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(2));
+      expect(onMcpRequiresRecycle).not.toHaveBeenCalled();
+      expect(session.getStatus()).toBe('active');
+      expect(await session.closeIfIdle()).toBe(false);
+
+      secondChoice.resolve({});
+      await secondChange;
+      await vi.waitFor(() => expect(onMcpRequiresRecycle).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+    } finally {
+      firstChoice.resolve({});
+      secondChoice.resolve({});
+      await Promise.allSettled([firstChange, secondChange]);
+      await session.close();
+    }
+  });
+
+  it('waits for deferred MCP sync turn lease before resuming send queued behind permission mode change', async () => {
+    const modeChoice = deferred<AcpRecord>();
+    const mcpResolveGate = deferred<{
+      servers: AcpMcpServer[];
+      commit: () => void;
+      discard: () => void;
+    }>();
+    let currentMode = 'default';
+    let resolveMcpCalls = 0;
+    const modeConfigOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const agent = createFakeAgent({
+      configOptions: modeConfigOptions,
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+        }),
+        'session/set_config_option': ({ value }) => modeChoice.promise.then(() => {
+          if (typeof value === 'string') currentMode = value;
+          return {
+            configOptions: modeConfigOptions.map((opt) => ({ ...opt, currentValue: currentMode })),
+          };
+        }),
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: () => {
+        resolveMcpCalls += 1;
+        return mcpResolveGate.promise;
+      },
+    });
+    const session = new Session({
+      id: 'task',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      capabilities: handle.capabilities,
+      logger: silentLogger,
+    });
+    const modeChange = session.setPermissionMode('plan');
+    let sendPromise: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(1));
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+
+      sendPromise = session.send('after permission and mcp sync');
+      modeChoice.resolve({});
+      await modeChange;
+      await vi.waitFor(() => expect(resolveMcpCalls).toBe(1));
+      expect(agent.prompts).toHaveLength(0);
+
+      mcpResolveGate.resolve({
+        servers: [helperServer],
+        commit: vi.fn(),
+        discard: vi.fn(),
+      });
+      await expect(sendPromise).resolves.toEqual({ accepted: true });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      modeChoice.resolve({});
+      mcpResolveGate.resolve({
+        servers: [helperServer],
+        commit: vi.fn(),
+        discard: vi.fn(),
+      });
+      await Promise.allSettled([modeChange, ...(sendPromise ? [sendPromise] : [])]);
+      await session.close();
+    }
+  });
+
+  it('preserves send reservation across ACP background events during prompt preparation so graceful stop cancels cleanly', async () => {
+    const image = deferred<Uint8Array>();
+    let readFileCalls = 0;
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      readFile: () => {
+        readFileCalls += 1;
+        return image.promise;
+      },
+    });
+    const session = new Session({
+      id: 'task',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      capabilities: handle.capabilities,
+      logger: silentLogger,
+    });
+    const observedEvents: AgentEvent[] = [];
+    session.onEvent((event) => observedEvents.push(event));
+    const sending = session.send({
+      type: 'user',
+      content: [{ type: 'image', path: '/w/pic.png' }],
+    });
+    let stopping: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(readFileCalls).toBe(1));
+      expect(handle.isTurnRunning()).toBe(false);
+      expect(handle.hasPendingHostOperation()).toBe(true);
+      expect(session.isTurnRunning()).toBe(true);
+
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'bg-prep',
+        title: 'background check',
+        status: 'in_progress',
+      });
+      await vi.waitFor(() => expect(observedEvents.some((event) => event.turnScope === 'background')).toBe(true));
+
+      stopping = session.requestGracefulStop();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(agent.sent.some((msg) => msg.method === 'session/cancel')).toBe(false);
+
+      image.resolve(new Uint8Array([1, 2, 3]));
+      await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      await expect(stopping).resolves.toEqual({ status: 'requested', turnGeneration: 1 });
+      expect(agent.prompts).toHaveLength(0);
+      expect(handle.hasPendingHostOperation()).toBe(false);
+      expect(handle.isTurnRunning()).toBe(false);
+      expect(session.isTurnRunning()).toBe(false);
+    } finally {
+      image.resolve(new Uint8Array([1, 2, 3]));
+      await Promise.allSettled([sending, ...(stopping ? [stopping] : [])]);
+      await session.close();
+    }
   });
 
   it('reports ACP context for the confirmed selection and explicit image support', async () => {
