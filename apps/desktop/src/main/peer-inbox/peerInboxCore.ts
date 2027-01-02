@@ -399,7 +399,11 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     const scheduleNow = ports.now();
     const freshScheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, scheduleNow, preferences.scheduleMinutes);
     const candidates = messages.filter(item => item.state === 'new' && handlesMessageHere(item)).reverse();
-    if (freshScheduleDue && candidates.length > 0) await updateLocal(latest => ({ ...latest, lastScheduleAt: scheduleNow }));
+    if (freshScheduleDue && candidates.length > 0) {
+      await updateLocal(latest => ({ ...latest, lastScheduleAt: scheduleNow }));
+      claimRetryAttempts = 0;
+      claimRetryDelay = SCHEDULE_TICK_MS;
+    }
     if (disposed) return;
     if (!canProcessHere()) {
       capped = new Set();
@@ -444,7 +448,12 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         ports.warn('handle', error);
         if (isTransientHandleError(error)) {
           transientClaimFailure = true;
-          if (scheduleDue) nextRetryScheduleIds.add(message.id);
+          const usedScheduleWindow =
+            scheduleDue &&
+            !message.requestedAt &&
+            !message.replyToId &&
+            peerInboxArrivalFor(preferences, message.fromId) === 'scheduled';
+          if (usedScheduleWindow) nextRetryScheduleIds.add(message.id);
         }
       });
     }
