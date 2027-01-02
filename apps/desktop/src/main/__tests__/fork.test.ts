@@ -29,7 +29,7 @@ import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersiste
 import { planMessageDelete } from '../localDb/worker/opHandlers/messageDeletePlan.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { writeMessageRow } from '../localDb/messageWrite.js';
-import { messageToCamel } from '../localDb/mapper.js';
+import { messageToCamel, serializeMessageContent } from '../localDb/mapper.js';
 import { admitTaskAction } from '../maker-ipc/taskActionAuthorization.js';
 import { configureUserDataDir } from '../userDataPath.js';
 import { configureOwnerContext, ownerScopedPath } from '../ownerContext.js';
@@ -4806,6 +4806,538 @@ describe('forkSessionAtMessage', () => {
     };
     expect(txArgs.resetHandoffBoundaryClientId).toBe('switch-to-codex-client');
     expect(txArgs.nativeForkAnchorSessionMap).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'first user turn', compactContent: null, syntheticNotice: false },
+    { label: 'legacy compact command', compactContent: JSON.stringify('/compact'), syntheticNotice: false },
+    { label: 'structured compact command with a synthetic notice', compactContent: JSON.stringify({ text: '/compact', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }), syntheticNotice: true },
+  ])('rebuilds a fresh Codex fork from the selected prefix: $label', async ({ compactContent, syntheticNotice }) => {
+    const priorUser = makeMessageRow({
+      id: 'prior-user', clientId: 'prior-user-client', role: 'user', createdAt: 1000, rowid: 1,
+      content: 'Preserve the original task requirement.',
+    });
+    const boundary = makeMessageRow({
+      id: 'codex-switch', clientId: 'codex-switch-client', role: 'agent_switch', createdAt: 2000, rowid: 2,
+      content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: 'claude-source', resumed: false,
+        handoff: 'Stored handoff preview', ...(compactContent ? { handoffChars: 5000 } : {}), consumed: true,
+      }),
+    });
+    const compactUser = makeMessageRow({
+      id: 'compact-user', clientId: 'compact-user-client', role: 'user', createdAt: 2500, rowid: 3,
+      content: compactContent ?? '', agentKind: 'codex',
+    });
+    const target = makeMessageRow({
+      id: 'codex-question', clientId: 'codex-question-client', role: 'user', createdAt: 3000, rowid: 5,
+      content: 'Never replay the selected question.', agentKind: 'codex',
+    });
+    const source = makeSourceRow({ agentKind: 'codex', model: 'gpt-5.4', sdkSessionId: 'fresh-codex-thread' });
+    const notice = makeMessageRow({
+      id: 'notice', clientId: 'notice-client', role: 'assistant', agentKind: 'codex', createdAt: 2800, rowid: 4,
+      agentMeta: JSON.stringify({ systemCardType: 'notice' }),
+    });
+    selectQueue.push([source], [target], [priorUser, boundary, ...(compactContent ? [compactUser] : []), ...(syntheticNotice ? [notice] : [])], [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: null, parentSessionId: 'src-session' }),
+    ]);
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    const txArgs = txCalls.find(call => call.name === 'fork.session')!.args;
+    expect(txArgs).toMatchObject({
+      targetCreatedAt: target.createdAt,
+      targetRowid: target.rowid,
+      resetHandoffBoundaryClientId: null,
+      newSession: { sdkSessionId: null, agentKind: 'codex' },
+    });
+    const recovery = forkRecoveryContentFromTx();
+    expect(recovery).toMatchObject({ consumed: false, reason: 'native-session-recovery' });
+    expect(recovery).not.toHaveProperty('sourceSdkSessionId');
+    expect(recovery.handoff).toContain(priorUser.content);
+    expect(recovery.handoff).not.toContain(target.content);
+    expect(recovery.handoff).not.toContain('Stored handoff preview');
+  });
+
+  it.each([
+    { role: 'user', native: false, rewindAt: 1200 },
+    { role: 'message_tombstone', native: false, rewindAt: 1200 },
+    { role: 'user', native: true, rewindAt: 1200 },
+    { role: 'message_tombstone', native: true, rewindAt: 1200 },
+  ])('excludes refused fragments after a removed $role anchor (native=$native)', async ({ role, native, rewindAt }) => {
+    const sqlite = new Database(':memory:');
+    try {
+      const sdkSessionId = 'fresh-codex-thread';
+      sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER)');
+      const insert = sqlite.prepare('INSERT INTO messages (rowid, session_id, client_id, role, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?)');
+      insert.run(3, 'src-session', 'removed', role, 1100, rewindAt);
+      insert.run(7, 'other-session', 'removed', 'user', 1500, null);
+      const history = [
+        { role: 'user', content: 'Earlier question', rowid: 1, createdAt: 1100 },
+        { role: 'assistant', content: 'Earlier reply', rowid: 2, createdAt: 1100 },
+        { role: 'assistant', content: 'Refused output', rowid: 4, createdAt: 1100 },
+        { role: 'tool_use', content: JSON.stringify({ toolName: 'Read', input: { path: 'refused-file' } }), rowid: 5, createdAt: 1100 },
+        { role: 'agent_switch', rowid: 6, createdAt: 1100, content: JSON.stringify({
+          fromAgentKind: 'cc', toAgentKind: 'codex', resumed: false, fromSdkSessionId: 'claude-source',
+          refusedTurnClientId: 'removed', handoff: 'Preview', handoffChars: 5000, consumed: true,
+        }) },
+        ...(native ? [
+          { role: 'user', agentKind: 'codex', content: '/compact', rowid: 8, createdAt: 1500 },
+          { role: 'assistant', agentKind: 'codex', content: 'Compact reply', rowid: 9, createdAt: 1600, agentMeta: JSON.stringify({
+            turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+          }) },
+        ] : []),
+      ].map(row => makeMessageRow({ id: 'id-' + row.rowid, clientId: 'row-' + row.rowid, ...row }));
+      insert.run(10, 'src-session', 'target', 'user', 2000, null);
+      selectQueue.push([makeSourceRow({ agentKind: 'codex', sdkSessionId })], history,
+        [makeSourceRow({ agentKind: 'codex', sdkSessionId: native ? 'child-thread' : null, parentSessionId: 'src-session' })]);
+      if (native) forkSdkSessionMock.mockResolvedValueOnce({ newSdkSessionId: 'child-thread', uuidMap: new Map(), usedNativeForkAnchor: true });
+      messageDb = drizzle(sqlite);
+      await forkSessionAtMessage('src-session', 'target');
+      const tx = txCalls.find(call => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+      const handoff = native ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+      expect(handoff).toContain('Earlier question');
+      expect(handoff).toContain('Earlier reply');
+      expect(handoff).not.toMatch(/refused/i);
+    } finally {
+      messageDb = null;
+      sqlite.close();
+    }
+  });
+
+  it.each([false, true])('excludes refused fragments using embedded refusedTurnStart from a forked child (native=%s)', async native => {
+    const sqlite = new Database(':memory:');
+    try {
+      const sdkSessionId = 'fresh-codex-thread';
+      sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER)');
+      sqlite.prepare('INSERT INTO messages (rowid, session_id, client_id, role, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(10, 'src-session', 'target', 'user', 2000, null);
+      const history = [
+        { role: 'user', content: 'Earlier question', rowid: 1, createdAt: 1100 },
+        { role: 'assistant', content: 'Earlier reply', rowid: 2, createdAt: 1100 },
+        { role: 'assistant', content: 'Refused output', rowid: 4, createdAt: 1100 },
+        { role: 'tool_use', content: JSON.stringify({ toolName: 'Read', input: { path: 'refused-file' } }), rowid: 5, createdAt: 1100 },
+        { role: 'agent_switch', rowid: 6, createdAt: 1100, content: JSON.stringify({
+          fromAgentKind: 'cc', toAgentKind: 'codex', resumed: false, fromSdkSessionId: 'claude-source',
+          refusedTurnClientId: 'forked-refusal:row-6',
+          refusedTurnStart: { createdAt: 1100, afterClientId: 'row-2' },
+          handoff: 'Preview', handoffChars: 5000, consumed: true,
+        }) },
+        ...(native ? [
+          { role: 'user', agentKind: 'codex', content: '/compact', rowid: 8, createdAt: 1500 },
+          { role: 'assistant', agentKind: 'codex', content: 'Compact reply', rowid: 9, createdAt: 1600, agentMeta: JSON.stringify({
+            turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+          }) },
+        ] : []),
+      ].map(row => makeMessageRow({ id: 'id-' + row.rowid, clientId: 'row-' + row.rowid, ...row }));
+      selectQueue.push([makeSourceRow({ agentKind: 'codex', sdkSessionId })], history,
+        [makeSourceRow({ agentKind: 'codex', sdkSessionId: native ? 'child-thread' : null, parentSessionId: 'src-session' })]);
+      if (native) forkSdkSessionMock.mockResolvedValueOnce({ newSdkSessionId: 'child-thread', uuidMap: new Map(), usedNativeForkAnchor: true });
+      messageDb = drizzle(sqlite);
+      await forkSessionAtMessage('src-session', 'target');
+      const tx = txCalls.find(call => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+      const handoff = native ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+      expect(handoff).toContain('Earlier question');
+      expect(handoff).toContain('Earlier reply');
+      expect(handoff).not.toMatch(/refused/i);
+    } finally {
+      messageDb = null;
+      sqlite.close();
+    }
+  });
+
+  it.each([false, true])('rebuilds only safe pre-switch messages with literal user data (native=%s)', async native => {
+    const sdkSessionId = 'fresh-codex-thread';
+    const literal = '{"text":"verbatim","images":[],"files":[]}';
+    const history = [
+      { role: 'user', clientId: 'first-request', content: '1' },
+      { role: 'assistant', content: 'Earlier rejected answer' },
+      { role: 'agent_switch', content: JSON.stringify({ refusedTurnClientId: 'first-request', handoff: 'Old preview' }) },
+      { role: 'assistant', content: 'Retain the retry result' },
+      { role: 'user', content: '{"ok":true}' },
+      { role: 'user', content: '[1,2]' },
+      { role: 'user', content: literal, agentMeta: JSON.stringify({ autoReviewUserText: literal }) },
+      { role: 'user', clientId: 'retry-request', content: JSON.stringify({ text: 'Keep this request', images: [], files: [] }) },
+      { role: 'assistant', content: 'Rejected partial answer' },
+      { role: 'tool_use', content: JSON.stringify({ toolName: 'Bash', input: { command: 'rejected-command' } }) },
+      { role: 'tool_result', content: 'Rejected tool output' },
+      { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', resumed: false, fromSdkSessionId: 'claude-source',
+        refusedTurnClientId: 'retry-request', handoff: 'Trimmed preview', handoffChars: 5000, consumed: true,
+      }) },
+      ...(native ? [
+        { role: 'user', agentKind: 'codex', content: '/compact' },
+        { role: 'assistant', agentKind: 'codex', content: 'Native result', agentMeta: JSON.stringify({
+          turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+        }) },
+      ] : []),
+    ].map((row, i) => makeMessageRow({ id: `id-${i}`, clientId: `row-${i}`, createdAt: 1000 + i, rowid: i + 1, ...row }));
+    const target = makeMessageRow({ role: 'user', agentKind: 'codex', content: 'Selected question', createdAt: 2000, rowid: 20 });
+    selectQueue.push([makeSourceRow({ agentKind: 'codex', sdkSessionId })], [target], history, [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: native ? 'child-thread' : null, parentSessionId: 'src-session' }),
+    ]);
+    if (native) forkSdkSessionMock.mockResolvedValueOnce({ newSdkSessionId: 'child-thread', uuidMap: new Map(), usedNativeForkAnchor: true });
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    const tx = txCalls.find(call => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+    const handoff = native ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+    expect(handoff).toContain('[User]\n1\n');
+    expect(handoff).toContain('{"ok":true}');
+    expect(handoff).toContain('[1,2]');
+    expect(handoff).toContain(literal);
+    expect(handoff).toContain('[User]\nKeep this request');
+    expect(handoff).toContain('Retain the retry result');
+    expect(handoff).not.toMatch(/rejected|old preview|trimmed preview|native result|selected question/i);
+  });
+
+  it.each(['recovery', 'switch-fallback', 'switch-native'] as const)(
+    'replays serialized user inputs with verbatim JSON and scoped file references (%s)',
+    async (mode) => {
+      const agentKind = mode === 'recovery' ? 'cc' : 'codex';
+      const sdkSessionId = mode === 'recovery' ? 'claude-source' : 'fresh-codex-thread';
+      const serializedInputs = [
+        '1.10',
+        '1234567890123456789',
+        '"hello"',
+        '{"text":"literal","extra":1}',
+        '{"text":"only text"}',
+      ];
+      const verbatimEnvelope = '{"text":"verbatim","images":[],"files":[]}';
+      const verbatimTextOnly = '{"text":"verbatim only"}';
+      const history = [
+        ...serializedInputs.map((text) => ({
+          role: 'user',
+          content: serializeMessageContent('user', text),
+          agentMeta: JSON.stringify({ delivery: 'turn', autoReviewUserText: text }),
+        })),
+        {
+          role: 'user',
+          content: serializeMessageContent('user', verbatimEnvelope),
+          agentMeta: JSON.stringify({ delivery: 'turn', autoReviewUserText: verbatimEnvelope }),
+        },
+        {
+          role: 'user',
+          content: verbatimTextOnly,
+          agentMeta: JSON.stringify({ delivery: 'turn', autoReviewUserText: verbatimTextOnly }),
+        },
+        {
+          role: 'user',
+          content: serializeMessageContent('user', {
+            text: 'Review these files',
+            images: [],
+            files: [
+              { name: 'spec.pdf', url: 'xdt-image://src-session/spec.pdf' },
+              { name: 'notes.txt', path: '/cache/cc-agent/images/src-session/notes.txt' },
+              { name: 'other.pdf', url: 'xdt-image://other-session/other.pdf' },
+            ],
+          }),
+        },
+        { role: 'assistant', content: 'Acknowledged literal payloads' },
+        ...(mode === 'recovery'
+          ? []
+          : [
+              {
+                role: 'agent_switch',
+                content: JSON.stringify({
+                  fromAgentKind: 'cc',
+                  toAgentKind: 'codex',
+                  resumed: false,
+                  fromSdkSessionId: 'claude-source',
+                  handoff: 'Trimmed preview',
+                  handoffChars: 5000,
+                  consumed: true,
+                }),
+              },
+              ...(mode === 'switch-native'
+                ? [
+                    { role: 'user', agentKind: 'codex', content: '/compact' },
+                    {
+                      role: 'assistant',
+                      agentKind: 'codex',
+                      content: 'Native result',
+                      agentMeta: JSON.stringify({
+                        turnCompleted: true,
+                        nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+                      }),
+                    },
+                  ]
+                : []),
+            ]),
+      ].map((row, i) => makeMessageRow({ id: `ser-${i}`, clientId: `ser-${i}`, createdAt: 1000 + i, rowid: i + 1, ...row }));
+      const target = makeMessageRow({ role: 'user', agentKind, content: 'Next question', createdAt: 2000, rowid: 20 });
+      selectQueue.push([makeSourceRow({ agentKind, sdkSessionId })], [target], history, [
+        makeSourceRow({
+          agentKind,
+          sdkSessionId: mode === 'switch-native' ? 'child-thread' : null,
+          parentSessionId: 'src-session',
+        }),
+      ]);
+      if (mode === 'switch-native') {
+        forkSdkSessionMock.mockResolvedValueOnce({
+          newSdkSessionId: 'child-thread',
+          uuidMap: new Map(),
+          usedNativeForkAnchor: true,
+        });
+      }
+
+      await forkSessionAtMessage('src-session', target.clientId);
+
+      const tx = txCalls.find((call) => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+      const handoff = mode === 'switch-native' ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+      expect(handoff).toContain('file spec.pdf · xdt-image://src-session/spec.pdf');
+      expect(handoff).toContain('file notes.txt · xdt-image://src-session/notes.txt');
+      expect(handoff).not.toContain('xdt-image://other-session/');
+      expect(handoff).toContain(`"session_ids":["${forkedSessionIdFromTx()}"]`);
+      expect(handoff).not.toContain('/cache/');
+      expect(handoff).toContain('[User]\n1.10\n');
+      expect(handoff).toContain('[User]\n1234567890123456789\n');
+      expect(handoff).toContain('[User]\n"hello"\n');
+      expect(handoff).toContain('[User]\n{"text":"literal","extra":1}\n');
+      expect(handoff).toContain('[User]\n{"text":"only text"}\n');
+      expect(handoff).toContain(`[User]\n${verbatimEnvelope}\n`);
+      expect(handoff).toContain(`[User]\n${verbatimTextOnly}\n`);
+      expect(handoff).not.toContain('{"text":"1.10"}');
+      expect(handoff).not.toContain('\\"hello\\"');
+      expect(handoff).not.toContain('\\"only text\\"');
+    },
+  );
+
+  it.each(['recovery', 'switch-fallback', 'switch-native'] as const)(
+    'retains verified ancestor file references across repeated forks (%s)',
+    async (mode) => {
+      const agentKind = mode === 'recovery' ? 'cc' : 'codex';
+      const sdkSessionId = mode === 'recovery' ? 'claude-source' : 'child-codex-thread';
+      const history = [
+        {
+          role: 'user',
+          content: serializeMessageContent('user', {
+            text: 'Check inherited attachments',
+            images: [],
+            files: [
+              { name: 'spec.pdf', url: 'xdt-image://root-session/spec.pdf' },
+              { name: 'notes.txt', path: '/cache/cc-agent/images/root-session/notes.txt' },
+              { name: 'mid.pdf', url: 'xdt-image://mid-session/mid.pdf' },
+              { name: 'current.pdf', url: 'xdt-image://src-session/current.pdf' },
+              { name: 'other.pdf', url: 'xdt-image://other-session/other.pdf' },
+            ],
+          }),
+        },
+        { role: 'assistant', content: 'Reviewed inherited files' },
+        ...(mode === 'recovery'
+          ? []
+          : [
+              {
+                role: 'agent_switch',
+                content: JSON.stringify({
+                  fromAgentKind: 'cc',
+                  toAgentKind: 'codex',
+                  resumed: false,
+                  fromSdkSessionId: null,
+                  handoff: 'Trimmed preview',
+                  handoffChars: 5000,
+                  consumed: true,
+                }),
+              },
+              ...(mode === 'switch-native'
+                ? [
+                    { role: 'user', agentKind: 'codex', content: '/compact' },
+                    {
+                      role: 'assistant',
+                      agentKind: 'codex',
+                      content: 'Native result',
+                      agentMeta: JSON.stringify({
+                        turnCompleted: true,
+                        nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+                      }),
+                    },
+                  ]
+                : []),
+            ]),
+      ].map((row, i) => makeMessageRow({ id: `anc-${i}`, clientId: `anc-${i}`, createdAt: 1000 + i, rowid: i + 1, ...row }));
+      const target = makeMessageRow({ role: 'user', agentKind, content: 'Second fork question', createdAt: 2000, rowid: 20 });
+      selectQueue.push(
+        [makeSourceRow({ id: 'src-session', parentSessionId: 'mid-session', createdAt: 1500, agentKind, sdkSessionId })],
+        [target],
+        history,
+        [{ id: 'mid-session', parentSessionId: 'root-session', createdAt: 1200, clearedAt: null }],
+        [{ id: 'root-session', parentSessionId: null, createdAt: 900, clearedAt: null }],
+        [
+          makeSourceRow({
+            agentKind,
+            sdkSessionId: mode === 'switch-native' ? 'grandchild-thread' : null,
+            parentSessionId: 'src-session',
+          }),
+        ],
+      );
+      if (mode === 'switch-native') {
+        forkSdkSessionMock.mockResolvedValueOnce({
+          newSdkSessionId: 'grandchild-thread',
+          uuidMap: new Map(),
+          usedNativeForkAnchor: true,
+        });
+      }
+
+      await forkSessionAtMessage('src-session', target.clientId);
+
+      const tx = txCalls.find((call) => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+      const handoff = mode === 'switch-native' ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+      expect(handoff).toContain('file spec.pdf · xdt-image://root-session/spec.pdf');
+      expect(handoff).toContain('file notes.txt · xdt-image://root-session/notes.txt');
+      expect(handoff).toContain('file mid.pdf · xdt-image://mid-session/mid.pdf');
+      expect(handoff).toContain('file current.pdf · xdt-image://src-session/current.pdf');
+      expect(handoff).not.toContain('xdt-image://other-session/');
+      expect(handoff).toContain(`"session_ids":["${forkedSessionIdFromTx()}"]`);
+      expect(handoff).not.toContain('/cache/');
+    },
+  );
+
+  it('stops attachment ancestry at an intermediate session cleared before the fork', async () => {
+    const history = [
+      {
+        role: 'user',
+        content: serializeMessageContent('user', {
+          text: 'Check cleared boundary',
+          images: [],
+          files: [
+            { name: 'stale-root.pdf', url: 'xdt-image://root-session/stale-root.pdf' },
+            { name: 'mid.pdf', url: 'xdt-image://mid-session/mid.pdf' },
+          ],
+        }),
+      },
+      { role: 'assistant', content: 'Ack' },
+    ].map((row, i) => makeMessageRow({ id: `clr-${i}`, clientId: `clr-${i}`, createdAt: 1400 + i, rowid: i + 1, ...row }));
+    const target = makeMessageRow({ role: 'user', agentKind: 'cc', content: 'Next', createdAt: 2000, rowid: 10 });
+    selectQueue.push(
+      [makeSourceRow({ id: 'src-session', parentSessionId: 'mid-session', createdAt: 1500, agentKind: 'cc', sdkSessionId: 'claude-source' })],
+      [target],
+      history,
+      [{ id: 'mid-session', parentSessionId: 'root-session', createdAt: 1200, clearedAt: 1300 }],
+      [makeSourceRow({ agentKind: 'cc', sdkSessionId: null, parentSessionId: 'src-session' })],
+    );
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    const handoff = String(forkRecoveryContentFromTx().handoff);
+    expect(handoff).toContain('file mid.pdf · xdt-image://mid-session/mid.pdf');
+    expect(handoff).not.toContain('xdt-image://root-session/');
+  });
+
+  it('retains ancestor file references when forkSessionStripEncrypted falls back to history recovery', async () => {
+    const history = [
+      makeMessageRow({
+        id: 'strip-u1',
+        clientId: 'strip-u1',
+        role: 'user',
+        agentKind: 'codex',
+        createdAt: 1000,
+        rowid: 1,
+        content: serializeMessageContent('user', {
+          text: 'Inspect root file',
+          images: [],
+          files: [
+            { name: 'spec.pdf', url: 'xdt-image://root-session/spec.pdf' },
+            { name: 'other.pdf', url: 'xdt-image://other-session/other.pdf' },
+          ],
+        }),
+      }),
+      makeMessageRow({
+        id: 'strip-a1',
+        clientId: 'strip-a1',
+        role: 'assistant',
+        agentKind: 'codex',
+        createdAt: 1001,
+        rowid: 2,
+        content: 'Done',
+      }),
+    ];
+    selectQueue.push(
+      [makeSourceRow({ id: 'src-session', parentSessionId: 'root-session', createdAt: 1500, agentKind: 'codex', sdkSessionId: 'codex-thread' })],
+      [],
+      history,
+      [{ id: 'root-session', parentSessionId: null, createdAt: 900, clearedAt: null }],
+      [makeSourceRow({ agentKind: 'codex', sdkSessionId: null, parentSessionId: 'src-session' })],
+    );
+    forkSdkSessionMock.mockRejectedValueOnce(
+      Object.assign(new Error('indexed history'), { code: 'CODEX_HISTORY_RECOVERY_REQUIRED' }),
+    );
+
+    await forkSessionStripEncrypted('src-session');
+
+    const handoff = String(forkRecoveryContentFromTx().handoff);
+    expect(handoff).toContain('file spec.pdf · xdt-image://root-session/spec.pdf');
+    expect(handoff).not.toContain('xdt-image://other-session/');
+    expect(handoff).toContain(`"session_ids":["${forkedSessionIdFromTx()}"]`);
+  });
+
+  it.each([
+    { compacted: false, refork: false, eventRole: 'assistant', completed: true },
+    { compacted: true, refork: false, eventRole: 'assistant', completed: true },
+    { compacted: false, refork: true, eventRole: 'assistant', completed: true },
+    { compacted: true, refork: true, eventRole: 'assistant', completed: true },
+    { compacted: false, refork: false, eventRole: 'assistant', completed: false },
+    { compacted: true, refork: true, eventRole: 'assistant', completed: false },
+    { compacted: true, refork: false, eventRole: 'tool_use', completed: false },
+    { compacted: true, refork: false, eventRole: 'tool_result', completed: false },
+    { compacted: true, refork: false, eventRole: 'thinking', completed: false },
+  ])('keeps the native compact turn and restores the pre-switch handoff ($compacted, refork=$refork, $eventRole, completed=$completed)', async ({ compacted, refork, eventRole, completed }) => {
+    const sdkSessionId = 'fresh-codex-thread';
+    const prior = makeMessageRow({
+      id: 'prior', clientId: 'prior-client', role: 'user', createdAt: 500, rowid: 1,
+      content: 'Retain the earlier Claude context.',
+    });
+    const boundary = makeMessageRow({
+      id: 'switch', clientId: 'switch-client', role: 'agent_switch', createdAt: 1000, rowid: 2,
+      content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: refork ? null : 'claude-source', resumed: false,
+        handoff: 'Previous discussion', consumed: true, ...(compacted ? { handoffChars: 5000 } : {}),
+      }),
+    });
+    const compactUser = makeMessageRow({
+      id: 'compact', clientId: 'compact-client', role: 'user', agentKind: 'codex', createdAt: 2000, rowid: 3,
+      content: JSON.stringify({ text: '/compact', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }),
+    });
+    const compactReply = makeMessageRow({
+      id: 'compact-reply', clientId: 'compact-reply-client', role: eventRole, agentKind: 'codex', createdAt: 2500, rowid: 4,
+      content: 'Compact skill result',
+      agentMeta: JSON.stringify({
+        turnCompleted: completed,
+        ...(completed ? { nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-skill-turn' } } : {}),
+      }),
+    });
+    const target = makeMessageRow({
+      id: 'question', clientId: 'question-client', role: 'user', agentKind: 'codex', createdAt: 3000, rowid: 5,
+    });
+    const source = makeSourceRow({ agentKind: 'codex', model: 'gpt-5.4', sdkSessionId });
+    selectQueue.push([source], [refork ? compactReply : target]);
+    if (refork) selectQueue.push([target]);
+    selectQueue.push([prior, boundary, compactUser, compactReply], [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: 'child-codex-thread', parentSessionId: 'src-session' }),
+    ]);
+    forkSdkSessionMock.mockResolvedValueOnce({
+      newSdkSessionId: 'child-codex-thread', uuidMap: new Map(), usedNativeForkAnchor: true,
+    });
+
+    await forkSessionAtMessage('src-session', refork ? compactReply.clientId : target.clientId);
+
+    expect(forkSdkSessionMock).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+      sourceSdkSessionId: sdkSessionId,
+      ...(completed ? { lastTurnId: 'compact-skill-turn' } : { forkAtTimestampMs: compactReply.createdAt }),
+    }));
+    const transaction = txCalls.find(call => call.name === 'fork.session')!.args;
+    expect(transaction).toMatchObject({
+      targetRowid: target.rowid, newSession: { sdkSessionId: 'child-codex-thread' },
+      resetHandoffBoundaryClientId: 'switch-client',
+    });
+    expect(transaction).toHaveProperty('recoveryMarker', undefined);
+    if (compacted) {
+      const { handoff } = (transaction as { resetHandoff: { handoff: string } }).resetHandoff;
+      expect(handoff).toContain(prior.content);
+      expect(handoff).not.toContain(compactReply.content);
+      expect(handoff).not.toContain('Previous discussion');
+    } else {
+      expect(transaction).not.toHaveProperty('resetHandoff');
+    }
   });
 
   it('counts rollback turns only from the parked Codex thread across later resumes', async () => {

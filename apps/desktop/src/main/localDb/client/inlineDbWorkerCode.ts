@@ -2536,6 +2536,13 @@ function forkSession(readyDb, args) {
   const toolParentUuids = normalizeStringSet(payload.toolParentUuids, 'toolParentUuids');
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
+  const handoff = payload.resetHandoff == null ? null : asRecord(payload.resetHandoff, 'resetHandoff');
+  const resetHandoff = handoff ? {
+    handoff: expectString(handoff.handoff, 'resetHandoff.handoff'),
+    handoffChars: expectNumber(handoff.handoffChars, 'resetHandoff.handoffChars'),
+    handoffTokens: expectNumber(handoff.handoffTokens, 'resetHandoff.handoffTokens'),
+    handoffCoverage: expectString(handoff.handoffCoverage, 'resetHandoff.handoffCoverage'),
+  } : null;
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
   return readyDb.transaction(() => {
     if (payload.sourceAnchorClientId != null && !readyDb.prepare(
@@ -2660,6 +2667,7 @@ function forkSession(readyDb, args) {
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
           getForkClientIds,
+          resetHandoff,
           onUnmappedRefusalSwitch: (refusedTurnClientId, parsed) => {
             unmappedRefusalSwitches.push({ newClientId: ids.clientId, refusedTurnClientId, parsed });
           },
@@ -2876,7 +2884,7 @@ function sanitizeForkedMessageContent(message, opts) {
           ...parsed,
           ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
           ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
-          ...(resetConsumed ? { consumed: false } : {}),
+          ...(resetConsumed ? { ...opts.resetHandoff, consumed: false } : {}),
         };
     if (rawRefusedId && !refusedTurnClientId) {
       opts.onUnmappedRefusalSwitch?.(rawRefusedId, nextParsed);
