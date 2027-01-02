@@ -658,4 +658,34 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
   XCTAssertEqual([finished[1][1] doubleValue], 0.0);
   [capture stop];
 }
+
+- (void)testEndDroppedPlaybackAfterTearDownFinishesPartialOrNewReplyWithOwnHeardPosition {
+  for (NSString *droppedId in @[@"reply-a", @"reply-b"]) {
+    NSError *error = nil;
+    XdtAudioCapture *capture = [XdtAudioCapture new];
+    AVAudioEngine *engine = [capture prepareOfflinePlaybackAtRate:24000 error:&error];
+    XCTAssertNotNil(engine);
+    NSMutableArray *finished = [NSMutableArray new];
+    capture.onPlaybackFinished = ^(NSString *itemId, double playedMs) { [finished addObject:@[itemId, @(playedMs)]]; };
+
+    [self enqueueReply:@"reply-a" ms:1000 done:NO into:capture];
+    [self renderEngine:engine ms:350];
+    [capture drain];
+    [capture tearDownEngine];
+    [capture endDroppedPlayback:droppedId];
+    XCTAssertTrue([self start:capture onEngine:[self fakeEngineAtRate:48000]]);
+    [capture finishInterruptedPlayback];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+
+    XCTAssertEqual(finished.count, 1u);
+    XCTAssertEqualObjects(finished[0][0], droppedId);
+    if ([droppedId isEqualToString:@"reply-a"]) {
+      XCTAssertEqualWithAccuracy([finished[0][1] doubleValue], 350.0, 25.0);
+    } else {
+      XCTAssertEqual([finished[0][1] doubleValue], 0.0);
+    }
+    XCTAssertFalse(capture.hasUnfinishedPlayback);
+    [capture stop];
+  }
+}
 @end

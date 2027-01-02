@@ -813,6 +813,10 @@ public class XdtMobileRealtimeAudioModule: Module {
   }
 
   private func enqueuePlaybackLocked(_ itemId: String, pcm16: Data, sampleRate: Double, done: Bool) -> Bool {
+    if interruptedVoiceCall {
+      if done { capture.endDroppedPlayback(itemId) }
+      return true
+    }
     guard isCapturing else { return false }
     var result = capture.enqueuePlaybackItemId(itemId, pcm16: pcm16, sampleRate: sampleRate, done: done)
     if result == .engineStopped || result == .interrupted {

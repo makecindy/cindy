@@ -433,8 +433,16 @@ static NSError *UnsupportedInputFormatError(void) {
 }
 
 - (void)endDroppedPlayback:(NSString *)itemId {
+  if (itemId.length == 0) return;
+  BOOL found = NO;
   for (XdtPlayback *playback in _playbacks) {
     if (playback.settled || ![playback.itemId isEqualToString:itemId]) continue;
+    playback.done = YES;
+    [playback interrupt];
+    found = YES;
+  }
+  if (!found) {
+    XdtPlayback *playback = [self playbackForItemId:itemId];
     playback.done = YES;
     [playback interrupt];
   }

@@ -146,7 +146,7 @@ final class XdtAudioCapture {
     guard unfinished.remove(id) != nil else { return }
     onPlaybackFinished?(id, 0)
   }
-  func endDroppedPlayback(_ id: String) { if unfinished.contains(id) { done.insert(id); dropped.insert(id) } }
+  func endDroppedPlayback(_ id: String) { guard !id.isEmpty else { return }; unfinished.insert(id); done.insert(id); dropped.insert(id) }
   func finishInterruptedPlayback() { for id in dropped { finish(id) } }
   func drain() -> [Any] { if !dropped.isEmpty { drainedWhileDropped = true }; deliverIfDue(); defer { chunks.removeAll() }; return chunks }
   func enqueuePlaybackItemId(_ id: String, pcm16: Data, sampleRate: Double, done isLast: Bool) -> XdtPlaybackEnqueueResult {
@@ -402,6 +402,37 @@ scenario("a system interruption before the first recovered frame keeps a dropped
     let expected = cancel == "none" ? 1 : 0
     check(call.finished == expected, "cancel \(cancel): expected \(expected) finish(es), got \(call.finished)")
     check(call.errors.isEmpty, "cancel \(cancel): errors \(call.errors)")
+    call.stop()
+  }
+}
+scenario("a reply whose final chunk arrives during a system interruption finishes once after resume") {
+  for mode in ["partial", "newReply", "cancelled"] {
+    let call = Call(); wait(0.05)
+    if mode != "newReply" { check(call.play("reply", done: false), "mode \(mode): initial chunk refused") }
+    NotificationCenter.default.post(
+      name: AVAudioSession.interruptionNotification,
+      object: call.session,
+      userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+    )
+    wait(0.05)
+    check(call.play("reply", done: true), "mode \(mode): done chunk during interruption refused")
+    check(call.finished == 0, "mode \(mode): finished \(call.finished) during interruption")
+    if mode == "cancelled" { call.stopPlayback() }
+    XdtAudioCapture.firstFrameDelay = 0.08
+    NotificationCenter.default.post(
+      name: AVAudioSession.interruptionNotification,
+      object: call.session,
+      userInfo: [
+        AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+        AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+      ]
+    )
+    wait(0.03)
+    check(call.finished == 0, "mode \(mode): finished \(call.finished) before resumed first frame")
+    wait(0.12)
+    let expected = mode == "cancelled" ? 0 : 1
+    check(call.finished == expected, "mode \(mode): expected \(expected) finish(es), got \(call.finished)")
+    check(call.errors.isEmpty, "mode \(mode): errors \(call.errors)")
     call.stop()
   }
 }
