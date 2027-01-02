@@ -42,6 +42,33 @@ const gatewayBody = JSON.stringify({ message: JSON.stringify({ error: {
 
 it.each([
   [`400: ${gatewayBody}`, stay('invalid-request')],
+  [`400 ${gatewayBody}`, stay('invalid-request')],
+  ['400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","code":null,"message":"The model deepseek does not exist"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","message":"model_not_found"}}', stay('invalid-request')],
+  ['400 {"error":{"type":"invalid_request_error","status":500,"message":"Internal Server Error"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","status":500,"message":"Upstream request failed"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","httpStatusCode":403,"message":"Forbidden"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","status":403,"message":"Forbidden"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","httpStatusCode":404,"message":"Not found"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","httpStatusCode":410,"message":"Gone"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","message":"Upstream API error (403): Forbidden"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","message":"HTTP 500: Request failed"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","message":"Request failed with status code 500"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","message":"max_tokens must be <= 500"}}', stay('invalid-request')],
+  ['400 {"error":{"type":"invalid_request_error","message":"Validation error: 500 is outside the allowed range"}}', stay('invalid-request')],
+  ['400 {"error":{"type":"invalid_request_error","message":"status must be <= 500"}}', stay('invalid-request')],
+  ['400 {"error":{"type":"invalid_request_error","param":"server_error","message":"Invalid field"}}', stay('invalid-request')],
+  ['400 {"error":{"type":"invalid_request_error","code":"invalid_api_key","message":"Account unavailable"}}', switchTo('auth')],
+  ['400 {"error":{"type":"invalid_request_error","code":"overloaded_error","message":"Account unavailable"}}', switchTo('overload')],
+  ['400 {"type":"invalid_request_error","code":"authentication_error","message":"Account unavailable"}', switchTo('auth')],
+  ['400 {"type":"invalid_request_error","code":"rate_limit_error","message":"Account unavailable"}', switchTo('usage-limit')],
+  ['400 {"type":"invalid_request_error","param":"invalid_api_key","message":"Invalid field"}', stay('invalid-request')],
+  ['400 {"error":{"type":"content_policy_violation","code":"overloaded_error","message":"Blocked"}}', stay('policy')],
+  ['400 ' + JSON.stringify({ error: { type: 'invalid_request_error', message: JSON.stringify({
+    error: { code: 'overloaded_error', message: 'Account unavailable' },
+  }) } }), switchTo('overload')],
+  ['400 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Account unavailable"}}', switchTo('usage-limit')],
   ['400: {"message":"Too many images","type":"invalid_request_error"}', stay('invalid-request')],
   [`HTTP 401: ${gatewayBody}`, switchTo('auth')],
   [`401 ${JSON.stringify({ error: {
@@ -129,6 +156,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
   });
 
   it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
+    ['unavailable model', { errorStatus: 400, reason: 'model_unavailable' }, switchTo('failed')],
     ['ACP quota', { reason: 'acp-usage-limit' }, switchTo('usage-limit')],
     ['ACP login', { reason: 'acp-auth-required' }, switchTo('auth')],
     ['ACP overload', { reason: 'acp-overloaded' }, switchTo('overload')],
@@ -261,6 +289,8 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
     ['invalid request', { sdkError: 'invalid_request', message: 'messages: field required' }, 'invalid-request'],
     ['HTTP 400', { errorStatus: 400, message: 'bad request' }, 'invalid-request'],
     ['HTTP 413', { errorStatus: 413, message: 'too large' }, 'invalid-request'],
+    ['HTTP 422 with a conflicting reason', { errorStatus: 422, reason: 'model_unavailable' }, 'invalid-request'],
+    ['explicit invalid request', { errorStatus: 400, reason: 'model_unavailable', sdkError: 'invalid_request' }, 'invalid-request'],
     ['Codex bad request', { codexErrorInfo: 'badRequest', message: 'x' }, 'invalid-request'],
     ['content policy', { codexErrorInfo: 'cyberPolicy', message: 'x' }, 'policy'],
     ['Codex misalignment policy', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Policy violation' }, 'policy'],

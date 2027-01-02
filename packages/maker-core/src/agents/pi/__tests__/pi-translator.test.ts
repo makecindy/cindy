@@ -791,6 +791,297 @@ describe('pi translator', () => {
     ]);
   });
 
+  it.each([
+    ['HTTP 400: Invalid temperature: 503 is outside the allowed range', 400],
+    ['429: {"error":{"status":404,"message":"Request rejected"}}', 429],
+    ['400: ' + JSON.stringify({ detail: JSON.stringify({ type: 'invalid_request_error', status: 503, message: 'Upstream request failed' }) }), undefined],
+    ['400: ' + JSON.stringify({ error: { error: { type: 'invalid_request_error', status: 529, message: 'Upstream request failed' } } }), 529],
+  ] as const)('preserves reported status precedence and suppressed 400 decisions when Pi exhausts retries: %s', (errorMessage, status) => {
+    for (const withFinalError of [false, true]) {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: {
+        role: 'assistant', content: [], stopReason: 'error', errorMessage,
+      } }), queue, ctx);
+      translatePiEvent(ev({ type: 'auto_retry_end', success: false, ...(withFinalError ? { finalError: errorMessage } : {}) }), queue, ctx);
+      const data = events.find(event => event.type === 'error')?.data;
+      expect(data).toMatchObject({ isTerminal: true, sdkError: errorMessage });
+      expect((data as { errorStatus?: number }).errorStatus).toBe(status);
+      expect(data).not.toHaveProperty('suppressReported400');
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  const missingModel = { error: { code: 'model_not_found', message: 'Unknown model' } };
+  const wrappedModel = JSON.stringify(missingModel);
+  it.each([
+    [{ error: { type: 'invalid_request_error', code: 'model_not_found', message: 'Unknown model' } }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', code: 'model_not_found', message: 'Unknown model' }, 'model_unavailable'],
+    [{ error: { type: 'model_not_found', message: 'Unknown model' } }, 'model_unavailable'],
+    [{ message: JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found' } }) }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', error: wrappedModel }, 'model_unavailable'],
+    [{ error: { type: 'invalid_request_error', error: JSON.stringify(missingModel.error) } }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', message: 'Bad request', error: wrappedModel }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', error: 'model_not_found' }, undefined],
+    [{ error: { type: 'invalid_request_error', message: 'model_not_found' } }, undefined],
+    [{ error: { type: 'invalid_request_error', message: 'Bad request', detail: wrappedModel } }, undefined],
+    [{ type: 'invalid_request_error', message: JSON.stringify({ message: 'model_not_found' }) }, undefined],
+    [{ type: 'invalid_request_error', message: JSON.stringify({ detail: JSON.stringify({ message: wrappedModel }) }) }, undefined],
+    [{ type: 'invalid_request_error', code: 'route_not_found', message: JSON.stringify({ type: 'model_not_found' }) }, undefined],
+    [{ error: { type: 'invalid_request_error', message: JSON.stringify({ ...missingModel.error, type: 'content_policy_violation' }) } }, 'provider-safety-refusal'],
+    [{ type: 'invalid_request_error', error: { code: 'route_not_found', type: 'model_not_found' } }, undefined],
+    [{ error: { code: 'model_not_found', type: 'content_policy_violation', message: 'Blocked' } }, 'provider-safety-refusal'],
+    [{ error: { code: 'model_not_found', type: 'context_length_exceeded', message: 'Too many input tokens' } }, 'context-overflow'],
+  ] as const)('classifies structured Pi 400 errors before shortening the message: %j', (body, reason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const sdkError = '400 ' + JSON.stringify(body);
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error', errorMessage: sdkError,
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({ errorStatus: 400, isTerminal: true, sdkError });
+    expect((errors[0]?.data as { reason?: string }).reason).toBe(reason);
+    disposePiTranslateContext(ctx);
+  });
+
+  it.each([
+    { error: { type: 'invalid_request_error', ...missingModel.error } },
+    { error: { type: 'invalid_request_error', message: wrappedModel } },
+    { message: JSON.stringify({ detail: wrappedModel }) },
+    { error: { detail: JSON.stringify(missingModel.error) } },
+    { error: missingModel },
+    { type: 'invalid_request_error', error: wrappedModel },
+    { error: { type: 'invalid_request_error', error: JSON.stringify(missingModel.error) } },
+  ])('retains the same model fallback and detail after Pi exhausts retries: %j', body => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const finalError = '400 ' + JSON.stringify(body);
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'auto_retry_end', success: false, finalError }), queue, ctx);
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      errorStatus: 400, isTerminal: true, sdkError: finalError, message: '400: Unknown model', reason: 'model_unavailable',
+    });
+    disposePiTranslateContext(ctx);
+  });
+
+  it.each(['agent_settled', 'auto_retry_end'] as const)(
+    'preserves model_unavailable when an inferred 404 is shortened and keeps unshortened details for 529 on %s',
+    terminal => {
+      const rejected404 = '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Request rejected (404)"}}';
+      const rejected529 = '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Request rejected (529)"}}';
+      for (const [rawError, expected] of [
+        [rejected404, { errorStatus: 404, reason: 'model_unavailable', message: '400: Request rejected (404)', sdkError: rejected404 }],
+        [rejected529, { errorStatus: 529, message: rejected529, sdkError: rejected529 }],
+      ] as const) {
+        const ctx = createPiTranslateContext(noopLogger);
+        const { queue, events } = makeQueue();
+        translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+        if (terminal === 'agent_settled') {
+          translatePiEvent(ev({ type: 'message_end', message: {
+            role: 'assistant', content: [], stopReason: 'error', errorMessage: rawError,
+          } }), queue, ctx);
+          translatePiEvent(ev({ type: terminal }), queue, ctx);
+        } else {
+          translatePiEvent(ev({ type: terminal, success: false, finalError: rawError }), queue, ctx);
+        }
+        const data = events.find(event => event.type === 'error')?.data;
+        expect(data).toMatchObject({ isTerminal: true, ...expected });
+        if (!('reason' in expected)) expect(data).not.toHaveProperty('reason');
+        disposePiTranslateContext(ctx);
+      }
+    },
+  );
+
+  it.each([
+    ...['insufficient_quota', 'billing_error', 'rate_limit_error', 'unknown_provider_error'].map(type =>
+      ({ type, code: type, message: 'Account unavailable' })),
+    { type: 'invalid_request_error', code: 'invalid_authentication_error', message: 'Account unavailable' },
+    { type: 'invalid_request_error', message: 'The API Key appears to be invalid or may have expired.' },
+    ...['insufficient_quota', 'rate_limit_exceeded', 'billing_error', 'credit_balance_exhausted'].map(code => ({
+      type: 'invalid_request_error', message: JSON.stringify({ error: { code, message: 'Account unavailable' } }),
+    })),
+    { type: 'invalid_request_error', status: 500, message: 'Internal Server Error' },
+    { type: 'invalid_request_error', statusCode: '500', message: 'Upstream request failed' },
+    { type: 'invalid_request_error', code: 500, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', statusText: 'Internal Server Error', message: 'Upstream request failed' },
+    { type: 'invalid_request_error', message: 'HTTP 500: Request failed' },
+    { type: 'invalid_request_error', message: 'Request failed with status code 500' },
+    { type: 'invalid_request_error', message: 'Upstream API error (500): Request failed' },
+    { type: 'invalid_request_error', message: 'HTTP/1.1 500' },
+    { type: 'invalid_request_error', message: '500 status code (no body)' },
+    { type: 'invalid_request_error', message: '500: Request failed' },
+    { type: 'invalid_request_error', message: 'HTTP 408: Request failed' },
+    { type: 'invalid_request_error', cause: { message: 'Request failed with status code 500' }, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', status: 503, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', statusCode: 502, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', httpStatusCode: 529, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', httpStatusCode: 408, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', httpStatusCode: 403, message: 'Forbidden' },
+    { type: 'invalid_request_error', httpCode: 403, message: 'Forbidden' },
+    { type: 'invalid_request_error', httpStatusCode: 404, message: 'Not found' },
+    { type: 'invalid_request_error', httpStatusCode: 410, message: 'Gone' },
+    { type: 'invalid_request_error', message: 'Upstream API error (403): Forbidden' },
+    { type: 'invalid_request_error', message: '403: Forbidden' },
+    { type: 'invalid_request_error', code: null, message: 'The model deepseek does not exist' },
+    { type: 'invalid_request_error', message: 'Model gpt-5 not found' },
+    { type: 'invalid_request_error', message: 'The requested model is unavailable' },
+    { type: 'invalid_request_error', message: 'Could not start the pi process' },
+    { type: 'invalid_request_error', message: 'No subscription account is available' },
+    { type: 'invalid_request_error', message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account unavailable' },
+    { type: 'invalid_request_error', name: 'ConnectTimeoutError', message: 'Connection timeout' },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { name: 'ConnectTimeoutError', message: 'Connection timeout' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { name: 'AggregateError', message: 'All attempts failed' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { errno: 'ECONNREFUSED' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { stack: 'Error: read ECONNRESET' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { cause: { stack: 'Error: connect ETIMEDOUT\n    at TCPConnectWrap' } } },
+    { type: 'invalid_request_error', message: 'Provider request failed', details: [{ stderr: 'socket hang up' }] },
+    { type: 'invalid_request_error', message: 'Provider request failed', errors: [{ name: 'ConnectTimeoutError', message: 'Connection timeout' }] },
+    {
+      type: 'invalid_request_error',
+      message: JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          message: JSON.stringify({ error: { code: 'ECONNRESET' } }),
+        },
+      }),
+    },
+    {
+      type: 'invalid_request_error',
+      message: JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          message: JSON.stringify({ error: { cause: { stack: 'Error: read ECONNRESET' } } }),
+        },
+      }),
+    },
+    {
+      type: 'invalid_request_error',
+      message: 'Provider request failed',
+      errors: [
+        ...Array.from({ length: 16 }, (_, index) => ({ detail: `item-${index}` })),
+        { code: 'ECONNRESET' },
+      ],
+    },
+    {
+      type: 'invalid_request_error',
+      message: 'Provider request failed',
+      cause: Array.from({ length: 12 }).reduce<Record<string, unknown>>(
+        nested => ({ cause: nested }),
+        { code: 'ECONNRESET' },
+      ),
+    },
+    {
+      type: 'invalid_request_error',
+      message: 'Provider request failed',
+      ...Object.fromEntries(Array.from({ length: 130 }, (_, index) => [`field_${index}`, `value-${index}`])),
+      finalCause: 'ECONNRESET',
+    },
+  ])(
+    'keeps non-request Pi 400 responses intact for recovery: %j', error => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const sdkError = '400 ' + JSON.stringify({ error });
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: {
+        role: 'assistant', content: [], stopReason: 'error', errorMessage: sdkError,
+      } }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const data = events.find(event => event.type === 'error')?.data;
+      expect(data).toMatchObject({ message: sdkError, sdkError, isTerminal: true });
+      expect(data).not.toHaveProperty('errorStatus');
+      disposePiTranslateContext(ctx);
+    },
+  );
+
+  it('keeps a long non-JSON 400 body on the fallback path', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const rawError = '400 ' + ' '.repeat(64_000) + 'Bad Request';
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: rawError } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({ message: rawError });
+  });
+  it('extracts the readable provider detail from a whitespace-delimited 400 envelope', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [],
+        stopReason: 'error',
+        errorMessage: '400 {"error":{"type":"invalid_request_error","message":"image input exceeds the request body limit"}}',
+        usage: { input: 0, output: 0 },
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.filter((event) => event.type === 'error')).toEqual([
+      expect.objectContaining({
+        source: 'pi',
+        data: expect.objectContaining({
+          errorStatus: 400,
+          message: '400: image input exceeds the request body limit',
+          sdkError: '400 {"error":{"type":"invalid_request_error","message":"image input exceeds the request body limit"}}',
+        }),
+      }),
+    ]);
+  });
+
+  describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi 400 summary on %s', terminal => {
+    const verification = 'The encrypted content could not be verified.';
+    const invalidEncrypted = { type: 'invalid_request_error', code: 'invalid_encrypted_content', message: verification };
+    it.each([
+      [{ error: invalidEncrypted }, undefined],
+      [{ message: JSON.stringify({ error: invalidEncrypted }) }, undefined],
+      [{ type: 'invalid_request_error', message: 'Request failed', detail: 'thread not found' }, undefined],
+      [{ error: { type: 'invalid_request_error', code: 'new_provider_error', message: 'Request failed' } }, undefined],
+      [{ type: 'invalid_request_error', error: { type: 'new_provider_error', message: 'Request failed' } }, undefined],
+      [{ type: 'invalid_request_error', message: 'Request failed', error: { detail: JSON.stringify({ error: invalidEncrypted }) } }, undefined],
+      [{ error: { type: 'invalid_request_error', message: verification, error_code: 'invalid_encrypted_content' } }, undefined],
+      [{ error: { type: 'invalid_request_error', message: 'Model vision-small does not support tools.' } }, undefined],
+      [{ type: 'invalid_request_error', message: 'local/vision-lite:v3 does not support tools' }, undefined],
+      [{ error: { type: 'invalid_request_error', message: JSON.stringify({ error: { message: 'Model vision-small does not support tools.' } }) } }, undefined],
+      [{ error: { type: 'invalid_request_error', message: '400: {"message":"vision-lite does not support tools"}' } }, undefined],
+      [{ error: { type: 'invalid_request_error', message: 'vision-lite does not support tools with streaming' } }, '400: vision-lite does not support tools with streaming'],
+      [{ error: { type: 'invalid_request_error', code: null, param: 'input', message: 'Invalid input' }, request_id: 'req_fixture' }, '400: Invalid input'],
+      [{ type: 'invalid_request_error', message: 'Invalid input', detail: 'Invalid input' }, '400: Invalid input'],
+      [{ error: { type: 'invalid_request_error', message: JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid input' } }) } }, '400: Invalid input'],
+      [{ error: { type: 'invalid_request_error', message: 'Validation error: 500 is outside the allowed range' } }, '400: Validation error: 500 is outside the allowed range'],
+      [{ error: { type: 'invalid_request_error', message: 'status must be <= 500' } }, '400: status must be <= 500'],
+      [{ error: { type: 'invalid_request_error', message: 'HTTP status 5000 is invalid' } }, '400: HTTP status 5000 is invalid'],
+      [{ error: { type: 'invalid_request_error', message: 'Request failed with status code 400' } }, '400: Request failed with status code 400'],
+    ] as const)('only shortens envelopes without additional diagnostic signals: %j', (body, summary) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const rawError = '400 ' + JSON.stringify(body);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      if (terminal === 'agent_settled') {
+        translatePiEvent(ev({ type: 'message_end', message: {
+          role: 'assistant', content: [], stopReason: 'error', errorMessage: rawError,
+        } }), queue, ctx);
+        translatePiEvent(ev({ type: terminal }), queue, ctx);
+      } else {
+        translatePiEvent(ev({ type: terminal, success: false, finalError: rawError }), queue, ctx);
+      }
+      expect(events.filter(event => event.type === 'error')).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({
+          errorStatus: 400, isTerminal: true, message: summary ?? rawError, sdkError: rawError,
+        }) }),
+      ]);
+      disposePiTranslateContext(ctx);
+    });
+  });
+
   it.each([131064, 1000, undefined])('preserves normalized Pi reasoning usage (%s) without double counting', (reasoning) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1999,6 +2290,25 @@ describe('pi translator', () => {
     });
   });
 
+  it('updates Pi context from structured llama.cpp fields preserved in sdkError', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 40960;
+    ctx.contextTokens = 33375;
+    const { queue, events } = makeQueue();
+    const rejection = JSON.stringify({
+      error: { type: 'exceed_context_size_error', n_prompt_tokens: 47011, n_ctx: 40960, message: 'input rejected' },
+    });
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 ' + rejection,
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.filter(e => e.type === 'status').at(-1)?.data)
+      .toMatchObject({ contextTokens: 47011, contextWindow: 40960 });
+    expect(ctx.turnInput).toBe(0);
+  });
   it('updates the current Pi context from a llama.cpp rejection without adding billed usage', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.contextWindow = 40960;

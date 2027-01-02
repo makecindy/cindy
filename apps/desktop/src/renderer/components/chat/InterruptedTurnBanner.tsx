@@ -80,6 +80,7 @@ export function ErrorTailErrorBanner({
   modelGroupSwitch,
   providerGroupSwitch,
   errorText,
+  sdkError,
   savedInterruptedReply,
   failedInputHasAttachments,
   onContinue,
@@ -118,6 +119,7 @@ export function ErrorTailErrorBanner({
   style,
 }: {
   errorText: string;
+  sdkError?: string | null;
   failureId?: string;
   pendingModelSwitch?: PendingModelSwitch | null;
   onReselectFailedModel?: () => void;
@@ -191,6 +193,7 @@ export function ErrorTailErrorBanner({
       modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
+      sdkError={sdkError}
       failureId={failureId}
       pendingModelSwitch={pendingModelSwitch}
       savedInterruptedReply={savedInterruptedReply}

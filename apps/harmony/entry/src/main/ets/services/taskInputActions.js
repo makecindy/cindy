@@ -1,7 +1,8 @@
 import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, queueMoveTargetIndex, queueMoveAnchor, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
   insertSlashCommand, insertAtResource, composerSlashInvocationName, filterMobileDesktopCommands, parseMobileDesktopCommand,
   buildLearnStartRequest, parseGoalCommand, prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer, composerDocumentFromSerializedMessage, composerDocumentProjectedText,
-  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange, dbToMakerAgentKind } from './protocol.generated';
+  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange,
+  matchMobileTerminalError, readProviderErrorDetails, dbToMakerAgentKind } from './protocol.generated';
 import { messageMedia } from './media';
 import { feedbackError } from './interfaceFeedback';
 
@@ -20,7 +21,27 @@ export function buildTaskError(projection) {
   const waitingForComputer = projection.networkRecoveryWait?.reason === 'remote-device';
   const until = projection.usageLimitWait?.resumeAt;
   const resumeAt = Number.isFinite(until) && until > 0 && Number.isFinite(new Date(until).getTime()) ? until : 0;
-  return { rawError, ...(resumeAt ? { resumeAt } : {}), ...(reason ? { reason } : {}), ...(waitingForComputer ? { waitingForComputer } : {}), retryable, hasRetryText };
+  const { errorPersistId, errorInstanceId } = projection;
+  const binding = errorPersistId || errorInstanceId || rawError.startsWith('400: ')
+    ? { error: rawError, errorPersistId, errorInstanceId } : undefined;
+  return { rawError, ...(resumeAt ? { resumeAt } : {}), ...(reason ? { reason } : {}), ...(waitingForComputer ? { waitingForComputer } : {}),
+    retryable, hasRetryText, ...(binding ? { binding } : {}) };
+}
+export function nextLiveTaskError(previous, payload) {
+  const { type, data } = payload.event;
+  if (type === 'done') return data?.status === 'failed' ? previous : undefined;
+  const errorDetails = readProviderErrorDetails(data?.sdkError);
+  if (!errorDetails || typeof data.message !== 'string' || !(payload.persistId || data.errorInstanceId)) return undefined;
+  return { message: data.message.trim(), errorInstanceId: data.errorInstanceId, clientId: payload.persistId, errorDetails };
+}
+export function resolveTaskErrorDetails(taskError, terminal, messages) {
+  const binding = taskError?.binding;
+  if (!binding) return taskError;
+  const live = matchMobileTerminalError(binding, terminal);
+  const saved = !live && binding.errorPersistId
+    ? messages.find(row => row.role === 'error' && row.clientId === binding.errorPersistId) : undefined;
+  const rawError = live?.errorDetails ?? readProviderErrorDetails(saved?.rawError) ?? binding.error;
+  return rawError === taskError.rawError ? taskError : { ...taskError, rawError };
 }
 function queueView(ws,projection,items = projection.pendingQueue) {
   ws.queueEpoch = (ws.queueEpoch || 0) + 1;

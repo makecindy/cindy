@@ -5,8 +5,15 @@ import { findLinkifyMatches } from './userMessageLinkify';
 import { providerErrorExplanation } from '@/utils/streamInterruptError';
 import { isQuotaExhaustedErrorMessage, providerLimitFromMessage } from '@/utils/quotaError';
 
-export function renderProviderErrorExplanation(error: string, summary: string, t: TFunction) {
-  const message = providerErrorExplanation(error);
+export function providerErrorDiagnostics(error: string, sdkError?: string): string {
+  const detail = sdkError?.trim();
+  if (!detail || detail === error.trim()) return error;
+  return `${error}\n${detail}`;
+}
+
+export function renderProviderErrorExplanation(error: string, summary: string, t: TFunction, sdkError?: string) {
+  const message = providerErrorExplanation(sdkError ?? error)
+    ?? (sdkError === undefined ? null : providerErrorExplanation(error));
   if (!message) return null;
   if (isQuotaExhaustedErrorMessage(message) && providerLimitFromMessage(error) === 'RATE_LIMITED') return null;
   const text = redactSensitiveText(message).replace(/(https?:\/\/)[^/\s?#]+@/gi, '$1[REDACTED]@');

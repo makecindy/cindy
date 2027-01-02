@@ -10624,6 +10624,144 @@ test('task list folds repeated automation runs before project collapse while inb
   assert.ok(inbox.every(section => section.rows.every(r => !r.automationGroup)));
 });
 
+test('Pi error details survive failed completion in either order until the failure is replaced or cleared', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pi-failed-done');
+  const message = '400: image rejected';
+  const sdkError = '400 {"error":{"message":"image rejected","code":"image_limit","param":"images"},"request_id":"req_failed"}';
+  for (const completion of ['pi/agent_settled', 'pi/auto_retry_end']) {
+    let view;
+    const ws = new Workspace(next => { view = next; });
+    ws.state.task = 'pi-task';
+    ws.scheduleHistory = () => {};
+    const emit = (type, data) => ws.push('maker:event', { sessionId: 'pi-task', event: { type, source: 'pi', data } });
+    const project = error => ws.push('maker:input:projection', { error, errorInstanceId: 'current' });
+    const fail = () => emit('error', { isTerminal: true, message, sdkError, errorInstanceId: 'current' });
+    const done = status => emit('done', { type: completion, status });
+    const stopped = () => emit('status', { status: 'Done', isRunning: false });
+    fail();
+    if (completion === 'pi/auto_retry_end') stopped();
+    done('failed');
+    if (completion === 'pi/agent_settled') stopped();
+    project(message);
+    assert.equal(view.taskError.rawError, sdkError, completion);
+    done('failed');
+    project(message);
+    assert.equal(view.taskError.rawError, sdkError);
+    emit('error', { isTerminal: true, message, errorInstanceId: 'next' });
+    done('failed');
+    assert.equal(view.taskError.rawError, message);
+    fail();
+    project(null);
+    done('failed');
+    project(message);
+    assert.equal(view.taskError.rawError, message);
+    fail();
+    emit('status', { isRunning: true });
+    done('failed');
+    project(message);
+    assert.equal(view.taskError.rawError, message);
+    for (const status of ['completed', 'cancelled']) {
+      fail();
+      assert.equal(view.taskError.rawError, sdkError);
+      done(status);
+      assert.equal(view.taskError.rawError, message);
+    }
+  }
+});
+
+test('Pi error cards retain only the matching redacted request across live and restored tasks', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pi-error-details');
+  const task = 'pi-task';
+  const message = '400: image rejected';
+  const sdkError = '400 ' + JSON.stringify({ error: { message, code: 'image_limit', param: 'images' }, request_id: 'req_current', token: 'test-value' });
+  const projection = { error: message, errorInstanceId: 'current', errorPersistId: 'row', errorRetryText: 'retry' };
+  const rows = taskPage([{ id: 'row-id', clientId: 'row', sessionId: task, role: 'error',
+    content: JSON.stringify({ message, sdkError }), createdAt: '2026-12-08T10:00:00.000Z' }], task);
+  assert.equal(rows[0].title, message);
+  assert.match(rows[0].rawError, /req_current/);
+  assert.match(rows[0].rawError, /image_limit/);
+  assert.match(rows[0].rawError, /images/);
+  assert.doesNotMatch(rows[0].rawError, /test-value/);
+  let view;
+  const ws = new Workspace(next => { view = next; });
+  ws.state.task = task;
+  ws.scheduleHistory = () => {};
+  const project = value => ws.push('maker:input:projection', value);
+  const fail = () => ws.push('maker:event', { sessionId: task, event: { type: 'error', data: { message, sdkError, errorInstanceId: 'current' } } });
+  project(projection);
+  assert.equal(view.taskError.rawError, message);
+  ws.show({ messages: rows });
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  project({ ...projection, errorPersistId: 'other' });
+  assert.equal(view.taskError.rawError, message);
+  project(projection);
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  ws.show({ messages: [] });
+  project({ error: null });
+  const live = { error: message, errorInstanceId: 'current' };
+  fail();
+  project(live);
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  project({ ...live, errorInstanceId: 'next' });
+  assert.equal(view.taskError.rawError, message);
+  project({ error: null });
+  assert.equal(view.taskError, undefined);
+  project(live);
+  assert.equal(view.taskError.rawError, message);
+  fail();
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  assert.equal(view.taskError.retryable, true);
+  ws.show({ linked: false });
+  assert.equal(view.taskError.rawError, message);
+  ws.show({ linked: true });
+  ws.push('maker:event', { sessionId: task, persistId: 'row', event: { type: 'error', data: { message, sdkError } } });
+  project({ error: message });
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  ws.show({ running: true });
+  assert.equal(view.taskError.rawError, message);
+  fail();
+  project(live);
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  ws.show({ task: 'new-task', messages: [] });
+  assert.equal(view.taskError, undefined);
+  project(live);
+  assert.equal(view.taskError.rawError, message);
+});
+
+test('hydrated Pi error details stay hidden during Retry, restore full envelope on Retry failure, and keep Stop active while hydrating', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const { taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pi-error-stop');
+  const message = '400: image rejected';
+  const sdkError = '400 {"error":{"message":"image rejected","code":"image_limit","param":"images"},"request_id":"req_retry"}';
+  const failure = { pendingQueue: [], queuePaused: false, error: message, errorInstanceId: 'current', errorPersistId: 'row', errorRetryText: 'again' };
+  ws.push('maker:event', { sessionId: 't', event: { type: 'error', data: { message, sdkError, errorInstanceId: 'current' } } });
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  assert.deepEqual([ws.state.taskError?.rawError, ws.state.stoppable], [sdkError, false]);
+  const lost = hold('maker:input:retry-last-error');
+  const failed = ws.retryTaskError();
+  assert.deepEqual([ws.state.taskError?.rawError, ws.state.stoppable], [undefined, true]);
+  await lost.entered;
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  assert.deepEqual([ws.state.taskError?.rawError, ws.state.stoppable], [undefined, true]);
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed);
+  assert.deepEqual([ws.state.taskError?.rawError, ws.state.stoppable], [sdkError, false]);
+  ws.show({ taskError: undefined });
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  assert.equal(ws.state.taskError?.rawError, message);
+  ws.taskStop.start();
+  ws.show({});
+  assert.equal(ws.state.stoppable, true);
+  const rows = taskPage([{ id: 'row-id', clientId: 'row', sessionId: 't', role: 'error',
+    content: JSON.stringify({ message, sdkError }), createdAt: '2026-12-08T10:00:00.000Z' }], 't');
+  ws.show({ messages: rows });
+  assert.deepEqual([ws.state.taskError?.rawError, ws.state.stoppable], [sdkError, true]);
+});
+
 test('task detail explains Codex compaction stops in live and historical errors before retry', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

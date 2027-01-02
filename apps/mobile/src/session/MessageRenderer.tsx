@@ -6777,6 +6777,7 @@ function MessageBubble({
             }) ?? displayBubbleBody
           : displayBubbleBody)}>
           {!pluginLoginMessage && item.message.rawError ? (() => {
+            const details = item.message.errorDetails ?? item.message.rawError;
             const explain = resolveMobileErrorExplain(
               {
                 message: item.message.rawError,
@@ -6788,7 +6789,7 @@ function MessageBubble({
             return (
               <AgentErrorDetails
                 key={item.message.key}
-                message={item.message.rawError}
+                message={details}
                 actions={showErrorRetry ? (
                   <ErrorNoticeAction
                     primary
@@ -6801,7 +6802,7 @@ function MessageBubble({
                 ) : undefined}
                 explainButton={explain ? <NoticeExplainButton content={explain} /> : undefined}
                 onDiagnose={actions.onDiagnoseError ? () => actions.onDiagnoseError!({
-                  message: displayBubbleBody, details: item.message.rawError!,
+                  message: displayBubbleBody, details,
                 }) : undefined}
               />
             );

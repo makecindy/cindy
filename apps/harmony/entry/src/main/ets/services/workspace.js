@@ -11,7 +11,7 @@ import { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceList
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult, RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
 import { TaskAnswerCards } from './richCards';
-import { queueProjection } from './taskInputActions';
+import { nextLiveTaskError, queueProjection, resolveTaskErrorDetails } from './taskInputActions';
 import { TaskActions } from './taskActions';
 import { TaskStop, stopFailure } from './taskStop';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
@@ -189,17 +189,31 @@ export class Workspace {
       this.timeline?.view.setNetworkAvailable(true);
     }
     const wasRunning = this.state.running;
-    if (patch.linked === false || ('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) {
+    const taskChanged = ('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device);
+    if (taskChanged && !('taskError' in patch)) patch.taskError = undefined;
+    if (patch.linked === false || taskChanged) {
       this.textStream = new TaskTextStream();
       this.planStream = new TaskPlanStream();
+      this.liveTaskError = undefined;
     }
     if (patch.messages) patch.messages = this.textStream.acceptHistory(patch.messages);
     if (patch.running === false) this.textStream.finish();
+    const newTurn = patch.running === true && !wasRunning;
+    if (newTurn || ('taskError' in patch && !patch.taskError)) this.liveTaskError = undefined;
+    const terminalEvent = patch.running === false && 'terminalError' in patch;
+    if (patch.taskError || patch.messages || terminalEvent || newTurn || patch.linked === false) {
+      const error = 'taskError' in patch ? patch.taskError : this.state.taskError;
+      patch.taskError = resolveTaskErrorDetails(error, this.liveTaskError, patch.messages ?? this.state.messages);
+    }
     patch.live = this.textStream.live;
-    if (('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) this.openWork.clear();
+    if (taskChanged) this.openWork.clear();
     const previousError = this.state.taskError;
     Object.assign(this.state, patch);
-    this.taskStop.observe(patch, previousError);
+    const sameTaskError = patch.taskError && previousError
+      && (patch.taskError.binding?.error ?? patch.taskError.rawError) === (previousError.binding?.error ?? previousError.rawError)
+      && patch.taskError.binding?.errorPersistId === previousError.binding?.errorPersistId
+      && patch.taskError.binding?.errorInstanceId === previousError.binding?.errorInstanceId;
+    this.taskStop.observe(sameTaskError ? { ...patch, taskError: previousError } : patch, previousError);
     if ('devices' in patch || 'relay' in patch || 'account' in patch || 'networkUnavailable' in patch || 'connectionSignal' in patch) {
       const devices = this.directoryReady ? this.state.devices : [];
       const issueKind = this.client?.getConnectionIssue?.()?.kind || '';
@@ -1339,6 +1353,7 @@ export class Workspace {
     this.queueChanges = new Set(); this.queueSource = undefined; this.hiddenError = undefined;
     this.taskWatch = undefined;
     this.endCompanionCall().catch(()=>{});
+    this.liveTaskError = undefined;
     this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
     this.taskRow = undefined;
@@ -1910,6 +1925,7 @@ export class Workspace {
     } else if (['done','error'].includes(event.type) && !isTurnContinuationBoundaryEvent(event)) {
       this.runtimeTick++;
       const plan = this.planStream.finish(event, this.state.messages);
+      this.liveTaskError = nextLiveTaskError(this.liveTaskError, payload);
       this.show({ running: false, ...(plan ? { messages: this.state.messages } : {}),
         terminalError: event.type === 'error', activity: '', error: event.type === 'error' ? (data.message || '执行失败') : '' });
       this.scheduleHistory();
@@ -3476,8 +3492,8 @@ export class Workspace {
     else await this.reconcile(version);
   }
   async withoutTaskError(channel, failed = () => {}) {
-    const version = this.version, error = this.state.taskError;
-    this.hiddenError = error?.rawError;
+    const version = this.version, error = this.state.taskError, liveError = this.liveTaskError;
+    this.hiddenError = error?.binding?.error ?? error?.rawError;
     this.show({ taskError: undefined });
     try {
       const result = await this.invoke(channel, [this.state.task], version);
@@ -3488,6 +3504,7 @@ export class Workspace {
       if (version === this.version) {
         this.hiddenError = undefined;
         failed();
+        if (!this.state.taskError && !this.liveTaskError && liveError) this.liveTaskError = liveError;
         this.show({ taskError: this.state.taskError || error });
       }
       throw reason;

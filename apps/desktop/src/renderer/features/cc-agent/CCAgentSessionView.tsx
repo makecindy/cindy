@@ -10,7 +10,7 @@ import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
-import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
+import { getLiveErrorMessageClientId, isUndisposedErrorRowFor, type ChatMessage } from '@/lib/makerChatStore';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
 import { isReroutedSwitch } from './lib/reroutedFailedTurn';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
@@ -2019,6 +2019,7 @@ function CCAgentSessionContent({
     insertSystemCard,
     updateSystemCardData,
     error,
+    errorSdkError,
     usageLimitRecovery,
     errorSourceProviderId,
     usageLimitWait,
@@ -2937,6 +2938,15 @@ function CCAgentSessionContent({
     () => findErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
   );
+  const liveSdkError = useMemo(() => {
+    if (!error || errorIsRecoverable) return undefined;
+    if (errorSdkError) return errorSdkError;
+    if (!errorPersistId) return undefined;
+    const saved = errorTailMsg?.clientId === errorPersistId ? errorTailMsg
+      : messages.findLast(message => message.clientId === errorPersistId && message.role === 'error')
+        ?? (liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow : undefined);
+    return saved && isUndisposedErrorRowFor(saved, error, disposedErrorPersistId) ? saved.sdkError : undefined;
+  }, [error, errorIsRecoverable, errorSdkError, errorPersistId, disposedErrorPersistId, errorTailMsg, messages, liveErrorPersistedRow]);
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
   const liveRecoveryStop = error && errorPersistId
@@ -7321,6 +7331,7 @@ function CCAgentSessionContent({
                   failedInputHasAttachments={failedInputHasAttachments}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
+                  sdkError={errorTailMsg?.sdkError}
                   errorCreatedAt={errorTailMsg?.createdAt}
                   usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
@@ -7409,6 +7420,7 @@ function CCAgentSessionContent({
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 onResendAfterReroute={reroutedFailedTurn ? handleRetry : undefined}
                 error={error}
+                sdkError={liveSdkError}
                 failureId={toolFailureId}
                 pendingModelSwitch={pendingToolModel}
                 savedInterruptedReply={savedInterruptedReply}

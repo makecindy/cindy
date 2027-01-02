@@ -1,4 +1,5 @@
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { readProviderErrorDetails } from './errorDiagnosisPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { pendingSessionInterruptionKind, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
@@ -31,6 +32,7 @@ export interface SessionTailErrorBanner {
   clientId: string;
   text: string;
   rawError?: string;
+  errorDetails?: string;
   reason?: string | null;
   providerId?: string | null;
   actionRequired?: AcpActionRequiredDetails;
@@ -97,6 +99,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
       clientId: tail.clientId,
       text: localizeTurnOutcomeUnknown(tail.reason, hasFailedInputAttachments(input.messages)) ?? nonRetryableGuidance ?? agentErrorGuidance ?? localizeUnclassifiedAgentError(tail.text, input.session?.source),
       rawError: tail.text,
+      errorDetails: tail.errorDetails,
       reason: tail.reason,
       ...(tail.actionRequired ? { actionRequired: tail.actionRequired } : {}),
       ...(errorProviderId ? { providerId: errorProviderId } : {}),
@@ -113,6 +116,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
 }
 
 interface ErrorTailMessage {
+  errorDetails?: string;
   clientId: string;
   text: string;
   reason: string | null;
@@ -165,6 +169,7 @@ function findLastErrorBoundary(
       row: {
         clientId: message.clientId,
         text: rawText,
+        errorDetails: readProviderErrorDetails(content?.sdkError),
         reason: typeof content?.reason === 'string' ? content.reason : null,
         providerId:
           (typeof content?.providerId === 'string' && content.providerId.trim()) ||
