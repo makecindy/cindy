@@ -22,6 +22,7 @@ function loadChatStore(): Promise<RunningChatStore> {
 function createSummaryReader(botId: string, rootSessionId: string, owner: ReturnType<typeof getDataOwnerGeneration>, dispose: () => void, deviceId?: string) {
   const listeners = new Map<SummaryListener, string[]>();
   let topicIds = new Set<string>();
+  let snapshotTopicIds = new Set<string>();
   let runningTopics = '';
   let snapshot: SummarySnapshot | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -32,6 +33,7 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
   let dirty = false;
   let visibilityCycle = 0;
   const current = () => listeners.size > 0 && isDataOwnerGenerationCurrent(owner);
+  const hasTopicSession = (sessionId: string) => topicIds.has(sessionId) || snapshotTopicIds.has(sessionId);
 
   const read = async () => {
     if (!current()) return;
@@ -41,6 +43,9 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
     const publish = (next: SummarySnapshot) => {
       if (!current() || cycle !== visibilityCycle) return;
       snapshot = next;
+      snapshotTopicIds = next === 'unavailable'
+        ? new Set()
+        : new Set([...next.values()].map(row => row.sessionId));
       for (const listener of listeners.keys()) listener(next);
     };
     try {
@@ -65,7 +70,8 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
   const getRunningTopics = () => {
     if (!loadedChatStore) return '';
     const running = loadedChatStore.getRunningSnapshot();
-    return [...topicIds].filter(id => running.get(id)?.isRunning).join(',');
+    const allIds = new Set([...topicIds, ...snapshotTopicIds]);
+    return [...allIds].filter(id => running.get(id)?.isRunning).join(',');
   };
   const updateTopics = () => {
     const nextIds = new Set([...listeners.values()].flat());
@@ -90,13 +96,13 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
               const payload = push.payload as { sessionId?: unknown; message?: { clientId?: unknown } } | null;
               const sessionId = payload?.sessionId;
               if (typeof sessionId !== 'string') return;
-              if (topicIds.has(sessionId) || (sessionId === rootSessionId
+              if (hasTopicSession(sessionId) || (sessionId === rootSessionId
                 && typeof payload?.message?.clientId === 'string'
                 && payload.message.clientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX))) reload();
             })
           : window.electronAPI?.localDb?.messages?.onCreated?.((payload, stamp) => {
               if (!isDataOwnerPushCurrent(stamp)) return;
-              if (topicIds.has(payload.sessionId) || (payload.sessionId === rootSessionId
+              if (hasTopicSession(payload.sessionId) || (payload.sessionId === rootSessionId
                 && payload.message?.clientId?.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX))) reload();
             });
         if (!deviceId) {
@@ -135,6 +141,7 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
         dirty = false;
         snapshot = undefined;
         topicIds.clear();
+        snapshotTopicIds.clear();
         visibilityCycle++;
         unsubscribe?.();
         unsubscribe = undefined;

@@ -2334,4 +2334,127 @@ describe('remote companion topic list', () => {
     expect(screen.queryByText('Older topic')).toBeNull();
     expect(document.querySelectorAll('aside')).toHaveLength(1);
   });
+
+  it('refreshes reply counts when a newly created remote topic receives a reply push', async () => {
+    h.profilesByDevice = {
+      home: supportedProfile('home', { sessions: [{ id: 'canonical', role: 'canonical', status: 'active' }] }),
+    };
+    h.threadsByDevice = {
+      home: [{
+        rootClientId: 'user-root',
+        rootSessionId: 'canonical',
+        sessionId: 'brand-new-topic',
+        replyCount: 0,
+        lastReplyAt: 10,
+        lastAssistantAt: 10,
+        createdAt: 1,
+      }],
+    };
+    render(<RemoteBotSessionView />);
+    expect(await screen.findByRole('button', { name: 'user-open-topic:0' })).toBeTruthy();
+
+    h.threadsByDevice = {
+      home: [{
+        rootClientId: 'user-root',
+        rootSessionId: 'canonical',
+        sessionId: 'brand-new-topic',
+        replyCount: 1,
+        lastReplyAt: 20,
+        lastAssistantAt: 20,
+        createdAt: 1,
+      }],
+    };
+    await act(async () => {
+      for (const listener of h.pushListeners) {
+        listener({
+          deviceId: 'home',
+          channel: 'local-db:messages:created',
+          payload: { sessionId: 'brand-new-topic', message: { clientId: 'reply-1' } },
+        });
+      }
+    });
+    expect(await screen.findByRole('button', { name: 'user-open-topic:1' })).toBeTruthy();
+  });
+
+  it('retries remote topic profile detection after reconnect when the initial read fails transiently', async () => {
+    let failFirst = true;
+    h.profilesByDevice = {
+      home: () => {
+        if (failFirst) {
+          failFirst = false;
+          return Promise.reject(new Error('DEVICE_OFFLINE'));
+        }
+        return supportedProfile('home');
+      },
+    };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+    expect(screen.queryByRole('button', { name: 'user-start-topic' })).toBeNull();
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+
+    expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(2);
+  });
+
+  it('retries remote topic profile detection when reconnect fires while the first request is still in flight', async () => {
+    let rejectFirst!: (error: Error) => void;
+    let firstAttempt = true;
+    h.profilesByDevice = {
+      home: () => {
+        if (firstAttempt) {
+          firstAttempt = false;
+          return new Promise((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return supportedProfile('home');
+      },
+    };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+    await act(async () => {
+      rejectFirst(new Error('DEVICE_OFFLINE'));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(2);
+  });
+
+  it('does not ask an old peer again after reconnect once it rejected the topic channel', async () => {
+    h.profilesByDevice = { home: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely') };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+    await act(async () => {});
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+    await act(async () => {});
+
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'user-start-topic' })).toBeNull();
+  });
+
+  it('does not ask an old peer again when reconnect fires while its rejection is still in flight', async () => {
+    let rejectFirst!: (error: Error) => void;
+    h.profilesByDevice = { home: () => new Promise((_, reject) => { rejectFirst = reject; }) };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+    await act(async () => {
+      rejectFirst(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely'));
+      await Promise.resolve();
+    });
+    await act(async () => {});
+
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'user-start-topic' })).toBeNull();
+  });
 });

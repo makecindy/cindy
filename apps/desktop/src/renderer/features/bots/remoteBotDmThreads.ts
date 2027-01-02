@@ -7,8 +7,9 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import type { Session } from '@/lib/ccAgent.types';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
+import { isDmThreadUnavailable } from './botDmThreads';
 import { readDmTopicPins } from './dmTopicPin';
-import { applyReadDmTopicTitles, followDmTopicTitles } from './dmTopicTitle';
+import { applyReadDmTopicTitles, followDmTopicTitles, onDmTopicDeviceRecovered } from './dmTopicTitle';
 import { remoteMessageCount } from './remoteBotRoster';
 import { useRemoteBotValue, useRemoteTopicUnreadCount } from './remoteBotsSnapshot';
 
@@ -90,23 +91,71 @@ export function useRemoteBotDmThreadProfile(
 ) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId ?? null, botId ?? null, canonicalSessionId ?? null, enabled]);
-  const [state, setState] = useState<{ key: string; profile: RemoteBotDmThreadProfile | null }>();
+  const [state, setState] = useState<{ key: string; profile: RemoteBotDmThreadProfile | null; failed?: boolean }>();
+  const [retryCount, setRetryCount] = useState(0);
+  const failedRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const pendingRecoveryRef = useRef(false);
   useEffect(() => {
-    if (!enabled || !deviceId || !botId) return;
+    if (!enabled || !deviceId || !botId) {
+      inFlightRef.current = false;
+      failedRef.current = false;
+      pendingRecoveryRef.current = false;
+      return;
+    }
     let cancelled = false;
+    inFlightRef.current = true;
+    failedRef.current = false;
+    pendingRecoveryRef.current = false;
     const currentOwner = getDataOwnerGeneration();
     void window.electronAPI.deviceLink.invoke(deviceId, 'local-db:bots:get', [botId]).then((raw) => {
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
-      setState({ key, profile: parseRemoteBotDmThreadProfile(raw) });
-    }).catch(() => {
+      inFlightRef.current = false;
+      failedRef.current = false;
+      pendingRecoveryRef.current = false;
+      setState({ key, profile: parseRemoteBotDmThreadProfile(raw), failed: false });
+    }).catch((error: unknown) => {
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
-      setState({ key, profile: null });
+      inFlightRef.current = false;
+      if (isDmThreadUnavailable(error)) {
+        pendingRecoveryRef.current = false;
+        failedRef.current = false;
+        setState({ key, profile: null, failed: false });
+        return;
+      }
+      if (pendingRecoveryRef.current) {
+        pendingRecoveryRef.current = false;
+        failedRef.current = false;
+        setRetryCount((count) => count + 1);
+        return;
+      }
+      failedRef.current = true;
+      setState({ key, profile: null, failed: true });
     });
     return () => {
       cancelled = true;
-      setState(undefined);
+      inFlightRef.current = false;
+      pendingRecoveryRef.current = false;
     };
-  }, [botId, deviceId, enabled, key]);
+  }, [botId, deviceId, enabled, key, retryCount]);
+  useEffect(() => () => {
+    failedRef.current = false;
+    inFlightRef.current = false;
+    pendingRecoveryRef.current = false;
+    setState(undefined);
+  }, [key]);
+  useEffect(() => {
+    if (!enabled || !deviceId || !botId) return;
+    return onDmTopicDeviceRecovered((recoveredDeviceId) => {
+      if (recoveredDeviceId && recoveredDeviceId !== deviceId) return;
+      if (failedRef.current) {
+        failedRef.current = false;
+        setRetryCount((count) => count + 1);
+      } else if (inFlightRef.current) {
+        pendingRecoveryRef.current = true;
+      }
+    });
+  }, [botId, deviceId, enabled]);
   const profile = state?.key === key ? state.profile : undefined;
   const supported = enabled && !!deviceId && !!profile && profile.id === botId
     && profile.dmThreadsSupported && !!canonicalSessionId && profile.canonicalSessionId === canonicalSessionId;
