@@ -124,8 +124,9 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
 const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (session, phase, source, request) => {
   if (phase !== 'starting' || source === undefined || source === 'local-only') {
     const mirrored = phase === 'starting' && source === undefined ? await mirrorWechatLocalTurn(session) : null;
+    const notedSource = phase === 'starting' && source === 'local-only' ? 'local-only' : undefined;
     for (const orchestrator of registry.values()) {
-      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, source);
+      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, notedSource);
     }
     return;
   }

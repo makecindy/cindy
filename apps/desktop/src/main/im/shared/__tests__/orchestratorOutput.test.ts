@@ -1109,4 +1109,19 @@ describe('personal WeChat desktop reply mirroring', () => {
       output.unregister();
     }
   });
+
+  it('clears channel turn source when a non-starting phase arrives for local-only or other-task turns', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.note.mockClear();
+      await publishChannelTurn(session, 'undispatched', 'local-only');
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+
+      mocks.note.mockClear();
+      await publishChannelTurn(session, 'undispatched', 'other-task');
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
 });

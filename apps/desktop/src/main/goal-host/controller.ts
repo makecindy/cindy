@@ -3104,16 +3104,15 @@ export class GoalController {
         };
         assertCurrent();
         firingOwner.sendStarted = true;
-        const turnOrigin = { kind: 'goal' as const, goalSessionId: sessionId };
         const result = await session.send(
           outgoing as { type: 'user'; content: string },
           {
-            origin: turnOrigin,
+            origin: { kind: 'goal', goalSessionId: sessionId },
             executionActor: resolveExecutionActorFromTurnContext({ sessionId, originKind: 'goal' }),
             planMode: false,
             onTurnReserved: channelTurnReservation(
               session,
-              channelTurnSourceFor(turnOrigin, false),
+              channelTurnSourceFor({ kind: 'goal', goalSessionId: sessionId }, false),
               noteReserved && (generation => {
                 if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
                 accumulator.reservation = noteReserved(generation, this.observeTurnEvents(session));
