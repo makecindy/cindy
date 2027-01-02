@@ -16,7 +16,28 @@ export type MobileRealtimeAudioChunk = {
   playStartCue?: (onPlaybackRequested?: () => boolean | void) => Promise<boolean>;
 };
 
+type NativeCaptureRecovery = {
+  trigger: string;
+  restarts: number;
+  rebuilds: number;
+  rebuildReason?: string;
+  errorCode?: number;
+  failure?: string;
+  firstChunkMs?: number;
+};
+
+function logCaptureRecovery(captureId: string, recovery: NativeCaptureRecovery | undefined): void {
+  if (!recovery) return;
+  tryMobileVoiceDiagnostics(() => {
+    const { trigger, restarts, rebuilds, rebuildReason, errorCode, failure, firstChunkMs } = recovery;
+    logMobileVoice(failure ? 'warn' : 'info', 'voice call capture recovery', {
+      captureId, trigger, restarts, rebuilds, rebuildReason, errorCode, failure, firstChunkMs,
+    });
+  });
+}
+
 type NativeAudioChunkEvent = {
+  captureRecovery?: NativeCaptureRecovery;
   startCueInputPortTypes?: string[];
   resumedAfterInterruption?: boolean;
   captureRound?: number;
@@ -30,6 +51,7 @@ type NativeAudioChunkEvent = {
 };
 
 type NativeAudioErrorEvent = {
+  captureRecovery?: NativeCaptureRecovery;
   playbackFailed?: boolean;
   interruptionOutcome?: string;
   interruptionReason?: number;
@@ -990,6 +1012,7 @@ export async function startMobileVoiceCallAudio(options: {
             captureId, chunkIndex: event.chunkIndex, durationMs: event.durationMs,
           });
         }
+        logCaptureRecovery(captureId, event.captureRecovery);
         if (event.resumedAfterInterruption) {
           logMobileVoice('info', 'voice call capture resumed', {
             captureId, interruptionReason: event.interruptionReason, chunkIndex: event.chunkIndex,
@@ -1014,6 +1037,7 @@ export async function startMobileVoiceCallAudio(options: {
       binding.module.addListener('onAudioError', (event) => {
         if (stopped) return;
         if (event.captureId !== undefined && event.captureId !== captureId) return;
+        logCaptureRecovery(captureId, event.captureRecovery);
         const outcome = event.interruptionOutcome;
         if (outcome === 'timed_out' || outcome === 'resume_denied' || outcome === 'resume_failed') {
           logMobileVoice('warn', 'voice call system interruption', {

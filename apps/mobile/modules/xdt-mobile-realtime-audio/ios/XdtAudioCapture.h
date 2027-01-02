@@ -1,6 +1,13 @@
 #import <AVFoundation/AVFoundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
+typedef NS_ENUM(NSInteger, XdtPlaybackEnqueueResult) {
+  XdtPlaybackEnqueueResultQueued,
+  XdtPlaybackEnqueueResultEngineStopped,
+  XdtPlaybackEnqueueResultInterrupted,
+  XdtPlaybackEnqueueResultFailed,
+};
+
 /// Single-producer audio ring + optional full-duplex voice-processing playback.
 /// Only copy/downmix runs on the capture render thread; resampling, bridging, and
 /// PCM playback scheduling run on the caller's serialized non-realtime queue.
@@ -9,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) double inputSampleRate;
 @property(nonatomic, readonly) BOOL overflowed;
 @property(nonatomic, readonly) BOOL voiceProcessingActive;
+@property(nonatomic, readonly) BOOL receivedFrames;
+@property(nonatomic, readonly) BOOL hasUnfinishedPlayback;
 @property(nonatomic, readonly) BOOL captureMuted;
 @property(nonatomic, readonly) int64_t captureRound;
 @property(nonatomic, assign) BOOL dictationStartCueEnabled;
@@ -25,16 +34,19 @@ NS_ASSUME_NONNULL_BEGIN
          playbackSampleRate:(double)playbackSampleRate
       allowCarRouteFallback:(BOOL)allowCarRouteFallback
                       error:(NSError **)error;
+- (BOOL)restartAfterConfigurationChange:(NSError **)error;
 - (void)resetCaptureMuted:(BOOL)muted round:(int64_t)round;
 - (BOOL)updateCaptureMuted:(BOOL)muted round:(int64_t)round;
 - (NSArray<NSDictionary *> *)drain;
-- (BOOL)enqueuePlaybackItemId:(NSString *)itemId
-                        pcm16:(NSData *)pcm16
-                   sampleRate:(double)sampleRate
-                         done:(BOOL)done;
+- (XdtPlaybackEnqueueResult)enqueuePlaybackItemId:(NSString *)itemId
+                                            pcm16:(NSData *)pcm16
+                                       sampleRate:(double)sampleRate
+                                             done:(BOOL)done;
+- (void)finishDroppedPlayback:(NSString *)itemId;
 - (NSDictionary *)stopPlayback;
 - (BOOL)playDictationStartCue;
 - (void)playCueKind:(NSString *)kind;
+- (void)tearDownEngine;
 - (void)stop;
 @end
 NS_ASSUME_NONNULL_END

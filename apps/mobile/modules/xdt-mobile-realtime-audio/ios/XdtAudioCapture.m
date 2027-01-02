@@ -99,6 +99,44 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
                          }];
 }
 
+static BOOL IsSupportedInputFormat(AVAudioFormat *format) {
+  return format.commonFormat == AVAudioPCMFormatFloat32 && format.sampleRate > 0 && format.channelCount > 0;
+}
+
+static NSError *UnsupportedInputFormatError(void) {
+  return [NSError errorWithDomain:@"XdtAudioCapture" code:1
+    userInfo:@{NSLocalizedDescriptionKey: @"Microphone did not provide a supported PCM format."}];
+}
+
+@interface XdtPlayback : NSObject
+@property(nonatomic, readonly) NSString *itemId;
+@property(nonatomic, assign) BOOL done;
+@property(nonatomic, readonly) BOOL settled;
+- (instancetype)initWithItemId:(NSString *)itemId onFinished:(void (^)(NSString *, double))onFinished;
+- (BOOL)settle;
+- (void)reportFinishedAtMs:(double)playedMs;
+@end
+
+@implementation XdtPlayback {
+  void (^_onFinished)(NSString *, double);
+  atomic_bool _settled;
+}
+- (instancetype)initWithItemId:(NSString *)itemId onFinished:(void (^)(NSString *, double))onFinished {
+  if ((self = [super init])) {
+    _itemId = [itemId copy];
+    _onFinished = [onFinished copy];
+  }
+  return self;
+}
+- (BOOL)settled { return atomic_load(&_settled); }
+- (BOOL)settle { return !atomic_exchange(&_settled, true); }
+- (void)reportFinishedAtMs:(double)playedMs {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if ([self settle] && self->_onFinished) self->_onFinished(self->_itemId, playedMs);
+  });
+}
+@end
+
 @implementation XdtAudioCapture {
   AudioRing *_ring;
   AVAudioSinkNode *_sink;
@@ -116,10 +154,12 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   double _pendingCapturedAt;
   uint64_t _pendingMuteState;
   NSInteger _chunkIndex;
-  NSUInteger _playbackGeneration;
+  _Atomic(NSUInteger) _playbackGeneration;
   NSString *_activePlaybackItemId;
   double _activePlaybackStartMs;
   double _activePlaybackQueuedMs;
+  double _activePlaybackHeardMs;
+  NSMutableArray<XdtPlayback *> *_playbacks;
   double _scheduledEndMs;
   double _lastLevelEmitMs;
 }
@@ -143,6 +183,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
 }
 
 - (BOOL)overflowed { return atomic_load_explicit(&_ring->overflow, memory_order_acquire); }
+- (BOOL)receivedFrames { return atomic_load_explicit(&_ring->written, memory_order_acquire) > 0; }
 - (BOOL)captureMuted { return atomic_load_explicit(&_ring->muteState, memory_order_acquire) & 1; }
 - (int64_t)captureRound { return (int64_t)(atomic_load_explicit(&_ring->muteState, memory_order_acquire) >> 1); }
 
@@ -222,7 +263,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
             enableVoiceProcessing:(BOOL)enableVoiceProcessing
                playbackSampleRate:(double)playbackSampleRate
                             error:(NSError **)error {
-  [self stop];
+  [self tearDownEngine];
   @try {
     _engine = [AVAudioEngine new];
     AVAudioInputNode *input = _engine.inputNode;
@@ -234,11 +275,9 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
       }
     }
     AVAudioFormat *format = [input outputFormatForBus:0];
-    if (format.commonFormat != AVAudioPCMFormatFloat32 || format.sampleRate <= 0 || format.channelCount == 0 ||
-        !isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
-      if (error) *error = [NSError errorWithDomain:@"XdtAudioCapture" code:1
-        userInfo:@{NSLocalizedDescriptionKey: @"Microphone did not provide a supported PCM format."}];
-      [self stop];
+    if (!IsSupportedInputFormat(format) || !isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
+      if (error) *error = UnsupportedInputFormatError();
+      [self tearDownEngine];
       return NO;
     }
     ResetRing(_ring);
@@ -256,7 +295,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     _activePlaybackQueuedMs = 0;
     _scheduledEndMs = 0;
     _lastLevelEmitMs = 0;
-    _playbackGeneration++;
+    atomic_fetch_add(&_playbackGeneration, 1);
 
     AudioRing *ring = _ring;
     _sink = [[AVAudioSinkNode alloc] initWithReceiverBlock:^OSStatus(
@@ -280,23 +319,110 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     }
 
     [_engine prepare];
-    if ([_engine startAndReturnError:error]) return YES;
-    [self stop];
+    if ([_engine startAndReturnError:error]) {
+      _voiceProcessingActive = enableVoiceProcessing && input.isVoiceProcessingEnabled;
+      return YES;
+    }
+    [self tearDownEngine];
     return NO;
   } @catch (NSException *exception) {
     if (error) *error = AudioCaptureExceptionError(exception);
-    [self stop];
+    [self tearDownEngine];
     return NO;
   }
 }
 
-- (BOOL)enqueuePlaybackItemId:(NSString *)itemId
-                        pcm16:(NSData *)pcm16
-                   sampleRate:(double)sampleRate
-                         done:(BOOL)done {
-  if (!_player || !_playbackFormat || !_engine.isRunning || _player.engine != _engine || itemId.length == 0) {
+- (BOOL)restartAfterConfigurationChange:(NSError **)error {
+  if (!_sink) {
+    if (error) *error = UnsupportedInputFormatError();
     return NO;
   }
+  [self settleInterruptedPlayback];
+  @try {
+    [_player stop];
+    [_cuePlayer stop];
+    AVAudioInputNode *input = _engine.inputNode;
+    AVAudioFormat *format = [input outputFormatForBus:0];
+    AVAudioFormat *hardware = [input inputFormatForBus:0];
+    if (!IsSupportedInputFormat(format) || hardware.sampleRate <= 0 || hardware.channelCount == 0) {
+      if (error) *error = UnsupportedInputFormatError();
+      return NO;
+    }
+    if (![format isEqual:[_sink inputFormatForBus:0]]) {
+      [_engine disconnectNodeInput:_sink];
+      [_engine connect:input to:_sink format:format];
+    }
+    ResetRing(_ring);
+    _inputSampleRate = format.sampleRate;
+    _sourceFrames = _outputFrames = 0;
+    [_pending setLength:0];
+    if (![_engine startAndReturnError:error]) return NO;
+    _voiceProcessingActive = input.isVoiceProcessingEnabled;
+    return YES;
+  } @catch (NSException *exception) {
+    if (error) *error = AudioCaptureExceptionError(exception);
+    return NO;
+  }
+}
+
+- (void)settleInterruptedPlayback {
+  atomic_fetch_add(&_playbackGeneration, 1);
+  _activePlaybackQueuedMs = _activePlaybackHeardMs;
+  _activePlaybackStartMs = NSDate.date.timeIntervalSince1970 * 1000.0 - _activePlaybackHeardMs;
+  _scheduledEndMs = 0;
+  for (XdtPlayback *playback in _playbacks) {
+    if (playback.done) [playback reportFinishedAtMs:_activePlaybackHeardMs];
+  }
+}
+
+- (XdtPlayback *)playbackForItemId:(NSString *)itemId {
+  XdtPlayback *last = _playbacks.lastObject;
+  if (last && !last.done && !last.settled) {
+    if ([last.itemId isEqualToString:itemId]) return last;
+    [last settle];
+  }
+  NSMutableArray<XdtPlayback *> *playbacks = [NSMutableArray new];
+  for (XdtPlayback *playback in _playbacks) {
+    if (!playback.settled) [playbacks addObject:playback];
+  }
+  XdtPlayback *playback = [[XdtPlayback alloc] initWithItemId:itemId onFinished:self.onPlaybackFinished];
+  [playbacks addObject:playback];
+  _playbacks = playbacks;
+  return playback;
+}
+
+- (BOOL)hasUnfinishedPlayback {
+  for (XdtPlayback *playback in _playbacks) {
+    if (!playback.settled) return YES;
+  }
+  return NO;
+}
+
+- (void)finishDroppedPlayback:(NSString *)itemId {
+  XdtPlayback *playback = [self playbackForItemId:itemId];
+  playback.done = YES;
+  [playback reportFinishedAtMs:_activePlaybackHeardMs];
+}
+
+- (void)cancelPlayback {
+  for (XdtPlayback *playback in _playbacks) [playback settle];
+  _playbacks = nil;
+}
+
+- (XdtPlaybackEnqueueResult)playbackFailureResult {
+  return _engine.isRunning ? XdtPlaybackEnqueueResultFailed : XdtPlaybackEnqueueResultInterrupted;
+}
+
+- (XdtPlaybackEnqueueResult)enqueuePlaybackItemId:(NSString *)itemId
+                                            pcm16:(NSData *)pcm16
+                                       sampleRate:(double)sampleRate
+                                             done:(BOOL)done {
+  if (!_player || !_playbackFormat || _player.engine != _engine || itemId.length == 0) {
+    return XdtPlaybackEnqueueResultFailed;
+  }
+  XdtPlayback *playback = [self playbackForItemId:itemId];
+  if (!_engine.isRunning) return XdtPlaybackEnqueueResultEngineStopped;
+  if (done) playback.done = YES;
   const double effectiveRate = (isfinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 48000)
     ? sampleRate : _playbackRate;
   const NSUInteger inputFrames = pcm16.length / sizeof(int16_t);
@@ -305,8 +431,9 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     _activePlaybackItemId = [itemId copy];
     _activePlaybackStartMs = nowMs;
     _activePlaybackQueuedMs = 0;
+    _activePlaybackHeardMs = 0;
   }
-  const NSUInteger generation = _playbackGeneration;
+  const NSUInteger generation = atomic_load(&_playbackGeneration);
 
   if (inputFrames > 0) {
     const int16_t *src = (const int16_t *)pcm16.bytes;
@@ -315,7 +442,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
       : MAX((NSUInteger)1, (NSUInteger)llround((double)inputFrames * _playbackRate / effectiveRate));
     AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat
                                                              frameCapacity:(AVAudioFrameCount)outputFrames];
-    if (!buffer) return NO;
+    if (!buffer) return XdtPlaybackEnqueueResultFailed;
     buffer.frameLength = (AVAudioFrameCount)outputFrames;
     float *dst = buffer.floatChannelData[0];
     double sumSq = 0.0;
@@ -329,76 +456,61 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     }
     const double chunkMs = (double)outputFrames / _playbackRate * 1000.0;
     _activePlaybackQueuedMs += chunkMs;
-    _scheduledEndMs = fmax(_scheduledEndMs, [self playerClockMs]) + chunkMs;
+    const double clock = [self playerClockMs];
+    _scheduledEndMs = fmax(_scheduledEndMs, clock) + chunkMs;
     const double rms = sqrt(sumSq / (double)outputFrames);
     const double level = fmin(1.0, rms * 3.5);
-    const double playedMs = [self currentPlayedMsLocked];
+    const double playedMs = [self playedMsAtClock:clock];
+    const double queuedMs = _activePlaybackQueuedMs;
 
     if (self.onPlaybackLevel && (nowMs - _lastLevelEmitMs >= 50.0)) {
       _lastLevelEmitMs = nowMs;
       void (^levelCb)(NSString *, double, double) = self.onPlaybackLevel;
       NSString *capturedItem = [itemId copy];
+      __weak typeof(self) weakSelf = self;
       dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || atomic_load(&strongSelf->_playbackGeneration) != generation) return;
         levelCb(capturedItem, level, playedMs);
       });
     }
 
-    __weak typeof(self) weakSelf = self;
-    NSString *capturedItem = [itemId copy];
-    const double queuedTotalMs = _activePlaybackQueuedMs;
     @try {
       [_player scheduleBuffer:buffer
             completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
                  completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
         (void)callbackType;
-        if (!done) return;
-        __strong typeof(self) strongSelf = weakSelf;
-        if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
-        void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
-        if (finishCb) {
-          dispatch_async(dispatch_get_main_queue(), ^{
-            finishCb(capturedItem, queuedTotalMs);
-          });
-        }
+        if (done) [playback reportFinishedAtMs:queuedMs];
       }];
       if (!_player.isPlaying) {
         [_player play];
       }
     } @catch (NSException *exception) {
       (void)exception;
-      return NO;
+      return [self playbackFailureResult];
     }
   } else if (done) {
     AVAudioPCMBuffer *marker = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat frameCapacity:1];
-    if (!marker) return NO;
+    if (!marker) return XdtPlaybackEnqueueResultFailed;
     marker.frameLength = 1;
     marker.floatChannelData[0][0] = 0.0f;
-    __weak typeof(self) weakSelf = self;
-    NSString *capturedItem = [itemId copy];
-    const double queuedTotalMs = _activePlaybackQueuedMs;
+    const double queuedMs = _activePlaybackQueuedMs;
     @try {
       [_player scheduleBuffer:marker
             completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
                  completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
         (void)callbackType;
-        __strong typeof(self) strongSelf = weakSelf;
-        if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
-        void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
-        if (finishCb) {
-          dispatch_async(dispatch_get_main_queue(), ^{
-            finishCb(capturedItem, queuedTotalMs);
-          });
-        }
+        [playback reportFinishedAtMs:queuedMs];
       }];
       if (!_player.isPlaying) {
         [_player play];
       }
     } @catch (NSException *exception) {
       (void)exception;
-      return NO;
+      return [self playbackFailureResult];
     }
   }
-  return YES;
+  return XdtPlaybackEnqueueResultQueued;
 }
 
 - (double)playerClockMs {
@@ -414,9 +526,8 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   return -1.0;
 }
 
-- (double)currentPlayedMsLocked {
+- (double)playedMsAtClock:(double)clock {
   if (!_player || !_activePlaybackItemId) return 0.0;
-  const double clock = [self playerClockMs];
   const double played = clock >= 0.0
     ? _activePlaybackQueuedMs - fmax(0.0, _scheduledEndMs - clock)
     : (NSDate.date.timeIntervalSince1970 * 1000.0) - _activePlaybackStartMs;
@@ -425,11 +536,13 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
 
 - (NSDictionary *)stopPlayback {
   NSString *itemId = _activePlaybackItemId;
-  double playedMs = [self currentPlayedMsLocked];
-  _playbackGeneration++;
+  double playedMs = [self playedMsAtClock:[self playerClockMs]];
+  atomic_fetch_add(&_playbackGeneration, 1);
   _activePlaybackItemId = nil;
   _activePlaybackStartMs = 0;
   _activePlaybackQueuedMs = 0;
+  _activePlaybackHeardMs = 0;
+  [self cancelPlayback];
   _scheduledEndMs = 0;
   if (_player) {
     @try {
@@ -493,7 +606,14 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   return packet;
 }
 
+- (void)rememberHeardPosition {
+  if (!self.hasUnfinishedPlayback) return;
+  const double clock = [self playerClockMs];
+  if (clock >= 0) _activePlaybackHeardMs = [self playedMsAtClock:clock];
+}
+
 - (NSArray<NSDictionary *> *)drain {
+  [self rememberHeardPosition];
   NSMutableArray *packets = [NSMutableArray new];
   uint32_t read = atomic_load_explicit(&_ring->read, memory_order_relaxed);
   const uint32_t written = atomic_load_explicit(&_ring->written, memory_order_acquire);
@@ -533,10 +653,16 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
 }
 
 - (void)stop {
-  _playbackGeneration++;
+  [self cancelPlayback];
+  [self tearDownEngine];
+}
+
+- (void)tearDownEngine {
+  atomic_fetch_add(&_playbackGeneration, 1);
   _activePlaybackItemId = nil;
   _activePlaybackStartMs = 0;
   _activePlaybackQueuedMs = 0;
+  _activePlaybackHeardMs = 0;
   _scheduledEndMs = 0;
   _voiceProcessingActive = NO;
   @try {

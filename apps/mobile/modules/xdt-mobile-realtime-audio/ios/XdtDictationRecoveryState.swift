@@ -28,10 +28,14 @@ struct XdtDictationRecoveryState {
   private(set) var currentEngineReceivedChunk: Bool = false
   private(set) var configRecoveryAttempts: Int = 0
   private(set) var firstChunkRecoveryAttempted: Bool = false
+  private(set) var voiceCallStartupEndsAt: TimeInterval?
+  private(set) var voiceCallRecoveryDeadline: TimeInterval?
   let maxConfigRecoveryAttempts: Int
+  let voiceCallRecoverySeconds: TimeInterval
 
-  init(maxConfigRecoveryAttempts: Int = 2) {
+  init(maxConfigRecoveryAttempts: Int = 2, voiceCallRecoverySeconds: TimeInterval = 3) {
     self.maxConfigRecoveryAttempts = maxConfigRecoveryAttempts
+    self.voiceCallRecoverySeconds = voiceCallRecoverySeconds
   }
 
   mutating func reset() {
@@ -40,6 +44,17 @@ struct XdtDictationRecoveryState {
     currentEngineReceivedChunk = false
     configRecoveryAttempts = 0
     firstChunkRecoveryAttempted = false
+    endVoiceCallRecovery()
+  }
+
+  mutating func beginVoiceCallStartup(now: TimeInterval) {
+    voiceCallStartupEndsAt = now + voiceCallRecoverySeconds
+    voiceCallRecoveryDeadline = nil
+  }
+
+  mutating func endVoiceCallRecovery() {
+    voiceCallStartupEndsAt = nil
+    voiceCallRecoveryDeadline = nil
   }
 
   mutating func recordDeliveredChunk(effectiveIndex: Int) -> Bool {
@@ -102,16 +117,23 @@ struct XdtDictationRecoveryState {
   mutating func beginVoiceCallRecovery(
     isCapturing: Bool,
     ownedVoiceProcessing: Bool,
-    reason: String
+    reason: String,
+    now: TimeInterval
   ) -> XdtDictationRecoveryDecision {
     guard isCapturing, ownedVoiceProcessing else {
       return .ignore
     }
+    let deadline = voiceCallRecoveryDeadline ?? now + voiceCallRecoverySeconds
+    voiceCallRecoveryDeadline = deadline
+    return now < deadline ? .proceed : .fail(reason: reason)
+  }
+
+  mutating func beginVoiceCallRebuild() -> Bool {
     guard configRecoveryAttempts < maxConfigRecoveryAttempts else {
-      return .fail(reason: reason)
+      return false
     }
     configRecoveryAttempts += 1
-    return .proceed
+    return true
   }
 
   func canContinueVoiceCallRecovery(
@@ -130,13 +152,15 @@ struct XdtDictationRecoveryState {
     isCapturing: Bool,
     ownedVoiceProcessing: Bool,
     matchesCurrentEngine: Bool,
-    engineIsRunning: Bool
+    engineIsRunning: Bool,
+    now: TimeInterval = 0
   ) -> XdtEngineConfigChangeAction {
     guard isCapturing, matchesCurrentEngine, !engineIsRunning else {
       return .ignore
     }
     if ownedVoiceProcessing {
-      return currentEngineReceivedChunk
+      let isSettling = voiceCallRecoveryDeadline != nil || now < (voiceCallStartupEndsAt ?? now)
+      return currentEngineReceivedChunk && !isSettling
         ? .failVoiceCall(reason: Self.routeConfigChangedReason)
         : .recoverVoiceCall(reason: Self.routeConfigChangedReason)
     }
@@ -149,5 +173,50 @@ struct XdtDictationRecoveryState {
     engineIsRunning: Bool
   ) -> Bool {
     return isCapturing && !ownedVoiceProcessing && !engineIsRunning
+  }
+}
+
+struct XdtVoiceCallRecoveryTrace {
+  enum Trigger: String { case engine, playback }
+  enum Failure: String {
+    case deadline
+    case rebuildLimit = "rebuild_limit"
+    case rebuildFailed = "rebuild_failed"
+    case voiceProcessingOff = "voice_processing_off"
+  }
+  enum RebuildReason: String {
+    case restartFailed = "restart_failed"
+    case voiceProcessingOff = "voice_processing_off"
+  }
+
+  var trigger = Trigger.engine
+  var rebuilds = 0
+  var rebuildReason: RebuildReason?
+  var errorCode: Int?
+  var failure: Failure?
+  private(set) var restarts = 0
+  private var lastRestartAt: TimeInterval?
+  private var reported = false
+
+  mutating func restarted(at now: TimeInterval) {
+    restarts += 1
+    lastRestartAt = now
+    reported = false
+  }
+
+  var fields: [String: Any]? {
+    guard restarts > 0 else { return nil }
+    var fields: [String: Any] = ["trigger": trigger.rawValue, "restarts": restarts, "rebuilds": rebuilds]
+    fields["rebuildReason"] = rebuildReason?.rawValue
+    fields["errorCode"] = errorCode
+    fields["failure"] = failure?.rawValue
+    return fields
+  }
+
+  mutating func takeForDeliveredChunk(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [String: Any]? {
+    guard !reported, let lastRestartAt, var fields else { return nil }
+    reported = true
+    fields["firstChunkMs"] = (now - lastRestartAt) * 1000
+    return fields
   }
 }

@@ -771,7 +771,22 @@ describe('mobileRealtimeAudio', () => {
       }));
       listeners.get('onAudioError')!({ message: 'Realtime audio playback failed.', playbackFailed: true });
       expect(onError).toHaveBeenLastCalledWith(expect.any(Error), { canRetry: true, playbackFailed: true });
+
+      const captureRecovery = { trigger: 'engine', restarts: 5, rebuilds: 0, firstChunkMs: 40 };
+      listeners.get('onAudioChunk')!({ ...packet, chunkIndex: 2, captureRecovery });
+      expect(logMobileVoice).toHaveBeenLastCalledWith('info', 'voice call capture recovery', expect.objectContaining(captureRecovery));
+      vi.mocked(logMobileVoice).mockImplementation(() => { throw new Error('log storage failed'); });
+      listeners.get('onAudioChunk')!({ ...packet, chunkIndex: 3, captureRecovery });
+      expect(onChunk).toHaveBeenCalledTimes(4);
+      listeners.get('onAudioError')!({
+        message: 'Realtime audio route configuration changed.',
+        captureRecovery: { ...captureRecovery, failure: 'deadline' },
+      });
+      expect(onError).toHaveBeenLastCalledWith(
+        expect.objectContaining({ message: 'Realtime audio route configuration changed.' }), { canRetry: true },
+      );
     } finally {
+      vi.mocked(logMobileVoice).mockReset();
       await audio.stop();
     }
   });

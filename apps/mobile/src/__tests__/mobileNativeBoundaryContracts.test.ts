@@ -152,7 +152,7 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('.allowBluetoothA2DP');
     expect(iosModule).toContain('ownedSessionMode');
     expect(iosModule).toContain('AVAudioEngineConfigurationChange');
-    expect(iosModule).toMatch(/guard self\.capture\.enqueuePlaybackItemId\([^\n]+\) else \{\s*self\.emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*self\.stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
+    expect(iosModule).toMatch(/default:\s*emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
     expect(iosModule).toContain('AVAudioSession.InterruptionType.ended');
     expect(iosModule).toContain('.shouldResume');
     expect(iosModule).toContain('chunkIndexBase');
@@ -234,7 +234,7 @@ describe('mobile native boundary contracts', () => {
     expect(audioCaptureObjC).toContain('AudioCaptureExceptionError(NSException *exception)');
     expect(audioCaptureObjC).toContain('_player.engine != _engine');
     expect(audioCaptureObjC).toContain('_cuePlayer.engine != _engine');
-    expect(audioCaptureObjC).toContain('if (!marker) return NO;');
+    expect(audioCaptureObjC).toContain('if (!marker) return XdtPlaybackEnqueueResultFailed;');
     expect((audioCaptureObjC.match(/@catch \(NSException \*exception\)/g) ?? []).length).toBeGreaterThanOrEqual(8);
 
     const holdToTalkSpeech = readFileSync(
