@@ -7,12 +7,13 @@ interface Props {
   sourceBranch: string;
   candidates: ReviewBranchBaseCandidate[];
   disabled?: boolean;
+  repoPath?: string | null;
   preview: (params: LocalMergeRequest) => Promise<LocalMergeResult>;
   merge: (params: LocalMergeRequest & { lease: string }) => Promise<LocalMergeResult>;
   refresh: () => void;
 }
 
-export function LocalMerge({ sessionId, sourceBranch, candidates, disabled, preview, merge, refresh }: Props) {
+export function LocalMerge({ sessionId, sourceBranch, candidates, disabled, repoPath = null, preview, merge, refresh }: Props) {
   const { t } = useTranslation();
   const [target, setTarget] = useState('');
   const [result, setResult] = useState<LocalMergeResult>();
@@ -25,7 +26,7 @@ export function LocalMerge({ sessionId, sourceBranch, candidates, disabled, prev
   const run = async () => {
     if (pending || disabled || !valid) return;
     setPending(true);
-    const params = { sessionId, target };
+    const params = { sessionId, target, ...(repoPath ? { repoPath } : {}) };
     try {
       const next = await (ready ? merge({ ...params, lease: ready.lease }) : preview(params));
       setResult(next);

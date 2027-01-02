@@ -100,6 +100,9 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
           {t('newChat.remoteOutbox.delete')}
         </Button>
       </div>
+      {unconfirmed && delivery.refusal === 'attachmentMissing' && (
+        <span className="max-w-full break-words text-right">{t('newChat.remoteOutbox.attachmentMissingMayHaveArrived')}</span>
+      )}
       {reason && <span className="max-w-full break-words text-right [overflow-wrap:anywhere]">{reason}</span>}
     </div>
   );

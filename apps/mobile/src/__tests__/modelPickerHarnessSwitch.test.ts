@@ -7,7 +7,7 @@ vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { normalizeSessionAgentSwitchIntent, resolveAgentLocationPick, sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
-import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { remoteSessionStore, SESSION_CONTROL_WRITES, sessionMetaWriteGuard, sessionMetaWriteQueue, sessionPendingWrites } from '@/session/remoteSessionStore';
 import {
   isAgentSwitchSuperseded,
   isModelSetSuperseded,
@@ -17,7 +17,7 @@ import {
   refreshAuthoritativeSessionModelState,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
-import { isSamePluginEngineChoice } from '@/session/pluginEngines';
+import { isPluginEngineSwitchSourceAllowed, isSamePluginEngineChoice } from '@/session/pluginEngines';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 import type { RemoteSession } from '@/session/types';
 import { callbackExpression } from './fixtures/callbackExpression';
@@ -56,6 +56,26 @@ const runControlActionJs = compileSingleCallback('runControlAction');
 const writeSwitchJs = compileSingleCallback('writeSessionAgentSwitchIntent');
 const pluginEngineJs = compileSingleCallback('selectComposerPluginEngine');
 const studioProviders = [{ id: 'studio-account' }];
+
+it.each([
+  ['active', 'desktop', true], ['archived', 'desktop', true], ['archived', 'review', false],
+])('offers every model choice regardless of archiving (%s, %s)', (status, taskSource, eligible) => {
+  const values = ['pluginEngineSwitchEligible', 'sessionModelGroupsEligible'].map((name) => {
+    let initializer: ts.Expression | undefined;
+    const find = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) initializer = node.initializer;
+      ts.forEachChild(node, find);
+    };
+    find(source);
+    const env = {
+      currentSession: { status, source: taskSource }, deviceId: 'studio', isSharedTaskPeer: () => false,
+      isPluginEngineSwitchSourceAllowed, pluginEngineTask: false, sessionAgentSwitchSupported: true,
+    };
+    return new Function(...Object.keys(env), `return ${initializer!.getText(source)};`)(...Object.values(env));
+  });
+  expect(values).toEqual([eligible, eligible]);
+});
+
 function harness(
   saved = true,
   session: Record<string, unknown> = {},
@@ -87,7 +107,7 @@ function harness(
     writeSessionAgentSwitchIntent,
     setModelSheetAgentKind, setComposerModel,sessionId:'session',
     noteSafetyRefusalModelSwitched: vi.fn(),
-    safetySwitchInFlightCountRef: { current: 0 },
+    safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
     runControlAction:async(action:()=>Promise<boolean>,patch:any)=>{const ok=await action();if(ok)state.intent=patch.agentSwitchIntent;return ok;},
     ...overrides,
@@ -319,7 +339,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     'refreshAuthoritativeSessionModelState',
     'maker',
     'sessionMetaWriteGuard',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'isMobileAuthOwnerCurrent',
     postSettleSyncJs,
   )(
@@ -328,7 +348,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     refreshAuthoritativeSessionModelState,
     maker,
     sessionMetaWriteGuard,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     isMobileAuthOwnerCurrent,
   );
   const env = {
@@ -345,7 +365,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     setError: vi.fn(),
     sessionMetaWriteGuard,
     SESSION_MODEL_SELECTION_FIELDS,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     maker,
     requestPostSettleModelSync,
     isAgentSwitchSuperseded,
@@ -407,12 +427,12 @@ it('keeps the latest same-ACP effort when an earlier model reply settles after r
   function selectOnMount(modelId: string) {
     const env = {
       deviceId, sessionId, currentSession: current(), maker: { setModel },
-      sessionMetaWriteGuard, sessionPendingWrites, remoteSessionStore, requestPostSettleModelSync,
+      sessionMetaWriteGuard, sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES, remoteSessionStore, requestPostSettleModelSync,
       canUseRemoteSessionControls: true, controlBusy: false, outboxConnectionDispatchBlocked: false,
       setControlBusy: vi.fn(), setError: vi.fn(), formatRemoteError: String, recoverOptimisticControlPatch,
       pluginEngineTask: true, currentPluginEngineIsRemote: false, isBoundByokRoute: () => false,
       isSamePluginEngineChoice, isModelSetSuperseded, noteSafetyRefusalModelSwitched: vi.fn(),
-      safetySwitchInFlightCountRef: { current: 0 }, setSafetySwitchSettledSeq: vi.fn(),
+      safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 }, setSafetySwitchSettledSeq: vi.fn(),
     };
     const runControlAction = new Function(...Object.keys(env), runControlActionJs)(...Object.values(env));
     const select = new Function(...Object.keys(env), 'runControlAction', pluginEngineJs)(...Object.values(env), runControlAction);
@@ -481,7 +501,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     'refreshAuthoritativeSessionModelState',
     'maker',
     'sessionMetaWriteGuard',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'isMobileAuthOwnerCurrent',
     postSettleSyncJs,
   )(
@@ -490,7 +510,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     refreshAuthoritativeSessionModelState,
     maker,
     sessionMetaWriteGuard,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     isMobileAuthOwnerCurrent,
   );
   const env = {
@@ -499,7 +519,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     currentSession: initialSession,
     controlBusy: false,
     canUseRemoteSessionControls: true,
-    safetySwitchInFlightCountRef: { current: 0 },
+    safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
     currentPluginEngineIsRemote: false,
     isBoundByokRoute: () => false,
@@ -513,7 +533,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     sessionMetaWriteGuard,
     SESSION_MODEL_SELECTION_FIELDS,
     remoteSessionStore,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     maker,
     requestPostSettleModelSync,
     isAgentSwitchSuperseded,
@@ -594,7 +614,7 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
     'refreshAuthoritativeSessionModelState',
     'maker',
     'sessionMetaWriteGuard',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'isMobileAuthOwnerCurrent',
     postSettleSyncJs,
   )(
@@ -606,7 +626,7 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
     },
     maker,
     sessionMetaWriteGuard,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     isMobileAuthOwnerCurrent,
   );
 
@@ -619,7 +639,7 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
     deviceId,
     sessionId,
     currentSession: initialSession,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     sessionMetaWriteGuard,
     remoteSessionStore,
     recoverOptimisticControlPatch,
@@ -688,7 +708,7 @@ it.each(['quiet', 'burst', 'busy', 'intent', 'write', 'unmount', 'account', 'rec
     remoteSessionStore.clear();
     remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [makeRemoteSession(sessionId)]);
     const cleanup = runReconnectEffect({
-      deviceId, sessionId, maker, remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites,
+      deviceId, sessionId, maker, remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
       getMobileAuthOwner, isMobileAuthOwnerCurrent: () => active, sessionAgentSwitchIntentPatch,
       creationBlocksReads: false, sessionAgentSwitchSupported: true, connectionEpoch: 1,
       agentSwitchIntentLoadSeqRef: seq, openLink: async () => {}, mobileDebugLog: vi.fn(),
@@ -755,7 +775,7 @@ it.each(['fresh', 'writing', 'settled', 'push', 'plugin', 'binding', 'model', 'p
     const next = { targetAgentKind: 'codex', model: 'next', providerId: 'openai' };
     const plugin = { targetAgentKind: 'acp', model: 'plugin-next', providerId: 'acp-plugin:test:engine' };
     const env = {
-      deviceId, sessionId, maker, remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites,
+      deviceId, sessionId, maker, remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
       getMobileAuthOwner, isMobileAuthOwnerCurrent, sessionAgentSwitchIntentPatch,
       creationBlocksReads: false, sessionAgentSwitchSupported: true, connectionEpoch: 1, mobileDebugLog: vi.fn(),
       agentSwitchIntentLoadSeqRef: { current: 0 }, openLink: async () => {},
@@ -884,7 +904,8 @@ it.each(['detach', 'push', 'fresh', 'new-route'] as const)('guards a deferred ef
   const env = {
     controlBusy: false, canUseRemoteSessionControls: true, deviceId, sessionId, currentSession,
     activeSessionModelGroupBinding, deviceIdRef: { current: deviceId }, maker, remoteSessionStore,
-    sessionPendingWrites, sessionMetaWriteGuard, parseHostModelGroupSessionBinding,
+    modelPickSeqRef: { current: 0 },
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES, sessionMetaWriteGuard, parseHostModelGroupSessionBinding,
     getMobileAuthOwner, isMobileAuthOwnerCurrent, SESSION_MODEL_SELECTION_FIELDS,
     clearStagedSafetyRefusalModelSwitch: vi.fn(), showTransientNotice: vi.fn(), t: vi.fn(),
     setControlBusy: vi.fn(), setError: vi.fn(), outboxConnectionDispatchBlocked: false,
@@ -950,7 +971,7 @@ it('drops stale immediate switch reconciliation from an unmounted instance after
     setError: vi.fn(),
     sessionMetaWriteGuard,
     SESSION_MODEL_SELECTION_FIELDS,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     maker: {
       switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
       getSession: vi.fn(() => firstGetSession.promise),
@@ -1063,7 +1084,7 @@ it('recovers a masked model push when a wider switch write is superseded only on
     'refreshAuthoritativeSessionModelState',
     'maker',
     'sessionMetaWriteGuard',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'isMobileAuthOwnerCurrent',
     postSettleSyncJs,
   )(
@@ -1075,7 +1096,7 @@ it('recovers a masked model push when a wider switch write is superseded only on
     },
     maker,
     sessionMetaWriteGuard,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     isMobileAuthOwnerCurrent,
   );
   const requestPostSettleModelSync = vi.fn(basePostSettleSync);
@@ -1094,7 +1115,7 @@ it('recovers a masked model push when a wider switch write is superseded only on
     setError: vi.fn(),
     sessionMetaWriteGuard,
     SESSION_MODEL_SELECTION_FIELDS,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     maker,
     requestPostSettleModelSync,
     isAgentSwitchSuperseded,
@@ -1113,7 +1134,7 @@ it('recovers a masked model push when a wider switch write is superseded only on
     deviceId,
     sessionId,
     currentSession: initialSession,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     sessionMetaWriteGuard,
     remoteSessionStore,
     recoverOptimisticControlPatch,
@@ -1202,7 +1223,7 @@ it('recovers a masked model push when runControlAction is superseded only on mod
     'refreshAuthoritativeSessionModelState',
     'maker',
     'sessionMetaWriteGuard',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'isMobileAuthOwnerCurrent',
     postSettleSyncJs,
   )(
@@ -1214,7 +1235,7 @@ it('recovers a masked model push when runControlAction is superseded only on mod
     },
     maker,
     sessionMetaWriteGuard,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     isMobileAuthOwnerCurrent,
   );
   const requestPostSettleModelSync = vi.fn(basePostSettleSync);
@@ -1228,7 +1249,7 @@ it('recovers a masked model push when runControlAction is superseded only on mod
     'deviceId',
     'sessionId',
     'currentSession',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'sessionMetaWriteGuard',
     'remoteSessionStore',
     'recoverOptimisticControlPatch',
@@ -1245,7 +1266,7 @@ it('recovers a masked model push when runControlAction is superseded only on mod
     deviceId,
     sessionId,
     initialSession,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     sessionMetaWriteGuard,
     remoteSessionStore,
     recoverOptimisticControlPatch,
@@ -1261,11 +1282,12 @@ it('recovers a masked model push when runControlAction is superseded only on mod
     'maker',
     'sessionMetaWriteGuard',
     'remoteSessionStore',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'clearStagedSafetyRefusalModelSwitch',
     'showTransientNotice',
     't',
     'requestPostSettleModelSync',
+    'modelPickSeqRef',
     compileSingleCallback('detachSessionModelGroup'),
   )(
     sessionId,
@@ -1275,11 +1297,12 @@ it('recovers a masked model push when runControlAction is superseded only on mod
     maker,
     sessionMetaWriteGuard,
     remoteSessionStore,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     vi.fn(),
     vi.fn(),
     (key: string) => key,
     requestPostSettleModelSync,
+    { current: 0 },
   );
 
   try {
@@ -1348,7 +1371,7 @@ it('recovers a masked model push for selectComposerPluginEngine when superseded 
     'refreshAuthoritativeSessionModelState',
     'maker',
     'sessionMetaWriteGuard',
-    'sessionPendingWrites',
+    'sessionPendingWrites', 'sessionMetaWriteQueue', 'SESSION_CONTROL_WRITES',
     'isMobileAuthOwnerCurrent',
     postSettleSyncJs,
   )(
@@ -1360,7 +1383,7 @@ it('recovers a masked model push for selectComposerPluginEngine when superseded 
     },
     maker,
     sessionMetaWriteGuard,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     isMobileAuthOwnerCurrent,
   );
   const requestPostSettleModelSync = vi.fn(basePostSettleSync);
@@ -1376,7 +1399,7 @@ it('recovers a masked model push for selectComposerPluginEngine when superseded 
     findPluginEngine: () => undefined,
     setError: vi.fn(),
     t: (key: string) => key,
-    safetySwitchInFlightCountRef: { current: 0 },
+    safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
     currentPluginEngineIsRemote: false,
     pluginEngineTask: false,
     isSamePluginEngineChoice,
@@ -1388,7 +1411,7 @@ it('recovers a masked model push for selectComposerPluginEngine when superseded 
     sessionId,
     SESSION_MODEL_SELECTION_FIELDS,
     remoteSessionStore,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     maker,
     isAgentSwitchSuperseded,
     reconcileFailedAgentSwitch,
@@ -1411,7 +1434,7 @@ it('recovers a masked model push for selectComposerPluginEngine when superseded 
     deviceId,
     sessionId,
     currentSession: initialSession,
-    sessionPendingWrites,
+    sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     sessionMetaWriteGuard,
     remoteSessionStore,
     recoverOptimisticControlPatch,

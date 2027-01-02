@@ -323,6 +323,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const endpoint = () => 'http://127.0.0.1:' + address.port;
   const send = createHostGroupChatRequest({ endpoint, serverApi });
   if (!local) entry = createHostGroupEntry({
+    translate: key => key,
     endpoint, token: () => token, openSocket: async url => ws = new WebSocket(url),
     changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
     captureAccess: deny, request: (...args) => send(endpoint(), ...args),

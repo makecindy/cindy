@@ -7,6 +7,7 @@ import { resolveNewTaskDefaultRoute } from '../../shared/draftModelCalibration.j
 import { checkDeviceRoute } from '../remote-agent/controller/deviceRouteCheck.js';
 import { activeOwnerScopeKey, getActiveAppSession } from '../appSessionState.js';
 import { resolveScheduledModelSelection, resolveScheduledModelSelectionWithRefresh, type ScheduledModelSelection } from '../maker-ipc/scheduledModelSelection';
+import { visibleDiscoveryProviders } from '../maker-ipc/orcaProviderRoutingContext.js';
 import { getDesktopProviderService } from './createDesktopProviderService.js';
 import { refreshSubscriptionPoolCodexModels } from '../subscription-accounts/runtime.js';
 import { getActiveCatalog } from './active-catalog.js';
@@ -17,6 +18,7 @@ import {
   verdictForModelRouteWithProviders,
 } from './model-route-guard-catalog.js';
 import { getNewTaskDraftSelection } from './newMakerDefaultsCache.js';
+import { getModelVisibilityMirrorSnapshot } from './model-visibility-mirror.js';
 import { resolveDefaultScheduleRouteFromProviders, readScheduleRouteCopyCapabilities } from './schedulerModelRouteCore.js';
 import type { ModelRouteVerdict } from './model-route-guard.js';
 
@@ -40,12 +42,15 @@ export async function resolveDefaultScheduleRoute(
   modelId?: string,
 ): Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null> {
   const views = await listTrustedDefaultRouteProviders();
+  if (modelId?.trim()) {
+    return resolveDefaultScheduleRouteFromProviders(views, () => null, agent, preferredProviderId, modelId);
+  }
+  const visibility = getModelVisibilityMirrorSnapshot(views, true);
   return resolveDefaultScheduleRouteFromProviders(
-    views,
+    visibleDiscoveryProviders(views, (kind, providerId, model) => visibility[`${kind}:${providerId}:${model}`]),
     () => getNewTaskDraftSelection(activeOwnerScopeKey(), agent),
     agent,
     preferredProviderId,
-    modelId,
   );
 }
 

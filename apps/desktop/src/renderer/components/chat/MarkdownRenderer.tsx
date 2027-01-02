@@ -34,6 +34,7 @@ import { degradedAnswerParts, shouldDegradeMarkdownToPlainText, splitPlainTextCh
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import { withMessageSnapshot } from './remarkMessageSnapshot';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
+import { remarkTableLineBreaks } from './remarkTableLineBreaks';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import {
@@ -237,6 +238,7 @@ function isCarouselCodeChild(child: ReactNode): boolean {
 export const REMARK_PLUGINS: PluggableList = [
   remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
+  remarkTableLineBreaks,
   remarkFastLabelEnd,
   remarkCjkFriendly,
   remarkMath,
@@ -250,6 +252,7 @@ export const REMARK_PLUGINS: PluggableList = [
 export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
+  remarkTableLineBreaks,
   remarkFastLabelEnd,
   remarkCjkFriendly,
   remarkMath,
@@ -1129,6 +1132,9 @@ function* localLinkLookups(
       }
     }
   }
+  if (result.status === 'none' && target.attachmentFallback) {
+    return { result: { status: 'unique', absPath: target.attachmentFallback, kind: 'file' } };
+  }
   return { result };
 }
 
@@ -1167,6 +1173,7 @@ function useResolvedMarkdownTarget(
   target: MarkdownTarget,
   workingDir: string,
   isStreaming: boolean,
+  fromBarePath = false,
 ): MarkdownTarget {
   const { origin: fileOrigin, disableFileSidebar } = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(fileOrigin) ? fileOrigin : null;
@@ -1208,11 +1215,12 @@ function useResolvedMarkdownTarget(
       const verdict = peekRemotePathVerdictForRender(remoteOrigin, workingDir, remoteAbsPath);
       const decision = decideRemoteLit(
         verdict, candidate.href, candidate.originalHref, remoteHomePath?.kind,
+        fromBarePath && Boolean(candidate.attachmentFallback),
       );
       if (!decision.lit) return null;
       return resolvedLocalFromResult(candidate, {
         status: 'unique',
-        absPath: remoteAbsPath,
+        absPath: decision.useAttachment ? candidate.attachmentFallback! : remoteAbsPath,
         kind: decision.kind,
       });
     }
@@ -1509,7 +1517,7 @@ function MarkdownTargetLink({
     const target = classifyMarkdownLinkTarget(href, localFileRefs, allowDocumentFragment);
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
   }, [href, localFileRefs, allowPrivilegedLinks, allowDocumentFragment]);
-  const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
+  const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming, fromBarePath);
   const localLifetime = useRef<MarkdownClickLifetime>({ generation: 0, active: 0 });
   const currentLifetime = useRef(localLifetime.current);
   useLayoutEffect(() => {
@@ -1576,14 +1584,16 @@ function MarkdownTargetLink({
             absPath,
           });
           if (!isCurrent()) return;
-          if (verdict === 'nonfile' || verdict === 'forbidden') {
+          if (verdict === 'forbidden' || (verdict === 'nonfile' && !target.attachmentFallback)) {
             toast.error(t(verdict === 'forbidden' ? 'chat.remoteFile.forbidden' : 'chat.markdownRenderer.fileUnavailable'));
             return;
           }
-          result = {
-            status: 'unique', absPath,
-            kind: verdict === 'unknown' ? homeResult?.kind ?? 'file' : verdict === 'directory' ? 'directory' : 'file',
-          };
+          result = verdict === 'nonfile' && target.attachmentFallback
+            ? { status: 'unique', absPath: target.attachmentFallback }
+            : {
+                status: 'unique', absPath,
+                kind: verdict === 'unknown' ? homeResult?.kind ?? 'file' : verdict === 'directory' ? 'directory' : 'file',
+              };
         } else {
           const lookups = localLinkLookups(target);
           let step = lookups.next();

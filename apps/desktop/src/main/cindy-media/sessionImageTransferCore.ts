@@ -69,23 +69,31 @@ async function removeTransfer(directory: TransferDirectory, file: string, expect
   return true;
 }
 
-export async function cleanExpiredSessionImageTransfers(profileDir: string) {
+export async function cleanExpiredSessionImageTransfers(
+  profileDir: string,
+  options?: { signal?: AbortSignal },
+) {
+  const signal = options?.signal;
+  if (signal?.aborted) return;
   let directory: TransferDirectory;
   try { directory = await transferDirectory(profileDir, false); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('Image transfer directory unavailable; cleanup deferred');
     return;
   }
+  if (signal?.aborted) return;
   if (!canCleanDirectory(directory.stat) || directory.stat.ino === 0n) {
     log.warn('Cannot confirm private image transfer directory; cleanup deferred');
     return;
   }
   const cutoff = BigInt(Date.now() - maxAgeMs);
   for await (const entry of await fs.opendir(directory.path)) {
+    if (signal?.aborted) break;
     if (entry.isSymbolicLink() || !entry.isFile() || !transferIdPattern.test(entry.name)) continue;
     const file = path.join(directory.path, entry.name);
     try {
       const stat = await fs.lstat(file, { bigint: true });
+      if (signal?.aborted) break;
       if (!stat.isSymbolicLink() && stat.isFile() && stat.nlink === 1n && stat.mtimeMs < cutoff
         && !await removeTransfer(directory, file, stat, 'expired')) return;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

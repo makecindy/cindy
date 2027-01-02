@@ -44,12 +44,13 @@ afterEach(() => {
   disk.downloads.length = 0;
 });
 
-function computer(options: { presignFails?: boolean; device?: string; offline?: boolean; mimeType?: string } = {}) {
+function computer(options: { presignFails?: boolean; device?: string; offline?: boolean; notRunning?: boolean; mimeType?: string } = {}) {
   const uploads = vi.fn();
   const removed = vi.fn();
   let polls = 0;
   const invoke = vi.fn(async (_device: string, _channel: string, [args]: any[]) => {
     if (options.offline) throw new Error('DEVICE_OFFLINE');
+    if (options.notRunning) throw new Error('CINDY_UPSTREAM_DISCONNECTED');
     if (args.op === 'caps') return { fileRead: true };
     if (args.op === 'fileUrl') return { ok: true, url: request.url };
     if (args.op === 'exportFileStart') { uploads(); return { ok: true, transferId: 't', size: SIZE }; }
@@ -143,6 +144,21 @@ it('shares the phone copy while the computer is unreachable, except for a shared
   await save(shared.open().queue, 'shared.mp4');
   shared.options.offline = true;
   await expect(save(shared.open().queue, 'revoked.mp4')).rejects.toThrow('DEVICE_OFFLINE');
+});
+
+it('falls back to the phone copy after two retries while the app on the computer is not running', async () => {
+  const own = computer();
+  await save(own.open().queue, 'online.mp4');
+  own.options.notRunning = true;
+  own.invoke.mockClear();
+  vi.useFakeTimers();
+  try {
+    const saved = save(own.open().queue, 'closed.mp4');
+    await vi.advanceTimersByTimeAsync(1_750);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(saved).resolves.toBe(SIZE);
+    expect(own.invoke).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
 });
 
 it('shares the changed file from the file manager and reuses an unchanged one', async () => {

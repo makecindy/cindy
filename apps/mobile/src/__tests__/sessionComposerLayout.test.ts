@@ -314,9 +314,9 @@ describe('sessionComposerLayout', () => {
       label: '转写中',
     });
     expect(layout.stop).toEqual({
-      disabled: true,
-      disabledReason: '队列操作同步中，暂时不能停止。',
-      label: '处理中',
+      disabled: false,
+      disabledReason: null,
+      label: '停止',
       visible: true,
     });
     expect(layout.send).toEqual({

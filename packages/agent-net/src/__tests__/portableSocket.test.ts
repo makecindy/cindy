@@ -826,6 +826,46 @@ it('keeps presence on the session with a new peer and still sends the frame to a
   } finally { vi.useRealTimers(); socket.close(); }
 });
 
+it('reports a cancelled reply without closing a session whose authorization just lapsed', async () => {
+  const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+  const { root, bootstrap } = createPrivateNetwork('Cancelled reply', local);
+  const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, delegations: [],
+    devices: [{ name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [],
+      certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' }) }],
+    send() {}, presence() {}, onDatagram() {}, close() {} });
+  let toLocal!: (lane: 'control' | 'normal' | 'background', bytes: Uint8Array) => void;
+  const channel: PeerChannel = {
+    remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'), send() {}, onData() {}, onClose() {}, close: vi.fn(), path: () => 'relay', sessionBodies: true,
+    declareSessions() {}, onSessionCapable(handler) { handler(); }, sessionFeatures: () => [AGENT_NET_SESSION_V2],
+    sessionWire: () => ({ bufferedAmount: 0, write() {}, onData: (handler) => { toLocal = handler; }, openBody: () => null }),
+  };
+  const socket = await AgentNetSocket.openWithBindings({
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+      connect: async () => uplink },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, close: async () => undefined, connect: async () => channel }) },
+  });
+  const asked: string[] = [], dropped: string[] = [];
+  try {
+    socket.useSessions({ laneFor: () => 'normal', handlers: () => ({
+      onRequest: ({ id }) => { asked.push(id); }, onResultDropped: (id) => { dropped.push(id); } }) });
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await vi.waitFor(() => expect(socket.session('b-remote')).not.toBeNull());
+    const session = socket.session('b-remote')!;
+    const caller = new SessionLanes({ write: (lane, bytes) => toLocal(lane, bytes), deliver() {}, onError(error) { throw error; } });
+    caller.send('normal', 'request', { t: 'invoke', id: 'late', channel: 'maker:list', args: [] });
+    await vi.waitFor(() => expect(asked).toEqual(['late']));
+    caller.send('control', 'control', { t: 'cancel', id: 'late' });
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    const authorized = vi.spyOn(socket as unknown as { authorized(id: string): boolean }, 'authorized').mockReturnValue(false);
+    session.respond('late', { ok: true, result: null });
+    authorized.mockRestore();
+    expect(dropped).toEqual(['late']);
+    expect(session.closedReason).toBeNull();
+    expect(channel.close).not.toHaveBeenCalled();
+  } finally { socket.close(); }
+});
+
 it('opens body streams only to a peer that declared session v2, on a channel that reads them', async () => {
   const local = generateIdentity('a-local'), fresh = generateIdentity('b-new'), older = generateIdentity('c-old'), plain = generateIdentity('d-plain');
   const { root, bootstrap } = createPrivateNetwork('Session v2 negotiation', local);

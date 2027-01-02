@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   DropdownMenuItem,
@@ -34,10 +33,8 @@ import {
   taskMoveTargetName,
 } from './runningTaskMove';
 import { moveTaskNow } from './taskMoveDispatch';
-import {
-  continueElsewhereBlockedReason as resolveContinueElsewhereBlockedReason,
-  type TaskMoveElsewhereBlockedReason,
-} from './taskMoveClient';
+import { canHoldTasks } from './taskMoveClient';
+import { readWakeableComputers } from './taskMoveWake';
 
 const LOADING_ROW_CLASS = 'flex h-8 select-none items-center gap-2 px-2 text-14 leading-[1.43]';
 
@@ -118,7 +115,6 @@ export function TaskMoveSubmenu({
   localProjects,
   onBrowseRemote,
   onContinueElsewhere,
-  continueElsewhereBlockedReason,
 }: {
   session: Session;
   disabled: boolean;
@@ -126,7 +122,6 @@ export function TaskMoveSubmenu({
   localProjects: ReactNode;
   onBrowseRemote(): void;
   onContinueElsewhere?(deviceId: string): void;
-  continueElsewhereBlockedReason?: TaskMoveElsewhereBlockedReason | null;
 }) {
   const { t } = useTranslation();
   const confirmThree = useOptionalConfirmDialog()?.confirmThree;
@@ -135,14 +130,10 @@ export function TaskMoveSubmenu({
   const [loading, setLoading] = useState(false);
   const [projectError, setProjectError] = useState(false);
   const [devices, setDevices] = useState<DeviceLinkDeviceView[] | null>(null);
+  const [wakeable, setWakeable] = useState<ReadonlySet<string>>(new Set());
   const [deviceError, setDeviceError] = useState(false);
   const [retry, setRetry] = useState(0);
   const otherComputers = !!onContinueElsewhere;
-  const blockedReason = otherComputers
-    ? null
-    : continueElsewhereBlockedReason === undefined
-      ? resolveContinueElsewhereBlockedReason(session)
-      : continueElsewhereBlockedReason;
   useEffect(() => {
     if (!open) return;
     let disposed = false;
@@ -163,14 +154,14 @@ export function TaskMoveSubmenu({
                 return;
               }
               return window.electronAPI.deviceLink.listDevices().then(({ devices: list }) => {
-                if (current())
-                  setDevices(
-                    list.filter(
-                      (d) =>
-                        (source ? d.deviceId !== source : !d.isSelf) &&
-                        !isMobilePlatform(d.platform),
-                    ),
-                  );
+                if (!current()) return;
+                const others = list.filter(
+                  (d) => (source ? d.deviceId !== source : !d.isSelf) && canHoldTasks(d),
+                );
+                setDevices(others);
+                void readWakeableComputers(others).then((ids) => {
+                  if (current()) setWakeable(ids);
+                });
               });
             })
             .catch((err) => {
@@ -236,17 +227,13 @@ export function TaskMoveSubmenu({
         ) : (
           localProjects
         )}
-        {(otherComputers || blockedReason) && (
+        {otherComputers && (
           <>
             <DropdownMenuSeparator />
             <div className="px-3 py-1.5 text-xs text-[var(--cmd-palette-item-meta)]">
               {t('taskMove.otherComputers')}
             </div>
-            {blockedReason === 'remote-agent' ? (
-              <div className="px-3 py-2 text-sm text-[var(--cmd-palette-item-meta)]">
-                {t('taskMove.remoteAgentUnavailable')}
-              </div>
-            ) : deviceError ? (
+            {deviceError ? (
               <DropdownMenuItem
                 className={MENU_ITEM_CLASS}
                 onSelect={(e) => {
@@ -267,7 +254,7 @@ export function TaskMoveSubmenu({
                 <DropdownMenuItem
                   key={device.deviceId}
                   className={MENU_ITEM_CLASS}
-                  disabled={!device.online}
+                  disabled={!device.online && !wakeable.has(device.deviceId)}
                   onSelect={() => onContinueElsewhere?.(device.deviceId)}
                 >
                   <span
@@ -295,7 +282,7 @@ export function TaskMoveSubmenu({
                   )}
                   {!device.online && (
                     <span className="ml-2 shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
-                      {t('taskMove.offline')}
+                      {t(wakeable.has(device.deviceId) ? 'taskMove.wakes' : 'taskMove.offline')}
                     </span>
                   )}
                 </DropdownMenuItem>
