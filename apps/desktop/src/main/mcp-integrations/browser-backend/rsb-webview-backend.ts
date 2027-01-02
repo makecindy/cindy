@@ -24,6 +24,7 @@ import type {
 } from './types.js';
 import {
   assertNonZeroGuestViewport,
+  dispatchGuestCdpInput,
   resolveCursorCoordinateScale,
   RsbWebviewAutomation,
   type RsbAutomationCursorSignal,
@@ -381,6 +382,13 @@ export class RsbWebviewBackend implements BrowserBackend {
           }
           await this.network.observe(resolved.wc);
           const debuggerTransport = resolved.wc.debugger;
+          const sendDebuggerCommand = (
+            commandMethod: string,
+            commandParams?: Record<string, unknown>,
+          ) =>
+            commandParams === undefined
+              ? debuggerTransport.sendCommand(commandMethod)
+              : debuggerTransport.sendCommand(commandMethod, commandParams);
           let recipeMousePressedAction: 'click' | 'drag' | null = null;
           const clearRecipePressedCursor = (isActiveCheck: () => boolean): void => {
             if (recipeMousePressedAction === null) return;
@@ -395,11 +403,7 @@ export class RsbWebviewBackend implements BrowserBackend {
               let emittedPressed = false;
               try {
                 if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
-                  await assertNonZeroGuestViewport((commandMethod, commandParams) =>
-                    commandParams === undefined
-                      ? debuggerTransport.sendCommand(commandMethod)
-                      : debuggerTransport.sendCommand(commandMethod, commandParams),
-                  );
+                  await assertNonZeroGuestViewport(sendDebuggerCommand);
                   this.assertActive();
                   if (method === 'Input.dispatchMouseEvent' && params && typeof params === 'object') {
                     const mouseX = (params as { x?: unknown }).x;
@@ -443,7 +447,18 @@ export class RsbWebviewBackend implements BrowserBackend {
                     }
                   }
                 }
-                const result = await debuggerTransport.sendCommand(method, params);
+                const intercepted = await dispatchGuestCdpInput(
+                  resolved.wc,
+                  sendDebuggerCommand,
+                  method,
+                  params,
+                  () => this.assertActive(),
+                  { skipViewportCheck: true },
+                );
+                if (intercepted !== undefined) {
+                  return intercepted;
+                }
+                const result = await sendDebuggerCommand(method, params);
                 this.assertActive();
                 return result;
               } catch (err) {
