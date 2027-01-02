@@ -1,7 +1,9 @@
 import type { ViewInstance } from 'react-native';
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { GeometryContext } from '@/platform/geometryContext';
+import { windowDivision, type LayoutRect } from '@/platform/windowGeometry';
 import { spacing } from '@/theme/tokens';
 import { updateConnectionNoticeVisibility } from './connectionNoticeDelay';
 
@@ -33,10 +35,29 @@ export function ConnectionNoticeProvider({ children }: { children: ReactNode }) 
     <View ref={host} collapsable={false} style={styles.host}>
       {children}
       <View pointerEvents="box-none" style={styles.layer}>
-        {[...notices].map(([id, notice]) => <View key={id} pointerEvents="box-none" style={[styles.overlay, { top: notice.top, left: notice.left, width: notice.width }]}>{notice.children}</View>)}
+        {[...notices].map(([id, notice]) => <PositionedNotice key={id} notice={notice} />)}
       </View>
     </View>
   </NoticeContext.Provider>;
+}
+
+function PositionedNotice({ notice }: { notice: Notice }) {
+  const geometry = useContext(GeometryContext);
+  const split = geometry && Platform.OS === 'android' ? windowDivision(geometry) : null;
+  const { top, left, width } = notice;
+  let frame = { top, left, width };
+  if (split?.axis === 'vertical') {
+    const within = (pane: LayoutRect) => {
+      const start = Math.max(left, pane.x + spacing.md);
+      const end = Math.min(left + width, pane.x + pane.width - spacing.md);
+      return { top, left: start, width: end - start };
+    };
+    const first = within(split.first);
+    const second = within(split.second);
+    frame = first.width > second.width ? first : second;
+    if (frame.width <= 0) return null;
+  }
+  return <View pointerEvents="box-none" style={[styles.overlay, frame]}>{notice.children}</View>;
 }
 
 export function ConnectionNoticeOverlay({ children }: { children: ReactNode }) {
