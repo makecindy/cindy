@@ -91,6 +91,7 @@ it('covers every containing folder, and the nearer one wins on the same name', a
   expect((await read('memory_search', { query: 'orbs', scope: 'parent' })).hits).toHaveLength(2);
   await (await manager.getStore(path.dirname(inner))).write(entry('icon-quality', 'nearer rule'));
   expect((await read('memory_read', { filename: 'feedback_icon-quality.md' })).body).toBe('nearer rule');
+  expect((await read('memory_list', {})).filter((item: any) => item.filename === 'feedback_icon-quality.md')).toHaveLength(1);
   expect((await read('memory_search', { query: 'bright rim' })).hits).toHaveLength(0);
   expect((await read('memory_search', { query: 'nearer rule', scope: 'parent' })).hits.map((hit: any) => hit.filename)).toEqual(['feedback_icon-quality.md']);
 });

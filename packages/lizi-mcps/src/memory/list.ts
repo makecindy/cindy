@@ -20,7 +20,12 @@ export function registerMemoryListTool(registry: MemoryToolRegistry, deps: Memor
           if (store) for (const r of await store.list()) records.push({ ...r, scope });
         }
         for (const r of ctx.approvedUser) records.push({ ...r, scope: 'user' });
-        for (const parent of ctx.parents) for (const r of await parent.list()) records.push({ ...r, scope: 'parent' });
+        const shadowed = new Set(records.filter((r) => r.scope === 'project').map((r) => r.filename));
+        for (const parent of ctx.parents) {
+          const own = await parent.list();
+          for (const r of own) if (!shadowed.has(r.filename)) records.push({ ...r, scope: 'parent' });
+          for (const r of own) shadowed.add(r.filename);
+        }
         return records.map((r) => ({
           scope: r.scope,
           filename: r.filename,
