@@ -680,7 +680,7 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
     ? { mode: Number(replaced.mode) & 0o777, uid: Number(replaced.uid), gid: Number(replaced.gid) } : undefined;
   const groupAndOthers = original ? (original.mode >> 3) & original.mode & 0o007 : 0;
   const safeMode = original && ((original.mode & 0o700) | (groupAndOthers << 3) | groupAndOthers);
-  const tmp = `${realAbs}.${randomBytes(6).toString('hex')}${XDT_TMP_SUFFIX}`;
+  const tmp = path.join(path.dirname(realAbs), `.${randomBytes(8).toString('hex')}${XDT_TMP_SUFFIX}`);
   let verified: BigIntStats | undefined;
   const handle = await fs.open(tmp, 'wx', acl ? 0o600 : safeMode);
   try {

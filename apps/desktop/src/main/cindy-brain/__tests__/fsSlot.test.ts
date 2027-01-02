@@ -15,6 +15,7 @@ import {
   GhostFsWatchRingBuffer,
   isInsideDir,
   validateFsRelPath,
+  validateUserDirRelPath,
   workdirWriteVerdict,
   type FsSlotDeps,
   type FsSessionSnapshot,
@@ -151,6 +152,85 @@ describe('validateFsRelPath(路径纪律)', () => {
     expect(validateFsRelPath('a.txt.')).not.toBeNull();
     expect(validateFsRelPath(Array.from({ length: 17 }, (_v, i) => `d${i}`).join('/'))).not.toBeNull();
     expect(validateFsRelPath(Array.from({ length: 16 }, (_v, i) => `d${i}`).join('/'))).toBeNull();
+  });
+});
+
+describe('validateUserDirRelPath(用户目录路径规则)', () => {
+  it('允许中文、空格、括号、带音标字母与长段名，拒绝对路径、穿越、反斜杠、控制字符、隐藏段、冒号流、8.3短名、保留名与尾点尾空格', () => {
+    expect(validateUserDirRelPath('reports/result.json')).toBeNull();
+    expect(validateUserDirRelPath('季度报告.docx')).toBeNull();
+    expect(validateUserDirRelPath('合同/2026 补充协议 (终版).md')).toBeNull();
+    expect(validateUserDirRelPath('My File.pdf')).toBeNull();
+    expect(validateUserDirRelPath('file(1).txt')).toBeNull();
+    expect(validateUserDirRelPath('résumé.md')).toBeNull();
+    expect(validateUserDirRelPath('re\u0301sume\u0301.md')).toBeNull();
+    expect(validateUserDirRelPath('2025~2026年度报告.docx')).toBeNull();
+    expect(validateUserDirRelPath('1~3月账单.xlsx')).toBeNull();
+    expect(validateUserDirRelPath('季度报告：终版.docx')).toBeNull();
+    expect(validateUserDirRelPath('con 1.txt')).toBeNull();
+    expect(validateUserDirRelPath('com10.txt')).toBeNull();
+    expect(validateUserDirRelPath(`${'报告'.repeat(35)}.txt`)).toBeNull();
+    expect(validateUserDirRelPath(Array.from({ length: 16 }, (_v, i) => `目录 ${i}`).join('/'))).toBeNull();
+
+    expect(validateUserDirRelPath('')).not.toBeNull();
+    expect(validateUserDirRelPath(undefined)).not.toBeNull();
+    expect(validateUserDirRelPath('/abs/path.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('C:/Windows/win.ini')).not.toBeNull();
+    expect(validateUserDirRelPath('c:relative.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('report.txt:backup')).not.toBeNull();
+    expect(validateUserDirRelPath('report.txt::$DATA')).not.toBeNull();
+    expect(validateUserDirRelPath('合同/季度报告.docx:Zone.Identifier')).not.toBeNull();
+    expect(validateUserDirRelPath('dir:stream/file.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('../escape.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a/../b.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('./a.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a//b.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a/')).not.toBeNull();
+    expect(validateUserDirRelPath('a\\b.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a\u0000b.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a\nb.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a\tb.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a\u007fb.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a\u0085b.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('.git/hooks/pre-commit')).not.toBeNull();
+    expect(validateUserDirRelPath('dir/.env')).not.toBeNull();
+    for (const prefix of ['\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad']) {
+      expect(validateUserDirRelPath(`${prefix}.git/config`)).not.toBeNull();
+      expect(validateUserDirRelPath(`${prefix}.env`)).not.toBeNull();
+      expect(validateUserDirRelPath(`dir/${prefix}.env`)).not.toBeNull();
+    }
+    expect(validateUserDirRelPath('a\u202eb.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('GIT~1/config')).not.toBeNull();
+    expect(validateUserDirRelPath('git~1/HEAD')).not.toBeNull();
+    expect(validateUserDirRelPath('ENV~1')).not.toBeNull();
+    expect(validateUserDirRelPath('dir/ENV~1.LOC')).not.toBeNull();
+    expect(validateUserDirRelPath('GI4F2A~1/config')).not.toBeNull();
+    expect(validateUserDirRelPath('~1')).not.toBeNull();
+    expect(validateUserDirRelPath('~1.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('NUL.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('NUL .txt')).not.toBeNull();
+    expect(validateUserDirRelPath('nul   .tar.gz')).not.toBeNull();
+    expect(validateUserDirRelPath('COM¹.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('com².md')).not.toBeNull();
+    expect(validateUserDirRelPath('LPT³.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('COM¹ .txt')).not.toBeNull();
+    expect(validateUserDirRelPath('COM0.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('lpt0')).not.toBeNull();
+    expect(validateUserDirRelPath('CONIN$')).not.toBeNull();
+    expect(validateUserDirRelPath('CONOUT$.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('conin$ .log')).not.toBeNull();
+    expect(validateUserDirRelPath('logs/con')).not.toBeNull();
+    expect(validateUserDirRelPath('report./a.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a.txt.')).not.toBeNull();
+    expect(validateUserDirRelPath('report /a.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('a.txt ')).not.toBeNull();
+    expect(validateUserDirRelPath('   ')).not.toBeNull();
+    expect(validateUserDirRelPath(`a/${'x'.repeat(260)}.txt`)).not.toBeNull();
+    expect(validateUserDirRelPath(Array.from({ length: 17 }, (_v, i) => `d${i}`).join('/'))).not.toBeNull();
+    for (const entry of GHOST_FS_WATCH_IGNORED_DOT_ENTRIES) {
+      expect(validateUserDirRelPath(entry)).not.toBeNull();
+      expect(validateUserDirRelPath(`${entry}/nested.txt`)).not.toBeNull();
+    }
   });
 });
 
@@ -1468,6 +1548,277 @@ describe('GhostFsSlot', () => {
       await unsubscribePromise;
     }
   }, 15_000);
+
+  it('picked:支持中文名、空格、括号和带音标路径的列举、监听、读写删，并继续拒绝隐藏路径、链接与越界', async () => {
+    const ghost = makeGhost(false);
+    ghost.manifest.agent = { hostTools: ['files'] };
+    const realWorkdir = await fs.promises.realpath(workdir);
+    const stat = await fs.promises.stat(realWorkdir, { bigint: true });
+    const directory = { ref: 'picked-unicode', path: realWorkdir, dev: stat.dev.toString(), ino: stat.ino.toString() };
+    await fs.promises.mkdir(path.join(realWorkdir, '合同'), { recursive: true });
+    await fs.promises.writeFile(path.join(realWorkdir, '季度报告.docx'), 'q4-report');
+    await fs.promises.writeFile(path.join(realWorkdir, 'My File.pdf'), 'pdf-body');
+    await fs.promises.writeFile(path.join(realWorkdir, 'file(1).txt'), 'paren-body');
+    await fs.promises.writeFile(path.join(realWorkdir, 'résumé.md'), 'cv-body');
+    await fs.promises.writeFile(path.join(realWorkdir, '.env'), 'secret');
+    const outside = path.join(tmpRoot, 'outside-picked');
+    await fs.promises.mkdir(outside, { recursive: true });
+    await fs.promises.writeFile(path.join(outside, '外部文档.txt'), 'outside');
+    await fs.promises.symlink(outside, path.join(realWorkdir, '外部链接'), 'junction');
+
+    const { deps } = makeHarness(dataRoot);
+    let notify!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
+    const slot = new GhostFsSlot({
+      ...deps,
+      getGhost: () => ghost,
+      resolvePickedDirectory: (id, ref) => (id === GHOST_ID && ref === directory.ref ? directory : null),
+      watchDirectory: async (_root, changed) => {
+        notify = changed;
+        return async () => {};
+      },
+    });
+    const call = (op: string, args = {}) =>
+      slot.handleFsRequest(GHOST_ID, { root: 'picked', directoryRef: directory.ref, op, ...args });
+
+    const listed = await call('list');
+    expect(listed.ok).toBe(true);
+    if (!listed.ok || listed.op !== 'list') throw new Error('picked list failed');
+    const listedPaths = listed.entries.map((entry) => entry.path).sort();
+    expect(listedPaths).toEqual(['My File.pdf', 'file(1).txt', 'résumé.md', '合同', '季度报告.docx'].sort());
+
+    expect(await call('read', { path: '季度报告.docx' })).toMatchObject({ ok: true, content: 'q4-report' });
+    expect(await call('read', { path: 'My File.pdf' })).toMatchObject({ ok: true, content: 'pdf-body' });
+    expect(await call('read', { path: 'file(1).txt' })).toMatchObject({ ok: true, content: 'paren-body' });
+    expect(await call('read', { path: 'résumé.md' })).toMatchObject({ ok: true, content: 'cv-body' });
+
+    expect(await call('write', { path: '合同/2026 补充协议 (终版).md', content: 'signed' })).toMatchObject({
+      ok: true,
+      op: 'write',
+      path: '合同/2026 补充协议 (终版).md',
+    });
+    expect(await call('read', { path: '合同/2026 补充协议 (终版).md' })).toMatchObject({ ok: true, content: 'signed' });
+
+    const longChineseName = `${'报'.repeat(80)}.txt`;
+    const stagedTmpPaths: string[] = [];
+    const nativeOpen = fs.promises.open.bind(fs.promises);
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (file, flags, mode) => {
+      const filePath = String(file);
+      if (filePath.endsWith('.xdt-tmp')) stagedTmpPaths.push(filePath);
+      return nativeOpen(file, flags, mode);
+    });
+    try {
+      expect(await call('write', { path: longChineseName, content: 'long-v1' })).toMatchObject({
+        ok: true,
+        op: 'write',
+        path: longChineseName,
+      });
+      expect(await call('write', { path: longChineseName, content: 'long-v2' })).toMatchObject({
+        ok: true,
+        op: 'write',
+        path: longChineseName,
+      });
+      expect(await call('read', { path: longChineseName })).toMatchObject({ ok: true, content: 'long-v2' });
+      expect(stagedTmpPaths).toHaveLength(2);
+      for (const staged of stagedTmpPaths) {
+        expect(path.dirname(staged)).toBe(realWorkdir);
+        expect(Buffer.byteLength(path.basename(staged), 'utf8')).toBeLessThanOrEqual(64);
+      }
+      expect(await call('delete', { path: longChineseName })).toMatchObject({ ok: true, existed: true });
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    const watched = await call('watch');
+    expect(watched.ok).toBe(true);
+    if (!watched.ok || watched.op !== 'watch') throw new Error('picked watch failed');
+    notify({ path: '季度报告.docx', type: 'update' });
+    notify({ path: 'My File.pdf', type: 'create' });
+    notify({ path: 'file(1).txt', type: 'update' });
+    notify({ path: 'résumé.md', type: 'delete' });
+    notify({ path: '.env', type: 'update' });
+    notify({ path: '../逃逸.txt', type: 'create' });
+    notify({ path: 'bad\u0000name.txt', type: 'create' });
+    notify({ path: '结尾空格 .txt', type: 'create' });
+    notify({ path: 'trailing space ', type: 'create' });
+    const changes = await call('changes', { watchId: watched.watchId, cursor: 0 });
+    expect(changes).toMatchObject({
+      ok: true,
+      resetRequired: false,
+      events: [
+        { sequence: 1, path: '季度报告.docx', type: 'update' },
+        { sequence: 2, path: 'My File.pdf', type: 'create' },
+        { sequence: 3, path: 'file(1).txt', type: 'update' },
+        { sequence: 4, path: 'résumé.md', type: 'delete' },
+        { sequence: 5, path: '结尾空格 .txt', type: 'create' },
+      ],
+    });
+
+    expect(await call('delete', { path: '合同/2026 补充协议 (终版).md' })).toMatchObject({ ok: true, existed: true });
+    expect(fs.existsSync(path.join(realWorkdir, '合同', '2026 补充协议 (终版).md'))).toBe(false);
+
+    expect(await call('read', { path: '.env' })).toMatchObject({ ok: false });
+    expect(await call('read', { path: '外部链接/外部文档.txt' })).toMatchObject({ ok: false });
+    expect(await call('write', { path: '外部链接/写入.txt', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('read', { path: '../outside-picked/外部文档.txt' })).toMatchObject({ ok: false });
+    expect(await call('write', { path: 'CON.txt', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('write', { path: '末尾空格.txt ', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('write', { path: '末尾点.txt.', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('write', { path: '含控制符\n.txt', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('read', { path: 'GIT~1/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'ENV~1.LOC', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'report.txt:backup', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
+    expect(await call('write', { path: 'report.txt::$DATA', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
+    expect(await call('read', { path: '\u200c.git/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
+    });
+    expect(await call('write', { path: '\ufeff.env', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
+    });
+    expect(fs.existsSync(path.join(outside, '写入.txt'))).toBe(false);
+    slot.disposeAll();
+  });
+
+  it('workdir:支持中文名、空格、括号和带音标路径的列举、监听、读写删，data 私有目录继续使用原路径规则', async () => {
+    const realWorkdir = await fs.promises.realpath(workdir);
+    await fs.promises.mkdir(path.join(realWorkdir, '合同'), { recursive: true });
+    await fs.promises.writeFile(path.join(realWorkdir, '季度报告.docx'), 'wd-report');
+    await fs.promises.writeFile(path.join(realWorkdir, 'My File.pdf'), 'wd-pdf');
+    await fs.promises.writeFile(path.join(realWorkdir, 'file(1).txt'), 'wd-paren');
+    await fs.promises.writeFile(path.join(realWorkdir, 'résumé.md'), 'wd-cv');
+    await fs.promises.writeFile(path.join(realWorkdir, '.env'), 'secret');
+    const outside = path.join(tmpRoot, 'outside-workdir');
+    await fs.promises.mkdir(outside, { recursive: true });
+    await fs.promises.writeFile(path.join(outside, '机密.txt'), 'secret');
+    await fs.promises.symlink(outside, path.join(realWorkdir, '越界链接'), 'junction');
+
+    const { slot, deps } = makeHarness(dataRoot, {
+      session: { workingDir: realWorkdir, permissionMode: 'bypassPermissions', planModeEnabled: false, remoteHostId: null },
+    });
+    const lifetime = new AbortController();
+    let notify!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
+    deps.getCallSignal = () => lifetime.signal;
+    deps.watchDirectory = async (_root, changed) => {
+      notify = changed;
+      return async () => {};
+    };
+    const call = (op: string, args = {}) =>
+      slot.handleFsRequest(GHOST_ID, { type: 'fs-request', root: 'workdir', callId: 'call-1', op, ...args });
+
+    const listed = await call('list');
+    expect(listed.ok).toBe(true);
+    if (!listed.ok || listed.op !== 'list') throw new Error('workdir list failed');
+    expect(listed.entries.map((entry) => entry.path).sort()).toEqual(
+      ['My File.pdf', 'file(1).txt', 'résumé.md', '合同', '季度报告.docx'].sort(),
+    );
+
+    expect(await call('read', { path: '季度报告.docx' })).toMatchObject({ ok: true, content: 'wd-report' });
+    expect(await call('read', { path: 'My File.pdf' })).toMatchObject({ ok: true, content: 'wd-pdf' });
+    expect(await call('read', { path: 'file(1).txt' })).toMatchObject({ ok: true, content: 'wd-paren' });
+    expect(await call('read', { path: 'résumé.md' })).toMatchObject({ ok: true, content: 'wd-cv' });
+
+    expect(await call('write', { path: '合同/会议纪要 (1).md', content: 'notes' })).toMatchObject({
+      ok: true,
+      op: 'write',
+      path: '合同/会议纪要 (1).md',
+    });
+    expect(await call('read', { path: '合同/会议纪要 (1).md' })).toMatchObject({ ok: true, content: 'notes' });
+
+    const watched = await call('watch');
+    expect(watched.ok).toBe(true);
+    if (!watched.ok || watched.op !== 'watch') throw new Error('workdir watch failed');
+    notify({ path: '合同/会议纪要 (1).md', type: 'update' });
+    notify({ path: 'résumé.md', type: 'create' });
+    notify({ path: '.git/HEAD', type: 'update' });
+    expect(await call('changes', { watchId: watched.watchId, cursor: 0 })).toMatchObject({
+      ok: true,
+      resetRequired: false,
+      events: [
+        { sequence: 1, path: '合同/会议纪要 (1).md', type: 'update' },
+        { sequence: 2, path: 'résumé.md', type: 'create' },
+      ],
+    });
+
+    expect(await call('delete', { path: '合同/会议纪要 (1).md' })).toMatchObject({ ok: true, existed: true });
+    expect(
+      await slot.handleTaskFsRequest('sess-1', 'instance-1', { op: 'read', path: '季度报告.docx' }, () => true),
+    ).toMatchObject({ ok: true, content: 'wd-report' });
+    expect(await call('read', { path: '.env' })).toMatchObject({ ok: false });
+    expect(await call('read', { path: '越界链接/机密.txt' })).toMatchObject({ ok: false });
+    expect(await call('write', { path: '越界链接/写入.txt', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('write', { path: '../逃逸.txt', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('read', { path: 'GIT~1/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'GIT~1/config', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'report.txt:backup', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
+    expect(await call('write', { path: 'report.txt::$DATA', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
+    expect(await call('write', { path: 'NUL .txt', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('保留设备名'),
+    });
+    expect(await call('write', { path: 'COM¹.txt', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('保留设备名'),
+    });
+    expect(await call('write', { path: 'LPT³.txt', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('保留设备名'),
+    });
+    expect(await call('read', { path: '\u200c.git/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
+    });
+    expect(await call('write', { path: '\u200b.env', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
+    });
+    expect(fs.existsSync(path.join(outside, '写入.txt'))).toBe(false);
+
+    expect(
+      await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        root: 'data',
+        op: 'write',
+        path: '季度报告.docx',
+        content: 'blocked',
+      }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        root: 'data',
+        op: 'write',
+        path: 'My File.pdf',
+        content: 'blocked',
+      }),
+    ).toMatchObject({ ok: false });
+
+    lifetime.abort();
+  });
 
   it('allows workdir list, read, and write when session workingDir is the filesystem root while still rejecting symlink escapes', async () => {
     const realWorkdir = await fs.promises.realpath(workdir);

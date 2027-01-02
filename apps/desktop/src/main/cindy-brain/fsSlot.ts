@@ -188,6 +188,70 @@ export class GhostFsWatchRingBuffer {
   }
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+const USER_DIR_IGNORABLE_OR_FORMAT_CHAR_RE = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/u;
+
+const USER_DIR_WINDOWS_RESERVED_DEVICE_RE =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/i;
+
+function isUserDirWindowsReservedSegment(seg: string): boolean {
+  const dot = seg.indexOf('.');
+  const base = (dot === -1 ? seg : seg.slice(0, dot)).replace(/[. ]+$/, '');
+  return USER_DIR_WINDOWS_RESERVED_DEVICE_RE.test(base);
+}
+
+function isWindowsShortNameSegment(seg: string): boolean {
+  const dot = seg.indexOf('.');
+  if (dot === -1) {
+    return seg.length <= 8 && /~\d+$/.test(seg);
+  }
+  if (seg.indexOf('.', dot + 1) !== -1) return false;
+  const base = seg.slice(0, dot);
+  const ext = seg.slice(dot + 1);
+  return base.length <= 8 && ext.length >= 1 && ext.length <= 3 && /~\d+$/.test(base);
+}
+
+export function validateUserDirRelPath(p: unknown): string | null {
+  if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "reports/result.json")';
+  if (p.length > GHOST_FS_PATH_MAX_CHARS) return `path 超长(上限 ${GHOST_FS_PATH_MAX_CHARS} 字符)`;
+  if (p.includes('\\')) return 'path 不允许包含反斜杠';
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p)) return 'path 必须是相对路径,不能是绝对路径';
+  if (hasControlChar(p)) return 'path 不允许包含控制字符';
+  const segments = p.split('/');
+  if (segments.length > FS_PATH_MAX_SEGMENTS) {
+    return `path 层级过深(上限 ${FS_PATH_MAX_SEGMENTS} 段)`;
+  }
+  for (const seg of segments) {
+    if (seg.length === 0) return 'path 不能包含空段或尾随斜杠';
+    if (USER_DIR_IGNORABLE_OR_FORMAT_CHAR_RE.test(seg)) {
+      return `path 段不允许包含可忽略或格式控制字符:${seg}`;
+    }
+    if (seg.includes(':')) return `path 段不允许包含冒号:${seg}`;
+    const forms = [seg, seg.normalize('NFC'), seg.normalize('NFD')];
+    for (const form of forms) {
+      if (form === '.' || form === '..') return 'path 不允许包含 "." 或 ".."';
+      if (form.startsWith('.')) return 'path 不允许访问以 "." 开头的隐藏路径';
+      if (isUserDirWindowsReservedSegment(form)) {
+        return `path 含 Windows 保留设备名段:${seg}`;
+      }
+    }
+    if (isWindowsShortNameSegment(seg)) {
+      return `path 含 Windows 8.3 短文件名段:${seg}`;
+    }
+    if (seg.endsWith('.') || seg.endsWith(' ')) {
+      return `path 段不允许以点或空格结尾:${seg}`;
+    }
+  }
+  return null;
+}
+
 export function validateFsRelPath(p: unknown): string | null {
   if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "reports/result.json")';
   if (p.length > GHOST_FS_PATH_MAX_CHARS) return `path 超长(上限 ${GHOST_FS_PATH_MAX_CHARS} 字符)`;
@@ -493,7 +557,7 @@ export class GhostFsSlot {
     }
     const rel = req.path === undefined && (op === 'list' || op === 'watch') ? '' : req.path;
     if (rel !== '') {
-      const reason = validateFsRelPath(rel);
+      const reason = validateUserDirRelPath(rel);
       if (reason) return fail(reason);
     } else if (op !== 'list' && op !== 'watch') return fail('path 必须是非空相对路径');
     const relPath = rel as string;
@@ -547,7 +611,7 @@ export class GhostFsSlot {
           if (closed) return;
           if (!entry.current()) { entry.close(); return; }
           const relative = relPath ? `${relPath}/${event.path}` : event.path;
-          if (validateFsRelPath(relative)) return;
+          if (validateUserDirRelPath(relative)) return;
           entry.events.push({ ...event, path: relative, sequence: ++entry.sequence });
         }, () => { entry.resetRequired = true; });
         if (closed || !entry.current()) {
@@ -564,7 +628,7 @@ export class GhostFsSlot {
     if (op === 'list') {
       const entries = await listDir(root, relPath, null, { maxEntries: GHOST_FS_LIST_MAX_ENTRIES });
       if (!current()) return fail('调用已结束');
-      return { ok: true, op: 'list', entries: entries.filter(entry => !validateFsRelPath(entry.relPath)).map(entry => ({
+      return { ok: true, op: 'list', entries: entries.filter(entry => !validateUserDirRelPath(entry.relPath)).map(entry => ({
         path: entry.relPath, bytes: entry.size, mtime: Math.round(entry.mtimeMs), type: entry.type,
       })) };
     }
@@ -818,7 +882,7 @@ export class GhostFsSlot {
       }
     }
 
-    const reason = validateFsRelPath(req.path);
+    const reason = validateUserDirRelPath(req.path);
     if (reason) return fail(reason);
     const relPath = req.path as string;
     if (workdirSource === 'script' && scriptWritePath !== null && relPath !== scriptWritePath) {
