@@ -1526,7 +1526,7 @@ function UnifiedModelPanelContent({
         ...(effort ? { effort } : {}),
         ...(fastMode !== undefined ? { fastMode } : {}),
       });
-      const applyConfig = pluginEngines.onSelectEffort ?? pluginEngines.onSelect;
+      const applyConfig = pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect;
       if (live) {
         try {
           const res = patch.effort === undefined && patch.fast !== undefined && pluginEngines.onSelectSpeed
@@ -2289,7 +2289,11 @@ function UnifiedModelPanelContent({
         (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null);
       const byokEffort = boundByokPluginEffort(engine, provider, routedModelId, active ? pluginEngines.active?.effort : undefined);
       const choose = (effort: PluginEngineEffort | null, effortOnly = false) => runExternal(async () => {
-        const apply = effortOnly && active ? pluginEngines.onSelectEffort ?? pluginEngines.onSelect : pluginEngines.onSelect;
+        const apply = effortOnly
+          ? (active
+              ? (pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect)
+              : (pluginEngines.onSelectConfigure ?? pluginEngines.onSelect))
+          : pluginEngines.onSelect;
         const result = await apply({
           providerId: routedProviderId,
           modelId: routedModelId,

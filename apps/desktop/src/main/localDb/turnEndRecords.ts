@@ -1,5 +1,5 @@
 import { parseTurnEndRecord, type TurnEndRecord } from '@cindy/maker-shared/turn-end';
-import { and, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, lte, sql } from 'drizzle-orm';
 
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current.js';
@@ -20,7 +20,7 @@ export async function saveTurnEndRecord(
     .from(messages)
     .where(and(
       eq(messages.sessionId, sessionId),
-      inArray(messages.role, ['assistant', 'user']),
+      sql`${messages.role} IN ('user', 'assistant')`,
       isNull(messages.rewindAt),
       lte(messages.createdAt, anchorAt),
     ))
@@ -39,7 +39,7 @@ export async function readLatestTurnEndRecord(
     .from(messages)
     .where(and(
       eq(messages.sessionId, sessionId),
-      inArray(messages.role, ['assistant', 'user']),
+      sql`${messages.role} IN ('user', 'assistant')`,
       isNull(messages.rewindAt),
     ))
     .orderBy(desc(messages.createdAt), desc(messageRowid))

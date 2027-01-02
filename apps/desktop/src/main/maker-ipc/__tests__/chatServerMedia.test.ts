@@ -633,4 +633,212 @@ describe('chat private media', () => {
     expect(api).toHaveBeenCalledTimes(5);
   });
 
+  it('reports partially uploaded blocks on failure and skips re-uploading reused blocks on retry', async () => {
+    const t = uploadServer();
+    let failSecond = true;
+    const api: ChatApi = vi.fn(async (route, method, data, actor) => {
+      if (route.endsWith('/media') && (data as Prepare).name === 'second.pdf' && failSecond) {
+        failSecond = false;
+        throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+      }
+      return t.api(route, method, data, actor);
+    }) as unknown as ChatApi;
+    const firstBytes = Buffer.from('%PDF-1.7\nfirst');
+    const secondBytes = Buffer.from('%PDF-1.7\nsecond');
+    const thirdBytes = Buffer.from('%PDF-1.7\nthird');
+    const readFirst = vi.fn(async () => firstBytes);
+    const readSecond = vi.fn(async () => secondBytes);
+    const readThird = vi.fn(async () => thirdBytes);
+    const files = [
+      { ...attachment, id: 'first', name: 'first.pdf', category: 'file' as const, mimeType: 'application/pdf', size: firstBytes.length, url: null, readBytes: readFirst },
+      { ...attachment, id: 'second', name: 'second.pdf', category: 'file' as const, mimeType: 'application/pdf', size: secondBytes.length, url: null, readBytes: readSecond },
+      { ...attachment, id: 'third', name: 'third.pdf', category: 'file' as const, mimeType: 'application/pdf', size: thirdBytes.length, url: null, readBytes: readThird },
+    ];
+    const media = createChatMedia(api, () => true, 'https://chat.example.test');
+    const onUploaded = vi.fn();
+    const partial = new Map<number, { type: 'media'; mediaId: string; caption?: string }>();
+    const partialOrder: number[] = [];
+    const partialHashes = new Map<number, string | undefined>();
+    const observedHashes = new Map<number, string>();
+
+    await expect(
+      media.upload('room', 'op-partial', files, 'actor', undefined, undefined, onUploaded, {
+        onContentHash: (index, item, contentSha256) => {
+          expect(item.name).toBe(files[index]!.name);
+          observedHashes.set(index, contentSha256);
+        },
+        onPartialUploaded: (index, item, block, contentSha256) => {
+          partialOrder.push(index);
+          expect(item.name).toBe(files[index]!.name);
+          partial.set(index, block as { type: 'media'; mediaId: string; caption?: string });
+          partialHashes.set(index, contentSha256);
+        },
+      }),
+    ).rejects.toMatchObject({ message: 'SERVICE_UNAVAILABLE', status: 503 });
+
+    expect(onUploaded).not.toHaveBeenCalled();
+    expect(readFirst).toHaveBeenCalledTimes(1);
+    expect(readSecond).toHaveBeenCalledTimes(1);
+    expect(readThird).toHaveBeenCalledTimes(1);
+    expect(observedHashes.get(0)).toBe(createHash('sha256').update(firstBytes).digest('hex'));
+    expect(observedHashes.get(1)).toBe(createHash('sha256').update(secondBytes).digest('hex'));
+    expect(observedHashes.get(2)).toBe(createHash('sha256').update(thirdBytes).digest('hex'));
+    expect(partialHashes.get(0)).toBe(observedHashes.get(0));
+    expect(partialHashes.get(2)).toBe(observedHashes.get(2));
+    expect(partialOrder).toEqual([0, 2]);
+    expect(partial.get(0)).toMatchObject({ type: 'media', caption: 'first.pdf' });
+    expect(partial.get(2)).toMatchObject({ type: 'media', caption: 'third.pdf' });
+    const firstMediaId = partial.get(0)!.mediaId;
+    const thirdMediaId = partial.get(2)!.mediaId;
+    expect(firstMediaId).not.toBe(thirdMediaId);
+
+    const preparesBeforeRetry = t.prepares().length;
+    const putsBeforeRetry = f.fetch.mock.calls.length;
+
+    const blocks = await media.upload('room', 'op-partial', files, 'actor', undefined, undefined, onUploaded, {
+      reusedBlocks: partial,
+    });
+
+    expect(t.prepares().length - preparesBeforeRetry).toBe(1);
+    expect(t.prepares().at(-1)?.name).toBe('second.pdf');
+    expect(f.fetch.mock.calls.length - putsBeforeRetry).toBe(1);
+    expect(readFirst).toHaveBeenCalledTimes(1);
+    expect(readSecond).toHaveBeenCalledTimes(2);
+    expect(readThird).toHaveBeenCalledTimes(1);
+    expect(blocks).toEqual([
+      { type: 'media', mediaId: firstMediaId, caption: 'first.pdf' },
+      { type: 'media', mediaId: expect.any(String), caption: 'second.pdf' },
+      { type: 'media', mediaId: thirdMediaId, caption: 'third.pdf' },
+    ]);
+    expect(onUploaded.mock.calls.map(([item, block]) => [item.name, block.mediaId])).toEqual([
+      ['first.pdf', firstMediaId],
+      ['second.pdf', blocks[1]!.mediaId],
+      ['third.pdf', thirdMediaId],
+    ]);
+  });
+
+  it('keeps default upload behavior and callback order unchanged when uploadOptions is omitted', async () => {
+    const t = uploadServer();
+    let failSecond = true;
+    const api: ChatApi = vi.fn(async (route, method, data, actor) => {
+      if (route.endsWith('/media') && (data as Prepare).name === 'b.pdf' && failSecond) {
+        failSecond = false;
+        throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+      }
+      return t.api(route, method, data, actor);
+    }) as unknown as ChatApi;
+    const files = ['a.pdf', 'b.pdf', 'c.pdf'].map(name => ({
+      ...attachment,
+      id: name,
+      name,
+      category: 'file' as const,
+      mimeType: 'application/pdf',
+      size: 10,
+      url: null,
+      readBytes: async () => Buffer.from(`%PDF-1.7\n${name}`),
+    }));
+    const media = createChatMedia(api, () => true, 'https://chat.example.test');
+    const onUploaded = vi.fn();
+
+    await expect(media.upload('room', 'op-default', files, 'actor', undefined, undefined, onUploaded))
+      .rejects.toMatchObject({ message: 'SERVICE_UNAVAILABLE', status: 503 });
+    expect(onUploaded).not.toHaveBeenCalled();
+
+    const blocks = await media.upload('room', 'op-default', files, 'actor', undefined, undefined, onUploaded);
+    expect(blocks.map(block => block.caption)).toEqual(['a.pdf', 'b.pdf', 'c.pdf']);
+    expect(onUploaded.mock.calls.map(([item]) => item.name)).toEqual(['a.pdf', 'b.pdf', 'c.pdf']);
+  });
+
+  it('enforces assertCurrent even when every attachment is satisfied by reusedBlocks', async () => {
+    const t = uploadServer();
+    const media = createChatMedia(t.api, () => true, 'https://chat.example.test');
+    const reusedBlocks = new Map([[0, { type: 'media' as const, mediaId: 'reused-0', caption: 'picture.png' }]]);
+    await expect(
+      media.upload('room', 'op-reused-guard', [t.file], 'actor', () => { throw new Error('STALE_EXECUTOR'); }, undefined, undefined, { reusedBlocks }),
+    ).rejects.toThrow('STALE_EXECUTOR');
+    expect(t.prepares()).toHaveLength(0);
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it('skips onPartialUploaded and surfaces guard revocation instead of masking it behind another worker failure', async () => {
+    const t = uploadServer();
+    let authorized = true;
+    const api: ChatApi = vi.fn(async (route, method, data, actor) => {
+      if (route.endsWith('/media') && (data as Prepare).name === 'b.pdf') {
+        authorized = false;
+        throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+      }
+      return t.api(route, method, data, actor);
+    }) as unknown as ChatApi;
+    const files = ['a.pdf', 'b.pdf', 'c.pdf'].map(name => ({
+      ...attachment,
+      id: name,
+      name,
+      category: 'file' as const,
+      mimeType: 'application/pdf',
+      size: 10,
+      url: null,
+      readBytes: async () => Buffer.from(`%PDF-1.7\n${name}`),
+    }));
+    const onPartialUploaded = vi.fn();
+    const media = createChatMedia(api, () => true, 'https://chat.example.test');
+
+    await expect(
+      media.upload(
+        'room',
+        'op-guard-revoke',
+        files,
+        'actor',
+        () => {
+          if (!authorized) throw new Error('STALE_EXECUTOR');
+        },
+        undefined,
+        undefined,
+        { onPartialUploaded },
+      ),
+    ).rejects.toThrow('STALE_EXECUTOR');
+    expect(onPartialUploaded).not.toHaveBeenCalled();
+  });
+
+  it('reports every rejected error via onPartialFailed while keeping the first error as the thrown reason', async () => {
+    const t = uploadServer();
+    const api: ChatApi = vi.fn(async (route, method, data, actor) => {
+      if (route.endsWith('/media') && (data as Prepare).name === 'b.pdf') {
+        throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+      }
+      if (route.endsWith('/media') && (data as Prepare).name === 'c.pdf') {
+        throw new ChatResponseError('INVALID_MEDIA', 400);
+      }
+      return t.api(route, method, data, actor);
+    }) as unknown as ChatApi;
+    const files = ['a.pdf', 'b.pdf', 'c.pdf'].map(name => ({
+      ...attachment,
+      id: name,
+      name,
+      category: 'file' as const,
+      mimeType: 'application/pdf',
+      size: 10,
+      url: null,
+      readBytes: async () => Buffer.from(`%PDF-1.7\n${name}`),
+    }));
+    const onPartialFailed = vi.fn();
+    const onPartialUploaded = vi.fn();
+    const media = createChatMedia(api, () => true, 'https://chat.example.test');
+
+    await expect(
+      media.upload('room', 'op-mixed-errors', files, 'actor', undefined, undefined, undefined, {
+        onPartialUploaded,
+        onPartialFailed,
+      }),
+    ).rejects.toMatchObject({ message: 'SERVICE_UNAVAILABLE', status: 503 });
+
+    expect(onPartialUploaded).toHaveBeenCalledTimes(1);
+    expect(onPartialFailed).toHaveBeenCalledTimes(1);
+    const reported = onPartialFailed.mock.calls[0]?.[0] as ChatResponseError[];
+    expect(reported.map(err => [err.message, err.status])).toEqual([
+      ['SERVICE_UNAVAILABLE', 503],
+      ['INVALID_MEDIA', 400],
+    ]);
+  });
+
 });

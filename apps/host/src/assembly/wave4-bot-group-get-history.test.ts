@@ -313,6 +313,7 @@ async function rig(t: TestContext, options: { store?: boolean; kind?: 'group' | 
   };
   const open = () => {
     const entry = createHostGroupEntry({
+      translate: key => key,
       endpoint: () => cloud.endpoint, token: () => 'token', openSocket: async url => new WebSocket(url),
       hasViewer: () => true, now: () => Date.now() + skew, captureAccess: () => () => {}, changed: id => { changed.push(id); },
       log: { warn: (...args) => { warnings.push(args); } },

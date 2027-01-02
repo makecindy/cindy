@@ -1866,6 +1866,7 @@ async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: Ro
     const endpoint = () => 'http://127.0.0.1:' + address.port;
     const send = createHostGroupChatRequest({ endpoint, serverApi });
     f.roomPorts.entry = createHostGroupEntry({
+      translate: key => key,
       endpoint, token: () => tokenFor(issuer, 'fixture'), openSocket: async url => ws = new WebSocket(url),
       changed: id => changes.push(id), profileHeld: () => f.state.held, profileHoldGeneration: () => f.state.generation,
       captureAccess: deny, request: (...args) => send(endpoint(), ...args),

@@ -4894,7 +4894,9 @@ const bindGroupExecution = createHostGroupExecutionBinder({
   readPrimaryRoute: botModelChainStore.readEffectiveBotPrimaryRoute,
   authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
   sessionCreated: sessionDraftPorts.emitSessionCreated,
-  sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+  sessionPatched: (sessionId, patch, ownerStamp) => eventHub.publish({
+    type: 'session_changed', sessionId, patch, ...(ownerStamp && { ownerStamp, sessionAction: true }),
+  }),
   pendingInteraction: id => (interactions.pending(id)?.length ?? 0) > 0,
   acknowledgeAttention: async id => { await deviceLink?.acknowledgeSessionRead(id, 'explicit'); },
   readLocalActivity: hostSessionControl.readLocalActivity,
@@ -4994,6 +4996,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get currentSessionToken() { return currentSessionToken; },
   get groupEntry() { return groupEntry; },
   get hostSsh() { return hostSsh; },
+  get hostUsageService() { return hostUsageService; },
   get mcpProviders() { return currentMcpProviders; },
   get orca() { return orca; },
   get setupBrowser() { return platformTools?.browser ?? null; },
@@ -7025,6 +7028,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     usage: {
       readApiKey: () => currentGateway()?.credential ?? null,
       readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
+      peekClaudeAccountUsageSnapshot: () => enterpriseQuota.peekSnapshot(),
       readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
       triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
       readClaudeSubscriptionUsageSnapshot: (providerId, options) =>
@@ -7621,6 +7625,7 @@ function startDeviceLink(): void {
       hasViewer,
       hasDesktopViewer: () => nativeEventConnections.size > 0,
       untitledAttachment: () => groupI18n.t('bots.groupChat.files.untitled'),
+      translate: key => groupI18n.t(key),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
       profileHeld: inputQueue.isHeldForDesktop,
       endpoint: chatEndpoint,
