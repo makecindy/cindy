@@ -94,7 +94,7 @@ it.each<ModeCase>([
     hideTeammatesEmptyState: deduped === true,
     nestedTaskKeys: new Set(nestedKeys),
     contentFilterCount: 0, taskSuggestionsMode: null, initialHomeError: false,
-    emptyStateTitle: 'no matching tasks', emptyStateCopy: 'adjust search',
+    emptyStateTitle: 'no matching tasks', emptyStateCopy: 'adjust search', appNotRunningCopy: null,
     spacing: { xxl: 32 }, windowLayout: { emptyMinHeight: 100, emptyPadding: 16 },
     MainWindowEmptyState: Empty, HomeInitialLoadingState: Loading,
   };

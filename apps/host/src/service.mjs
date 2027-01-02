@@ -65,7 +65,7 @@ function createServiceInvoke(deps) {
     const held = deps.profileHold?.();
 
     if (pathname.startsWith('/api/auth/accounts/')) {
-      if (!context.trustedNativeClient) {
+      if (!context.trustedNativeClient || getDeviceLinkInvokeContext()) {
         return { status: 403, body: { error: 'PERMISSION_DENIED' } };
       }
       if (!deps.authAccounts) {
@@ -80,31 +80,34 @@ function createServiceInvoke(deps) {
       }
       try {
         if (pathname === '/api/auth/accounts/list') {
-          return { status: 200, body: await deps.authAccounts.list() };
+          return { status: 200, body: await deps.authAccounts.list(body, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/sync') {
           return { status: 200, body: await deps.authAccounts.sync() };
         }
         if (pathname === '/api/auth/accounts/switch') {
+          const hasSharedField = (key) => Boolean(body && typeof body === 'object' && Object.hasOwn(body, key));
           return { status: 200, body: await deps.authAccounts.switchAccount({
             accountKey: body?.accountKey,
             interruptConfirmed: body?.interruptConfirmed === true,
-          }) };
+            ...(hasSharedField('sharedExecutionConfirmed') && { sharedExecutionConfirmed: body.sharedExecutionConfirmed }),
+            ...(hasSharedField('sharedExecutionReceipt') && { sharedExecutionReceipt: body.sharedExecutionReceipt }),
+          }, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/begin') {
-          return { status: 200, body: await deps.authAccounts.beginAdd() };
+          return { status: 200, body: await deps.authAccounts.beginAdd(body, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/action') {
-          return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action) };
+          return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/state') {
-          return { status: 200, body: await deps.authAccounts.getLoginState() };
+          return { status: 200, body: await deps.authAccounts.getLoginState(context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/captcha-url') {
           return { status: 200, body: await deps.authAccounts.getCaptchaChallengeUrl() };
         }
         if (pathname === '/api/auth/accounts/add/cancel') {
-          return { status: 200, body: await deps.authAccounts.cancelAdd() };
+          return { status: 200, body: await deps.authAccounts.cancelAdd(context.accountWindow) };
         }
         return { status: 404, body: { error: 'not_found' } };
       } catch (error) {

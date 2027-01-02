@@ -56,6 +56,7 @@ const OFFICIAL_CHANNELS: Partial<Record<SessionSource, string>> = {
   'discord-hook': 'discord',
   'wecom-hook': 'wecom',
   'dingtalk-hook': 'dingtalk',
+  'taptap-hook': 'taptap',
 };
 
 type NormalizeProvider = (route: ImDefaultRoute) => string | null;

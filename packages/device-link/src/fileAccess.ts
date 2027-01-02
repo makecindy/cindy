@@ -59,6 +59,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
   cacheFirst?: {
     read(): Promise<DeviceFileResult | T | null>;
     retain?(result: DeviceFileResult | T): Promise<void>;
+    scheduleRevalidation?(revalidate: () => Promise<void>): void;
   };
   stream?: boolean;
   peerResultIsTransient?: boolean;
@@ -83,8 +84,8 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     const cached = await options.cacheFirst.read().catch(() => null);
     if (!active()) return discardCancelled(cached ?? { ossKey: '', size: 0, mimeType: '' });
     if (cached) {
-      const { retain } = options.cacheFirst;
-      void Promise.resolve().then(async () => {
+      const { retain, scheduleRevalidation } = options.cacheFirst;
+      const revalidate = async (): Promise<void> => {
         assertActive();
         const metadata = await options.prepare(true);
         if (!active()) return discardCancelled(metadata);
@@ -95,7 +96,10 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
         const fresh = await readDeviceFile({ ...options, cacheFirst: undefined, prepare: async () => metadata });
         try { await retain?.(fresh); }
         finally { await options.discard?.(fresh); }
-      }).catch(() => { });
+      };
+      void Promise.resolve()
+        .then(() => scheduleRevalidation ? scheduleRevalidation(revalidate) : revalidate())
+        .catch(() => { });
       return cached;
     }
   }

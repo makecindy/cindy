@@ -22,7 +22,7 @@ export interface ProviderShareDeletionCleanupPorts {
   warn(message: string, details: Record<string, unknown>): void;
 }
 
-function isOpen(share: ProviderShareOwned): boolean {
+export function isOpenProviderShare(share: ProviderShareOwned): boolean {
   return share.members.length > 0 || share.requests.length > 0 || (share.links?.length ?? 0) > 0;
 }
 
@@ -58,7 +58,7 @@ export function createProviderShareDeletionCleanup(ports: ProviderShareDeletionC
       const listing = await ports.listOwned();
       assertCurrent();
       const openAt = (target: { providerId: string; source: string }) => listing.shares.filter(share => share.hostDeviceId === self
-        && share.providerId === target.providerId && isOpen(share) && listing.sourceOf(share.shareId) === target.source);
+        && share.providerId === target.providerId && isOpenProviderShare(share) && listing.sourceOf(share.shareId) === target.source);
       const withdrawn = new Map<string, string[]>();
       for (const target of blocked) {
         if (!listing.confirmed(target.source) || openAt(target).length > 0) continue;

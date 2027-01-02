@@ -135,3 +135,33 @@ it.each(['onRemoteAccepted', 'onRemoteInputRejected', 'onRemoteOptimisticFailure
     expect(settled).toHaveBeenCalledWith(event === 'onRemoteAccepted');
   },
 );
+
+it('isolates comment drafts per repository within the same session', () => {
+  const send = vi.fn(async () => true);
+  function AddButton() {
+    const add = useAddReviewComment();
+    return (
+      <button type="button" onClick={() => add?.({ path: 'index.ts', side: 'new', start: 1, end: 1, code: 'x' })}>
+        add-comment
+      </button>
+    );
+  }
+  function Task({ repoPath }: { repoPath: string | null }) {
+    useReviewSender('same-session', null, send);
+    return (
+      <ReviewComments sessionId="same-session" deviceId={null} repoPath={repoPath}>
+        <AddButton />
+      </ReviewComments>
+    );
+  }
+  const view = render(<Task repoPath="frontend" />);
+  fireEvent.click(screen.getByText('add-comment'));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'frontend note' } });
+  expect(screen.getByText(/frontend\/index\.ts/)).toBeTruthy();
+
+  view.rerender(<Task repoPath="backend" />);
+  expect(screen.queryByRole('textbox')).toBeNull();
+
+  view.rerender(<Task repoPath="frontend" />);
+  expect(screen.getByRole('textbox')).toHaveProperty('value', 'frontend note');
+});

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto, { createHash, type KeyObject } from 'node:crypto';
 import { appendFileSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,7 +13,7 @@ import { inventory, verifyRelease, type Policy } from '../macos-qualification/ve
 import { auditPackages, digest } from '../windows-qualification/package-checks.ts';
 import { verifyOrigin, type Index } from '../windows-qualification/qualification-run.mts';
 import { verified, type Release, type Runner } from './common.mts';
-import { mac, macPolicy } from './mac.mts';
+import { mac, macPolicy, macRelease } from './mac.mts';
 import { signWindows, windowsIndex, windowsStop } from './windows.mts';
 
 const base = { commit: 'c'.repeat(40), runId: '812', version: '1.2.3', region: 'cn', arch: 'x64' } as const;
@@ -297,9 +297,9 @@ function watchKeys(t: TestContext) {
   return { keys, assertSecret };
 }
 
-function preflight(out: string, commit = base.commit) {
+function preflight(out: string, sha256: string, commit = base.commit, key = 'acceptance-only.pem') {
   const script = fileURLToPath(new URL('../../apps/desktop/scripts/check-managed-host.mts', import.meta.url));
-  return spawnSync(process.execPath, ['--import', 'tsx', script, '--host', path.join(out, 'host'), '--key', path.join(out, 'acceptance-only.pem'),
+  return spawnSync(process.execPath, ['--import', 'tsx', script, '--host', path.join(out, 'host'), '--key', path.join(out, key), '--sha256', sha256,
     '--commit', commit, '--platform', 'darwin', '--arch', base.arch, '--version', base.version, '--region', base.region], { encoding: 'utf8' });
 }
 
@@ -323,11 +323,12 @@ test('没有 Desktop 时先签好 Host，打包端的现有预检直接通过，
   });
   assert.equal((await stat(path.join(config.out, 'host.sig'))).size, 64);
   await verified(root, base, 'darwin');
-  const checked = preflight(config.out);
+  const checked = preflight(config.out, inventorySha256);
   assert.equal(checked.status, 0, checked.stderr);
   assert.deepEqual(JSON.parse(checked.stdout), { platform: 'darwin', arch: base.arch, version: base.version, region: base.region,
     sha256: inventorySha256, commit: base.commit, modules: process.versions.modules, packagedLayout: false, releaseAuthorized: false });
-  assert.notEqual(preflight(config.out, 'a'.repeat(40)).status, 0);
+  assert.notEqual(preflight(config.out, inventorySha256, 'a'.repeat(40)).status, 0);
+  assert.notEqual(preflight(config.out, config.inventorySha256).status, 0);
   await assertSecret(config.out, checked.stdout, checked.stderr);
 });
 
@@ -394,6 +395,55 @@ test('内嵌打包完成后单独生成合格证，不重签 Host，内嵌了别
     cpSync(root, embedded, { recursive: true });
   }
   await assert.rejects(readdir(retry.out), { code: 'ENOENT' });
+});
+
+test('正式发布也用一次性密钥，标准输出留给清单摘要，合格证认同一份交付单', async t => {
+  const { config, deps, desktop, root } = await hostOnly(t);
+  await assert.rejects(macRelease({ ...config, desktop }, deps), /accepts no other fields/);
+  const { assertSecret } = watchKeys(t);
+  const inventorySha256 = await macRelease(config, deps);
+  assert.equal((console.log as unknown as ReturnType<typeof t.mock.fn>).mock.callCount(), 0);
+  assert.equal(inventorySha256, await digest(path.join(root, 'SHA256SUMS.json')));
+  const receipt = path.join(config.out, 'release-signing.json'), { purpose, notice, ...issued } = await json(receipt);
+  const receiptSha256 = await digest(receipt);
+  assert.equal(purpose, 'release-signing');
+  assert.match(notice, /签好不等于可以发布/);
+  assert.deepEqual(issued, { releaseAuthorized: false, ...base, platform: 'darwin', modules: process.versions.modules, inventorySha256,
+    payloadSha256: (await inventory(root)).digest, signatureSha256: await digest(path.join(config.out, 'host.sig')),
+    publicKeySha256: await digest(path.join(config.out, 'release-signing.pem')) });
+  assert((await readdir(config.out)).every(name => !name.startsWith('acceptance-only')));
+  assert.equal(preflight(config.out, inventorySha256, base.commit, 'release-signing.pem').status, 0);
+  await assertSecret(config.out);
+  cpSync(root, path.join(desktop.app, 'Contents/Resources/cindy-host'), { recursive: true });
+  await put(desktop.app, 'Contents/Resources/cindy-source.json', JSON.stringify({ sourceCommit: base.commit }));
+  const run: Runner = (file, args) => {
+    const name = args.at(-1)!, nested = args.includes('-d') && name.startsWith(desktop.app) && !name.endsWith(desktop.main);
+    return nested ? deps.run(file, args).replace(desktop.identifier, 'org.test') : deps.run(file, args);
+  };
+  const out = path.join(path.dirname(config.out), 'policy');
+  const input = { release: { ...base }, team, signed: config.out, out, receiptSha256,
+    desktop: { ...desktop, sha256: (await inventory(desktop.app)).digest } };
+  await macPolicy(input, run);
+  assert.deepEqual((await readdir(out)).sort(), ['release-signing.json', 'releasePolicy.json', 'releasePolicy.json.sha256']);
+  await rename(receipt, path.join(config.out, 'acceptance-only.json'));
+  await assert.rejects(macPolicy({ ...input, out: out + ' renamed' }, run), /Receipt renamed/);
+});
+
+test('正式发布按区域取签名账号，和 Desktop 用同一份配置', { skip: process.platform !== 'darwin' && '只在 macOS 上签名' }, async t => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'host-account-')));
+  t.after(() => rm(dir, { recursive: true }));
+  const regions = await json(fileURLToPath(new URL('../../apps/desktop/scripts/release-regions.json.example', import.meta.url)));
+  for (const [region, teamId] of [['cn', team], ['global', 'KLMNOPQRST']] as const)
+    regions[region].macSigning = { appleId: 'fake@example.test', teamId, signIdentity: 'Fake ' + teamId, appPasswordEnv: 'FAKE_APPLE_PASSWORD' };
+  const env = { ...process.env, FAKE_APPLE_PASSWORD: 'fake', CINDY_RELEASE_REGIONS_FILE: await put(dir, 'regions.json', JSON.stringify(regions)) };
+  for (const key of ['APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_SIGN_IDENTITY', 'APPLE_APP_PASSWORD']) delete (env as NodeJS.ProcessEnv)[key];
+  const script = fileURLToPath(new URL('release.mts', import.meta.url));
+  for (const [region, expected] of [['cn', /ENOENT.*missing-host/], ['global', /AssertionError/]] as const) {
+    const config = { release: { ...base, region }, root: path.join(dir, 'missing-host'), inventorySha256: 'a'.repeat(64), out: path.join(dir, region), team };
+    const signed = spawnSync(process.execPath, ['--import', 'tsx', script, 'mac-release', await put(dir, region + '.json', JSON.stringify(config))], { env, encoding: 'utf8' });
+    assert.deepEqual([signed.status, signed.stdout], [1, '']);
+    assert.match(signed.stderr, expected);
+  }
 });
 
 test('打包端不会接受的 Host 在签名和公证前就拒绝', async t => {

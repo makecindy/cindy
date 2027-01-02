@@ -21,6 +21,7 @@ import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { createLogger } from '../logger.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
+import { reportRouteCooldownSkip } from './sourceCooldown.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, readModelGroupSessionBinding, targetMatchesPickedKey } from './sessionBindings.js';
 import { currentCodexAccountReadRetryIdentity, type IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -694,6 +695,14 @@ export async function runModelGroupBeforeSend(
 
       await writeModelGroupSwitchNote(ports, sessionId, switchDecision);
 
+      if (switchDecision.cooldown && switchDecision.cooldownUntilMs !== undefined) {
+        reportRouteCooldownSkip('before-send', {
+          kind: switchDecision.cooldown.cooldownKind,
+          scope: switchDecision.cooldown.cooldownScope,
+          untilMs: switchDecision.cooldownUntilMs,
+          remainingSeconds: switchDecision.cooldown.cooldownRemainingSeconds,
+        }, switchDecision);
+      }
       log.info('model group mid-task switch applied before send', {
         sessionId,
         cause: switchDecision.cause,

@@ -53,6 +53,7 @@ export type AgentTaskRenderItem = {
   update?: AgentTaskUpdate;
   result?: string;
   persistedStatus?: AgentTaskTerminalStatus;
+  fallbackStatus?: 'stopped';
   durableStatus?: AgentTaskStatus;
   resultTsMs?: number;
 };
@@ -161,7 +162,7 @@ function isWorkChild(it: RenderItem): it is WorkChildItem {
 
 export function agentTaskStatusOf(it: RenderItem): AgentTaskStatus | null {
   if (it.type !== 'agent_task') return null;
-  return deriveAgentTaskStatus(it.update?.status, it.result, {
+  return deriveAgentTaskStatus(it.update?.status ?? it.fallbackStatus, it.result, {
     persistedStatus: it.persistedStatus,
     durableStatus: it.durableStatus,
     resultIsLaunchReceipt:

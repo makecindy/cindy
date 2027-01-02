@@ -593,7 +593,7 @@ test('a round with two enterprise images reports its company usage once and keep
   setSessionProvider('task', 'anthropic');
   const usage = createHostUsageRecording({
     pricing: { getGatewayModelPricing: async () => null, getGatewayModelPricingForModel: async () => null, getGatewayAccountCurrency: async () => 'CNY' },
-    isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, codexProxyAuthInjection: () => 'env-key', isProfileHeld: () => false,
+    isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, loadDeviceProviders: async () => undefined, codexProxyAuthInjection: () => 'env-key', isProfileHeld: () => false,
   });
   t.after(() => {
     usage.close();

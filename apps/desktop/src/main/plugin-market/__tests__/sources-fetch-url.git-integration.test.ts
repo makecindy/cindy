@@ -4,12 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { marketSourceKey, pluginMarketFetchAddress, pluginMarketRepositoryFromUrl, type MarketSource } from '../../../shared/pluginMarket';
 import { MarketSourceManager, marketCloneSlug } from '../sources/index';
 import { cloneMarketplace, hasBranchConditionalConfig, resolveFetchUrl, type GitExecutor } from '../sources/git';
 import { MarketSourceStore } from '../sources/store';
+
+const warnings = vi.hoisted(() => [] as unknown[][]);
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ info: () => undefined, warn: (...args: unknown[]) => { warnings.push(args); }, error: () => undefined }),
+}));
 
 const roots: string[] = [];
 afterEach(() => {
@@ -214,5 +219,43 @@ describe('fetch address context and refresh target with real git', () => {
     expect(store.get(name)?.lastRevision).toBe(first);
     expect(fs.readdirSync(path.join(slot, 'incoming'))).toEqual([]);
     expect(marketSourceKey(store.get(name)!.source)).toContain(configured);
+  });
+});
+
+describe('refresh diagnostics with real git', () => {
+  const platform = process.platform;
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    vi.unstubAllEnvs();
+  });
+
+  it('records the real exit code, version and inherited GIT_DIR of a failed clone', async () => {
+    const { executor, root, env } = isolatedGit('');
+    const missing = pathToFileURL(path.join(root, 'missing-repository.git')).href;
+    const store = new MarketSourceStore(path.join(root, 'sources.v1.json'));
+    store.add({
+      name: 'diag-hub', addedAt: '2026-01-01T00:00:00.000Z', lastSyncedAt: null, lastRevision: null,
+      source: { type: 'git', url: missing, sparsePaths: [] },
+    });
+    const version = (await executor(['--version'], { timeoutMs: 10_000 })).stdout;
+    const inherited = path.join(root, 'inherited-git-dir');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', env.GIT_CONFIG_GLOBAL);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_DIR', inherited);
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    warnings.splice(0);
+
+    const manager = new MarketSourceManager({ store, cloneRoot: path.join(root, 'sources'), homeDir: root });
+    await expect(manager.refreshSource('diag-hub')).rejects.toMatchObject({ code: expect.stringMatching(/^MARKET_CLONE_/) });
+
+    expect(warnings).toHaveLength(1);
+    const fields = warnings[0]![1] as Record<string, unknown>;
+    expect(fields).toMatchObject({
+      fallbackReason: 'no-current-version', gitArgs: 'clone <redacted:2>', outcome: 'exit', exitCode: 128,
+      gitDirSet: true, gitDirBytes: Buffer.byteLength(inherited), targetState: 'missing', targetGitDirState: 'missing',
+    });
+    expect(version).toContain(`git version ${String(fields.gitVersion)}`);
+    expect(JSON.stringify(warnings)).not.toContain('missing-repository');
+    expect(JSON.stringify(warnings)).not.toContain(root);
   });
 });

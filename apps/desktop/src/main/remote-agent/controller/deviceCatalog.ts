@@ -2,6 +2,7 @@ import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, readProviderMetadataConti
 import { effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, isModelVisible, remoteInvocationModels, type ProviderView, type AgentKind } from '@cindy/model-providers';
 
 import { remoteProviderDisableKey, isProviderDisabled, type ModelDisableOverrides } from '@cindy/model-providers';
+import { rememberDeviceProviders } from '../../maker-host/device-provider-facts.js';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { resolveRemoteContextWindow } from '../../../shared/sessionContextWindow.js';
@@ -79,6 +80,7 @@ export async function readDeviceProviderCatalog(
   const stale = continuity?.stale === true;
   const remainingMs = continuity?.remainingMs;
   const rawViews = parseDeviceProviderViews(result.result);
+  rememberDeviceProviders(deviceId, rawViews);
   const offered = rawViews.filter((view) => view.remoteInvocationEnabled === true).map(remoteInvocationModels);
   const access = isProviderShareAgentDeviceId(deviceId) ? undefined
     : (options.readDisableOverrides ?? readModelDisableOverrides)();

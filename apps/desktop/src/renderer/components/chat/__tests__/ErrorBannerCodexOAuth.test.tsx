@@ -199,6 +199,22 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(retry).not.toHaveBeenCalled();
     expect(continueAfterError).not.toHaveBeenCalled();
   });
+  it.each([['original input'], [null]])(
+    'offers one explicit resend of the failed input after the task is rerouted (retry text %s)', async (retryText) => {
+      const retry = vi.fn();
+      const resend = vi.fn();
+      const continueAfterError = vi.fn();
+      render(<ErrorBanner error="LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer"
+        retryText={retryText} onRetry={retry} onContinueAfterError={continueAfterError}
+        onResendAfterReroute={resend} agentKind="codex" agentDeviceId="share:one" />);
+      expect(retry).not.toHaveBeenCalled();
+      expect(resend).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+      });
+      expect(retry.mock.calls.length + resend.mock.calls.length).toBe(1);
+      expect(continueAfterError).not.toHaveBeenCalled();
+    });
   it.each([
     '[REMOTE_AGENT_INVALID] invalid request',
     '[REMOTE_AGENT_OFFLINE] connection timed out',
@@ -555,6 +571,16 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
       expect(retry).toHaveBeenCalledExactlyOnceWith('describe the clip');
     }
+  });
+
+  it.each(['live', 'restored', 'history'])('directs an unreadable Feishu ACP task to a new session on desktop (%s)', kind => {
+    const props = { agentKind: 'acp' as const, sessionSource: 'feishu', errorReason: 'acp-request-failed' };
+    const { container } = render(kind === 'live'
+      ? <ErrorBanner {...props} error={unreadable} onRetry={vi.fn()} retryText="previous request" />
+      : kind === 'restored'
+        ? <ErrorTailErrorBanner {...props} errorText={unreadable} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        : <MemoryRouter><ErrorMessageCard message={unreadable} sessionSource={props.sessionSource} /></MemoryRouter>);
+    expect(container.textContent).toContain('chat.errorBanner.acpUnreadableMediaNewTask');
   });
 
   it.each([

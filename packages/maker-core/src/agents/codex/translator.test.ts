@@ -1061,6 +1061,72 @@ describe('translateErrorNotification', () => {
     });
   });
 
+  const badRequest = {
+    message: 'unexpected status 400 Bad Request',
+    codexErrorInfo: 'badRequest' as const,
+    additionalDetails: JSON.stringify({ error: {
+      code: 'context_length_exceeded', type: 'invalid_request_error', message: 'PRIVATE_DETAIL',
+    } }),
+  };
+
+  it.each([false, true])('keeps overflow details private and classifies only terminal 400s (willRetry=%s)', async willRetry => {
+    const q = createAsyncQueue<AgentEvent>();
+    const warn = vi.fn();
+    translateErrorNotification({ threadId: 't1', turnId: 'turn-a', willRetry, error: badRequest }, q, {
+      rt: newCodexRuntimeState(), log: { ...noopLog(), warn },
+    });
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'error', data: expect.objectContaining({ message: badRequest.message, isTerminal: !willRetry, willRetry }),
+    })]);
+    if (willRetry) expect(events[0]!.data).not.toHaveProperty('reason');
+    else expect(events[0]!.data).toMatchObject({ reason: 'context-overflow' });
+    expect(JSON.stringify([events, warn.mock.calls])).not.toContain('PRIVATE_DETAIL');
+  });
+
+  it.each(['Input exceeded the context window by 401 tokens', '529 tokens over the limit', '503 tokens too many'])(
+    'distinguishes token counts from HTTP status in overflow details (%s)', message => {
+      const additionalDetails = JSON.stringify({ error: { code: 'context_length_exceeded', message } });
+      expect(classifyCodexError({ ...badRequest, additionalDetails }, undefined, false, false, true).reason).toBe('context-overflow');
+    },
+  );
+
+  it.each([
+    null, 400, '', 'prompt is too long', 'context_length_exceeded',
+    '{"error":{"code":"context_length_exceeded"}',
+    '{"error":{"code":"invalid_parameter","message":"context_length_exceeded"}}',
+    '{"debug":{"error":{"code":"context_length_exceeded"}}}',
+    '{"status":429,"error":{"code":"context_length_exceeded"}}',
+    '{"error":{"code":"context_length_exceeded","type":"authentication_error"}}',
+    '{"error":{"code":"context_length_exceeded","message":"HTTP 503 Service Unavailable"}}',
+    '{"error":{"code":"context_length_exceeded","message":"HTTP/1.1 502"}}',
+    '{"error":{"code":"context_length_exceeded","message":"status_code=503"}}',
+    '{"error":{"code":"context_length_exceeded","message":"http_status=502"}}',
+    '{"error":{"code":"context_length_exceeded","message":"502 Bad Gateway"}}',
+    '{"error":{"code":"context_length_exceeded","message":"401 Unauthorized"}}',
+    '{"error":{"code":"context_length_exceeded","message":"rate limit exceeded"}}',
+    '{"error":{"code":"context_length_exceeded","message":"invalid API key"}}',
+    '{"error":{"code":"context_length_exceeded","message":{"status":403}}}',
+    '{"error":{"code":"context_length_exceeded","status":413}}',
+  ])('ignores missing, malformed or conflicting overflow details (%j)', additionalDetails => {
+    expect(classifyCodexError({ ...badRequest, additionalDetails }, undefined, false, false, true).reason).toBeUndefined();
+  });
+
+  it.each([
+    { codexErrorInfo: 'cyberPolicy', reason: 'provider-safety-refusal' },
+    { codexErrorInfo: 'serverOverloaded', reason: 'upstream-overload' },
+    { codexErrorInfo: 'unauthorized' },
+    { codexErrorInfo: 'rateLimitExceeded' },
+    { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } },
+    { message: 'HTTP 429 Too Many Requests' },
+    { message: 'HTTP 400: Missing bearer' },
+    { message: 'HTTP 400: {"error":{"code":"model_not_found"}}', reason: 'model_unavailable' },
+    { message: 'Error running remote compact task: invalid_encrypted_content', reason: 'remote-compact-encrypted-content' },
+  ] as const)('preserves conflicting Codex errors (%j)', input => {
+    const { reason, ...override }: { reason?: string; message?: string; codexErrorInfo?: CodexErrorInfo } = input;
+    expect(classifyCodexError({ ...badRequest, ...override }, undefined, false, false, true).reason).toBe(reason);
+  });
+
   it.each([
     'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}',
     "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",

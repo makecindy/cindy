@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { act, createElement, useCallback, useEffect, useRef, useState } from 'react';
+import { act, createElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
+  buildAttachmentOssRef,
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
   type ComposerDraftMutation,
@@ -139,11 +140,13 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
   const [messageEditing, setMessageEditing] = useState(false);
   const isCompanionSubpage = false;
   const deviceName = 'Mac';
-  const [attachments, setAttachments] = useState([]);
-  const attachmentsRef = useRef(attachments);
-  const syncedComposerDraftRef = useRef(null);
-  const setAttachmentPreviews = () => undefined;
-  const setMediaAssetAttachments = () => undefined;
+  ${sliceSource(sessionPage, 'const [attachments, setAttachments] = useState', 'const [goalBusy, setGoalBusy]')}
+  const composerAnnotationsRef = useRef(null);
+  const insertUploadedAttachment = (current, item) => [...current, item];
+  const { onUploaded } = { ${sliceSource(sessionPage, 'onUploaded: (rawAttachment, candidate) => {', 'onError: setAttachmentError,')} };
+  useLayoutEffect(() => {
+    if (restoredUpload) onUploaded(restoredUpload, { kind: 'image', uri: 'file:///preview.png', sourceId: 'photo' });
+  }, []);
   const setChipMenuTarget = () => undefined;
   const openChatPathTarget = () => undefined;
   const shareChipFile = async () => undefined;
@@ -151,7 +154,7 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
   ${sliceSource(sessionPage, 'const activeComposerDraftScopeKey = ', 'const conversationShareSvgRef')}
   ${sliceSource(sessionPage, 'const applyComposerDocument = useCallback(', 'const applyRichComposerChange = useCallback(')}
   ${sliceSource(sessionPage, 'useEffect(() => {\n    const key = activeComposerDraftScopeKey;', 'useEffect(() => {\n    if (!composerDraftHydrated')}
-  ${sliceSource(sessionPage, 'const syncedComposerDraft = useSyncedComposerDraft({', 'useRemoteDraftImagePreviews({')}
+  ${sliceSource(sessionPage, 'const syncedComposerDraft = useSyncedComposerDraft({', 'const shareLightboxImage =')}
   ${sliceSource(sessionPage, 'const handleChipMenuAction = useCallback(', 'handleChipMenuActionRef.current = handleChipMenuAction;')}
   return {
     applyComposerDocument,
@@ -162,6 +165,8 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
     setMessageEditing,
     syncedComposerDraft,
     attachments,
+    attachmentPreviews,
+    mediaAssetAttachments,
   };
 });
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -207,6 +212,8 @@ interface SessionHarnessState {
   setMessageEditing: (active: boolean) => void;
   syncedComposerDraft: UseSyncedComposerDraftResult;
   attachments: RemoteSerializedAttachment[];
+  attachmentPreviews: Record<string, string>;
+  mediaAssetAttachments: Record<string, string>;
 }
 
 function createHostDraftBackend() {
@@ -273,6 +280,19 @@ function createHostDraftBackend() {
           draft: { ...next, attachments: [...next.attachments] },
         };
       }
+      if (mutation.op === 'addAttachment') {
+        const revision = nextRevision++;
+        const next: ComposerDraftRecord = {
+          sessionKey: mutation.sessionKey,
+          text: drafts.get(mutation.sessionKey)?.text ?? '',
+          attachments: [{ ...mutation.attachment, addedAt: Date.now() }],
+          revision,
+          updatedAt: Date.now(),
+          sourceDeviceId: 'mobile-phone',
+        };
+        drafts.set(mutation.sessionKey, next);
+        return { applied: true, revision, draft: next };
+      }
       if (mutation.op === 'clear') {
         const revision = nextRevision++;
         drafts.delete(mutation.sessionKey);
@@ -320,7 +340,7 @@ async function mountSyncedSession(
   host: ReturnType<typeof createHostDraftBackend>,
   initialParams: RouteParams = {},
   initialRemoteHistoryAvailable = true,
-  mountOptions?: { invoke?: RemoteInvoke; keepExistingRoot?: boolean },
+  mountOptions?: { invoke?: RemoteInvoke; keepExistingRoot?: boolean; restoredUpload?: RemoteSerializedAttachment },
 ) {
   const deviceId = 'mac-host';
   const applyToInput = vi.fn();
@@ -328,6 +348,9 @@ async function mountSyncedSession(
   const messageEditingRef: { current: object | null } = { current: null };
   const sendInFlightRef = { current: false };
   const useSessionFileDraftSync = runInNewContext(compiledSessionHarness, {
+    restoredUpload: mountOptions?.restoredUpload,
+    useLayoutEffect,
+    useRemoteDraftImagePreviews: () => undefined,
     useCallback,
     useEffect,
     useRef,
@@ -744,6 +767,54 @@ describe('session file send draft sync', () => {
     await settleAsync(500);
     expect(session.inputText()).toBe('帮我看看 @src/a.ts ');
     expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(mutateCount);
+  });
+
+  it.each([true, false])('keeps a restored upload across a cached clear and respects a later desktop clear (online=%s)', async (online) => {
+    const sessionId = 'restored-after-send';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'previous draft');
+    const first = await mountSyncedSession(sessionId, host);
+    await first.disconnect();
+    await first.clearAsSent();
+    first.unmount();
+    expect(readSyncedComposerDraftSync(first.deviceId, sessionId)?.pendingClear?.reason).toBe('sent');
+
+    const path = buildAttachmentOssRef({
+      ossKey: 'uploads/photo.png', mimeType: 'image/png', originalName: 'photo.png', size: 2048, sha256: 'f'.repeat(64),
+    });
+    let releaseGet!: () => void;
+    const delayedGet = new Promise<void>(resolve => { releaseGet = resolve; });
+    const session = await mountSyncedSession(sessionId, host, {}, online, {
+      invoke: async <T,>(deviceId: string, channel: string, args?: unknown[]) => {
+        const result = await host.invoke<T>(deviceId, channel, args);
+        if (online && channel === COMPOSER_DRAFT_GET_CHANNEL) await delayedGet;
+        return result;
+      },
+      restoredUpload: { id: 'new', name: 'photo.png', path, url: path, ext: '.png', size: 2048, category: 'image', mimeType: 'image/png' },
+    });
+    expect(session.current().attachments.map(item => item.id)).toEqual(['new']);
+    if (!online) await session.reconnect();
+    expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['clear', 'addAttachment']);
+    await act(async () => { releaseGet(); });
+    expect(session.current().attachments.map(item => item.id)).toEqual(['new']);
+    expect(session.inputText()).toBe('');
+    expect(session.current().attachmentPreviews).toEqual({ new: 'file:///preview.png' });
+    expect(session.current().mediaAssetAttachments).toEqual({ photo: 'new' });
+    expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['clear', 'addAttachment']);
+    const draft = host.drafts.get(sessionId)!;
+    expect(draft.attachments.map(item => item.id)).toEqual(['new']);
+
+    act(() => {
+      for (const listener of draftPushListeners) {
+        listener(session.deviceId, {
+          sessionKey: sessionId, op: 'clear', draft: null, revision: draft.revision + 1,
+          updatedAt: Date.now(), clearedAt: Date.now(), sourceDeviceId: 'desktop-host',
+        });
+      }
+    });
+    expect(session.current().attachments).toEqual([]);
+    expect(session.current().attachmentPreviews).toEqual({});
+    expect(session.current().mediaAssetAttachments).toEqual({});
   });
 
   it('preserves pending clear metadata when adding a file path offline before reconnecting', async () => {

@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  parseCodesignTeamIdentifier, readMacNotaryLog, resolveAppleIdentity, signMacCode, submitMacArchive,
+  loadDotenv, parseCodesignTeamIdentifier, readMacNotaryLog, resolveAppleIdentity, signMacCode, submitMacArchive,
 } from '../../apps/desktop/scripts/ci/lib.mjs';
+import { applyMacSigningConfigToEnv } from '../../apps/desktop/scripts/ci/release-regions.mjs';
 import { inventory, verifyHost, verifyRelease, type Policy } from '../macos-qualification/verify-candidate.mts';
 import { digest } from '../windows-qualification/package-checks.ts';
-import { checkEmbeddedHost, checkManagedHost, endorseManagedHost, receipt, type Receipt } from './acceptance.mts';
+import { acceptance, checkEmbeddedHost, checkManagedHost, endorseManagedHost, formal, issued, type Receipt } from './embedded.mts';
 import { execute, output, pin, prepare, publish, stage, verified, type Build, type Input, type Runner } from './common.mts';
 
 type Desktop = { app: string; main: string; sha256: string; identifier: string };
@@ -91,10 +92,10 @@ function relocate(policy: Policy, qa?: Qa) {
   policy.desktop!.app = qa.app;
 }
 
-export async function mac(config: Mac, { run, identity, notary }: Dependencies) {
+export async function mac(config: Mac, { run, identity, notary }: Dependencies, kind = acceptance) {
   assert(identity.applePassword && /^[A-Z0-9]{10}$/.test(config.team) && identity.teamId === config.team);
   const { team } = config;
-  if (!config.desktop) assert.deepEqual(Object.keys(config).sort(), ['inventorySha256', 'out', 'release', 'root', 'team'],
+  if (!config.desktop || kind === formal) assert.deepEqual(Object.keys(config).sort(), ['inventorySha256', 'out', 'release', 'root', 'team'],
     'Signing a Host without Desktop accepts no other fields');
   const desktop = config.desktop && await trustDesktop(config.desktop, team, run);
   const { out, root, finish, electron } = await prepare(config, 'darwin');
@@ -144,7 +145,7 @@ export async function mac(config: Mac, { run, identity, notary }: Dependencies) 
     await verifyHost(root, policy, run);
     await publish(out, 'host.zip', null);
     await publish(out, 'notary-log.json', null);
-    return endorseManagedHost(out, config.release, signed.digest);
+    return endorseManagedHost(out, config.release, signed.digest, kind);
   }
   policy.desktop = desktop;
   await verifyRelease(root, policy, run);
@@ -153,12 +154,23 @@ export async function mac(config: Mac, { run, identity, notary }: Dependencies) 
   return publish(out, 'releasePolicy.json', policy);
 }
 
+export async function macRelease(config: Mac, { notary, ...tools }: Dependencies) {
+  const logger = new console.Console(process.stderr);
+  const receiptSha256 = await mac(config, { ...tools, notary: { logger, ...notary } }, formal), file = path.join(config.out, formal.receipt);
+  await pin(file, receiptSha256);
+  const { inventorySha256 }: Receipt = JSON.parse(await readFile(file, 'utf8'));
+  logger.log(formal.notice + '\n' + formal.receipt + ' SHA256', receiptSha256);
+  return inventorySha256;
+}
+
 export async function macPolicy(config: MacPolicy, run: Runner) {
   const { team, release } = config;
   assert(/^[A-Z0-9]{10}$/.test(team) && path.isAbsolute(config.signed));
-  const root = path.join(config.signed, 'host'), issued = { file: path.join(config.signed, receipt), sha256: config.receiptSha256 };
-  await pin(issued.file, issued.sha256);
-  const { inventorySha256, payloadSha256 }: Receipt = JSON.parse(await readFile(issued.file, 'utf8'));
+  const { receipt, purpose } = issued(config.signed);
+  const root = path.join(config.signed, 'host'), signing = { file: path.join(config.signed, receipt), sha256: config.receiptSha256 };
+  await pin(signing.file, signing.sha256);
+  const { inventorySha256, payloadSha256, ...issue }: Receipt = JSON.parse(await readFile(signing.file, 'utf8'));
+  assert.equal(issue.purpose, purpose, 'Receipt renamed');
   await pin(path.join(root, 'SHA256SUMS.json'), inventorySha256);
   await verified(root, release, 'darwin');
   const host = await inventory(root);
@@ -174,13 +186,23 @@ export async function macPolicy(config: MacPolicy, run: Runner) {
   await verifyRelease(root, policy, run);
   relocate(policy, config.qa);
   const out = await output(config);
-  await stage(issued, path.join(out, receipt));
+  await stage(signing, path.join(out, receipt));
   return publish(out, 'releasePolicy.json', policy);
 }
 
-export function signMac(config: Mac) {
+function signingMachine(): Dependencies {
   assert.equal(process.platform, 'darwin');
-  return mac(config, { run: execute, identity: { ...resolveAppleIdentity(), applePassword: process.env.APPLE_APP_PASSWORD ?? '' }, notary: {} });
+  return { run: execute, identity: { ...resolveAppleIdentity(), applePassword: process.env.APPLE_APP_PASSWORD ?? '' }, notary: {} };
+}
+
+export function signMac(config: Mac) {
+  return mac(config, signingMachine());
+}
+
+export function signMacRelease(config: Mac) {
+  loadDotenv(undefined, { refreshReleaseConfig: false });
+  applyMacSigningConfigToEnv(config.release.region);
+  return macRelease(config, signingMachine());
 }
 
 export function signMacPolicy(config: MacPolicy) {

@@ -10,7 +10,7 @@ export default {
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
       "export const useDeviceLinkDeviceList = () => [{ deviceId: 'host', name: 'Studio', online: true, controlEnabled: true, remoteControlEnabled: true }];",
     'src/renderer/features/remote-desktop/useRemoteDesktopAvailability':
-      "export const useRemoteDesktopAvailability = () => ({ available: true, checking: false });",
+      "export const useRemoteDesktopAvailability = () => ({ available: true, checking: false, prepare: () => {} });",
     'src/renderer/features/right-sidebar/lib/openInSidebarBrowser':
       "export async function openPluginPreviewInSidebar() { throw new Error('Unexpected preview'); }",
   },

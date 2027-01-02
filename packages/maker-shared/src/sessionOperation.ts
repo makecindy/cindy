@@ -134,6 +134,7 @@ export function buildSessionComposerLayout(
   const voiceBusy = isVoiceInputBusy(input.voiceState);
   const sendVisible = canSend || input.sending || voiceBusy;
   const stopVisible = input.canStop || input.queueBusy;
+  const stopWaitsForQueue = input.queueBusy && !input.canStop;
   const sendUnavailableReason = normalizeOptionalReason(input.sendUnavailableReason);
   const voiceLabel = composerVoiceStateLabel(input.voiceState, localizer);
   const attachmentDisabledReason = buildAttachmentDisabledReason(input, localizer);
@@ -191,13 +192,13 @@ export function buildSessionComposerLayout(
       visible: sendVisible,
     },
     stop: {
-      disabled: input.queueBusy || !input.canStop,
-      disabledReason: input.queueBusy
+      disabled: !input.canStop,
+      disabledReason: stopWaitsForQueue
         ? presentationText(localizer, 'session.presentation.composer.stop.queueBusyReason', '队列操作同步中，暂时不能停止。')
         : input.canStop
           ? null
           : presentationText(localizer, 'session.presentation.composer.stop.unavailableReason', '电脑端当前没有可停止的执行。'),
-      label: input.queueBusy
+      label: stopWaitsForQueue
         ? presentationText(localizer, 'session.presentation.composer.stop.processing', '处理中')
         : presentationText(localizer, 'session.presentation.composer.stop.label', '停止'),
       visible: stopVisible,

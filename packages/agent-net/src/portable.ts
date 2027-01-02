@@ -1,3 +1,4 @@
+export { notificationCandidates } from './notificationCandidates.js';
 export { AgentNetSocket } from './portableSocket.js';
 export type { PeerDialReport, PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
 export type { DiscoveryOptions, SocketDiscovery } from './socketPorts.js';

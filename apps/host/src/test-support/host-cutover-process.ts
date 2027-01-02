@@ -23,9 +23,17 @@ const VIRTUAL_CUTOVER = 'cindy:host-cutover-process-fixture';
 const chromiumProxyUrl = new URL('../chromium-proxy.ts', import.meta.url).href;
 const macSystemProxyUrl = new URL('../macos-system-proxy.ts', import.meta.url).href;
 const outboundProxyUrl = new URL('../outbound-proxy.ts', import.meta.url).href;
+const localAgentServiceUrl = new URL('../../../desktop/src/main/local-agent/serviceCore.ts', import.meta.url).href;
+const localAgentServiceJsUrl = new URL('../../../desktop/src/main/local-agent/serviceCore.js', import.meta.url).href;
+const VIRTUAL_LOCAL_AGENT_SERVICE = 'cindy:host-local-agent-service-fixture';
+const LOCAL_AGENT_CLOSE = process.env.CINDY_HOST_TEST_LOCAL_AGENT_CLOSE;
 const VIRTUAL_CHROMIUM_PROXY = 'cindy:host-chromium-proxy-fixture';
 const VIRTUAL_MAC_SYSTEM_PROXY = 'cindy:host-mac-system-proxy-fixture';
 const PROXY_HELPER = process.env.CINDY_HOST_TEST_PROXY_HELPER;
+const agentRuntimeUrl = new URL('../agent/runtime.ts', import.meta.url).href;
+const agentRuntimeJsUrl = new URL('../agent/runtime.js', import.meta.url).href;
+const VIRTUAL_AGENT_RUNTIME = 'cindy:host-agent-runtime-fixture';
+const PI_BACKGROUND_RUN = process.env.CINDY_HOST_TEST_PI_BACKGROUND_RUN;
 
 function eventsFile(): string | undefined {
   const dir = process.env.CINDY_HOST_PROCESS_EVENTS_DIR;
@@ -77,7 +85,7 @@ async function waitForCompanionGate(gate: string): Promise<void> {
 }
 
 function observeDefaultCompanion(): void {
-  const promises = fs.promises as unknown as Record<'access' | 'lstat', (...args: unknown[]) => Promise<unknown>>;
+  const promises = fs.promises as unknown as Record<'access' | 'lstat' | 'rm', (...args: unknown[]) => Promise<unknown>>;
   const access = promises.access;
   const lstat = promises.lstat;
   const gate = process.env.CINDY_HOST_TEST_COMPANION_GATE;
@@ -86,6 +94,19 @@ function observeDefaultCompanion(): void {
     if (String(args[0]).endsWith(COMPANION_OFFER)) logHostProcessEvent({ type: 'companion_offer_probe', at: Date.now() });
     return access.apply(this, args);
   };
+  const slowRemoval = process.env.CINDY_HOST_TEST_SLOW_REMOVAL;
+  if (slowRemoval) {
+    const remove = promises.rm;
+    promises.rm = async function (this: unknown, ...args: unknown[]) {
+      const folders = String(args[0]).split(path.sep);
+      if (folders.includes(slowRemoval) && /^[\da-f-]{36}$/.test(folders.at(-1)!)) {
+        logHostProcessEvent({ type: 'task_removal_waiting' });
+        // real-wait: hold a real task removal open while the parent test stops this Host.
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+      }
+      return remove.apply(this, args);
+    };
+  }
   promises.lstat = async function (this: unknown, ...args: unknown[]) {
     if (gate && !gated && String(args[0]).endsWith(COMPANION_WORKSPACE)) {
       gated = true;
@@ -117,6 +138,10 @@ export function resolve(specifier: string, context: ResolveHookContext, next: Ne
       return { url: import.meta.url, shortCircuit: true };
     if ((requested === cutoverUrl || requested === cutoverJsUrl) && context.parentURL !== VIRTUAL_CUTOVER)
       return { url: VIRTUAL_CUTOVER, shortCircuit: true };
+    if (LOCAL_AGENT_CLOSE && (requested === localAgentServiceUrl || requested === localAgentServiceJsUrl))
+      return { url: VIRTUAL_LOCAL_AGENT_SERVICE, shortCircuit: true };
+    if (PI_BACKGROUND_RUN && (requested === agentRuntimeUrl || requested === agentRuntimeJsUrl))
+      return { url: VIRTUAL_AGENT_RUNTIME, shortCircuit: true };
     if (PROXY_HELPER && context.parentURL.split('?')[0] === outboundProxyUrl) {
       if (requested === chromiumProxyUrl) return { url: VIRTUAL_CHROMIUM_PROXY, shortCircuit: true };
       if (requested === macSystemProxyUrl) return { url: VIRTUAL_MAC_SYSTEM_PROXY, shortCircuit: true };
@@ -144,6 +169,38 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
   if (url === VIRTUAL_MAC_SYSTEM_PROXY) return { format: 'module', shortCircuit: true, source: `
     export * from ${JSON.stringify(macSystemProxyUrl)};
     export const readScutilProxyOutput = async () => '<dictionary> {\\n  ProxyAutoConfigEnable : 1\\n  ProxyAutoConfigURLString : http://127.0.0.1:9/proxy.pac\\n}\\n';
+  ` };
+  if (url === VIRTUAL_LOCAL_AGENT_SERVICE) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(localAgentServiceUrl)};
+    import { startLocalAgentService as start } from ${JSON.stringify(localAgentServiceUrl)};
+    import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+    const closing = {
+      async slow(close) { await new Promise(resolve => setTimeout(resolve, 400)); await close(); },
+      async fail() { throw new Error('fixture local agent close failed'); },
+      stuck: () => new Promise(() => {}),
+    }[${JSON.stringify(LOCAL_AGENT_CLOSE)}];
+    export async function startLocalAgentService(...args) {
+      const server = await start(...args);
+      return { ...server, close() {
+        logHostProcessEvent({ type: 'local_agent_closing' });
+        return closing(() => server.close());
+      } };
+    }
+  ` };
+  if (url === VIRTUAL_AGENT_RUNTIME) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(agentRuntimeUrl)};
+    import { createHostAgentGraph as create } from ${JSON.stringify(agentRuntimeUrl)};
+    import { homedir } from 'node:os';
+    import { join } from 'node:path';
+    import { createHarnessWithPlaceholderRipgrep, startPiBackgroundRun } from ${JSON.stringify(new URL('./pi-background-run.ts', import.meta.url).href)};
+    import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+    export function createHostAgentGraph(options) {
+      const harnessRoot = createHarnessWithPlaceholderRipgrep(join(homedir(), 'harnesses'));
+      const graph = create({ ...options, harnessRoot, piBinaryPath: process.execPath });
+      startPiBackgroundRun(graph.instances.pi, options.userDataDir, ${JSON.stringify(PI_BACKGROUND_RUN)})
+        .catch(error => logHostProcessEvent({ type: 'pi_run_failed', error: String(error?.stack ?? error) }));
+      return graph;
+    }
   ` };
   if (url !== VIRTUAL_CUTOVER) return next(url, context);
   return {

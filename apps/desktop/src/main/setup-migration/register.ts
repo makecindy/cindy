@@ -1,7 +1,7 @@
 import { declinedFirstRunGuide, dispatchSetupApply, installSetupWindow, type SetupAccountState, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
   runSetupSkillWrite, setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
-  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient, setupTransferNegotiator,
 } from './setupLocalSkillPortsCore.js';
 import { createSetupApplyFence } from './setupApplyWriterCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
@@ -47,6 +47,7 @@ import {
   createWindowGhostInstallConsentPrompt,
   getGhostManager,
   getGhostSetupAssessment,
+  getPluginSessionInstallationKey,
   hasAllGhostUserSecretsForSetup,
   readGhostUserSecretsForSetup,
   hasGhostUserSecretsForSetup,
@@ -229,14 +230,42 @@ function findGhost(ghostId: string, namespace: string | null): InstalledGhost | 
   );
 }
 
-function ghostRef(ghost: InstalledGhost) {
+export function projectSetupGhostRef(ghost: InstalledGhost, sessionInstallationKey?: string) {
+  let pluginId = ghost.publishingSource?.kind === 'public-market' ? ghost.publishingSource.pluginId : undefined;
+  if (
+    !pluginId &&
+    (ghost.installationSource?.kind === 'third-party' ||
+      ghost.installationSource?.kind === 'organization' ||
+      ghost.installationSource?.kind === 'market') &&
+    sessionInstallationKey
+  ) {
+    try {
+      const parsed = JSON.parse(sessionInstallationKey) as unknown;
+      if (
+        Array.isArray(parsed) &&
+        (parsed[0] === 'market' || parsed[0] === 'market-installation') &&
+        typeof parsed[2] === 'string' &&
+        parsed[2].length > 0
+      ) {
+        pluginId = parsed[2];
+      }
+    } catch {
+    }
+  }
   return {
     instanceKey: installedGhostStoragePart(ghost),
     enabled: ghost.enabled,
     version: ghost.manifest.version,
-    pluginId: ghost.publishingSource?.kind === 'public-market' ? ghost.publishingSource.pluginId : undefined,
+    pluginId,
     approval: ghostInstallApprovalToken(ghost.approval),
   };
+}
+
+function ghostRef(ghost: InstalledGhost) {
+  return projectSetupGhostRef(
+    ghost,
+    ghost.publishingSource?.kind === 'public-market' ? undefined : getPluginSessionInstallationKey(ghost),
+  );
 }
 
 function isUserProvider(id: string): boolean {
@@ -645,17 +674,19 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         identity: currentLocalSkillImportIdentity, inspect: inspectLocalSkill, install: importLocalSkill,
         changed: broadcastSkillsChanged,
       });
-      return {
-        transfer: setupTransferClient(deviceId, async (target, request) => {
-          try {
-            return await remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request]);
-          } catch (error) {
-            if (error instanceof DeviceLinkReadinessError) {
-              throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
-            }
-            throw error;
+      const callTransfer = async (target: string, request: unknown) => {
+        try {
+          return await remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request]);
+        } catch (error) {
+          if (error instanceof DeviceLinkReadinessError) {
+            throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
           }
-        }),
+          throw error;
+        }
+      };
+      return {
+        negotiateTransfer: setupTransferNegotiator(deviceId, callTransfer),
+        transfer: setupTransferClient(deviceId, callTransfer),
         createProvider: async (config, keys) => ((await createCustomProviderFromMain(config, keys)).ok ? 'done' : 'skipped'),
         createMcpServer: (config, token) => createCustomMcpServerForSetup(config, token),
         hasBuiltinKey: (id) => getProviderSecretStore().has(id as ProviderSecretId),

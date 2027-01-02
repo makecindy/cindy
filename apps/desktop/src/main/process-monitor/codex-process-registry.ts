@@ -12,6 +12,7 @@ import {
   normalizeWin32ExecutablePath,
   readWin32ProcessIdentityNative,
 } from '../utils/win32NativeProbe.js';
+import { measureProcessQuery } from '../diagnostics/eventLoopLagMonitorCore.js';
 import type { MonitoredAgentKind } from './agent-scan.js';
 
 export interface RegisteredProcessIdentity {
@@ -93,8 +94,9 @@ export function readRegisteredProcessIdentity(
       const commandHash = createHash('sha256').update(readFileSync(dir + '/cmdline')).digest('hex');
       return start && start === birth() ? { start, executable, commandHash } : null;
     }
-    const query = (column: string) => execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', column],
-      { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } }).trim();
+    const query = (column: string) => measureProcessQuery(() =>
+      execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', column],
+        { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } })).trim();
     const command = query('lstart=,command=');
     const start = /^(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+/.exec(command)?.[1];
     const executable = query('comm=');
@@ -284,17 +286,19 @@ export interface RegisteredLocalAgentProcess {
   executablePath?: string;
 }
 
+function isExitedCodexChild(registration: Registration): boolean {
+  return Boolean(
+    registration.codexChild &&
+    (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null),
+  );
+}
+
 export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess[] {
   const rows: RegisteredLocalAgentProcess[] = [];
   for (const [pid, registration] of registrations) {
     if (registration.role === 'task-executor') continue;
     if (registration.kind !== 'claude' && registration.kind !== 'codex') continue;
-    if (
-      registration.codexChild &&
-      (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null)
-    ) {
-      continue;
-    }
+    if (isExitedCodexChild(registration)) continue;
     rows.push({
       pid,
       kind: registration.kind,
@@ -308,6 +312,15 @@ export function listTaskExecutorProcesses(): Array<{ pid: number; kind: Monitore
   const rows: Array<{ pid: number; kind: MonitoredAgentKind }> = [];
   for (const [pid, registration] of registrations) {
     if (registration.role === 'task-executor') rows.push({ pid, kind: registration.kind });
+  }
+  return rows;
+}
+
+export function listRegisteredAgentProcessRoots(): Array<{ pid: number; kind: MonitoredAgentKind }> {
+  const rows: Array<{ pid: number; kind: MonitoredAgentKind }> = [];
+  for (const [pid, registration] of registrations) {
+    if (isExitedCodexChild(registration)) continue;
+    rows.push({ pid, kind: registration.kind });
   }
   return rows;
 }

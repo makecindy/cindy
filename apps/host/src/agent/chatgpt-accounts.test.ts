@@ -8,10 +8,11 @@ import test, { type TestContext } from 'node:test';
 
 import { configureHostOwner } from './claude-auth.mjs';
 import { HOST_TEST_SYSTEM_CODEX_AUTH_ENV } from './codex-system-login.ts';
-import { createHostClaudeProxyRuntime } from './claude-proxy-runtime.ts';
+import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from './claude-proxy-runtime.ts';
 import { createHostCodexRuntime } from './codex-runtime.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createHostModelAccess } from './model-access.ts';
+import { bindHostProviderInfo, hostProviderInfo } from './pluginProviderInfoCore.ts';
 import { createHostProviderConfig } from './provider-config.ts';
 import { createHostBuiltinRemoteHosting } from './remote-agent-builtin-hosting.ts';
 import { createHostAgentGraph } from './runtime.ts';
@@ -36,6 +37,7 @@ import { createCustomProvider } from '../../../desktop/src/main/maker-host/custo
 import { codexAccountDisplayKey, parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { openLocalAgentRuntime } from '../../../desktop/src/main/local-agent/runtime.ts';
 import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { apiKeyMemberForConnection, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { accountDirectory, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
@@ -134,26 +136,38 @@ const args = process.argv.slice(2);
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 if (args.includes('status')) { send({ loggedIn: false }); process.exit(0); }
 if (!args.includes('stream-json')) process.exit(0);
-const model = args.find(arg => arg.startsWith('--model='))?.slice('--model='.length) ?? args[args.indexOf('--model') + 1];
-const sessionId = '11111111-2222-4333-8444-' + String(process.pid).padStart(12, '0');
+const option = name => args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1) ?? (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const model = option('--model');
+let sessionId = option('--session-id') ?? option('--resume');
 const headers = Object.fromEntries((process.env.ANTHROPIC_CUSTOM_HEADERS ?? '').split('\\n').filter(Boolean).map(line => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]));
+let working = false;
+const statuses = [];
+const ask = (extra = {}) => fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01',
+  ...(process.env.ANTHROPIC_AUTH_TOKEN ? { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN } : {}), ...(process.env.ANTHROPIC_API_KEY ? { 'x-api-key': process.env.ANTHROPIC_API_KEY } : {}), 'x-claude-code-session-id': sessionId, ...headers, ...extra },
+  body: JSON.stringify({ model, max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'hello' }], metadata: { user_id: JSON.stringify({ session_id: sessionId }) } }) });
 require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
   const message = JSON.parse(line);
   if (message.type === 'control_request') {
     send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
       response: { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [] } } });
   } else if (message.type === 'user') {
+    const said = JSON.stringify(message);
+    working = said.includes('keep working');
+    if (said.includes('/clear')) sessionId = require('node:crypto').randomUUID();
     const base = { session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555' };
     send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model, permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
-    const reply = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01',
-      ...(process.env.ANTHROPIC_AUTH_TOKEN ? { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN } : {}), ...(process.env.ANTHROPIC_API_KEY ? { 'x-api-key': process.env.ANTHROPIC_API_KEY } : {}), 'x-claude-code-session-id': sessionId, ...headers },
-      body: JSON.stringify({ model, max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'hello' }], metadata: { user_id: JSON.stringify({ session_id: sessionId }) } }) });
+    if (said.includes('/clear')) return send({ type: 'result', subtype: 'success', ...base, is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: '', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: {}, permission_denials: [] });
+    if (said.includes('use a helper')) for (const extra of [{}, { 'x-claude-code-agent-id': 'a2ac3bc5646401686' }]) statuses.push((await ask(extra)).status);
+    const reply = await ask();
     const text = await reply.text();
-    const failed = !reply.ok;
+    const failed = !reply.ok || statuses.some(status => status !== 200);
     send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model, content: [{ type: 'text', text: failed ? text : 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
     send({ type: 'result', subtype: 'success', ...base, is_error: failed, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: failed ? text : 'ok', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
   }
-}).on('close', () => process.exit(0));
+}).on('close', async () => {
+  if (working) require('node:fs').writeFileSync(process.env.HOME + '/late-reply', String((await ask()).status));
+  process.exit(0);
+});
 `;
 
 const fakePi = `#!${process.execPath}
@@ -272,7 +286,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   let graph: ReturnType<typeof createHostAgentGraph>;
   const claudeProxy = createHostClaudeProxyRuntime({ profileDir: profile, gateway: () => modelAccess.gateway, fastRequestPolicy: codexRuntime.fastRequestPolicy,
     isOpenAiSubscriptionProviderId: (id: string) => config.codexAccounts.isOpenAiSubscriptionProviderId(id), subscriptions: codexRuntime.subscriptions,
-    resolveTaskId: (sdkSessionId: string) => graph.maker.listActiveSessions().find(session => session.requestSessionId === sdkSessionId)?.id ?? null } as never);
+    resolveTaskId: createClaudeTaskLookup({ activeTasks: () => graph.maker.listActiveSessions(), hostedTask: () => null }) } as never);
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();
   graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary, piBinaryPath: piBinary,
@@ -408,6 +422,80 @@ for (const [name, agentKind, model] of [['Claude Code', 'claude-code', `chatgpt/
     });
   }
 }
+
+for (const separate of [false, true]) {
+  test(`every request of a healthy Claude task keeps ${separate ? 'its separately added ChatGPT account' : 'the subscription account it is bound to'}: first, helper, background, compact, after clearing, resumed and forked`, unix, async t => {
+    const f = await fixture(t);
+    const providerId = separate ? await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa') : 'openai';
+    if (!separate) await writeAccountBindings(['task:task', 'task:fork'], 'openai', SECOND);
+    const claude = { agentKind: 'claude-code', model: `chatgpt/${MODEL}` };
+    const task = await f.runTask('task', providerId, claude);
+    const say = async (text: string) => {
+      const ended = new Promise<void>((resolve, reject) => {
+        const stop = task.onEvent((event: { type: string; data?: unknown }) => {
+          if (event.type !== 'done' && event.type !== 'error') return;
+          stop();
+          if (event.type === 'done') resolve(); else reject(new Error(JSON.stringify(event.data)));
+        });
+      });
+      const before = f.sentAs().length;
+      await task.send(text);
+      await ended;
+      return f.sentAs().slice(before);
+    };
+
+    assert.deepEqual(f.sentAs(), [SECOND]);
+    assert.deepEqual(await say('use a helper'), [SECOND, SECOND, SECOND]);
+    assert.deepEqual(await say('/compact'), [SECOND]);
+    const beforeClearing = task.sdkSessionId;
+    assert.deepEqual(await say('/clear'), []);
+    assert.notEqual(task.sdkSessionId, beforeClearing);
+    assert.deepEqual(await say('after clearing'), [SECOND]);
+
+    const resumeSessionId = task.sdkSessionId as string;
+    await task.close();
+    await f.runTask('task', providerId, { ...claude, resumeSessionId });
+    const fork = await f.runTask('fork', providerId, { ...claude, resumeSessionId, vendorOptions: { forkSession: true } });
+    assert.notEqual(fork.sdkSessionId, resumeSessionId);
+    assert.deepEqual(f.sentAs().slice(-2), [SECOND, SECOND]);
+    assert.equal(new Set(f.sentAs()).size, 1);
+  });
+}
+
+test('another application\'s Claude task on a separately added ChatGPT account sends that account to OpenAI', unix, async t => {
+  const f = await fixture(t);
+  const providerId = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+  const answered = Promise.withResolvers<void>();
+  const runtime = await openLocalAgentRuntime(f.graph.maker, path.join(f.profile, 'local-agent'), {
+    isolationKey: 'client', mcpName: 'client', legacyRuntime: false, cwd: f.project, access: 'full', tools: [],
+    model: { id: 'model', label: 'model', provider: providerId, engine: 'claude-code', model: `chatgpt/${MODEL}`, efforts: [], images: false, isDefault: true },
+  }, { url: 'http://127.0.0.1:9/', token: 'fixture', emit: event => { if ((event as { type?: string }).type === 'turn_end') answered.resolve(); } });
+  t.after(() => runtime.close());
+
+  await runtime.call('send', { parts: [{ type: 'text', text: 'hello' }] });
+  await answered.promise;
+
+  assert.deepEqual(f.sentAs(), [SECOND]);
+});
+
+test('a Claude Code request sent after its task closed is refused, not moved to the main ChatGPT account', unix, async t => {
+  const f = await fixture(t);
+  const providerId = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+  const session = await f.runTask('task', providerId, { agentKind: 'claude-code', model: `chatgpt/${MODEL}` });
+  const finished = new Promise<void>(resolve => { session.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+  await session.send('keep working');
+  await finished;
+
+  const lateReply = async () => {
+    const status = () => fs.existsSync(path.join(f.home, 'late-reply')) ? fs.readFileSync(path.join(f.home, 'late-reply'), 'utf8') : '';
+    for await (const _ of watch(f.home, { signal: t.signal })) if (status()) return status();
+    throw new Error('no request was sent after the task closed');
+  };
+  const refused = lateReply();
+  await session.close();
+
+  assert.deepEqual([await refused, f.sentAs()], ['403', [SECOND, SECOND]]);
+});
 
 test('an expired token is renewed from the task account\'s own login and saved there', unix, async t => {
   const f = await fixture(t, { [SECOND]: { expired: true } });
@@ -1565,4 +1653,12 @@ test('the main ChatGPT account\'s quota follows a hard-linked Codex login file t
   handOver(f, () => putLogin(f, shared, THIRD, 95, { replace: true }));
 
   assert.equal(await readQuota(), 95);
+});
+
+test('a plugin question right after Host starts does not start Codex', unix, async t => {
+  const f = await fixture(t);
+  bindHostProviderInfo(() => ({ deviceId: () => 'self', listProviders: () => f.config.publicViewsReadOnly(), organizationQuota: () => null }));
+  t.after(() => bindHostProviderInfo(() => null));
+  await hostProviderInfo()!({ providerId: 'openai' });
+  assert.deepEqual(['launch', 'models', 'other'].flatMap(f.calls), []);
 });

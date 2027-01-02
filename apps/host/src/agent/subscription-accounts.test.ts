@@ -8,11 +8,12 @@ import test, { type TestContext } from 'node:test';
 
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
+import { bindHostProviderInfo, hostProviderInfo } from './pluginProviderInfoCore.ts';
 import { createHostProviderConfig } from './provider-config.ts';
 import { createHostAgentGraph } from './runtime.ts';
 import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
-import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.ts';
+import { readDefaultSubscriptionPoolUsage, readDefaultSubscriptionPoolView, readDefaultSubscriptionUsage } from '../device-link-usage-plugins.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { subscriptionAccountTasks } from '../test-support/subscription-account-tasks.ts';
@@ -20,13 +21,14 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
-import { resetClaudeCliLoginStatusForTest } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
+import { publishClaudeCliLoginStatus, resetClaudeCliLoginStatusForTest } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
-import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { createSubscriptionProvider, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { accountDirectory, deleteAccountBindings, readAccountBinding, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 
@@ -300,6 +302,21 @@ test('the account list shows each account\'s real sign-in and quota', unix, asyn
   assert.deepEqual(view.accounts.map(account => [account.id, account.status]),
     [['default', 'ready'], [SECOND, 'signed-out'], [THIRD, 'limited']]);
   assert.equal(f.calls('launch').length, 0);
+});
+
+test('an account moved into the main pool is still found by its earlier provider id', unix, async t => {
+  await fixture(t);
+  const earlier = await createSubscriptionProvider('anthropic', SECOND, 'Work', () => 'aaaaaaaa');
+  await placeSubscriptionAccount('anthropic', SECOND, 'anthropic');
+  await writeStoredAccountUsage('anthropic', SECOND, { source: 'oauth-endpoint', updatedAt: Date.now(),
+    fiveHour: { utilization: 35, resetsAt: 9_999_999_999 }, sevenDay: null, scoped: [] });
+
+  const { accounts } = await readDefaultSubscriptionUsage(earlier);
+
+  assert.deepEqual((accounts as { accountId: string; providerId: string }[]).map(row => [row.accountId, row.providerId]), [[SECOND, 'anthropic']]);
+  assert.equal((await readDefaultSubscriptionPoolUsage(earlier))?.claudeUsage?.fiveHour?.utilization, 35);
+  await assert.rejects(readDefaultSubscriptionUsage('anthropic-sub-bbbbbbbb'), { code: 'NOT_FOUND' });
+  assert.deepEqual((await readDefaultSubscriptionUsage('xai')).accounts, []);
 });
 
 for (const [name, edit] of [
@@ -811,4 +828,27 @@ test('an account a task is answering with cannot be removed, and once it is gone
 
   assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
   assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[SECOND], 1]);
+});
+
+test('a plugin question right after Host starts does not start Claude', unix, async t => {
+  const f = await fixture(t);
+  bindHostProviderInfo(() => ({ deviceId: () => 'self', listProviders: () => f.config.publicViewsReadOnly(), organizationQuota: () => null }));
+  t.after(() => bindHostProviderInfo(() => null));
+  await hostProviderInfo()!({ providerId: 'anthropic' });
+  assert.deepEqual(['status', 'other'].flatMap(f.calls), []);
+});
+
+test('a Claude account whose new sign-in was never confirmed stays unknown to plugins while Claude is signed in on this computer', unix, async t => {
+  const f = await fixture(t);
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'default@example.com' });
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool!.accounts.map(account => ({ ...account, reloginIdentity: 'default@example.com' })) }));
+  const listProviders = () => f.config.publicViewsReadOnly();
+  assert.equal((await listProviders()).find(provider => provider.id === 'anthropic')?.connected, true);
+  bindHostProviderInfo(() => ({ deviceId: () => 'self', listProviders, organizationQuota: () => null }));
+  t.after(() => bindHostProviderInfo(() => null));
+
+  const answer = await hostProviderInfo()!({ providerId: 'anthropic' });
+
+  assert.deepEqual([answer?.accessKind, answer?.billingMode, answer?.source], ['unknown', 'unknown', undefined]);
+  assert.deepEqual(['status', 'other'].flatMap(f.calls), []);
 });

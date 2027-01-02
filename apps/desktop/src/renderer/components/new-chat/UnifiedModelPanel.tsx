@@ -537,9 +537,13 @@ function UnifiedModelPanelContent({
   const visiblePluginEngines = useMemo(
     () =>
       pluginEngines
-        ? { ...pluginEngines, engines: visiblePluginEngineChoices(pluginEngines.engines, pluginEngines.active) }
+        ? {
+            ...pluginEngines,
+            inherited: followSession?.active,
+            engines: visiblePluginEngineChoices(pluginEngines.engines, pluginEngines.active),
+          }
         : undefined,
-    [pluginEngines],
+    [pluginEngines, followSession?.active],
   );
   const mergedPluginEngines = useMemo(
     () => (visiblePluginEngines?.engines ?? []).filter((engine) => isSourceRouteProviderId(engine.providerId)),
@@ -1526,7 +1530,7 @@ function UnifiedModelPanelContent({
         ...(effort ? { effort } : {}),
         ...(fastMode !== undefined ? { fastMode } : {}),
       });
-      const applyConfig = pluginEngines.onSelectEffort ?? pluginEngines.onSelect;
+      const applyConfig = pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect;
       if (live) {
         try {
           const res = patch.effort === undefined && patch.fast !== undefined && pluginEngines.onSelectSpeed
@@ -2289,7 +2293,11 @@ function UnifiedModelPanelContent({
         (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null);
       const byokEffort = boundByokPluginEffort(engine, provider, routedModelId, active ? pluginEngines.active?.effort : undefined);
       const choose = (effort: PluginEngineEffort | null, effortOnly = false) => runExternal(async () => {
-        const apply = effortOnly && active ? pluginEngines.onSelectEffort ?? pluginEngines.onSelect : pluginEngines.onSelect;
+        const apply = effortOnly
+          ? (active
+              ? (pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect)
+              : (pluginEngines.onSelectConfigure ?? pluginEngines.onSelect))
+          : pluginEngines.onSelect;
         const result = await apply({
           providerId: routedProviderId,
           modelId: routedModelId,
@@ -2393,7 +2401,7 @@ function UnifiedModelPanelContent({
         </>}
         narrow={narrowRows}
         measurementOnly={measurementOnly}
-        selected={!measurementOnly && !locked && boundSelected(row)}
+        selected={!followSession?.active && !measurementOnly && !locked && boundSelected(row)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!favorite}
         justFavorited={false}
@@ -2499,7 +2507,7 @@ function UnifiedModelPanelContent({
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
           : undefined)}
         modelNotice={rowNoticeOf?.(row.entry, config, deviceId ?? null)}
-        selected={!row.entry.upstreamAccess && (Boolean(activePlugin) || isSelectedRow(row.anchor, row.entry))}
+        selected={!followSession?.active && !row.entry.upstreamAccess && (Boolean(activePlugin) || isSelectedRow(row.anchor, row.entry))}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}
         justFavorited={justFavorited === key}

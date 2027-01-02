@@ -539,6 +539,8 @@ it.each([
   ['verifies a stalled request against a silent relay', 'probe-silent'],
   ['keeps the relay after a probe reply', 'probe-answered'],
   ['detects an exclusively silent controller path early', 'probe-open'],
+  ['escalates a pending relay probe without sending a duplicate', 'probe-escalate'],
+  ['keeps the original timeout when an escalated probe loses focus', 'probe-escalate-blur'],
   ['keeps a relay carrying other valid traffic', 'probe-traffic'],
   ['keeps the regular deadline on a shared relay when early recovery becomes unsafe', 'probe-changed'],
   ['accepts a late pong between the two deadlines', 'probe-late-pong'],
@@ -579,6 +581,23 @@ it.each([
     const closed = vi.fn(() => uplink.once('close', closed));
     uplink.once('close', closed);
     try {
+      if (mode.startsWith('probe-escalate')) {
+        const result = vi.fn();
+        uplink.probeRelay?.();
+        await vi.advanceTimersByTimeAsync(3410);
+        const controller = { allowRecovery: () => mode === 'probe-escalate', onResult: result };
+        uplink.probeRelay?.(controller);
+        uplink.probeRelay?.(controller);
+        expect(send).toHaveBeenCalledExactlyOnceWith('{"type":"relay-probe"}');
+        await vi.advanceTimersByTimeAsync(2999);
+        expect(closed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(closed).toHaveBeenCalledTimes(mode === 'probe-escalate' ? 1 : 0);
+        await vi.advanceTimersByTimeAsync(8590);
+        expect(closed).toHaveBeenCalledOnce();
+        expect(result.mock.calls).toEqual([['started'], ['timeout']]);
+        return;
+      }
       if (mode === 'probe-open' || mode === 'probe-traffic' || mode === 'probe-changed' || mode.startsWith('probe-late-')) {
         let allowed = true;
         const result = vi.fn();

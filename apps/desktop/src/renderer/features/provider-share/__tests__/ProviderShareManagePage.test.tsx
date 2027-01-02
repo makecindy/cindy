@@ -945,6 +945,17 @@ describe('ProviderShareManagePage', () => {
     expect(screen.getByText('providerShare.manage.members.estimateNote')).toBeTruthy();
   });
 
+  it.each(['on', 'remote-off'] as const)('says that the background service cannot share out yet instead of asking to wait (gate: %s)', async gate => {
+    const respond = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd: { action: string }) =>
+      cmd.action === 'owned' ? { ready: false, unsupported: true, shares: [] } : respond(cmd));
+    renderPage(gate);
+    expect((await screen.findByText('hostClient.shareOut')).getAttribute('role')).toBe('status');
+    expect(screen.queryByText('providerShare.manage.notReady')).toBeNull();
+    expect(screen.queryByText('providerShare.manage.gateRemoteControl')).toBeNull();
+    expect((screen.getByRole('button', { name: 'providerShare.manage.createLink' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('does not show zero when usage could not be read', async () => {
     const respond = command.getMockImplementation()!;
     command.mockImplementation(async (cmd: { action: string }) => {

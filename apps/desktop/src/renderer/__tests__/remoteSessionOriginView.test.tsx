@@ -2639,3 +2639,91 @@ describe('a companion topic of another computer that loses the connection', () =
     });
   });
 });
+
+async function renderRefusedInput(row: Session) {
+  installSessionViewApi({ platform: 'linux', row, detail: Promise.resolve(row),
+    message: { id: 'refused', sessionId: row.id, clientId: 'refused', role: 'user', content: 'Name the colour', createdAt: row.createdAt } });
+  const maker = window.electronAPI.maker;
+  const opts = { model: row.model, effort: row.effort, permissionMode: row.permissionMode, workingDir: '/fixture' };
+  const failed: AgentInputProjection = {
+    ...await maker.input.getProjection(row.id),
+    error: '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer', errorRetryText: 'Name the colour',
+  };
+  const recovery: AgentInputProjection['recovery'] = { kind: 'active-turn', item: {
+    ...opts, clientId: 'refused', text: 'Name the colour', persistedContent: 'Name the colour',
+    createOpts: { ...opts, agentKind: 'codex' },
+    chatMessage: { clientId: 'refused', role: 'user', content: 'Name the colour', createdAt: row.createdAt },
+  } };
+  let current = failed;
+  const listeners = new Set<(projection: AgentInputProjection) => void>();
+  maker.input.getProjection = async () => current;
+  maker.onInputProjection = listener => {
+    listeners.add(listener as (projection: AgentInputProjection) => void);
+    return () => { listeners.delete(listener as (projection: AgentInputProjection) => void); };
+  };
+  maker.input.retryLastError = vi.fn(async () => current);
+  maker.onEvent = () => () => {};
+  makerChatStore.initGlobalListeners();
+  await i18n.changeLanguage('en');
+  const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+      <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  await view.findByText(i18n.t('chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE'));
+  const stay = screen.queryByRole('button', { name: 'Stay here' });
+  if (stay) await user.click(stay);
+  return {
+    retry: maker.input.retryLastError,
+    resend: () => screen.queryByRole('button', { name: 'Retry' }),
+    publish: (next: AgentInputProjection['recovery']) => act(async () => {
+      current = { ...failed, recovery: next };
+      for (const listener of listeners) listener(current);
+    }),
+    recovery,
+    close: () => {
+      cleanup();
+      makerChatStore.purgeSession(row.id);
+      makerChatStore.__teardownGlobalListeners();
+    },
+  };
+}
+
+it('follows a recovery-only change after the task was rerouted, without resending by itself', async () => {
+  const row: Session = { ...session('Refused task'), id: 'rerouted-recovery-only', source: 'desktop',
+    agentDeviceId: 'share:provider', sdkSessionId: 'old-native' };
+  const f = await renderRefusedInput(row);
+  try {
+    act(() => makerChatStore.noteAgentSwitchIntent(row.id, 'codex', { model: 'own-model', providerId: 'own-provider', agentDeviceId: null }));
+    expect(f.resend()).toBeNull();
+    await f.publish(f.recovery);
+    expect(makerChatStore.getShellLightSnapshot(row.id).activeTurnRecovery).toBe(true);
+    await waitFor(() => expect(f.resend()).not.toBeNull());
+    await f.publish(null);
+    expect(makerChatStore.getShellLightSnapshot(row.id).activeTurnRecovery).toBe(false);
+    await waitFor(() => expect(f.resend()).toBeNull());
+    await f.publish(f.recovery);
+    await waitFor(() => expect(f.resend()).not.toBeNull());
+    act(() => makerChatStore.mirrorAgentSwitchIntent(row.id, null));
+    await waitFor(() => expect(f.resend()).toBeNull());
+    expect(f.retry).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});
+
+it('offers the explicit resend when a plugin engine task moves to Claude Code on the same computer', async () => {
+  const row: Session = { ...session('Refused plugin task'), id: 'rerouted-plugin-engine', source: 'desktop',
+    agentKind: 'acp' as Session['agentKind'], providerId: 'plugin:fixture', sdkSessionId: 'old-native' };
+  const f = await renderRefusedInput(row);
+  try {
+    await f.publish(f.recovery);
+    expect(f.resend()).toBeNull();
+    act(() => makerChatStore.noteAgentSwitchIntent(row.id, 'claude-code', { model: 'own-model', providerId: 'own-provider' }));
+    await waitFor(() => expect(f.resend()).not.toBeNull());
+    expect(f.retry).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});

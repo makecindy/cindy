@@ -739,6 +739,31 @@ describe('iOS native automations views', () => {
     }));
   });
 
+  it.each([
+    { toggles: [false], expected: { persistentSession: false, targetSessionId: null } },
+    { toggles: [false, true], expected: { persistentSession: true, targetSessionId: 'persist-1' } },
+  ])('saves the reuse binding after the native toggle changes to $toggles', async ({ toggles, expected }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, targetSessionId: 'persist-1' }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    for (const value of toggles) {
+      await act(async () => h.props.get('automations.form.persistent').onIsOnChange(value));
+    }
+    await act(async () => h.props.get('automations.form.submit').onPress());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining(expected));
+  });
+
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();

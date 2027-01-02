@@ -533,6 +533,17 @@ describe('SettingsView Escape', () => {
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '企业微信组织' } });
     expect(screen.getByRole('option').id).toBe('settings-search-result-imBot.cindy.wecom');
   });
+  it.each([['wss://example.test/taptap', 1], ['', 0]] as const)('finds the TapTap card only once its endpoint is published (%s)', async (url, found) => {
+    auth.mode = 'cloud';
+    const taptap = { url, available: false, capabilityPending: false, enabled: false };
+    Object.assign(window.electronAPI, { hookControl: {
+      get: async () => ({ hook: { taptap } }), onStatusChanged: () => () => {},
+    } });
+    await act(async () => { renderSettings('/settings'); });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'TapTap 社区机器人' } });
+    expect(screen.queryAllByRole('option').map((option) => option.id))
+      .toEqual(found ? ['settings-search-result-imBot.cindy.taptap'] : []);
+  });
   it('keeps WeCom search in sync with the current owner and ignores a late initial snapshot', async () => {
     auth.mode = 'cloud';
     auth.dataOwnerId = 'first';

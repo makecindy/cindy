@@ -15,7 +15,7 @@ const channel = choice('telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'im
 const feishuService = choice('feishu', 'lark');
 const personalChannel = choice('telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'wechat');
 const channelProp = (schema: HostIpcSchema) => ({ ['channel']: schema } as const);
-const provider = choice('telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk');
+const provider = choice('telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap');
 const status = choice('disabled', 'connecting', 'connected', 'standby', 'error');
 const binding = object({
   provider: choice('slack', ...provider.enum),
@@ -48,7 +48,7 @@ const result = object({ hook: object({
     message: nullable, authorizeUrl: nullable, reason: nullable, installUrl: nullable, teamId: nullable,
     intent: choice('add', 'rebind') }), nullable: true },
   serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane, wecom: lane,
-  dingtalk: lane,
+  dingtalk: lane, taptap: lane,
 }) });
 const feishuReply = object({
   directTopics: { ...flag, literal: true, optional: true },
@@ -197,6 +197,7 @@ export const WAVE4_IM_PAIRING_IPC = [
     params: [object({ ...channelProp(personalChannel), projectDir: optional(nullable) })], result: personalChannelState },
   { ...change, channel: 'maker:hook-control:cancel-pending-bind', params: [] },
   { ...change, channel: 'maker:hook-control:provider-bind-cancel', params: [object({ provider })] },
+  { ...change, channel: 'maker:hook-control:provider-bind-confirm', params: [object({ provider, attemptId: id, principalId: id })] },
   { ...change, channel: 'maker:hook-control:provider-bind-select', params: [object({ provider, bindingId: optional(id) })] },
   { ...change, channel: 'maker:hook-control:provider-bind-start', params: [object({ provider, scopeId: optional(id) })] },
   { ...native, channel: 'maker:hook-control:telegram-groups-list', access: 'read', params: [object({ bindingId: id })],

@@ -15,9 +15,12 @@ export interface FeishuCompanionPorts {
   captureHome(id: string): Promise<{ assertCurrent(): void } | null>;
   canRun(id: string): boolean;
   ensureCanonical(id: string, check: () => void): Promise<{ sessionId: string }>;
-  primaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
+  primaryRoute(config: Record<string, unknown>, override?: BotModelRoute): Promise<BotModelRoute | null>;
 }
-export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof createHostCompanionAssembly> | null): FeishuCompanionPorts {
+export function hostFeishuCompanionPorts(
+  assembly: () => ReturnType<typeof createHostCompanionAssembly> | null,
+  primaryRoute: FeishuCompanionPorts['primaryRoute'],
+): FeishuCompanionPorts {
   return {
     canRun: id => assembly()?.runtime()?.canRun(id) === true,
     captureHome: async id => (await assembly()?.runtime()?.captureHome(id)) ?? null,
@@ -27,7 +30,7 @@ export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof creat
       if (!local) throw new Error('COMPANION_UNAVAILABLE');
       return local.ensureCanonical(id, check);
     },
-    primaryRoute: async config => (await assembly()?.local()?.readEffectiveBotModelChain(config))?.[0] ?? null,
+    primaryRoute,
   };
 }
 export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
@@ -94,13 +97,13 @@ export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
   };
 }
 
-export const HOST_OFFICIAL_COMPANION_PROVIDERS = ['feishu', 'wecom', 'dingtalk', 'slack', 'x'] as const;
+export const HOST_OFFICIAL_COMPANION_PROVIDERS = ['feishu', 'wecom', 'dingtalk', 'taptap', 'slack', 'x'] as const;
 export type HostOfficialCompanionProvider = (typeof HOST_OFFICIAL_COMPANION_PROVIDERS)[number];
 export function isHostOfficialCompanionProvider(provider: string): provider is HostOfficialCompanionProvider {
   return (HOST_OFFICIAL_COMPANION_PROVIDERS as readonly string[]).includes(provider);
 }
 
-const OFFICIAL_LANE = /^im:(?:wecom|dingtalk|slack|x):official:[0-9a-f]{64}$/;
+const OFFICIAL_LANE = /^im:(?:wecom|dingtalk|taptap|slack|x):official:[0-9a-f]{64}$/;
 export function isHostRunnableCompanionLane(link: { role: string | null; routeKey: string | null }) {
   if (link.role === 'canonical') return true;
   if (link.role !== 'channel' || !link.routeKey) return false;

@@ -75,6 +75,10 @@ export function isAccountServiceUnreachable(error: unknown): error is AccountSer
   return error instanceof AccountServiceUnreachableError;
 }
 
+export class CodexAccountReadRefusedError extends Error {
+  override name = 'CodexAccountReadRefusedError';
+}
+
 export class CodexAccountReadClosedError extends AccountServiceUnreachableError {
   override name = 'CodexAccountReadClosedError';
 }

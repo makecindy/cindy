@@ -152,6 +152,7 @@ async function fixture(t: TestContext, local = false, legacy = false) {
       if (type === 'subscribe') subscribed.resolve();
     }));
     entry = createHostGroupEntry({
+      translate: key => key,
       endpoint: () => 'http://127.0.0.1:' + address.port, token: () => 'fixture', openSocket: async url => new WebSocket(url),
       changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
       captureAccess: unexpected,

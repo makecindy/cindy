@@ -25,7 +25,7 @@ const checked = () => control().getAttribute('aria-checked');
 async function open(enabled: boolean, { failed = false, postponed = false, postponedReason }: {
   failed?: boolean;
   postponed?: boolean;
-  postponedReason?: 'check' | 'busy' | 'unsent';
+  postponedReason?: 'check' | 'busy' | 'unsent' | 'sharing' | 'self-hosted-relay' | 'not-in-applications';
 } = {}) {
   hostSwitch.get.mockResolvedValue({ enabled, failed, postponed, ...(postponedReason ? { postponedReason } : {}) });
   render(<I18nextProvider i18n={i18n}><MemoryRouter><ConfirmDialogProvider><HostSwitchCell /></ConfirmDialogProvider></MemoryRouter></I18nextProvider>);
@@ -101,13 +101,18 @@ it('says that the switch waits for the next start, until the user turns it off',
   expect(screen.queryByText(zh.profileHandover.SWITCH_POSTPONED)).toBeNull();
 });
 
-it('says that unsent content postponed the switch, until the user turns it off', async () => {
-  await open(true, { postponed: true, postponedReason: 'unsent' });
-  expect(screen.getByText(zh.profileHandover.SWITCH_POSTPONED_UNSENT)).toBeTruthy();
+it.each([
+  ['unsent content', 'unsent', zh.profileHandover.SWITCH_POSTPONED_UNSENT],
+  ['sharing models', 'sharing', zh.profileHandover.SWITCH_POSTPONED_SHARING],
+  ['self-hosted relay', 'self-hosted-relay', zh.profileHandover.SWITCH_POSTPONED_SELF_HOSTED_RELAY],
+  ['not in Applications folder', 'not-in-applications', zh.profileHandover.SWITCH_POSTPONED_NOT_IN_APPLICATIONS],
+] as const)('says that %s postponed the switch, until the user turns it off', async (_, postponedReason, text) => {
+  await open(true, { postponed: true, postponedReason });
+  expect(screen.getByText(text)).toBeTruthy();
   expect(checked()).toBe('true');
   await act(async () => { fireEvent.click(control()); });
   await screen.findByText(copy.description);
-  expect(screen.queryByText(zh.profileHandover.SWITCH_POSTPONED_UNSENT)).toBeNull();
+  expect(screen.queryByText(text)).toBeNull();
 });
 
 it('says that running sessions postponed the switch, until the user turns it off', async () => {

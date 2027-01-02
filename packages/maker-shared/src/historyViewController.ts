@@ -72,6 +72,11 @@ export interface HistoryViewTransport<T extends HistoryMessageSource> {
   expanded(refs: readonly HistoryWorkReference[]): Promise<void>;
   diagnostic?(event: HistoryViewDiagnostic): void;
   expansionLoop?(event: HistoryViewExpansionLoop): void;
+  isUnchanged?(cached: unknown, item: unknown): boolean;
+}
+
+export function hasSameHistoryContent(cached: unknown, item: unknown): boolean {
+  return JSON.stringify(cached) === JSON.stringify(item);
 }
 
 export interface HistoryViewExpansionLoop {
@@ -222,6 +227,9 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     private readonly transport: HistoryViewTransport<T>,
     private readonly intentQueue = { tail: Promise.resolve() as Promise<void> },
   ) {}
+  private isUnchanged(cached: unknown, item: unknown): boolean {
+    return (this.transport.isUnchanged ?? hasSameHistoryContent)(cached, item);
+  }
   private clearFreshCommit(): void {
     this.lastCommittedFreshKey = null;
   }
@@ -409,7 +417,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const previous = new Map(this.state.items.map((item) => [item.key, item]));
     const items = snapshot.items.map((item) => {
       const cached = previous.get(item.key);
-      return cached && JSON.stringify(cached) === JSON.stringify(item) ? cached : item;
+      return cached && this.isUnchanged(cached, item) ? cached : item;
     });
     const stableItems = items.length === this.state.items.length
       && items.every((item, index) => item === this.state.items[index]) ? this.state.items : items;
@@ -765,7 +773,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       items = items.map((item) => {
         const cached = previous.get(item.key) ?? priorByKey?.get(item.key);
         if (cached === item) return item;
-        return cached && JSON.stringify(cached) === JSON.stringify(item) ? cached : item;
+        return cached && this.isUnchanged(cached, item) ? cached : item;
       });
       const stableItems = items.length === this.state.items.length
         && items.every((item, index) => item === this.state.items[index]) ? this.state.items : items;
@@ -866,7 +874,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       if (current) return current;
       const cached = priorByKey.get(item.key);
       if (cached === item) return item;
-      return cached && JSON.stringify(cached) === JSON.stringify(item) ? cached : item;
+      return cached && this.isUnchanged(cached, item) ? cached : item;
     });
     const stableItems = items.length === this.state.items.length
       && items.every((item, index) => item === this.state.items[index]) ? this.state.items : items;

@@ -5642,7 +5642,7 @@ function sanitizeMessageInvokeResult(
     const redacted = redactSessionRowForSharedGuest(result.result);
     return redacted === result.result ? result : { ok: true, result: redacted };
   }
-  if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
+  if (sharedTaskGuest && result.ok && channel?.startsWith('maker:input:')) {
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
   }
@@ -8075,6 +8075,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
     if (remoteDesktopDelegatedCheck?.() === true) {
       return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
     }

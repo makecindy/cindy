@@ -637,3 +637,16 @@ describe('the topic list', () => {
     expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ title: '**Compare** the three hotels near the st' }));
   });
 });
+
+describe('SessionRenameDialog IME Escape', () => {
+  it('keeps draft on composing Escape, then closes after composition ends', () => {
+    const onClose = vi.fn();
+    render(<SessionRenameDialog open sessionId="task" title="旧标题" onClose={onClose} onRename={() => {}} returnFocus={() => {}} />);
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    fireEvent.change(input, { target: { value: '新标题' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect.soft(screen.queryByRole('textbox')).toBe(input); expect.soft(input.value).toBe('新标题'); expect.soft(onClose).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
+  });
+});

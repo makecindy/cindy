@@ -349,7 +349,11 @@ export class DesktopViewerController {
     ];
     void api
       .state()
-      .then((scope) => this.updateScope(scope))
+      .then((scope) => {
+        this.updateScope(scope);
+        if (platform === 'win32' && !this.disposed && !this.scope.active && !this.scope.target)
+          new RTCPeerConnection({ iceServers: [] }).close();
+      })
       .catch(() => {});
     this.timers = [
       setInterval(() => void this.heartbeat(), 3000),

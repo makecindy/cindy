@@ -148,6 +148,7 @@ export interface ProviderUsageHistoryView {
 
 export interface ProviderShareOwnerState {
   ready: boolean;
+  unsupported?: true;
   includeUsage?: false;
   shares: ProviderShareOwnedView[];
   quietRequestIds?: string[];

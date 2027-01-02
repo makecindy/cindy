@@ -1256,6 +1256,11 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         return this.listPendingMemberCleanup(ownerScope, ownerDeviceId);
       });
     },
+    async hasPresentMembers(ownerScope: string, ownerDeviceId: string): Promise<boolean> {
+      await loadAsync();
+      return [...memberGenerations.values()].some((member) => member.present
+        && member.ownerScope === ownerScope && member.ownerDeviceId === ownerDeviceId);
+    },
     listPendingMemberCleanup(ownerScope: string, ownerDeviceId: string): ProviderShareMemberGeneration[] {
       load();
       return [...memberGenerations.values()].filter((member) => member.ownerScope === ownerScope

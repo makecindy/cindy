@@ -8,11 +8,11 @@ import { DeviceLinkClient, DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, 
   resolveRemoteInvokeTimeoutMs, type DeviceLinkClientOptions } from '@cindy/device-link';
 import type { AgentNetNode } from '../../../../desktop/src/main/device-link/agentNetNode.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
-import { deviceSharePolicySchema, type DeviceShareView } from '../../../../desktop/src/shared/deviceShare.js';
+import { deviceSharePolicySchema, type DeviceShareList, type DeviceShareView } from '../../../../desktop/src/shared/deviceShare.js';
 import { readDeviceShareSource } from '../../../../desktop/src/main/device-link/deviceShareManagementCore.js';
 import { captureSharedTaskNetwork } from '../shared-task-network.js';
 import { openHostGuestClient } from '../../shared-tasks.js';
-import { agentNetShareOriginKey, createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js';
+import { afterVaultChange, agentNetShareOriginKey, createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js';
 import type { DeviceShareRecovery } from './deviceShareOwnerCore.js';
 
 const api = '/api/device-link/device-shares';
@@ -230,7 +230,7 @@ export function createDeviceShareGuest(p: {
         kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' });
     }
   }
-  async function received(current: Check): Promise<DeviceShareView[]> {
+  async function received(current: Check): Promise<DeviceShareList> {
     const ctx = await context();
     const known = ctx.vault.routes('device-share').filter(route => route.guest && !route.retired && route.memberId);
     const groups = new Map<string, Promise<Member[] | undefined>>();
@@ -242,6 +242,9 @@ export function createDeviceShareGuest(p: {
       }
     }
     const pending = [...sources.values()];
+    const unread: string[] = [];
+    let partial = false;
+    let available = false;
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
       while (cursor < pending.length) {
@@ -251,6 +254,8 @@ export function createDeviceShareGuest(p: {
         const rows = await listing;
         ctx.check();
         current();
+        if (rows) available = true;
+        else partial = true;
         for (const row of rows ?? []) {
           if (ctx.vault.route('device-share', row.shareId)) continue;
           const saved = ctx.vault.rememberGuest({ ...source, hostDeviceId: row.hostDeviceId, resourceId: row.shareId }, row.memberId);
@@ -258,7 +263,6 @@ export function createDeviceShareGuest(p: {
         }
       }
     }));
-    let available = false;
     const views: DeviceShareView[] = [];
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(known.length, 4) }, async () => {
@@ -270,12 +274,19 @@ export function createDeviceShareGuest(p: {
         const rows = await listing;
         ctx.check();
         current();
-        if (!rows) continue;
+        if (!rows) {
+          partial = true;
+          unread.push(route.resourceId);
+          continue;
+        }
         available = true;
         const row = rows.find(m => m.shareId === route.resourceId);
         if (!row || !matches(route, row)) {
           slots.get(route.resourceId)?.dispose();
-          ctx.vault.retireGuest('device-share', route.resourceId);
+          afterVaultChange(() => {
+            const latest = ctx.vault.route('device-share', route.resourceId);
+            if (latest?.memberId === route.memberId && latest?.seed === route.seed) ctx.vault.retireGuest('device-share', route.resourceId);
+          });
           continue;
         }
         const peerId = deviceShareHostPeer(row.shareId, row.hostDeviceId);
@@ -292,7 +303,7 @@ export function createDeviceShareGuest(p: {
     ctx.check();
     current();
     if (known.length && !available) denied();
-    return views.sort((a, b) => a.shareId.localeCompare(b.shareId));
+    return { shares: views.sort((a, b) => a.shareId.localeCompare(b.shareId)), ...(partial ? { unread } : {}) };
   }
   return { invoke, join, received, close() {
     closed = true;

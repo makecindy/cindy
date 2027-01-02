@@ -6,6 +6,12 @@ const longCell = '说明开始：这段中文包含 空格，并在单元格中�
 const content = `表格前正文：完整起点。\n\n表格前第二段包含 中文 空格。\n\n| 名称 | 内容 | 说明 |\n| --- | --- | --- |\n| 项目甲 Alpha | 中文 空格 42 | ${longCell} |\n| 项目乙 Beta | | 末行 Final |\n\n表格后正文：完整终点。\n\n表格后第二段保留换行。`;
 const tableText = `名称\t内容\t说明\n项目甲 Alpha\t中文 空格 42\t${longCell}\n项目乙 Beta\t\t末行 Final`;
 
+const lineBreakContent = [
+  '| 方式<br>分类 | 耗时 | 说明 |',
+  '| --- | --- | --- |',
+  '| 第一行<br>第二行 | 38 ms<br/>中转 | `<br>` 原样显示<br />**加粗**<br>继续 |',
+].join('\n');
+
 export default {
   name: 'table-text-selection',
   entry: './fixture.tsx',
@@ -20,6 +26,7 @@ export default {
     'consecutive-copy': { about: 'Copy two adjacent paragraphs near the top of the same conversation' },
     default: { about: 'One complete message: Chinese, spaces, paragraph breaks and a two-row three-column table', data: { content } },
     'multiple-messages': { about: 'Drag from the previous message through the table into the following message', data: { content } },
+    'line-breaks': { about: 'Render <br> variants as line breaks in table headers and cells and preserve them when copied', data: { content: lineBreakContent } },
   },
   async ready(page) {
     if (!page.context().browser()) return;
@@ -65,6 +72,45 @@ export default {
       await ui.capture('second-paste');
       assert.equal(pasted, '夏秋');
       assert.equal(second, '夏秋');
+      return;
+    }
+    if (ui.case === 'line-breaks') {
+      await ui.capture('table-line-breaks');
+      const breaks = await page.locator('table th br, table td br').count();
+      assert.equal(breaks, 5, 'Headers and cells must render all five <br> variants as real line breaks');
+      assert.equal(await page.locator('table td code').textContent(), '<br>', 'Inline code <br> must stay literal');
+      const firstCell = page.locator('table tbody td').first();
+      const firstCellLines = await firstCell.evaluate(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return new Set([...range.getClientRects()].filter(rect => rect.width).map(rect => Math.round(rect.top))).size;
+      });
+      assert.ok(firstCellLines >= 2, 'Cell with <br> must wrap onto separate visual lines');
+      const { start, end } = await firstCell.evaluate(cell => {
+        const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+        const leaves = [];
+        while (walker.nextNode()) {
+          if (walker.currentNode.textContent?.trim()) leaves.push(walker.currentNode);
+        }
+        const firstRange = document.createRange();
+        firstRange.selectNodeContents(leaves[0]);
+        const lastRange = document.createRange();
+        lastRange.selectNodeContents(leaves.at(-1));
+        const startRect = [...firstRange.getClientRects()][0];
+        const endRect = [...lastRange.getClientRects()].at(-1);
+        return {
+          start: { x: startRect.left + 0.1, y: startRect.top + startRect.height / 2 },
+          end: { x: endRect.right - 0.1, y: endRect.top + endRect.height / 2 },
+        };
+      });
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 12 });
+      await page.mouse.up();
+      const selected = await page.evaluate(() => getSelection().toString());
+      assert.equal(selected, '第一行\n第二行', 'Selecting across <br> in a cell must retain the line break');
+      const pasted = await copyAndPaste();
+      assert.equal(pasted, '第一行\n第二行', 'Copying a cell with <br> must preserve the line break when pasted');
       return;
     }
     const wrappedLines = await page.getByText(longCell, { exact: true }).evaluate(node => {

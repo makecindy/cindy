@@ -10,7 +10,7 @@ export const PEER_LINK_ROUTED_METHODS = ['openLink', 'closeLink', 'invoke', 'isL
 export const PEER_LINK_MERGED_METHODS = ['onFrame', 'onPeerRouteStateChanged', 'onPeerStreamAccepted', 'onInboundPeerReleased',
   'onPeerSendProgress', 'noteRemoteControlDisabled', 'noteRemoteControlEnabled', 'getPeerLinkSnapshots', 'start', 'stop'] as const;
 
-export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 'restartConnections', 'suspendConnectionsForSystemSleep', 'connectAllNow',
+export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 'restartConnections', 'suspendConnectionsForSystemSleep', 'endSystemSleepHold', 'connectAllNow',
   'notifyNetworkChanged', 'waitUntilOnline', 'getStatus', 'hasOnlineConnection', 'onStatusChange', 'getConnectionEpoch',
   'getConnectionIssue', 'onConnectionIssue', 'onPresenceChanged', 'sendPresence', 'hasServerCapability', 'getSelfDeviceId',
   'sendNotify', 'onSeparateCrossAccountStatus', 'onSeparateCrossAccountIssue'] as const;

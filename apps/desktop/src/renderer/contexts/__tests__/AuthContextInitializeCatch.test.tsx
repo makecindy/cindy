@@ -713,4 +713,53 @@ describe('AuthContext initialize .catch 归一未登录', () => {
     );
     expect(mocks.logError).not.toHaveBeenCalled();
   });
+
+  it('discards preparedAdd across an owner change instead of reusing the prior owner result', async () => {
+    let emitAuthState: ((state: AuthState) => void) | null = null;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      emitAuthState = listener;
+      return () => { emitAuthState = null; };
+    });
+    mocks.service.initialize.mockResolvedValue({
+      isAuthenticated: true,
+      mode: 'cloud',
+      canEnterApp: true,
+      dataOwnerId: 'owner-a',
+      ownerGeneration: 1,
+      user: { id: 'owner-a', name: 'A' },
+    });
+    const staleResult: DesktopLoginActionResult = { success: true, state: { step: 'entry' } };
+    const freshResult: DesktopLoginActionResult = { success: true, state: { step: 'browser-redirect', label: 'SSO' } };
+    mocks.service.beginAddAccount
+      .mockResolvedValueOnce(staleResult)
+      .mockResolvedValueOnce(freshResult);
+
+    const hook = renderHook(() => useAuth(), { wrapper: AuthProvider });
+    await waitFor(() => expect(hook.result.current.isInitializing).toBe(false));
+    await act(async () => {
+      await hook.result.current.prepareAddAccount({ sharedExecutionConfirmed: true, sharedExecutionReceipt: 'ticket-a' });
+    });
+    await act(async () => {
+      emitAuthState?.({
+        isAuthenticated: true,
+        isCanary: false,
+        deviceId: 'd1',
+        mode: 'cloud',
+        canEnterApp: true,
+        dataOwnerId: 'owner-b',
+        ownerGeneration: 2,
+        hasAccountDeletionReceipt: false,
+        accountDeletionRestored: false,
+        credentialStoreUnavailable: false,
+        user: { id: 'owner-b', name: 'B' } as AuthState['user'],
+      });
+    });
+    let begun: DesktopLoginActionResult | undefined;
+    await act(async () => {
+      begun = await hook.result.current.beginAddAccount();
+    });
+    expect(begun).toEqual(freshResult);
+    expect(mocks.service.beginAddAccount).toHaveBeenCalledTimes(2);
+    expect(mocks.service.beginAddAccount).toHaveBeenLastCalledWith();
+  });
 });

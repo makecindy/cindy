@@ -36,8 +36,10 @@ vi.mock('@/theme/useWallpaperReadingSurface', () => ({ useWallpaperReadingSurfac
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => 0 }));
 vi.mock('../session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '' }));
 vi.mock('../session/SessionRightSpinner', () => ({ SessionRightSpinner: () => null }));
+vi.mock('@/i18n/presentationLocalizer', () => ({ mobilePresentationLocalizer: undefined }));
 
 import { CompanionListRow } from '@/session/CompanionListRow';
+import { toSearchListItem } from '@/session/conversationSearch';
 import { DimmingReadingRow } from '@/session/HomeReadingRow';
 import { beginPendingOpen, PENDING_OPEN_FALLBACK_MS, type RowOpen } from '@/session/pendingOpen';
 import { rowMotion, touchRow } from './homeRowFixture';
@@ -55,7 +57,7 @@ const companion = (props: object = {}) => act(() => root.render(<CompanionListRo
   onPress={() => { opened = beginPendingOpen(opens); }} onLongPress={longPress} {...props} />));
 const task = (props: object = {}) => act(() => root.render(<DimmingReadingRow testID="row" rowStyle={null} {...props} />));
 
-function homeSessionRow() {
+function homeSessionRow(overrides: Record<string, unknown> = {}) {
   const source = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('function HomeSessionRowInner(');
   const compiled = ts.transpileModule(source.slice(start, source.indexOf('\n}\n', start) + 2), {
@@ -68,6 +70,7 @@ function homeSessionRow() {
     useTranslation: () => ({ t: (key: string) => key, i18n: {} }), latestMobileSessionRow: (item: unknown) => item,
     useTaskFollowers: () => [], useHomeRowDisplay: () => ({}), resolveMobileRowIdentity: () => ({}), useContext: () => new Set(),
     resolveMobileSessionRowStatus: (item: unknown) => ({ status: 'time', target: item }), resolveMobileSessionRowRightSlots: () => ({}),
+    ...overrides,
   };
   const scope = new Proxy(known, { has: (_target, name) => !(name in globalThis), get: (target, name: string) => name in target ? target[name] : () => null });
   return new Function('scope', `with (scope) { ${compiled}; return HomeSessionRowInner; }`)(scope);
@@ -225,6 +228,20 @@ describe('task row', () => {
     show(next);
     expect(node('row')).toBe(slot);
     expect(opacity()).toBe(expected);
+  });
+
+  it.each([
+    ['a search result with a matched message', { messageClientId: 'message', preview: 'matched' }, 'matched'],
+    ['a search result matched by title only', null, 'latest'],
+    ['an ordinary list row', undefined, 'latest'],
+  ])('previews the right message on %s', (_name, contentHit, expected) => {
+    const session = { id: 'first', title: 'Task', preview: 'older', deviceLinkDeviceId: 'mac' } as any;
+    const item = contentHit === undefined ? { session, messagePreview: 'older', pendingInteractionCount: 0 }
+      : toSearchListItem({ session, contentHit } as any, 0, undefined, session);
+    const preview = vi.fn((_item: { messagePreview: string | null }) => null);
+    const Row = homeSessionRow({ useRemoteSessionMessagePreview: () => 'latest', buildRemoteSessionCardPreview: preview });
+    act(() => root.render(el(Row, { testID: 'row', onOpenSession() {}, item })));
+    expect(preview.mock.lastCall?.[0].messagePreview).toBe(expected);
   });
 
   it.each([false, true])('stops dimming once the row is disabled when it has an inner button: %s', hasInnerButton => {

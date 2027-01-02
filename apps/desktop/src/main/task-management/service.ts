@@ -148,6 +148,7 @@ export async function archiveSessionsSafely(
     const changed = await setSessionsStatusInDb(safeIds, 'archived', {
       isBusyForArchive: isTaskBusyForArchive,
       beforeMutation: guardUnderRouteLock(safeIds),
+      requireNoWorktree: true,
     });
     return { changed, skipped };
   } catch (err) {
@@ -170,6 +171,7 @@ export async function archiveSessionsSafely(
         const rows = await setSessionsStatusInDb([id], 'archived', {
           isBusyForArchive: isTaskBusyForArchive,
           beforeMutation: guardUnderRouteLock([id]),
+          requireNoWorktree: true,
         });
         changed.push(...rows);
       } catch (itemErr) {
@@ -187,7 +189,9 @@ export async function archiveSessionsSafely(
               ? 'not_found'
               : itemErr.message.includes('still running')
                 ? 'running'
-                : 'managed');
+                : itemErr.message.includes('has a worktree')
+                  ? 'worktree'
+                  : 'managed');
           skipped.push({ sessionId: id, reason: fallbackReason });
         } else {
           throw itemErr;

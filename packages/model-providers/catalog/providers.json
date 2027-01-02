@@ -3613,6 +3613,24 @@
       }
     },
     {
+      "id": "builditomi",
+      "name": "BuildItOmi",
+      "docsUrl": "https://arka.builditomi.com/docs",
+      "models": [],
+      "runtimes": {
+        "codex": {
+          "baseUrl": "https://api.builditomi.com/v1",
+          "modelsUrl": "https://api.builditomi.com/v1/models",
+          "wireProtocol": "openai-chat"
+        },
+        "pi": {
+          "baseUrl": "https://api.builditomi.com/v1",
+          "modelsUrl": "https://api.builditomi.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
       "id": "quicksilverpro",
       "name": "QuickSilver Pro",
       "docsUrl": "https://quicksilverpro.io/docs/quickstart/",

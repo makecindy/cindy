@@ -284,13 +284,14 @@ async function peerRequest(
   credential?: string,
   preSend?: () => void,
   expectedErrors?: readonly { status: number }[],
+  beforeWrite?: () => void,
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
     const value = await serverApiFetch<unknown>(`${API_PREFIX}${pathname}`, {
       method: 'POST',
       body,
-      baseUrl: preSend ? () => { preSend(); return base; } : base,
+      baseUrl: preSend || beforeWrite ? () => { preSend?.(); beforeWrite?.(); return base; } : base,
       token: null,
       skipAutoRefresh: true,
       skipSessionInvalidation: true,
@@ -969,13 +970,15 @@ export async function crossRegionAvailabilityRequest(
   body: unknown,
   preSend?: () => void,
   expectedErrors?: readonly { status: number }[],
+  beforeWrite?: () => void,
 ): Promise<unknown> {
   preSend?.();
+  beforeWrite?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend, expectedErrors);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend, expectedErrors, beforeWrite);
   preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;

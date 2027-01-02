@@ -1,6 +1,6 @@
-import type { ProviderShareReceived } from '@cindy/device-link';
+import type { InvokeResultPayload, ProviderShareReceived } from '@cindy/device-link';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostShareDirectory, ShareGuestAccess } from '../../provider-share-directory.js';
+import type { HostShareDirectory, ShareGuestAccess, ShareReadGuard } from '../../provider-share-directory.js';
 import type { HostGroupReshareReceived } from './reshareExecutorCore.js';
 import type { ProviderGroupReceivedShareAccess, ProviderGroupSharePorts } from './hostRuntimeCore.js';
 
@@ -14,7 +14,7 @@ export const GROUP_SHARE_READ_NOTES = {
 
 type Unsubscribe = () => void;
 
-export type GroupShareReadDirectory = Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
+export type GroupShareReadDirectory = Pick<HostShareDirectory, 'readCatalog' | 'readModelSource' | 'captureShareGuestAccess'>;
 
 export interface GroupShareReadGuestReadOnly {
   list(options?: { retainUnavailable: true }): readonly ProviderShareReceived[];
@@ -81,28 +81,33 @@ function wrapDirectory(directory: GroupShareReadDirectory, check: () => boolean)
       captured.assertCurrent();
     },
   });
+  const pinGuard = (guard: ShareReadGuard): ShareReadGuard => ({
+    ...guard,
+    assertCurrent() {
+      assertCurrent();
+      guard.assertCurrent();
+    },
+    ...(guard.captured ? {
+      captured(capturedAccess) {
+        guard.captured!(pinAccess(capturedAccess));
+      },
+    } : {}),
+  });
+  const whileCurrent = async (read: () => Promise<InvokeResultPayload>): Promise<InvokeResultPayload> => {
+    assertCurrent();
+    const reply = await read();
+    assertCurrent();
+    return reply;
+  };
   return {
     captureShareGuestAccess(shareId: string): ShareGuestAccess {
       assertCurrent();
       return pinAccess(directory.captureShareGuestAccess(shareId));
     },
-    async readCatalog(shareId, args, guard) {
-      assertCurrent();
-      const reply = await directory.readCatalog(shareId, args, {
-        ...guard,
-        assertCurrent() {
-          assertCurrent();
-          guard.assertCurrent();
-        },
-        ...(guard.captured ? {
-          captured(capturedAccess) {
-            guard.captured!(pinAccess(capturedAccess));
-          },
-        } : {}),
-      });
-      assertCurrent();
-      return reply;
-    },
+    readCatalog: (shareId, args, guard) =>
+      whileCurrent(() => directory.readCatalog(shareId, args, pinGuard(guard))),
+    readModelSource: (shareId, channel, args, guard) =>
+      whileCurrent(() => directory.readModelSource(shareId, channel, args, pinGuard(guard))),
   };
 }
 

@@ -108,10 +108,11 @@ for (const released of [false, true]) {
     await sent.promise;
 
     f.takeOver(released);
+    fs.writeFileSync(f.file, fs.readFileSync(f.file, 'utf8').replace('"refresh"', '"desktop"'));
     first.reject(new Error('offline'));
 
     assert.deepEqual((await reads).map(result => result.status), ['rejected', 'rejected']);
-    assert.deepEqual([f.state.renewals, f.saved(), earlier.canDispatch()], [1, 'refresh', false]);
+    assert.deepEqual([f.state.renewals, f.saved(), earlier.canDispatch()], [1, 'desktop', false]);
   });
 
   for (const [login, expected] of [['the same', 'next'], ['another', 'desktop'], ['no', null]] as const) {

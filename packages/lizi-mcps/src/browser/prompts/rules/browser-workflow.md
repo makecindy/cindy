@@ -4,7 +4,7 @@
 - 验收本地 HTML 或 127.0.0.1 预览页用 `action: "render"`(隐藏隔离窗截图,支持 `htmlPath`/`html`/`url`/`shots`/`outPath`,不启外部 Chrome)。
 - 认环境:`status` 读 `data.backend`(`external` 专用浏览器 / `rsb-webview` 侧边栏 / `user-browser` 我的浏览器)。只有用户明确要求才 `setBackend`;不因报错或断连自行切换,也不在 shell 里自行启动 Chrome / Playwright。
 - 复用页面:开新页前先 `tabs`,复用自己开过的页;`owner:"user"` 的页签不点击、不输入、不跳转。`targetId` 用返回的 `suggestedTargetId` / `tabId` / `label`,不用裸序号。
-- 先读后点:从 `snapshot` 或动作带的 `afterSnapshot:{}` 取 `ref`,只用最近一次快照的 ref,不猜 CSS selector。页面跳转或报 `STALE_REF` / `PAGE_CHANGED` 后先重新 `snapshot`,只重试一次。
+- 先读后点:从 `snapshot` 或动作带的 `afterSnapshot:{}` 取 `ref`,只用最近一次快照的 ref,不猜 CSS selector。页面跳转或报 `STALE_REF` / `PAGE_CHANGED` 后先重新 `snapshot`,只读操作最多重试一次,写入结果不明时先核对,禁止自动重放。
 - `act` 的 `request.kind`:click / type / press / select / hover / drag / scroll / wait / evaluate 等,`wait`、`evaluate` 不是顶层 action。滚动用 `{kind:"scroll",direction:"down",pixels:800}`,带 `ref` / `selector` 滚动某个区域,不必写脚本。
 - 等待用 `{kind:"wait",text|textGone|selector|url|loadState}`,`timeoutMs` 只是上限;不要单独花一轮只等待或看一眼。
 - 确定的几步放进 `batch` 一次做完,失败即停;只补做 `failedStep` 起没完成的步骤,不整批重放。
@@ -23,7 +23,7 @@
 
 2. **用稳定的标签页句柄**
    - 打开重要页面用 `action: "open"` 时带上 `label`(如 `label: "checkout"`),后续靠 label 复用。
-   - `open` 默认在后台创建页面,供自动读取时**不要**紧接着调用 `focus`;只有遇到登录、授权、验证码、2FA、其他必须由用户完成的交互,或用户明确要求查看页面时才 `focus`。
+   - `open` 默认在后台创建页面,省略 `background` 和 `active`,供自动读取时**不要**紧接着调用 `focus`;只有遇到登录、授权、验证码、2FA、其他必须由用户完成的交互,或用户明确要求查看页面时才 `focus`。
    - `targetId` 优先用 `tabs` / `open` 返回的 `suggestedTargetId` / `tabId` / `label`,**不要**把裸序号(`"2"`)当 `targetId` 传。
    - 开新页前先 `tabs`;按 label 或 URL 命中自己开过的页就复用,不重复开。
 
@@ -41,7 +41,7 @@
      - 悬停 / 拖拽:`{ kind: "hover", ref }` / `{ kind: "drag", startRef, endRef }`
      - 滚动:`{ kind: "scroll", direction: "down", pixels: 800 }`(`direction` 为 up / down / left / right,`pixels` 默认 600;也可直接给 `deltaX` / `deltaY`)。带 `ref` 或 `selector` 时滚动该元素所在的可滚动区域,否则滚动整页。不用自己写脚本,页面的内容安全策略拦下 `evaluate` 时也能用;定位区域只认 `ref` / `selector`,不支持 `query` / `frame`。结果的 `scroll` 给出位置、最大值、实际移动距离和 `atTop` / `atBottom` / `atLeft` / `atRight`,`movedY` 为 0 或 `atBottom` 说明已到底(信息流可能稍后加载更多,再读一次确认)。滚动后要看新内容,带 `afterSnapshot:{}` 或接一步读取。
      - 对元素右键、双击或带修饰键点击:`click` + `ref` 加 `button` / `doubleClick` / `modifiers`。`{ kind: "clickCoords", x, y }` 只在没有可用 ref 时用,x/y 是页面 CSS 像素;截图像素会因设备像素比和压缩缩放而不同,不要直接把截图上的位置当坐标。
-   - 需要操作后观察时，在 `act` / `open` / `navigate` / `upload` 加 `afterSnapshot:{}`，一次调用就返回动作结果和正文默认最多 4000 字符的精简快照（`maxChars` 可调，最高 20000）。已看过页面结构、只需继续表单时可用 `afterSnapshot:{selector:"已确认的区域选择器"}`，避免每次重读整页。`open` / `navigate` 带 `afterSnapshot`，或在 batch 里后面还有步骤时，会先等页面出现内容（最多约 5 秒）再继续，不用另加等待；点击等动作之后的后置快照不保证异步内容已加载完，需要的信息还未出现时，等待具体内容再补读。
+   - 需要操作后观察时，在 `act` / `open` / `navigate` / `upload` 加 `afterSnapshot:{}`，一次调用就返回动作结果和正文默认最多 4000 字符的精简快照（`maxChars` 可调，最高 20000）。已看过页面结构、只需继续表单时可用 `afterSnapshot:{selector:"已确认的区域选择器"}`，避免每次重读整页。`open` / `navigate` 带 `afterSnapshot`，或在 batch 里后面还有步骤时，会先等页面出现内容（最多约 5 秒）再继续，不用另加等待；点击等动作之后的后置快照不保证异步内容已加载完，需要的信息还未出现或报 `CONTENT_NOT_READY` 时，等待具体内容再补读。遇到 `WAIT_TIMEOUT` 先确认页面、目标和等待条件，避免连续固定等待。
    - `ref` 必须取自**最近一次** snapshot（含返回的 `afterSnapshot`）。导航 / 弹窗 / 提交后页面变了，先观察再继续，别用旧 ref。`afterSnapshot.ok:false` 只表示后续读取失败；顶层 `ok:true` 表示动作已经成功，只补读页面，不重做提交或上传。没带后置快照、快照被截断或内容不足时，再按需单独 snapshot。
    - 别盲等。需要等待用 `{ kind: "wait", ... }`，优先指定页面就绪条件（`text` / `textGone` / `selector` / `url` / `loadState`）；确需固定等待时用 `timeMs`。`timeoutMs` 只是等待上限，不能单独作为等待条件。不要靠反复重试空转。
    - 动作成功但页面没有变化(菜单没展开、没跳转、链接落回首页),不要马上交给用户,依次换办法:① 重新 snapshot,让键盘落在同一控件上再按 Enter(或 `" "`):
@@ -86,7 +86,7 @@
 2. **数据型页面优先读接口,别扒 DOM**:见专题 `network`。
 3. **要可点击元素 / 探索结构,用 scoped snapshot**:`snapshot` 用来理解页面、拿交互元素的 `ref`,也是**写 `extract` 选择器前确认真实结构**的手段;输出过大时用 `selector` 限定区域 + `compact: true` / `interactive: true` / `limit` / `maxChars` 收窄(scoped snapshot 已经把 role/name/value/ref 结构化带出,很多场景够用)。
 4. **要精确字段 / 干净 JSON 才用 `extract`**:snapshot 不够精准(要取某属性、按子选择器拆字段)时,用 `action: "extract"` 一次性提结构化记录(`from` + `multiple` 提列表,`limit` 限制条数;扁平写法 `{action:"extract",selector,limit,fields}` 等同 `extract:{from:selector,multiple:true,limit,fields}`)。**关键:`fields` 的简写 string 是纯 CSS 选择器(取 textContent);取属性用 `{selector,attr}`,取链接用 `{selector,type:"href"}`——别把属性拼进选择器(`"h3 a@title"` 非法)、别写自然语言。** 不确定选择器就先 scoped snapshot 看结构再写。
-5. **慎用 screenshot**:只有需要视觉确认(布局 / 图像内容)时才 `action: "screenshot"`;链接要看真实 URL 时 snapshot 带 `urls: true`,元素位置重要时才 `labels: true`。
+5. **慎用 screenshot**:只有需要视觉确认(布局 / 图像内容)时才 `action: "screenshot"`。截图直接返回图片，`type` 可选 png / jpeg，省略 maxWidth、width、height、path、outPath。遇到 `SCREENSHOT_FRAME_UNVERIFIED` 只在确认窗口可见时重试一次，文字需求改用 `snapshot` / `read`，未经验证的画面不能用于视觉验收。链接要看真实 URL 时 snapshot 带 `urls: true`,元素位置重要时才 `labels: true`。
 6. **关键证据在图片里，普通网页抓取没有读到**：先探测浏览器状态，再打开链接、观察页面；图片已显示时用 `screenshot` 查看像素内容。短链接跳转成功、`curl -I` 响应头、页面快照里的图片标签或 alt 文本，都不能代替查看图片。尚未查看时不要据此断言图片里没有信息，也不要直接要求用户重传；遇到登录墙、图片删除或浏览器不可用等实际阻碍，再按对应流程处理并明确哪些内容尚未读取。静态正文已满足用户要求时无需额外打开浏览器。
 
 大结果返回结构摘要和 `fullResult`，不是完整事实；用 `readResult(resultId,offset,maxChars)` 补读（`nextOffset:null` 表示结束），不猜省略内容或 ref。原文只留当前工具会话最近四份、每份最多 200 万字符；更大结果沿用明确截断，需缩小读取范围。`advisory` 是代码发现的可疑输出，不自动认定业务错误。
@@ -104,7 +104,7 @@
 <!-- topic: recipes -->
 #### 站点配方与学习
 
-- **优先复用配方**: `open/navigate` 会随结果给出最多三个本地 `recipeSuggestions`，可带简短 `intent` 收窄；同任务相同站点/意图且目录未变不重复提示，不另起模型请求。自行判断业务、账号与参数是否适用，再显式 `recipe(recipeId,inputs)`；候选在真实执行通过校验后返回 `verified:true`，需启用时用 `saveRecipe` 保存同一草稿，不重复试跑。已知 id 直接复用，无须先导航或查目录。缺少合适候选时可用 `siteguide` + `site` 看完整站点指南，不要默认加载全部目录；`siteguide` 不是网站的 sitemap.xml。
+- **优先复用配方**: `open/navigate` 会随结果给出最多三个本地 `recipeSuggestions`，可带简短 `intent` 收窄；同任务相同站点/意图且目录未变不重复提示，不另起模型请求。自行判断业务、账号与参数是否适用，再显式 `recipe(recipeId,inputs)`；候选在真实执行通过校验后返回 `verified:true`，需启用时用 `saveRecipe` 保存同一草稿，不重复试跑。已知 id 直接复用，无须先导航或查目录。仅传 `inputs` 无法运行，已有配方需 `recipeId`，草稿需 `recipeDraft` 和 `site`。缺少合适候选时可用 `siteguide` + `site` 看完整站点指南，不要默认加载全部目录；`siteguide` 不是网站的 sitemap.xml。
 - **公开内容的免登录配方**：公开页面要求登录才能放大图片或继续阅读时，先检查返回的配方建议或该站 `siteguide` 是否提供免登录的公开只读路径；有则先用配方读取公开内容，媒体 URL 仍需继续实际读图。只有该路径不存在或实际失败后，才转入专题 `login` 的登录交接。私密、已删除或明确受权限限制的内容仍遵守其访问限制，不尝试绕过授权。
 
 重复流程才考虑学习：宿主仅留存站点、操作种类和次数，不保留输入、脚本、选择器或业务结果。`learningOpportunity` 只是重复形状提示，不证明业务相同；结合当前成功步骤判断收益。有价值或用户明确要求长期复用时才调用 `recipeHelp` 加载编写手册；偶发任务无需总结，不另起模型。仅由明确读取步骤组成的新候选可延后到下一次真实任务验证，交互和任意脚本须当次验证，详见 `recipeHelp`；正常 guard/expect 只运行代码，失效最多修订一轮，失败回普通操作。写操作不得为测试重放。
@@ -135,11 +135,14 @@
 <!-- topic: upload -->
 #### 上传文件
 
-- 先 `snapshot` 找到文件输入框或「上传」按钮的 `ref`,再单独调用 `{action:"upload",targetId,paths:["本机文件的绝对路径"],ref}`;文件输入框也可以用 `inputRef` / `element` / `query` 定位。`upload` 不能放进 batch。
+- 先 `snapshot` 找到文件输入框或「上传」按钮的 `ref`,再单独调用 `{action:"upload",targetId,paths:["本机文件的绝对路径"],ref}`;文件输入框也可以用 `inputRef` 或 CSS 选择器 `element` 定位，仅侧边栏支持 `query`。`upload` 不能放进 batch。
 - 要看上传后的页面就带 `afterSnapshot:{}`;顶层 `ok:true` 表示文件已经交给页面,只补读页面,不要重复上传。
 - 只上传用户为本任务提供或明确同意的文件,不要自行挑选用户的其他文件。
+<!-- backend: rsb-webview, user-browser -->
+- 上传本机文件时用当前任务工作目录或本任务受管文件目录内的绝对路径，远程任务不能假定工作目录在浏览器所在电脑上。符号链接按真实路径检查。收到 `UPLOAD_PATH_NOT_ALLOWED` 时核对文件位置与授权，不要反复尝试原路径。
+<!-- /backend -->
 <!-- backend: user-browser -->
-- 「我的浏览器」单个文件最大 1 GB;太大时请用户在页面上手动选择文件,选好后再继续。
+- 「我的浏览器」单个文件和单批合计上限均为 1 GiB（约 1 GB）;太大时请用户在页面上手动选择文件,选好后再继续。
 <!-- /backend -->
 <!-- /topic -->
 
@@ -176,6 +179,7 @@
     - 控制台从第一次 `console` 调用开始捕获;`requests` 来自页面资源计时(无方法与请求头);`responseBody` 以页面身份重新请求该地址;`dialog` 预先应答页面下一个 alert / confirm / prompt,已经弹出的原生弹窗需要用户自己处理。
     - 不支持:`saveResource` 与语义 `query`。`status.data.updateNote` 出现时说明扩展是旧版,只有基础读取与交互,请用户更新 Cindy 扩展。遇到不支持的操作先告诉用户,由用户决定是否改用专用浏览器,**不要自行 setBackend 切换**。
   - `profile` 是浏览器连接 id(一个浏览器用户配置一条),多条连接时必须指定,不要猜账号。
+  - 报 `TAB_CLOSED` / `ADDRESS_UNVERIFIED` 时用 `tabs` 核对目标；`EXTENSION_TIMEOUT` 后先查连接和页面实际状态，操作结果不明时不要重发写入。`EVAL_FAILED` 先核对页面结构和脚本，能用 `read` / `extract` 就直接读取。
   - 页面跳转后旧 ref 失效(报 `STALE_REF`),先 `snapshot` 再继续;旧版扩展按 URL 寻址,跳转会报 `PAGE_CHANGED`,`navigate` 也可能落在另一个标签页并返回新的 targetId。`status.data.connected === false` 时先调用一次 `start`，宿主会尝试启动浏览器并等待扩展连接；恢复后继续任务。只有自动启动与等待后仍未连接，才根据返回原因请用户检查扩展启用或配对状态，不反复重试，也不把断线等同于未安装。
 <!-- /backend -->
 

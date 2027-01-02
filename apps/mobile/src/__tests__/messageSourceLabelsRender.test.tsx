@@ -1805,6 +1805,7 @@ describe("IM source card", () => {
     ["wechat", "微信"],
     ["wecom", "企业微信"],
     ["dingtalk", "钉钉"],
+    ["taptap", "TapTap"],
   ])("labels %s as %s", (im, platform) => {
     const html = render([
       msg("h", "prompt", {

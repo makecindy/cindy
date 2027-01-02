@@ -1,3 +1,4 @@
+import { marked } from 'marked';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -94,6 +95,33 @@ describe('workLouderCodexTaskActions', () => {
     );
     expect(mocks.listMessagesFor).toHaveBeenCalledTimes(2);
     expect(mocks.toast.success).toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'plain body', body: 'Please review', renderedBody: '<p>Please review</p>\n' },
+    {
+      scenario: 'unclosed code fence',
+      body: '```ts\nconst x = 1;',
+      renderedBody: '<pre><code class="language-ts">const x = 1;\n</code></pre>\n',
+    },
+    {
+      scenario: 'a code fence ended by a list boundary',
+      body: '- Example:\n  ```ts\n  x\n\nOutside paragraph',
+      renderedBody: '<p>Outside paragraph</p>\n',
+    },
+  ])('renders entity-like attachment names in copied Markdown with $scenario', async ({ body, renderedBody }) => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      {
+        role: 'user',
+        content: { text: body, files: [{ name: 'a&amp;b.txt', path: '/private/entity.txt' }] },
+      },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+    const copied = mocks.writeText.mock.calls[0][0];
+    expect(await marked.parse(copied)).toContain(`${renderedBody}<p>a&amp;amp;b.txt</p>`);
   });
 
   it('preserves business JSON across ordinary turns even when it matches the verdict schema', async () => {

@@ -2149,3 +2149,42 @@ test('idle archive protects active snoozed sessions at scan and commit while all
   assert.equal(taskArchiveKeepReason(expiredRow, { now, days: 7, protection: idle, busy: false }), null);
   assert.ok(await guard(now));
 });
+
+test('idle archive SQL guard protects borrowed managed worktrees across POSIX and Windows paths', async t => {
+  const f = await fixture(t);
+  const id = 'idle-borrowed-wt';
+  await archivedTask(f, id, { status: 'active' });
+  const idle = { ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false };
+  const now = Date.now();
+  const checkPath = async workingDir => {
+    await f.database.drizzle.update(sessions)
+      .set({ lastActivityAt: 1, source: 'desktop', workingDir, worktreePath: null, remoteHostId: null })
+      .where(eq(sessions.id, id));
+    const row = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+    const keep = taskArchiveKeepReason(row, { now, days: 7, protection: idle, busy: false });
+    const guardRow = await f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, now, now]);
+    return { keep, allowed: Boolean(guardRow) };
+  };
+
+  for (const dir of [
+    '/repo/.cindy-worktrees/wt-1',
+    '/repo/.cindy-worktrees/wt-1/src',
+    '/repo/.xdt-worktrees/legacy',
+    'C:\\Repo\\.cindy-worktrees\\wt-2\\sub',
+    'C:/Repo/.CINDY-WORKTREES/wt-3',
+    '\\\\?\\C:\\Repo\\.cindy-worktrees\\wt-4',
+    '\\\\Server\\Share\\Repo\\.cindy-worktrees\\wt-5',
+  ]) {
+    assert.deepEqual(await checkPath(dir), { keep: 'worktree', allowed: false }, dir);
+  }
+
+  for (const dir of [
+    '/repo/app',
+    '/repo/.cindy-worktrees',
+    '/repo/.cindy-worktrees/wt-1/..',
+    '/repo/.cindy-worktrees-backup/wt-1',
+    '/repo/.CINDY-WORKTREES/wt-1',
+  ]) {
+    assert.deepEqual(await checkPath(dir), { keep: null, allowed: true }, dir);
+  }
+});

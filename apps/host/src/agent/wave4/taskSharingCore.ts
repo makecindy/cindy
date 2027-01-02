@@ -1082,7 +1082,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
       return deviceShareSnapshot(async () => {
         const result = await service.manage(command, direct, dataOwnerId, assertOwner, scope.check);
         if (!('owned' in result) || !result.owned) unavailable();
-        return result.owned;
+        return { shares: result.owned };
       }, () => guest.received(guard), () => { guard(); scope.deliver(); });
     }
     const result = await service.manage(command, direct, dataOwnerId, assertOwner, scope.check);

@@ -13,6 +13,7 @@ import { createDesktopMenu } from './platform/desktopMenu.js';
 import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
 import { createDefaultPlatformAdapter } from './platform/defaultAdapter.js';
 import { createWindowsDiagnosticLog, createWindowsStartupLog } from './platform/windowsDiagnostics.js';
+import { createHostPresence, watchHostPresence } from './service/hostPresence.js';
 import { buildPlatformServiceSpec } from './service/platformService.js';
 import {
   installPlatformService,
@@ -187,6 +188,10 @@ export async function runCli(argv: string[]): Promise<number> {
         menu(status.upstream.attached ? null : session?.controlling ? 3 : session ? 2 : status.deviceLinkConnected ? 1 : 0);
       }, 1000);
       monitor.unref();
+      await watchHostPresence({
+        ownsRelay: createHostPresence(path.dirname(rootDir)),
+        yieldNetwork: yielding => edgeManager.yieldNetwork(yielding),
+      });
       if (initialSettings) await restore();
     } else await edgeManager.startFromEnvOrStore().catch((error) => {
       process.stderr.write(

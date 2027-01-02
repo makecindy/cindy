@@ -2941,3 +2941,36 @@ it('starts the original account relay again after an account switch during hando
   expect(getState().host.running).toBe(true);
   expect(h.relayLock.held).toBe(true);
 });
+
+it('marks state unsupported and refuses self-hosted relay mutations in host client mode while keeping agent-net toggles working', async () => {
+  await disposeRelay();
+  h.startServer.mockClear();
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'residual-relay' };
+  disposeRelay = registerSelfHostedRelayIpc({ hostClientMode: true });
+  await Promise.resolve();
+  expect(h.startServer).not.toHaveBeenCalled();
+
+  const routeCommand = vi.fn(async (_raw: unknown, _event: unknown, local: () => Promise<SelfHostedRelayCommandResult>) => local());
+  const detachRoute = setSelfHostedRelayHostRoute({
+    command: routeCommand,
+    view: () => null,
+    reclaim: async () => undefined,
+  });
+  try {
+    const stateResult = await command({ type: 'state' });
+    expect(stateResult.state.unsupported).toBe(true);
+    expect(routeCommand).toHaveBeenCalledOnce();
+    routeCommand.mockClear();
+
+    await expect(command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null })).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    await expect(command({ type: 'join', link: 'https://relay.example.com' })).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    expect(routeCommand).not.toHaveBeenCalled();
+
+    const agentNetResult = await command({ type: 'set-agent-net', enabled: true });
+    expect(agentNetResult.state.unsupported).toBe(true);
+    expect(h.agentNetEnabled).toBe(true);
+    expect(h.startServer).not.toHaveBeenCalled();
+  } finally {
+    detachRoute();
+  }
+});

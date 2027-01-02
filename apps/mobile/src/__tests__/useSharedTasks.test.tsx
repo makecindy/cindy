@@ -17,7 +17,7 @@ const state = vi.hoisted(() => ({
   link: { status: 'online', sharedTaskAvailable: false as boolean | undefined,
     openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(),
     readDeviceList: vi.fn<() => Promise<{ devices: { deviceId: string }[]; stale?: boolean; partial?: boolean }>>(async () => ({ devices: [{ deviceId: 'desktop' }] })) },
-  api: { list: vi.fn<() => Promise<SharedTaskListItem[]>>(async () => []), leave: vi.fn() },
+  api: { list: vi.fn<() => Promise<SharedTaskListItem[]>>(async () => []), leave: vi.fn(), retryHost: vi.fn() },
   revoked: vi.fn(),
   sessions: new Set<string>(),
   store: { getSessions: vi.fn<() => RemoteSession[]>(() => []), removeDevice: vi.fn(), setDeviceSessions: vi.fn() },
@@ -509,6 +509,127 @@ describe('a joined task whose host computer is offline', () => {
     expect(read('away')).toBe(1);
   });
 
+  async function failRecoveries(count: number) {
+    await goOffline('away', 'NOT_CONNECTED');
+    await advance(30_000);
+    state.link.openLink.mockClear(); state.link.invoke.mockClear();
+    for (let index = 0; index < count; index += 1) {
+      disconnect('away');
+      await advance(1_000);
+      await act(async () => { connect('away'); disconnect('away'); });
+    }
+  }
+
+  it.each([
+    [2, 'fails', 122], [5, 'fails', 122], [10, 'fails', 122], [30, 'fails', 120], [5, 'succeeds', 140], [30, 'succeeds', 120],
+  ] as const)('bounds reads for an hour when the host reconnects every %s seconds and the read %s', async (seconds, outcome, expected) => {
+    connect('away');
+    state.api.list.mockResolvedValue([share('away')]);
+    await render();
+    state.link.invoke.mockImplementation(async (peer: string, _channel: string, [id]: [string]) => {
+      await new Promise(resolve => { setTimeout(resolve, 500); });
+      if (outcome === 'succeeds' && state.sessions.has(peer)) return { id, source: 'desktop' };
+      disconnect('away');
+      throw failure('NOT_CONNECTED');
+    });
+    state.link.invoke.mockClear(); state.api.list.mockClear();
+    for (let elapsed = 0; elapsed < HOUR; elapsed += seconds * 1_000) {
+      disconnect('away');
+      await advance(seconds * 500);
+      await act(async () => { connect('away'); });
+      await advance(seconds * 500);
+    }
+    expect([read('away'), state.api.list.mock.calls.length]).toEqual([expected, expected]);
+  });
+
+  it('reads at once for the first three recoveries, catches up on a postponed one and starts over after a success', async () => {
+    await failRecoveries(3);
+    expect(opened('away')).toBe(3);
+    offline.delete('away');
+    await advance(1_000);
+    await act(async () => { connect('away'); });
+    expect(opened('away')).toBe(3);
+    await advance(29_000);
+    expect([opened('away'), read('away')]).toEqual([4, 1]);
+
+    offline.set('away', 'NOT_CONNECTED');
+    disconnect('away');
+    await advance(30_000);
+    state.link.openLink.mockClear();
+    for (let index = 0; index < 3; index += 1) {
+      await advance(1_000);
+      await act(async () => { connect('away'); disconnect('away'); });
+    }
+    expect(opened('away')).toBe(3);
+  });
+
+  it('drops a postponed read while the host is lost and reads at once when it returns later', async () => {
+    await failRecoveries(4);
+    await advance(40_000);
+    expect(opened('away')).toBe(3);
+    offline.delete('away');
+    await act(async () => { connect('away'); });
+    expect([opened('away'), read('away')]).toEqual([4, 1]);
+  });
+
+  it.each([2_000, 5 * 60_000])('does not read during %s ms in the background and catches up once in the foreground', async duration => {
+    await failRecoveries(3);
+    offline.delete('away');
+    await advance(1_000);
+    await act(async () => { connect('away'); });
+    state.appState = 'background';
+    await act(async () => { state.appStateListener?.(); });
+    await advance(duration);
+    expect(opened('away')).toBe(3);
+    state.appState = 'active';
+    await act(async () => { state.appStateListener?.(); });
+    expect([opened('away'), read('away')]).toEqual([4, 1]);
+  });
+
+  it('does not limit a user refresh or the recovery that follows it', async () => {
+    await failRecoveries(4);
+    expect(opened('away')).toBe(3);
+    await act(async () => { refreshSharedTaskList(); });
+    expect(opened('away')).toBe(4);
+    offline.delete('away');
+    await act(async () => { connect('away'); });
+    expect([opened('away'), read('away')]).toEqual([5, 1]);
+  });
+
+  it('still catches up on a postponed read when a user refresh cannot load the list', async () => {
+    await failRecoveries(3);
+    offline.delete('away');
+    await act(async () => { connect('away'); });
+    state.api.list.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { refreshSharedTaskList(); });
+    expect(opened('away')).toBe(3);
+    await advance(30_000);
+    expect([opened('away'), read('away')]).toEqual([4, 1]);
+  });
+
+  it('does not delay another host while one keeps reconnecting', async () => {
+    await failRecoveries(4);
+    state.api.list.mockResolvedValue([share('away'), share('other')]);
+    connect('other'); disconnect('other'); offline.set('other', 'NOT_CONNECTED');
+    await act(async () => { refreshSharedTaskList(); });
+    for (let index = 0; index < 4; index += 1) await act(async () => { connect('away'); disconnect('away'); });
+    offline.delete('other');
+    state.link.openLink.mockClear();
+    await act(async () => { connect('other'); });
+    expect([opened('other'), opened('away')]).toEqual([1, 0]);
+  });
+
+  it('stops a postponed read after leaving the page', async () => {
+    await failRecoveries(3);
+    await act(async () => { connect('away'); });
+    await act(async () => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+    root = createRoot(document.createElement('div'));
+    state.api.list.mockClear();
+    await advance(60_000);
+    expect(state.api.list).not.toHaveBeenCalled();
+  });
+
   it('waits for the refusal cooldown when the returning host has turned off remote control', async () => {
     await goOffline('away');
     offline.set('away', 'REMOTE_DISABLED');
@@ -649,4 +770,18 @@ describe('a round that is overtaken while it runs', () => {
     expect(state.api.list).toHaveBeenCalledTimes(6);
     expect(targets(state.store.setDeviceSessions)).toEqual(Array.from({ length: 6 }, () => [peerOf('first'), peerOf('second')]).flat());
   });
+});
+
+it('retries offline shared hosts when the user pulls to refresh, never on its own reads, even while the public relay is down', async () => {
+  state.link.sharedTaskAvailable = true;
+  await render();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); state.appStateListener?.(); notifySharedTaskMembershipChanged(); });
+  expect(state.api.list.mock.calls.length).toBeGreaterThan(5);
+  expect(state.api.retryHost).not.toHaveBeenCalled();
+  await act(async () => { refreshSharedTaskList(); });
+  expect(state.api.retryHost).toHaveBeenCalledExactlyOnceWith();
+  state.link.status = 'connecting';
+  await render();
+  await act(async () => { refreshSharedTaskList(); });
+  expect(state.api.retryHost).toHaveBeenCalledTimes(2);
 });

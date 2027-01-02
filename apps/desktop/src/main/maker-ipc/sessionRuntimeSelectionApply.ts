@@ -449,8 +449,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         await agentSwitchPending.restore?.(sessionId);
         if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       }
+      const explicitAgentSelection = internalOptions.source === 'agent' && internalOptions.deferWhileRunning === true &&
+        isExplicitAgentSwitchIntent({
+          runtimeSource: 'agent', configStaged: internalOptions.configStaged,
+          routeChangeAttribution: internalOptions.routeChangeAttribution,
+        });
       const canStageArchivedSelection = runtimeStatus.status === 'archived' &&
-        internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend;
+        (internalOptions.source === 'user' || explicitAgentSelection) && !internalOptions.applyingUserSelectionOnSend;
       if (runtimeStatus.status !== 'active' && !canStageArchivedSelection) {
         if (internalOptions.source === 'user') {
           throwIpcError(
@@ -762,6 +767,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         return response;
       }
       if (live?.agentKind === 'acp') return { deferred: false, superseded: true };
+      if (canStageArchivedSelection && explicitAgentSelection) {
+        internalOptions = {
+          ...internalOptions, source: 'user', runtimeSource: 'agent', useStoredRoute: true,
+          effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
+        };
+      }
       const maker = makerPort as BuiltinSessionsMaker;
       if (runtimeStatus.agentDeviceId && !runtimeStatus.remoteHostId) {
         return applyAgentDeviceRuntimeSelection({
@@ -899,12 +910,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           model: catalogModel,
           effort: atomicSelection.effort,
           fastMode: atomicSelection.fastMode,
-          effortExplicit:
-            (internalOptions.source === 'user' && internalOptions.configStaged !== true) ||
-            internalOptions.effortExplicit === true,
-          fastExplicit:
-            (internalOptions.source === 'user' && internalOptions.configStaged !== true) ||
-            internalOptions.fastExplicit === true,
+          effortExplicit: internalOptions.effortExplicit
+            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true),
+          fastExplicit: internalOptions.fastExplicit
+            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true),
           allowFixedEffortPlaceholder: internalOptions.source === 'user',
         });
         if (!axes.ok && axes.reason === 'effort-unavailable') {

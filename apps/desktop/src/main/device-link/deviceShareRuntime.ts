@@ -8,7 +8,7 @@ import { userDataPath } from '../userDataPath.js';
 import { deviceName } from './deviceName.js';
 import {
   deviceSharePolicySchema, deviceShareCommandSchema,
-  type DeviceShareView,
+  type DeviceShareList, type DeviceShareView,
 } from '../../shared/deviceShare.js';
 import { prepareDeviceShareBinding } from './deviceShareBindingCore.js';
 import { DeviceShareHost, deviceShareOwnerKey } from './deviceShareCore.js';
@@ -40,7 +40,7 @@ class DeviceShareRuntime {
     const session = getActiveAppSession();
     if (session.mode !== 'cloud' || !session.dataOwnerId || isAppSessionBoundaryPending()) unavailable();
     this.host = new DeviceShareHost(path.join(userDataPath('device-shares'), this.key ?? 'offline', 'host'),
-      deviceShareWorkspace, () => !!this.key && this.valid());
+      deviceShareWorkspace, () => !!this.key && this.valid(), () => executionHolds === 0);
   }
   valid() { return !this.closed && this.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && this.key === providerKey(); }
   private assert() { if (!this.valid()) unavailable(); }
@@ -66,8 +66,8 @@ class DeviceShareRuntime {
     if (!result.ok) unavailable();
     return result.result;
   }
-  private async received(remoteInvoke: RemoteInvoke) {
-    const received = await listAgentNetDeviceShares(true);
+  private async received(remoteInvoke: RemoteInvoke): Promise<DeviceShareList> {
+    const { shares: received, ...partial } = await listAgentNetDeviceShares(true);
     this.assert();
     const views: DeviceShareView[] = [];
     let cursor = 0;
@@ -83,17 +83,17 @@ class DeviceShareRuntime {
       }
     }));
     this.assert();
-    return views;
+    return { shares: views, ...partial };
   }
   async command(raw: unknown, remoteInvoke: RemoteInvoke) {
     const cmd = deviceShareCommandSchema.parse(raw);
     this.assert();
     if (cmd.op === 'list') return deviceShareSnapshot(async () => {
-      const owned = await listAgentNetDeviceShares(false);
+      const { shares, ...partial } = await listAgentNetDeviceShares(false);
       this.assert();
-      return owned.map(row => ({
+      return { ...partial, shares: shares.map(row => ({
         ...row, policy: this.host.policy(row.shareId), online: true, running: this.host.running(row.shareId),
-      }));
+      })) };
     }, () => this.received(remoteInvoke), () => this.assert());
     if (cmd.op === 'received') return this.received(remoteInvoke);
     if (cmd.op === 'join') { await joinAgentNetDeviceShare(cmd.invitation); return; }
@@ -133,6 +133,16 @@ class DeviceShareRuntime {
   }
 }
 let runtime: DeviceShareRuntime | undefined;
+let executionHolds = 0;
+
+export function hasSharedExecution() {
+  return runtime?.host.hasSharedExecution() ?? false;
+}
+
+export function holdSharedExecution() {
+  executionHolds++;
+  return () => { executionHolds--; };
+}
 onAppSessionInvalidated(() => {
   runtime?.close();
   runtime = undefined;
@@ -141,6 +151,7 @@ function activeRuntime() {
   if (!runtime?.valid()) {
     runtime?.close();
     runtime = new DeviceShareRuntime();
+    void runtime.host.resumeRevokedCleanup().catch(() => undefined);
   }
   return runtime;
 }

@@ -70,6 +70,15 @@ test('threads produce exactly the fingerprint the single-threaded scan has alway
   assert.deepEqual(opened.map(pool => pool.failed()), [false], 'the threads did the work');
 });
 
+test('before takeover, threaded scan skips single-link .DS_Store files and matches single-threaded scan', async t => {
+  const root = largeProfile(t);
+  const before = await scanSharedProfile(root, false, undefined, undefined, undefined, (profile, hostOwned) => openProfileScanPool(profile, hostOwned));
+  writeFileSync(join(root, 'python-runtime', 'part 2', '库-2', 'lib', '.DS_Store'), 'finder');
+  writeFileSync(join(root, 'node-runtime', '.DS_Store'), 'finder-updated');
+  const after = await scanSharedProfile(root, false, undefined, undefined, undefined, (profile, hostOwned) => openProfileScanPool(profile, hostOwned));
+  assert.equal(after.fingerprint, before.fingerprint);
+});
+
 test('after takeover no thread is sent into the remote desktop service folder', async t => {
   const root = largeProfile(t);
   const without = (await scanWith(root).scan).fingerprint;

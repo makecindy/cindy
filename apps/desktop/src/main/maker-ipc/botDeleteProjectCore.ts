@@ -4,10 +4,11 @@ import path from 'node:path';
 
 import { projectCreationFolderName } from '@cindy/maker-shared/project-alias-sync';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { isManagedWorktreeDirectoryName } from '@cindy/maker-shared/worktree-paths';
 
 import type { BotLifecycleActionRequest, BotWorktreeDisposition } from '../../shared/botLifecycle.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths.js';
-import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { withWin32TransientRetry } from '../utils/renameWithTransientRetry.js';
 import { upsertRecentWorkdir, removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
@@ -19,7 +20,24 @@ import { getDbClient } from '../localDb/client/current.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import { assertBotHome, syncDirectory } from '../workspace-migration/service.js';
 import { entry } from '../workspace-migration/tree.js';
-import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import { isRealPathWithinRoot, readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import {
+  normalizeOldRelocationPrefixes,
+  rewriteRelocatedPath,
+} from '../worktree/worktreeStoreCore.js';
+import {
+  assertNoRelocationConflicts as assertNoWorktreeRegistryConflicts,
+  getAllForRead as getAllWorktreeMetaForRead,
+  relocatePaths as relocateWorktreePaths,
+} from '../worktree/worktreeStore.js';
+import {
+  assertRecycleRecordsRelocatable,
+  collectRelocatableRecycleLockPaths,
+  relocateRecycleRecords,
+} from '../worktree/recycleJournal.js';
+import { physicalWorktreeKey, withWorktreeResourceLocks } from '../worktree/resourceLock.js';
+import { hasLiveWorktreeRuntimeLeaseUnderRoot } from '../worktree/runtimeLeases.js';
+import { repairMovedRepoWorktreeLinks } from './botDeleteWorktreeRepairCore.js';
 
 export interface ResolvedBotDeletionOptions {
   keepLocalProject: boolean;
@@ -88,6 +106,17 @@ async function allocateRetainedProjectDir(
 interface RetainedProject {
   target: string;
   copyId?: string;
+  verifiedCopyIdentities?: Record<string, string>;
+}
+
+const MAX_RETAINED_PROJECT_RECEIPT_BYTES = 1024 * 1024;
+
+function serializeRetainedProject(project: RetainedProject): string {
+  const payload = JSON.stringify(project);
+  if (Buffer.byteLength(payload, 'utf8') > MAX_RETAINED_PROJECT_RECEIPT_BYTES) {
+    throw new Error('RETAINED_PROJECT_RECEIPT_TOO_LARGE');
+  }
+  return payload;
 }
 
 function parseRetainedProject(text: string): RetainedProject {
@@ -100,6 +129,20 @@ function parseRetainedProject(text: string): RetainedProject {
     }
     if (typeof project.copyId !== 'string' || !/^[a-f0-9-]{36}$/.test(project.copyId)) {
       throw new Error('INVALID_RETAINED_PROJECT_DIR');
+    }
+    if (project.verifiedCopyIdentities !== undefined) {
+      if (
+        !project.verifiedCopyIdentities ||
+        typeof project.verifiedCopyIdentities !== 'object' ||
+        Array.isArray(project.verifiedCopyIdentities)
+      ) {
+        throw new Error('INVALID_RETAINED_PROJECT_DIR');
+      }
+      for (const [key, value] of Object.entries(project.verifiedCopyIdentities)) {
+        if (!/^[a-f0-9]{64}$/.test(key) || typeof value !== 'string' || !value) {
+          throw new Error('INVALID_RETAINED_PROJECT_DIR');
+        }
+      }
     }
   }
   if (typeof project.target !== 'string' || !path.isAbsolute(project.target) || isTeammateProjectPath(project.target)) {
@@ -168,7 +211,7 @@ async function moveDirectory(
   target: string,
   assertCurrent: () => void,
   record: (project: RetainedProject) => void,
-): Promise<void> {
+): Promise<boolean> {
   const moved = await withWin32TransientRetry(async () => {
     assertCurrent();
     try {
@@ -186,7 +229,7 @@ async function moveDirectory(
       if (await entry(target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
     },
   });
-  if (moved) return;
+  if (moved) return false;
   const project = { target, copyId: randomUUID() }, copy = copyDir(project);
   record(project);
   await whereSupported(syncDirectory(path.dirname(source)));
@@ -203,6 +246,25 @@ async function moveDirectory(
     throw error;
   }
   await settleMove(source, project, assertCurrent);
+  return true;
+}
+
+function allManagedWorktreeBaseRepos(normalizedPath: string): string[] {
+  const segments = normalizedPath.split('/');
+  const bases: string[] = [];
+  for (let i = segments.length - 2; i >= 1; i -= 1) {
+    if (!isManagedWorktreeDirectoryName(segments[i]!)) continue;
+    if (!segments[i + 1]) continue;
+    const base = segments.slice(0, i).join('/');
+    if (!base) {
+      if (normalizedPath.startsWith('/')) bases.push('/');
+    } else if (/^[A-Za-z]:$/.test(base)) {
+      bases.push(`${base}/`);
+    } else {
+      bases.push(base);
+    }
+  }
+  return bases;
 }
 
 export async function detachTeammateModelFromProjectAutomations(projectDir: string): Promise<boolean> {
@@ -243,11 +305,171 @@ export interface PromoteBotWorkspaceDeps {
   displayName: string;
   assertCurrent: () => void;
   projectCreationRoot?: () => Promise<string>;
+  sessionWorktreePaths?: readonly string[];
 }
 
 export interface PromotedBotWorkspace {
   oldProjectDir: string;
   retainedProjectDir: string | null;
+}
+
+async function collectPromotionWorktreePaths(
+  oldPrefixes: readonly string[],
+  targetDir: string,
+  sessionWorktreePaths?: readonly string[],
+): Promise<{ lockPaths: string[]; knownOldPaths: string[]; preResolvedKeys: Map<string, string> }> {
+  const retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
+  const normalizedOldPrefixes = normalizeOldRelocationPrefixes(oldPrefixes, retainedProjectDir);
+  const lockPaths = new Set<string>();
+  const knownOldPaths = new Set<string>();
+  const preResolvedKeys = new Map<string, string>();
+  const candidatePairs: Array<{ rawPath: string; rewritten: string }> = [];
+  const seenRawPaths = new Set<string>();
+  const addCandidate = (rawPath: string | null | undefined) => {
+    if (!rawPath || seenRawPaths.has(rawPath)) return;
+    const rewritten = rewriteRelocatedPath(rawPath, normalizedOldPrefixes, retainedProjectDir);
+    if (!rewritten) return;
+    seenRawPaths.add(rawPath);
+    candidatePairs.push({ rawPath, rewritten });
+  };
+  const resolveLockKey = async (candidatePath: string): Promise<string | null> => {
+    const cached = preResolvedKeys.get(candidatePath);
+    if (cached) return cached;
+    try {
+      const key = await physicalWorktreeKey(candidatePath);
+      preResolvedKeys.set(candidatePath, key);
+      return key;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+      throw error;
+    }
+  };
+  const registryEntries = getAllWorktreeMetaForRead();
+  for (const meta of registryEntries) {
+    addCandidate(meta.path);
+    addCandidate(meta.quarantinePath);
+  }
+  for (const rawPath of sessionWorktreePaths ?? []) {
+    addCandidate(rawPath);
+  }
+  for (const { rawPath, rewritten } of candidatePairs) {
+    const rawKey = await resolveLockKey(rawPath);
+    const rewrittenKey = rawKey ? await resolveLockKey(rewritten) : null;
+    if (!rawKey || !rewrittenKey) {
+      continue;
+    }
+    knownOldPaths.add(rawPath);
+    lockPaths.add(rawKey);
+    lockPaths.add(rewrittenKey);
+  }
+  const recyclePaths = await collectRelocatableRecycleLockPaths(oldPrefixes, targetDir);
+  for (const p of recyclePaths) {
+    const key = await resolveLockKey(p);
+    if (key) lockPaths.add(key);
+  }
+  return {
+    lockPaths: [...lockPaths],
+    knownOldPaths: [...knownOldPaths],
+    preResolvedKeys,
+  };
+}
+
+async function finalizePromotedWorkspace(
+  oldPrefixes: readonly string[],
+  targetDir: string,
+  assertCurrent: () => void,
+  sessionWorktreePaths?: readonly string[],
+  knownOldWorktreePaths?: readonly string[],
+  verifiedCopiedDirectoryIdentities?: ReadonlyMap<string, string>,
+  isLockHeld?: (physicalKey: string) => boolean,
+  preResolvedKeys?: ReadonlyMap<string, string>,
+): Promise<string> {
+  assertCurrent();
+  const retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
+  await detachTeammateModelFromProjectAutomations(targetDir);
+  await repairMovedRepoWorktreeLinks(targetDir, oldPrefixes, assertCurrent);
+
+  assertCurrent();
+  const relocated = await relocateWorktreePaths(oldPrefixes, targetDir, {
+    assertWriteAllowed: assertCurrent,
+  });
+  assertCurrent();
+  const relocatedRecycle = await relocateRecycleRecords(oldPrefixes, targetDir, {
+    assertCurrent,
+    knownWorktreePaths: knownOldWorktreePaths,
+    verifiedCopiedDirectoryIdentities,
+    isLockHeld,
+    preResolvedKeys,
+  });
+
+  const sessionNestedRepos: Array<{ oldBaseRepo?: string; nextBaseRepo: string }> = [];
+  if (sessionWorktreePaths?.length) {
+    const normalizedOldPrefixes = normalizeOldRelocationPrefixes(oldPrefixes, retainedProjectDir);
+    for (const rawPath of sessionWorktreePaths) {
+      const normalizedRaw = normalizeWorkingDirForStorage(rawPath);
+      if (!normalizedRaw) continue;
+      const oldBases = allManagedWorktreeBaseRepos(normalizedRaw);
+      const relocatedPath =
+        rewriteRelocatedPath(normalizedRaw, normalizedOldPrefixes, retainedProjectDir) ??
+        normalizedRaw;
+      const nextBases = allManagedWorktreeBaseRepos(relocatedPath);
+      for (let idx = 0; idx < nextBases.length; idx += 1) {
+        sessionNestedRepos.push({
+          oldBaseRepo: oldBases[idx],
+          nextBaseRepo: nextBases[idx]!,
+        });
+      }
+    }
+  }
+
+  const candidateNestedRepos = [
+    ...relocated.relocatedRepos.map((item) => ({
+      oldBaseRepo: item.oldBaseRepo as string | undefined,
+      nextBaseRepo: item.nextBaseRepo,
+    })),
+    ...relocated.nestedReposUnderNextBase.map((nextBaseRepo) => ({
+      oldBaseRepo: undefined,
+      nextBaseRepo,
+    })),
+    ...relocatedRecycle.nestedReposUnderNextBase.map((nextBaseRepo) => ({
+      oldBaseRepo: undefined,
+      nextBaseRepo,
+    })),
+    ...sessionNestedRepos,
+  ];
+
+  if (candidateNestedRepos.length > 0) {
+    const realTargetDir = await fs.realpath(targetDir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+      throw error;
+    });
+    if (realTargetDir) {
+      const seenSubRepos = new Set<string>();
+      for (const candidate of candidateNestedRepos) {
+        const realSubRepo = await fs.realpath(candidate.nextBaseRepo).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+          throw error;
+        });
+        if (!realSubRepo) continue;
+        if (!isRealPathWithinRoot(realSubRepo, realTargetDir)) continue;
+        if (workingDirEquals(realSubRepo, realTargetDir)) continue;
+        const subKey = normalizeWorkingDirForStorage(realSubRepo) ?? realSubRepo;
+        if (seenSubRepos.has(subKey)) continue;
+        seenSubRepos.add(subKey);
+        const relativeSubPath = path.relative(realTargetDir, realSubRepo);
+        const nestedOldPrefixes = [
+          ...(candidate.oldBaseRepo ? [candidate.oldBaseRepo] : []),
+          ...oldPrefixes.map((prefix) => path.join(prefix, relativeSubPath)),
+        ];
+        await repairMovedRepoWorktreeLinks(realSubRepo, nestedOldPrefixes, assertCurrent, {
+          containmentRoot: realTargetDir,
+          oldContainmentPrefixes: oldPrefixes,
+        });
+      }
+    }
+  }
+
+  return retainedProjectDir;
 }
 
 export async function promoteBotWorkspaceToProject(
@@ -257,9 +479,15 @@ export async function promoteBotWorkspaceToProject(
   const home = path.dirname(oldProjectDir);
   if (!await entry(home)) return { oldProjectDir, retainedProjectDir: null };
   await assertBotHome(deps.ownerRoot, deps.botId);
+  const realHome = await fs.realpath(home);
+  const canonicalOldProjectDir = path.join(realHome, path.basename(oldProjectDir));
+  const oldPrefixes =
+    canonicalOldProjectDir === oldProjectDir
+      ? [oldProjectDir]
+      : [oldProjectDir, canonicalOldProjectDir];
   const receiptPath = path.join(home, '.cindy-retained-project');
-  const receipt = await readBoundedFileNoFollow(receiptPath, 16_384, {
-    containWithin: await fs.realpath(home), rejectHardLinks: true, nonBlocking: true,
+  const receipt = await readBoundedFileNoFollow(receiptPath, MAX_RETAINED_PROJECT_RECEIPT_BYTES, {
+    containWithin: realHome, rejectHardLinks: true, nonBlocking: true,
   }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return undefined;
     throw error;
@@ -271,20 +499,62 @@ export async function promoteBotWorkspaceToProject(
   if (!stat) {
     if (!previous) return { oldProjectDir, retainedProjectDir: null };
     await settleMove(oldProjectDir, previous, deps.assertCurrent);
-    deps.assertCurrent();
-    await detachTeammateModelFromProjectAutomations(previous.target);
-    return { oldProjectDir, retainedProjectDir: normalizeWorkingDirForStorage(previous.target) ?? previous.target };
+    const { lockPaths, knownOldPaths, preResolvedKeys } = await collectPromotionWorktreePaths(
+      oldPrefixes,
+      previous.target,
+      deps.sessionWorktreePaths,
+    );
+    const verifiedCopiedDirectoryIdentities = previous.verifiedCopyIdentities
+      ? new Map(Object.entries(previous.verifiedCopyIdentities))
+      : undefined;
+    const retainedProjectDir = await withWorktreeResourceLocks(lockPaths, (isLockHeld) =>
+      finalizePromotedWorkspace(
+        oldPrefixes,
+        previous.target,
+        deps.assertCurrent,
+        deps.sessionWorktreePaths,
+        knownOldPaths,
+        verifiedCopiedDirectoryIdentities,
+        isLockHeld,
+        preResolvedKeys,
+      ),
+    );
+    return { oldProjectDir, retainedProjectDir };
   }
 
-  let retainedProjectDir: string;
   if (stat.isSymbolicLink()) {
     const resolved = await fs.realpath(oldProjectDir).catch(() => null);
     if (resolved && !isTeammateProjectPath(resolved)) {
       const targetStat = await fs.stat(resolved).catch(() => null);
       if (targetStat?.isDirectory()) {
-        retainedProjectDir = normalizeWorkingDirForStorage(resolved) ?? resolved;
-        deps.assertCurrent();
-        await detachTeammateModelFromProjectAutomations(retainedProjectDir);
+        const { lockPaths, knownOldPaths, preResolvedKeys } = await collectPromotionWorktreePaths(
+          oldPrefixes,
+          resolved,
+          deps.sessionWorktreePaths,
+        );
+        const retainedProjectDir = await withWorktreeResourceLocks(lockPaths, async (isLockHeld) => {
+          deps.assertCurrent();
+          if (await hasLiveWorktreeRuntimeLeaseUnderRoot(resolved)) {
+            throw new Error('WORKTREE_BUSY');
+          }
+          assertNoWorktreeRegistryConflicts(oldPrefixes, resolved);
+          await assertRecycleRecordsRelocatable(oldPrefixes, resolved, {
+            assertCurrent: deps.assertCurrent,
+            knownWorktreePaths: knownOldPaths,
+            isLockHeld,
+            preResolvedKeys,
+          });
+          return finalizePromotedWorkspace(
+            oldPrefixes,
+            resolved,
+            deps.assertCurrent,
+            deps.sessionWorktreePaths,
+            knownOldPaths,
+            undefined,
+            isLockHeld,
+            preResolvedKeys,
+          );
+        });
         return { oldProjectDir, retainedProjectDir };
       }
     }
@@ -303,19 +573,57 @@ export async function promoteBotWorkspaceToProject(
       await (deps.projectCreationRoot ?? projectCreationRoot)(), deps.displayName, deps.assertCurrent,
     );
   if (!claimed.release) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+  let retainedProjectDir: string;
   try {
     if (await entry(claimed.target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
     deps.assertCurrent();
-    if (!previous) atomicWriteFileSync(receiptPath, claimed.target, { durable: true });
-    await moveDirectory(oldProjectDir, claimed.target, deps.assertCurrent, project => {
-      atomicWriteFileSync(receiptPath, JSON.stringify(project), { durable: true });
+    const { lockPaths, knownOldPaths, preResolvedKeys } = await collectPromotionWorktreePaths(
+      oldPrefixes,
+      claimed.target,
+      deps.sessionWorktreePaths,
+    );
+    retainedProjectDir = await withWorktreeResourceLocks(lockPaths, async (isLockHeld) => {
+      deps.assertCurrent();
+      if (await hasLiveWorktreeRuntimeLeaseUnderRoot(oldProjectDir)) {
+        throw new Error('WORKTREE_BUSY');
+      }
+      assertNoWorktreeRegistryConflicts(oldPrefixes, claimed.target);
+      const { verifiedDirectoryIdentities } = await assertRecycleRecordsRelocatable(oldPrefixes, claimed.target, {
+        assertCurrent: deps.assertCurrent,
+        knownWorktreePaths: knownOldPaths,
+        isLockHeld,
+        preResolvedKeys,
+      });
+      deps.assertCurrent();
+      if (await entry(claimed.target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+      if (!previous) atomicWriteFileSync(receiptPath, claimed.target, { durable: true });
+      const verifiedCopyIdentities =
+        verifiedDirectoryIdentities.size > 0
+          ? Object.fromEntries(verifiedDirectoryIdentities)
+          : undefined;
+      const copiedAcrossDevices = await moveDirectory(oldProjectDir, claimed.target, deps.assertCurrent, project => {
+        atomicWriteFileSync(
+          receiptPath,
+          serializeRetainedProject(
+            verifiedCopyIdentities ? { ...project, verifiedCopyIdentities } : project,
+          ),
+          { durable: true },
+        );
+      });
+      return finalizePromotedWorkspace(
+        oldPrefixes,
+        claimed.target,
+        deps.assertCurrent,
+        deps.sessionWorktreePaths,
+        knownOldPaths,
+        copiedAcrossDevices ? verifiedDirectoryIdentities : undefined,
+        isLockHeld,
+        preResolvedKeys,
+      );
     });
   } finally {
     claimed.release();
   }
-  deps.assertCurrent();
-  retainedProjectDir = normalizeWorkingDirForStorage(claimed.target) ?? claimed.target;
-  await detachTeammateModelFromProjectAutomations(retainedProjectDir);
   return { oldProjectDir, retainedProjectDir };
 }
 

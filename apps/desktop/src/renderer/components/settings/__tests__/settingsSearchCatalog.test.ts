@@ -74,6 +74,20 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
+  it('only indexes the official TapTap card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialTaptapVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialTaptapVisible,
+        });
+        for (const query of ['TapTap 论坛', 'taptap']) {
+          const targets = searchSettings(documents, query).map(({ entry }) => entry.targetId);
+          if (mode === 'cloud' && officialTaptapVisible) expect(targets, query).toContain('cindy-im-taptap');
+          else expect(targets, query).not.toContain('cindy-im-taptap');
+        }
+      }
+    }
+  });
   it.each(['linux', 'darwin'])('indexes the privacy screen description shown on %s', (platform) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, ['general'], { ...searchContext, platform });
     const found = (key: string, lng: string) =>
@@ -810,6 +824,7 @@ describe('settings search catalog', () => {
         canAccessCloudInstances: true,
         officialWecomVisible: true,
         officialDingtalkVisible: true,
+        officialTaptapVisible: true,
       });
       for (const query of ['领取', 'claim']) {
         expect(searchSettings(documents, query).some(

@@ -22,7 +22,7 @@ vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof im
 vi.mock('@/device-link/agentNetSharing', () => ({ isMobileAgentNetPrivateOwnedTask: () => false, joinMobileAgentNetSharedTask: async () => null,
   markMobileAgentNetOrdinaryOwnedTaskClosed: () => {},
   mobileAgentNetSharedTaskTransportBlocker: () => null, mobileAgentNetSharedTaskTransportPolicy: () => ({ relayEnforcesAgentNet: false, onlyEncrypted: false }),
-  requestMobileAgentNetSharedTask: async () => null }));
+  requestMobileAgentNetSharedTask: async () => null, retryMobileAgentNetSharedTask: async () => false }));
 vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
   MOBILE_VISUAL_MOCK_ENABLED: false,

@@ -116,6 +116,8 @@ const compiled = ts.transpileModule(
   `
 let authStateEpoch = 0;
 let loginFlowEpoch = 0;
+let loginLeave;
+let loginPreviewRevision = 0;
 let accessToken = null;
 let currentUser = null;
 let activeAuthRealm = 'global';

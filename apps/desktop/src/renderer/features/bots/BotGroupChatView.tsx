@@ -2220,6 +2220,10 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
     () => allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId)),
     [allSpeakers],
   );
+  const stoppableSpeakers = group
+    ? allSpeakers.filter(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) : [];
+  const stopAccepted = stoppableSpeakers.length > 0
+    && stoppableSpeakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping');
   const mentionContext = useMemo<BotGroupMentionContextInput>(() => ({
     mode: 'group',
     messages: group?.messages ?? [],
@@ -2669,6 +2673,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
             slowmodeSelfLastSentAt={mainSelfLastSentAt}
             draftKey={attachmentScope}
             members={group.members}
+            stopping={stopping || stopAccepted}
             running={running} canStop={group.round.canStop !== false && (!group.serverBacked || allSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })))}
             planState={group.independentReplies ? null : botGroupComposerPlanState(openPlan, group.replyMode)}
             divisionSteps={!!group.singleSpeaker}

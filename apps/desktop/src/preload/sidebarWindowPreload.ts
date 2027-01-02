@@ -861,6 +861,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   gitReview: {
+    repos: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:repos', params),
     get: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:get', params),
     summary: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:summary', params),
     commits: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:commits', params),

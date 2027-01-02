@@ -9,7 +9,7 @@ import {
   PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
 } from '@cindy/maker-shared/context-overflow-error';
 import { i18n } from '@/i18n';
-import { localizeAgentError } from '@/session/agentErrorI18n';
+import { localizeAgentError, remoteActionErrorI18nKey } from '@/session/agentErrorI18n';
 import { ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
@@ -466,4 +466,14 @@ describe('resolveSessionTailBanner — interrupted', () => {
       hiddenErrorClientIds: new Set(['e1']),
     }))).toBeNull();
   });
+});
+
+it.each([
+  ['[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=abc', '运行 Agent 的电脑上的 Cindy 没有运行，请在那台电脑上打开。'],
+  ['[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_CODE_APP_NOT_RUNNING] failed', '运行 Agent 的电脑上的 Cindy 没有运行，请在那台电脑上打开。'],
+  ['[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED', '这台电脑上的 Cindy 没有运行，请在那台电脑上打开。'],
+])('explains at the end of a task that the app is not running: %s', (raw, text) => {
+  expect(resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: raw })] })))
+    .toMatchObject({ kind: 'error-tail', text, retryable: true });
+  expect(i18n.t(remoteActionErrorI18nKey(raw)!)).toBe(text);
 });

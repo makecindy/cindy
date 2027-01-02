@@ -12,11 +12,11 @@ vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-cl
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cb of cleanups.splice(0).reverse()) cb(); });
 
-async function fixture() {
+async function fixture(projectRoot?: string) {
   const profile = mkdtempSync(path.join(tmpdir(), 'share-native-'));
   cleanups.push(() => rmSync(profile, { recursive: true, force: true }));
   const id = randomUUID();
-  const input = { op: 'prepare', shareId: 's', clientId: id, workingDir: '/project', useWorktree: false, permissionMode: 'ask' } as const;
+  const input = { op: 'prepare', shareId: 's', clientId: id, workingDir: '/project', projectRoot, useWorktree: false, permissionMode: 'ask' } as const;
   const guest = { shareId: 's', memberId: 'm', memberVersion: 1, guestSubject: 'guest', isCurrent: () => true };
   const run = vi.fn(async () => ({ text: 'remote result', exitCode: 0 }));
   const host = new DeviceShareHost(path.join(profile, 'remote'), { open: async cwd => ({ cwd }), run }, () => true);
@@ -32,6 +32,36 @@ async function fixture() {
 }
 
 describe('native shared workspace', () => {
+  it('resumes from the original Host binding only after fresh context is available', async () => {
+    const { opts, id, ports, binding, run } = await fixture('/project');
+    const anotherHost = { ...ports, profile: path.join(ports.profile, 'another-host') };
+    await expect(prepareDeviceShareSession(id, opts, anotherHost)).rejects.toThrow('DEVICE_SHARE_BINDING_UNAVAILABLE');
+    expect(ports.invoke).not.toHaveBeenCalled();
+    ports.invoke.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ documents: [], isGitRepo: false, canRequestWrite: true });
+    await expect(prepareDeviceShareSession(id, opts, ports)).rejects.toThrow('offline');
+    expect(opts.deviceHosted).toBeUndefined();
+    expect(ports.invoke).toHaveBeenCalledOnce();
+    await prepareDeviceShareSession(id, opts, ports);
+    expect(ports.invoke).toHaveBeenLastCalledWith('s', { op: 'context', workspaceId: binding.workspaceId });
+    expect(opts.deviceHosted?.workingDir).toBe(binding.workingDir);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('keeps a replacement session live when the prior context request fails late', async () => {
+    const { opts, id, ports } = await fixture('/project');
+    let fail!: (error: Error) => void;
+    ports.invoke.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce({ documents: [], isGitRepo: false, canRequestWrite: true });
+    const previous = prepareDeviceShareSession(id, opts, ports);
+    closeDeviceShareSession(opts);
+    const replacement = prepareDeviceShareSession(id, opts, ports);
+    fail(new Error('offline'));
+    await expect(previous).rejects.toThrow('offline');
+    await replacement;
+    expect(opts.deviceHosted).toBeDefined();
+  });
+
   it('rejects stale responses and stops dispatching after the owner changes', async () => {
     let current = true;
     const invoke = vi.fn(async () => { current = false; return 'stale'; });
