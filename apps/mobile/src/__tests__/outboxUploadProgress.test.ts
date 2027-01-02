@@ -1,0 +1,41 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { beginOutboxUpload, readOutboxUpload, subscribeOutboxUpload } from '@/session/outboxUploadProgress';
+
+afterEach(() => { vi.useRealTimers(); });
+
+it('publishes only advancing bytes, batches bursts and isolates retries and subscriptions', () => {
+  vi.useFakeTimers();
+  const key = 'room-a';
+  const upload = beginOutboxUpload(key);
+  const listener = vi.fn();
+  const unsubscribe = subscribeOutboxUpload(key, listener);
+  const other = beginOutboxUpload('room-b');
+  other.onProgress(60, 100);
+  upload.onProgress(NaN, 100);
+  upload.onProgress(-1, 100);
+  upload.onProgress(101, 100);
+  expect(listener).not.toHaveBeenCalled();
+  for (let i = 1; i <= 80; i++) upload.onProgress(i, 100);
+  expect(listener).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(250);
+  expect(listener).toHaveBeenCalledTimes(2);
+  expect(readOutboxUpload(key)?.bytes?.loaded).toBe(80);
+  vi.advanceTimersByTime(29_749);
+  upload.onProgress(80, 100);
+  vi.advanceTimersByTime(1);
+  expect(readOutboxUpload(key)?.stalled).toBe(true);
+  upload.onProgress(81, 100);
+  expect(readOutboxUpload(key)?.stalled).toBe(false);
+  const next = upload.restartProgress();
+  upload.onProgress(99, 100);
+  expect(readOutboxUpload(key)?.bytes).toBeUndefined();
+  next(5, 100);
+  expect(readOutboxUpload(key)?.bytes?.loaded).toBe(5);
+  unsubscribe();
+  listener.mockClear();
+  upload.finish();
+  expect(readOutboxUpload('room-b')?.bytes?.loaded).toBe(60);
+  other.finish();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(listener).not.toHaveBeenCalled();
+});

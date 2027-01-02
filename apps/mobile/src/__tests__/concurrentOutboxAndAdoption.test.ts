@@ -34,6 +34,8 @@ import {
   outboxUploadAdoptionPrefix,
   registerAdoptedInFlightUpload,
 } from '@/session/inFlightUploadAdoption';
+import { readOutboxUpload } from '@/session/outboxUploadProgress';
+import * as transport from '@/session/mobileAttachmentUpload';
 import { uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { createAttachmentBackgroundContinuation } from '@/session/attachmentBackgroundContinuation';
 import { buildOutboxItem } from '@/session/sessionOutbox';
@@ -82,6 +84,87 @@ afterEach(() => {
 });
 
 describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
+  it('connects a retained 225 MiB video to byte progress on a fresh queue upload', async () => {
+    const file = { ...makeUpload(0, 'movie.mp4'), kind: 'file' as const, fileName: 'slot-0.mp4',
+      mimeType: 'video/mp4', size: 225 * 1024 ** 2 };
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'alice:cn', deviceId: 'pc', createdAt: 1, state: 'queued',
+      enqueueStarted: false, uploads: [file],
+      item: buildOutboxItem({ clientId: 'video', sessionId: 'task', text: 'caption',
+        permissionModeAtSend: 'default', readyAttachments: [],
+        claimedUploads: [{ localId: 'movie', kind: 'file', name: file.name, failed: false }] }),
+    };
+    const send = vi.spyOn(transport, 'uploadMobileAttachmentFromFile').mockImplementation(async (_, _uri, options) => {
+      expect(options.onProgress).toBeTypeOf('function');
+      expect(options.restartProgress).toBeTypeOf('function');
+      options.onProgress!(90 * 1024 ** 2, file.size);
+      expect(readOutboxUpload(outboxUploadAdoptionKey(record, 0))?.bytes).toEqual({ loaded: 90 * 1024 ** 2, total: file.size });
+      return makeAttachment('uploaded', file.name);
+    });
+    try {
+      await uploadRetainedAttachment(record, file, async () => 'tok', () => true);
+      expect(send).toHaveBeenCalledOnce();
+      expect(readOutboxUpload(outboxUploadAdoptionKey(record, 0))).toBeUndefined();
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it.each(['cancel', 'retry'])('keeps a 225 MiB task video and its follow-up in order through reconnect and %s', async action => {
+    const storage = memoryStorage();
+    const store = createDurableOutbox(storage);
+    await store.activate('alice:cn');
+    const file = { ...makeUpload(0, 'movie.mp4'), kind: 'file' as const, fileName: 'slot-0.mp4',
+      mimeType: 'video/mp4', size: 225 * 1024 ** 2 };
+    for (const clientId of ['video', 'next']) {
+      const video = clientId === 'video';
+      await store.add({
+        version: 1, accountId: 'alice:cn', deviceId: 'pc', createdAt: 1, state: 'queued',
+        enqueueStarted: false, uploads: video ? [file] : [],
+        item: buildOutboxItem({ clientId, sessionId: 'task', text: video ? 'caption' : 'next',
+          permissionModeAtSend: 'default', readyAttachments: [],
+          claimedUploads: video ? [{ localId: 'movie', kind: 'file', name: file.name, failed: false }] : [] }),
+      });
+    }
+    const sent: string[] = [];
+    let online = false;
+    const upload = vi.fn(async () => {
+      if (!online) throw new Error('offline');
+      return { ...makeAttachment('uploaded', file.name), ...file, category: 'file' as const, ext: '.mp4' };
+    });
+    const delivery = createDurableOutboxDelivery({
+      store, isCurrent: () => true, canRun: () => true, upload,
+      projection: async () => ({ ...EMPTY_INPUT_PROJECTION, sessionId: 'task', inputDeliveryVersion: 1 }),
+      session: async () => ({ id: 'task', status: 'active' }),
+      prepare: async r => ({ clientId: r.item.clientId } as QueuedRemoteMessage),
+      enqueue: async r => {
+        sent.push(r.item.text);
+        return { ...EMPTY_INPUT_PROJECTION, sessionId: 'task', inputDeliveryVersion: 1,
+          deliveryReceipts: [{ clientId: r.item.clientId, state: 'accepted' }] };
+      },
+      cancel: async () => true, history: async () => false, bindProjection: () => () => undefined,
+      cleanup: async () => {}, discardUploads: () => {}, retryable: () => true,
+      describe: String, confirmationMessage: 'confirm', clearedMessage: 'cleared',
+    });
+    await delivery.run();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+    await store.activate('');
+    await store.activate('alice:cn');
+    const first = store.getSnapshot()[0]!;
+    expect(first.item.text).toBe('caption');
+    if (action === 'cancel') {
+      await store.update(first, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true });
+    }
+    online = true;
+    delivery.wake();
+    await delivery.run();
+    await delivery.run();
+    expect(sent).toEqual(action === 'cancel' ? ['next'] : ['caption', 'next']);
+    expect(upload).toHaveBeenCalledTimes(action === 'cancel' ? 1 : 2);
+    delivery.stop();
+  });
+
   it('uploads up to 3 durable outbox attachments concurrently and retains completed slots on partial failure', async () => {
     const store = createDurableOutbox(memoryStorage());
     await store.activate('alice:cn');
@@ -204,6 +287,8 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     let markUploadStarted!: () => void;
     const uploadStarted = new Promise<void>((resolve) => { markUploadStarted = resolve; });
     let uploadSignal: AbortSignal | undefined;
+    let report!: (loaded: number, total: number) => void;
+    let restart!: () => typeof report;
     const onConsumed = vi.fn();
     const onAbandoned = vi.fn();
     const discarded = vi.fn();
@@ -214,6 +299,9 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
       assertSize: () => undefined,
       upload: async (_candidate, _uri, opts) => {
         uploadSignal = opts.signal;
+        report = opts.onProgress!;
+        restart = opts.restartProgress!;
+        report(32, 128);
         markUploadStarted();
         return new Promise<RemoteSerializedAttachment>((resolve) => {
           resolveUpload = resolve;
@@ -274,16 +362,24 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(uploadSignal?.aborted).toBe(false);
     expect(controller.isRetainingUri('file:///picked-1.jpg')).toBe(true);
 
+    const key = outboxUploadAdoptionKey(record, 0);
+    expect(readOutboxUpload(key)?.bytes?.loaded).toBe(32);
     const adoptedPromise = uploadRetainedAttachment(
       record,
       record.uploads[0]!,
       async () => 'tok',
       () => true,
     );
+    const nextRoute = restart();
+    report(127, 128);
+    expect(readOutboxUpload(key)?.bytes).toBeUndefined();
+    nextRoute(16, 128);
+    expect(readOutboxUpload(key)?.bytes?.loaded).toBe(16);
     resolveUpload(makeAttachment('att-adopted', 'picked-1.jpg'));
 
     const result = await adoptedPromise;
     expect(result.id).toBe('att-adopted');
+    expect(readOutboxUpload(key)).toBeUndefined();
     expect(onConsumed).toHaveBeenCalledOnce();
     expect(onAbandoned).not.toHaveBeenCalled();
     expect(discarded).not.toHaveBeenCalled();
@@ -322,6 +418,61 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     resolveLate(late);
     await Promise.resolve();
     expect(discard).toHaveBeenCalledWith(late);
+  });
+
+  it.each(['group', 'direct'] as const)('never posts a %s video caption alone across a paused upload and restart', async kind => {
+    setMobileAuthOwner('alice', 'cn');
+    const storage = memoryStorage();
+    const store = createDurableOutbox(storage);
+    await store.activate('alice:cn');
+    const file = { ...makeUpload(0, 'clip.mp4'), kind: 'file' as const, fileName: 'slot-0.mp4',
+      mimeType: 'video/mp4', size: 90 * 1024 ** 2 };
+    const input = { clientId: 'video', text: 'caption', mentions: { all: false, botIds: [] },
+      ...(kind === 'direct' ? { conversationKind: 'direct' as const } : {}) };
+    const item = buildOutboxItem({ ...input, sessionId: 'room', permissionModeAtSend: 'default',
+      readyAttachments: [], claimedUploads: [{ localId: 'movie', kind: 'file', name: file.name, failed: false }] });
+    await enqueueChatMessage(store, 'alice:cn', 'room', input, 0, undefined, undefined, { uploads: [file], item });
+    const posts: Array<{ text: string; attachments?: RemoteSerializedAttachment[] }> = [];
+    const delivery = (source: typeof store, foreground: boolean) => createChatOutboxDelivery({
+      store: source, current: () => true, canRun: row => foreground || !!row, accessLost: async () => {},
+      client: {
+        syncListState: async () => {}, personalList: { hidden: () => false },
+        send: async (_room: string, body: typeof input) => { posts.push(body); return { id: 'receipt' }; },
+      } as never,
+      upload: async () => {
+        if (!foreground) throw new Error('CONNECTION_LOST');
+        return { ...makeAttachment('media', file.name), ...file, category: 'file', ext: '.mp4' };
+      },
+    });
+    await delivery(store, false).send(true);
+    expect(posts).toEqual([]);
+    const restored = createDurableOutbox(storage);
+    await restored.activate('alice:cn');
+    expect(restored.getSnapshot()[0]).toMatchObject({ state: 'queued', enqueueStarted: false, item: { text: 'caption' } });
+    const resumed = delivery(restored, true);
+    await resumed.send(true);
+    await resumed.send(true);
+    expect(posts).toMatchObject([{ text: 'caption', attachments: [{ id: 'media', name: 'clip.mp4' }] }]);
+  });
+
+  it.each(['foreground', 'background'])('keeps a mismatched uploaded file out of a new post in the %s', async mode => {
+    setMobileAuthOwner('alice', 'cn');
+    const store = createDurableOutbox(memoryStorage());
+    await store.activate('alice:cn');
+    const row = await enqueueChatMessage(store, 'alice:cn', 'room', {
+      clientId: 'video', text: 'caption', mentions: { all: false, botIds: [] },
+      attachments: [makeAttachment('original', 'file.jpg')],
+    }, 0);
+    await store.update(row, { chat: { ...row.chat!, input: {
+      ...row.chat!.input, attachments: [makeAttachment('different', 'file.jpg')],
+    } } });
+    const send = vi.fn(async () => ({ id: 'receipt' }));
+    await createChatOutboxDelivery({
+      store, current: () => true, canRun: candidate => mode === 'foreground' || !!candidate, accessLost: async () => {},
+      client: { syncListState: async () => {}, personalList: { hidden: () => false }, send } as never,
+    }).send(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, item: { text: 'caption' } });
   });
 
   it('uploads chat outbox attachments concurrently (3-way), shows previews in pendingChatMessage, and sends with full attachments', async () => {

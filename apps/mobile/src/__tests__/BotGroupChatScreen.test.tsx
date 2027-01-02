@@ -7,7 +7,7 @@ import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type Bo
 import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { enqueueChatShare, settleChatOutbox } from '@/chat/chatOutbox';
-import { rememberLocalMessageIdentity, resetLocalSendMotionForTests } from '@/session/localSendMotion';
+import { noteLocalSend, rememberLocalMessageIdentity, resetLocalSendMotionForTests } from '@/session/localSendMotion';
 import { createDurableOutbox } from '@/session/durableOutbox';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -773,6 +773,7 @@ afterEach(async () => {
     for (const dismiss of h.informationalAlertDismissals.splice(0)) dismiss();
   });
   resetAppForegroundStateForTests();
+  resetLocalSendMotionForTests();
   vi.useRealTimers();
 });
 
@@ -3116,6 +3117,24 @@ describe('group composer', () => {
 });
 
 describe('group attachments', () => {
+  it.each(['ios', 'android'] as const)('keeps a caption editable when a video exceeds the chat limit (%s)', async os => {
+    h.platform.OS = os;
+    h.chat.server = true;
+    await render(group({ serverBacked: true, supportsAttachments: true }));
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('keep my caption');
+      h.local.setPending([{ localId: 'movie', kind: 'file', name: 'movie.mp4', size: 225 * 1024 ** 2 }]);
+    });
+    await click('botGroup.composer.send');
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.errors.attachmentTooLarge');
+    expect(h.row.value).toBe('keep my caption');
+    expect(h.chat.act).not.toHaveBeenCalled();
+    await act(async () => h.local.setPending([]));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenCalledExactlyOnceWith('send', expect.objectContaining({ text: 'keep my caption' }));
+  });
+
   const uploaded = (id: string, name: string, category: 'image' | 'pdf' = 'image') => ({
     id, name, path: `cindy-peer-attach://${id}`, ext: category === 'image' ? '.jpg' : '.pdf', size: 10, category,
     mimeType: category === 'image' ? 'image/jpeg' : 'application/pdf', ...(category === 'image' ? { url: `cindy-peer-attach://${id}` } : {}),
@@ -7981,6 +8000,89 @@ it.each([20, 40])('interleaves concurrent work and keeps another requester read-
   expect((timelineAt > 30 ? later.compareDocumentPosition(work[1]!) : work[1]!.compareDocumentPosition(later)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(work[0]!.querySelector('[data-testid="botGroup.work.stop"]')).not.toBeNull();
   expect(work[1]!.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
+});
+
+it('distinguishes a local upload from a receipt outside the chat page', async () => {
+  const { buildOutboxItem } = await import('@/session/sessionOutbox');
+  const { beginOutboxUpload } = await import('@/session/outboxUploadProgress');
+  const { outboxUploadAdoptionKey } = await import('@/session/inFlightUploadAdoption');
+  h.chat.server = true;
+  h.chat.pendingAction = vi.fn(async () => {});
+  const item = buildOutboxItem({ sessionId: 'room', clientId: 'video', text: 'caption',
+    permissionModeAtSend: 'default', readyAttachments: [],
+    claimedUploads: [{ localId: 'movie', kind: 'file', name: 'movie.mp4', failed: false }] });
+  const row = { accountId: 'a', deviceId: 'd', item, createdAt: 10, state: 'queued',
+    uploads: [{ slot: 0, name: 'movie.mp4', kind: 'file', mimeType: 'video/mp4', size: 42 }],
+    chat: { after: 1, input: { text: 'caption', mentions: { all: false, botIds: [] } } } };
+  h.chat.pending = [row];
+  h.chat.online = true;
+  vi.useFakeTimers();
+  noteLocalSend(item.clientId);
+  const data = group({ serverBacked: true, messages: [] });
+  await render(data, 'ready', undefined, '');
+  const status = () => byId('botGroup.pending.video')!.textContent;
+  expect(status()).toContain('message.queue.awaitingUpload');
+  expect(status()).toContain('message.queue.cancelSend');
+  const key = outboxUploadAdoptionKey(row, 0);
+  let upload!: ReturnType<typeof beginOutboxUpload>;
+  await act(async () => {
+    upload = beginOutboxUpload(key);
+    upload.onProgress(21, 42);
+  });
+  expect(status()).toContain('21 B / 42 B');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+  expect(status()).toContain('21 B / 42 B');
+  h.chat.pendingBlocker = { clientId: 'previous' };
+  await render(data, 'ready', undefined, '');
+  expect.soft(status()).toContain('21 B / 42 B');
+  expect(status()).toContain('message.queue.waitingForPrevious');
+  h.chat.pendingBlocker = undefined;
+  await act(async () => upload.finish());
+  expect(status()).toContain('message.queue.cancelSend');
+  h.chat.pending = [{ ...row, state: 'failed', error: 'ATTACHMENT_TOO_LARGE' }];
+  await render(data, 'ready', undefined, '');
+  expect(status()).toContain('groupChat.errors.attachmentTooLarge');
+  expect(status()).not.toContain('message.queue.retry');
+  h.chat.pending = [{ ...row, state: 'confirming', enqueueStarted: true, chat: { ...row.chat, messageId: 'receipt' } }];
+  await render(data, 'ready', undefined, '');
+  expect(status()).toContain('message.queue.sent');
+  expect(status()).not.toContain('message.queue.cancelSend');
+  await click('botGroup.pending.dismiss.video');
+  expect(h.chat.pendingAction).toHaveBeenCalledExactlyOnceWith('video', 'dismiss-receipt');
+  const receipt = message('receipt', 1, { isSelf: true, content: 'caption' });
+  await render(group({ serverBacked: true, messages: [receipt] }), 'ready', undefined, '');
+  expect(byId('botGroup.pending.video')).toBeNull();
+  expect(byId('botGroup.row.receipt')).not.toBeNull();
+  h.chat.pending = [];
+  await render(group({ id: 'other', serverBacked: true, messages: [] }), 'ready', undefined, '', 'other');
+  await render(group({ serverBacked: true, messages: [receipt] }), 'ready', undefined, '');
+  expect(byId('botGroup.pending.video')).toBeNull();
+  expect(byId('botGroup.row.receipt')).not.toBeNull();
+});
+
+it.each(['ready', 'uploading'] as const)('protects the caption when cancelling a %s attachment and copying fails', async stage => {
+  const clipboard = vi.mocked((await import('expo-clipboard')).setStringAsync);
+  h.chat.server = true;
+  h.chat.pendingAction = vi.fn(async () => {});
+  const file = { id: 'uploaded', name: 'clip.mp4', mimeType: 'video/mp4', size: 42, category: 'file' };
+  h.chat.pending = [{ item: { clientId: 'clip', attachmentSlots: [stage === 'ready' ? file : null] },
+    uploads: stage === 'ready' ? [] : [{ ...file, slot: 0, kind: 'file' }], createdAt: 10, state: 'queued',
+    chat: { after: 1, input: { text: 'keep my caption', attachments: stage === 'ready' ? [file] : [],
+      mentions: { all: false, botIds: [] } } } }];
+  await render(group({ serverBacked: true, messages: [] }), 'ready', undefined, '');
+  const cancel = () => act(async () => byId('botGroup.pending.clip')!.querySelector('button')!.click());
+  await cancel();
+  expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  const buttons = h.alert.mock.calls.at(-1)![2];
+  expect(buttons[2].text).toContain('message.queue.copyAndCancel');
+  clipboard.mockResolvedValueOnce(false);
+  await act(async () => buttons[2].onPress());
+  expect(clipboard).toHaveBeenCalledWith('keep my caption');
+  expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  await cancel();
+  clipboard.mockResolvedValueOnce(true);
+  await act(async () => h.alert.mock.calls.at(-1)![2][2].onPress());
+  expect(h.chat.pendingAction).toHaveBeenCalledExactlyOnceWith('clip', 'cancel');
 });
 
 it('distinguishes a lost receipt from a refusal and locates the send that blocks later messages', async () => {
@@ -13827,11 +13929,6 @@ describe('group composer draft persistence', () => {
 });
 
 describe('group entry and send motion stability', () => {
-  afterEach(() => {
-    resetLocalSendMotionForTests();
-    vi.useRealTimers();
-  });
-
   it('opens a main group with no unread messages using initialScrollAtEnd', async () => {
     h.chat = { ...h.chat, server: true, verified: true, threadMeta: { shares: {}, readSeq: '7' } };
     await render(group({ serverBacked: true }), 'ready', undefined, '');

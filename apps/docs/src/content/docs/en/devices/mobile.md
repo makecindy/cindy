@@ -29,6 +29,13 @@ sources:
   - "apps/mobile/src/session/agentErrorI18n.ts"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
+  - "apps/mobile/src/session/BotGroupComposer.tsx"
+  - "apps/mobile/src/session/PendingSendBubble.tsx"
+  - "apps/mobile/src/session/OutboxUploadStatus.tsx"
+  - "apps/mobile/src/session/outboxUploadProgress.ts"
+  - "apps/mobile/src/session/confirmCancelUpload.ts"
+  - "apps/mobile/src/chat/chatServerUpload.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/ShareSelectionBar.tsx"
   - "apps/mobile/src/session/conversationShareMarkdown.ts"
@@ -58,7 +65,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-28
-verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
+verifiedRevision: f07d532fa5db625f0e476bc412c5e27f5007cd75
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -122,6 +129,16 @@ The preview only shows your current game. Likes and follows stay local. If the T
 On your Android phone or iPhone, open a task that runs on your computer. Tap **+** next to the message box, choose **File**, then select the video. You can keep typing while the file is being prepared. If the card shows a percentage during preparation, it tells you how much of the file has been checked. Upload progress is shown separately when available.
 
 After 30 seconds without a progress update, the card suggests waiting. You can also tap **×** when available to cancel that attachment and keep your draft. The notice disappears when progress resumes.
+
+## Cancel a message while its attachment uploads
+
+After you send a single attachment, the message shows how much has uploaded and the total size. An attachment may upload while its message waits for an earlier one. You can see both the progress and the reason for the wait. Until the first update, you’ll see a waiting or preparation status. After 30 seconds without an update, **Waiting for progress** appears alongside the last reading, if available. A new upload attempt starts its own count. The message still needs to be sent after the upload finishes.
+
+On iPhone or Android, tap **Cancel** below an upload in a task when the action is available. In a group or direct chat, tap **Cancel send** below the message. To send the caption separately, choose **Copy text and cancel**, paste it into the message field, and review it before sending. If copying fails, your phone won’t cancel the send. Other queued messages may go out as soon as you cancel.
+
+Group and direct chats connected to the chat service accept attachments up to 100 MB each. If you see a size warning, remove the attachment to continue editing your text. Size limits for tasks sent to a computer depend on the transfer method.
+
+If you see **Delivery unconfirmed**, check the conversation on the other device before sending again. For a chat message marked **Sent**, **Hide local placeholder** clears the temporary entry on this phone. The message stays in chat history.
 
 ## Browse photos, videos, and documents
 

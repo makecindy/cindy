@@ -3,6 +3,8 @@ import { Alert } from 'react-native';
 import type { useRouter } from 'expo-router';
 import type { TFunction } from 'i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
+import { confirmCancelUpload } from './confirmCancelUpload';
 import { editedMaintenanceDraft } from './maintenanceOutboxDraft';
 import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
@@ -74,7 +76,8 @@ export function usePendingOutboxActions({
       const confirmRemove = () => {
         if (!isCurrentScreen()) return;
         const latest = findDurableOutboxRecord(clientId);
-        if (!latest || latest.historyConfirmation === 'requested' || isDurableCreationDraft(latest)) return;
+        if (!latest || latest.localSeq !== candidate.localSeq || latest.createdAt !== candidate.createdAt
+          || latest.historyConfirmation === 'requested' || isDurableCreationDraft(latest)) return;
         const latestUncreated = hasUncreatedHostSession(latest);
         const latestUnconfirmed = latest.historyConfirmation === 'unconfirmed';
         if (latestUncreated !== uncreatedSession || latestUnconfirmed !== unconfirmed) {
@@ -192,6 +195,13 @@ export function usePendingOutboxActions({
       if (confirmation) {
         confirmRemove();
         return;
+      }
+      if (!uncreatedSession && !unconfirmed && isDurableOutboxUnsent(candidate) && candidate.item.attachmentSlots.length) {
+        const caption = candidate.item.quotesEncoded ? stripChatQuoteMarkerLines(candidate.item.text) : candidate.item.text;
+        if (caption.trim()) {
+          confirmCancelUpload(t, caption, isCurrentScreen, confirmRemove);
+          return;
+        }
       }
       Alert.alert(
         t(uncreatedSession ? 'session.menu.deleteConfirmTitle' : 'session.outbox.deleteConfirmTitle'),

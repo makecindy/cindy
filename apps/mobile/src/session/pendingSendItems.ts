@@ -94,6 +94,7 @@ export interface MobilePendingSendItem {
   fileNames?: string[];
   attachmentCount: number;
   uploadedCount: number;
+  uploadKey?: string;
   maintenanceDraft?: MobileOutboxDisplayItem['maintenanceDraft'];
   errorText: string | null;
   hideFailureNotice?: boolean;
@@ -627,6 +628,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       fileNames: item.fileNames,
       attachmentCount: item.attachmentCount,
       uploadedCount: item.uploadedCount,
+      ...(item.uploadKey ? { uploadKey: item.uploadKey } : {}),
       errorText: item.errorText,
       ...(item.maintenanceDraft && { maintenanceDraft: item.maintenanceDraft }),
       ...(item.hideFailureNotice ? { hideFailureNotice: true } : {}),

@@ -1,3 +1,4 @@
+import { beginOutboxUpload } from '@/session/outboxUploadProgress';
 import { botGroupThreadShareOperationId, groupPluginMessage, resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import {
   persistDurableUploadResult,
@@ -12,6 +13,7 @@ import { cancelAdoptedInFlightUploads, claimAdoptedInFlightUpload, outboxUploadA
 import { rememberLocalMessageIdentity } from '@/session/localSendMotion';
 import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { waitForRemoteSync } from '@/device-link/remoteSyncTask';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { ChatServerUploadOptions } from './chatServerUpload';
 import { chatAccessLost, chatRateLimitDeadline, chatRejection, chatRetryWaitMs, chatThreadMetadata, isCompleteChatMessage, type ChatMember, type ChatMessage, type ChatSendInput, type createChatServerClient } from './chatServerClient';
@@ -30,6 +32,8 @@ const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
 function isConfirmingRow(row: DurableOutboxRecord) {
   return !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
 }
+
+export type ChatPendingAction = 'retry' | 'cancel' | 'dismiss-share' | 'dismiss-receipt';
 
 export function isChatSendCandidate(row: DurableOutboxRecord) {
   return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended)
@@ -386,7 +390,7 @@ export function createChatOutboxDelivery(deps: {
   const revoking = new Set<string>();
   const newlyShared = new WeakSet<DurableOutboxRecord>();
   const settlingReceipts = new Set<string>();
-  const roomRetry = new Map<string, { attempts: number; nextRetryAt: number }>();
+  const roomRetry = new Map<string, { attempts: number; nextRetryAt: number; uploadId?: string }>();
 
   const handleRoomError = async (
     row: DurableOutboxRecord,
@@ -435,7 +439,9 @@ export function createChatOutboxDelivery(deps: {
       const serverDeadline = chatRateLimitDeadline(error) ?? (status === 503 ? retryAt : undefined);
       retryWaitMs = Math.max(RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)]!,
         chatRetryWaitMs(serverDeadline, now), accountWaitMs());
-      roomRetry.set(room, { attempts: attempt, nextRetryAt: now + retryWaitMs });
+      roomRetry.set(room, { attempts: attempt, nextRetryAt: now + retryWaitMs,
+        ...(stage === 'uploads' && serverDeadline == null && status !== 429 ? { uploadId: row.item.clientId } : {}),
+      });
       deps.onRetryScheduled?.(retryWaitMs);
     }
     mobileDebugLog('warn', 'network', 'chat-outbox-send-failed', {
@@ -597,7 +603,10 @@ export function createChatOutboxDelivery(deps: {
               writeChain = next.catch(() => undefined);
               return next;
             };
-            const isUploadCurrent = () => deps.current() && deps.canRun(row) && authority.current()
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            const { signal } = controller;
+            const isUploadCurrent = () => !signal.aborted && deps.current() && deps.canRun(row) && authority.current()
               && (updatingRow || current(row)) && !revoking.has(room) && !client.personalList.hidden(room);
             const uploadWorker = async (): Promise<void> => {
               while (true) {
@@ -630,25 +639,27 @@ export function createChatOutboxDelivery(deps: {
                 };
                 let attachment: RemoteSerializedAttachment | undefined;
                 try {
-                  const adopted = claimAdoptedInFlightUpload(outboxUploadAdoptionKey(row, upload.slot));
+                  const key = outboxUploadAdoptionKey(row, upload.slot);
+                  const adopted = claimAdoptedInFlightUpload(key);
                   if (adopted) {
                     const onAbort = () => adopted.abort();
-                    if (deps.signal?.aborted) adopted.abort();
-                    else deps.signal?.addEventListener('abort', onAbort, { once: true });
+                    if (signal.aborted) adopted.abort();
+                    else signal.addEventListener('abort', onAbort, { once: true });
                     try {
                       attachment = await adopted.promise;
                     } catch (error) {
-                      if (!isUploadCurrent() || deps.signal?.aborted) throw error;
+                      if (!isUploadCurrent()) throw error;
                     } finally {
-                      deps.signal?.removeEventListener('abort', onAbort);
+                      signal.removeEventListener('abort', onAbort);
                     }
                   }
                   if (!attachment) {
-                    attachment = await deps.upload!(
+                    const progress = beginOutboxUpload(key, signal);
+                    attachment = await waitForRemoteSync(signal, () => deps.upload!(
                       room,
                       upload,
                       durableOutboxUploadUri(row, upload),
-                      deps.signal,
+                      signal,
                       {
                         ...(upload.pendingTransfer?.kind === 'chat' && upload.pendingTransfer.mediaId && upload.pendingTransfer.roomId
                           ? {
@@ -661,9 +672,11 @@ export function createChatOutboxDelivery(deps: {
                               },
                             }
                           : {}),
-                        onPendingTransfer: (transfer) => onPendingTransfer(transfer),
+                        onPendingTransfer,
+                        onProgress: progress.onProgress,
+                        restartProgress: progress.restartProgress,
                       },
-                    );
+                    )).finally(progress.finish);
                   }
                 } catch (error) {
                   if (firstFailure === null) firstFailure = error;
@@ -696,8 +709,20 @@ export function createChatOutboxDelivery(deps: {
               }
             };
             const workerCount = Math.min(MAX_CONCURRENT_CHAT_UPLOADS, pendingUploads.length);
-            await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()));
-            await writeChain;
+            if (deps.signal?.aborted) abort();
+            else deps.signal?.addEventListener('abort', abort, { once: true });
+            const unsubscribe = store.subscribe(() => {
+              if (!store.getSnapshot().some(candidate => candidate.accountId === row.accountId
+                && candidate.chat?.roomId === room && candidate.item.clientId === row.item.clientId
+                && candidate.localSeq === row.localSeq && !candidate.suspended)) abort();
+            });
+            try {
+              await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()));
+              await writeChain;
+            } finally {
+              unsubscribe();
+              deps.signal?.removeEventListener('abort', abort);
+            }
             if (firstFailure !== null) throw firstFailure;
             guard();
             if (row.uploads.some((upload) => !row.item.attachmentSlots[upload.slot])) {
@@ -709,6 +734,13 @@ export function createChatOutboxDelivery(deps: {
         stage = 'prep';
         const prepStart = Date.now();
         let input = row.chat!.input;
+        if (!row.chat!.body) {
+          const slots = row.item.attachmentSlots;
+          const files = input.attachments ?? [];
+          if (slots.length !== files.length || slots.some((file, index) => !file?.id || file.id !== files[index]?.id)) {
+            throw new Error('ATTACHMENT_UNAVAILABLE');
+          }
+        }
         let fetchedMembers: ChatMember[] | undefined;
         const hasMentions = input.mentions.all || input.mentions.allBots || input.mentions.botIds.length > 0;
         if (!row.chat!.body && hasMentions) {
@@ -1007,6 +1039,9 @@ export function createChatOutboxDelivery(deps: {
   return {
     send,
     confirm,
+    releaseUploadRetry(roomId: string, clientId: string) {
+      return roomRetry.get(roomId)?.uploadId === clientId && roomRetry.delete(roomId);
+    },
     clearBackoff(roomId?: string) {
       if (roomId) roomRetry.delete(roomId);
       else roomRetry.clear();

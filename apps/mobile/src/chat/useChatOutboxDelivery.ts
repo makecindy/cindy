@@ -190,8 +190,12 @@ export function useChatOutboxDelivery(accountId: string) {
       const before = previous;
       previous = snapshot();
       let closedOwned = false;
-      for (const key of before.keys()) {
-        if (!previous.has(key) && closeBackgroundSend(key)) closedOwned = true;
+      let send = false, confirm = false;
+      for (const [key, row] of before) {
+        if (previous.has(key)) continue;
+        if (closeBackgroundSend(key)) closedOwned = true;
+        if (row.state === 'queued' && row.chat && row.uploads.length
+          && delivery.runner.releaseUploadRetry(row.chat.roomId, row.item.clientId)) send = true;
       }
       if (!current()) {
         for (const key of [...backgroundSends.keys()]) closeBackgroundSend(key);
@@ -236,7 +240,6 @@ export function useChatOutboxDelivery(accountId: string) {
         if (restoredTransferAdded) resume();
         if (!restoredTransferAdded && !hasActiveChatBackgroundSend()) return;
       }
-      let send = false, confirm = false;
       for (const [key, row] of previous) {
         const old = before.get(key);
         if (row === old) continue;

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GestureResponderEvent } from 'react-native';
 import type { MenuAction } from '@react-native-menu/menu';
+import { beginOutboxUpload } from '@/session/outboxUploadProgress';
 import { PendingSendBubble, type PendingSendBubbleActions } from '@/session/PendingSendBubble';
 import { MessageBodyText } from '@/session/ShareMessageCheckbox';
 import { buildQueueRowPresentation, EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
@@ -27,6 +28,7 @@ const outbox = vi.hoisted(() => ({
   held: new Set<string>(), records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined),
   discardUnconfirmed: vi.fn(), alert: vi.fn(),
 }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
 }));
@@ -337,6 +339,70 @@ it('reveals the pending delivery explanation and drops it after acknowledgement'
   show({ ...awaiting, pendingDelivery: false }, 'a');
   expect(host.textContent).not.toContain('message.queue.pendingDelivery');
 });
+it('shows real bytes through stalls, cancellation, late callbacks and a new video attempt', () => {
+  const key = 'test-video';
+  const total = 225 * 1024 ** 2;
+  const controller = new AbortController();
+  const first = beginOutboxUpload(key, controller.signal);
+  const video = { actions: null, phase: 'uploading' as const, queueIndex: null, attachmentCount: 1,
+    fileCount: 1, fileNames: ['video.mp4'], uploadKey: key };
+  show(video);
+  expect(host.textContent).toContain('composer.attachments.preparing');
+  expect(host.textContent).not.toContain('MB');
+  act(() => first.onProgress(90 * 1024 ** 2, total));
+  expect(host.textContent).toContain('90.0 MB / 225.0 MB');
+  show({ ...video, uploadKey: 'other-chat' });
+  expect(host.textContent).not.toContain('90.0 MB');
+  show(video);
+  act(() => { vi.advanceTimersByTime(30_000); });
+  expect(host.textContent).toContain('message.queue.awaitingProgress');
+  expect(host.textContent).toContain('90.0 MB / 225.0 MB');
+  expect(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).not.toBeNull();
+  act(() => controller.abort());
+  expect(host.textContent).not.toContain('90.0 MB');
+  let retry!: ReturnType<typeof beginOutboxUpload>;
+  act(() => { retry = beginOutboxUpload(key); });
+  act(() => {
+    first.onProgress(total, total);
+    retry.onProgress(2 * 1024 ** 2, total);
+    first.finish();
+  });
+  expect(host.textContent).toContain('2.0 MB / 225.0 MB');
+  act(() => {
+    retry.onProgress(total, total);
+  });
+  expect(host.textContent).toContain('composer.attachments.processing');
+  expect(host.textContent).not.toContain('message.queue.sent');
+  act(() => retry.finish());
+  show({ ...video, attachmentCount: 2, uploadedCount: 1 });
+  expect(host.textContent).toContain('message.queue.uploadingAttachments');
+});
+
+it.each(['previous', 'computer'] as const)('keeps active upload bytes and cancellation visible while waiting for %s', waitingFor => {
+  const uploadKey = 'adopted-video';
+  const run = beginOutboxUpload(uploadKey);
+  const pending = { actions: null, phase: 'waiting' as const, waitingFor, queueIndex: null,
+    fileCount: 1, fileNames: ['clip.mp4'], attachmentCount: 1, uploadedCount: 0, uploadKey };
+  show(pending);
+  expect(host.textContent).not.toContain('message.queue.awaitingUpload');
+  act(() => run.onProgress(90 * 1024 ** 2, 225 * 1024 ** 2));
+  expect.soft(host.textContent).toContain('90.0 MB / 225.0 MB');
+  expect.soft(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).not.toBeNull();
+  act(() => run.finish());
+  expect(host.textContent).not.toContain('90.0 MB');
+});
+
+it('offers cancellation for an uploading video without selecting the bubble first', () => {
+  show({ actions: null, phase: 'uploading', queueIndex: null, attachmentCount: 1, fileCount: 1, fileNames: ['video.mp4'] });
+  expect(host.textContent).toContain('message.queue.awaitingUpload');
+  const cancel = host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]');
+  expect(cancel).not.toBeNull();
+  act(() => cancel!.click());
+  expect(removeOutbox).toHaveBeenCalledExactlyOnceWith('a');
+  show({ actions: null, phase: 'uploading', queueIndex: null, canCancel: false });
+  expect(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).toBeNull();
+});
+
 it('lets an in-flight local outbox message open its cancel action', () => {
   show({ actions: null, phase: 'sending', queueIndex: null });
   touch('Start'); touch('End'); flush();
@@ -521,7 +587,9 @@ it.each([
       expect(active()).toBe(true);
       act(() => messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
       const [title, , buttons] = outbox.alert.mock.calls[0]!;
-      expect(title).toBe(creating ? '删除任务？' : '删除这条消息？');
+      expect(title).toBe(creating ? '删除任务？' : uploading ? '取消发送' : '删除这条消息？');
+      if (uploading && !creating) expect(buttons.map((button: { text: string }) => button.text))
+        .toEqual([i18n.t('shared.back'), '取消发送', '复制文字并取消']);
       const other = ledger.getSnapshot()[1];
       onPersist = record => {
         const expectedState = refusal ? 'failed' : starting ? 'sending' : 'host-owned';
@@ -668,6 +736,43 @@ it.each(['confirming', 'unconfirmed', 'requested'] as const)(
     }
   },
 );
+
+it.each(['copied', 'failed', 'switched'] as const)('only cancels a 225 MiB video after the requested caption copy succeeds (%s)', async result => {
+  const clipboard = await import('expo-clipboard');
+  const copy = vi.mocked(clipboard.setStringAsync);
+  if (result === 'failed') copy.mockRejectedValueOnce(new Error('unavailable'));
+  const record: DurableOutboxRecord = {
+    version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'queued', enqueueStarted: false,
+    uploads: [{ slot: 0, kind: 'file', size: 225 * 1024 ** 2, mimeType: 'video/mp4', name: 'movie.mp4', fileName: 'slot-0.mp4' }],
+    item: buildOutboxItem({ clientId: 'a', sessionId: 'task', text: 'my caption', readyAttachments: [],
+      claimedUploads: [{ localId: 'video', kind: 'file', name: 'movie.mp4', failed: false }], permissionModeAtSend: 'plan' }),
+  };
+  outbox.records = [record];
+  const alive = { current: 'task' };
+  let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  function Harness() {
+    hooks = usePendingOutboxActions({
+      deviceId: 'pc', deviceName: 'Computer', sessionId: 'task', router: { push: vi.fn() },
+      outboxSessionAliveRef: alive, setError: vi.fn(), setQueueSelectedClientId: vi.fn(), t: i18n.t,
+    });
+    return null;
+  }
+  try {
+    act(() => root.render(<Harness />));
+    act(() => hooks.removeOutboxItem('a'));
+    expect(copy).not.toHaveBeenCalled();
+    if (result === 'switched') alive.current = 'other';
+    const buttons = outbox.alert.mock.calls[0]![2];
+    await act(async () => buttons[2].onPress());
+    if (result === 'switched') expect(copy).not.toHaveBeenCalled();
+    else expect(copy).toHaveBeenCalledExactlyOnceWith('my caption');
+    if (result === 'copied') expect(outbox.update).toHaveBeenCalledExactlyOnceWith(record,
+      expect.objectContaining({ cleanupOutcome: 'cancelled', cancelRequested: true }));
+    else expect(outbox.update).not.toHaveBeenCalled();
+  } finally {
+    outbox.records = [];
+  }
+});
 
 it('clears suspension when deleting a sent outbox record', async () => {
   const sent: DurableOutboxRecord = {

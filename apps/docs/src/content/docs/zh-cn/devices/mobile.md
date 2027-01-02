@@ -29,6 +29,13 @@ sources:
   - "apps/mobile/src/session/agentErrorI18n.ts"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
+  - "apps/mobile/src/session/BotGroupComposer.tsx"
+  - "apps/mobile/src/session/PendingSendBubble.tsx"
+  - "apps/mobile/src/session/OutboxUploadStatus.tsx"
+  - "apps/mobile/src/session/outboxUploadProgress.ts"
+  - "apps/mobile/src/session/confirmCancelUpload.ts"
+  - "apps/mobile/src/chat/chatServerUpload.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/ShareSelectionBar.tsx"
   - "apps/mobile/src/session/conversationShareMarkdown.ts"
@@ -58,7 +65,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-28
-verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
+verifiedRevision: f07d532fa5db625f0e476bc412c5e27f5007cd75
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -122,6 +129,16 @@ verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 在 Android 手机或 iPhone 上打开电脑里的任务。点输入框旁的 **＋**，选择**文件**，再选视频。准备期间可以继续输入。卡片在准备时显示的百分比表示已校验的文件比例。开始上传后，有传输进度时会另显示上传百分比。
 
 如果连续 30 秒没有进度更新，卡片会提示你继续等待。也可以在 **×** 可用时点它取消这份附件，输入的文字会保留。进度恢复后，提示会自动消失。
+
+## 取消正在上传的消息
+
+发送单个附件后，消息下方会显示已传大小和总大小。即使消息还在等前一条发出，附件也可能已经开始上传。你可以同时查看进度和排队原因。收到第一条进度前，会显示等待上传或准备中。连续 30 秒没有新进度时，手机会保留上次的读数并提示**等待进度更新**。重新上传时读数会重新开始。传完后还要等消息发送成功。
+
+在 iPhone 或 Android 手机上，普通任务里可取消的上传消息下方会显示**取消**。群聊或私聊里，点该条消息下方的**取消发送**。如果还想单独发出说明文字，选**复制文字并取消**，然后把文字粘贴回输入框，检查后再发送。如果复制失败，手机不会取消发送。取消前后，留意后面是否还有排队的消息，它们可能接着发出。
+
+直连聊天服务的群聊和私聊里，单个附件上限为 100 MB。看到超限提示后，移除附件就能继续编辑原来的文字。发往电脑的普通任务使用不同的传输方式，大小限制也可能不同。
+
+看到**发送结果未确认**时，先在对端核对历史，避免重复发送。如果聊天消息已标为**已发送**，点**隐藏本机占位**只会移除这台手机上的临时显示，聊天记录仍然保留。
 
 ## 连续查看图片、视频和文稿
 

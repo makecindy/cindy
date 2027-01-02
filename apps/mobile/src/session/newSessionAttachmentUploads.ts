@@ -1,3 +1,4 @@
+import { beginOutboxUpload } from '@/session/outboxUploadProgress';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { attachmentFailureDiagnostic, attachmentFailureMessage } from './attachmentUploadFailure';
@@ -76,7 +77,8 @@ export async function uploadRetainedAttachment(
     upload.annotated
       ? { ...attachment, annotated: true, ...(upload.annotationRegions?.length ? { annotationRegions: upload.annotationRegions } : {}) }
       : attachment;
-  const adopted = claimAdoptedInFlightUpload(outboxUploadAdoptionKey(record, upload.slot));
+  const key = outboxUploadAdoptionKey(record, upload.slot);
+  const adopted = claimAdoptedInFlightUpload(key);
   if (adopted) {
     const onAbort = () => adopted.abort();
     if (signal?.aborted) adopted.abort();
@@ -101,6 +103,7 @@ export async function uploadRetainedAttachment(
   let ossPendingTransfer: MobileAttachmentOssPendingTransfer | undefined = upload.pendingTransfer?.kind === 'oss'
     ? { ...upload.pendingTransfer, kind: 'oss' }
     : undefined;
+  const progress = beginOutboxUpload(key, signal);
   const attachment = await uploadMobileAttachmentFromFile(upload, durableOutboxUploadUri(record, upload), {
     token,
     at,
@@ -108,6 +111,8 @@ export async function uploadRetainedAttachment(
     sharedTaskId: parseSharedTaskPeer(record.deviceId)?.sharedTaskId,
     isActive: isCurrent,
     signal,
+    onProgress: progress.onProgress,
+    restartProgress: progress.restartProgress,
     ...(ossPendingTransfer ? { pendingTransfer: ossPendingTransfer } : {}),
     ...(onPendingTransfer
       ? {
@@ -117,7 +122,7 @@ export async function uploadRetainedAttachment(
           },
         }
       : {}),
-  });
+  }).finally(progress.finish);
   if (!isCurrent()) {
     if (!matchesPendingOssUpload(ossPendingTransfer, attachment)) {
       discardMobileUploadedAttachment(attachment, { getToken: async () => token });
