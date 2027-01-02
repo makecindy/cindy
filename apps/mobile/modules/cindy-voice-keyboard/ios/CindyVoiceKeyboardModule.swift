@@ -196,6 +196,17 @@ public final class CindyVoiceKeyboardModule: Module {
       return self.keepAlive.currentArmedUntilMs()
     }
 
+    Function("isKeyboardEnabled") { () -> Bool in
+      guard self.featureEnabled,
+            let bundleId = Bundle.main.bundleIdentifier,
+            !bundleId.isEmpty,
+            let keyboards = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") else {
+        return false
+      }
+      let extensionBundleId = "\(bundleId).CindyVoiceKeyboardExtension"
+      return keyboards.contains(extensionBundleId)
+    }
+
     Function("setAudioCaptureActive") { (active: Bool) -> Void in
       self.keepAlive.setCaptureActive(active)
     }
