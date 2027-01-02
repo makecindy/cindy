@@ -105,6 +105,7 @@ import {
   type RemoteDesktopDisplayMode,
   isRemoteDesktopChannelRequest,
   isRemoteDesktopPrivacyStartUnsupported,
+  isScopedPeer,
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
 } from "@cindy/device-link";
@@ -296,6 +297,15 @@ export default function RemoteDesktopScreen() {
         screen={typeof rawScreen === "string" ? rawScreen : undefined}
         focused={focused}
         onBack={() => goBackGuarded(router)}
+        onOpenRemoteTerminal={
+          !handoff && !rawScreen && deviceId && !isScopedPeer(deviceId)
+            ? () =>
+                router.push({
+                  pathname: "/devices/terminal/[deviceId]",
+                  params: { deviceId, deviceName },
+                })
+            : undefined
+        }
       />
     </>
   );
@@ -311,6 +321,7 @@ export function RemoteDesktopSession({
   onRestore,
   onVisibility,
   onEnded,
+  onOpenRemoteTerminal,
 }: {
   deviceId: string;
   deviceName: string;
@@ -321,13 +332,26 @@ export function RemoteDesktopSession({
   onRestore?(): void;
   onVisibility?(visible: boolean): void;
   onEnded?(): void;
+  onOpenRemoteTerminal?(): void;
 }) {
   const auth = useAuth();
   const screenTarget = parseLiveScreenParam(screenParam);
   const screenPlugin = screenTarget?.plugin;
   const screenId = screenTarget?.id;
-  const navigation = useRef({ onBack, onRestore, onVisibility, onEnded });
-  navigation.current = { onBack, onRestore, onVisibility, onEnded };
+  const navigation = useRef({
+    onBack,
+    onRestore,
+    onVisibility,
+    onEnded,
+    onOpenRemoteTerminal,
+  });
+  navigation.current = {
+    onBack,
+    onRestore,
+    onVisibility,
+    onEnded,
+    onOpenRemoteTerminal,
+  };
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
   const link = useDeviceLink();
@@ -370,6 +394,7 @@ export function RemoteDesktopSession({
   idleTimeoutPolicy.current = idleTimeoutMinutes;
   const exitLock = useRef(false);
   const leaving = useRef(false);
+  const leaveAttempt = useRef(0);
   const [isLeaving, setIsLeaving] = useState(false);
   const [exitLockPending, setExitLockPending] = useState(false);
   const linkRef = useRef(link);
@@ -1298,13 +1323,14 @@ export function RemoteDesktopSession({
       const lockScreen = Boolean((exiting || ended) && exitLock.current);
       return viewerSession
         .current!.stop(lockScreen, preserveLease)
-        .then(() => {})
-        .catch(() => {
+        .then(() => ({ ok: true as const, lockScreen }))
+        .catch((cause: unknown) => {
           if (lockScreen)
             Alert.alert(
               t("remoteDesktop.lockOnExit"),
               t("remoteDesktop.lockOnExitFailed"),
             );
+          return { ok: false as const, lockScreen, cause };
         });
     },
     [request, send, t, viewerSession, viewerMedia],
@@ -1641,6 +1667,8 @@ export function RemoteDesktopSession({
               )
                 throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
               capsRef.current = { deviceId, value: result };
+              exitLock.current =
+                exitLockPolicy.current && result.lockOnExit === true;
               setHostCaps({ deviceId, value: result });
               if (
                 (!resuming ||
@@ -1865,14 +1893,61 @@ export function RemoteDesktopSession({
     if (getSceneAppState() === "background") endBackground(exiting);
     else pause(exiting);
   };
-  const leave = async (returnToSource = navigation.current.onBack) => {
+  const leave = async (
+    returnToSource = navigation.current.onBack,
+    options?: { requireStopConfirmed?: boolean },
+  ) => {
     if (leaving.current) return;
+    const attempt = ++leaveAttempt.current;
     leaving.current = true;
     setIsLeaving(true);
     recovery.current.enabled = false;
     Keyboard.dismiss();
+    const waitForStop = Boolean(
+      options?.requireStopConfirmed || exitLock.current,
+    );
     const ending = stop(false, true);
-    if (exitLock.current) await ending;
+    const stopGeneration = generation.current;
+    if (waitForStop) {
+      const result = await ending;
+      if (options?.requireStopConfirmed) {
+        if (!alive.current) return;
+        const cancelled =
+          !focusedRef.current ||
+          generation.current !== stopGeneration ||
+          getSceneAppState() !== "active";
+        if (!result.ok || cancelled) {
+          if (leaveAttempt.current === attempt) {
+            leaving.current = false;
+            setIsLeaving(false);
+            setExitLockPending(false);
+            if (!active.current && !connecting.current) {
+              if (!result.ok) {
+                setPrivacyStartUnsupported(false);
+                const reason =
+                  remoteDesktopErrorCode(result.cause) ??
+                  (result.cause instanceof Error
+                    ? result.cause.message
+                    : String(result.cause));
+                const mapped = remoteDesktopFailureKey(reason);
+                setError(
+                  result.lockScreen
+                    ? "lockOnExitFailed"
+                    : mapped &&
+                        mapped !== "permissionHint" &&
+                        mapped !== "disconnected"
+                      ? mapped
+                      : "connectionError",
+                );
+              } else if (focusedRef.current) {
+                setError((current) => current ?? "disconnected");
+              }
+            }
+          }
+          return;
+        }
+      }
+    }
     returnToSource();
   };
   const back = async () => {
@@ -2252,6 +2327,7 @@ export function RemoteDesktopSession({
     ) {
       if (!presentation.current) void startPresentationRef.current();
     } else if (!focused) {
+      leaveAttempt.current++;
       leaving.current = true;
       setIsLeaving(true);
       if (active.current) {
@@ -2268,6 +2344,7 @@ export function RemoteDesktopSession({
       } else if (presentation.current) {
         send({ type: "presentation", enabled: false });
       }
+      leaveAttempt.current++;
       leaving.current = false;
       setIsLeaving(false);
       setExitLockPending(false);
@@ -3158,6 +3235,7 @@ export function RemoteDesktopSession({
         !presentation.current &&
         !actualPresentation.current
       ) {
+        leaveAttempt.current++;
         leaving.current = true;
         setIsLeaving(true);
         pausePresentation(true);
@@ -5041,6 +5119,46 @@ export function RemoteDesktopSession({
                             hostIdle: caps?.hostIdle === true,
                             exitProtection: caps?.exitProtection,
                           }
+                    }
+                    onOpenRemoteTerminal={
+                      !handoff &&
+                      !screenPlugin &&
+                      !liveScreen &&
+                      !isScopedPeer(deviceId) &&
+                      onOpenRemoteTerminal
+                        ? () => {
+                            const open = navigation.current.onOpenRemoteTerminal;
+                            if (
+                              !open ||
+                              leaving.current ||
+                              !active.current ||
+                              connecting.current ||
+                              connectionPending ||
+                              privacyStarting
+                            )
+                              return;
+                            setOperations(false);
+                            setKeyboard(false);
+                            Keyboard.dismiss();
+                            send({
+                              type: "events",
+                              events: [{ kind: "release" }],
+                            });
+                            if (
+                              active.current.privacyActive ||
+                              safety.privacyActive ||
+                              (active.current.controlling &&
+                                safety.privacy &&
+                                safety.privacyAvailable) ||
+                              privacyRequired.current ||
+                              exitLock.current
+                            ) {
+                              void leave(open, { requireStopConfirmed: true });
+                              return;
+                            }
+                            open();
+                          }
+                        : undefined
                     }
                     connected={Boolean(lease) && !connectionPending}
                     controlling={Boolean(lease?.controlling)}
