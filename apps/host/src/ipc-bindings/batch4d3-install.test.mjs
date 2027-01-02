@@ -20,6 +20,7 @@ import { createHostWriteAdmission } from '../agent/profile-hold.ts';
 import { createHostProfileCoexistenceMonitor } from '../agent/profile-coexistence.ts';
 import { createEventHub } from '../events.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { installDevRenumbering } from '../test-support/renumber-dev.ts';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { createHostServer } from '../server.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
@@ -593,4 +594,125 @@ test('Skill installation recovers interrupted updates through the Host route', {
   await assert.rejects(install('6', viaLink), { code: 'PRECONDITION_FAILED' });
   assert.equal(state.archiveRequests, beforeRejected);
   assert.equal(fs.readFileSync(path.join(outsideSkill, 'SKILL.md'), 'utf8'), original);
+});
+
+test('Skill installation recovers interrupted updates after a reboot changes st_dev while rejecting same-run drift and replaced entries', {
+  concurrency: false,
+  skip: process.platform === 'win32',
+  timeout: slowFsScaledTimeout(18_000, 'same-run rejection and restarted-process reboot st_dev drift recovery'),
+}, async t => {
+  t = lifoCleanup(t);
+  const { root, profile, project, target, skillMd, journals, state, errors, setHold, recover, install, scan } =
+    await createFixture(t);
+  const dev = await installDevRenumbering(t, root);
+  const appData = path.join(root, 'app-data');
+  const modules = [
+    new URL('../../../desktop/src/main/userDataPath.ts', import.meta.url).href,
+    new URL('../../../desktop/src/main/skillhub/installTransaction.ts', import.meta.url).href,
+    new URL('../test-support/renumber-dev.ts', import.meta.url).href,
+  ];
+  const runRestartedRecovery = body => promisify(execFile)(process.execPath, [
+    '--import', new URL('../loaders/test-region.mjs', import.meta.url).href,
+    '--import', 'tsx',
+    '--import', new URL('../loaders/register-raw.mjs', import.meta.url).href,
+    '--input-type=module', '--eval', [
+      'import assert from "node:assert/strict";',
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      `import { configureUserDataDir, configureAppDataDir } from ${JSON.stringify(modules[0])};`,
+      `import { recoverSkillInstalls } from ${JSON.stringify(modules[1])};`,
+      `import { installDevRenumbering } from ${JSON.stringify(modules[2])};`,
+      `const root = ${JSON.stringify(root)};`,
+      `const profile = ${JSON.stringify(profile)};`,
+      `const appData = ${JSON.stringify(appData)};`,
+      `const journals = ${JSON.stringify(journals)};`,
+      `const targetDir = ${JSON.stringify(target('example'))};`,
+      'configureUserDataDir(profile);',
+      'configureAppDataDir(appData);',
+      'const dev = await installDevRenumbering({ after() {} }, root);',
+      ...body,
+    ].join('\n'),
+  ], {
+    timeout: slowFsScaledTimeout(10_000, 'restarted host install recovery subprocess'),
+    signal: t.signal,
+  });
+
+  assert.equal((await install()).success, true);
+  await scan();
+  state.body = await pkg(update);
+
+  function interrupt(when) {
+    const wrappedRename = fs.renameSync;
+    return t.mock.method(fs, 'renameSync', (from, to) => {
+      wrappedRename(from, to);
+      if (!state.held && when(from, to)) setHold(true);
+    });
+  }
+
+  const rollbackRecordedDev = String(fs.lstatSync(path.dirname(target('example')), { bigint: true }).dev);
+  let hook = interrupt((from, to) => from === target('example') && path.basename(to).startsWith('.xdt-replacing-'));
+  await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
+  hook.mock.restore();
+  assert.equal(fs.existsSync(target('example')), false);
+  assert.equal(fs.readdirSync(journals).length, 1);
+
+  setHold(false);
+  dev.bump([path.dirname(target('example'))]);
+  await recover(getActiveDataOwnerPushStamp());
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]), /Skill installation root changed/);
+  assert.equal(fs.existsSync(target('example')), false);
+  assert.equal(fs.readdirSync(journals).length, 1);
+  errors.length = 0;
+
+  await runRestartedRecovery([
+    `const recordedDev = ${rollbackRecordedDev}n;`,
+    'do { dev.bump([path.dirname(targetDir)]); } while (fs.lstatSync(path.dirname(targetDir), { bigint: true }).dev === recordedDev);',
+    'await recoverSkillInstalls("fixture-owner", () => {}, error => { throw error; });',
+  ]);
+  assert.equal(skillMd(), original);
+  assert.deepEqual(fs.readdirSync(journals), []);
+  await scan();
+
+  const discoveryLink = path.join(project, '.claude', 'skills', 'example');
+  fs.unlinkSync(discoveryLink);
+  const commitRecordedDev = String(fs.lstatSync(path.dirname(target('example')), { bigint: true }).dev);
+  hook = interrupt((from, to) => path.dirname(to) === journals && Boolean(JSON.parse(fs.readFileSync(to, 'utf8')).entry));
+  await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
+  hook.mock.restore();
+  assert.equal(skillMd(), update);
+  assert.equal(fs.readdirSync(journals).length, 1);
+
+  setHold(false);
+  dev.bump([path.dirname(target('example')), target('example')]);
+  await recover(getActiveDataOwnerPushStamp());
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]), /Skill installation root changed/);
+  assert.equal(fs.readdirSync(journals).length, 1);
+  errors.length = 0;
+
+  await runRestartedRecovery([
+    `const recordedDev = ${commitRecordedDev}n;`,
+    'do { dev.bump([path.dirname(targetDir), targetDir]); } while (fs.lstatSync(path.dirname(targetDir), { bigint: true }).dev === recordedDev);',
+    'const savedTarget = targetDir + "-real";',
+    'fs.renameSync(targetDir, savedTarget);',
+    'fs.mkdirSync(targetDir, { recursive: true });',
+    'fs.writeFileSync(path.join(targetDir, "SKILL.md"), "impostor");',
+    'const childErrors = [];',
+    'await recoverSkillInstalls("fixture-owner", () => {}, error => childErrors.push(error));',
+    'assert.equal(childErrors.length, 1);',
+    'assert.match(String(childErrors[0]), /Skill install objects changed during recovery/);',
+    'assert.equal(fs.readdirSync(journals).length, 1);',
+    'fs.rmSync(targetDir, { recursive: true });',
+    'fs.renameSync(savedTarget, targetDir);',
+    'await recoverSkillInstalls("fixture-owner", () => {}, error => { throw error; });',
+  ]);
+  assert.deepEqual(errors, []);
+  assert.equal(skillMd(), update);
+  assert.equal(fs.realpathSync.native(discoveryLink), target('example'));
+  assert.equal((await registryService.getInstall('example', target('example'))).version, '2');
+  const backups = path.join(profile, 'skillhub', 'backups', 'example');
+  const [archived] = fs.readdirSync(backups);
+  assert.equal(fs.readFileSync(path.join(backups, archived, 'SKILL.md'), 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(journals), []);
 });

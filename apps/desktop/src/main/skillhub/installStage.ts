@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { samePersistedIdentity } from '../restartStableIdentityCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export function inspectSkillInstallRoot(directory: string) {
@@ -40,6 +41,23 @@ export function installIdentity(file: string, directory: boolean): string | null
   } catch {
     throwIpcError('PRECONDITION_FAILED', 'Skill path could not be verified');
   }
+}
+
+export function samePersistedInstallIdentity(
+  live: string | null | undefined,
+  recorded: string | null | undefined,
+): boolean {
+  return Boolean(
+    live &&
+    recorded &&
+    samePersistedIdentity(live, recorded, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 }),
+  );
+}
+
+export function installIdentityDev(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const parts = raw.split(':');
+  return parts.length >= 3 && /^(?:0|-?[1-9]\d*)$/.test(parts[0]!) ? parts[0]! : null;
 }
 
 export function stageIo(check?: () => void) {

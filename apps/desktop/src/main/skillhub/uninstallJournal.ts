@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { samePersistedIdentity } from '../restartStableIdentityCore.js';
 import { getUserDataDir } from '../userDataPath';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import type { StoredInstall } from './registry/types';
@@ -60,28 +61,79 @@ export function fileIdentity(file: string, follow = false): string | null {
   }
 }
 
-export function compareFileIdentity(
+function parseBigIntIdentity(raw: string): [string, string, string, boolean] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (
+    Array.isArray(parsed) &&
+    parsed.length === 5 &&
+    parsed[0] === 'bigint-v1' &&
+    parsed.slice(1, 4).every((item) => typeof item === 'string' && /^(?:0|-?[1-9]\d*)$/.test(item)) &&
+    parsed[2] !== '0' &&
+    typeof parsed[4] === 'boolean'
+  ) {
+    return [parsed[1], parsed[2], parsed[3], parsed[4]];
+  }
+  return null;
+}
+
+export function fileIdentityDev(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const parsed = parseBigIntIdentity(raw);
+  return parsed ? parsed[0] : null;
+}
+
+export function samePersistedFileIdentity(
+  live: string | null | undefined,
+  expected: string | null | undefined,
+): boolean {
+  if (!live || !expected) return false;
+  if (live === expected) return true;
+  const liveParts = parseBigIntIdentity(live);
+  const recParts = parseBigIntIdentity(expected);
+  if (!liveParts || !recParts) return false;
+  return samePersistedIdentity(
+    [liveParts[0], liveParts[1], liveParts[2], String(liveParts[3])].join(':'),
+    [recParts[0], recParts[1], recParts[2], String(recParts[3])].join(':'),
+    { expectedParts: 4, requirePositiveBirthtimeIndex: 2 },
+  );
+}
+
+export function inspectFileIdentity(
   file: string,
   expected: string,
   follow = false,
-): 'same' | 'different' | 'missing' | 'unknown' {
+  options?: { readonly allowRebootDevDrift?: boolean },
+): { readonly state: 'same' | 'different' | 'missing' | 'unknown'; readonly live: string | null } {
   const current = fileIdentity(file, follow);
-  if (current === null) return 'missing';
+  if (current === null) return { state: 'missing', live: null };
+  const allowRebootDevDrift = Boolean(options?.allowRebootDevDrift);
   let old: unknown;
   try {
     old = JSON.parse(expected);
   } catch {
-    return 'unknown';
+    return { state: 'unknown', live: current };
   }
-  if (!Array.isArray(old)) return 'unknown';
+  if (!Array.isArray(old)) return { state: 'unknown', live: current };
   if (
     old.length === 5 &&
     old[0] === 'bigint-v1' &&
     old.slice(1, 4).every((item) => typeof item === 'string' && /^(?:0|-?[1-9]\d*)$/.test(item)) &&
     old[2] !== '0' &&
     typeof old[4] === 'boolean'
-  )
-    return current === expected ? 'same' : 'different';
+  ) {
+    if (current === expected) return { state: 'same', live: current };
+    return {
+      state: allowRebootDevDrift && samePersistedFileIdentity(current, expected)
+        ? 'same'
+        : 'different',
+      live: current,
+    };
+  }
   if (
     old.length !== 4 ||
     !Number.isInteger(old[0]) ||
@@ -91,7 +143,7 @@ export function compareFileIdentity(
     !Number.isFinite(old[2]) ||
     typeof old[3] !== 'boolean'
   )
-    return 'unknown';
+    return { state: 'unknown', live: current };
   const [, dev, ino, birthtimeNs, symlink] = JSON.parse(current) as [
     string,
     string,
@@ -102,15 +154,41 @@ export function compareFileIdentity(
   const ns = BigInt(birthtimeNs);
   const remainder = ((ns % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
   const legacyMs = Number((ns - remainder) / 1_000_000_000n) * 1000 + Number(remainder) / 1e6;
-  if (old[0] !== Number(dev) || old[1] !== Number(ino) || old[2] !== legacyMs || old[3] !== symlink)
-    return 'different';
-  if (!Number.isSafeInteger(old[0]) || !Number.isSafeInteger(old[1])) return 'unknown';
-  return BigInt(old[0]) === BigInt(dev) &&
-    BigInt(old[1]) === BigInt(ino) &&
-    old[2] === legacyMs &&
-    old[3] === symlink
-    ? 'same'
-    : 'different';
+  if (old[1] !== Number(ino) || old[2] !== legacyMs || old[3] !== symlink)
+    return { state: 'different', live: current };
+  if (old[0] !== Number(dev)) {
+    if (
+      !allowRebootDevDrift ||
+      process.platform === 'win32' ||
+      !Number.isSafeInteger(old[0]) ||
+      !Number.isSafeInteger(old[1]) ||
+      old[2] <= 0
+    ) {
+      return { state: 'different', live: current };
+    }
+    return { state: BigInt(old[1]) === BigInt(ino) ? 'same' : 'different', live: current };
+  }
+  if (!Number.isSafeInteger(old[0]) || !Number.isSafeInteger(old[1])) {
+    return { state: 'unknown', live: current };
+  }
+  return {
+    state: BigInt(old[0]) === BigInt(dev) &&
+      BigInt(old[1]) === BigInt(ino) &&
+      old[2] === legacyMs &&
+      old[3] === symlink
+      ? 'same'
+      : 'different',
+    live: current,
+  };
+}
+
+export function compareFileIdentity(
+  file: string,
+  expected: string,
+  follow = false,
+  options?: { readonly allowRebootDevDrift?: boolean },
+): 'same' | 'different' | 'missing' | 'unknown' {
+  return inspectFileIdentity(file, expected, follow, options).state;
 }
 
 function journalDir(): string {

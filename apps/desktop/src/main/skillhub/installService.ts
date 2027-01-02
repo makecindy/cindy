@@ -18,6 +18,7 @@ import {
 import {
   fileIdentity,
   compareFileIdentity,
+  inspectFileIdentity,
   writeUninstallCleanup,
   readUninstallCleanup,
   listUninstallCleanups,
@@ -1241,7 +1242,10 @@ async function uninstallLocked(
       cloudUserId,
     };
     if (!allowed()) throw new Error('Skill mutation context changed');
-    lease.retainUntilComplete(cleanup.token, () => writeUninstallCleanup(cleanup));
+    lease.retainUntilComplete(cleanup.token, () => {
+      writeUninstallCleanup(cleanup);
+      if (!nativeTrash) sameRunUninstallTokens.add(cleanup.token);
+    });
   } catch (error) {
     return {
       success: false,
@@ -1305,18 +1309,26 @@ export function listPendingUninstallCleanups(ports: Pick<SkillUninstallPorts, 'g
     .map((record) => ({ token: record.token, name: record.skillName }));
 }
 
-function compareUninstallEntryIdentity(
+export interface PinnedUninstallIdentities {
+  readonly operation?: string;
+  readonly source?: string;
+}
+
+const sameRunUninstallTokens = new Set<string>();
+
+function inspectUninstallEntryIdentity(
   file: string,
   identity: string,
   savedLink?: UninstallCleanup['links'][number],
+  allowRebootDevDrift = false,
 ) {
-  const state = compareFileIdentity(file, identity);
+  const result = inspectFileIdentity(file, identity, false, { allowRebootDevDrift });
   if (
-    (state === 'same' || state === 'unknown') &&
+    (result.state === 'same' || result.state === 'unknown') &&
     savedLink &&
     fs.readlinkSync(file) !== savedLink.value
-  ) return 'different';
-  return state;
+  ) return { state: 'different' as const, live: result.live };
+  return result;
 }
 
 async function finishUninstallCleanup(
@@ -1325,23 +1337,54 @@ async function finishUninstallCleanup(
   lease: SkillMutationRelease,
   canMutate: () => boolean,
   guarded = Boolean(cleanup.nativeTrash),
+  allowRebootDevDrift = false,
+  initialPinned?: PinnedUninstallIdentities,
 ): Promise<boolean> {
   if (!canMutate()) return false;
   try {
     if (cleanup.phase !== 'completed') {
       lease.retainUntilComplete(cleanup.token);
+      const pinnedLive = new Map<string, string>();
+      const operationPinKey = `entry:${cleanup.operationPath}`;
+      const sourcePinKey = `source:${cleanup.resolved}`;
+      if (initialPinned?.operation) {
+        pinnedLive.set(operationPinKey, initialPinned.operation);
+        if (!cleanup.linkOnly && cleanup.operationPath === cleanup.resolved) {
+          pinnedLive.set(sourcePinKey, initialPinned.operation);
+        }
+      }
+      if (initialPinned?.source) {
+        pinnedLive.set(sourcePinKey, initialPinned.source);
+      }
+      const comparePinnedEntry = (
+        file: string,
+        identity: string,
+        follow = false,
+        savedLink?: UninstallCleanup['links'][number],
+        pinKey = follow ? sourcePinKey : `entry:${file}`,
+      ) => {
+        const result = follow
+          ? inspectFileIdentity(file, identity, true, { allowRebootDevDrift })
+          : inspectUninstallEntryIdentity(file, identity, savedLink, allowRebootDevDrift);
+        if (result.state !== 'same') return result.state;
+        if (result.live === null) return 'missing';
+        const pinned = pinnedLive.get(pinKey);
+        if (pinned !== undefined && pinned !== result.live) return 'unknown';
+        if (allowRebootDevDrift) pinnedLive.set(pinKey, result.live);
+        return 'same';
+      };
       const operationLink = cleanup.links.find((link) => link.path === cleanup.operationPath);
-      const compareOperation = () => compareUninstallEntryIdentity(
-        cleanup.operationPath, cleanup.operationIdentity, operationLink,
+      const compareOperation = () => comparePinnedEntry(
+        cleanup.operationPath, cleanup.operationIdentity, false, operationLink, operationPinKey,
       );
       const operationState = cleanup.cancelledBeforeTrash
         ? null
         : compareOperation();
       if (!cleanup.cancelledBeforeTrash && (
         operationState === 'unknown' ||
-        compareFileIdentity(cleanup.resolved, cleanup.sourceIdentity, true) === 'unknown' ||
+        comparePinnedEntry(cleanup.resolved, cleanup.sourceIdentity, true, undefined, sourcePinKey) === 'unknown' ||
         cleanup.links.some((link) =>
-          compareUninstallEntryIdentity(link.path, link.identity, link) === 'unknown')
+          comparePinnedEntry(link.path, link.identity, false, link) === 'unknown')
       ))
         return false;
       if (cleanup.nativeTrash && operationState === 'different') return false;
@@ -1364,10 +1407,10 @@ async function finishUninstallCleanup(
         }
         for (const link of cleanup.links) {
           if (!canMutate()) return false;
-          const linkIdentity = compareUninstallEntryIdentity(link.path, link.identity, link);
+          const linkIdentity = comparePinnedEntry(link.path, link.identity, false, link);
           if (linkIdentity === 'unknown') return false;
           if (linkIdentity !== 'same') continue;
-          const currentTarget = compareFileIdentity(link.path, cleanup.sourceIdentity, true);
+          const currentTarget = comparePinnedEntry(link.path, cleanup.sourceIdentity, true, undefined, sourcePinKey);
           if (currentTarget === 'unknown') return false;
           const currentOperation = cleanup.linkOnly && currentTarget === 'same'
             ? compareOperation()
@@ -1404,6 +1447,7 @@ async function finishUninstallCleanup(
     if (!canMutate()) return false;
     lease.complete(cleanup.token);
     deleteUninstallCleanup(cleanup.token);
+    sameRunUninstallTokens.delete(cleanup.token);
     return true;
   } catch (error) {
     log.warn('[skillInstall] uninstall cleanup remains pending:', error);
@@ -1418,9 +1462,14 @@ export async function retryUninstallCleanup(
   native = false,
   guarded = native,
   abandonLegacyLink = false,
+  allowRebootDevDrift = false,
+  pinned?: PinnedUninstallIdentities,
 ): Promise<boolean> {
   const cleanup = readUninstallCleanup(token, false);
-  if (!cleanup) return true;
+  if (!cleanup) {
+    sameRunUninstallTokens.delete(token);
+    return true;
+  }
   if (Boolean(cleanup.nativeTrash) !== native) return false;
   const allowed = () => cleanup.ownerId === ports.getCurrentDataOwnerId() && canMutate();
   if (!allowed()) return false;
@@ -1437,13 +1486,25 @@ export async function retryUninstallCleanup(
     } });
     if (!lease) return false;
     const current = readUninstallCleanup(token, false);
-    if (!current) return true;
+    if (!current) {
+      sameRunUninstallTokens.delete(token);
+      return true;
+    }
     if (current.ownerId !== cleanup.ownerId || Boolean(current.nativeTrash) !== native) return false;
+    const effectiveAllowDrift = allowRebootDevDrift && !sameRunUninstallTokens.has(token);
     if (abandonLegacyLink && !current.nativeTrash && current.linkOnly && current.phase === 'prepared') {
       if (!allowed()) return false;
-      return await finishUninstallCleanup(ports, { ...current, version: 2, cancelledBeforeTrash: true }, lease, allowed, guarded);
+      return await finishUninstallCleanup(
+        ports,
+        { ...current, version: 2, cancelledBeforeTrash: true },
+        lease,
+        allowed,
+        guarded,
+        effectiveAllowDrift,
+        pinned,
+      );
     }
-    return await finishUninstallCleanup(ports, current, lease, allowed, guarded);
+    return await finishUninstallCleanup(ports, current, lease, allowed, guarded, effectiveAllowDrift, pinned);
   } finally {
     await lease?.();
     for (const release of releases) release();
