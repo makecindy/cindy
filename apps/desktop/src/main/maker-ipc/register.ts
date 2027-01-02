@@ -106,6 +106,7 @@ import { ghostToolDeclaresHandoff } from '../../shared/ghost.js';
 import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { createPluginPageColdRestorer } from './pluginPageColdRestore.js';
+import { pluginPageToolNeedsLiveSession, resolvePluginPageSessionContext } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { archiveQuietScheduledTarget, archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
@@ -26318,12 +26319,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertOwner,
       assertCurrent: () => grant.assertCurrent(),
     });
-    const session = await withSendToSessionLock(pageSessionId, () => restoreColdSession(pageSessionId));
-    await grant.assertCurrent();
-    signal.throwIfAborted();
-    if (session.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
-    const deps = getCindyGhostsMcpDeps({ sessionId: session.id, sessionInstanceId: session.instanceId,
-      agentKind: session.agentKind, workingDir: session.workDir }, {
+    const pageContext = await resolvePluginPageSessionContext(pageSessionId, {
+      needsLiveSession: pluginPageToolNeedsLiveSession(getGhostManager().findInstalledInstance(grant.instance)?.manifest),
+      getSession: (id) => maker.getSession(id),
+      readColdSession: (id) => getSessionRowSnapshotStrict(id),
+      restoreSession: (id) => withSendToSessionLock(id, () => restoreColdSession(id)),
+      assertCurrent: async () => {
+        await grant.assertCurrent();
+        assertOwner();
+      },
+    });
+    const deps = getCindyGhostsMcpDeps(pageContext, {
       getLiveSessionGrantState: (id, instanceId) => {
         const snapshot = resolveGhostFsSessionSnapshot((taskId) => maker.getSession(taskId), id, instanceId);
         if (!snapshot) return null;

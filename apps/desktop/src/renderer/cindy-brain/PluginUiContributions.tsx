@@ -556,18 +556,20 @@ function InlineComposerActionButton({ entry, active, disabled, title, controlTit
   const { position, icon } = entry.contribution;
   const header = position === 'composer.header';
   const iconOnly = header && Boolean(icon);
+  const textHeader = header && !iconOnly;
   const running = scope.running?.key === key || scope.queued.includes(key);
   const Icon = icon === 'sparkles' ? Sparkles : MAIN_VIEW_ICONS[icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
   const label = header ? <ComposerHeaderLabel title={title} icon={icon} />
     : <Icon size={16} />;
-  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'}
+  const button = <Button variant="secondary" tone={textHeader ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'}
     compact={header} type="button" disabled={unavailable}
+    loading={running && textHeader} allowWhileLoading
     className={header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : 'w-7 shrink-0 px-0'}
     aria-label={!header || iconOnly ? title : undefined}
     aria-busy={running}
     onMouseDown={event => { if (event.button === 0 && scope.editor.isFocused) event.preventDefault(); }}
     onClick={event => scope.open(entry, key, title, event.currentTarget)}>
-    {running && (!header || iconOnly) ? <Spinner size={header ? 14 : 16} /> : label}
+    {running && !textHeader ? <Spinner size={header ? 14 : 16} /> : label}
   </Button>;
   return <Tip text={header ? controlTitle : title} contentClassName={header ? HEADER_TOOLTIP_CLASS : undefined}>{button}</Tip>;
 }
@@ -722,8 +724,9 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
-  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton}
-    disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
+  const textHeader = header && !iconOnly;
+  const button = <Button variant="secondary" tone={textHeader ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton}
+    disabled={pending || state?.disabled} loading={pending && textHeader} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
     className={buttonClass} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;
 }

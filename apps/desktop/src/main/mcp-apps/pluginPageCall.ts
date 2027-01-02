@@ -21,6 +21,78 @@ export interface PluginPageCall {
   assertCurrent(): Promise<void>;
 }
 
+export interface PluginPageSessionContext {
+  sessionId: string;
+  sessionInstanceId?: string;
+  agentKind: string;
+  workingDir: string;
+}
+
+export interface PluginPageColdSessionRow {
+  status?: string | null;
+  agentKind?: string | null;
+  workingDir?: string | null;
+  remoteHostId?: string | null;
+}
+
+export interface PluginPageLiveSession {
+  id: string;
+  instanceId?: string;
+  agentKind: string;
+  workDir: string;
+  remoteHostId?: string | null;
+}
+
+export function pluginPageToolNeedsLiveSession(
+  manifest: { fs?: boolean; workspace?: boolean } | null | undefined,
+): boolean {
+  if (!manifest) return true;
+  return manifest.fs === true || manifest.workspace === true;
+}
+
+function toLivePluginPageSessionContext(
+  sessionId: string,
+  session: PluginPageLiveSession,
+): PluginPageSessionContext {
+  if (session.id !== sessionId || session.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+  return {
+    sessionId: session.id,
+    ...(session.instanceId ? { sessionInstanceId: session.instanceId } : {}),
+    agentKind: session.agentKind,
+    workingDir: session.workDir,
+  };
+}
+
+export async function resolvePluginPageSessionContext<Session extends PluginPageLiveSession>(
+  sessionId: string,
+  deps: {
+    needsLiveSession: boolean;
+    getSession(id: string): Session | undefined;
+    readColdSession(id: string): Promise<PluginPageColdSessionRow | null | undefined>;
+    restoreSession(id: string): Promise<Session>;
+    assertCurrent(): Promise<void>;
+  },
+): Promise<PluginPageSessionContext> {
+  await deps.assertCurrent();
+  const live = deps.getSession(sessionId);
+  if (live) return toLivePluginPageSessionContext(sessionId, live);
+  if (deps.needsLiveSession) {
+    const restored = await deps.restoreSession(sessionId);
+    await deps.assertCurrent();
+    return toLivePluginPageSessionContext(sessionId, restored);
+  }
+  const row = await deps.readColdSession(sessionId);
+  await deps.assertCurrent();
+  const warmed = deps.getSession(sessionId);
+  if (warmed) return toLivePluginPageSessionContext(sessionId, warmed);
+  if (!row || row.status === 'deleted' || row.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+  return {
+    sessionId,
+    agentKind: row.agentKind ?? '',
+    workingDir: row.workingDir ?? '',
+  };
+}
+
 export async function restorePluginPageSession<Session extends { id: string }, Meta, Options>(
   sessionId: string,
   deps: {

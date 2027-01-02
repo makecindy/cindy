@@ -45,7 +45,9 @@ import { createAppServerProxyFactory } from '../../../desktop/src/main/mcp-apps/
 import type { CustomMcpConfig, CustomMcpInitializeIssue } from '../../../desktop/src/shared/customMcp.js';
 import { createHostCustomMcpOAuth } from './custom-mcp-oauth.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
+import { pluginPageToolNeedsLiveSession, resolvePluginPageSessionContext } from '../../../desktop/src/main/mcp-apps/pluginPageCall.js';
 import { getBotAuthorizationService } from '../../../desktop/src/main/maker-ipc/botAuthorizationService.js';
 import { isBotAuthorizationSession } from '../../../desktop/src/main/maker-ipc/botAuthorizationIdentity.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
@@ -430,12 +432,15 @@ export function createHostPluginGateway(options: GatewayOptions) {
     };
     await assertCurrent();
     const page = grant.sessionId !== null && (grant.pluginSession === true || Boolean(grant.deviceId));
-    const session = grant.sessionId === null || page ? undefined : await options.restoreSession(grant.sessionId, assertCurrent);
-    await assertCurrent();
-    if (session?.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
-    const context = session ? { sessionId: session.id, sessionInstanceId: session.instanceId,
-      agentKind: session.agentKind, workingDir: session.workDir }
-      : page ? { sessionId: grant.sessionId!, ...(grant.deviceId ? { deviceId: grant.deviceId } : {}), agentKind: '', workingDir: '' } : undefined;
+    const context = grant.sessionId === null ? undefined
+      : page ? { sessionId: grant.sessionId, ...(grant.deviceId ? { deviceId: grant.deviceId } : {}), agentKind: '', workingDir: '' }
+      : await resolvePluginPageSessionContext(grant.sessionId, {
+        needsLiveSession: pluginPageToolNeedsLiveSession(runtime.getGhost(grant.instance)?.manifest),
+        getSession: id => options.getSession?.(id),
+        readColdSession: id => getSessionRowSnapshotStrict(id),
+        restoreSession: id => options.restoreSession(id, assertCurrent),
+        assertCurrent,
+      });
     const deps = gateway.getCindyGhostsMcpDeps(context, grant.deviceId ? {} : hostDeps, grant);
     const result = await deps.callGhostTool({ ghostId: grant.instance, tool: grant.tool, args, signal });
     await assertCurrent(!result.ok && result.errorCode === 'PLUGIN_DELIVERY_UNKNOWN');

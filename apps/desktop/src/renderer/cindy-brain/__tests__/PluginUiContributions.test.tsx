@@ -951,6 +951,67 @@ it('exposes header controls through the existing actions and removes the empty h
   }
 });
 
+it('shows a loading spinner on text-only composer.header inline and tool buttons while running', async () => {
+  setDataOwnerGeneration('owner', 1);
+  const sessionId = 'header-busy';
+  const editor = new Editor({ extensions: [Document, Paragraph, Text] });
+  const release = registerPluginUiDraftEditor(sessionId, editor, () => false);
+  let resolveTool!: () => void;
+  invoke.mockImplementation((_sessionId: string | null, input: { op: string }) => {
+    if (input.op === 'plugin-action') {
+      return new Promise<void>(resolve => { resolveTool = resolve; });
+    }
+    return Promise.resolve({ ok: true });
+  });
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' }, manifest: {
+    schemaVersion: 3, id: 'handoff', name: 'Handoff', kind: 'chip', entry: 'main.js', version: '1',
+    tools: [{ name: 'refresh', description: 'Refresh' }],
+    mcpApps: {
+      ui: { resources: [{ uri: 'ui://action', file: 'action.html' }], tools: { refresh: { visibility: ['app'] } } },
+      host: {
+        views: [{ id: 'action', title: 'Action', resourceUri: 'ui://action', scope: 'task' }],
+        contributions: [
+          { id: 'inline-text', title: 'Transfer', position: 'composer.header', view: 'action', composerAction: 'inline', visible: true },
+          { id: 'tool-text', title: 'Refresh', position: 'composer.header', tool: 'refresh', visible: true },
+        ],
+      },
+    },
+  } }];
+  const view = render(<PluginUiProvider><PluginUiComposerActionScope sessionId={sessionId} editor={editor} disabled={false}>
+    <div data-chat-input-root><PluginUiSlot position="composer.header" sessionId={sessionId} /><PluginUiComposerActionStatus /></div>
+  </PluginUiComposerActionScope></PluginUiProvider>);
+  try {
+    const inlineButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Transfer' });
+    expect(inlineButton.querySelector('.animate-spinner')).toBeNull();
+    expect(inlineButton.getAttribute('aria-busy')).toBe('false');
+    fireEvent.click(inlineButton);
+    await waitFor(() => expect(page.bindings).toHaveLength(1));
+    expect(inlineButton.getAttribute('aria-busy')).toBe('true');
+    expect(inlineButton.disabled).toBe(false);
+    expect(inlineButton.getAttribute('data-press-feedback')).toBe('none');
+    expect(inlineButton.querySelector('.animate-spinner')).not.toBeNull();
+    const binding = { ...page.bindings[0], instanceId: 'handoff', openId: 'opening' };
+    startPluginUiComposerAction(sessionId, binding);
+    await act(async () => finishPluginUiComposerAction(sessionId, binding, { status: 'success' }));
+    expect(inlineButton.getAttribute('aria-busy')).toBe('false');
+    expect(inlineButton.querySelector('.animate-spinner')).toBeNull();
+
+    const toolButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh' });
+    expect(toolButton.querySelector('.animate-spinner')).toBeNull();
+    fireEvent.click(toolButton);
+    await waitFor(() => expect(toolButton.querySelector('.animate-spinner')).not.toBeNull());
+    expect(toolButton.getAttribute('aria-busy')).toBe('true');
+    expect(toolButton.disabled).toBe(true);
+    await act(async () => { resolveTool(); });
+    await waitFor(() => expect(toolButton.querySelector('.animate-spinner')).toBeNull());
+    expect(toolButton.disabled).toBe(false);
+  } finally {
+    view.unmount();
+    release();
+    editor.destroy();
+  }
+});
+
 const sidebarGhost = { enabled: true, dir: '/fixture',
   approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
     kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {

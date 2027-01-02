@@ -1,4 +1,5 @@
 import { createNodeMcpAppInvoker } from '../../desktop/src/main/mcp-apps/operations.ts';
+import { pluginPageToolNeedsLiveSession, resolvePluginPageSessionContext } from '../../desktop/src/main/mcp-apps/pluginPageCall.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -313,9 +314,13 @@ test('page tools accept a null task without changing task-bound context', async 
   const contexts = [], restored = [], grantDeps = [];
   const pages = { input: null, bound: [], opened: [] };
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
+  let coldRow = { status: 'active', agentKind: 'acp', workingDir: '/cold-workspace', remoteHostId: null };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
     createNodeMcpAppInvoker,
+    pluginPageToolNeedsLiveSession,
+    resolvePluginPageSessionContext,
+    getSessionRowSnapshotStrict: async () => coldRow,
     readDeviceLinkModelSelectionOrigin: () => 'owner',
     createHostPluginPageViews: input => {
       pages.input = input;
@@ -467,6 +472,55 @@ test('page tools accept a null task without changing task-bound context', async 
     assert.equal(await granted.contributionAccountAllowed(false), false);
     assert.deepEqual(checks, [[session.id, session.instanceId]]);
     assert.equal(hostDeps.getLiveSessionGrantState(session.id, 'other-instance'), null);
+  });
+
+  await t.test('cold task page tools skip session restore unless the plugin declares fs or workspace', async () => {
+    const localRestored = [];
+    const localContexts = [];
+    const manifests = new Map([
+      ['handoff', { manifest: { id: 'handoff', agent: { createTask: true } } }],
+      ['fs-plugin', { manifest: { id: 'fs-plugin', fs: true } }],
+      ['ws-plugin', { manifest: { id: 'ws-plugin', workspace: true } }],
+    ]);
+    let runner;
+    const localBoundaries = {
+      ...boundaries,
+      createPluginAppRegistry: () => ({ setPluginPageToolRunner(fn) { runner = fn; } }),
+      createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context) {
+        localContexts.push(context);
+        return { callGhostTool: async () => ({ ok: true, result: { content: [{ type: 'text', text: 'ok' }] } }) };
+      } }),
+    };
+    const localModule = { exports: {} };
+    new Function('require', 'module', 'exports', built.outputFiles[0].text)(
+      name => name.startsWith('node:') ? localRequire(name) : localBoundaries, localModule, localModule.exports);
+    localModule.exports.createHostPluginGateway({
+      runtime: {
+        current: () => true,
+        assertCurrent() {},
+        assertPluginAvailable() {},
+        authorization: { i18n: {} },
+        root: () => '/unused',
+        getGhost: id => manifests.get(id) ?? null,
+        bindPluginPageViews: () => () => {},
+      },
+      profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
+      getSession: () => undefined,
+      restoreSession: async id => { localRestored.push(id); return session; },
+    });
+    coldRow = { status: 'active', agentKind: 'acp', workingDir: '/cold-workspace', remoteHostId: null };
+    await runner({ sessionId: session.id, instance: 'handoff', tool: 'run', assertCurrent: async () => {} },
+      {}, new AbortController().signal);
+    assert.deepEqual(localRestored, []);
+    assert.deepEqual(localContexts.at(-1), { sessionId: session.id, agentKind: 'acp', workingDir: '/cold-workspace' });
+
+    await runner({ sessionId: session.id, instance: 'fs-plugin', tool: 'run', assertCurrent: async () => {} },
+      {}, new AbortController().signal);
+    await runner({ sessionId: session.id, instance: 'ws-plugin', tool: 'run', assertCurrent: async () => {} },
+      {}, new AbortController().signal);
+    assert.deepEqual(localRestored, [session.id, session.id]);
+    assert.deepEqual(localContexts.at(-1), { sessionId: session.id, sessionInstanceId: session.instanceId,
+      agentKind: session.agentKind, workingDir: session.workDir });
   });
 });
 
