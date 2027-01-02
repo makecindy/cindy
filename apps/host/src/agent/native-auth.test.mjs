@@ -217,3 +217,54 @@ test('host Claude proxy auth peekState enforces owner fence and getState forces 
     authenticated: false, errorReason: 'owner_changed',
   });
 });
+
+test('host direct Claude auth peekState uses SWR without force, honors profile hold and owner fence, while getState forces negative-cache refresh', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-native-auth-direct-peek-'));
+  t.after(() => { resetClaudeCliLoginStatusForTest(); configureHostOwner({ userDataDir: profile, ownerId: null }); fs.rmSync(profile, { recursive: true, force: true }); });
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-direct-one' });
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  const calls = [];
+  let held = false;
+  const cli = {
+    readClaudeCliLoginStatus: async (opts) => {
+      calls.push(opts);
+      if (opts?.force) {
+        publishClaudeCliLoginStatus({ loggedIn: true });
+        return { loggedIn: true };
+      }
+      return { loggedIn: false };
+    },
+    claudeCliNetworkEnv: async () => ({}),
+  };
+  const auth = createClaudeGatewayAuth(null, undefined, cli, null, undefined, () => held);
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  assert.deepEqual(await auth.peekState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false, errorReason: 'not_connected',
+  });
+  assert.deepEqual(await auth.peekState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false, errorReason: 'not_connected',
+  });
+  assert.deepEqual(calls, [
+    { maxAgeMs: 30_000, staleWhileRevalidate: true },
+    { maxAgeMs: 30_000, staleWhileRevalidate: true },
+  ]);
+
+  held = true;
+  resetClaudeCliLoginStatusForTest();
+  assert.deepEqual(await auth.peekState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false, errorReason: 'HOST_PROFILE_IN_USE_BY_DESKTOP',
+  });
+  assert.equal(calls.length, 2);
+
+  held = false;
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: true, authSource: 'oauth', identity: 'Claude subscription',
+  });
+  assert.deepEqual(calls[2], { maxAgeMs: 0, force: true });
+
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-direct-two' });
+  assert.deepEqual(await auth.peekState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false, errorReason: 'owner_changed',
+  });
+});
