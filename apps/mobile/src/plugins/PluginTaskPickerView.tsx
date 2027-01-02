@@ -6,6 +6,7 @@ import {
   Pressable,
   StyleSheet,
   View,
+  FlatList,
   useWindowDimensions,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -42,6 +43,8 @@ export interface PluginTaskPickerViewProps {
   onSelect(sessionId: string): void;
 }
 
+const TASK_VIRTUALIZATION_THRESHOLD = 80;
+
 export function PluginTaskPickerView({
   visible,
   query,
@@ -70,8 +73,23 @@ export function PluginTaskPickerView({
   useEffect(() => {
     if (visible) setSnap("half");
   }, [visible]);
-  const matches = rows.filter((row) =>
-    row.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+  const matches = useMemo(() => {
+    if (!query) return rows;
+    const search = query.toLocaleLowerCase();
+    return rows.filter((row) => row.title.toLocaleLowerCase().includes(search));
+  }, [query, rows]);
+  const virtualize = !loading && !error && matches.length > TASK_VIRTUALIZATION_THRESHOLD;
+  const renderTask = (row: RemoteSession) => (
+    <Pressable key={row.id} style={styles.row} onPress={() => onSelect(row.id)}>
+      <Text numberOfLines={1} style={styles.title}>
+        {row.title}
+      </Text>
+      {row.preview ? (
+        <Text numberOfLines={2} style={styles.note}>
+          {row.preview}
+        </Text>
+      ) : null}
+    </Pressable>
   );
   return (
     <SheetModal
@@ -88,6 +106,18 @@ export function PluginTaskPickerView({
         snap={snap}
         onSnapChange={setSnap}
         bottomInset={insets.bottom}
+        renderScrollContent={virtualize ? (scrollProps) => (
+          <FlatList
+            {...scrollProps}
+            key={query}
+            data={matches}
+            keyExtractor={(row) => row.id}
+            initialNumToRender={16}
+            windowSize={5}
+            removeClippedSubviews={false}
+            renderItem={({ item }) => renderTask(item)}
+          />
+        ) : undefined}
         pinnedTop={
           <TextInput
             value={query}
@@ -103,24 +133,7 @@ export function PluginTaskPickerView({
           <ActivityIndicator color={colors.textSecondary} />
         ) : error ? (
           <ErrorNotice message={t('plugins.loadFailed')} actions={<MainWindowActionButton action={{ label: t('plugins.retry'), onPress: onRetry }} />} />
-        ) : (
-          matches.map((row) => (
-            <Pressable
-              key={row.id}
-              style={styles.row}
-              onPress={() => onSelect(row.id)}
-            >
-              <Text numberOfLines={1} style={styles.title}>
-                {row.title}
-              </Text>
-              {row.preview ? (
-                <Text numberOfLines={2} style={styles.note}>
-                  {row.preview}
-                </Text>
-              ) : null}
-            </Pressable>
-          ))
-        )}
+        ) : virtualize ? null : matches.map(renderTask)}
         {!loading && !error && !matches.length ? (
           <Text style={styles.note}>
             {t(rows.length ? "plugins.noMatchingTasks" : "plugins.noTasks")}
