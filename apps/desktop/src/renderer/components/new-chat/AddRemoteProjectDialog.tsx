@@ -229,19 +229,22 @@ export function AddRemoteProjectDialog({
     () => resolveRemotePathSyntax(selectedTarget),
     [selectedTarget],
   );
+  const pathSyntaxRef = useRef<RemotePathSyntax>(pathSyntax);
+  pathSyntaxRef.current = pathSyntax;
   const choosingRoot = !!adapter?.selectProject && !authorizedRoot;
-  const currentBrowseRef = useRef({ open, adapter, pathSyntax });
-  currentBrowseRef.current = { open, adapter, pathSyntax };
+  const currentBrowseRef = useRef({ open, adapter });
+  currentBrowseRef.current = { open, adapter };
+  const selectedTargetKey = selectedTarget?.key ?? null;
   useEffect(() => {
-    currentBrowseRef.current = { open, adapter, pathSyntax };
+    currentBrowseRef.current = { open, adapter };
     requestSeqRef.current += 1;
     clearAutocomplete({ clearCache: true });
     return () => {
-      currentBrowseRef.current = { open: false, adapter: null, pathSyntax: 'auto' };
+      currentBrowseRef.current = { open: false, adapter: null };
       requestSeqRef.current += 1;
       clearAutocomplete({ clearCache: true });
     };
-  }, [open, adapter, pathSyntax, clearAutocomplete]);
+  }, [open, adapter, selectedTargetKey, clearAutocomplete]);
 
   useEffect(() => {
     if (!suggestionsOpen || activeSuggestionIndex < 0) return;
@@ -319,7 +322,7 @@ export function AddRemoteProjectDialog({
         setActiveSuggestionIndex(-1);
         return;
       }
-      const query = parseRemotePathQuery(rawInput, currentBrowseRef.current.pathSyntax);
+      const query = parseRemotePathQuery(rawInput, pathSyntaxRef.current);
       if (!query) {
         setSuggestions([]);
         setSuggestionsOpen(false);
@@ -433,7 +436,7 @@ export function AddRemoteProjectDialog({
 
   const applySuggestion = useCallback(
     (entry: BrowseEntry) => {
-      const nextPath = formatFilledAutocompletePath(entry, currentBrowseRef.current.pathSyntax);
+      const nextPath = formatFilledAutocompletePath(entry, pathSyntaxRef.current);
       setPath({ value: nextPath, typed: true });
       setActiveSuggestionIndex(-1);
       pathInputRef.current?.focus();
