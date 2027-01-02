@@ -9552,6 +9552,7 @@ export class AgentInputCoordinator {
       fallbackToTurn: false,
       expectedTurnSession,
       expectedTurnGeneration,
+      controlInput: { fromQueue: true },
     }).catch((error: unknown) => {
       log.warn('background-wait steer failed', {
         sessionId,
