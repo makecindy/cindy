@@ -51,18 +51,26 @@ export class McpAppRemoteFiles {
     else this.activeReads -= 1;
   }
 
-  private async readBlock(token: string, offset: number, isCancelled?: () => boolean): Promise<unknown> {
+  private async readBlock<T>(
+    token: string,
+    offset: number,
+    options?: { isCancelled?: () => boolean; parse?: (raw: unknown) => T; onFail?: () => void },
+  ): Promise<T> {
     if (this.activeReads >= MCP_APP_REMOTE_FILE_CONCURRENCY || this.readQueue.length > 0) {
       await new Promise<void>((resolve) => this.readQueue.push(resolve));
     } else {
       this.activeReads += 1;
     }
-    if (isCancelled?.()) {
+    if (options?.isCancelled?.()) {
       this.releaseSlot();
       throw new Error('MCP_APP_CANCELLED');
     }
     try {
-      return await this.read(token, offset);
+      const raw = await this.read(token, offset);
+      return options?.parse ? options.parse(raw) : (raw as T);
+    } catch (error) {
+      options?.onFail?.();
+      throw error;
     } finally {
       this.releaseSlot();
     }
@@ -111,14 +119,18 @@ export class McpAppRemoteFiles {
         while (!failed && nextIdx < offsets.length) {
           const idx = nextIdx++;
           const offset = offsets[idx];
-          try {
-            const block = this.validateHeader(await this.readBlock(token, offset, () => failed), offset, size);
-            this.assertBlockLength(block.data, offset, size);
-            chunks[idx + 2] = block.data;
-          } catch (error) {
-            failed = true;
-            throw error;
-          }
+          const block = await this.readBlock(token, offset, {
+            isCancelled: () => failed,
+            parse: (raw) => {
+              const parsed = this.validateHeader(raw, offset, size);
+              this.assertBlockLength(parsed.data, offset, size);
+              return parsed;
+            },
+            onFail: () => {
+              failed = true;
+            },
+          });
+          chunks[idx + 2] = block.data;
         }
       });
       const settled = await Promise.allSettled(workers);
