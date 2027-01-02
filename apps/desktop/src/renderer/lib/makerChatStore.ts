@@ -4929,7 +4929,11 @@ function _trimSessionMessages(sessionId: string): void {
       if (allViewsReported) {
         deepReadingProtected = { deepestFloorIdx };
       }
-      if (!allViewsReported || deepestFloorIdx <= WARM_READING_MAX_MESSAGES) {
+      if (
+        !allViewsReported ||
+        deepestFloorIdx <= WARM_READING_MAX_MESSAGES ||
+        !_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })
+      ) {
         if (allViewsReported && deepestFloorIdx > 0) {
           _compactLongTurnToolPayloads(sessionId, deepestFloorIdx, 0);
         }

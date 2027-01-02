@@ -421,6 +421,7 @@ function ensureSubscribed(): void {
   unsubscribePendingOwner = subscribeDataOwnerGeneration(() => {
     pendingSnapshotReads.clear();
     pendingRecoveryFailure = undefined;
+    remoteSpawnDiscoveryFailure = undefined;
     localPending.clear();
     localReportSeq.clear();
     remoteEvictedSpawns.clear();
@@ -467,7 +468,7 @@ function observePendingRecovery(): (() => void) | undefined {
   });
 }
 
-function pendingRecoveryErrorCode(error: unknown): string | null {
+function recoveryErrorCode(error: unknown): string | null {
   const code = extractIpcError(error)?.code;
   if (code === 'CONNECTION_CANCELLED' || code === 'OWNER_CHANGED') return null;
   if (error instanceof Error || error instanceof DOMException) {
@@ -516,7 +517,7 @@ async function recoverGhostCardPending(): Promise<boolean> {
     if (isCurrent()) notePendingRecovery(null);
     return true;
   } catch (error) {
-    const code = isCurrent() ? pendingRecoveryErrorCode(error) : null;
+    const code = isCurrent() ? recoveryErrorCode(error) : null;
     if (code) notePendingRecovery({ phase, code });
     return false;
   } finally {
@@ -674,6 +675,15 @@ const remoteOverflowedSpawnSessions = new Set<string>();
 let remoteEvictedSpawnGlobalOverflow = false;
 const remoteSpawnDiscoveries = new Map<string, symbol>();
 const remoteSpawnsDiscovered = new Map<string, Set<string>>();
+let remoteSpawnDiscoveryFailure: string | undefined;
+
+function noteRemoteSpawnDiscovery(failure: { phase: 'list' | 'validate'; code: string } | null): void {
+  const next = failure ? `${failure.phase}:${failure.code}` : undefined;
+  if (next === remoteSpawnDiscoveryFailure) return;
+  remoteSpawnDiscoveryFailure = next;
+  if (failure) log.warn('remote spawn card discovery failed', failure);
+  else log.info('remote spawn card discovery restored');
+}
 interface RemoteRestoreEntry {
   deviceId: string;
   sessionId: string;
@@ -886,7 +896,10 @@ async function discoverRemoteSpawnCards(deviceId: string, sessionId: string, roo
         items?: Array<{ ref?: { collectionId?: unknown; kind?: unknown; id?: unknown } }>;
         nextCursor?: unknown;
       } | null;
-      if (response?.collectionId !== 'plugin-results' || !Array.isArray(response.items)) return;
+      if (response?.collectionId !== 'plugin-results' || !Array.isArray(response.items)) {
+        noteRemoteSpawnDiscovery({ phase: 'validate', code: 'INVALID_RESPONSE' });
+        return;
+      }
       for (const item of response.items.slice(0, REMOTE_SPAWN_DISCOVERY_PAGE_SIZE)) {
         if (item?.ref?.collectionId !== 'plugin-results' || item.ref.kind !== 'card' || typeof item.ref.id !== 'string') continue;
         let ids: unknown;
@@ -910,6 +923,7 @@ async function discoverRemoteSpawnCards(deviceId: string, sessionId: string, roo
       cursor = nextCursor;
     }
     if (completed && isDataOwnerGenerationCurrent(owner) && remoteViews.has(sessionKey)) {
+      noteRemoteSpawnDiscovery(null);
       let roots = remoteSpawnsDiscovered.get(sessionKey);
       if (!roots) {
         roots = new Set();
@@ -917,7 +931,10 @@ async function discoverRemoteSpawnCards(deviceId: string, sessionId: string, roo
       }
       roots.add(rootCallId);
     }
-  } catch {
+  } catch (error) {
+    const isCurrent = isDataOwnerGenerationCurrent(owner) && remoteViews.has(sessionKey);
+    const code = isCurrent ? recoveryErrorCode(error) : null;
+    if (code) noteRemoteSpawnDiscovery({ phase: 'list', code });
     return;
   } finally {
     if (remoteSpawnDiscoveries.get(discoveryKey) === token) remoteSpawnDiscoveries.delete(discoveryKey);
@@ -1081,6 +1098,7 @@ export function __resetGhostCardStoreForTest(): void {
   remoteEvictedSpawnGlobalOverflow = false;
   remoteSpawnDiscoveries.clear();
   remoteSpawnsDiscovered.clear();
+  remoteSpawnDiscoveryFailure = undefined;
   remotePriorityQueues.clear();
   remoteRestoreQueues.clear();
   remoteRestoreInFlight.clear();

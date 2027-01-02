@@ -1300,4 +1300,98 @@ describe('remote plugin cards', () => {
       vi.useRealTimers();
     }
   });
+
+  it('logs sanitized, throttled diagnostics for failed overflow spawn discovery and ignores cancellations', async () => {
+    const { api, push } = stubApi();
+    const logToMain = vi.fn();
+    (api as unknown as { logToMain: typeof logToMain }).logToMain = logToMain;
+    const secret = 'sensitive-card-body /private/secret';
+    const remote = (text: string) => new Error(`Error invoking remote method 'device-link:invoke': ${text}`);
+
+    const release = retainRemoteCardSession('host', 'diag-task');
+    ensureRemoteCard('host', 'diag-task', 'diag-root');
+    await flush();
+    push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['diag-task', 'diag-root::sp1']) }],
+      },
+    });
+    await flush();
+    release();
+
+    const totalBulkSpawns = MAX_EVICTED_REMOTE_SPAWN_REFS + MAX_REMOTE_CACHE_CARDS + 10;
+    for (let i = 0; i < totalBulkSpawns; i += 1) {
+      ensureRemoteCard('host', `bulk-diag-${i}`, `bulk-diag-root-${i}::sp1`);
+    }
+    await flush();
+    logToMain.mockClear();
+
+    const warnLine = (phase: string, code: string) =>
+      ['warn', 'ghost-card-store', `remote spawn card discovery failed ${JSON.stringify({ phase, code })}`];
+    const restoredLine = ['info', 'ghost-card-store', 'remote spawn card discovery restored'];
+
+    const reopen = retainRemoteCardSession('host', 'diag-task');
+    api.deviceLink.invoke.mockRejectedValueOnce(new DOMException(secret, 'AbortError'));
+    ensureRemoteCard('host', 'diag-task', 'diag-root');
+    await flush();
+    expect(logToMain).not.toHaveBeenCalled();
+
+    for (const ignored of [
+      remote(`AbortError: ${secret}`),
+      remote(`Error: [CONNECTION_CANCELLED] ${secret}`),
+      remote(`Error: [OWNER_CHANGED] ${secret}`),
+    ]) {
+      api.deviceLink.invoke.mockRejectedValueOnce(ignored);
+      refreshRemoteCard('diag-root');
+      await flush();
+    }
+    expect(logToMain).not.toHaveBeenCalled();
+
+    api.deviceLink.invoke.mockRejectedValueOnce(remote(`Error: [DEVICE_LINK_TIMEOUT] ${secret}`));
+    refreshRemoteCard('diag-root');
+    await flush();
+    api.deviceLink.invoke.mockRejectedValueOnce(remote(`Error: [DEVICE_LINK_TIMEOUT] ${secret}`));
+    refreshRemoteCard('diag-root');
+    await flush();
+    expect(logToMain).toHaveBeenCalledTimes(1);
+    expect(logToMain).toHaveBeenLastCalledWith(...warnLine('list', 'DEVICE_LINK_TIMEOUT'));
+
+    api.deviceLink.invoke.mockRejectedValueOnce(new Error(secret));
+    refreshRemoteCard('diag-root');
+    await flush();
+    expect(logToMain).toHaveBeenCalledTimes(2);
+    expect(logToMain).toHaveBeenLastCalledWith(...warnLine('list', 'UNKNOWN'));
+
+    api.deviceLink.invoke.mockResolvedValueOnce({ collectionId: 'wrong', items: null });
+    refreshRemoteCard('diag-root');
+    await flush();
+    expect(logToMain).toHaveBeenCalledTimes(3);
+    expect(logToMain).toHaveBeenLastCalledWith(...warnLine('validate', 'INVALID_RESPONSE'));
+
+    api.deviceLink.invoke.mockResolvedValueOnce({
+      collectionId: 'plugin-results',
+      revision: 'rev-ok',
+      items: [{ ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['diag-task', 'diag-root::sp1']) } }],
+    });
+    refreshRemoteCard('diag-root');
+    await flush();
+    expect(logToMain).toHaveBeenCalledTimes(4);
+    expect(logToMain).toHaveBeenLastCalledWith(...restoredLine);
+    expect(listSpawnCards('diag-root').map((item) => item.callId)).toEqual(['diag-root::sp1']);
+
+    expect(JSON.stringify(logToMain.mock.calls)).not.toContain(secret);
+
+    reopen();
+    const reopenLeave = retainRemoteCardSession('host', 'diag-task');
+    let rejectPending!: (err: Error) => void;
+    api.deviceLink.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPending = reject; }));
+    await flush();
+    reopenLeave();
+    rejectPending(remote(`Error: [DEVICE_LINK_TIMEOUT] ${secret}`));
+    await flush();
+    expect(logToMain).toHaveBeenCalledTimes(4);
+  });
 });

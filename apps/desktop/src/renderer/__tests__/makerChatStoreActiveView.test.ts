@@ -2679,4 +2679,91 @@ describe('makerChatStore active view tracking', () => {
       leave();
     }
   });
+
+  it('preserves deep-reading prefix for disconnected raw-history remote sessions and trims once reconnected', async () => {
+    const deviceId = 'remote-raw-deep-host';
+    const sessionId = sid('remote-raw-deep');
+    const remoteScrollKey = sessionScrollKey(sessionId, deviceId);
+    const total = 2600;
+    const rows = Array.from({ length: total }, (_, i) =>
+      dbMessage(
+        sessionId,
+        `raw-deep-${i}`,
+        `msg-${i}`,
+        new Date(BASE_TIME.getTime() + i * 1000).toISOString(),
+      ),
+    );
+    remoteProjectsStore.setDeviceSessions(deviceId, 'Mac Remote', [{ id: sessionId } as never]);
+    const invoke = vi.fn(async (_dev: string, channel: string) => {
+      if (channel === 'local-db:messages:view') throw new Error('[UNSUPPORTED_CAPABILITY] unavailable');
+      if (channel === 'local-db:messages:list') return rows;
+      if (channel === 'local-db:sessions:get') {
+        return {
+          agentKind: 'cc',
+          remoteHostId: null,
+          sdkSessionId: null,
+          fastMode: false,
+          contextTokens: 0,
+          contextWindow: 0,
+          totalCostUsd: 0,
+        };
+      }
+      if (channel === 'maker:input:get-projection') {
+        return {
+          sessionId,
+          pendingQueue: [],
+          steeringQueueClientIds: [],
+          queuePaused: false,
+          queueExpanded: false,
+          queueInteractionLocks: [],
+          queueEditLocks: [],
+          queueAbortPending: false,
+          error: null,
+          recovery: null,
+          errorRetryText: null,
+        };
+      }
+      return [];
+    });
+    vi.stubGlobal('window', {
+      electronAPI: {
+        deviceLink: { invoke },
+      },
+    });
+
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(16);
+    expect(getRemoteHistoryView(sessionId)).toBeUndefined();
+    expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(total);
+
+    updateRenderWindowFloor(remoteScrollKey, 'client-raw-deep-1400', 'view-remote-deep');
+    saveSessionScroll(remoteScrollKey, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-raw-deep-1400',
+      messageClientId: 'client-raw-deep-1400',
+      offset: 0,
+      isNearBottom: false,
+      windowFloorClientId: 'client-raw-deep-1400',
+    });
+
+    try {
+      remoteProjectsStore.markDeviceDisconnected(deviceId);
+      vi.advanceTimersByTime(31_000);
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(total);
+      expect(makerChatStore.getSnapshot(sessionId).messages[0]?.clientId).toBe('client-raw-deep-0');
+      expect(await makerChatStore.loadOlderMessages(sessionId, false, 1)).toBe(false);
+
+      remoteProjectsStore.setDeviceSessions(deviceId, 'Mac Remote', [{ id: sessionId } as never]);
+      vi.advanceTimersByTime(31_000);
+      const trimmed = makerChatStore.getSnapshot(sessionId).messages;
+      expect(trimmed).toHaveLength(2200);
+      expect(trimmed[0]?.clientId).toBe('client-raw-deep-400');
+      expect(trimmed[1000]?.clientId).toBe('client-raw-deep-1400');
+    } finally {
+      clearRenderWindowFloor(remoteScrollKey, 'view-remote-deep');
+      clearSessionScroll(remoteScrollKey);
+      leave();
+    }
+  });
 });
