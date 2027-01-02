@@ -216,3 +216,24 @@ it.each(['clear', 'slow', 'large'])('prefers the clearer built-in rendition and 
   expect(presets).toEqual(mode === 'clear' ? [clear, clear, clear]
     : mode === 'large' ? [clear, fast, clear, fast, clear, fast] : [clear, fast, fast, clear, fast]);
 });
+
+it('preserves an existing cached compact rendition and version when a later mobile transcode fails', async () => {
+  let encodeCount = 0;
+  const encoder = vi.fn(async (_input: string, output: string, quality: 'mobile' | 'compact') => {
+    encodeCount += 1;
+    if (quality === 'mobile') {
+      throw new Error('mobile encode failed');
+    }
+    const bytes = movie(200_000 + encodeCount * 1024, 15);
+    await writeFile(output, bytes);
+  });
+  const preview = createVideoPreviewCache(encoder);
+  const src = await source();
+  const compactStart = await preview({ mediaStart: 'video', playbackPreview: 'compact' }, src);
+  expect(compactStart?.quality).toBe('compact');
+
+  const mobileFallback = await preview({ mediaStart: 'video', playbackPreview: 'mobile' }, src);
+  expect(mobileFallback).toBe(compactStart);
+  expect(await preview({ playbackRange: {}, playbackPreview: 'compact' }, src)).toBe(compactStart);
+  expect(encoder.mock.calls.map(call => call[2])).toEqual(['compact', 'mobile']);
+});

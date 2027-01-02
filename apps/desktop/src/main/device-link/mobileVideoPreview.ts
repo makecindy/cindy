@@ -126,7 +126,13 @@ async function movieDuration(file: FileHandle, size: number) {
   return 0;
 }
 
-async function transcode(file: FileHandle, size: number, quality: Quality, encoder: Encoder): Promise<{ bytes: Buffer; quality: Quality } | undefined> {
+async function transcode(
+  file: FileHandle,
+  size: number,
+  quality: Quality,
+  encoder: Encoder,
+  allowCompactFallback = true,
+): Promise<{ bytes: Buffer; quality: Quality } | undefined> {
   const duration = await movieDuration(file, size);
   if (!(duration >= 3 && duration <= 150) || size * 8 / duration < (quality === 'compact' ? 650_000 : 1_600_000)) return;
   const startedAt = performance.now();
@@ -169,7 +175,7 @@ async function transcode(file: FileHandle, size: number, quality: Quality, encod
     };
     const primary = await attempt(quality, PRIMARY_ENCODE_TIMEOUT_MS);
     if (primary) return { bytes: primary, quality };
-    if (quality === 'mobile') {
+    if (quality === 'mobile' && allowCompactFallback) {
       const remaining = TOTAL_TRANSCODE_BUDGET_MS - (performance.now() - startedAt);
       if (remaining >= FALLBACK_MIN_BUDGET_MS) {
         const fallback = await attempt('compact', Math.floor(remaining));
@@ -205,17 +211,35 @@ export function createVideoPreviewCache(encoder: Encoder | undefined) {
       cache.delete(idle[0]);
     }
     const prepare = async (): Promise<Preview | undefined> => {
-      const encoded = await transcode(file, size, quality, encoder).catch(() => undefined);
-      if (!encoded) return;
+      const compactKey = JSON.stringify([scope, version, 'compact']);
+      const encoded = await transcode(file, size, quality, encoder, !cache.has(compactKey)).catch(() => undefined);
+      if (!encoded) {
+        if (quality === 'mobile') {
+          const cachedCompact = cache.get(compactKey);
+          if (cachedCompact) {
+            if ((await readFileVersion(file, path, await file.stat(), sourceVersion)).version !== version)
+              throw new Error('FILE_PEER_CHANGED');
+            cachedCompact.usedAt = performance.now();
+            cachedCompact.timer.refresh();
+            return cachedCompact.preview;
+          }
+        }
+        return;
+      }
       if ((await readFileVersion(file, path, await file.stat(), sourceVersion)).version !== version)
         throw new Error('FILE_PEER_CHANGED');
       const actualKey = JSON.stringify([scope, version, encoded.quality]);
+      const existing = cache.get(actualKey);
+      if (existing && encoded.quality !== quality) {
+        existing.usedAt = performance.now();
+        existing.timer.refresh();
+        return existing.preview;
+      }
       const item: Preview = {
         bytes: encoded.bytes,
         quality: encoded.quality,
         version: createHash('sha256').update(actualKey).update(encoded.bytes).digest('hex'),
       };
-      const existing = cache.get(actualKey);
       if (existing) clearTimeout(existing.timer);
       const timer = setTimeout(() => cache.delete(actualKey), 10 * 60_000).unref();
       cache.set(actualKey, { preview: item, usedAt: performance.now(), timer });
