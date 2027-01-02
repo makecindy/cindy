@@ -85,6 +85,8 @@ import {
   type ChatQuoteSegment,
 } from '@/lib/chatQuotes';
 import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
+import { structuredQueueDocument } from '@/lib/queueComposerEdit';
+import { hasFenceMarkerNearRanges } from '@/lib/composerListDocument';
 import { ChatImageView } from './ChatImageView';
 import { UserImageStrip } from './UserImageStrip';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
@@ -855,12 +857,24 @@ export function UserMessage({
     (count, segment) => count + (segment.kind === 'quote' ? 1 : 0),
     0,
   );
-  const quoteDraftDocument = useMemo(
-    () => forwardedDraftBody !== undefined
-      ? textToTiptapDoc(forwardedDraftBody)
-      : quotesEncoded ? quoteSegmentsToComposerDocument(quoteSegments) : undefined,
-    [forwardedDraftBody, quoteSegments, quotesEncoded],
-  );
+  const quoteDraftDocument = useMemo(() => {
+    if (forwardedDraftBody !== undefined) return textToTiptapDoc(forwardedDraftBody);
+    const trimmedEnd = content.trimEnd();
+    const rawStart = !ghostSplit && ghostBody && trimmedEnd.endsWith(ghostBody) ? trimmedEnd.length - ghostBody.length : ghostBodySourceStart;
+    const draftStart = rawStart !== null && content.startsWith(ghostBody, rawStart) ? rawStart : null;
+    const matchSlice = (r: { start: number; end: number }) => draftStart !== null && ghostBody.slice(r.start, r.end) === content.slice(r.start + draftStart, r.end + draftStart);
+    const draftRefs = projectSentRanges(validAgentReferences, draftStart, ghostBody.length).filter(matchSlice);
+    const draftPasted = projectSentRanges(pastedTextRanges ?? [], draftStart, ghostBody.length).filter(matchSlice);
+    if (draftRefs.length > 0 || draftPasted.length > 0) {
+      const doc = structuredQueueDocument({ chatMessage: { quotesEncoded, agentReferences: draftRefs, pastedTextRanges: draftPasted } }, ghostBody);
+      const hasListMultilinePaste = (node: typeof doc, inList = false): boolean =>
+        Boolean(node && (node.type === 'pastedTextChip' ? inList && /[\r\n]|^(?:\s|[-+*•]|\d+[.)、]|>)/.test(String(node.attrs?.text ?? '')) : node.content?.some((child) => hasListMultilinePaste(child, inList || node.type === 'bulletList' || node.type === 'orderedList' ||
+          (/^[ \t]+(?:[-+*•]|\d+[.)、])/.test(node.content?.[0]?.text ?? '') &&
+            Boolean(node.content?.some((sibling) => sibling.type === 'composerQuote')))))));
+      if (!hasListMultilinePaste(doc) && !hasFenceMarkerNearRanges(ghostBody, draftPasted)) return doc;
+    }
+    return quotesEncoded ? quoteSegmentsToComposerDocument(quoteSegments) : undefined;
+  }, [content, forwardedDraftBody, ghostBody, ghostBodySourceStart, ghostSplit, pastedTextRanges, quoteSegments, quotesEncoded, validAgentReferences]);
   const ghostCmd =
     ghostDirective?.kind === 'command' ? parseGhostCommandToken(bubbleBody) : null;
   const ghostCmdToken = ghostCmd ? bubbleBody.slice(0, 1 + ghostCommandTokenLength(ghostCmd)) : null;

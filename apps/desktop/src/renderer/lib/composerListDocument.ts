@@ -169,6 +169,24 @@ function isFenceClosing(text: string, state: FenceState): boolean {
   return pattern.test(text);
 }
 
+export function hasFenceMarkerNearRanges(text: string, ranges: readonly { start: number; end: number }[]): boolean {
+  if (ranges.length === 0) return false;
+  let lineStart = 0;
+  while (lineStart <= text.length) {
+    const newline = text.indexOf('\n', lineStart);
+    const lineEnd = newline < 0 ? text.length : newline;
+    if (fenceOpening(text.slice(lineStart, lineEnd)) || ranges.some((range) => range.start > lineStart && range.start <= lineEnd && fenceOpening(text.slice(lineStart, range.start)))) {
+      const from = lineStart === 0 ? 0 : text.lastIndexOf('\n', lineStart - 2) + 1;
+      const next = newline < 0 ? -1 : text.indexOf('\n', newline + 1);
+      const to = next < 0 ? text.length : next + 1;
+      if (ranges.some((range) => range.start < to && range.end > from)) return true;
+    }
+    if (newline < 0) break;
+    lineStart = newline + 1;
+  }
+  return false;
+}
+
 export function composerListIndent(prefix: string): string {
   let width = 0;
   for (const character of prefix) width += character === '\t' ? 4 - (width % 4) : 1;
