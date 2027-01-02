@@ -196,7 +196,7 @@ import {
 import { cleanupClaudeSessionJsonlUnparsedToolBlocks } from './jsonl-unparsed-tool-cleanup.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { claudeDoneUsageSnapshot, mapTaskUpdatedStatus, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
+import { claudeDoneUsageSnapshot, claudeStoppedUsageStatus, mapTaskUpdatedStatus, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -3437,7 +3437,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const snapshot = bridgeCompactUsageSnapshot;
       bridgeCompactUsageSnapshot = null;
       if (!snapshot || !autoCompactController) return;
-      autoCompactController.onUsageUpdate(snapshot.contextTokens, snapshot.contextWindow);
+      settleSyntheticRequest(snapshot);
       log.debug('bridge rollback restored auto-compact usage snapshot', {
         reason,
         ratio: Number(snapshot.ratio.toFixed(3)),
@@ -4863,19 +4863,27 @@ export class ClaudeCodeAgent extends BaseAgent {
       bridgeSuppressedDoneData = { ...(data as Record<string, unknown>) };
     }
 
-    function attachUnsettledUsageToSyntheticDone(
+    function settleSyntheticRequest(rollback?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>): UsageSnapshot | undefined {
+      const settled = runtimeState.settleMainRequestContext(usageTracker);
+      const snapshot = rollback ?? settled;
+      if (snapshot) autoCompactController?.onUsageUpdate(snapshot.contextTokens, snapshot.contextWindow);
+      return settled;
+    }
+
+    function settleSyntheticTurn(
       doneData?: Record<string, unknown>,
-    ): Record<string, unknown> | undefined {
+    ): { data: Record<string, unknown>; snapshot: UsageSnapshot } | undefined {
       if (doneData && (doneData.modelUsage !== undefined || doneData.usageSegments !== undefined)) {
-        return doneData;
+        return;
       }
+      settleSyntheticRequest();
       const turnUsageSegments = usageTracker.getTurnUsageSegments();
-      if (turnUsageSegments.length === 0) return doneData;
+      if (turnUsageSegments.length === 0) return;
       const turnTotals = usageTracker.getTurnUsage();
-      usageTracker.endTurn();
+      const snapshot = usageTracker.endTurn();
       runtimeState.activeUsageSegmentByParent.clear();
       runtimeState.usageSegmentIdByRequest.clear();
-      return {
+      const data = {
         ...(doneData ?? {}),
         usage: {
           input_tokens: turnTotals.input,
@@ -4887,6 +4895,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         usageSegments: turnUsageSegments.map(segment => tagClaudeUsageSegment(segment, turnState, undefined, true)),
         usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
       };
+      return { data, snapshot };
     }
 
     function emitTurnBoundary(
@@ -4894,17 +4903,21 @@ export class ClaudeCodeAgent extends BaseAgent {
       doneData?: Record<string, unknown>,
       trackContinuationTerminal = false,
     ): boolean {
-      const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
+      const settlement = settleSyntheticTurn(doneData);
+      const settledDoneData = settlement?.data ?? doneData;
+      const doneEvent: AgentEvent = { type: 'done', data: { ...settledDoneData, reason }, source: 'claude-code' };
+      if (!settledDoneData && (reason === 'stream_end' || reason === 'remote_daemon_closed')) {
+        return eventQueue.push(doneEvent);
+      }
       eventQueue.push({
         type: 'status',
-        data: { status: 'Done', ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId), isRunning: false },
+        data: {
+          status: 'Done',
+          ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId, settlement?.snapshot),
+          isRunning: false,
+        },
         source: 'claude-code',
       });
-      const doneEvent: AgentEvent = {
-        type: 'done',
-        data: { ...(settledDoneData ?? {}), reason },
-        source: 'claude-code',
-      };
       if (trackContinuationTerminal) {
         continuationTerminalBoundaryEvents.add(doneEvent);
         pendingContinuationTerminalBoundaries += 1;
@@ -5582,8 +5595,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           );
         }
         if (e.type === 'status') {
-          const data = e.data as { isRunning?: unknown } | null | undefined;
-          if (data?.isRunning === false) {
+          const data = e.data as { status?: unknown; isRunning?: unknown } | null | undefined;
+          if (data?.isRunning === false && data.status === 'Done') {
             if (pendingTerminalStatusEvent) {
               pushForwardedEvent(pendingTerminalStatusEvent);
             }
@@ -6216,11 +6229,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           flushDeferredResumeFailure();
           log.debug('event loop done (stream_end)');
           if (closed) {
-            eventQueue.push({
-              type: 'done',
-              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'stream_end' },
-              source: 'claude-code',
-            });
+            emitTurnBoundary('stream_end');
           } else if (pendingRewindTo || rewindTransitionQueries.has(currentQ) || canceledBridgeQueries.has(currentQ)) {
             if (isCurrentQuery(currentQ) && queuedBridgeTurns > 0 && canceledBridgeQueries.has(currentQ)) {
               log.warn('event loop stream_end during canceled bridge — clearing bridge counter', {
@@ -6261,11 +6270,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               },
               source: 'claude-code',
             });
-            eventQueue.push({
-              type: 'done',
-              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'remote_daemon_closed' },
-              source: 'claude-code',
-            });
+            emitTurnBoundary('remote_daemon_closed');
             teardownDeadHandle('U2 fallback');
           }
         } catch (e) {
@@ -7466,6 +7471,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           return;
         }
         const abortingQuery = q;
+        const abortingGeneration = turnState.generation;
         if (hasPendingSteeredInput) {
           stopRetiringQueries.add(abortingQuery);
         }
@@ -7559,7 +7565,19 @@ export class ClaudeCodeAgent extends BaseAgent {
             } else if (foregroundUnsettled) {
               emitTurnBoundary('user_stop_interrupt_timeout', { ...steerDoneData, replyInterrupted: true });
             } else {
-              emitDiscardedSteersStatusIfNeeded(steerDoneData);
+              const settled = foregroundWasInFlight && !sendInAcceptPhase && isCurrentQuery(abortingQuery) &&
+                turnState.generation === abortingGeneration
+                ? settleSyntheticRequest()
+                : undefined;
+              if (steerDoneData) {
+                emitDiscardedSteersStatusIfNeeded(steerDoneData);
+              } else if (settled) {
+                eventQueue.push({
+                  type: 'status',
+                  data: claudeStoppedUsageStatus(usageTracker, !!configuredResumeSessionId, settled),
+                  source: 'claude-code',
+                });
+              }
             }
             continuationCancellationGeneration = turnState.generation;
             continuationCancellationRequiresQueryRebuild = true;
