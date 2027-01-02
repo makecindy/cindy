@@ -5337,6 +5337,8 @@ export class PiAgent extends BaseAgent {
         ctx.maxOutputTokens = catalogLimits.maxOutputTokens;
         sessionModelLimitsReconciled = true;
       } else {
+        ctx.contextWindow = 0;
+        ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, model);
         ctx.maxOutputTokens = undefined;
         sessionModelLimitsReconciled = false;
       }
@@ -7219,8 +7221,9 @@ export class PiAgent extends BaseAgent {
       source: string | null | undefined,
       model: string,
       budget: number | null = sessionContextWindowBudget,
+      policy: ModelCompactionPolicy | null | undefined = sessionCompactionPolicy,
     ): PiCompactionModelOverride => piCompactionModelOverride(
-      window, reserveForWindow(window, source, model, budget),
+      window, reserveForWindow(window, source, model, budget, policy),
     );
     const livePhysicalCompactionMatchesTarget = (
       window: number,
@@ -7229,9 +7232,10 @@ export class PiAgent extends BaseAgent {
       provider: string | undefined,
       wireModel: string | undefined,
       budget: number | null = sessionContextWindowBudget,
+      policy: ModelCompactionPolicy | null | undefined = sessionCompactionPolicy,
     ): boolean => {
       if (!liveRuntimeSettings || !provider || !wireModel) return false;
-      const desired = desiredRouterCompactionOverride(window, source, model, budget);
+      const desired = desiredRouterCompactionOverride(window, source, model, budget, policy);
       return resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) === desired.reserveTokens;
     };
     const liveRouterCompactionMatchesTarget = (
@@ -7496,7 +7500,7 @@ export class PiAgent extends BaseAgent {
       const targetModel = nativeModel?.wireId ?? nativeModel?.id ?? model;
       if (targetContextWindow && targetProvider &&
           !livePhysicalCompactionMatchesTarget(
-            targetContextWindow, sourceId, model, targetProvider, targetModel, previewBudget,
+            targetContextWindow, sourceId, model, targetProvider, targetModel, previewBudget, previewPolicy,
           )) {
         return { action: 'rebuild', targetContextWindow, windowVerified: false,
           reason: 'Pi must load the changed native compaction settings before selecting this model' };

@@ -1129,6 +1129,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     try {
       const unknownError = await collectTurnError(unknownHandle, "pi-drift", "inherited-unlisted-model");
       expect(unknownHandle.model).toBe("inherited-unlisted-model");
+      expect(unknownHandle.getUsageSnapshot().contextWindow).toBe(0);
       expect(unknownError).toMatchObject({
         reason: "output-limit",
         isTerminal: true,
@@ -1361,6 +1362,14 @@ describe("PiAgent native auto-compaction ownership", () => {
         action: "hot",
         targetContextWindow: 200_000,
         windowVerified: true,
+      });
+      expect(await explicitGateway.previewModelSwitch!("m", {
+        providerId: "xd",
+        compactionPolicy: { mode: "pct", pct: 50 },
+      })).toMatchObject({
+        action: "rebuild",
+        targetContextWindow: 200_000,
+        windowVerified: false,
       });
     } finally {
       await explicitGateway.close();
