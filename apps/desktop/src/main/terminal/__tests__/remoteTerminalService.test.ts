@@ -638,4 +638,26 @@ describe('RemoteTerminalHostService', () => {
       ),
     ).toBe(true);
   });
+
+  it('rejects open with REMOTE_TERMINAL_SPAWN_FAILED when PTY exits with pid 0 before startup completes', async () => {
+    vi.useRealTimers();
+    const harness = createFakePtyHarness();
+    const spawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      setTimeout(() => pty.__triggerExit({ exitCode: 1 }), 10);
+      return pty;
+    });
+    const terminalService = new HostTerminalService({ spawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+
+    await expect(service.handleInvoke('phone-a', { op: 'open' }, () => {})).rejects.toThrow(
+      'REMOTE_TERMINAL_SPAWN_FAILED',
+    );
+    expect(service.activeSessionCount()).toBe(0);
+  });
 });

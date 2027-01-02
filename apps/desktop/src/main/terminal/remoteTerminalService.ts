@@ -796,6 +796,10 @@ export class RemoteTerminalHostService {
     if (pid === undefined) {
       throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
     }
+    if (!reattached && pid === 0 && session.exit) {
+      this.disposeSession(session, 'closed', false);
+      throw new Error('[REMOTE_TERMINAL_SPAWN_FAILED] terminal failed to start');
+    }
     return {
       version: REMOTE_TERMINAL_PROTOCOL_VERSION,
       sessionId: session.sessionId,
