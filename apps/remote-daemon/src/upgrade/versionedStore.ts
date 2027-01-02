@@ -149,8 +149,18 @@ function isStaleDowngradeStage(stagedVersion: string, activeVersion: string): bo
   return cmp === 0 && !isContentTaggedVersion(stagedVersion) && isContentTaggedVersion(activeVersion);
 }
 
-const UPGRADE_RECORD_LOCK_TIMEOUT_MS = 5_000;
-const UPGRADE_RECORD_LOCK_STALE_MS = 15_000;
+const UPGRADE_RECORD_LOCK_TIMEOUT_MS = 15_000;
+const UPGRADE_RECORD_LOCK_STALE_MS = 30_000;
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
 
 export class VersionedDaemonStore {
   readonly paths: RemoteDaemonPaths;
@@ -162,17 +172,40 @@ export class VersionedDaemonStore {
   private async withUpgradeRecordLock<T>(operation: () => Promise<T>): Promise<T> {
     await this.ensureLayout();
     const lockPath = `${this.paths.upgradeStateFile}.lock`;
+    const token = crypto.randomUUID();
     const deadline = Date.now() + UPGRADE_RECORD_LOCK_TIMEOUT_MS;
     let handle: fs.FileHandle | null = null;
     while (!handle) {
       try {
         handle = await fs.open(lockPath, 'wx', 0o600);
+        await handle.writeFile(JSON.stringify({ pid: process.pid, token }), 'utf8');
       } catch (error) {
+        if (handle) {
+          await handle.close().catch(() => {});
+          handle = null;
+          await fs.unlink(lockPath).catch(() => {});
+          throw error;
+        }
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         const stat = await fs.stat(lockPath).catch(() => null);
-        if (stat && Date.now() - stat.mtimeMs > UPGRADE_RECORD_LOCK_STALE_MS) {
-          await fs.unlink(lockPath).catch(() => {});
-          continue;
+        if (stat) {
+          let deadOwner = false;
+          const raw = await fs.readFile(lockPath, 'utf8').catch(() => '');
+          try {
+            const parsed = JSON.parse(raw) as { pid?: unknown };
+            if (typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)) {
+              deadOwner = true;
+            }
+          } catch {
+          }
+          if (deadOwner || Date.now() - stat.mtimeMs > UPGRADE_RECORD_LOCK_STALE_MS) {
+            const claimPath = `${lockPath}.stale-${crypto.randomUUID()}`;
+            const claimed = await fs.rename(lockPath, claimPath).then(() => true, () => false);
+            if (claimed) {
+              await fs.unlink(claimPath).catch(() => {});
+              continue;
+            }
+          }
         }
         if (Date.now() >= deadline) {
           throw new Error('UPGRADE_RECORD_LOCK_TIMEOUT');
@@ -183,8 +216,14 @@ export class VersionedDaemonStore {
     try {
       return await operation();
     } finally {
+      const stillOwned = await fs
+        .readFile(lockPath, 'utf8')
+        .then((raw) => (JSON.parse(raw) as { token?: unknown }).token === token)
+        .catch(() => false);
       await handle.close().catch(() => {});
-      await fs.unlink(lockPath).catch(() => {});
+      if (stillOwned) {
+        await fs.unlink(lockPath).catch(() => {});
+      }
     }
   }
 
@@ -220,11 +259,13 @@ export class VersionedDaemonStore {
       .then((s) => s.isFile())
       .catch(() => false);
     if (!hasEntry) return false;
-    if (canActivate && !canActivate()) return false;
-    await swapSymlinkAtomic(this.paths.currentLink, targetDir);
-    await writeAtomicJson(this.paths.currentPointerFile, { version }, 0o600);
-    await this.withUpgradeRecordLock(async () => {
+    return this.withUpgradeRecordLock(async () => {
+      if (canActivate && !canActivate()) return false;
+      if ((await this.readActiveVersion()) !== null) return false;
       const record = await this.readUpgradeRecord();
+      if (record.activeVersion !== version) return false;
+      await swapSymlinkAtomic(this.paths.currentLink, targetDir);
+      await writeAtomicJson(this.paths.currentPointerFile, { version }, 0o600);
       if (
         record.stagedVersion &&
         record.stagedVersion !== record.pendingCommitVersion &&
@@ -239,8 +280,8 @@ export class VersionedDaemonStore {
           applyAttempts: record.pendingCommitVersion ? record.applyAttempts : 0,
         });
       }
+      return true;
     });
-    return true;
   }
 
   async readActiveVersion(): Promise<string | null> {
@@ -354,6 +395,24 @@ export class VersionedDaemonStore {
     previousVersion: string;
     activeDir: string;
   }> {
+    const initial = await this.readUpgradeRecord();
+    const initialTarget =
+      initial.stagedVersion && isSafeVersionString(initial.stagedVersion)
+        ? initial.stagedVersion
+        : null;
+    let verifiedSha: string | null = null;
+    if (initialTarget && initial.stagedSha256) {
+      const initialTargetDir = versionDirectoryFor(this.paths, initialTarget);
+      const actual = await computeDirectorySha256(initialTargetDir);
+      if (actual === initial.stagedSha256) {
+        verifiedSha = actual;
+      } else {
+        const latest = await this.readUpgradeRecord();
+        if (latest.stagedVersion === initialTarget && latest.stagedSha256 === initial.stagedSha256) {
+          throw new Error('STAGED_VERSION_CORRUPTED');
+        }
+      }
+    }
     return this.withUpgradeRecordLock(async () => {
       const record = await this.readUpgradeRecord();
       const targetVersion = record.stagedVersion;
@@ -362,9 +421,11 @@ export class VersionedDaemonStore {
       }
       const targetDir = versionDirectoryFor(this.paths, targetVersion);
       if (record.stagedSha256) {
-        const actual = await computeDirectorySha256(targetDir);
-        if (actual !== record.stagedSha256) {
-          throw new Error('STAGED_VERSION_CORRUPTED');
+        if (targetVersion !== initialTarget || record.stagedSha256 !== verifiedSha) {
+          const actual = await computeDirectorySha256(targetDir);
+          if (actual !== record.stagedSha256) {
+            throw new Error('STAGED_VERSION_CORRUPTED');
+          }
         }
       }
       if (canActivate && !canActivate()) {

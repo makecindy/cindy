@@ -545,6 +545,11 @@ it('preserves pending rollback metadata and content-tagged pending upgrades duri
   await fs.mkdir(path.join(options.daemonRoot, 'versions', vActive), { recursive: true });
   await fs.writeFile(path.join(options.daemonRoot, 'versions', vActive, 'daemon.mjs'), '// active\n');
 
+  const clearPointer = async () => {
+    await fs.rm(store.paths.currentLink, { force: true });
+    await fs.rm(store.paths.currentPointerFile, { force: true });
+  };
+
   const baseRecord = await store.readUpgradeRecord();
   await store.writeUpgradeRecord({
     ...baseRecord,
@@ -554,6 +559,7 @@ it('preserves pending rollback metadata and content-tagged pending upgrades duri
     pendingCommitVersion: vActive,
     applyAttempts: 2,
   });
+  await clearPointer();
   expect(await store.restoreActivePointer(vActive)).toBe(true);
   const afterPendingRollback = await store.readUpgradeRecord();
   expect(afterPendingRollback).toMatchObject({
@@ -571,6 +577,7 @@ it('preserves pending rollback metadata and content-tagged pending upgrades duri
     pendingCommitVersion: null,
     applyAttempts: 0,
   });
+  await clearPointer();
   expect(await store.restoreActivePointer(vActive)).toBe(true);
   const afterContentTagged = await store.readUpgradeRecord();
   expect(afterContentTagged).toMatchObject({
@@ -586,12 +593,22 @@ it('preserves pending rollback metadata and content-tagged pending upgrades duri
     pendingCommitVersion: null,
     applyAttempts: 0,
   });
+  await clearPointer();
   expect(await store.restoreActivePointer('0.1.0')).toBe(true);
   const afterBaseToTag = await store.readUpgradeRecord();
   expect(afterBaseToTag).toMatchObject({
     stagedVersion: vNextTag,
     stagedSha256: 'd'.repeat(64),
   });
+
+  await clearPointer();
+  await store.writeUpgradeRecord({
+    ...baseRecord,
+    activeVersion: '0.2.0',
+    pendingCommitVersion: null,
+  });
+  expect(await store.restoreActivePointer(vActive)).toBe(false);
+  expect(await store.readActiveVersion()).toBeNull();
 });
 
 it('skips activating staged version when standby authorization is revoked during staging', async () => {
