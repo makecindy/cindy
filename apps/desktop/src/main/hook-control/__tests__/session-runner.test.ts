@@ -8135,6 +8135,12 @@ describe('on-demand official project runner', () => {
           agentKind, workingDir: scratch, projectDir: repo, extraDirs: [repo], readOnlyTools: true,
           ...(route === 'shared-claude' ? { agentDeviceId: 'provider-share:owner' } : {}),
         }));
+        const createdQueryNote = fakeMaker.createSession.mock.calls[0]?.[0]?.imProjectQuery?.note ?? '';
+        if (agentKind === 'claude-code') {
+          expect(createdQueryNote).toContain('remote custom MCP servers');
+        } else {
+          expect(createdQueryNote).not.toContain('remote custom MCP servers');
+        }
         expect(projectAccess.prepare).not.toHaveBeenCalled();
         const session = await fakeMaker.createSession.mock.results[0].value;
         expect(session.send).toHaveBeenCalledOnce();
