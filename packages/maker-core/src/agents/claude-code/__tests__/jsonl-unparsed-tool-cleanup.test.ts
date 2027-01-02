@@ -319,6 +319,27 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(contentOf(entries[1]).map((block) => block.tool_use_id)).toEqual(['toolu_child_ok']);
   });
 
+  it('conservatively keeps a chained error result whose parentUuid misses a direct assistant when a valid call reused the same tool_use_id on an interleaved branch', () => {
+    const text = [
+      assistantLine('a_valid', [validToolUse('toolu_a'), validToolUse('toolu_b')], { parentUuid: 'u0' }),
+      userLine('r_b', [{ type: 'tool_result', tool_use_id: 'toolu_b', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_valid',
+      }),
+      assistantLine('a_branch_bad', [unparsedToolUse('toolu_a')], { parentUuid: 'u0' }),
+      userLine('r_a', [parseFailureResult('toolu_a')], {
+        parentUuid: 'r_b',
+      }),
+    ].join('\n');
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(0);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_valid', 'r_b', 'r_a']);
+    expect(result.text).not.toContain('__unparsedToolInput');
+  });
+
   it('keeps a malformed tail line while cleaning earlier lines', () => {
     const text = [
       assistantLine('a_bad', [unparsedToolUse('toolu_bad')], { parentUuid: 'u0' }),

@@ -155,6 +155,9 @@ function matchesUnparsedCall(
     if (directParent.length > 0) {
       return directParent.every((call) => call.unparsed);
     }
+    if (preceding.some((call) => !call.unparsed)) {
+      return false;
+    }
   }
   const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
   if (scoped.length === 0) return false;
