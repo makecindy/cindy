@@ -307,7 +307,9 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
         if (!reinstate.has(sessionId)) reinstate.set(sessionId, entry);
         return 'capacity-wait';
       }
-      return coordinator.continueAfterNetworkRecovery(sessionId, held!.token, info);
+      const outcome = await coordinator.continueAfterNetworkRecovery(sessionId, held!.token, info);
+      if (outcome === 'resumed' && leases.get(token) === held) leases.delete(token);
+      return outcome;
     },
     log: (message, fields) => ports.log(message, fields),
   });
@@ -420,7 +422,10 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     },
     noteProjection(sessionId: string): void {
       const entry = saved.get(sessionId);
-      if (entry && entry.token > 0 && !candidate(sessionId, entry.token)) forget(sessionId, entry.token);
+      if (entry && entry.token > 0 && !candidate(sessionId, entry.token)) {
+        leases.delete(entry.token);
+        forget(sessionId, entry.token);
+      }
     },
     noteUserAction(sessionId: string): void {
       reinstate.delete(sessionId);
