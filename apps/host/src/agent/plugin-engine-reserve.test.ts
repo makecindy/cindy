@@ -156,6 +156,7 @@ for (const phase of ['first message', 'running task'] as const) {
 async function until(done: () => boolean) {
   // real-wait: Host 输入队列只提供投影快照，没有可等待的完成事件
   for (let tries = 0; !done() && tries < 1_000; tries += 1) await delay(5);
+  assert.ok(done(), 'the Host task did not settle in time');
 }
 
 test('combined peer messages held by the plugin engine reserve can be resent on Host', { timeout: 60_000 }, async t => {
@@ -175,13 +176,14 @@ test('combined peer messages held by the plugin engine reserve can be resent on 
   // real-wait: 越过会话 250 毫秒的真实关闭定时器，才能断言会话没有被关
   await delay(600);
   assert.equal(chat.queue.projection('task').error, HELD);
+  assert.deepEqual(await chat.said(), ['first', 'one', 'two']);
   assert.equal(f.live('task')?.getStatus(), 'active');
   assert.equal(chat.queue.projection('task').recovery?.kind, 'active-turn');
   f.setLeft(90);
   await chat.queue.retryLastError('task');
-  const sent = () => f.prompts().slice(1).join('\n');
-  await until(() => /\btwo\b/.test(sent()));
-  assert.equal(sent().match(/\bone\b/g)?.length, 1);
-  assert.equal(sent().match(/\btwo\b/g)?.length, 1);
+  const sent = () => f.prompts().slice(1).join('\n').match(/\b(?:one|two)\b/g) ?? [];
+  await until(() => sent().length >= 2 && !chat.queue.projection('task').turnInProgress && !chat.queue.projection('task').pendingQueue.length);
+  assert.deepEqual(sent(), ['one', 'two']);
+  assert.equal(chat.queue.projection('task').error, null);
   assert.equal(f.starts(), 1);
 });

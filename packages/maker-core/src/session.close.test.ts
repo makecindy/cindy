@@ -541,6 +541,45 @@ describe('Session close lifecycle', () => {
     }
   });
 
+  it.each([false, true])('keeps the send slot until a quota hold is cleaned up when stopped is %s', async (stopped) => {
+    vi.useFakeTimers();
+    try {
+      const { promise: eventLoop, resolve: endEvents } = createDeferred();
+      const cleaning = createDeferred();
+      const cleaned = createDeferred();
+      const held = new TurnDispatchRejectedError('quota reserve', { diagnostic: 'quota-reserve-held' });
+      const send = vi.fn(async () => {}).mockRejectedValueOnce(held);
+      const session = new Session({
+        id: 'session-quota-cleanup', agentKind: 'acp', workDir: '/repo', capabilities: {} as never, logger: createLogger() as never,
+        handle: {
+          id: 'thread-quota-cleanup', agentKind: 'acp', model: 'm', send,
+          async abort() {},
+          async *events() { await eventLoop; yield* []; },
+          async close() { endEvents(); },
+          setInteractionResolver() {},
+        } as unknown as AgentSessionHandle,
+      });
+      const onUndispatched = vi.fn(() => { cleaning.resolve(); return cleaned.promise; });
+      session.setTurnLifecycleObserver({ beforeProviderStart() {}, onUndispatched, onTerminal() {} });
+      const first = session.send('one').catch((error: unknown) => error);
+      await cleaning.promise;
+      await expect(session.send('two')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+      if (stopped) await session.abort();
+      cleaned.resolve();
+      expect(await first).toEqual(stopped ? { accepted: false, reason: 'cancelled-before-dispatch' } : held);
+      expect(onUndispatched).toHaveBeenCalledTimes(1);
+      if (!stopped) {
+        await expect(session.send('two')).resolves.toEqual({ accepted: true });
+        expect(session.getTurnControlSnapshot().active).toBe(true);
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(session.getStatus()).toBe(stopped ? 'closed' : 'active');
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps a provider-accepted send accepted when cancellation races with its response', async () => {
     const sendStarted = createDeferred();
     const providerAccepted = createDeferred();

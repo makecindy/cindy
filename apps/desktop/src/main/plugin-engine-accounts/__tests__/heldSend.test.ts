@@ -6,7 +6,7 @@ import { AcpAgent, Maker, type Logger, type Session, type SessionMeta, type Sess
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const env = vi.hoisted(() => ({ root: '', left: 90, pooled: true, reading: undefined as (() => Promise<void>) | undefined }));
+const env = vi.hoisted(() => ({ root: '', left: 90 as number | null, pooled: true, reading: undefined as (() => Promise<void>) | undefined }));
 
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, getAppPath: () => env.root, isPackaged: false, on: vi.fn() },
@@ -35,6 +35,7 @@ vi.mock(import('../../cindy-brain/pluginHarnesses.js'), async original => ({
   readPluginHarnessAccountStatus: async () => ({ state: 'signed-in' }) as never,
   readPluginHarnessUsage: async (_key, _dir, options) => {
     await env.reading?.();
+    if (env.left === null) { options?.onWorkerFailure?.(); return null; }
     const usage = { updatedAt: Date.now(), windows: [{ label: '5h', remainingPercent: env.left, windowMinutes: 300, resetsAt: Date.now() + 86_400_000 }] } as GhostHarnessUsage;
     options?.onProbeResult?.(usage, Date.now());
     return usage;
@@ -60,6 +61,7 @@ const quiet: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}
 
 async function openTask() {
   const prompts: string[] = [];
+  const saved: string[] = [];
   const engine = { starts: 0, closes: 0, pause: false, release: () => {} };
   const agent = withPluginEngineAccounts(new AcpAgent({
     auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
@@ -115,7 +117,7 @@ async function openTask() {
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     },
     markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated() {}, prepareSendUserMessage: async (_id: string, message: unknown) => message,
-    createDbMessage: async () => {},
+    createDbMessage: async (_id: string, message: { clientId: string }) => { saved.push(message.clientId); },
     isSessionRunningError: (error: unknown) => (error as { code?: string })?.code === 'SESSION_RUNNING', log: { info() {}, warn() {} },
   } as unknown as MakerSendTransactionDeps);
   const uncertain = vi.fn();
@@ -131,7 +133,7 @@ async function openTask() {
   await coordinator.ensureQueueRestored(TASK);
   const view = () => coordinator.getProjection(TASK);
   return {
-    prompts, engine, uncertain, live, view,
+    prompts, saved, engine, uncertain, live, view,
     say: (text: string, extra: Partial<AgentInputQueuedMessage> = {}) => { coordinator.enqueue(TASK, {
       clientId: text, text, persistedContent: text, model: MODEL, effort: 'medium', permissionMode: 'default', workingDir: env.root,
       chatMessage: { clientId: text, role: 'user', content: text },
@@ -176,8 +178,8 @@ describe('plugin engine pool sends held by the quota reserve', () => {
     return task;
   }
 
-  async function expectHeld(task: Awaited<ReturnType<typeof openTask>>, prompts: number) {
-    await vi.waitFor(() => expect(task.view().error).toBe(HELD));
+  async function expectHeld(task: Awaited<ReturnType<typeof openTask>>, prompts: number, reason = HELD) {
+    await vi.waitFor(() => expect(task.view().error).toBe(reason));
     await vi.advanceTimersByTimeAsync(1_000);
     expect(task.prompts).toHaveLength(prompts);
     expect(task.live()?.getStatus()).toBe('active');
@@ -241,15 +243,31 @@ describe('plugin engine pool sends held by the quota reserve', () => {
   ] as [string, Partial<AgentInputQueuedMessage>][])('can resend every combined %s message that was held', async (_source, extra) => {
     const task = await startWithCombinedPair(extra);
     await expectHeld(task, 1);
-    expect(task.uncertain).not.toHaveBeenCalled();
+    const words = (texts: string[]) => texts.join('\n').match(/\b(?:one|two)\b/g);
+    expect(task.saved).toEqual(['first', 'one', 'two']);
     await task.quota(90);
     await task.retry();
-    await vi.waitFor(() => {
-      const sent = task.prompts.slice(1).join('\n');
-      expect([sent.match(/\bone\b/g)?.length, sent.match(/\btwo\b/g)?.length]).toEqual([1, 1]);
-    });
+    await vi.waitFor(() => expect(words(task.prompts.slice(1))).toHaveLength(2));
     await task.idle();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(words(task.prompts.slice(1))).toEqual(['one', 'two']);
+    expect(task.uncertain).not.toHaveBeenCalled();
     expect(task.view().error).toBeNull();
+    expect(task.engine.starts).toBe(1);
+  });
+
+  it('keeps the task open when quota can no longer be read', async () => {
+    const task = await startTask();
+    task.say('first');
+    await vi.waitFor(() => expect(task.prompts).toHaveLength(1));
+    await task.idle();
+    env.left = null;
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    task.say('held');
+    await expectHeld(task, 1, HELD.replace('belowReserve', 'quotaUnreadable'));
+    await task.quota(90);
+    await task.retry();
+    await vi.waitFor(() => expect([task.view().error, task.prompts.length]).toEqual([null, 2]));
     expect(task.engine.starts).toBe(1);
   });
 
