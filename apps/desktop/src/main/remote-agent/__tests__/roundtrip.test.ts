@@ -5983,6 +5983,7 @@ describe('shared startup lease budget', () => {
       maxRuns: 10, idleReclaimMinutes: undefined as number | undefined, extraMethods: [] as string[],
       beforeAllocate: undefined as (() => Promise<void>) | undefined, canCheckBeforeSend: true, replyTimeout: undefined as Promise<void> | undefined,
       blockPrepare: false, preparing: false, blockAllocation: false, ownerOffline: false, ownerPaused: false, loseGrantOnOpen: false,
+      nextGeneration: '22222222-2222-4222-8222-222222222222',
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
     const toolHandshakes = new Map<string, Run>();
@@ -6043,7 +6044,7 @@ describe('shared startup lease budget', () => {
         if (request.preferredExecutorDeviceId && request.sessionId) renewals.set(request.sessionId, Date.now());
         if (state.authorityOffline) return { ok: true, result: { standbyRetry: true } };
         if (state.localFirst) return { ok: true, result: { canPrepareStandby: true } };
-        const grant = ++allocations === 1 ? generation : '22222222-2222-4222-8222-222222222222';
+        const grant = ++allocations === 1 ? generation : state.nextGeneration;
         if (state.blockAllocation) await allocation.promise;
         return { ok: true, result: { deviceId: state.device, generation: grant,
           ...(state.directStatusBatch ? { directStatusBatch: true } : {}),
@@ -7667,6 +7668,7 @@ describe('shared startup lease budget', () => {
     else await vi.advanceTimersByTimeAsync(20 * 60_000 + 1);
     await flush();
     expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+    f.state.nextGeneration = '33333333-3333-4333-8333-333333333333';
     const releases = () => f.calls.filter(call => call.op === 'direct-release');
     return { f, first, renewed, releases,
       reply: async () => { f.state.blockAllocation = false; f.allocation.resolve(); await flush(); },
@@ -7702,6 +7704,7 @@ describe('shared startup lease budget', () => {
       reopened = await opening;
       expect(liveDirectGuestSession('history-renew')).not.toBeNull();
       if (timing === 'after') await t.reply();
+      expect(t.f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
       await t.deliverRevocation();
       expect(t.releases()).toEqual([]);
       const session = new Session({ id: 'history-renew', agentKind: 'codex', workDir: project,
@@ -7727,12 +7730,13 @@ describe('shared startup lease budget', () => {
     } finally { await t.reply(); await reopened?.close(); }
   });
 
-  it.each(['closed', 'reopened-then-closed', 'revoked', 'member', 'account', 'executor-link-closed', 'expired', 'model'] as const)(
+  it.each(['closed', 'detached', 'reopened-then-closed', 'revoked', 'member', 'account', 'executor-link-closed', 'expired', 'model'] as const)(
     'releases a late renewal when nothing can use it any more: %s', async end => {
       const t = await closeDuringRenewal(end === 'model' ? 'model' : 'renewal');
       const session = getActiveAppSession();
       try {
-        await t.first.close(end === 'closed' ? undefined : { reason: 'navigation' });
+        if (end === 'detached') await t.first.detach!({ reason: 'app-quit' });
+        else await t.first.close(end === 'closed' ? undefined : { reason: 'navigation' });
         if (end === 'reopened-then-closed') {
           const reopened = await t.f.open('history-renew', t.f.owner, 'm', 'native-only-on-m');
           await reopened.close();
@@ -7740,7 +7744,7 @@ describe('shared startup lease budget', () => {
         if (end === 'revoked') guestPermission.epoch++;
         if (end === 'member') guestPermission.availabilityOwner!.memberId = 'another-member';
         if (end === 'account') commitVolatileAppSession('cloud', 'another-account');
-        if (end === 'executor-link-closed') historyCloseEpoch.mockReturnValue(1);
+        if (end === 'executor-link-closed') historyCloseEpoch.mockImplementation(peer => peer === t.f.target ? 1 : 0);
         if (end === 'expired') await vi.advanceTimersByTimeAsync(9 * 60_000);
         expect(t.releases()).toEqual([]);
         await t.reply();
@@ -7752,6 +7756,31 @@ describe('shared startup lease budget', () => {
         if (end === 'account') commitVolatileAppSession(session.mode, session.dataOwnerId);
       }
     });
+
+  it('keeps a reopened task usable when the late renewal arrives in the last minute of its reused grant', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    let reopened: AgentSessionHandle | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(9 * 60_000 + 54_000);
+      f.state.blockAllocation = true;
+      await resumed.send({ type: 'user', content: 'short turn' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await flush();
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      f.state.nextGeneration = '33333333-3333-4333-8333-333333333333';
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: false } });
+      await resumed.close({ reason: 'navigation' });
+      reopened = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      f.state.blockAllocation = false;
+      f.allocation.resolve();
+      await flush();
+      expect(f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+      await reopened.send({ type: 'user', content: 'continue' });
+      expect(f.calls.filter(call => call.op === 'call' && call.method === 'send')).toHaveLength(2);
+    } finally { f.allocation.resolve(); await flush(); await reopened?.close(); await resumed.close(); }
+  });
 
   it('requests an overdue renewal as soon as a restored online turn starts', async () => {
     const { f, resumed } = await resumeBeforeRenewal(true);
