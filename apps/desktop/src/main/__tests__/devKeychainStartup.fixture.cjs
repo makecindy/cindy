@@ -552,7 +552,10 @@ if (scenario === 'open-url') {
   };
 }
 if (scenario === 'handover-switch') {
-  const { packaged, argv = [], unused = false, broken = false } = JSON.parse(process.env.HANDOVER_SWITCH);
+  const { packaged, argv = [], unused = false, broken = false, beta = true } = JSON.parse(process.env.HANDOVER_SWITCH);
+  boundaries['./updateChannelStore.js'] = {
+    inspectUpdateChannelSettings: () => ({ status: 'ready', value: { enableBeta: beta, orgDefaultEnableBeta: false } }),
+  };
   process.argv.push(...argv);
   if (packaged) globalThis.__CINDY_PACKAGED_HANDOVER__ = packaged;
   const launcher = require(path.join(path.dirname(entry), 'profileHandoverLauncher.ts'));

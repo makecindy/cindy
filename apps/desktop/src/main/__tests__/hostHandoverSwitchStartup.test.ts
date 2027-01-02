@@ -13,7 +13,7 @@ let root: string;
 beforeAll(() => { root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: 'VERIFY' | 'REBOOT'; switching?: boolean; adopted?: boolean };
+type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: 'VERIFY' | 'REBOOT'; switching?: boolean; adopted?: boolean; beta?: boolean };
 
 async function launch(name: string, { saved, switching, adopted, ...start }: Start) {
   const appData = path.join(root, name);
@@ -35,12 +35,18 @@ async function launch(name: string, { saved, switching, adopted, ...start }: Sta
 
 const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: object }]> = [
   ['a package that is off never looks at its Host', { packaged: 'off' }, { steps: [] }],
+  ['a non-beta package that is off never starts switching on its own', { packaged: 'off', beta: false }, { steps: [] }],
+  ['a non-beta package that is off starts switching once this computer opted in', { packaged: 'off', saved: true, beta: false }, { steps: ['checked', 'entered'], kept: { enabled: true } }],
   ['a package that is off starts switching once this computer opted in', { packaged: 'off', saved: true }, { steps: ['checked', 'entered'], kept: { enabled: true } }],
   ['a package that is on respects a computer that opted out', { packaged: 'on', saved: false }, { steps: [], kept: { enabled: false } }],
   ['a package that is on starts switching', { packaged: 'on' }, { steps: ['checked', 'entered'] }],
+  ['a non-beta package that is on starts switching', { packaged: 'on', beta: false }, { steps: ['checked', 'entered'] }],
   ['a stop package ignores a computer that opted in but has not begun', { packaged: 'stop', saved: true }, { steps: [], kept: { enabled: true } }],
+  ['a non-beta stop package ignores an unstarted opt-in', { packaged: 'stop', saved: true, beta: false }, { steps: [], kept: { enabled: true } }],
   ['a stop package lets a half-switched computer finish', { packaged: 'stop', switching: true }, { steps: ['checked', 'entered'] }],
+  ['a non-beta stop package lets a half-switched computer finish', { packaged: 'stop', switching: true, beta: false }, { steps: ['checked', 'entered'] }],
   ['a stop package keeps a switched computer on its Host', { packaged: 'stop', adopted: true }, { steps: ['checked', 'entered', 'attached'] }],
+  ['a non-beta stop package keeps a switched computer on its Host', { packaged: 'stop', adopted: true, beta: false }, { steps: ['checked', 'entered', 'attached'] }],
   ['the outcome of a switch is always read', { packaged: 'off', argv: ['--profile-handover-result=CLIENT'] },
     { steps: ['checked', 'CLIENT'], argv: ['--profile-handover-result=CLIENT'] }],
   ['a switch that cannot begin leaves Cindy open and turns itself off', { packaged: 'off', saved: true, broken: 'VERIFY' }, { steps: ['checked', 'refused'], kept: { enabled: false, failed: true } }],
