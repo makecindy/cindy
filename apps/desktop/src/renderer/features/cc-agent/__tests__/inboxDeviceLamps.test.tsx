@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { useContext } from 'react';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 import { CCAgentSidebarUpper } from '../CCAgentSidebarUpper';
 import { __getWorkerProjectionOwnerCountForTest, clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
 import { pinnedProjectEntryId } from '../lib/pinnedSidebarOrder';
@@ -18,6 +20,7 @@ const state = vi.hoisted(() => ({
   rows: [] as string[],
   workers: [] as unknown[],
   workerQueries: [] as string[][],
+  restored: [] as string[],
 }));
 
 vi.mock('react-i18next', async (original) => ({
@@ -91,6 +94,7 @@ vi.mock('../SessionNotificationProvider', () => ({
 vi.mock('../sidebar/sections/ProjectsSection', async (original) => ({
   ...await original<typeof import('../sidebar/sections/ProjectsSection')>(),
   ProjectsSection: ({ inboxSessions = [] }: { inboxSessions?: Session[] }) => {
+    useRestoredAwaitingQuestions();
     state.lamps = useContext(DeviceLampsContext) as typeof state.lamps;
     state.rows = inboxSessions.map((s) => s.id).sort();
     return null;
@@ -125,6 +129,7 @@ function stub(path = ''): unknown {
           return Object.fromEntries(ids.map((id) => [id, state.workers]));
         };
       }
+      if (path === 'agentIsland' && key === 'listRestoredAwaitingQuestions') return async () => state.restored;
       if (!cache.has(key)) cache.set(key, stub(path ? `${path}.${String(key)}` : String(key)));
       return cache.get(key);
     },
@@ -256,5 +261,20 @@ describe('inbox device lamps', () => {
     expect(state.lamps?.get('local')).not.toMatchObject({ running: true });
     await waitFor(() => expect(state.workerQueries.flat()).toContain('lead-a'));
     expect(state.lamps?.get('local')).not.toMatchObject({ running: true });
+  });
+
+  it('relights the device lamp once restored awaiting questions finish loading', async () => {
+    state.local = [row('l-a')];
+    state.remote = [];
+    state.notifications = new Set();
+    state.restored = ['l-a'];
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    await act(async () => { setDataOwnerGeneration('restored-owner'); });
+    try {
+      await waitFor(() => expect(state.lamps?.get('local')?.dotTone).toBe('awaiting'));
+    } finally {
+      state.restored = [];
+      await act(async () => { setDataOwnerGeneration('restored-owner'); });
+    }
   });
 });

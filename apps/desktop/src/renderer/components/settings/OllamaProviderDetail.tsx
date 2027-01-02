@@ -172,6 +172,15 @@ function pullErrorKey(kind: ReturnType<typeof classifyOllamaPullError>) {
   return `settings.providers.local.pullError.${kind}`;
 }
 
+const HOST_CONFLICT = 'conflict';
+const HOST_CONFLICT_KEY = 'settings.providers.local.conflict';
+
+function pullFailureKey(pull: LocalModelPullProgress) {
+  return pull.error === HOST_CONFLICT
+    ? HOST_CONFLICT_KEY
+    : pullErrorKey(classifyOllamaPullError(pull.error, pull.name));
+}
+
 const UNCLEAR_REFUSAL =
   /((?:\/api\/pull failed \(|\bpull model manifest: |\bstatus(?: code)?:? |\bhttp(?:\/\d(?:\.\d)?)? )40[14](?!\w|\.\d)|(?<![\w/-])gated(?:repo)?(?![\w/-]))|40[14]|gated/gi;
 
@@ -188,12 +197,11 @@ function isUnexplainedHostFailure(error: unknown): boolean {
 
 function PullMeter({ pull }: { pull: LocalModelPullProgress }) {
   const { t } = useTranslation();
-  const errorKind = pull.phase === 'error' ? classifyOllamaPullError(pull.error, pull.name) : null;
   return (
     <DownloadMeter
       label={pull.name}
       progress={pullDownloadProgress(pull)}
-      error={errorKind ? t(pullErrorKey(errorKind)) : null}
+      error={pull.phase === 'error' ? t(pullFailureKey(pull)) : null}
     />
   );
 }
@@ -202,7 +210,7 @@ function PullFailure({ pull }: { pull: LocalModelPullProgress }) {
   const { t } = useTranslation();
   return (
     <span role="status" className="text-11 leading-snug" style={{ color: 'var(--error-flat)' }}>
-      {t(pullErrorKey(classifyOllamaPullError(pull.error, pull.name)))}
+      {t(pullFailureKey(pull))}
     </span>
   );
 }
@@ -416,9 +424,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         status: 'error',
         phase: 'error',
         done: true,
-        ...(kind ? { error: kind } : {}),
+        error: kind ?? HOST_CONFLICT,
       });
-      toast.error(t(kind ? pullErrorKey(kind) : 'settings.providers.local.conflict'));
+      toast.error(t(kind ? pullErrorKey(kind) : HOST_CONFLICT_KEY));
     }
   };
 
