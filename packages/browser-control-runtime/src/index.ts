@@ -32,7 +32,11 @@ export {
   type CreateBrowserControlRuntimeOptions,
 } from './runtime.js';
 export type { WindowsChromeProcessControl } from './shim/chrome-startup.js';
-export { ManagedChromeOwnershipError, type WindowsChromeProxyGuard } from './shim/managed-chrome-ownership.js';
+export {
+  ManagedChromeOwnershipError,
+  ManagedChromeVerificationError,
+  type WindowsChromeProxyGuard,
+} from './shim/managed-chrome-ownership.js';
 export { createWindowsChromeProxyGuard } from './shim/windows-chrome-handoff.js';
 export { setBrowserRuntimeConfig as setBrowserControlRuntimeConfig } from './shim/runtime-config-snapshot.js';
 export {

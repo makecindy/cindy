@@ -12,6 +12,7 @@ vi.mock('../recipe-socket.js', () => ({
   openRecipeSocket: openSocketMock,
 }));
 
+import { ManagedChromeOwnershipError, ManagedChromeVerificationError } from '../shim/managed-chrome-ownership.js';
 import { setBrowserRuntimeConfig } from '../shim/runtime-config-snapshot.js';
 import { createBrowserControlRuntime } from '../runtime.js';
 import type { BrowserControlRequest } from '../types.js';
@@ -319,6 +320,41 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
       rt.dispose?.();
       expect(defTab2.dispose).toHaveBeenCalledOnce();
       expect(workTab1.dispose).toHaveBeenCalledOnce();
+    } finally {
+      rt.dispose?.();
+    }
+  });
+
+  it('preserves batch results on reconciliation timeout but ends sessions on confirmed ownership loss', async () => {
+    const tab = makeSocket();
+    const batch = { ok: true, results: [{ ok: true }, { ok: true }] };
+    openSocketMock.mockResolvedValueOnce(tab.socket);
+    dispatchMock
+      .mockResolvedValueOnce({ status: 200, body: { tabs: [{ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/1' }] } })
+      .mockResolvedValueOnce({ status: 200, body: batch })
+      .mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+      .mockResolvedValueOnce({ status: 200, body: { ok: true } })
+      .mockRejectedValueOnce(new ManagedChromeOwnershipError('Cindy'));
+
+    const rt = createBrowserControlRuntime({ config: { browser: { defaultProfile: 'Cindy' } } });
+    try {
+      await expect(rt.call({
+        action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' },
+      })).resolves.toMatchObject({ ok: true });
+      await expect(rt.call({
+        action: 'act',
+        request: {
+          kind: 'batch',
+          actions: [{ kind: 'click', ref: 'e1' }, { kind: 'close', targetId: 'tab-1' }],
+        } as unknown as BrowserControlRequest['request'],
+      })).resolves.toEqual({ ok: true, action: 'act', status: 200, data: batch });
+      expect(dispatchMock).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'GET', path: '/tabs' }));
+      expect(tab.dispose).not.toHaveBeenCalled();
+
+      await expect(rt.call({ action: 'close', targetId: 'tab-2' })).resolves.toMatchObject({
+        ok: false, status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+      });
+      expect(tab.dispose).toHaveBeenCalledOnce();
     } finally {
       rt.dispose?.();
     }

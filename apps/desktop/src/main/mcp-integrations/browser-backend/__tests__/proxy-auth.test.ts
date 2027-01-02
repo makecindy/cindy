@@ -4,19 +4,27 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 
-import { ManagedChromeOwnershipError, resetBrowserProxyDnsVerdictCache } from '@cindy/browser-control-runtime';
+import {
+  ManagedChromeOwnershipError,
+  ManagedChromeVerificationError,
+  resetBrowserProxyDnsVerdictCache,
+} from '@cindy/browser-control-runtime';
 
 import * as portReclaim from '../../../cindy-brain/portReclaim.js';
+import * as win32NativeProbe from '../../../utils/win32NativeProbe.js';
 import {
   BrowserProxyAuthCoordinator,
   closeAdoptedManagedBrowser,
   commandLineHasArgumentValue,
   commandLineHasExactArgument,
+  createWindowsChromeProcessControl,
   findManagedWindowsChromeListener,
+  probeManagedWindowsChromeListener,
   readWindowsProcessCommandLine,
   terminateManagedChromePortOwner,
   waitForCdpPortFree,
   type ManagedChromeCommandRunner,
+  type WindowsChromeNativeProbe,
 } from '../proxy-auth.js';
 
 interface CdpCommand {
@@ -384,6 +392,162 @@ describe('findManagedWindowsChromeListener', () => {
       .mockResolvedValueOnce([4232]);
     const runCommand: ManagedChromeCommandRunner = async () => ({ stdout: JSON.stringify(record) });
     await expect(findManagedWindowsChromeListener(launch, 500, { findPortOwners, runCommand })).resolves.toBeNull();
+  });
+
+  it('verifies ownership through the native Win32 probe without spawning netstat or PowerShell', async () => {
+    const nativeProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'ok',
+        createdAtMs: Date.parse(createdAt),
+        executablePath,
+        commandLine,
+        sessionId: 2,
+        currentSessionId: 2,
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'missing',
+      })),
+    };
+    const findPortOwners = vi.fn<() => Promise<number[]>>();
+    const runCommand = vi.fn<ManagedChromeCommandRunner>();
+
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, { nativeProbe, findPortOwners, runCommand }),
+    ).resolves.toEqual({
+      status: 'found',
+      listener: { pid: 4231, createdAt: Date.parse(createdAt) },
+    });
+    expect(nativeProbe.listLoopbackTcpListenerPids).toHaveBeenCalledTimes(2);
+    expect(nativeProbe.readProcessLaunchInfo).toHaveBeenCalledWith(4231);
+    expect(findPortOwners).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('confirms ownership lost without fallback when native probe reports different session or exited process', async () => {
+    const findPortOwners = vi.fn<() => Promise<number[]>>();
+    const runCommand = vi.fn<ManagedChromeCommandRunner>();
+
+    const foreignSessionProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'ok',
+        createdAtMs: Date.parse(createdAt),
+        executablePath,
+        commandLine,
+        sessionId: 3,
+        currentSessionId: 2,
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'missing',
+      })),
+    };
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, {
+        nativeProbe: foreignSessionProbe,
+        findPortOwners,
+        runCommand,
+      }),
+    ).resolves.toEqual({ status: 'not-found' });
+
+    const missingProcessProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'missing',
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'missing',
+      })),
+    };
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, {
+        nativeProbe: missingProcessProbe,
+        findPortOwners,
+        runCommand,
+      }),
+    ).resolves.toEqual({ status: 'not-found' });
+
+    expect(findPortOwners).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes fallback command timeout from confirmed ownership loss', async () => {
+    const nativeProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => null),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'fallback',
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'fallback',
+      })),
+    };
+    const findPortOwners = vi.fn(async () => [4231]);
+    const runCommand = vi.fn<ManagedChromeCommandRunner>(async () => {
+      throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    });
+
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, { nativeProbe, findPortOwners, runCommand }),
+    ).resolves.toEqual({ status: 'indeterminate', reason: 'command-failed' });
+
+    const control = createWindowsChromeProcessControl({ nativeProbe, findPortOwners, runCommand });
+    await expect(
+      control.find({ ...launch, cdpUrl: `http://127.0.0.1:${cdpPort}` }, 500),
+    ).rejects.toBeInstanceOf(ManagedChromeVerificationError);
+  });
+
+  it('closes owned Windows handoff via native probes without spawning PowerShell and refuses indeterminate close', async () => {
+    const listener = { pid: 4231, createdAt: Date.parse(createdAt) };
+    const fullLaunch = { ...launch, cdpUrl: `http://127.0.0.1:${cdpPort}` };
+    const runCommand = vi.fn<ManagedChromeCommandRunner>();
+    const findPortOwners = vi.fn<() => Promise<number[]>>();
+    const closeAdoptedBrowser = vi.fn(async (_url, _dir, verifyOwner?: () => Promise<boolean>) => {
+      return verifyOwner ? await verifyOwner() : true;
+    });
+    const isPortListening = vi.fn(async () => true);
+
+    const exitChecks = vi
+      .fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>()
+      .mockReturnValueOnce({ status: 'ok', createdAtMs: listener.createdAt })
+      .mockReturnValueOnce({ status: 'missing' });
+    const nativeProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'ok',
+        createdAtMs: listener.createdAt,
+        executablePath,
+        commandLine,
+        sessionId: 1,
+        currentSessionId: 1,
+      })),
+      readProcessCreationTimeMs: exitChecks,
+    };
+
+    const control = createWindowsChromeProcessControl({
+      nativeProbe,
+      findPortOwners,
+      runCommand,
+      closeAdoptedBrowser,
+      isPortListening,
+      sleep: async () => {},
+    });
+    await expect(control.close(fullLaunch, listener)).resolves.toBe(true);
+    expect(closeAdoptedBrowser).toHaveBeenCalledOnce();
+    expect(exitChecks).toHaveBeenCalledTimes(2);
+    expect(findPortOwners).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+
+    const closeOnTimeout = vi.fn(async () => true);
+    const timeoutControl = createWindowsChromeProcessControl({
+      findPortOwners: async () => [4231],
+      runCommand: async () => {
+        throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
+      },
+      closeAdoptedBrowser: closeOnTimeout,
+      isPortListening,
+    });
+    await expect(timeoutControl.close(fullLaunch, listener)).resolves.toBe(false);
+    expect(closeOnTimeout).not.toHaveBeenCalled();
   });
 });
 
@@ -951,7 +1115,56 @@ describe('BrowserProxyAuthCoordinator', () => {
     expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
 
-  it('drops a paused request when the Windows binding is no longer current at send time', async () => {
+  it('rechecks Windows ownership before resuming paused requests and proxy auth without consuming another attempt', async () => {
+    const cdp = await createFakeCdp();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: () => false,
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      username: 'u',
+      password: 'p',
+      allowedHostnames: ['allowed.example'],
+    }, { warn: vi.fn() }, vi.fn(), publicLookup, '/isolated/profile', guard);
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      const verified = Promise.withResolvers<void>();
+      guard.assertOwnership.mockClear()
+        .mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockReturnValue(verified.promise);
+      cdp.sendEvent({
+        method: 'Fetch.requestPaused',
+        sessionId: 'session-1',
+        params: { requestId: 'paused', request: { url: 'https://allowed.example/' } },
+      });
+      cdp.sendEvent({
+        method: 'Fetch.authRequired',
+        sessionId: 'session-1',
+        params: { requestId: 'auth', authChallenge: { source: 'Proxy' } },
+      });
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(4));
+      expect(cdp.commands.slice(before)).toEqual([]);
+      verified.resolve();
+      await vi.waitFor(() => expect(cdp.commands.slice(before)).toHaveLength(2));
+      expect(cdp.commands.slice(before)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ method: 'Fetch.continueRequest', params: { requestId: 'paused' } }),
+        expect.objectContaining({
+          method: 'Fetch.continueWithAuth',
+          params: { requestId: 'auth', authChallengeResponse: { response: 'ProvideCredentials', username: 'u', password: 'p' } },
+        }),
+      ]));
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.dispose();
+    }
+  });
+
+  it.each([false, true])('drops a paused request when the Windows binding is no longer current at send time (retry: %s)', async (retry) => {
     const cdp = await createFakeCdp();
     const guard = {
       assertOwnership: vi.fn(async () => {}),
@@ -969,18 +1182,108 @@ describe('BrowserProxyAuthCoordinator', () => {
       const pending = Promise.withResolvers<void>();
       guard.isRevoked.mockClear();
       guard.assertOwnership.mockClear().mockReturnValue(pending.promise);
+      if (retry) guard.assertOwnership.mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'));
       cdp.sendEvent({
         method: 'Fetch.requestPaused',
         sessionId: 'session-1',
         params: { requestId: 'paused', request: { url: 'https://allowed.example/' } },
       });
-      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(retry ? 2 : 1));
       guard.isRevoked.mockReturnValue(true);
       pending.resolve();
       await vi.waitFor(() => expect(guard.isRevoked).toHaveReturnedWith(true));
       expect(cdp.commands.slice(before)).toEqual([]);
       expect(guard.close).not.toHaveBeenCalled();
     } finally {
+      await coordinator.dispose();
+    }
+  });
+
+  it.each([
+    { type: 'page', step: 0 },
+    { type: 'iframe', step: 1 },
+    { type: 'worker', step: 2 },
+    { type: 'other', step: 0 },
+  ])('retries only the unverified setup step for an attached $type', async ({ type, step }) => {
+    const cdp = await createFakeCdp();
+    const onFailure = vi.fn();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: () => false,
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+    }, { warn: vi.fn() }, onFailure, publicLookup, '/isolated/profile', guard);
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      const methods = type === 'other'
+        ? ['Runtime.runIfWaitingForDebugger']
+        : ['Fetch.enable', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger'];
+      guard.assertOwnership.mockClear();
+      for (let i = 0; i < step; i++) guard.assertOwnership.mockResolvedValueOnce(undefined);
+      const verified = Promise.withResolvers<void>();
+      guard.assertOwnership.mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockReturnValueOnce(verified.promise);
+      cdp.sendEvent({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: 'new-session', targetInfo: { type, targetId: 'new-target' } },
+      });
+      const sent = () => cdp.commands.slice(before).map(command => command.method);
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(step + 2));
+      expect(sent()).toEqual(methods.slice(0, step));
+      verified.resolve();
+      await vi.waitFor(() => expect(sent()).toEqual(methods));
+      expect(onFailure).not.toHaveBeenCalled();
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.dispose();
+    }
+  });
+
+  it.each(['detach', 'revoke'])('abandons pending target setup on %s during re-verification', async (reason) => {
+    const cdp = await createFakeCdp();
+    const onFailure = vi.fn();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: vi.fn(() => false),
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+    }, { warn: vi.fn() }, onFailure, publicLookup, '/isolated/profile', guard);
+    const verified = Promise.withResolvers<void>();
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      guard.assertOwnership.mockClear().mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockReturnValueOnce(verified.promise);
+      cdp.sendEvent({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: 'new-session', targetInfo: { type: 'page', targetId: 'new-target' } },
+      });
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(2));
+      if (reason === 'detach') {
+        cdp.sendEvent({ method: 'Target.detachedFromTarget', params: { sessionId: 'new-session' } });
+        cdp.sendEvent({
+          method: 'Fetch.authRequired',
+          sessionId: 'session-1',
+          params: { requestId: 'barrier', authChallenge: { source: 'Server' } },
+        });
+        await vi.waitFor(() => expect(cdp.commands.at(-1)?.method).toBe('Fetch.continueWithAuth'));
+      } else {
+        guard.isRevoked.mockReturnValue(true);
+      }
+      verified.resolve();
+      await coordinator['drainEventTasks']();
+      expect(cdp.commands.slice(before).filter(command => command.sessionId === 'new-session')).toEqual([]);
+      expect(onFailure).not.toHaveBeenCalled();
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      verified.resolve();
       await coordinator.dispose();
     }
   });
@@ -1054,6 +1357,7 @@ describe('BrowserProxyAuthCoordinator', () => {
     const userDataDir = '/isolated/windows/Cindy Profile/user-data';
     const cdp = await createFakeCdp({ reportedUserDataDir: userDataDir });
     const owners = vi.spyOn(portReclaim, 'findPortOwnerPids');
+    const nativeOwners = vi.spyOn(win32NativeProbe, 'listWin32LoopbackTcpListenerPidsNative');
     if (process.platform !== 'win32') {
       vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
       owners.mockResolvedValue([process.pid]);
@@ -1062,12 +1366,18 @@ describe('BrowserProxyAuthCoordinator', () => {
     cdp.server.on('request', () => vi.setSystemTime(Date.now() + 11_000));
     try {
       await expect(closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir)).resolves.toBe(false);
-      expect(owners).toHaveResolvedWith([process.pid]);
+      if (nativeOwners.mock.results.some((entry) => entry.type === 'return' && Array.isArray(entry.value))) {
+        expect(nativeOwners).toHaveReturnedWith([process.pid]);
+        expect(owners).not.toHaveBeenCalled();
+      } else {
+        expect(owners).toHaveResolvedWith([process.pid]);
+      }
       expect(cdp.commands).toEqual([]);
       expect((await fetch(cdp.cdpUrl + '/json/version')).status).toBe(200);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
+      nativeOwners.mockRestore();
       owners.mockRestore();
     }
   });

@@ -72,6 +72,10 @@ function mentionsUntornDownBrowser(message: unknown): boolean {
   return typeof message === 'string' && message.includes('could not be torn down');
 }
 
+function isTransientVerificationFailure(result: BrowserControlResult): boolean {
+  return !result.ok && result.status === 503 && result.errorCode === 'BROWSER_RUNTIME_UNAVAILABLE';
+}
+
 function runningState(result: BrowserControlResult): 'running' | 'stopped' | 'unknown' {
   if (!result.ok) return 'unknown';
   const running = (result.data as { running?: unknown } | undefined)?.running;
@@ -97,7 +101,7 @@ export class ExternalChromeBackend implements BrowserBackend {
   private windowsHandoffRevoked = false;
   private forceDirectOnReset = false;
   private runtimeRoute: BrowserProxyRoute = { mode: 'direct' };
-  private runtimeOwnsNextLaunch = false;
+  private implicitLaunch: 'next' | 'pending' | undefined;
   private routeBlockedByUnprovenLiveness = false;
   private lifecycle: 'active' | 'inactive' | 'quitting' = 'active';
   private readonly linkHandoff: Pick<ExternalLinkHandoff, 'ensure' | 'dispose'> | undefined;
@@ -263,11 +267,19 @@ export class ExternalChromeBackend implements BrowserBackend {
 
     let mayOwnImplicitLaunch = false;
     if (this.route === undefined && !readOnly) {
-      if (this.runtimeOwnsNextLaunch) {
-        mayOwnImplicitLaunch = true;
-      } else if ((await this.resolveLiveness()) === 'gone') {
-        mayOwnImplicitLaunch = true;
-      } else {
+      const pendingStatus = this.implicitLaunch === 'pending'
+        ? await this.runtime.call({ action: 'status' })
+        : undefined;
+      if (pendingStatus) {
+        if (await this.revokeRouteOnOwnershipError(pendingStatus) || !pendingStatus.ok) {
+          return actionWithProxy({ ...pendingStatus, action: request.action }, undefined);
+        }
+        this.attributeImplicitLaunch(pendingStatus);
+      }
+      mayOwnImplicitLaunch = !this.route && (
+        this.implicitLaunch === 'next' || (await this.resolveLiveness(pendingStatus)) === 'gone'
+      );
+      if (!this.route && !mayOwnImplicitLaunch) {
         return {
           ok: false,
           action: request.action,
@@ -283,6 +295,10 @@ export class ExternalChromeBackend implements BrowserBackend {
       : await this.runtime.call(this.withoutProxy(request));
     if (typeof result.status === 'number') this.used = true;
     if (await this.revokeRouteOnOwnershipError(result)) return actionWithProxy(result, undefined);
+    if (isTransientVerificationFailure(result)) {
+      if (mayOwnImplicitLaunch) this.implicitLaunch = 'pending';
+      return actionWithProxy(result, this.routeBlocked ? undefined : this.route);
+    }
     if (this.routeBlocked && !readOnly) {
       return {
         ok: false,
@@ -298,15 +314,18 @@ export class ExternalChromeBackend implements BrowserBackend {
       if (await this.revokeRouteOnOwnershipError(status)) {
         return actionWithProxy({ ...status, action: request.action }, undefined);
       }
-      const pid = (status.data as { pid?: unknown } | undefined)?.pid;
-      if (runningState(status) === 'running'
-        && (process.platform !== 'win32' || (typeof pid === 'number' && pid > 0))) {
-        this.route = this.runtimeRoute;
-        this.used = true;
+      if (isTransientVerificationFailure(status)) {
+        this.implicitLaunch = 'pending';
+      } else {
+        this.attributeImplicitLaunch(status);
       }
-      if (this.route || process.platform === 'win32') this.runtimeOwnsNextLaunch = false;
     }
     if (request.action === 'status') {
+      if (this.implicitLaunch === 'pending') {
+        const profile = request.profile?.trim();
+        if (profile && profile !== this.resolveManagedProfileName()) return actionWithProxy(result, undefined);
+        if (result.ok) this.attributeImplicitLaunch(result);
+      }
       const liveness = await this.resolveLiveness(result);
       if (liveness === 'running') {
         if (this.routeBlockedByUnprovenLiveness && this.route) {
@@ -348,6 +367,17 @@ export class ExternalChromeBackend implements BrowserBackend {
     return result;
   }
 
+  private attributeImplicitLaunch(status: BackendResult): void {
+    const pid = (status.data as { pid?: unknown } | undefined)?.pid;
+    if (isRunning(status) && (process.platform !== 'win32' || (typeof pid === 'number' && pid > 0))) {
+      this.route = this.runtimeRoute;
+      this.used = true;
+    }
+    if (this.route || process.platform === 'win32' || this.implicitLaunch === 'pending') {
+      this.implicitLaunch = undefined;
+    }
+  }
+
   private async startInRoute(
     requested: BrowserProxyRoute,
     assertBeforeStart?: () => void,
@@ -359,7 +389,14 @@ export class ExternalChromeBackend implements BrowserBackend {
     if (await this.revokeRouteOnOwnershipError(currentStatus)) {
       return actionWithProxy({ ...currentStatus, action: 'start' }, undefined);
     }
+    if (isTransientVerificationFailure(currentStatus) || (this.implicitLaunch === 'pending' && !currentStatus.ok)) {
+      return actionWithProxy(
+        { ...currentStatus, action: 'start' },
+        this.routeBlocked ? undefined : this.route,
+      );
+    }
     assertBeforeStart?.();
+    if (this.implicitLaunch === 'pending') this.attributeImplicitLaunch(currentStatus);
     const state = runningState(currentStatus);
     const sameRoute = this.route && browserProxyRouteKey(this.route) === requestedKey;
     const hardBlocked = this.routeBlocked && !this.routeBlockedByUnprovenLiveness;
@@ -448,7 +485,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     const previousRuntimeRoute = this.runtimeRoute;
     this.runtime = nextRuntime;
     this.runtimeRoute = requested;
-    this.runtimeOwnsNextLaunch = false;
+    this.implicitLaunch = undefined;
     this.route = undefined;
     this.used = true;
     let started: BrowserControlResult;
@@ -457,7 +494,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       if (nextRuntime !== previousRuntime) nextRuntime.dispose?.();
       this.runtime = previousRuntime;
       this.runtimeRoute = previousRuntimeRoute;
-      this.runtimeOwnsNextLaunch = false;
+      this.implicitLaunch = undefined;
       this.routeBlocked = true;
       this.routeBlockedByUnprovenLiveness = true;
       this.forceDirectOnReset = true;
@@ -579,7 +616,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     this.route = undefined;
     this.routeBlocked = true;
     this.routeBlockedByUnprovenLiveness = false;
-    this.runtimeOwnsNextLaunch = false;
+    this.implicitLaunch = undefined;
     this.forceDirectOnReset = true;
     await this.disposeAuth().catch((err) => {
       this.logger.warn('failed to release the revoked browser proxy connection', redactBrowserProxyText(err));
@@ -797,7 +834,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     this.used = false;
     this.windowsHandoffRevoked = false;
     this.routeBlockedByUnprovenLiveness = false;
-    this.runtimeOwnsNextLaunch = true;
+    this.implicitLaunch = 'next';
     if (!replaceWithDirect) {
       this.routeBlocked = false;
       return;
