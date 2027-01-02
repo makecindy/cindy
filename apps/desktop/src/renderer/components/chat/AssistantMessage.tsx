@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils';
 import { FailedSamplingNotice } from './FailedSamplingNotice';
 import { ModelMismatchNotice } from './ModelMismatchNotice';
 import type { ModelMismatchInfo } from '../../../shared/modelMismatch';
-import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
+import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { getGhostCardEntry, subscribeGhostCards } from '@/cindy-brain/ghostCardStore';
 import { CARD_EXPAND_TOGGLE_EVENT, GhostToolCard } from './GhostToolCard';
 import { visibleReadingBlock } from './pluginMessageDocument';
@@ -106,7 +106,7 @@ const StreamingBody = memo(function StreamingBody({
 });
 
 export function assistantDisplayContent(content: string, botStarterOptions?: readonly string[]): string {
-  return stripStarterOptionList(stripGoalVerdictBlock(content), botStarterOptions ?? []);
+  return stripStarterOptionList(stripStrictGoalVerdictBlock(content), botStarterOptions ?? []);
 }
 
 interface AssistantMessageProps {
@@ -280,7 +280,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
-  const copyText = !isStreaming && showActionBar ? richAnswerText(stripGoalVerdictBlock(content)) : '';
+  const copyText = !isStreaming && showActionBar ? richAnswerText(stripStrictGoalVerdictBlock(content)) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
