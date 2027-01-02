@@ -150,6 +150,11 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
           if (prompt) setResult({ scope, revision, prompt });
           else if ((requestCacheOnly || retryable) && retry < CACHE_RETRY_DELAYS_MS.length) {
             timer = setTimeout(predict, CACHE_RETRY_DELAYS_MS[retry++]);
+          } else if (requestCacheOnly && cacheOnly) {
+            attempt.failed = true;
+            if (attempt.recoveryGeneration !== connection.current.generation) {
+              setSettledAttempt((value) => value + 1);
+            }
           }
         }).catch(() => {
           if (!isCurrent()) return;
