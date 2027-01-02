@@ -1,6 +1,7 @@
 interface PendingFrame {
   callback: FrameRequestCallback;
   due: number;
+  needsPaint: boolean;
 }
 
 const CLOCK_TOLERANCE_MS = 0.001;
@@ -18,25 +19,36 @@ function requestPaint() {
   frame = requestAnimationFrame(flush);
 }
 
+function wake() {
+  if (document.hidden) {
+    requestPaint();
+    return;
+  }
+  timer = null;
+  wakeAt = Infinity;
+  flush(performance.now(), true);
+}
+
 function schedule(due: number) {
   if (flushing || frame !== null || due >= wakeAt) return;
   if (timer !== null) window.clearTimeout(timer);
   const delay = due - performance.now();
   if (delay > MIN_SLEEP_MS) {
     wakeAt = due;
-    timer = window.setTimeout(requestPaint, Math.ceil(delay));
+    timer = window.setTimeout(wake, Math.ceil(delay));
   } else {
     requestPaint();
   }
 }
 
-function flush(now: number) {
+function flush(now: number, fromTimer = false) {
   frame = null;
   flushing = true;
   try {
     const lastId = sequence;
     for (const [id, entry] of pending) {
       if (id > lastId) break;
+      if (fromTimer && entry.needsPaint) continue;
       if (now + CLOCK_TOLERANCE_MS < entry.due) continue;
       pending.delete(id);
       try {
@@ -53,19 +65,23 @@ function flush(now: number) {
   }
 }
 
+function enqueue(callback: FrameRequestCallback, due: number, needsPaint: boolean) {
+  const id = ++sequence;
+  pending.set(id, { callback, due, needsPaint });
+  schedule(due);
+  return id;
+}
+
 export const companionFrames = {
   request(callback: FrameRequestCallback, lastDrawMs?: number, idle = false): number {
     const fps = idle ? 20 : 30;
     const due = lastDrawMs === undefined
       ? 0
       : (Math.floor((lastDrawMs + CLOCK_TOLERANCE_MS) * fps / 1000) + 1) * 1000 / fps;
-    return companionFrames.requestAt(callback, due);
+    return enqueue(callback, due, true);
   },
   requestAt(callback: FrameRequestCallback, due: number): number {
-    const id = ++sequence;
-    pending.set(id, { callback, due });
-    schedule(due);
-    return id;
+    return enqueue(callback, due, false);
   },
   cancel(id: number) {
     pending.delete(id);
