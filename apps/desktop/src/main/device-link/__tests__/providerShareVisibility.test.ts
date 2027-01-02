@@ -76,4 +76,24 @@ describe('share visibility persistence', () => {
     await expect(store.set('p', { quota: true }, () => {})).rejects.toThrow();
     expect(fs.readFileSync(file(), 'utf8')).toBe(malformed);
   });
+  it('fails closed for corrupted individual provider entries without leaking quota visibility', async () => {
+    fs.mkdirSync(path.dirname(file()), { recursive: true });
+    fs.writeFileSync(
+      file(),
+      JSON.stringify({
+        providers: {
+          nullEntry: null,
+          primitiveEntry: 'corrupted',
+          arrayEntry: [true],
+          validEntry: { quota: true, usage: true, revision: 4 },
+        },
+      }),
+    );
+    const store = make();
+    expect(store.read('nullEntry')).toEqual({ quota: false, usage: false, revision: 0 });
+    expect(store.read('primitiveEntry')).toEqual({ quota: false, usage: false, revision: 0 });
+    expect(store.read('arrayEntry')).toEqual({ quota: false, usage: false, revision: 0 });
+    expect(store.read('validEntry')).toEqual({ quota: true, usage: true, revision: 4 });
+    expect(store.read('untouched')).toEqual({ quota: true, usage: false, revision: 0 });
+  });
 });

@@ -26,15 +26,20 @@ export function createProviderShareVisibilityStore(options: {
       return {
         providers: Object.fromEntries(
           Object.entries(providers)
-            .filter(([id, value]) => id.length > 0 && value && typeof value === 'object')
-            .map(([id, value]) => [
-              id,
-              {
-                ...(typeof value.quota === 'boolean' ? { quota: value.quota } : {}),
-                ...(value.usage === true ? { usage: true } : {}),
-                revision: Number.isSafeInteger(value.revision) ? value.revision : 0,
-              },
-            ]),
+            .filter(([id]) => id.length > 0)
+            .map(([id, value]) => {
+              if (!value || typeof value !== 'object' || Array.isArray(value)) {
+                return [id, { quota: false, revision: 0 }];
+              }
+              return [
+                id,
+                {
+                  ...(typeof value.quota === 'boolean' ? { quota: value.quota } : {}),
+                  ...(value.usage === true ? { usage: true } : {}),
+                  revision: Number.isSafeInteger(value.revision) ? value.revision : 0,
+                },
+              ];
+            }),
         ),
       };
     },
