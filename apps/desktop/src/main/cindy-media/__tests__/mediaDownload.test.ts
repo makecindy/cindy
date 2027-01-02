@@ -16,8 +16,9 @@ function context(): MediaDownloadContext & { confirm: ReturnType<typeof vi.fn> }
   return { assertActive: vi.fn(), approvals: new Set(), confirm: vi.fn(async () => true) };
 }
 const downloads: Awaited<ReturnType<typeof downloadMediaResult>>[] = [];
-async function download(ctx?: MediaDownloadContext, raw = 'https://new.example.com/video?signature=secret') {
-  const result = await downloadMediaResult({ raw, allowedHosts: ['known.example.com'], context: ctx, assertActive: vi.fn() });
+async function download(ctx?: MediaDownloadContext, raw = 'https://new.example.com/video?signature=secret', trusted: string[] = []) {
+  const result = await downloadMediaResult({ raw, allowedHosts: ['known.example.com'], context: ctx, assertActive: vi.fn(),
+    isTrustedHost: host => trusted.includes(host) });
   downloads.push(result);
   return result;
 }
@@ -43,6 +44,33 @@ describe('media download approval and network recovery', () => {
     const ctx = context();
     expect(await downloadedBytes(await download(ctx, 'https://known.example.com/video'))).toEqual(bytes);
     expect(ctx.confirm).not.toHaveBeenCalled();
+  });
+
+  it('downloads from a user-trusted domain without asking, with or without an approval channel', async () => {
+    const ctx = context();
+    await download(ctx, 'https://img.example.com/a.png', ['img.example.com']);
+    await download(undefined, 'https://img.example.com/a.png', ['img.example.com']);
+    expect(ctx.confirm).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['http://img.example.com/a.png', ['http']],
+    ['https://img.example.com:8443/a.png', ['port']],
+    ['https://user:pw@img.example.com/a.png', ['credentials']],
+    ['https://sub.img.example.com/a.png', ['source']],
+  ])('still asks about %s when its domain is user-trusted', async (raw, reasons) => {
+    const ctx = context();
+    await download(ctx, raw, ['img.example.com']);
+    expect(ctx.confirm.mock.calls.map(([request]) => request.reasons)).toEqual([reasons]);
+  });
+
+  it('still asks when a user-trusted domain reaches a private network or redirects to another domain', async () => {
+    const ctx = context();
+    mocks.fetch.mockRejectedValueOnce(new SsrFBlockedError('private'))
+      .mockResolvedValueOnce(response(null, { status: 302, headers: { location: 'https://other.example.com/a.png' } }));
+    await download(ctx, 'https://img.example.com/a.png', ['img.example.com']);
+    expect(ctx.confirm.mock.calls.map(([request]) => request.reasons)).toEqual([['network'], ['source']]);
   });
 
   it('does not dispatch before approval; does not disclose the signed URL', async () => {

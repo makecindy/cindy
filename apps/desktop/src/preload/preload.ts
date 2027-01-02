@@ -8612,6 +8612,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     agentResourceSettingsReset: (): Promise<unknown> =>
       ipcRenderer.invoke('maker:agent-resource-settings:reset'),
 
+    mediaDownloadSourcesGet: (): Promise<{ hosts: string[] }> =>
+      ipcRenderer.invoke('maker:media-download-sources:get'),
+    mediaDownloadSourcesAdd: (source: string): Promise<{ hosts: string[] }> =>
+      ipcRenderer.invoke('maker:media-download-sources:add', source),
+    mediaDownloadSourcesRemove: (host: string): Promise<{ hosts: string[] }> =>
+      ipcRenderer.invoke('maker:media-download-sources:remove', host),
     silentEncryptedRetryGet: (): Promise<{
       enabled: boolean;
       isCustomized?: boolean;

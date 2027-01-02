@@ -6193,6 +6193,23 @@
         "toggleFailed": "Impossible de basculer le canal bêta"
       }
     },
+    "mediaDownloadSources": {
+      "title": "Sources de téléchargement fiables",
+      "description": "Les images et vidéos générées provenant des domaines ajoutés ici se téléchargent sans confirmation à chaque fois. Seul le domaine exact est pris en compte, pas ses sous-domaines. Une confirmation reste demandée pour HTTP, les ports non standard, les liens contenant des identifiants et les adresses du réseau local.",
+      "inputLabel": "Domaine de téléchargement fiable",
+      "placeholder": "img.example.com",
+      "add": "Ajouter",
+      "remove": "Supprimer",
+      "removeHost": "Supprimer {{host}}",
+      "loadFailed": "Impossible de charger les sources de téléchargement fiables",
+      "retry": "Réessayer",
+      "saveFailed": "Échec de l'enregistrement. Réessayez.",
+      "errors": {
+        "invalid": "Saisissez un domaine HTTPS public. Les adresses IP, les ports et les caractères génériques ne sont pas pris en charge.",
+        "duplicate": "Ce domaine est déjà ajouté.",
+        "limit": "Vous pouvez ajouter jusqu'à {{count}} domaines."
+      }
+    },
     "gitSafety": {
       "title": "Sécurité Git",
       "autoSnapshotTitle": "Points de restauration des fichiers",

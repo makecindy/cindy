@@ -6053,6 +6053,23 @@
         "toggleFailed": "切换 Beta 测试渠道失败"
       }
     },
+    "mediaDownloadSources": {
+      "title": "可信下载来源",
+      "description": "从这里添加的域名下载生成的图片和视频时，不再逐次询问。只匹配完整域名，不含子域名。HTTP、特殊端口、带登录信息的链接和内网地址仍会询问。",
+      "inputLabel": "可信下载域名",
+      "placeholder": "img.example.com",
+      "add": "添加",
+      "remove": "移除",
+      "removeHost": "移除 {{host}}",
+      "loadFailed": "无法读取可信下载来源",
+      "retry": "重试",
+      "saveFailed": "未能保存，请重试",
+      "errors": {
+        "invalid": "请输入公网 HTTPS 域名，不支持 IP、端口或通配符",
+        "duplicate": "这个域名已经添加过",
+        "limit": "最多添加 {{count}} 个域名"
+      }
+    },
     "gitSafety": {
       "title": "Git 安全",
       "autoSnapshotTitle": "文件恢复点",

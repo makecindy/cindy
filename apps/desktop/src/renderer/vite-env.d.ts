@@ -8331,6 +8331,9 @@ interface ElectronAPI {
     agentResourceSettingsReset: () => Promise<AgentResourceSettingsWire>;
 
     /** Silent invalid_encrypted_content recovery setting. */
+    mediaDownloadSourcesGet: () => Promise<{ hosts: string[] }>;
+    mediaDownloadSourcesAdd: (source: string) => Promise<{ hosts: string[] }>;
+    mediaDownloadSourcesRemove: (host: string) => Promise<{ hosts: string[] }>;
     silentEncryptedRetryGet: () => Promise<{
       enabled: boolean;
       isCustomized?: boolean;

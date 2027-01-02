@@ -6193,6 +6193,23 @@
         "toggleFailed": "No se pudo alternar el canal beta"
       }
     },
+    "mediaDownloadSources": {
+      "title": "Orígenes de descarga de confianza",
+      "description": "Las imágenes y los vídeos generados de los dominios que añadas aquí se descargan sin preguntar cada vez. Solo se aplica al dominio exacto, no a sus subdominios. Se seguirá preguntando con HTTP, puertos no predeterminados, enlaces con datos de acceso y direcciones de la red local.",
+      "inputLabel": "Dominio de descarga de confianza",
+      "placeholder": "img.example.com",
+      "add": "Añadir",
+      "remove": "Quitar",
+      "removeHost": "Quitar {{host}}",
+      "loadFailed": "No se pudieron cargar los orígenes de descarga de confianza",
+      "retry": "Reintentar",
+      "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
+      "errors": {
+        "invalid": "Introduce un dominio HTTPS público. No se admiten direcciones IP, puertos ni comodines.",
+        "duplicate": "Este dominio ya está añadido.",
+        "limit": "Puedes añadir hasta {{count}} dominios."
+      }
+    },
     "gitSafety": {
       "title": "Seguridad Git",
       "autoSnapshotTitle": "Puntos de recuperación de archivos",

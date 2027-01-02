@@ -6114,6 +6114,23 @@
         "toggleFailed": "Failed to toggle beta channel"
       }
     },
+    "mediaDownloadSources": {
+      "title": "Trusted download sources",
+      "description": "Generated images and videos from domains you add here download without asking each time. Only the exact domain matches, not its subdomains. HTTP, non-default ports, links with login details, and local network addresses still ask.",
+      "inputLabel": "Trusted download domain",
+      "placeholder": "img.example.com",
+      "add": "Add",
+      "remove": "Remove",
+      "removeHost": "Remove {{host}}",
+      "loadFailed": "Could not load trusted download sources",
+      "retry": "Retry",
+      "saveFailed": "Could not save. Try again.",
+      "errors": {
+        "invalid": "Enter a public HTTPS domain. IP addresses, ports, and wildcards are not supported.",
+        "duplicate": "This domain is already added.",
+        "limit": "You can add up to {{count}} domains."
+      }
+    },
     "gitSafety": {
       "title": "Git Safety",
       "autoSnapshotTitle": "File recovery points",

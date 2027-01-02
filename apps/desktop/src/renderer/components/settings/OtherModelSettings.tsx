@@ -4,6 +4,7 @@ import { useAuth } from '@/contexts/AuthContext';
 
 import { AuxiliaryModelSection } from './AuxiliaryModelSection';
 import { BuddyModelSettings } from './BuddyModelSettings';
+import { MediaDownloadSourcesSection } from './MediaDownloadSourcesSection';
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
 import { personalizationSettings } from './PersonalizationSettings.settings-search';
 import { SubagentModelSection } from './SubagentModelSection';
@@ -20,6 +21,7 @@ export function OtherModelSettings({ onOpenBuddyDevice }: { onOpenBuddyDevice?(d
         <AuxiliaryModelSection key={`auxiliary-models:${mode}:${dataOwnerId ?? 'none'}`} />
       </section>
       <BuddyModelSettings key={`buddy-models:${mode}:${dataOwnerId ?? 'none'}`} {...(onOpenBuddyDevice ? { onOpenDevice: onOpenBuddyDevice } : {})} />
+      <MediaDownloadSourcesSection />
     </>
   );
 }

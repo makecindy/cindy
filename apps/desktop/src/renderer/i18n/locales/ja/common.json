@@ -6053,6 +6053,23 @@
         "toggleFailed": "Beta チャンネルの切り替えに失敗しました"
       }
     },
+    "mediaDownloadSources": {
+      "title": "信頼するダウンロード元",
+      "description": "ここに追加したドメインから生成済みの画像や動画をダウンロードするときは、毎回の確認を省略します。完全に一致するドメインのみが対象で、サブドメインは含みません。HTTP、既定以外のポート、ログイン情報を含むリンク、ローカルネットワークのアドレスは引き続き確認します。",
+      "inputLabel": "信頼するダウンロード元のドメイン",
+      "placeholder": "img.example.com",
+      "add": "追加",
+      "remove": "削除",
+      "removeHost": "{{host}} を削除",
+      "loadFailed": "信頼するダウンロード元を読み込めませんでした",
+      "retry": "再試行",
+      "saveFailed": "保存できませんでした。もう一度お試しください。",
+      "errors": {
+        "invalid": "公開された HTTPS ドメインを入力してください。IP アドレス、ポート、ワイルドカードは使用できません。",
+        "duplicate": "このドメインは追加済みです。",
+        "limit": "追加できるドメインは {{count}} 件までです。"
+      }
+    },
     "gitSafety": {
       "title": "Git セーフティ",
       "autoSnapshotTitle": "ファイル復元ポイント",

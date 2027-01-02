@@ -253,6 +253,11 @@ test('maker-compaction and maker-core-settings families persist cleanly and enfo
   assert.deepEqual(await h.invoke('maker:session-runtime-fallback:get'), { enabled: true, isCustomized: true, defaultEnabled: false });
   assert.deepEqual(await h.invoke('maker:session-runtime-fallback:reset'), { enabled: false, isCustomized: false, defaultEnabled: false, effective: 'immediate' });
 
+  assert.deepEqual(await h.invoke('maker:media-download-sources:get'), { hosts: [] });
+  assert.deepEqual(await h.invoke('maker:media-download-sources:add', 'https://img.example.com/a.png'), { hosts: ['img.example.com'] });
+  await assert.rejects(h.invoke('maker:media-download-sources:add', '127.0.0.1'), { code: 'INVALID_PARAMS' });
+  assert.deepEqual(await h.invoke('maker:media-download-sources:remove', 'img.example.com'), { hosts: [] });
+
   const retrySet = await h.invoke('maker:silent-encrypted-retry:set', false);
   assert.deepEqual(retrySet, { enabled: false, isCustomized: true, defaultEnabled: true, effective: 'immediate' });
   assert.deepEqual(await h.invoke('maker:silent-encrypted-retry:get'), { enabled: false, isCustomized: true, defaultEnabled: true });
@@ -262,6 +267,7 @@ test('maker-compaction and maker-core-settings families persist cleanly and enfo
   await assert.rejects(h.invoke('maker:compaction:set-pct', 70, owner), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:git-safety:set', 'off'), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:session-runtime-fallback:set', true), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invoke('maker:media-download-sources:add', 'img.example.com'), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:silent-encrypted-retry:set', false), { code: 'PRECONDITION_FAILED' });
   assert.equal(h.events.some(e => e.outcome === 'result_mismatch'), false);
 });

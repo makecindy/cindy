@@ -64,6 +64,7 @@ export async function downloadMediaResultWith(guardedOutboundFetch: MediaGuarded
   raw: string;
   allowedHosts?: string[];
   allowedOrigin?: string;
+  isTrustedHost?(hostname: string): boolean;
   context?: MediaDownloadContext;
   assertActive(): void;
 }): Promise<{ filePath: string; headerMime: string | null; dispose(): Promise<void> }> {
@@ -109,7 +110,7 @@ export async function downloadMediaResultWith(guardedOutboundFetch: MediaGuarded
       const host = suffix.toLowerCase();
       return url.hostname === host || url.hostname.endsWith(`.${host}`);
     });
-    if (!knownHost && url.origin !== input.allowedOrigin) reasons.push('source');
+    if (!knownHost && url.origin !== input.allowedOrigin && !input.isTrustedHost?.(url.hostname)) reasons.push('source');
     if (url.protocol === 'http:') reasons.push('http');
     if (url.port) reasons.push('port');
     if (url.username || url.password) reasons.push('credentials');

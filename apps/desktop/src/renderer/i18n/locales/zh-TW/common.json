@@ -6053,6 +6053,23 @@
         "toggleFailed": "切換 Beta 測試管道失敗"
       }
     },
+    "mediaDownloadSources": {
+      "title": "可信下載來源",
+      "description": "從這裡新增的網域下載產生的圖片和影片時，不再逐次詢問。只比對完整網域，不含子網域。HTTP、特殊連接埠、帶登入資訊的連結和內網位址仍會詢問。",
+      "inputLabel": "可信下載網域",
+      "placeholder": "img.example.com",
+      "add": "新增",
+      "remove": "移除",
+      "removeHost": "移除 {{host}}",
+      "loadFailed": "無法讀取可信下載來源",
+      "retry": "重試",
+      "saveFailed": "未能儲存，請重試",
+      "errors": {
+        "invalid": "請輸入公網 HTTPS 網域，不支援 IP、連接埠或萬用字元",
+        "duplicate": "這個網域已經新增過",
+        "limit": "最多新增 {{count}} 個網域"
+      }
+    },
     "gitSafety": {
       "title": "Git 安全",
       "autoSnapshotTitle": "檔案恢復點",

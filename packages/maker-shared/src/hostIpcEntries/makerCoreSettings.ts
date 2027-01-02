@@ -33,6 +33,11 @@ const TOGGLE_WRITE_RESULT: HostIpcSchema = {
   },
 };
 
+const MEDIA_DOWNLOAD_SOURCES_RESULT: HostIpcSchema = {
+  type: 'object',
+  properties: { hosts: { type: 'array', items: { type: 'string' }, maxItems: 64 } },
+};
+
 export const MAKER_CORE_SETTINGS_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:git-safety:get',
@@ -60,6 +65,33 @@ export const MAKER_CORE_SETTINGS_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [{ type: 'string', enum: GIT_SAFETY_MODES }],
     result: GIT_SAFETY_RESULT,
+  },
+  {
+    channel: 'maker:media-download-sources:add',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 4096 }],
+    result: MEDIA_DOWNLOAD_SOURCES_RESULT,
+  },
+  {
+    channel: 'maker:media-download-sources:get',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: MEDIA_DOWNLOAD_SOURCES_RESULT,
+  },
+  {
+    channel: 'maker:media-download-sources:remove',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 253 }],
+    result: MEDIA_DOWNLOAD_SOURCES_RESULT,
   },
   {
     channel: 'maker:session-runtime-fallback:get',

@@ -6193,6 +6193,23 @@
         "toggleFailed": "Falha ao ativar/desativar o canal beta"
       }
     },
+    "mediaDownloadSources": {
+      "title": "Origens de transferência fidedignas",
+      "description": "As imagens e os vídeos gerados dos domínios adicionados aqui são transferidos sem perguntar de cada vez. Aplica-se apenas ao domínio exato, não aos subdomínios. HTTP, portas não predefinidas, ligações com dados de acesso e endereços da rede local continuam a pedir confirmação.",
+      "inputLabel": "Domínio de transferência fidedigno",
+      "placeholder": "img.example.com",
+      "add": "Adicionar",
+      "remove": "Remover",
+      "removeHost": "Remover {{host}}",
+      "loadFailed": "Não foi possível carregar as origens de transferência fidedignas",
+      "retry": "Tentar novamente",
+      "saveFailed": "Não foi possível guardar. Tente novamente.",
+      "errors": {
+        "invalid": "Introduza um domínio HTTPS público. Endereços IP, portas e carateres universais não são suportados.",
+        "duplicate": "Este domínio já foi adicionado.",
+        "limit": "Pode adicionar até {{count}} domínios."
+      }
+    },
     "gitSafety": {
       "title": "Segurança do Git",
       "autoSnapshotTitle": "Pontos de recuperação de ficheiros",

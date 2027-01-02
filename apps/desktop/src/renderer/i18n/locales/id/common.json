@@ -6100,6 +6100,23 @@
         "toggleFailed": "Gagal mengubah saluran beta"
       }
     },
+    "mediaDownloadSources": {
+      "title": "Sumber unduhan tepercaya",
+      "description": "Gambar dan video hasil pembuatan dari domain yang ditambahkan di sini diunduh tanpa bertanya setiap kali. Hanya domain yang sama persis yang cocok, tidak termasuk subdomain. HTTP, port nonbawaan, tautan berisi info login, dan alamat jaringan lokal tetap meminta konfirmasi.",
+      "inputLabel": "Domain unduhan tepercaya",
+      "placeholder": "img.example.com",
+      "add": "Tambah",
+      "remove": "Hapus",
+      "removeHost": "Hapus {{host}}",
+      "loadFailed": "Tidak dapat memuat sumber unduhan tepercaya",
+      "retry": "Coba lagi",
+      "saveFailed": "Gagal menyimpan. Coba lagi.",
+      "errors": {
+        "invalid": "Masukkan domain HTTPS publik. Alamat IP, port, dan wildcard tidak didukung.",
+        "duplicate": "Domain ini sudah ditambahkan.",
+        "limit": "Anda dapat menambahkan hingga {{count}} domain."
+      }
+    },
     "gitSafety": {
       "title": "Keamanan Git",
       "autoSnapshotTitle": "Titik pemulihan berkas",

@@ -6115,6 +6115,23 @@
         "toggleFailed": "Beta-Kanal konnte nicht umgeschaltet werden"
       }
     },
+    "mediaDownloadSources": {
+      "title": "Vertrauenswürdige Downloadquellen",
+      "description": "Generierte Bilder und Videos von hier hinzugefügten Domains werden ohne erneute Nachfrage heruntergeladen. Nur die exakte Domain zählt, keine Subdomains. Bei HTTP, abweichenden Ports, Links mit Anmeldedaten und Adressen im lokalen Netzwerk wird weiterhin gefragt.",
+      "inputLabel": "Vertrauenswürdige Download-Domain",
+      "placeholder": "img.example.com",
+      "add": "Hinzufügen",
+      "remove": "Entfernen",
+      "removeHost": "{{host}} entfernen",
+      "loadFailed": "Vertrauenswürdige Downloadquellen konnten nicht geladen werden",
+      "retry": "Erneut versuchen",
+      "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
+      "errors": {
+        "invalid": "Gib eine öffentliche HTTPS-Domain ein. IP-Adressen, Ports und Platzhalter werden nicht unterstützt.",
+        "duplicate": "Diese Domain wurde bereits hinzugefügt.",
+        "limit": "Du kannst bis zu {{count}} Domains hinzufügen."
+      }
+    },
     "gitSafety": {
       "title": "Git-Sicherheit",
       "autoSnapshotTitle": "Wiederherstellungspunkte für Dateien",

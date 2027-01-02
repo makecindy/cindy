@@ -306,6 +306,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:git-safety:get')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:git-safety:set')).toBe(false);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:git-safety:reset')).toBe(false);
+    expect([...REMOTE_INVOKE_ALLOWLIST].filter(channel => channel.startsWith('maker:media-download-sources:'))).toEqual([]);
   });
 
   it('放行网关 API key presence-only 探测(只回 boolean,不回密钥材料)', () => {

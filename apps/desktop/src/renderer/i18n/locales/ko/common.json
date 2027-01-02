@@ -6053,6 +6053,23 @@
         "toggleFailed": "베타 채널 전환 실패"
       }
     },
+    "mediaDownloadSources": {
+      "title": "신뢰하는 다운로드 출처",
+      "description": "여기에 추가한 도메인에서 생성된 이미지와 동영상을 다운로드할 때는 매번 묻지 않습니다. 정확히 일치하는 도메인만 적용되며 하위 도메인은 포함되지 않습니다. HTTP, 기본값이 아닌 포트, 로그인 정보가 포함된 링크, 로컬 네트워크 주소는 계속 확인합니다.",
+      "inputLabel": "신뢰하는 다운로드 도메인",
+      "placeholder": "img.example.com",
+      "add": "추가",
+      "remove": "제거",
+      "removeHost": "{{host}} 제거",
+      "loadFailed": "신뢰하는 다운로드 출처를 불러올 수 없습니다",
+      "retry": "다시 시도",
+      "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
+      "errors": {
+        "invalid": "공개 HTTPS 도메인을 입력하세요. IP 주소, 포트, 와일드카드는 지원되지 않습니다.",
+        "duplicate": "이미 추가된 도메인입니다.",
+        "limit": "도메인은 최대 {{count}}개까지 추가할 수 있습니다."
+      }
+    },
     "gitSafety": {
       "title": "Git 안전",
       "autoSnapshotTitle": "파일 복구 지점",

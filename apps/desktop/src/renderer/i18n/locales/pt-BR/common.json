@@ -6193,6 +6193,23 @@
         "toggleFailed": "Falha ao ativar/desativar o canal beta"
       }
     },
+    "mediaDownloadSources": {
+      "title": "Fontes de download confiáveis",
+      "description": "Imagens e vídeos gerados dos domínios adicionados aqui são baixados sem perguntar a cada vez. Vale apenas para o domínio exato, não para subdomínios. HTTP, portas não padrão, links com dados de login e endereços da rede local continuam pedindo confirmação.",
+      "inputLabel": "Domínio de download confiável",
+      "placeholder": "img.example.com",
+      "add": "Adicionar",
+      "remove": "Remover",
+      "removeHost": "Remover {{host}}",
+      "loadFailed": "Não foi possível carregar as fontes de download confiáveis",
+      "retry": "Tentar novamente",
+      "saveFailed": "Não foi possível salvar. Tente novamente.",
+      "errors": {
+        "invalid": "Digite um domínio HTTPS público. Endereços IP, portas e curingas não são aceitos.",
+        "duplicate": "Este domínio já foi adicionado.",
+        "limit": "Você pode adicionar até {{count}} domínios."
+      }
+    },
     "gitSafety": {
       "title": "Segurança do Git",
       "autoSnapshotTitle": "Pontos de recuperação de arquivos",

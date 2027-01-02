@@ -9,6 +9,7 @@ import * as mediaModels from '../model-access/mediaModels.js';
 import * as blobStore from './blobStore.desktop.js';
 import { ingestMedia } from './ingest.js';
 import { downloadMediaResult } from './mediaDownload.js';
+import { mediaDownloadSources } from './mediaDownloadSources.js';
 import { fetchVideoTaskContent, isVideoTaskContentRef, videoTaskContentUrl } from './videoTaskContent.js';
 import { configureMediaInvocationRuntime } from './invocationServiceCore.js';
 import { authorizeLocalMediaPath, verifyContainedRegularFile } from './localPathAccessCore.js';
@@ -63,7 +64,7 @@ configureMediaInvocationRuntime({
   },
   ingestMedia: (...args) => ingestMedia(...args),
   renderSvgPreview: absPath => renderSvgPreview(absPath),
-  downloadMediaResult: input => downloadMediaResult(input),
+  downloadMediaResult: input => downloadMediaResult({ ...input, isTrustedHost: mediaDownloadSources.isTrusted }),
   videoTaskContent: {
     fetchVideoTaskContent: (...args) => fetchVideoTaskContent(...args),
     isVideoTaskContentRef: (...args) => isVideoTaskContentRef(...args),

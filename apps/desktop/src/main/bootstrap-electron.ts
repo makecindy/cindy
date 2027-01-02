@@ -1411,6 +1411,7 @@ import {
   getChatgptBridgeAuthForDispatch,
   invalidateChatgptBridgeAuth,
 } from './maker-host/anthropic-responses-bridge-host.js';
+import { mediaDownloadSources } from './cindy-media/mediaDownloadSources.js';
 import {
   readSilentEncryptedRetrySettingsState,
   resetSilentEncryptedRetrySettings,
@@ -7870,6 +7871,18 @@ const registerIpcHandlers = () => {
       claudeCodeProviderId: settingsSchema.string().min(1).max(256).nullable().optional(),
       codexSmartSubagentRouting: settingsSchema.boolean().optional() }),
     read: subagentModelSettingsWire, update: updateSubagentSettings, reset: restoreSubagentSettings,
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.MEDIA_DOWNLOAD_SOURCES_GET, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return mediaDownloadSources.read();
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.MEDIA_DOWNLOAD_SOURCES_ADD, async (event, source: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return mediaDownloadSources.add(source);
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.MEDIA_DOWNLOAD_SOURCES_REMOVE, async (event, host: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return mediaDownloadSources.remove(host);
   });
   ipcMain.handle(MAKER_IPC_INVOKE.SILENT_ENCRYPTED_RETRY_GET, async () => {
     return silentEncryptedRetryWire();

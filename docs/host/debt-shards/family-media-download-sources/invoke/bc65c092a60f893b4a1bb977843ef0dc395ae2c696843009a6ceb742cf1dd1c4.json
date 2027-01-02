@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:media-download-sources:get",
+  "row": "| `maker:media-download-sources:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

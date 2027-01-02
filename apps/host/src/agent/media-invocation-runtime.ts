@@ -12,6 +12,7 @@ import {
 } from '../../../desktop/src/main/cindy-media/localPathAccessCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
+import { createMediaDownloadSourcesStore } from '../../../desktop/src/main/cindy-media/mediaDownloadSourcesCore.js';
 import { createVideoTaskContent } from '../../../desktop/src/main/cindy-media/videoTaskContentCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
@@ -136,6 +137,7 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     ServerApiError,
     modelAccessApiBaseUrl: () => ports.modelAccessApiBaseUrl(),
   });
+  const downloadSources = createMediaDownloadSourcesStore({ getUserDataDir });
   configureMediaInvocationRuntime({
     auth: {
       getAuthState() {
@@ -189,7 +191,8 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     },
     ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
     renderSvgPreview: createHostSvgPreviewRenderer(),
-    downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
+    downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch,
+      { ...input, isTrustedHost: downloadSources.isTrusted }),
     videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
     prepareGatewayMediaBilling: input => billing(input),
     byokMediaValue: createHostByokMediaValue(ports),
