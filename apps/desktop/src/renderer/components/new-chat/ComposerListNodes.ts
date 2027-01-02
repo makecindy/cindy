@@ -78,6 +78,27 @@ function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolea
   return scanFenceState(paragraphFenceText(paragraph, offset), null) !== null;
 }
 
+function appendListFenceLines(node: PMNode, baseIndent: string, lines: string[]): void {
+  const start = node.type.name === 'orderedList' ? Number(node.attrs.start) || 1 : 1;
+  node.forEach((item, _offset, index) => {
+    const marker = node.type.name === 'orderedList' ? `${start + index}. ` : '- ';
+    const itemIndent = `${baseIndent}${' '.repeat(marker.length)}`;
+    let firstChild = true;
+    item.forEach((child) => {
+      if (child.type.name === 'bulletList' || child.type.name === 'orderedList') {
+        appendListFenceLines(child, itemIndent, lines);
+      } else {
+        const text = child.textBetween(0, child.content.size, '\n', paragraphFenceLeafText);
+        text.split(/\r\n?|\n/).forEach((line, lineIndex) => {
+          const prefix = firstChild && lineIndex === 0 ? `${baseIndent}${marker}` : itemIndent;
+          lines.push(`${prefix}${line}`);
+        });
+      }
+      firstChild = false;
+    });
+  });
+}
+
 function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
   let fence: FenceState | null = null;
   let isFirst = true;
@@ -87,12 +108,13 @@ function documentFenceStateBefore(doc: PMNode, position: number): FenceState | n
       const text = paragraphFenceText(node);
       fence = scanFenceState(isFirst ? text.trimStart() : text, fence);
     } else if (fence) {
-      const text = node.textBetween(0, node.content.size, '\n', paragraphFenceLeafText);
-      for (const line of text.split(/\r\n?|\n/)) {
-        if (isFenceClosing(line, fence)) {
-          fence = null;
-          break;
-        }
+      if (node.type.name === 'bulletList' || node.type.name === 'orderedList') {
+        const lines: string[] = [];
+        appendListFenceLines(node, '', lines);
+        fence = scanFenceState(lines.join('\n'), fence);
+      } else {
+        const text = node.textBetween(0, node.content.size, '\n', paragraphFenceLeafText);
+        fence = scanFenceState(text, fence);
       }
     }
     isFirst = false;
