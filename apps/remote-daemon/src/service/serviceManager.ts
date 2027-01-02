@@ -351,16 +351,21 @@ export async function installPlatformService(
                   sourceDir: options.release.sourceDir,
                   expectedSha256: sha256,
                   runningVersion: '0.0.0',
+                  requireNoActivePointer: true,
                 });
                 const activeAfterStage = await store.readActiveVersion();
                 if (activeAfterStage) {
                   installedVersion = activeAfterStage;
                 } else if (authorized()) {
                   try {
-                    await store.activateStagedVersion('0.0.0', authorized);
+                    await store.activateStagedVersion('0.0.0', authorized, {
+                      requireNoActivePointer: true,
+                    });
                     installedVersion = options.release.version;
                   } catch (error) {
-                    if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
+                    if (error instanceof Error && error.message === 'ACTIVE_POINTER_ALREADY_SET') {
+                      installedVersion = await store.readActiveVersion();
+                    } else if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
                       throw error;
                     }
                   }

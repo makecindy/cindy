@@ -414,6 +414,7 @@ export class VersionedDaemonStore {
     expectedSha256: string;
     runningVersion: string;
     allowSameOrOlder?: boolean;
+    requireNoActivePointer?: boolean;
     nowMs?: number;
   }): Promise<PersistedUpgradeRecord> {
     const { version, sourceDir, runningVersion, allowSameOrOlder = false } = params;
@@ -460,6 +461,10 @@ export class VersionedDaemonStore {
       }
       return await this.withUpgradeRecordLock(async () => {
         const latest = await this.readUpgradeRecord();
+        if (params.requireNoActivePointer && (await this.readActiveVersion()) !== null) {
+          await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+          return latest;
+        }
         const latestFailed = latest.rolledBackRelease;
         if (latestFailed?.version === version && latestFailed.sha256 === expectedSha) {
           throw new Error('RELEASE_PREVIOUSLY_ROLLED_BACK');
@@ -506,6 +511,7 @@ export class VersionedDaemonStore {
   async activateStagedVersion(
     runningVersion: string,
     canActivate?: () => boolean,
+    options?: { requireNoActivePointer?: boolean },
   ): Promise<{
     activatedVersion: string;
     previousVersion: string;
@@ -526,6 +532,25 @@ export class VersionedDaemonStore {
     }
     return this.withUpgradeRecordLock(async () => {
       const record = await this.readUpgradeRecord();
+      if (options?.requireNoActivePointer) {
+        const currentActive = await this.readActiveVersion();
+        if (currentActive !== null) {
+          if (
+            record.stagedVersion &&
+            record.stagedVersion !== record.pendingCommitVersion &&
+            isStaleDowngradeStage(record.stagedVersion, currentActive)
+          ) {
+            await this.writeUpgradeRecord({
+              ...record,
+              stagedVersion: null,
+              stagedSha256: null,
+              stagedAt: null,
+              applyAttempts: record.pendingCommitVersion ? record.applyAttempts : 0,
+            });
+          }
+          throw new Error('ACTIVE_POINTER_ALREADY_SET');
+        }
+      }
       const targetVersion = record.stagedVersion;
       if (!targetVersion || !isSafeVersionString(targetVersion)) {
         throw new Error('NO_STAGED_VERSION');

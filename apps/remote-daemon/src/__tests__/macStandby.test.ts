@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MacStandbyRecovery, migrateMacStandby } from '../service/macStandby.js';
 import { installPlatformService, type InstallServiceOptions, type ServiceCommandRunner } from '../service/serviceManager.js';
-import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
+import { computeDirectorySha256, VersionedDaemonStore } from '../upgrade/versionedStore.js';
 
 let homeDir: string;
 let options: InstallServiceOptions;
@@ -676,4 +676,23 @@ it('does not downgrade active version when restoreLatestActivePointer sees an al
   await pending;
   expect(maxConcurrent).toBe(1);
   expect(enteredCount).toBe(3);
+
+  const recoverySha = await computeDirectorySha256(options.release!.sourceDir);
+  await store.writeUpgradeRecord({
+    ...baseRecord,
+    activeVersion: vNewer,
+    stagedVersion: null,
+    stagedSha256: null,
+    stagedAt: null,
+    pendingCommitVersion: null,
+  });
+  const skippedStage = await store.stageVersion({
+    version: '0.1.0',
+    sourceDir: options.release!.sourceDir,
+    expectedSha256: recoverySha,
+    runningVersion: '0.0.0',
+    requireNoActivePointer: true,
+  });
+  expect(skippedStage.stagedVersion).toBeNull();
+  expect((await store.readUpgradeRecord()).stagedVersion).toBeNull();
 });
