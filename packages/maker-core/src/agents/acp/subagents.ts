@@ -21,6 +21,7 @@ interface Child {
   activeMs?: number;
   metricEpoch: string;
   toolUseIds: Set<string>;
+  toolUseKeys: Set<string>;
   cwd?: string;
   directories?: string[];
   confirmedRunning?: boolean;
@@ -41,6 +42,10 @@ function textOf(value: unknown): string {
   return block.type === 'text' && typeof block.text === 'string' ? block.text : '';
 }
 const MAX_SUMMARY_CHARS = 8 * 1024;
+const MAX_ACP_TOOL_KEYS = 512;
+function toolUseKey(taskId: string, toolUseId: string): string {
+  return createHash('sha256').update(JSON.stringify([taskId, toolUseId])).digest('hex').slice(0, 16);
+}
 
 export class AcpSubagents {
   private readonly children = new Map<string, Child>();
@@ -88,6 +93,7 @@ export class AcpSubagents {
           title: child.title,
           description: child.description,
           acpMetricEpoch: child.metricEpoch,
+          ...(child.toolUseKeys.size ? { acpToolUseKeys: [...child.toolUseKeys] } : {}),
           model: child.model,
           reasoningEffort: child.reasoningEffort,
           usage: {
@@ -161,6 +167,7 @@ export class AcpSubagents {
         dirty: new Set(),
         metricEpoch: randomUUID(),
         toolUseIds: new Set(),
+        toolUseKeys: new Set(),
         translator: this.createTranslator(taskId),
       };
       this.children.set(id, child);
@@ -333,6 +340,9 @@ export class AcpSubagents {
       if (typeof data.toolUseId !== 'string') continue;
       if ((event.type === 'tool_use' || event.type === 'tool_result_full') && data.runtimeActivity !== 'snapshot') {
         child.toolUseIds.add(data.toolUseId);
+        if (child.toolUseKeys.size < MAX_ACP_TOOL_KEYS) {
+          child.toolUseKeys.add(toolUseKey(child.taskId, data.toolUseId));
+        }
       }
       const base = {
         childId: child.id,

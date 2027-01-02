@@ -415,6 +415,43 @@ describe('durable Subagent runs', () => {
     expect(piDetail?.usage).toEqual({ totalTokens: 400, toolUses: 1, durationMs: 100, costUsd: 0.01 });
   });
 
+  it('deduplicates resumed ACP tool calls across restarted epochs while counting new ids', async () => {
+    insertMessage('parent-acp-dedup', 'tool_use', '{}', 'acp-dedup', 5);
+    const child = { provider: 'acp', taskId: 'acp-dedup', parentToolUseId: 'acp-dedup' };
+    const k1 = '0123456789abcdef';
+    const k2 = 'fedcba9876543210';
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 'ep-a', acpToolUseKeys: [k1],
+      usage: { durationMs: 100, toolUses: 1 },
+    }, { providerRunIds: ['child-dedup'] }), 'acp', 1000);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'running', acpMetricEpoch: 'ep-b',
+      usage: { durationMs: 0, toolUses: 0 },
+    }, { providerRunIds: ['child-dedup'] }), 'acp', 2000);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 'ep-b', acpToolUseKeys: [k1],
+      usage: { durationMs: 50, toolUses: 1 },
+    }, { kind: 'terminal' }), 'acp', 2050);
+    const afterCompletionOnly = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(afterCompletionOnly?.usage).toEqual({ durationMs: 150, toolUses: 1 });
+
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 'ep-b', acpToolUseKeys: [k1, k2],
+      usage: { durationMs: 80, toolUses: 2 },
+    }, { kind: 'terminal' }), 'acp', 2080);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 'ep-a', acpToolUseKeys: [k1],
+      usage: { durationMs: 100, toolUses: 1 },
+    }, { kind: 'terminal' }), 'acp', 2090);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 'ep-c', acpToolUseKeys: [k2],
+      usage: { durationMs: 20, toolUses: 1 },
+    }, { kind: 'terminal' }), 'acp', 3020);
+    const finalDetail = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(finalDetail?.usage).toEqual({ durationMs: 200, toolUses: 2 });
+    expect(finalDetail?.capabilities).not.toHaveProperty('_acpMetrics');
+  });
+
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {
     const parent = '00000000-0000-4000-8000-000000000001';
     const child = '00000000-0000-4000-8000-000000000002';

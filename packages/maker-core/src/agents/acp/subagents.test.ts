@@ -93,6 +93,32 @@ describe('AcpSubagents', () => {
     expect(epoch2).not.toBe(epochs1[0]);
   });
 
+  it('emits hashed task-scoped acpToolUseKeys without leaking raw tool call ids', () => {
+    const a = create();
+    a.subagents.handle('root', 'root', running);
+    a.subagents.handle('root', 'child-1', { sessionUpdate: 'tool_call', toolCallId: 'secret-tool-1', title: 'Read', status: 'in_progress' });
+    a.subagents.handle('root', 'root', idle);
+    const keysA = (a.events.findLast((event) => event.type === 'agent_task_update')?.data as { acpToolUseKeys?: string[] })?.acpToolUseKeys ?? [];
+    expect(keysA).toHaveLength(1);
+    expect(keysA[0]).toMatch(/^[0-9a-f]{16}$/);
+    expect(keysA[0]).not.toContain('secret-tool-1');
+
+    const b = create();
+    b.subagents.handle('root', 'root', running);
+    b.subagents.handle('root', 'child-1', { sessionUpdate: 'tool_call_update', toolCallId: 'secret-tool-1', status: 'completed' });
+    b.subagents.handle('root', 'root', idle);
+    const keysB = (b.events.findLast((event) => event.type === 'agent_task_update')?.data as { acpToolUseKeys?: string[] })?.acpToolUseKeys ?? [];
+    expect(keysB).toEqual(keysA);
+
+    const other = create();
+    other.subagents.handle('root', 'root', { ...running, sessionId: 'child-2' });
+    other.subagents.handle('root', 'child-2', { sessionUpdate: 'tool_call', toolCallId: 'secret-tool-1', title: 'Read', status: 'in_progress' });
+    other.subagents.handle('root', 'root', { ...idle, sessionId: 'child-2' });
+    const keysOther = (other.events.findLast((event) => event.type === 'agent_task_update')?.data as { acpToolUseKeys?: string[] })?.acpToolUseKeys ?? [];
+    expect(keysOther).toHaveLength(1);
+    expect(keysOther[0]).not.toBe(keysA[0]);
+  });
+
   it('does not reuse a previous run reply when a subagent reruns without new text', () => {
     const { events, subagents } = create();
     subagents.announce('root', 'root', running);

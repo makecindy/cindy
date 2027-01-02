@@ -178,8 +178,12 @@ function parseActivity(raw: string): SubagentActivityEntry[] {
 type AcpMetricEpochState = {
   current: string;
   seen: Record<string, { baseDurationMs: number; baseToolUses: number }>;
+  priorToolKeys?: string[];
+  toolKeys?: string[];
 };
 const MAX_ACP_METRIC_EPOCHS = 16;
+const MAX_ACP_TOOL_KEYS = 512;
+const ACP_TOOL_KEY_PATTERN = /^[0-9a-f]{16}$/;
 const RESERVED_EPOCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isRecordObject(value: unknown): value is Record<string, unknown> {
@@ -188,6 +192,51 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 
 function addClamped(base: number, delta: number): number {
   return Math.min(Number.MAX_SAFE_INTEGER, base + delta);
+}
+
+function parseAcpToolKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string' && ACP_TOOL_KEY_PATTERN.test(item)) {
+      out.add(item);
+      if (out.size >= MAX_ACP_TOOL_KEYS) break;
+    }
+  }
+  return [...out];
+}
+
+function mergeAcpToolKeys(priorKeys: readonly string[], incomingKeys: readonly string[]): string[] {
+  if (incomingKeys.length === 0) return priorKeys.length > MAX_ACP_TOOL_KEYS ? priorKeys.slice(-MAX_ACP_TOOL_KEYS) : [...priorKeys];
+  const merged = new Set<string>(priorKeys);
+  for (const key of incomingKeys) merged.add(key);
+  const arr = [...merged];
+  return arr.length > MAX_ACP_TOOL_KEYS ? arr.slice(-MAX_ACP_TOOL_KEYS) : arr;
+}
+
+function computeEpochToolUses(
+  baseToolUses: number,
+  priorKeys: readonly string[],
+  incomingToolUses: number | undefined,
+  incomingToolKeys: readonly string[],
+  fallbackToolUses: number | null,
+): { toolUses: number | null; toolKeys: string[] } {
+  if (incomingToolUses === undefined) {
+    return { toolUses: fallbackToolUses, toolKeys: mergeAcpToolKeys(priorKeys, incomingToolKeys) };
+  }
+  if (incomingToolKeys.length === 0) {
+    return { toolUses: addClamped(baseToolUses, incomingToolUses), toolKeys: [...priorKeys] };
+  }
+  const priorSet = new Set(priorKeys);
+  let newCount = 0;
+  for (const key of incomingToolKeys) {
+    if (!priorSet.has(key)) newCount += 1;
+  }
+  const untracked = Math.max(0, incomingToolUses - incomingToolKeys.length);
+  return {
+    toolUses: addClamped(baseToolUses, newCount + untracked),
+    toolKeys: mergeAcpToolKeys(priorKeys, incomingToolKeys),
+  };
 }
 
 function parseAcpMetricState(raw: string | undefined): AcpMetricEpochState | null {
@@ -209,7 +258,14 @@ function parseAcpMetricState(raw: string | undefined): AcpMetricEpochState | nul
         seen[key] = { baseDurationMs, baseToolUses };
       }
     }
-    return { current: state.current, seen };
+    const priorToolKeys = parseAcpToolKeys(state.priorToolKeys);
+    const toolKeys = parseAcpToolKeys(state.toolKeys);
+    return {
+      current: state.current,
+      seen,
+      ...(priorToolKeys.length ? { priorToolKeys } : {}),
+      ...(toolKeys.length ? { toolKeys } : {}),
+    };
   } catch {
     return null;
   }
@@ -227,6 +283,8 @@ function resolveAcpMetricValues(
 } {
   const incomingDuration = boundedNumber(update.usage?.durationMs);
   const incomingToolUses = boundedNumber(update.usage?.toolUses);
+  const incomingToolKeys =
+    update.provider === 'acp' && isRecordObject(data) ? parseAcpToolKeys(data.acpToolUseKeys) : [];
   const prevState = parseAcpMetricState(existing?.capabilities);
   const rawEpoch = update.provider === 'acp' && isRecordObject(data) ? data.acpMetricEpoch : undefined;
   const candidateEpoch = typeof rawEpoch === 'string' ? boundedText(rawEpoch, TEXT_LIMITS.id) : undefined;
@@ -254,14 +312,28 @@ function resolveAcpMetricValues(
         acpMetrics: prevState,
       };
     }
+    const priorToolKeys = prevState.priorToolKeys ?? [];
+    const computedTools = computeEpochToolUses(
+      base.baseToolUses,
+      priorToolKeys,
+      incomingToolUses,
+      incomingToolKeys,
+      existing?.toolUses ?? null,
+    );
     return {
       durationMs: incomingDuration === undefined ? existing?.durationMs ?? null : addClamped(base.baseDurationMs, incomingDuration),
-      toolUses: incomingToolUses === undefined ? existing?.toolUses ?? null : addClamped(base.baseToolUses, incomingToolUses),
-      acpMetrics: prevState,
+      toolUses: computedTools.toolUses,
+      acpMetrics: {
+        current: prevState.current,
+        seen: prevState.seen,
+        ...(priorToolKeys.length ? { priorToolKeys } : {}),
+        ...(computedTools.toolKeys.length ? { toolKeys: computedTools.toolKeys } : {}),
+      },
     };
   }
   const baseDurationMs = existing?.durationMs ?? 0;
   const baseToolUses = existing?.toolUses ?? 0;
+  const priorToolKeys = prevState?.toolKeys ?? [];
   const nextSeen = { ...(prevState?.seen ?? {}) };
   nextSeen[epoch] = { baseDurationMs, baseToolUses };
   const keys = Object.keys(nextSeen);
@@ -270,10 +342,22 @@ function resolveAcpMetricValues(
       delete nextSeen[oldKey];
     }
   }
+  const computedTools = computeEpochToolUses(
+    baseToolUses,
+    priorToolKeys,
+    incomingToolUses,
+    incomingToolKeys,
+    existing?.toolUses ?? null,
+  );
   return {
     durationMs: incomingDuration === undefined ? existing?.durationMs ?? null : addClamped(baseDurationMs, incomingDuration),
-    toolUses: incomingToolUses === undefined ? existing?.toolUses ?? null : addClamped(baseToolUses, incomingToolUses),
-    acpMetrics: { current: epoch, seen: nextSeen },
+    toolUses: computedTools.toolUses,
+    acpMetrics: {
+      current: epoch,
+      seen: nextSeen,
+      ...(priorToolKeys.length ? { priorToolKeys } : {}),
+      ...(computedTools.toolKeys.length ? { toolKeys: computedTools.toolKeys } : {}),
+    },
   };
 }
 
