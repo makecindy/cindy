@@ -7,15 +7,19 @@ import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { cacheCloudHome, patchCachedCloudHome, peekCachedCloudHome, readCachedCloudHome,
   subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { forgetCloudConversation } from './cloudConversationCache';
 
+let lastVerifiedMove: { owner: string } | undefined;
 const NO_ACTORS: ChatActor[] = [];
 const NO_CINDY_IDS: string[] = [];
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 const NO_RETIRED: ReadonlySet<string> = new Set();
 
-export function useCloudCompanionHome(enabled: boolean) {
+export function useCloudCompanionHome(enabled: boolean, session?: { deviceId: string; botId: string }) {
+  const deviceId = session?.deviceId;
+  const botId = session?.botId;
   const api = useChatClient();
   const { readDeviceList } = useDeviceLinkActions();
   const getSnapshot = useCallback(() => peekCachedCloudHome(api.userId, api.realm), [api.userId, api.realm]);
@@ -35,7 +39,9 @@ export function useCloudCompanionHome(enabled: boolean) {
   const refresh = useCallback(async () => {
     if (!enabled || !api.enabled) return;
     const run = ++generation.current;
-    const current = () => run === generation.current && api.current();
+    const previousMove = lastVerifiedMove;
+    const current = () => run === generation.current && api.current()
+      && (previousMove === lastVerifiedMove || lastVerifiedMove?.owner !== api.owner);
     try {
       const { companionHome } = await api.client.capabilities();
       const actorRows = companionHome ? await api.client.actors({ includeRetiredCompanions: true }) : NO_ACTORS;
@@ -88,10 +94,42 @@ export function useCloudCompanionHome(enabled: boolean) {
   useFocusEffect(useCallback(() => {
     if (!enabled || !api.enabled) return;
     void refresh();
-    const unsubscribe = api.subscribeActorsChanged(() => { void refresh(); });
-    const foreground = AppState.addEventListener('change', value => { if (value === 'active') void refresh(); });
-    return () => { generation.current += 1; unsubscribe(); foreground.remove(); };
-  }, [api.enabled, enabled, refresh]));
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    let projection = 0;
+    const cancel = () => { projection += 1; clearTimeout(pending); pending = undefined; };
+    const recheckHome = async (expected: number, watchedBotId: string) => {
+      const run = generation.current;
+      const current = () => api.current() && AppState.currentState === 'active'
+        && projection === expected && generation.current === run;
+      const before = getSnapshot();
+      const actor = before?.supported ? before.actors.find(row =>
+        row.kind === 'bot' && row.externalId === watchedBotId && !row.retired) : null;
+      if (!actor?.homeDeviceId || !current()) return;
+      const rows = await api.client.actors().catch(() => NO_ACTORS);
+      if (!current()) return;
+      const sameActor = (row: ChatActor) => row.kind === 'bot' && row.id === actor.id
+        && row.externalId === watchedBotId && !row.retired;
+      const moved = rows.find(sameActor);
+      const home = getSnapshot();
+      if (!moved?.homeDeviceId || moved.homeDeviceId === actor.homeDeviceId || !home?.supported) return;
+      const original = home.actors.find(sameActor);
+      if (original?.homeDeviceId !== actor.homeDeviceId) return;
+      const actors = home.actors.map(row => row === original ? { ...row, homeDeviceId: moved.homeDeviceId } : row);
+      lastVerifiedMove = { owner: api.owner };
+      await cacheCloudHome(api.userId, api.realm, { ...home, actors }, () => current() && getSnapshot() === home);
+    };
+    const unsubscribe = api.subscribeActorsChanged(() => { cancel(); void refresh(); });
+    const offProjection = deviceId && botId ? remoteSessionStore.registerReseedHandler(deviceId, reason => {
+      if (reason !== 'projection' || pending !== undefined || AppState.currentState !== 'active') return;
+      const expected = ++projection;
+      pending = setTimeout(() => { pending = undefined; void recheckHome(expected, botId); }, 300);
+    }) : undefined;
+    const foreground = AppState.addEventListener('change', value => {
+      cancel();
+      if (value === 'active') void refresh();
+    });
+    return () => { generation.current += 1; cancel(); offProjection?.(); unsubscribe(); foreground.remove(); };
+  }, [api, enabled, refresh, deviceId, botId, getSnapshot]));
   const setHome = useCallback(async (actorId: string, homeDeviceId: string, expected: string | null): Promise<ChatSetHomeResult> => {
     if (!(await api.client.hasProfileSnapshot(actorId))) throw new Error('PROFILE_SNAPSHOT_MISSING');
     return api.client.setHome(actorId, homeDeviceId, expected);
