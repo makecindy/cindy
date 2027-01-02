@@ -8915,6 +8915,8 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
 };
 
 const sessionTurnObserverDependencies = {
+  onSendWithdrawn: (session: Session, generation: number) =>
+    turnEndRecorder.forgetWithdrawnStop(session.id, session.instanceId, generation),
   onLocalTurnTerminal: settleDirectProviderDispatch,
   onProviderInitiatedTurn: (session: Session, generation: number) =>
     agentInputCoordinatorHolder?.noteProviderInitiatedTurn(session.id, generation),
@@ -9364,6 +9366,34 @@ export function registerTaskWriteRecovery(
   };
   ipcMain.handle('maker:get-plugin-write-access-recovery', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, false, documents.taskWindow(event)));
   ipcMain.handle('maker:retry-plugin-write-access', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, true, documents.taskWindow(event)));
+}
+
+export async function archiveDesktopGroupLanes(
+  groupId: string,
+  isCurrent: () => boolean,
+  closeSession: (sessionId: string) => Promise<void>,
+): Promise<void> {
+  if (!isCurrent()) return;
+  const ownerScope = captureDataOwnerBroadcastScope();
+  const db = getDbClient();
+  const { archivedSessionIds } = await db.tx('botGroups.archiveLanes', {
+    routeKey: botGroupLaneRouteKey(groupId),
+    routeKeyPrefix: botGroupAllLanesRouteKeyPrefix(groupId),
+    botIds: null,
+    now: Date.now(),
+  });
+  if (!archivedSessionIds.length || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
+  try {
+    const archived = await db.drizzle.select({ id: sessions.id })
+      .from(sessions)
+      .where(and(inArray(sessions.id, archivedSessionIds), eq(sessions.status, 'archived')));
+    if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
+    for (const { id } of archived) broadcastSessionPatched(id, { status: 'archived' }, ownerScope);
+  } finally {
+    if (isCurrent() && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+      await Promise.all(archivedSessionIds.map(id => closeSession(id).catch(() => undefined)));
+    }
+  }
 }
 
 export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions): void {
@@ -18528,17 +18558,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     closeLanes: async (sessionIds) => {
       await Promise.all(sessionIds.map((id) => maker.closeSession(id).catch(() => undefined)));
     },
-    archiveGroupLanes: async (groupId, isCurrent) => {
-      if (!isCurrent()) return;
-      const db = getDbClient();
-      const archived = (await db.tx('botGroups.archiveLanes', {
-        routeKey: botGroupLaneRouteKey(groupId),
-        routeKeyPrefix: botGroupAllLanesRouteKeyPrefix(groupId),
-        botIds: null,
-        now: Date.now(),
-      })).archivedSessionIds;
-      if (isCurrent()) await Promise.all(archived.map((id) => maker.closeSession(id).catch(() => undefined)));
-    },
+    archiveGroupLanes: (groupId, isCurrent) => archiveDesktopGroupLanes(groupId, isCurrent, id => maker.closeSession(id)),
     listActiveCloudGroupLaneRoomIds: async () => {
       const rows = await getDbClient().drizzle
         .select({ routeKey: botSessionLinks.routeKey })
