@@ -19,7 +19,7 @@ describe('Bot 对话的判定条件', () => {
 
   it('气泡头像只在 Bot 对话下传给消息流', () => {
     expect(sessionView).toContain('assistantAvatar: botAssistantAvatar,');
-    expect(sessionView).toContain('<BotAvatar bot={botCompanionIdentity} size="sm" />');
+    expect(sessionView).toMatch(/<BotAvatar [^>]*bot=\{botCompanionIdentity\} size="sm"/);
   });
 
   it('动态气泡由叶子组件自己订阅，会话主体不为头像活动重渲染', () => {
@@ -27,7 +27,7 @@ describe('Bot 对话的判定条件', () => {
     expect(sessionView).not.toContain('botSessionActivity');
     expect(sessionView).toContain('<LiveCompanionAvatar');
     expect(sessionView).toContain('visible={viewVisible}');
-    expect(sessionView).toContain('[botCompanionIdentity, sessionId, remoteDeviceId, viewVisible]');
+    expect(sessionView).toContain('[botAvatarPreview, botCompanionIdentity, sessionId, remoteDeviceId, viewVisible]');
   });
 
   it('伙伴对话换占位符并保留模型/智能路由切换控件', () => {

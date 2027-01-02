@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { Profiler } from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
@@ -698,6 +698,24 @@ describe('live companion avatar remote terminal holds', () => {
       setRemoteBotsSnapshot([rosterBot({ teammateActivity: { phase: 'completed' }, lastReplyAt: 1_000 })]);
     });
     expect(portraitState()).toBeNull();
+  });
+
+  it('forwards preview to BotAvatar so the latest reply avatar can open the lightbox', () => {
+    const open = vi.fn();
+    const managed = `cindy-media://blobs/${'b'.repeat(64)}.webp`;
+    const { container } = render(
+      <LiveCompanionAvatar
+        companion={{ id: 'nova-live', name: 'Nova', avatar: managed }}
+        sessionId="live-preview"
+        preview={{ label: 'View larger', open }}
+      />,
+    );
+    const image = container.querySelector('img')!;
+    expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
+    fireEvent.load(image);
+    const trigger = screen.getByRole('button', { name: 'View larger' });
+    fireEvent.click(trigger);
+    expect(open).toHaveBeenCalledWith(managed, trigger);
   });
 
   it('stays idle when the bubble mounts on an already finished turn', async () => {

@@ -16,6 +16,7 @@ import { isReroutedSwitch } from './lib/reroutedFailedTurn';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
 import { findLatestEditableQueuedMessage } from '@/components/new-chat/pendingQueueRowPresentation';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
@@ -1345,6 +1346,7 @@ function CCAgentSessionContent({
   const botAvatarValue = botChatIdentity?.avatar;
   const botAvatarColor = botChatIdentity?.avatarColor;
   const botAvatarDeviceId = botChatIdentity?.deviceId;
+  const botCanonicalChat = Boolean(botChatIdentity?.canonicalChat);
   const botCompanionIdentity = useMemo<LiveCompanionAvatarCompanion | null>(
     () => (botAvatarId
       ? {
@@ -1357,9 +1359,34 @@ function CCAgentSessionContent({
       : null),
     [botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
   );
+  const [avatarPreview, setAvatarPreview] = useState<{
+    src: string;
+    sessionId: string | undefined;
+    trigger: HTMLButtonElement;
+  } | null>(null);
+  const activeAvatarPreview = viewVisible && !readOnly && botCanonicalChat
+    && !botAvatarDeviceId && avatarPreview?.sessionId === sessionId
+    && avatarPreview?.src === botAvatarValue
+    ? avatarPreview
+    : null;
+  useEffect(() => {
+    if (avatarPreview && !activeAvatarPreview) setAvatarPreview(null);
+  }, [activeAvatarPreview, avatarPreview]);
+  const avatarPreviewLabel = t('ccAgent.workdirBrowse.imagePreview.viewLarge');
+  const botAvatarPreview = useMemo(
+    () => (readOnly || !botCanonicalChat || botAvatarDeviceId
+      ? undefined
+      : {
+          label: avatarPreviewLabel,
+          open: (src: string, trigger: HTMLButtonElement) => setAvatarPreview({ src, sessionId, trigger }),
+        }),
+    [avatarPreviewLabel, botAvatarDeviceId, botCanonicalChat, readOnly, sessionId],
+  );
   const botAssistantAvatar = useMemo(
-    () => (botCompanionIdentity ? <BotAvatar bot={botCompanionIdentity} size="sm" /> : null),
-    [botCompanionIdentity],
+    () => (botCompanionIdentity
+      ? <BotAvatar key={botAvatarPreview ? botCompanionIdentity.avatar : undefined} bot={botCompanionIdentity} size="sm" preview={botAvatarPreview} />
+      : null),
+    [botAvatarPreview, botCompanionIdentity],
   );
 
   const worktreeCreation = useWorktreeCreation(sessionId);
@@ -1420,14 +1447,16 @@ function CCAgentSessionContent({
   const botLiveAssistantAvatar = useMemo(
     () => (botCompanionIdentity ? (
       <LiveCompanionAvatar
+        key={botAvatarPreview ? botCompanionIdentity.avatar : undefined}
         companion={botCompanionIdentity}
         sessionId={sessionId}
         remoteDeviceId={remoteDeviceId}
         visible={viewVisible}
         size="sm"
+        preview={botAvatarPreview}
       />
     ) : null),
-    [botCompanionIdentity, sessionId, remoteDeviceId, viewVisible],
+    [botAvatarPreview, botCompanionIdentity, sessionId, remoteDeviceId, viewVisible],
   );
   const localTaskComposer = !!confirmedSessionId && session?.id === confirmedSessionId &&
     !remoteDeviceId && !session.remoteHostId && !session.deviceLinkDeviceId;
@@ -7832,6 +7861,16 @@ function CCAgentSessionContent({
 
   const content = (
     <>
+      {activeAvatarPreview && botChatIdentity && (
+        <ImageLightbox
+          src={activeAvatarPreview.src}
+          filename={botChatIdentity.name}
+          onClose={() => {
+            setAvatarPreview(null);
+            activeAvatarPreview.trigger.focus({ preventScroll: true });
+          }}
+        />
+      )}
       <SessionRightSidebarRegistration
         ownsRoute={ownsRoute}
         readOnly={readOnlyProp || !!session?.taskMove}

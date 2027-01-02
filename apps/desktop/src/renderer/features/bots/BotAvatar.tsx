@@ -102,6 +102,10 @@ export interface BotAvatarProps {
   interactive?: boolean;
   livePriority?: 'high' | 'normal';
   sidebarPresenceKey?: string;
+  preview?: {
+    label: string;
+    open: (src: string, trigger: HTMLButtonElement) => void;
+  };
 }
 
 export function BotAvatar(props: BotAvatarProps) {
@@ -132,7 +136,7 @@ function CatAvatar({ size = 'md', className, liveState, interactive, livePriorit
   );
 }
 
-function ProfileAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) {
+function ProfileAvatar({ bot, size = 'md', className, motion, preview }: BotAvatarProps) {
   const emoji = (bot.avatar ?? '').trim();
   const bundledArtwork = BUNDLED_AVATAR_BY_SENTINEL[emoji.toLowerCase()] ?? null;
   const publicArtwork = [bot.avatarUrl, emoji].find((value) => value?.startsWith('https://')) ?? null;
@@ -151,6 +155,11 @@ function ProfileAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) 
   const portraitIndex = useCompanionPortraitIndex(presetShown ? emoji : '', presetShown ? null : storedArtwork);
   const portraitArt = useCompanionPortraitArt(portraitIndex);
   const visibleArtwork = portraitArt && !failed.includes(portraitArt) ? portraitArt : storedArtwork;
+  const [loadedArtwork, setLoadedArtwork] = useState<string | null>(null);
+  const previewSource = preview && !bot.deviceId && storedArtwork === emoji && isManagedBotAvatarUrl(storedArtwork)
+    ? storedArtwork
+    : null;
+  const canPreview = previewSource !== null && visibleArtwork !== null && loadedArtwork === visibleArtwork;
   const reducedMotion = useReducedMotion();
   const motionState = useCompanionAvatarState(motion?.activity);
   const animated = portraitIndex !== null && !!motion && !reducedMotion && (!!motion.animateWhenIdle || motionState !== 'idle');
@@ -159,7 +168,7 @@ function ProfileAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) 
   const initial = waiting ? '' : fallbackInitial;
   return (
     <span
-      aria-hidden
+      aria-hidden={canPreview ? undefined : true}
       className={cn(
         'relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full',
         SIZE_CLASSES[size],
@@ -183,6 +192,7 @@ function ProfileAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) 
           src={visibleArtwork}
           alt=""
           draggable={false}
+          onLoad={previewSource ? () => setLoadedArtwork(visibleArtwork) : undefined}
           data-share-avatar-fallback={fallbackInitial || undefined}
           onError={() => setFailed((previous) => [...previous, visibleArtwork])}
           className="pointer-events-none h-full w-full select-none rounded-full object-cover"
@@ -191,6 +201,19 @@ function ProfileAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) 
         <span className="leading-none" style={{ fontSize: GLYPH_FONT_SIZE }}>{glyph}</span>
       ) : (
         <span className="font-medium leading-none text-[var(--text-primary)]" style={{ fontSize: GLYPH_FONT_SIZE }}>{initial}</span>
+      )}
+      {canPreview && preview && (
+        <button
+          type="button"
+          aria-label={preview.label}
+          title={preview.label}
+          className="absolute inset-0 cursor-zoom-in rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            trigger.focus({ preventScroll: true });
+            preview.open(previewSource, trigger);
+          }}
+        />
       )}
     </span>
   );
