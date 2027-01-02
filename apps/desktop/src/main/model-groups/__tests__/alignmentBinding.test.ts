@@ -8,7 +8,7 @@ import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSw
 import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
 import { ScheduledModelSelectionBusyError } from '../../maker-ipc/modelSelectionBusyError.js';
-import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../scheduledBindingRecovery.js';
+import { reconcileAlignmentOptions, reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../scheduledBindingRecovery.js';
 import { createModelGroupAlignmentRuntime } from '../alignmentSessionCore.js';
 import { evaluateModelGroupBeforeSend, type ModelGroupTurnDecision } from '../turnRouting.js';
 import { readModelGroupsConfigForSelected } from '../store.js';
@@ -1877,6 +1877,57 @@ describe('persisted alignment', () => {
       candidates: () => [{ ...to, accountId: 'acct-a' }, to],
     })).toBeNull();
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(accountlessKey);
+  });
+
+  it('completes a matching alignment while reconciling and preserves a different target', () => {
+    const matching = { alignment: { id: 'g'.repeat(64), routeId: selection.id, targetKey } };
+    expect(reconcileAlignmentOptions(matching, targetKey)).toEqual({ completeAlignment: matching.alignment });
+    const accountlessTarget = modelGroupCandidateKey(to);
+    const accountTarget = modelGroupCandidateKey({ ...to, accountId: 'acct-b' });
+    expect(reconcileAlignmentOptions({ alignment: matching.alignment }, accountTarget))
+      .toEqual({ completeAlignment: matching.alignment });
+    expect(reconcileAlignmentOptions({ alignment: { ...matching.alignment, targetKey: accountlessTarget } }, accountTarget))
+      .toEqual({ completeAlignment: matching.alignment });
+    const otherTarget = modelGroupCandidateKey({ ...to, model: 'other-model' });
+    expect(reconcileAlignmentOptions(matching, otherTarget)).toEqual({ preserveAlignment: matching.alignment });
+    expect(reconcileAlignmentOptions({}, targetKey)).toEqual({});
+  });
+
+  it('preserves a newer alignment added while marker retirement awaits', async () => {
+    const sessionId = 'marker-retire-alignment';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const newerAlignment = {
+      id: 'd'.repeat(64), routeId: selection.id,
+      targetKey: modelGroupCandidateKey({ ...to, model: 'newer-model' }),
+    };
+    const retireScheduledBaseline = vi.fn(async () => {
+      const current = readModelGroupSessionBinding(sessionId)!;
+      expect(setModelGroupAlignment([{ sessionId, from: current, alignment: newerAlignment }])).toBe(true);
+      return true;
+    });
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => undefined,
+      evaluateTurnRouting: vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const })),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      retireScheduledBaseline,
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(retireScheduledBaseline).toHaveBeenCalledOnce();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(newerAlignment);
   });
 
   it('reconciles a committed baseline target while keeping a newer alignment plan', () => {

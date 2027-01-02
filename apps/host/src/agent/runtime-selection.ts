@@ -213,7 +213,7 @@ import {
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import { bindModelGroupSession, markModelGroupSessionTaskEffort, peekModelGroupSessionBinding, targetMatchesPickedKey } from '../../../desktop/src/main/model-groups/sessionBindings.js';
-import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../../../desktop/src/main/model-groups/scheduledBindingRecovery.js';
+import { reconcileAlignmentOptions, reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../../../desktop/src/main/model-groups/scheduledBindingRecovery.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
 import { explicitPorts } from './explicit-ports.ts';
@@ -1554,7 +1554,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!key || !binding) return true;
       return bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
-        ...(binding.alignment ? { preserveAlignment: binding.alignment } : {}),
+        ...reconcileAlignmentOptions(binding, key),
       });
     },
     recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId, assertCurrent) =>

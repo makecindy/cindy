@@ -115,6 +115,18 @@ export async function recoverScheduledCommittedBinding(
   return true;
 }
 
+export function reconcileAlignmentOptions(
+  binding: Pick<ModelGroupSessionBinding, 'alignment'>,
+  targetKey: string,
+): { completeAlignment?: ModelGroupPendingAlignment; preserveAlignment?: ModelGroupPendingAlignment } {
+  const alignment = binding.alignment;
+  if (!alignment) return {};
+  const completes = alignment.targetKey === targetKey
+    || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
+      && modelGroupCandidateBaseKey(targetKey) === alignment.targetKey);
+  return completes ? { completeAlignment: alignment } : { preserveAlignment: alignment };
+}
+
 export function reconcileScheduledBindingTarget(args: {
   binding: ModelGroupSessionBinding | null;
   baseline: {

@@ -1976,7 +1976,7 @@ import {
 import { registerActiveModelGroupBindingReader } from '../model-groups/startBridge.js';
 import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, recoverScheduledGroupBeforeSend, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts, type ScheduledGroupRecovery } from '../model-groups/applyTurnRouting.js';
-import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../model-groups/scheduledBindingRecovery.js';
+import { reconcileAlignmentOptions, reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../model-groups/scheduledBindingRecovery.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -15215,7 +15215,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!key || !binding) return true;
       return bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
-        ...(binding.alignment ? { preserveAlignment: binding.alignment } : {}),
+        ...reconcileAlignmentOptions(binding, key),
       });
     },
     recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId, assertCurrent) =>

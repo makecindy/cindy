@@ -6,6 +6,7 @@ import type { EngineKind } from '@cindy/maker-core';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { modelGroupAlignmentExpired } from './alignmentCore.js';
+import { reconcileAlignmentOptions } from './scheduledBindingRecovery.js';
 import { dbToMakerEngineKind, makerToDbEngineKind, type MakerEngineKindWire } from '../../shared/agentKindConversion.js';
 import {
   expandMergedSources,
@@ -536,8 +537,13 @@ export async function runModelGroupBeforeSend(
         }
         if (options.signal?.aborted) return { switched: false };
         ports.assertRouteCurrent?.();
-        const saved = bindModelGroupSession(sessionId, binding.selection, markedKey!, Date.now(), {
-          ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+        const latest = await readModelGroupBindingForDispatch(sessionId);
+        if (!latest || latest.recoveryTargetKey !== markedKey || latest.pickedKey !== binding.pickedKey) {
+          throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
+        }
+        const saved = bindModelGroupSession(sessionId, latest.selection, markedKey!, Date.now(), {
+          ...(latest.taskEffort ? { taskEffort: true, taskEffortLevel: latest.taskEffortLevel } : {}),
+          ...reconcileAlignmentOptions(latest, markedKey!),
         });
         if (!saved) {
           bindingBlocked = true;
