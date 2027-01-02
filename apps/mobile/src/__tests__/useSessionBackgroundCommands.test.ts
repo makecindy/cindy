@@ -224,6 +224,36 @@ describe('session background commands', () => {
     expect(invoke).toHaveBeenCalledTimes(5);
   });
 
+  it('resumes polling when a newer overlapping poll succeeds after an older refresh fails terminally', async () => {
+    let rejectRefresh!: (error: Error) => void;
+    let resolveOverlappingPoll!: (snapshot: { tasks: ReturnType<typeof bash>[] }) => void;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(two)
+      .mockReturnValueOnce(new Promise<typeof two>((_resolve, reject) => { rejectRefresh = reject; }))
+      .mockReturnValueOnce(new Promise<{ tasks: ReturnType<typeof bash>[] }>(resolve => { resolveOverlappingPoll = resolve; }))
+      .mockResolvedValue({ tasks: [bash('b')] });
+    const view = renderHook(() => useSessionBackgroundCommands({ ...session, interactive: true, invoke }));
+    await advance(0);
+    expect(ids(view)).toEqual(['a', 'b']);
+
+    const olderRefresh = view.result.current.refresh();
+    await advance(5000);
+    expect(invoke).toHaveBeenCalledTimes(3);
+
+    rejectRefresh(new DeviceLinkError('ACCESS_REVOKED', 'revoked'));
+    await act(async () => { await olderRefresh; });
+    expect(view.result.current.failure).toBe('revoked');
+
+    resolveOverlappingPoll({ tasks: [bash('a')] });
+    await advance(0);
+    expect(view.result.current.failure).toBeNull();
+    expect(ids(view)).toEqual(['a']);
+
+    await advance(5000);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(ids(view)).toEqual(['b']);
+  });
+
   it('prefers structured error codes over bracketed tokens in message bodies and ignores plain bracketed text', () => {
     expect(classifyBackgroundCommandsFailure(
       new DeviceLinkError('ACCESS_REVOKED', 'permission denied [CHANNEL_NOT_ALLOWED]'),

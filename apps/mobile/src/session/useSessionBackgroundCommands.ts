@@ -83,6 +83,7 @@ export function useSessionBackgroundCommands({
         const commands = pickBackgroundCommands(result);
         if (seq > applied) {
           applied = seq;
+          terminal = false;
           setSnapshot(previous => previous?.sessionScope === sessionScope && previous.pollScope === pollScope
             && previous.failure === null && sameBackgroundCommands(previous.commands, commands)
             ? previous : { sessionScope, pollScope, commands, failure: null });
