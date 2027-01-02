@@ -248,7 +248,6 @@ export function putCachedSideChats(
     ? [...patch.confirmedHostIds]
     : existing?.confirmedHostIds;
   const confirmedHostIdsRevision = patch.confirmedHostIds !== undefined
-    && !sameHostIds(existing?.confirmedHostIds, confirmedHostIds)
     ? ++nextConfirmedHostIdsRevision
     : (existing?.confirmedHostIdsRevision ?? 0);
   const count = patch.count !== undefined ? patch.count : existing?.count;

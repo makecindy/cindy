@@ -470,4 +470,26 @@ describe('loading side chat rows from the computer', () => {
     expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual([]);
     expect(maker.getSession).not.toHaveBeenCalled();
   });
+
+  it('preserves a reconfirmed empty host list when starting from a cached empty list', async () => {
+    cacheHostIds();
+    let resolveList!: (rows: Array<{ id: string }>) => void;
+    const maker = {
+      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; })),
+      getSession: vi.fn(async (id: string) => chat(id, 6)),
+    };
+    const pending = resolveSideChatEntry({
+      parent,
+      deviceId,
+      maker,
+      remoteAvailable: true,
+      readPending: async () => [],
+    });
+    cacheHostIds();
+    resolveList([{ id: 'deleted-chat' }]);
+    const entry = await pending;
+    expect(entry).toEqual({ kind: 'create' });
+    expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual([]);
+    expect(maker.getSession).not.toHaveBeenCalled();
+  });
 });
