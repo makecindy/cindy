@@ -616,9 +616,11 @@ describe('CoreChannel direct stall hold', () => {
     return { channel, connection, overlay, offers, peerPreference, rtc, stall, setDirect, close };
   }
 
-  it('offers immediately on ordinary fallback without a stall', async () => {
+  it('waits for the 2.5s direct UDP fallback grace before offering on ordinary fallback', async () => {
     const { setDirect, offers } = setup();
     setDirect(false);
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(offers).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(offers).toHaveLength(1);
   });
