@@ -60,9 +60,10 @@ export function useActiveMainView() {
     }
   }, [history, matchedKey, location.key, location.pathname, location.search, location.hash]);
 
-  const isGhostMainView = location.pathname === '/apps' || location.pathname.startsWith('/apps/');
+  const isStandaloneView = location.pathname === '/outputs'
+    || location.pathname === '/apps' || location.pathname.startsWith('/apps/');
   const activeKey: MainViewKey | null =
-    matchedKey ?? (isGhostMainView ? null : history.current.lastMatchedKey);
+    matchedKey ?? (isStandaloneView ? null : history.current.lastMatchedKey);
 
   const navigateToView = useCallback(
     (key: MainViewKey) => {

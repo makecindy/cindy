@@ -7,11 +7,12 @@ import {
 import { extractTurnFiles } from '@cindy/maker-shared/payload-summary';
 import type { AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths';
+import { generatedFilePathKey, isExplicitFailedToolResult } from '../../shared/generatedFilePaths';
 import { toWorkdirRel } from '../../shared/workdirPath';
 import { resolveToolFilePath } from './localPathResolver';
 import { basename } from './utils';
 
-export { extractCommandOutputPathCandidates };
+export { extractCommandOutputPathCandidates, isExplicitFailedToolResult };
 
 export interface GeneratedFileRef {
   path: string;
@@ -75,16 +76,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-}
-
-export function isExplicitFailedToolResult(content: string | undefined): boolean {
-  if (!content) return false;
-  if (content.includes('<tool_use_error>')) return true;
-  const parsed = parseToolResult(content);
-  if (!parsed) return false;
-  if (parsed.ok === false || parsed.success === false) return true;
-  const status = typeof parsed.status === 'string' ? parsed.status.toLowerCase() : '';
-  return status === 'error' || status === 'failed' || status === 'failure';
 }
 
 function parseToolResult(content: string | undefined): Record<string, unknown> | null {
@@ -226,15 +217,6 @@ export function extractDocumentArtifactMetadata(
   };
 }
 
-function dedupeKeyForPath(abs: string): string {
-  const isWindowsShape = /^[a-zA-Z]:[\\/]/.test(abs) || abs.includes('\\');
-  if (!isWindowsShape) return abs;
-  return abs
-    .replace(/\//g, '\\')
-    .replace(/(?<!^)\\{2,}/g, '\\')
-    .toLowerCase();
-}
-
 function canonicalizeWindowsShape(abs: string): string {
   return /^[a-zA-Z]:[\\/]/.test(abs) ? abs.replace(/\//g, '\\').replace(/\\{2,}/g, '\\') : abs;
 }
@@ -297,11 +279,11 @@ export function collectGeneratedFiles(
     const descriptor = descriptorFor(msg);
     if (toolReady && !toolFailed) {
       if (descriptor.kind === 'file' && descriptor.action === 'edit' && descriptor.filePath) {
-        editedKeys.add(dedupeKeyForPath(resolveToolFilePath(descriptor.filePath, workingDir)));
+        editedKeys.add(generatedFilePathKey(resolveToolFilePath(descriptor.filePath, workingDir)));
       } else if (descriptor.kind === 'fileChange') {
         for (const c of descriptor.changes) {
           if (c.action !== 'add' && c.path) {
-            editedKeys.add(dedupeKeyForPath(resolveToolFilePath(c.path, workingDir)));
+            editedKeys.add(generatedFilePathKey(resolveToolFilePath(c.path, workingDir)));
           }
         }
       }
@@ -309,7 +291,7 @@ export function collectGeneratedFiles(
     const addPath = (rawPath: string, source: GeneratedFileRef['source']): void => {
       if (toolFailed) return;
       const abs = canonicalizeWindowsShape(resolveToolFilePath(rawPath, workingDir));
-      const key = dedupeKeyForPath(abs);
+      const key = generatedFilePathKey(abs);
       if (source === 'command' && editedKeys.has(key)) return;
       const prev = byKey.get(key);
       if (prev) {
@@ -334,7 +316,7 @@ export function collectGeneratedFiles(
       if (result?.ok === true && !result.publishToken && asRecord(msg.toolInput)?.intent !== 'publish' &&
           path && isForgePackagePath(path, workingDir)) {
         addPath(path, 'tool');
-        const file = byKey.get(dedupeKeyForPath(canonicalizeWindowsShape(path)));
+        const file = byKey.get(generatedFilePathKey(canonicalizeWindowsShape(path)));
         if (file) {
           file.artifactConfirmed = true;
           file.packageToolUseId = msg.toolUseId;
@@ -349,7 +331,7 @@ export function collectGeneratedFiles(
           : undefined;
       if (outputPath) {
         const abs = canonicalizeWindowsShape(resolveToolFilePath(outputPath, workingDir));
-        const key = dedupeKeyForPath(abs);
+        const key = generatedFilePathKey(abs);
         const existing = byKey.get(key);
         const artifactConfirmed = parseToolResult(resultContent)?.ok === true;
         if (existing) {
@@ -379,7 +361,7 @@ export function collectGeneratedFiles(
     if (descriptor.kind === 'fileChange' && toolReady && !toolFailed) {
       for (const change of descriptor.changes) {
         if ((change.action === 'delete' || change.action === 'move') && change.path) {
-          byKey.delete(dedupeKeyForPath(resolveToolFilePath(change.path, workingDir)));
+          byKey.delete(generatedFilePathKey(resolveToolFilePath(change.path, workingDir)));
         }
       }
     }
@@ -389,7 +371,7 @@ export function collectGeneratedFiles(
     if (msg.role !== 'tool_use' || !msg.toolName) continue;
     const d = descriptorFor(msg);
     for (const raw of sourcePathCandidatesFromDescriptor(d)) {
-      byKey.delete(dedupeKeyForPath(canonicalizeWindowsShape(resolveToolFilePath(raw, workingDir))));
+      byKey.delete(generatedFilePathKey(canonicalizeWindowsShape(resolveToolFilePath(raw, workingDir))));
     }
   }
   const delivered = new Map<string, GeneratedFileRef>();
@@ -400,7 +382,7 @@ export function collectGeneratedFiles(
     const receipts = extractTurnFiles(msg.mcpToolName ?? msg.toolName ?? '', result);
     if (!receipts.length || resultFailed(result, msg.toolUseId)) continue;
     for (const file of receipts) {
-      const key = dedupeKeyForPath(file.path);
+      const key = generatedFilePathKey(file.path);
       const ref: GeneratedFileRef = { ...byKey.get(key), path: file.path, source: 'tool', name: file.name, ready: true };
       if (file.delivery === 'explicit') {
         delivered.set(key, { ...ref, delivered: true, displayTitle: file.title, size: file.size });

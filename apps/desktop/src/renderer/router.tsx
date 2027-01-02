@@ -100,6 +100,11 @@ export const router = createHashRouter([
                         ],
                       },
                       {
+                        path: 'outputs',
+                        lazy: () => import('@/features/recent-outputs').then(({ RecentOutputsPage }) => ({ Component: RecentOutputsPage })),
+                        HydrateFallback: EmptyRouteFallback,
+                      },
+                      {
                         path: 'bots',
                         lazy: () => loadBotsFeatureLayout().then(({ BotsFeatureLayout }) => ({ Component: BotsFeatureLayout })),
                         HydrateFallback: EmptyRouteFallback,

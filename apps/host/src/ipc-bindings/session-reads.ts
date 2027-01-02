@@ -3,11 +3,13 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { listInterruptedAwaitingAnswer } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
 import { readMessagesAround } from '../../../desktop/src/main/localDb/messagesAroundRead.js';
 import { parseNavIndexPageOptions, readSessionNavIndex } from '../../../desktop/src/main/localDb/messageNavIndex.js';
+import { parseRecentOutputsOptions, readRecentOutputs } from '../../../desktop/src/main/localDb/recentOutputsCore.js';
 import { projectSessionBatch, readSessionBatch, resolveSessionReferences } from '../../../desktop/src/main/localDb/sessionBatchReads.js';
 import { readContextBreakdown, type ReadSessionContextBreakdownOptions } from '../../../desktop/src/main/maker-ipc/contextBreakdownReadCore.js';
 import { requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { InterruptedAwaitingAnswer } from '../../../desktop/src/shared/interruptedTurn.js';
 import type { NavIndexCursor, NavIndexPageResult, NavRailEntry } from '../../../desktop/src/shared/messageNavIndex.js';
+import type { RecentOutputAnchor, RecentOutputItem, RecentOutputsCursor, RecentOutputsPage } from '../../../desktop/src/shared/recentOutputs.js';
 import type { ContextWindowSession } from '../../../desktop/src/shared/sessionContextWindow.js';
 import type { SessionReference } from '../../../desktop/src/shared/sessionReference.js';
 import type { StartupResumeSummary } from '../agent/startupResumeCore.js';
@@ -23,6 +25,7 @@ export const SESSION_READ_CHANNELS = [
   'local-db:sessions:get-many', 'local-db:sessions:resolve-references', 'local-db:sessions:startup-auto-resume-summary',
   'local-db:sessions:interrupted-awaiting-answer', 'local-db:messages:around', 'local-db:messages:nav-index',
   'local-db:messages:nav-index:v2',
+  'local-db:messages:recent-outputs',
 ] as const;
 
 export function ownerClientSnapshot(ctx: HostIpcHandlerContext) {
@@ -76,6 +79,13 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
       return { ...page, entries: page.entries.map(stripAttachmentKind) };
     },
     'local-db:messages:nav-index:v2': readNavIndex,
+    'local-db:messages:recent-outputs': ([opts], ctx) => {
+      const options = parseRecentOutputsOptions(opts);
+      const snapshot = ownerClientSnapshot(ctx);
+      return readRecentOutputs(snapshot.client, options, {
+        isCurrent: () => !ctx.signal.aborted && getCurrentDbClientSnapshot() === snapshot,
+      });
+    },
     'local-db:sessions:startup-auto-resume-summary': () => ports.startupResumeSummary(),
   } satisfies Record<(typeof SESSION_READ_CHANNELS)[number], HostIpcBinding>;
 }
@@ -120,6 +130,32 @@ export const SESSION_READS_RESULT_FIELDS = {
   } },
   'local-db:messages:nav-index': navIndexResultFields,
   'local-db:messages:nav-index:v2': navIndexV2ResultFields,
+  'local-db:messages:recent-outputs': {
+    result: {
+      items: 'required',
+      supersededKeys: 'required',
+      nextCursor: 'required',
+    } satisfies ResultFields<RecentOutputsPage>,
+    'result.items[]': {
+      key: 'required',
+      path: 'required',
+      name: 'required',
+      createdAt: 'required',
+      missing: 'required',
+      delivered: 'required',
+      sessionId: 'required',
+      sessionTitle: 'required',
+      anchor: 'required',
+    } satisfies ResultFields<RecentOutputItem>,
+    'result.items[].anchor': {
+      messageId: 'required',
+      messageClientId: 'required',
+    } satisfies ResultFields<RecentOutputAnchor>,
+    'result.nextCursor': {
+      createdAt: 'required',
+      id: 'required',
+    } satisfies ResultFields<RecentOutputsCursor>,
+  },
   'maker:get-context-breakdown': {
     result: { sessionId: 'required', reportedContextTokens: 'required', reportedContextWindow: 'required',
       estimatedVisibleTokens: 'required', totalBasisTokens: 'required', messageCount: 'required', categories: 'required',
