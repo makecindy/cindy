@@ -6018,6 +6018,21 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     });
   });
 
+  it('projects stable-root config overlay into the session config home and never writes changes back', async () => {
+    const overlayDir = path.join(agentHome, 'config-overlay');
+    mkdirSync(overlayDir, { recursive: true });
+    writeFileSync(path.join(overlayDir, 'web-search.json'), '{"curator":false}\n');
+
+    const handle = await start('bypassPermissions');
+    const configHome = captured.env.PI_CODING_AGENT_DIR!;
+    expect(readFileSync(path.join(configHome, 'web-search.json'), 'utf8')).toBe('{"curator":false}\n');
+
+    writeFileSync(path.join(configHome, 'web-search.json'), '{"curator":true}\n');
+    await handle.close();
+
+    expect(readFileSync(path.join(overlayDir, 'web-search.json'), 'utf8')).toBe('{"curator":false}\n');
+  });
+
   it('passes the derived session retention secret only to local main Pi processes and never to subagents or remote spawns', async () => {
     const derivedHex = 'fedcba9876543210'.repeat(4);
     const previousInherited = process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;

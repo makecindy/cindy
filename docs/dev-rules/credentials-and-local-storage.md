@@ -9,6 +9,7 @@
 - Claude 订阅只经未修改官方 CLI 登录与直连 Anthropic，不设 `ANTHROPIC_BASE_URL` / `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`，不剥除 workspace settings guard，始终剥离继承的 `CLAUDE_SECURESTORAGE_CONFIG_DIR`。供应商分享的来宾任务使用来宾目录内的独立引擎配置：不含账号邮箱、组织名与显示名，会话目录链接回原登录目录，并只在此时显式设置 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 指向原登录，令牌刷新和刷新锁仍落在原处；不改写原登录配置。
 + Codex 共享登录仅用软链接（禁硬链接），Windows 无软链权限时回退独立 OAuth。Codex 订阅桥接（桌面与 Host）续期写回前核对磁盘上仍是被续期的那份登录，再整体替换软链接指向的真实文件；替换不了时原地写入，并以打开的文件里读到的登录为准核对。Windows 上替换会丢掉登录文件的私有权限，一律原地写入。
 + 测试仅用明显无效的假凭证，不读真实 `HOME`/userData。只验证不外泄时用普通文本；仅测试脱敏或识别逻辑时才用完整令牌格式。
+- Pi 扩展配置投影（`<agentHome>/config-overlay/`，见 [Pi Harness](pi-harness.md)）是用户手写的扩展配置文件，不属于 Cindy 凭证库：Cindy 只按原字节单向复制、不生成、不解析其中字段，也不回写（会话内改动随 `configHome` 清扫消失），落盘 0o600，内容不进日志、错误或遥测。用户把 API key 写进扩展自己的配置文件，即接受该 key 以明文留在本机；需要加密存放的凭证仍走上面的 credential store 与 `safeStorage`。
 - Desktop 的[参考汇率](protocol-compatibility/model-access-exchange-rate.md)存到 `userData/cache/usd-cny-rate.json`（`version`、`rate`、`publishedAt`），不含凭证，不按账号区分。冷启动先读回；未保存有效汇率时使用 6.7 兜底。
 - 官方飞书的自动化授权和送达记录保存在当前账号目录。 `scheduled-feishu-grants.json` 记录计划标识、原任务摘要、绑定与计划定义指纹及确认代次，写入时清理已删除的计划，最多保留最近 1024 项。`scheduled-feishu-runs.json` 按运行标识摘要保留最近 1024 项文字和卡片送达结果，结果未知时保留原操作标识供重放。每个文件上限 512 KiB，跨进程加锁并原子替换；无法读取或超过体积上限时保留原文件，不从中授权。两个文件均不含消息正文或凭证，旧客户端忽略。
 - 正式包启动时因资料或安装包核对没通过而退出，或托管 Host 交接核对以 75 要求重启退出时，会把受控诊断行写进系统应用数据目录的 `.cindy-startup-checks-<区服>.log`，只留最近 40 条。每条只有时间、随机编号、固定阶段和受控检查名／原因词／错误码，不得加入路径、账号或异常原文。这时资料目录可能已归 Host 管，不能写到里面；写不进去也不影响提示和退出。
