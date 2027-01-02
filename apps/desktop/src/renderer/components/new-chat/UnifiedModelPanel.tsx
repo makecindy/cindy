@@ -537,9 +537,13 @@ function UnifiedModelPanelContent({
   const visiblePluginEngines = useMemo(
     () =>
       pluginEngines
-        ? { ...pluginEngines, engines: visiblePluginEngineChoices(pluginEngines.engines, pluginEngines.active) }
+        ? {
+            ...pluginEngines,
+            inherited: followSession?.active,
+            engines: visiblePluginEngineChoices(pluginEngines.engines, pluginEngines.active),
+          }
         : undefined,
-    [pluginEngines],
+    [pluginEngines, followSession?.active],
   );
   const mergedPluginEngines = useMemo(
     () => (visiblePluginEngines?.engines ?? []).filter((engine) => isSourceRouteProviderId(engine.providerId)),
@@ -2397,7 +2401,7 @@ function UnifiedModelPanelContent({
         </>}
         narrow={narrowRows}
         measurementOnly={measurementOnly}
-        selected={!measurementOnly && !locked && boundSelected(row)}
+        selected={!followSession?.active && !measurementOnly && !locked && boundSelected(row)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!favorite}
         justFavorited={false}
@@ -2503,7 +2507,7 @@ function UnifiedModelPanelContent({
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
           : undefined)}
         modelNotice={rowNoticeOf?.(row.entry, config, deviceId ?? null)}
-        selected={!row.entry.upstreamAccess && (Boolean(activePlugin) || isSelectedRow(row.anchor, row.entry))}
+        selected={!followSession?.active && !row.entry.upstreamAccess && (Boolean(activePlugin) || isSelectedRow(row.anchor, row.entry))}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}
         justFavorited={justFavorited === key}

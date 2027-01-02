@@ -749,6 +749,25 @@ function ChatEditor({
   const projectValue = chat.project ? (chat.project.available ? chat.project.token : MISSING) : FOLLOW;
 
   const saveRoute = (next: ImChatRoute) => (next.model.trim() ? onSave({ route: next }) : false);
+  const changeEffort = (effort: string) => {
+    if (!isImDefaultEffort(effort) || effort === route.effort) return;
+    if (isCompanion && !customizedRoute) {
+      return onSave({ route: null, ...(effort !== resolved.inheritedRoute.effort ? { inheritedEffort: effort } : {}) });
+    }
+    return saveRoute({ ...route, effort });
+  };
+  const isCurrentPluginModel = (selection: PluginEngineSelection) =>
+    isPluginEngineRoute && selection.modelId === route.model && selection.providerId === route.providerId
+    && (selection.deviceId ?? null) === agentDeviceId;
+  const selectPluginModel = (selection: PluginEngineSelection, modelGroup: string | null = null) =>
+    saveRoute({
+      agentKind: 'acp',
+      providerId: selection.providerId,
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      agentDeviceId: selection.deviceId ?? null,
+      effort: selection.effort ?? (isCurrentPluginModel(selection) && isPluginEngineEffort(route.effort) ? route.effort : ''),
+      modelGroup,
+    });
   const selectChatModelGroup = async (selection: ModelGroupSelection) => {
     const item = modelGroupsConfig.routes.find((r) => r.id === selection.id);
     const preview = await previewModelGroup(selection);
@@ -855,19 +874,18 @@ function ChatEditor({
                 }
               : null,
             readCatalogue: settingsPluginEngines.readCatalogue,
-            onSelect: (selection: PluginEngineSelection) => {
-              void saveRoute({
-                agentKind: 'acp',
-                providerId: selection.providerId,
-                model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                agentDeviceId: selection.deviceId ?? null,
-                effort: selection.effort ?? '',
-                modelGroup: null,
-              });
+            onSelect: (selection) => selectPluginModel(selection),
+            onSelectMerged: selectPluginModel,
+            onSelectEffort: (selection) => {
+              if (isCurrentPluginModel(selection) && selection.effort) {
+                return changeEffort(selection.effort);
+              }
+              return selectPluginModel(selection);
             },
           } : undefined}
           fallbackOption={{
             active: !customizedRoute,
+            allowEffortChange: isCompanion,
             label: !isCompanion && followedProject
               ? t(`${K}.model.followProject`, { project: followedProject.name })
               : t(isCompanion ? `${K}.model.followCompanion` : `${K}.model.followDefault`),
@@ -903,13 +921,7 @@ function ChatEditor({
           modelId={route.model}
           effort={route.effort}
           onModelChange={(modelId) => saveRoute({ ...route, model: modelId, modelGroup: null })}
-          onEffortChange={(effort) => {
-            if (!isImDefaultEffort(effort) || effort === route.effort) return;
-            if (isCompanion && !customizedRoute) {
-              return onSave({ route: null, ...(effort !== resolved.inheritedRoute.effort ? { inheritedEffort: effort } : {}) });
-            }
-            return saveRoute({ ...route, effort });
-          }}
+          onEffortChange={changeEffort}
           onProviderChange={(providerId, modelId, reconciledEffort) =>
             saveRoute({
               ...route,
