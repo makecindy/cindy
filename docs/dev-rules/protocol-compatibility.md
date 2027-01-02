@@ -539,7 +539,10 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ## 文件树的重新读取通知（`rescan`）
 
 - 被控端的目录监听说不清哪个文件变了时，`maker:file-browser:event` 与 SSH 文件服务的 `fileTree` 事件发出 `{ type: 'rescan', relPath: '' }`，表示可能漏了改动。每个持续监听的目录每分钟最多一次，期间的通知合并成一次补发。
-- 旧桌面控制端按根目录变化处理，只重读根目录和打开的文件；手机端对任意事件都重读当前目录。旧被控端不发送该事件，行为不变。SSH 主机随文件服务打包版本更新。
+- 桌面控制端不因未知 `type` 丢弃事件，均按空 `relPath` 走既有刷新路径，但两个已发布版本的降级行为不同：
+  - 早于 `f02dabf2c1` 的旧桌面控制端：`useFileTree` 将空 `relPath` 归到根目录并重读根目录（不重读已展开子目录）；`useFileContent` 仅处理 `add` / `change` / `unlink` 且要求 `event.relPath` 与当前打开文件精确相等，因此不会清缓存，也不会重读当前打开的文件。
+  - 含 `f02dabf2c1` 及之后的桌面控制端：`useFileTree` 同样重读根目录（含指向根目录的目录符号链接别名，不重读其余已展开普通子目录）；`useFileContent` 不再过滤 `type`，遇到空 `relPath` 会清空该工作区文件内容缓存并静默重读当前打开的文件。
+- 手机端对任意事件都重读当前目录。旧被控端不发送该事件，行为不变。SSH 主机随文件服务打包版本更新。
 
 ## 移动端视频兼容转码（`videoCompat`）与流式上传复用（`reusable`）
 

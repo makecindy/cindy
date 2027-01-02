@@ -130,7 +130,11 @@ export class WorkdirWatchManager {
           current.options = current.committed;
         } else {
           this.desired.get(workdir)?.delete(consumerId);
-          if (this.desired.get(workdir)?.size === 0) this.desired.delete(workdir);
+          if (this.desired.get(workdir)?.size === 0) {
+            this.desired.delete(workdir);
+            this.clearReconcileRetry(workdir);
+            this.clearRescan(workdir);
+          }
         }
       }
       void this.reconcile(workdir)
@@ -152,6 +156,8 @@ export class WorkdirWatchManager {
       }
       const want = this.effectiveOptions(workdir);
       if (!want) {
+        this.clearReconcileRetry(workdir);
+        this.clearRescan(workdir);
         this.invalidateRebuildToken(workdir);
         this.closeEntry(workdir);
         return;
@@ -297,6 +303,7 @@ export class WorkdirWatchManager {
   }
 
   private requestRescan(workdir: string): void {
+    if (!this.desired.has(workdir)) return;
     const recent = this.rescans.get(workdir);
     if (recent) {
       recent.owed = true;
