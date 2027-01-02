@@ -96,15 +96,13 @@ describe('provider branding', () => {
     }
   });
 
-  it('recognizes the QuickSilver Pro mark on exact official connections', () => {
+  it('recognizes QuickSilver Pro on the exact API host', () => {
     expect(resolveProviderLogoKind('quicksilverpro')).toBe('quicksilverpro');
     expect(resolveProviderLogoKind('renamed', {
       pi: { upstream: 'https://api.quicksilverpro.io/v1' },
     })).toBe('quicksilverpro');
     for (const host of ['api.quicksilverpro.io.example.org', 'tenant.api.quicksilverpro.io']) {
-      expect(resolveProviderLogoKind('custom', {
-        pi: { upstream: `https://${host}/v1` },
-      })).toBeNull();
+      expect(resolveProviderLogoKind('custom', { pi: { upstream: 'https://' + host + '/v1' } })).toBeNull();
     }
   });
 

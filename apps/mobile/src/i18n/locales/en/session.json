@@ -526,6 +526,9 @@
     "forkConfirm": "Start new session",
     "forkCancel": "Cancel",
     "preparing": "Preparing…",
+    "stopping": "Stopping…",
+    "stopAfterUpload": "Will pause after upload",
+    "stopNotDelivered": "Couldn’t send stop to the remote device. The session may still be running.",
     "modelSwitchPreparation": {
       "preparing": "Preparing…",
       "failed": "Switch failed",

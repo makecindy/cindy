@@ -41,6 +41,7 @@ import {
 } from '@/session/composerAnnotationSnapshot';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { createSessionStopRequests } from '@/session/sessionStopRequest';
 import type { InputProjection, QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
 const pageSource = ts.createSourceFile(
@@ -273,6 +274,7 @@ function mountScreen(opts: {
     composerDocumentRef,
     draftRef,
     attachmentsRef,
+    uploadsBeforeHydration: { current: new Set<string>() },
     attachmentPreviewsRef,
     mediaAssetAttachmentsRef,
     messageEditingRef: { current: null },
@@ -332,6 +334,7 @@ function mountScreen(opts: {
     setMediaAssetAttachments,
     setComposerPreviewAttachmentId: vi.fn(),
     setSending: vi.fn(),
+    sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(), createOutboxClientId: () => 'edited-send',
     t: (key: string) => key,
   };
 

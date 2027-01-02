@@ -1498,6 +1498,7 @@ import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
 import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
+import { createManagedCliOperations } from './agent-binaries/managedCliOperationsCore.js';
 import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
 import {
   openInitialEngineRootDialog,
@@ -1853,6 +1854,7 @@ import {
   resetGoalController,
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
+import { GoalStorage } from './goal-host/storage.js';
 import { startLearnHost, getLearnController, resetLearnController } from './learn-host/index.js';
 import { admitLocalPluginEngineSwitchTarget } from './maker-ipc/pluginEngineLocalAdmission.js';
 import { readModelDisableOverrides } from './maker-host/model-disable-store.js';
@@ -9208,8 +9210,15 @@ const registerIpcHandlers = () => {
         return getProjectAutomationLoader();
       });
       registerGoalHandlers();
-      setGoalClearObserver((sid) => {
-        void getGoalController()?.clearGoal(sid);
+      setGoalClearObserver(async (sid) => {
+        const controller = getGoalController();
+        if (controller) {
+          await controller.clearGoal(sid);
+          return;
+        }
+        await new GoalStorage(() => getDbClient().drizzle).clear(sid);
+        const lateController = getGoalController();
+        if (lateController) await lateController.clearGoal(sid);
       });
       setGoalIdleObserver((sid) => {
         void getGoalController()?.maybeContinueActiveGoal(sid);
@@ -9318,30 +9327,32 @@ const registerIpcHandlers = () => {
         }
       });
     }
-    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
+    const managedCliOperations = createManagedCliOperations<{
       disabled: boolean;
       lockedByEnv: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
-    }>>();
+    }>();
     ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
       assertTrustedAppRendererEvent(event);
-      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'wait-install' && action !== 'uninstall' && action !== 'install')) {
         throwIpcError('INVALID_PARAMS', 'kind and action required');
       }
-      if (action === 'get') {
+      const runningInstall = managedCliOperations.runningInstall(kind);
+      if (action === 'wait-install' && runningInstall) return runningInstall;
+      if (action === 'get' || action === 'wait-install') {
         const disabled = isManagedCliDisabled(kind);
         return {
           disabled,
           lockedByEnv: isManagedCliEnvDisabled(kind),
           hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
+          ...(runningInstall ? { installing: true } : {}),
         };
       }
-      const existing = managedCliInFlight.get(kind);
-      if (existing) {
+      if (managedCliOperations.isBusy(kind)) {
         throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
       }
-      const task = (async () => {
+      return managedCliOperations.run(kind, action, async () => {
         if (action === 'uninstall') {
           setManagedCliDisabled(kind, true);
           await abortBinaryBackgroundUpdate(kind);
@@ -9382,13 +9393,7 @@ const registerIpcHandlers = () => {
           cleanupIncomplete: false,
           hasResidualFiles: false,
         };
-      })().finally(() => {
-        if (managedCliInFlight.get(kind) === task) {
-          managedCliInFlight.delete(kind);
-        }
       });
-      managedCliInFlight.set(kind, task);
-      return task;
     });
   }
 

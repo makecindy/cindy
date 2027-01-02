@@ -2,8 +2,14 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
 import { FILE_PEER_RANGE_BYTES as MB } from '@cindy/device-link';
 import { parseRangeHeader } from '../../httpRange';
+import { createMediaTransfer, type MediaTransferPorts } from '../mediaTransfer';
 import { continuePartialDownload, finishCloudDownload, isResumableDownload } from '../partialDownloadCore';
 import { createVideoRangeCache, videoCacheKey } from '../remoteVideoCacheCore';
 
@@ -111,4 +117,23 @@ it('stops at once when the user cancels while it continues', async () => {
     check: () => { if (abort.signal.aborted) throw new Error('FILE_PEER_CANCELLED'); },
   })).rejects.toThrow('FILE_PEER_CANCELLED');
   expect(open).toHaveBeenCalledOnce();
+});
+
+it('gives up on a cloud download whose storage never answers', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const storage = vi.fn(() => new Promise<Response>(() => {}));
+  const { openMediaStream } = createMediaTransfer({
+    fetch: storage,
+    deviceLinkApiFetch: async () => ({ getUrl: 'https://storage.example/archive' }),
+    requireAppCapability: () => {},
+  } as unknown as MediaTransferPorts);
+  let failure: unknown;
+  void finishCloudDownload(cache(), media, {
+    check: () => {}, open: range => openMediaStream('cindy/device-link/user/archive', range ?? undefined),
+  }).catch(error => { failure = error; });
+  for (const attempts of [1, 2, 3]) {
+    await vi.waitFor(() => expect(storage).toHaveBeenCalledTimes(attempts));
+    await vi.advanceTimersByTimeAsync(12_000 + attempts * 1_000);
+  }
+  expect(failure).toMatchObject({ code: 'OSS_DOWNLOAD_STALLED' });
 });

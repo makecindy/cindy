@@ -29,6 +29,7 @@ import {
 } from '../shared/deepLinkSchemes';
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from './device-link/broadcast-tap';
+import type { DataOwnerPushStamp } from '../shared/dataOwnerPush';
 
 const log = createLogger('deepLink');
 
@@ -66,7 +67,7 @@ export type DeepLinkPayload =
   | DeepLinkAskPayload
   | { type: 'gift-card'; code: string }
   | { type: 'focus' }
-  | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+  | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: DataOwnerPushStamp }
   | { type: 'plugin-engine-settings'; engineKey: string }
   | { type: 'device-management' };
 
@@ -392,6 +393,7 @@ export function openMainWindowSettingsNavigation(
     ...(options?.orgImConnect === 'wecom' || options?.orgImConnect === 'dingtalk'
       ? { orgImConnect: options.orgImConnect }
       : {}),
+    ...(owner?.ownerStamp ? { ownerStamp: owner.ownerStamp } : {}),
   }, true, owner);
 }
 
@@ -463,6 +465,13 @@ function safeDeepLinkLog(payload: DeepLinkPayload) {
       hasPrompt: Boolean(payload.prompt),
     };
   }
+  if (payload.type === 'settings-navigation') {
+    return {
+      type: 'settings-navigation',
+      target: payload.target,
+      ...(payload.orgImConnect ? { orgImConnect: payload.orgImConnect } : {}),
+    };
+  }
   return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'device-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
 }
 
@@ -472,6 +481,7 @@ function waitsForMainLayout(payload: DeepLinkPayload, owner?: DataOwnerBroadcast
 }
 
 function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: DataOwnerBroadcastScope): void {
+  if (owner && !isDataOwnerBroadcastScopeCurrent(owner)) return;
   if (payload.type === 'focus') {
     if (shouldFocus) focusMainWindow();
     return;
