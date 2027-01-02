@@ -114,6 +114,63 @@ describe('newSessionPreferenceStore', () => {
     expect(captureNewSessionOwner(getMobileAuthOwner(), 'another-member').isCurrentOwner()).toBe(false);
   });
 
+  describe('account-scoped last choices', () => {
+    const device = { deviceId: 'devA', name: 'Computer A' };
+    const choice = { device, lastPermissionMode: 'bypassPermissions' };
+    const empty = { device: null, permissionModeByAgent: {} };
+
+    it.each(['other account', 'other region'])('keeps the device and permission separate for the %s', async target => {
+      const { peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences, clearNewSessionPreferences } =
+        await import('@/session/newSessionPreferenceStore');
+      await saveNewSessionPreferences(choice);
+      if (target === 'other account') setMobileAuthOwner('account-b');
+      else setMobileAuthOwner('account-a', 'cn');
+      expect(peekNewSessionPreferences()).toBeNull();
+      const initial = await readNewSessionPreferences();
+      expect(initial).toMatchObject(empty);
+      expect(initial.lastPermissionMode).toBeUndefined();
+      const other = { device: { deviceId: 'devB', name: 'Computer B' }, lastPermissionMode: 'ask' };
+      await saveNewSessionPreferences(other);
+      expect(await readNewSessionPreferences()).toMatchObject(other);
+      setMobileAuthOwner('account-a');
+      expect(await readNewSessionPreferences()).toMatchObject(choice);
+      await clearNewSessionPreferences();
+      expect(await readNewSessionPreferences()).toMatchObject(empty);
+      if (target === 'other account') setMobileAuthOwner('account-b');
+      else setMobileAuthOwner('account-a', 'cn');
+      expect(await readNewSessionPreferences()).toMatchObject(other);
+    });
+
+    it('ignores unowned device and permission fields while retaining agent and workspace', async () => {
+      const { __testing, readNewSessionPreferences } = await import('@/session/newSessionPreferenceStore');
+      store.set(__testing.storageKey, JSON.stringify({
+        agentKind: 'codex', workspaceKind: 'dialogue', deviceId: device.deviceId,
+        lastPermissionMode: 'bypassPermissions', permissionModeByAgent: { codex: 'bypassPermissions' },
+      }));
+      const initial = await readNewSessionPreferences();
+      expect(initial).toMatchObject({ ...empty, agentKind: 'codex', workspaceKind: 'dialogue' });
+      expect(initial.lastPermissionMode).toBeUndefined();
+    });
+
+    it('does not return a stale device or permissions when the account changes during a read', async () => {
+      const { readNewSessionPreferences, saveNewSessionPreferences } = await import('@/session/newSessionPreferenceStore');
+      await saveNewSessionPreferences(choice);
+      const reading = readNewSessionPreferences();
+      setMobileAuthOwner('account-b');
+      expect(await reading).toMatchObject({ ...empty, lastPermissionMode: 'auto', defaultPermissionMode: 'unreadable' });
+    });
+
+    it('does not apply a queued save to the next account', async () => {
+      const { readNewSessionPreferences, saveNewSessionPreferences } = await import('@/session/newSessionPreferenceStore');
+      const saving = saveNewSessionPreferences(choice);
+      setMobileAuthOwner('account-b');
+      await saving;
+      const initial = await readNewSessionPreferences();
+      expect(initial).toMatchObject(empty);
+      expect(initial.lastPermissionMode).toBeUndefined();
+    });
+  });
+
   it('stores the last selected device and agent for new sessions', async () => {
     const {
       __testing,
@@ -138,8 +195,8 @@ describe('newSessionPreferenceStore', () => {
       runtimeByDevice: {},
       modelGroupByDevice: {},
     });
-    expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
-      agentKind: 'codex',
+    expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({ agentKind: 'codex' });
+    expect(JSON.parse(store.get(__testing.lastChoiceStorageKey(getMobileAuthOwner().accountKey)) ?? '{}')).toEqual({
       deviceId: 'devA',
       deviceName: 'Mac A',
     });
@@ -152,8 +209,9 @@ describe('newSessionPreferenceStore', () => {
       saveNewSessionPreferences,
     } = await import('@/session/newSessionPreferenceStore');
 
-    store.set(__testing.storageKey, JSON.stringify({
-      agentKind: 'unknown',
+    store.set(__testing.storageKey, JSON.stringify({ agentKind: 'unknown' }));
+    const choiceKey = __testing.lastChoiceStorageKey(getMobileAuthOwner().accountKey);
+    store.set(choiceKey, JSON.stringify({
       deviceId: '  devB  ',
       deviceName: '',
     }));
@@ -172,6 +230,7 @@ describe('newSessionPreferenceStore', () => {
     });
 
     store.set(__testing.storageKey, '{broken');
+    store.set(choiceKey, '{broken');
     await expect(readNewSessionPreferences()).resolves.toEqual({
       agentKind: null,
       device: null,
@@ -239,7 +298,7 @@ describe('newSessionPreferenceStore', () => {
       permissionModeByAgent: { 'claude-code': 'bypassPermissions', codex: 'bypassPermissions', pi: 'bypassPermissions' },
     });
 
-    store.set(__testing.storageKey, JSON.stringify({
+    store.set(__testing.lastChoiceStorageKey(getMobileAuthOwner().accountKey), JSON.stringify({
       permissionModeByAgent: { 'claude-code': 'plan', codex: 'auto', other: 'ask' },
     }));
     await expect(readNewSessionPreferences()).resolves.toEqual({
