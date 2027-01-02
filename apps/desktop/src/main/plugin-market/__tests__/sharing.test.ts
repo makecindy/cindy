@@ -35,7 +35,11 @@ vi.mock('../../utils/ipcValidate.js', () => ({
     throw new Error(code);
   },
 }));
-import { preparePluginShare, readPublicPluginShare } from '../sharing';
+import {
+  preparePluginShare,
+  readPublicPluginShare,
+  resolvePublicOrLocalPluginShareDeepLink,
+} from '../sharing';
 import { isIpcErrorCode } from '../../../shared/ipc-errors';
 import { extractIpcError } from '../../../shared/ipcError';
 import { ServerApiError } from '../../serverApiClient.desktop';
@@ -70,6 +74,45 @@ it('reads public plugin previews anonymously and ignores local, mismatched and f
   expect(await readPublicPluginShare(response.url)).toBeNull();
   expect(await readPublicPluginShare(response.url.replace('example', 'other'))).toBeNull();
   expect(mocks.fetch).toHaveBeenCalledTimes(3);
+});
+
+it('resolves same-region market and local plugin shares to in-app deep links and ignores foreign or malformed links', async () => {
+  const snapshotId = 'L'.repeat(32);
+  const localShareResponse = {
+    schemaVersion: 1,
+    kind: 'local-plugin',
+    shareId,
+    includeAttribution: false,
+    url: response.url,
+    imageSvg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    snapshot: {
+      schemaVersion: 1,
+      snapshotId,
+      ghostId: 'local-example',
+      name: 'Local Example',
+      description: null,
+      author: null,
+      version: '1.0.0',
+      sha256: 'a'.repeat(64),
+      sizeBytes: 128,
+      createdAt: '2026-10-15T00:00:00.000Z',
+      icon: null,
+    },
+  };
+  mocks.fetch
+    .mockResolvedValueOnce(response)
+    .mockResolvedValueOnce(localShareResponse)
+    .mockResolvedValueOnce({ ...localShareResponse, url: response.url + 'bad' })
+    .mockResolvedValueOnce({ ...response, kind: 'chat-invite' })
+    .mockResolvedValueOnce({ ...localShareResponse, snapshot: { snapshotId: 'bad' } });
+
+  expect(await resolvePublicOrLocalPluginShareDeepLink(response.url)).toBe(`cindy://plugin/${pluginId}`);
+  expect(await resolvePublicOrLocalPluginShareDeepLink(response.url)).toBe(`cindy://plugin-share/${snapshotId}`);
+  expect(await resolvePublicOrLocalPluginShareDeepLink(response.url)).toBeNull();
+  expect(await resolvePublicOrLocalPluginShareDeepLink(response.url)).toBeNull();
+  expect(await resolvePublicOrLocalPluginShareDeepLink(response.url)).toBeNull();
+  expect(await resolvePublicOrLocalPluginShareDeepLink(response.url.replace('example', 'other'))).toBeNull();
+  expect(mocks.fetch).toHaveBeenCalledTimes(5);
 });
 
 beforeEach(() => {

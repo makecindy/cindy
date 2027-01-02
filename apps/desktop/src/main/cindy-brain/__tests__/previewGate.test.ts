@@ -30,9 +30,16 @@ describe('classifyGhostPanelNavigation', () => {
     expect(classifyGhostPanelNavigation('https://api-dashboard.search.brave.com/app/keys', 'art')).toBe('external');
   });
 
+  it('Cindy 深链协议分类为 in-app(白名单判定在导航闸内)', () => {
+    expect(classifyGhostPanelNavigation('cindy://plugin/c123456789012345678901234', 'art')).toBe('in-app');
+    expect(classifyGhostPanelNavigation('CINDY://plugins/art', 'art')).toBe('in-app');
+    expect(classifyGhostPanelNavigation('xdt-maker://plugin/c123456789012345678901234', 'art')).toBe('in-app');
+  });
+
   it('非 https 外部地址 / 别的意识 / 畸形 URL 一律 block', () => {
     expect(classifyGhostPanelNavigation('http://evil.example/', 'art')).toBe('block');
     expect(classifyGhostPanelNavigation('file:///etc/passwd', 'art')).toBe('block');
+    expect(classifyGhostPanelNavigation('custom://plugin/c123456789012345678901234', 'art')).toBe('block');
     expect(classifyGhostPanelNavigation(`cindy-ghost://other/preview/${HASH}.png`, 'art')).toBe('block');
     expect(classifyGhostPanelNavigation('not-a-url', 'art')).toBe('block');
   });
@@ -275,6 +282,82 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
       action: 'confirm',
       url: 'https://example.com/confirm',
     });
+  });
+
+  it('requestInApp 仅放行白名单深链、规范化大小写协议并共用限速与确认防重入', () => {
+    let t = 1000;
+    const allowed = new Set(['cindy://plugin/c123456789012345678901234']);
+    const gate = new GhostExternalLinkGate({
+      declaredExternalUrls: (ghostId) => (ghostId === 'art' ? [DECLARED] : null),
+      isAllowedInAppUrl: (url) => allowed.has(url),
+      now: () => t,
+    });
+
+    expect(
+      gate.requestInApp({
+        ghostId: 'art',
+        url: 'CINDY://plugin/c123456789012345678901234',
+        isPanelFocused: () => false,
+      }),
+    ).toEqual({ action: 'reject', reason: 'not-focused' });
+
+    t += 1;
+    expect(
+      gate.requestInApp({
+        ghostId: 'art',
+        url: 'CINDY://plugin/c123456789012345678901234',
+        isPanelFocused: focused,
+      }),
+    ).toEqual({
+      action: 'open-in-app',
+      url: 'cindy://plugin/c123456789012345678901234',
+    });
+
+    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS - 1;
+    expect(
+      gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused }),
+    ).toEqual({ action: 'reject', reason: 'rate-limited' });
+
+    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    expect(
+      gate.requestInApp({
+        ghostId: 'art',
+        url: 'cindy://ask?prompt=hello',
+        isPanelFocused: focused,
+      }),
+    ).toEqual({ action: 'reject', reason: 'bad-url' });
+
+    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    expect(
+      gate.requestInApp({
+        ghostId: 'other',
+        url: 'cindy://plugin/c123456789012345678901234',
+        isPanelFocused: focused,
+      }),
+    ).toEqual({ action: 'reject', reason: 'ghost-unavailable' });
+
+    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    expect(
+      gate.request({ ghostId: 'art', url: 'https://example.com/confirm', isPanelFocused: focused }).action,
+    ).toBe('confirm');
+    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    expect(
+      gate.requestInApp({
+        ghostId: 'art',
+        url: 'cindy://plugin/c123456789012345678901234',
+        isPanelFocused: focused,
+      }),
+    ).toEqual({ action: 'reject', reason: 'confirmation-pending' });
+
+    gate.releaseConfirmation('art');
+    t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    expect(
+      makeGate({ now: () => t }).requestInApp({
+        ghostId: 'art',
+        url: 'cindy://plugin/c123456789012345678901234',
+        isPanelFocused: focused,
+      }),
+    ).toEqual({ action: 'reject', reason: 'bad-url' });
   });
 });
 

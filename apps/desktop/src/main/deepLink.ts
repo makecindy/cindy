@@ -280,7 +280,7 @@ export function getDeepLinkMainWindow(): BrowserWindow | null {
   return mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
 }
 
-export function handleIncomingDeepLink(url: string, source: string): void {
+export function handleIncomingDeepLink(url: string, source: string, owner?: DataOwnerBroadcastScope): void {
   const prefix = matchLaunchDeepLinkPrefix(url);
   const normalized = prefix && !url.startsWith(prefix) ? prefix + url.slice(prefix.length) : url;
   const payload: DeepLinkPayload | null = normalized === DEEP_LINK_URL_PREFIX
@@ -291,7 +291,7 @@ export function handleIncomingDeepLink(url: string, source: string): void {
     return;
   }
   log.info('received deep link', { source, payload: safeDeepLinkLog(payload) });
-  dispatchDeepLink(payload);
+  dispatchDeepLink(payload, true, owner);
 }
 
 export function handleIncomingOpenFolder(workingDir: string, source: string): void {

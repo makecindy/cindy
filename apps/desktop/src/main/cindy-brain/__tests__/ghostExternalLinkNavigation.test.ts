@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { WindowConfirmOptions } from '../../mainConfirmation';
 import { GhostExternalLinkGate, GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS } from '../previewGate';
-import { runGhostExternalLinkNavigation } from '../ghostExternalLinkNavigation';
+import {
+  isAllowedGhostInAppDeepLinkRoute,
+  isAllowedGhostInAppDeepLinkType,
+  runGhostExternalLinkNavigation,
+  runGhostInAppLinkNavigation,
+} from '../ghostExternalLinkNavigation';
 
 function makeContents() {
   let guestDestroyed = false;
@@ -517,5 +522,288 @@ describe('runGhostExternalLinkNavigation', () => {
       'ghost external link open failed',
       expect.objectContaining({ ghostId: 'xd-sites', error: 'shell failed' }),
     );
+  });
+
+  it('同区插件分享链接原地解析为应用内深链，不弹外部确认框且释放防重入状态', async () => {
+    let now = 1_000;
+    const contents = makeContents();
+    const harness = makeHarness({ now: () => now, confirmed: true });
+    let finishResolve!: (value: string | null) => void;
+    const resolveInAppShareDeepLink = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          finishResolve = resolve;
+        }),
+    );
+    const openInAppDeepLink = vi.fn();
+    const deps = { ...harness.deps, resolveInAppShareDeepLink, openInAppDeepLink };
+
+    const pending = runGhostExternalLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'https://share.cindy.com.cn/s/' + 'a'.repeat(32),
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    await vi.waitFor(() => expect(resolveInAppShareDeepLink).toHaveBeenCalledOnce());
+
+    now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    await runGhostExternalLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'https://example.com/blocked-while-resolving',
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    expect(harness.confirmInWindow).not.toHaveBeenCalled();
+
+    finishResolve('cindy://plugin/c123456789012345678901234');
+    await pending;
+
+    expect(openInAppDeepLink).toHaveBeenCalledExactlyOnceWith('cindy://plugin/c123456789012345678901234');
+    expect(harness.confirmInWindow).not.toHaveBeenCalled();
+    expect(harness.openExternal).not.toHaveBeenCalled();
+
+    resolveInAppShareDeepLink.mockResolvedValueOnce(null);
+    now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    await runGhostExternalLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'https://example.com/after-release',
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    expect(harness.confirmInWindow).toHaveBeenCalledOnce();
+    expect(harness.openExternal).toHaveBeenCalledWith('https://example.com/after-release');
+  });
+
+  it('分享链接解析失败或返回 null 时回退到普通外部网站确认框', async () => {
+    let now = 1_000;
+    const contents = makeContents();
+    const harness = makeHarness({ now: () => now, confirmed: true });
+    const resolveInAppShareDeepLink = vi
+      .fn<(url: string) => Promise<string | null>>()
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce(null);
+    const openInAppDeepLink = vi.fn();
+    const deps = { ...harness.deps, resolveInAppShareDeepLink, openInAppDeepLink };
+
+    await runGhostExternalLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'https://share.cindy.com.cn/s/' + 'b'.repeat(32),
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    await runGhostExternalLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'https://share.cindy.app/s/' + 'c'.repeat(32),
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+
+    expect(openInAppDeepLink).not.toHaveBeenCalled();
+    expect(harness.confirmInWindow).toHaveBeenCalledTimes(2);
+    expect(harness.openExternal).toHaveBeenCalledTimes(2);
+    expect(harness.debug).toHaveBeenCalledWith(
+      'ghost share link resolution failed',
+      expect.objectContaining({ ghostId: 'xd-sites', error: 'network error' }),
+    );
+  });
+
+  it.each(['detach', 'host', 'owner', 'inactive', 'unavailable'] as const)(
+    '分享链接解析期间 %s 后不执行应用内跳转也不弹确认框',
+    async (reason) => {
+      let available = true;
+      const contents = makeContents();
+      const harness = makeHarness({
+        confirmed: true,
+        declaredExternalUrls: () => (available ? [] : null),
+      });
+      const openInAppDeepLink = vi.fn();
+      const resolveInAppShareDeepLink = vi.fn(async () => {
+        if (reason === 'detach') contents.detachGuest();
+        if (reason === 'host') contents.destroyHost();
+        if (reason === 'owner') harness.destroyOwner();
+        if (reason === 'inactive') harness.setOwnerActive(false);
+        if (reason === 'unavailable') available = false;
+        return 'cindy://plugin/c123456789012345678901234';
+      });
+
+      await runGhostExternalLinkNavigation(
+        {
+          ghostId: 'xd-sites',
+          url: 'https://share.cindy.com.cn/s/' + 'd'.repeat(32),
+          hostContents: contents.host,
+          guestContents: contents.guest,
+        },
+        { ...harness.deps, resolveInAppShareDeepLink, openInAppDeepLink },
+      );
+
+      expect(openInAppDeepLink).not.toHaveBeenCalled();
+      expect(harness.confirmInWindow).not.toHaveBeenCalled();
+      expect(harness.openExternal).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('runGhostInAppLinkNavigation', () => {
+  it('路由前置校验仅放行 4 类白名单前缀，在调用 parseDeepLink 之前拒绝 provider/import 等有状态路由', () => {
+    for (const allowed of [
+      'cindy://plugin/c123456789012345678901234',
+      'xdt-maker://plugin/c123456789012345678901234',
+      'cindy://plugin-share/' + 'a'.repeat(32),
+      'cindy://plugins',
+      'cindy://plugins/art',
+      'cindy://group-thread/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-000000000003',
+    ]) {
+      expect(isAllowedGhostInAppDeepLinkRoute(allowed)).toBe(true);
+    }
+    for (const denied of [
+      'cindy://provider/import?data=abc',
+      'cindy://ask?prompt=hello',
+      'cindy://chat-invite/' + 'a'.repeat(43),
+      'cindy://settings/providers',
+      'cindy://plugins-evil/art',
+      'cindy://plugin',
+      'cindy://plugin-share',
+      'https://share.cindy.com.cn/s/' + 'a'.repeat(32),
+    ]) {
+      expect(isAllowedGhostInAppDeepLinkRoute(denied)).toBe(false);
+    }
+  });
+
+  it('白名单类型仅包含只读应用内导航，拒绝高敏感操作深链', () => {
+    for (const allowed of ['plugin', 'local-plugin-share', 'installed-plugin', 'chat-message']) {
+      expect(isAllowedGhostInAppDeepLinkType(allowed)).toBe(true);
+    }
+    for (const denied of [
+      'ask',
+      'chat-invite',
+      'chat-invite-malformed',
+      'public-group',
+      'shared-task-join',
+      'provider-share-join',
+      'device-share-join',
+      'session',
+      'project',
+      'new-session',
+      'share-import',
+      'provider-import',
+      'settings',
+      'settings-navigation',
+      'plugin-engine-settings',
+      'device-management',
+      'gift-card',
+      'focus',
+    ]) {
+      expect(isAllowedGhostInAppDeepLinkType(denied)).toBe(false);
+    }
+  });
+
+  it('持焦点、属主活跃且命中白名单的深链原地打开，异常记录 warn 不抛出', () => {
+    let now = 1_000;
+    const contents = makeContents();
+    const openInAppDeepLink = vi.fn();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const gate = new GhostExternalLinkGate({
+      declaredExternalUrls: () => [],
+      isAllowedInAppUrl: (url) => url.startsWith('cindy://plugin/'),
+      now: () => now,
+    });
+    let ownerActive = true;
+    const deps = {
+      gate,
+      openInAppDeepLink,
+      logger: { debug, warn },
+      isOwnerActive: () => ownerActive,
+    };
+
+    runGhostInAppLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'CINDY://plugin/c123456789012345678901234',
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    expect(openInAppDeepLink).toHaveBeenCalledExactlyOnceWith('cindy://plugin/c123456789012345678901234');
+
+    now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    runGhostInAppLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'cindy://ask?prompt=hi',
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    expect(openInAppDeepLink).toHaveBeenCalledTimes(1);
+    expect(debug).toHaveBeenCalledWith('ghost in-app link rejected', {
+      ghostId: 'xd-sites',
+      reason: 'bad-url',
+    });
+
+    openInAppDeepLink.mockImplementationOnce(() => {
+      throw new Error('dispatch failed');
+    });
+    now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    expect(() =>
+      runGhostInAppLinkNavigation(
+        {
+          ghostId: 'xd-sites',
+          url: 'cindy://plugin/c123456789012345678901234',
+          hostContents: contents.host,
+          guestContents: contents.guest,
+        },
+        deps,
+      ),
+    ).not.toThrow();
+    expect(warn).toHaveBeenCalledWith('ghost in-app link open failed', {
+      ghostId: 'xd-sites',
+      error: 'dispatch failed',
+    });
+
+    ownerActive = false;
+    now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    runGhostInAppLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'cindy://plugin/c123456789012345678901234',
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    expect(openInAppDeepLink).toHaveBeenCalledTimes(2);
+
+    ownerActive = true;
+    contents.detachGuest();
+    now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
+    runGhostInAppLinkNavigation(
+      {
+        ghostId: 'xd-sites',
+        url: 'cindy://plugin/c123456789012345678901234',
+        hostContents: contents.host,
+        guestContents: contents.guest,
+      },
+      deps,
+    );
+    expect(openInAppDeepLink).toHaveBeenCalledTimes(2);
   });
 });

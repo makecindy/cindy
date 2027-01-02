@@ -10,6 +10,7 @@ import { inspectInstalledGhostPackageContent, snapshotInstalledGhostPackage } fr
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
 import { groupPluginSharePath, publicGroupPlugin } from '@cindy/maker-shared/botGroupChat';
 import { isValidPluginResourceId, parsePublicPluginPresentation } from '@cindy/plugin-protocol';
+import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { ShareContent } from '../../shared/share.js';
@@ -89,21 +90,60 @@ export interface MarketSharePorts {
   allowClipboard(url: string): void;
 }
 
-export async function readMarketSharePreview(ports: Pick<MarketSharePorts, 'baseUrl' | 'request'>, url: string) {
+async function readShareRecord(
+  ports: Pick<MarketSharePorts, 'baseUrl' | 'request'>,
+  url: string,
+  timeoutMs: number,
+): Promise<unknown | null> {
   const baseUrl = ports.baseUrl();
-  const path = groupPluginSharePath(url, baseUrl);
-  if (!path) return null;
+  const sharePath = groupPluginSharePath(url, baseUrl);
+  if (!sharePath) return null;
   const check = marketOperation()?.check ?? (() => {});
-  const value = await ports.request<unknown>(path, {
-    baseUrl, token: null, redirect: 'error', timeoutMs: 8000, cache: 'no-store',
+  const value = await ports.request<unknown>(sharePath, {
+    baseUrl, token: null, redirect: 'error', timeoutMs, cache: 'no-store',
     beforeHop: check, beforeDispatch: check,
     skipAutoRefresh: true, skipSessionInvalidation: true, redactErrorDetails: true, logLabel: '/api/shares/:id',
   });
   check();
+  return value;
+}
+
+function localPluginShareSnapshotId(value: unknown, url: string): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (row.schemaVersion !== 1 || row.kind !== 'local-plugin' || row.url !== url) return null;
+  try {
+    const snapshot = parseLocalPluginShareSnapshot(row.snapshot);
+    return isLocalPluginSnapshotId(snapshot.snapshotId) ? snapshot.snapshotId : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readMarketSharePreview(ports: Pick<MarketSharePorts, 'baseUrl' | 'request'>, url: string) {
+  const value = await readShareRecord(ports, url, 8000);
+  if (value === null) return null;
   const plugin = publicGroupPlugin(value, url, parsePublicPluginPresentation);
   if (!plugin) return null;
   const { pluginId, name, description, icon } = plugin;
   return { pluginId, name, description, ...(icon !== undefined ? { icon } : {}) };
+}
+
+export async function resolvePluginShareDeepLink(
+  ports: Pick<MarketSharePorts, 'baseUrl' | 'request'>,
+  url: string,
+): Promise<string | null> {
+  const value = await readShareRecord(ports, url, 5000);
+  if (value === null) return null;
+  const plugin = publicGroupPlugin(value, url, parsePublicPluginPresentation);
+  if (plugin && isValidPluginResourceId(plugin.pluginId)) {
+    return buildDeepLink(`plugin/${plugin.pluginId}`);
+  }
+  const snapshotId = localPluginShareSnapshotId(value, url);
+  if (snapshotId) {
+    return buildDeepLink(`plugin-share/${snapshotId}`);
+  }
+  return null;
 }
 
 export async function prepareMarketShare(

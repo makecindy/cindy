@@ -708,7 +708,8 @@ import { GhostConnectionManager, normalizeGhostConnectionHost } from './ghostCon
 import { getResolvedMainLocale, rawMainString, t } from '../i18n.desktop.js';
 import { refreshGhostLocalizationIfChanged } from './ghostLocalizationRefresh.js';
 import type { SupportedLocale } from '../../shared/locale.js';
-import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession, openMainWindowSettingsNavigation } from '../deepLink.js';
+import { getDeepLinkMainWindow, handleIncomingDeepLink, openMainWindowPluginEngineSettings, openMainWindowSession, openMainWindowSettingsNavigation, parseDeepLink } from '../deepLink.js';
+import { resolvePublicOrLocalPluginShareDeepLink } from '../plugin-market/sharing.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
 import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
@@ -1037,7 +1038,7 @@ import {
   parseGhostPanelMediaUrl,
   resolveGhostPanelMedia as resolvePanelMedia,
 } from './previewGate.js';
-import { runGhostExternalLinkNavigation } from './ghostExternalLinkNavigation.js';
+import { isAllowedGhostInAppDeepLinkRoute, isAllowedGhostInAppDeepLinkType, runGhostExternalLinkNavigation, runGhostInAppLinkNavigation } from './ghostExternalLinkNavigation.js';
 import { runGhostPreviewNavigation } from './ghostPreviewNavigation.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from './ghostWebviewPartition.js';
 import { createGhostResourceUsageReader } from './ghostResourceUsage.js';
@@ -11826,6 +11827,12 @@ export function handleGhostPreviewNavigation(
 
 let externalLinkGateSingleton: GhostExternalLinkGate | null = null;
 
+function isAllowedGhostInAppDeepLinkUrl(url: string): boolean {
+  if (!isAllowedGhostInAppDeepLinkRoute(url)) return false;
+  const payload = parseDeepLink(url);
+  return payload !== null && isAllowedGhostInAppDeepLinkType(payload.type);
+}
+
 function getGhostExternalLinkGate(): GhostExternalLinkGate {
   if (!externalLinkGateSingleton) {
     externalLinkGateSingleton = new GhostExternalLinkGate({
@@ -11833,9 +11840,30 @@ function getGhostExternalLinkGate(): GhostExternalLinkGate {
         const ghost = findGhostForInstanceId(ghostId);
         return ghost && ghost.enabled ? ghostExternalLinkUrls(ghost.manifest) : null;
       },
+      isAllowedInAppUrl: isAllowedGhostInAppDeepLinkUrl,
     });
   }
   return externalLinkGateSingleton;
+}
+
+export function handleGhostInAppLinkNavigation(
+  ghostId: string,
+  url: string,
+  hostContents: WebContents,
+  guestContents: WebContents,
+  isOwnerActive: () => boolean,
+  instanceId?: string,
+): void {
+  const owner = captureDataOwnerBroadcastScope();
+  runGhostInAppLinkNavigation(
+    { ghostId: instanceId ?? ghostId, url, hostContents, guestContents },
+    {
+      gate: getGhostExternalLinkGate(),
+      openInAppDeepLink: (targetUrl) => handleIncomingDeepLink(targetUrl, 'ghost-panel', owner),
+      logger: log,
+      isOwnerActive,
+    },
+  );
 }
 
 export function handleGhostExternalLinkNavigation(
@@ -11846,13 +11874,19 @@ export function handleGhostExternalLinkNavigation(
   isOwnerActive: () => boolean,
   instanceId?: string,
 ): void {
+  const owner = captureDataOwnerBroadcastScope();
   void runGhostExternalLinkNavigation(
     { ghostId: instanceId ?? ghostId, url, hostContents, guestContents },
     {
       gate: getGhostExternalLinkGate(),
       resolveOwner: (contents) => BrowserWindow.fromWebContents(contents),
-      confirmInWindow: (owner, options) => confirmInWindow(owner, options),
+      confirmInWindow: (windowOwner, options) => confirmInWindow(windowOwner, options),
       openExternal: (targetUrl) => shell.openExternal(targetUrl),
+      resolveInAppShareDeepLink: async (targetUrl) => {
+        const resolved = await resolvePublicOrLocalPluginShareDeepLink(targetUrl);
+        return resolved && isAllowedGhostInAppDeepLinkUrl(resolved) ? resolved : null;
+      },
+      openInAppDeepLink: (targetUrl) => handleIncomingDeepLink(targetUrl, 'ghost-panel', owner),
       translate: t,
       logger: log,
       isOwnerActive,

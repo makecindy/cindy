@@ -33,6 +33,7 @@ import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
   attachGhostPanelGuestWebContents,
   handleGhostExternalLinkNavigation,
+  handleGhostInAppLinkNavigation,
   handleGhostPreviewNavigation,
   noteGhostUserGesture,
   resolveGhostWebviewAttach,
@@ -732,6 +733,7 @@ interface GhostGuestNavigationHandlers {
     instanceId?: string,
   ) => void;
   external: typeof handleGhostExternalLinkNavigation;
+  inApp?: typeof handleGhostInAppLinkNavigation;
 }
 
 interface GhostGuestOwnerIdentity {
@@ -752,6 +754,7 @@ export function installGhostGuestNavigationHandlers(
   handlers: GhostGuestNavigationHandlers = {
     preview: handleGhostPreviewNavigation,
     external: handleGhostExternalLinkNavigation,
+    inApp: handleGhostInAppLinkNavigation,
   },
   instanceId?: string,
   isAttachCurrent?: () => boolean,
@@ -782,6 +785,8 @@ export function installGhostGuestNavigationHandlers(
     event.preventDefault();
     if (nav === 'preview') {
       handlers.preview(ghostId, url, hostContents, guestContents, isCurrent, instanceId);
+    } else if (nav === 'in-app') {
+      (handlers.inApp ?? handleGhostInAppLinkNavigation)(ghostId, url, hostContents, guestContents, isCurrent, instanceId);
     } else if (nav === 'external') {
       handlers.external(ghostId, url, hostContents, guestContents, isCurrent, instanceId);
     }

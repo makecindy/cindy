@@ -1,3 +1,4 @@
+import { matchLaunchDeepLinkPrefix } from '../../shared/deepLinkSchemes.js';
 import { GHOST_SCHEME, type GhostPanelMediaTarget } from '../../shared/ghost.js';
 import { parsePluginStoragePart } from '../../shared/pluginIdentity.js';
 
@@ -11,11 +12,12 @@ const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const VIDEO_EXTS = new Set(['.mp4', '.webm']);
 const PREVIEW_MEDIA_EXTS = new Set([...IMAGE_EXTS, ...VIDEO_EXTS]);
 
-export type GhostPanelNavigation = 'allow' | 'preview' | 'external' | 'block';
+export type GhostPanelNavigation = 'allow' | 'preview' | 'in-app' | 'external' | 'block';
 
 export function classifyGhostPanelNavigation(url: string, ghostId: string): GhostPanelNavigation {
   const selfPrefix = `${GHOST_SCHEME}://${ghostId}/`;
   if (!url.startsWith(selfPrefix)) {
+    if (matchLaunchDeepLinkPrefix(url) !== null) return 'in-app';
     return url.startsWith('https://') ? 'external' : 'block';
   }
   return url.slice(selfPrefix.length - 1).startsWith(GHOST_PREVIEW_PATH_PREFIX) ? 'preview' : 'allow';
@@ -136,12 +138,25 @@ export const GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS = 1000;
 
 export interface GhostExternalLinkGateDeps {
   declaredExternalUrls(ghostId: string): readonly string[] | null;
+  isAllowedInAppUrl?(url: string): boolean;
   now?(): number;
 }
 
 export type GhostExternalLinkOutcome =
   | { action: 'direct-open'; url: string }
   | { action: 'confirm'; url: string }
+  | {
+      action: 'reject';
+      reason:
+        | 'bad-url'
+        | 'not-focused'
+        | 'rate-limited'
+        | 'confirmation-pending'
+        | 'ghost-unavailable';
+    };
+
+export type GhostInAppLinkOutcome =
+  | { action: 'open-in-app'; url: string }
   | {
       action: 'reject';
       reason:
@@ -168,21 +183,30 @@ export class GhostExternalLinkGate {
 
   constructor(private readonly deps: GhostExternalLinkGateDeps) {}
 
+  private checkNavigationAttempt(
+    ghostId: string,
+    isPanelFocused: () => boolean,
+  ): 'not-focused' | 'rate-limited' | 'confirmation-pending' | null {
+    if (!isPanelFocused()) return 'not-focused';
+    const now = this.deps.now?.() ?? Date.now();
+    const last = this.lastAttemptAt.get(ghostId);
+    this.lastAttemptAt.set(ghostId, now);
+    if (last !== undefined && now - last < GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS) {
+      return 'rate-limited';
+    }
+    if (this.confirmationPending.has(ghostId)) {
+      return 'confirmation-pending';
+    }
+    return null;
+  }
+
   request(params: {
     ghostId: string;
     url: string;
     isPanelFocused: () => boolean;
   }): GhostExternalLinkOutcome {
-    if (!params.isPanelFocused()) return { action: 'reject', reason: 'not-focused' };
-    const now = this.deps.now?.() ?? Date.now();
-    const last = this.lastAttemptAt.get(params.ghostId);
-    this.lastAttemptAt.set(params.ghostId, now);
-    if (last !== undefined && now - last < GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS) {
-      return { action: 'reject', reason: 'rate-limited' };
-    }
-    if (this.confirmationPending.has(params.ghostId)) {
-      return { action: 'reject', reason: 'confirmation-pending' };
-    }
+    const blocked = this.checkNavigationAttempt(params.ghostId, params.isPanelFocused);
+    if (blocked) return { action: 'reject', reason: blocked };
     let parsed: URL;
     try {
       parsed = new URL(params.url);
@@ -205,6 +229,27 @@ export class GhostExternalLinkGate {
     }
     this.confirmationPending.add(params.ghostId);
     return { action: 'confirm', url: normalizedUrl };
+  }
+
+  requestInApp(params: {
+    ghostId: string;
+    url: string;
+    isPanelFocused: () => boolean;
+  }): GhostInAppLinkOutcome {
+    const blocked = this.checkNavigationAttempt(params.ghostId, params.isPanelFocused);
+    if (blocked) return { action: 'reject', reason: blocked };
+    const prefix = matchLaunchDeepLinkPrefix(params.url);
+    if (prefix === null) return { action: 'reject', reason: 'bad-url' };
+    const normalizedUrl = params.url.startsWith(prefix)
+      ? params.url
+      : prefix + params.url.slice(prefix.length);
+    if (!this.deps.isAllowedInAppUrl?.(normalizedUrl)) {
+      return { action: 'reject', reason: 'bad-url' };
+    }
+    if (!this.isGhostAvailable(params.ghostId)) {
+      return { action: 'reject', reason: 'ghost-unavailable' };
+    }
+    return { action: 'open-in-app', url: normalizedUrl };
   }
 
   releaseConfirmation(ghostId: string): void {
