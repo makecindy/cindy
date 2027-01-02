@@ -4,6 +4,7 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
 } from '@cindy/device-link';
 
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
@@ -21,8 +22,10 @@ import {
   getGhostCardEntry,
   ensureSessionCards,
   listSpawnCards,
+  MAX_EVICTED_REMOTE_SPAWN_REFS,
   MAX_REMOTE_CACHE_BYTES,
   MAX_REMOTE_CACHE_CARDS,
+  refreshRemoteCard,
   retainRemoteCardSession,
   WORKING_CARD_PROTECT_TTL_MS,
 } from '../ghostCardStore';
@@ -917,7 +920,101 @@ describe('remote plugin cards', () => {
     await flush();
     expect(getGhostCardEntry('root-card')?.status).toBe('ready');
     expect(listSpawnCards('root-card').map((item) => item.callId)).toEqual(['root-card::spchild1']);
+    expect(api.deviceLink.invoke.mock.calls.filter((call) => call[1] === REMOTE_RESOURCE_LIST_CHANNEL)).toHaveLength(0);
     reopen();
+  });
+
+  it('recovers evicted spawn remote cards via plugin-results list after the evicted-spawn index overflows', async () => {
+    const { api, push } = stubApi();
+    const release = retainRemoteCardSession('host', 'overflow-task');
+    ensureRemoteCard('host', 'overflow-task', 'root-0');
+    await flush();
+    push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: [
+          { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['overflow-task', 'root-0::sp1']) },
+          { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['overflow-task', 'root-0::sp2']) },
+        ],
+      },
+    });
+    await flush();
+    expect(listSpawnCards('root-0').map((item) => item.callId)).toEqual(['root-0::sp1', 'root-0::sp2']);
+    release();
+
+    const totalBulkSpawns = MAX_EVICTED_REMOTE_SPAWN_REFS + MAX_REMOTE_CACHE_CARDS + 10;
+    for (let i = 0; i < totalBulkSpawns; i += 1) {
+      ensureRemoteCard('host', `bulk-task-${i}`, `bulk-root-${i}::sp1`);
+    }
+    await flush();
+    expect(getGhostCardEntry('root-0')).toBeUndefined();
+    expect(getGhostCardEntry('root-0::sp1')).toBeUndefined();
+    expect(getGhostCardEntry('root-0::sp2')).toBeUndefined();
+
+    const listCalls: Array<{ query?: string; cursor?: string; limit?: number }> = [];
+    api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_LIST_CHANNEL) {
+        const req = args[0] as { collectionId?: string; query?: string; cursor?: string; limit?: number };
+        listCalls.push({ query: req.query, cursor: req.cursor, limit: req.limit });
+        if (req.collectionId === 'plugin-results' && req.query === JSON.stringify(['overflow-task', 'root-0'])) {
+          if (!req.cursor) {
+            return {
+              collectionId: 'plugin-results',
+              revision: 'rev-1',
+              items: [
+                { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['overflow-task', 'root-0::sp1']) } },
+                { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['foreign-task', 'root-0::spforeign']) } },
+                { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['overflow-task', 'other-root::spwrong']) } },
+              ],
+              nextCursor: 'root-0::sp1',
+            };
+          }
+          if (req.cursor === 'root-0::sp1') {
+            return {
+              collectionId: 'plugin-results',
+              revision: 'rev-1',
+              items: [
+                { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['overflow-task', 'root-0::sp2']) } },
+              ],
+            };
+          }
+        }
+        return { collectionId: 'plugin-results', revision: 'rev-empty', items: [] };
+      }
+      return { effects: [] };
+    });
+
+    const reopenClean = retainRemoteCardSession('host', 'unrelated-task');
+    ensureRemoteCard('host', 'unrelated-task', 'unrelated-root');
+    await flush();
+    expect(listCalls).toHaveLength(0);
+    reopenClean();
+
+    const reopen = retainRemoteCardSession('host', 'overflow-task');
+    ensureRemoteCard('host', 'overflow-task', 'root-0');
+    await flush();
+    expect(getGhostCardEntry('root-0')?.status).toBe('ready');
+    expect(listSpawnCards('root-0').map((item) => item.callId)).toEqual(['root-0::sp1', 'root-0::sp2']);
+    expect(listCalls).toEqual([
+      { query: JSON.stringify(['overflow-task', 'root-0']), cursor: undefined, limit: 200 },
+      { query: JSON.stringify(['overflow-task', 'root-0']), cursor: 'root-0::sp1', limit: 200 },
+    ]);
+
+    refreshRemoteCard('root-0');
+    await flush();
+    expect(listCalls).toHaveLength(2);
+    reopen();
+
+    api.deviceLink.invoke.mockRejectedValueOnce(new Error('offline'));
+    const reopenOffline = retainRemoteCardSession('host', 'overflow-task');
+    await flush();
+    expect(listCalls).toHaveLength(2);
+    refreshRemoteCard('root-0');
+    await flush();
+    expect(listCalls).toHaveLength(4);
+    reopenOffline();
   });
 
   it('reclaims unviewed remote cards with stale pending locks after WORKING_CARD_PROTECT_TTL_MS', async () => {

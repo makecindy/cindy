@@ -1,4 +1,9 @@
-import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
+import {
+  parseRemoteResourceChangedPayload,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
+  REMOTE_RESOURCE_PROTOCOL_VERSION,
+} from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
@@ -54,7 +59,10 @@ const MAX_CACHE_CARDS = 512;
 export const MAX_REMOTE_CACHE_BYTES = 8 * 1024 * 1024;
 export const MAX_REMOTE_CACHE_CARDS = 128;
 export const WORKING_CARD_PROTECT_TTL_MS = 30 * 60 * 1000;
-const MAX_EVICTED_REMOTE_SPAWN_REFS = 1024;
+export const MAX_EVICTED_REMOTE_SPAWN_REFS = 1024;
+const MAX_OVERFLOWED_REMOTE_SPAWN_SESSIONS = 4096;
+const MAX_REMOTE_SPAWN_DISCOVERY_PAGES = 25;
+const REMOTE_SPAWN_DISCOVERY_PAGE_SIZE = 200;
 
 const byCallId = new Map<string, GhostCardEntry>();
 let liveCards: GhostLiveCard[] = [];
@@ -181,13 +189,31 @@ function scheduleTrim(): void {
   queueMicrotask(() => { void trimHistory(); });
 }
 
+function markOverflowedRemoteSpawnSession(deviceId: string, sessionId: string): void {
+  const key = remoteSessionKey(deviceId, sessionId);
+  remoteOverflowedSpawnSessions.delete(key);
+  remoteOverflowedSpawnSessions.add(key);
+  while (remoteOverflowedSpawnSessions.size > MAX_OVERFLOWED_REMOTE_SPAWN_SESSIONS) {
+    const oldest = remoteOverflowedSpawnSessions.keys().next().value;
+    if (oldest === undefined) break;
+    remoteOverflowedSpawnSessions.delete(oldest);
+    remoteEvictedSpawnGlobalOverflow = true;
+  }
+}
+
+function needsRemoteSpawnDiscovery(deviceId: string, sessionId: string): boolean {
+  return remoteEvictedSpawnGlobalOverflow || remoteOverflowedSpawnSessions.has(remoteSessionKey(deviceId, sessionId));
+}
+
 function rememberEvictedRemoteSpawn(callId: string, deviceId: string, sessionId: string): void {
   remoteEvictedSpawns.delete(callId);
   remoteEvictedSpawns.set(callId, { deviceId, sessionId });
   while (remoteEvictedSpawns.size > MAX_EVICTED_REMOTE_SPAWN_REFS) {
     const oldest = remoteEvictedSpawns.keys().next().value;
     if (oldest === undefined) break;
+    const evicted = remoteEvictedSpawns.get(oldest);
     remoteEvictedSpawns.delete(oldest);
+    if (evicted) markOverflowedRemoteSpawnSession(evicted.deviceId, evicted.sessionId);
   }
 }
 
@@ -397,6 +423,10 @@ function ensureSubscribed(): void {
     localPending.clear();
     localReportSeq.clear();
     remoteEvictedSpawns.clear();
+    remoteOverflowedSpawnSessions.clear();
+    remoteEvictedSpawnGlobalOverflow = false;
+    remoteSpawnDiscoveries.clear();
+    remoteSpawnsDiscovered.clear();
     scheduleTrim();
     void refreshGhostCardPending();
     bump();
@@ -638,6 +668,10 @@ const remoteRetryAt = new Map<string, number>();
 const remoteAttempted = new Set<string>();
 const remoteUnread = new Map<string, { deviceId: string; sessionId: string }>();
 const remoteEvictedSpawns = new Map<string, { deviceId: string; sessionId: string }>();
+const remoteOverflowedSpawnSessions = new Set<string>();
+let remoteEvictedSpawnGlobalOverflow = false;
+const remoteSpawnDiscoveries = new Map<string, symbol>();
+const remoteSpawnsDiscovered = new Map<string, Set<string>>();
 const REMOTE_RETRY_MS = 30_000;
 const remoteReads = new Map<string, Promise<void>>();
 let remoteSubscribed = false;
@@ -671,9 +705,83 @@ export function retainRemoteCardSession(deviceId: string, sessionId: string): ()
   return () => {
     const remaining = (remoteViews.get(key) ?? 1) - 1;
     if (remaining) remoteViews.set(key, remaining);
-    else remoteViews.delete(key);
+    else {
+      remoteViews.delete(key);
+      remoteSpawnsDiscovered.delete(key);
+    }
     scheduleTrim();
   };
+}
+
+async function discoverRemoteSpawnCards(deviceId: string, sessionId: string, rootCallId: string): Promise<void> {
+  if (rootCallId.includes(GHOST_CARD_SPAWN_SEP) || unsupportedRemoteHosts.has(deviceId)) return;
+  if (!needsRemoteSpawnDiscovery(deviceId, sessionId)) return;
+  const invoke = window.electronAPI?.deviceLink?.invoke;
+  if (!invoke) return;
+  const sessionKey = remoteSessionKey(deviceId, sessionId);
+  if (!remoteViews.has(sessionKey)) return;
+  if (remoteSpawnsDiscovered.get(sessionKey)?.has(rootCallId)) return;
+  const discoveryKey = `${sessionKey}\n${rootCallId}`;
+  if (remoteSpawnDiscoveries.has(discoveryKey)) return;
+  const owner = getDataOwnerGeneration();
+  const prefix = rootCallId + GHOST_CARD_SPAWN_SEP;
+  const token = Symbol();
+  remoteSpawnDiscoveries.set(discoveryKey, token);
+  try {
+    const seenCursors = new Set<string>();
+    const discovered = new Set<string>();
+    let cursor: string | undefined;
+    let completed = false;
+    for (let page = 0; page < MAX_REMOTE_SPAWN_DISCOVERY_PAGES; page += 1) {
+      const raw = await invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [{
+        client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] },
+        collectionId: 'plugin-results',
+        query: JSON.stringify([sessionId, rootCallId]),
+        ...(cursor ? { cursor } : {}),
+        limit: REMOTE_SPAWN_DISCOVERY_PAGE_SIZE,
+      }]);
+      if (!isDataOwnerGenerationCurrent(owner) || !remoteViews.has(sessionKey)) return;
+      const response = raw as {
+        collectionId?: unknown;
+        items?: Array<{ ref?: { collectionId?: unknown; kind?: unknown; id?: unknown } }>;
+        nextCursor?: unknown;
+      } | null;
+      if (response?.collectionId !== 'plugin-results' || !Array.isArray(response.items)) return;
+      for (const item of response.items.slice(0, REMOTE_SPAWN_DISCOVERY_PAGE_SIZE)) {
+        if (item?.ref?.collectionId !== 'plugin-results' || item.ref.kind !== 'card' || typeof item.ref.id !== 'string') continue;
+        let ids: unknown;
+        try { ids = JSON.parse(item.ref.id); } catch { continue; }
+        if (!Array.isArray(ids) || ids.length !== 2 || ids[0] !== sessionId) continue;
+        const spawnCallId = ids[1];
+        if (typeof spawnCallId !== 'string' || !spawnCallId.startsWith(prefix) || spawnCallId.length > 128) continue;
+        if (discovered.has(spawnCallId)) continue;
+        discovered.add(spawnCallId);
+        if (byCallId.get(spawnCallId)?.status !== 'ready' && !remoteReads.has(`${deviceId}\n${spawnCallId}`)) {
+          void readRemoteCard(deviceId, sessionId, spawnCallId);
+        }
+      }
+      const nextCursor = typeof response.nextCursor === 'string' && response.nextCursor.length > 0 ? response.nextCursor : undefined;
+      if (!nextCursor) {
+        completed = true;
+        break;
+      }
+      if (seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    if (completed && isDataOwnerGenerationCurrent(owner) && remoteViews.has(sessionKey)) {
+      let roots = remoteSpawnsDiscovered.get(sessionKey);
+      if (!roots) {
+        roots = new Set();
+        remoteSpawnsDiscovered.set(sessionKey, roots);
+      }
+      roots.add(rootCallId);
+    }
+  } catch {
+    return;
+  } finally {
+    if (remoteSpawnDiscoveries.get(discoveryKey) === token) remoteSpawnDiscoveries.delete(discoveryKey);
+  }
 }
 
 function readRemoteCard(deviceId: string, sessionId: string, callId: string): Promise<void> {
@@ -707,6 +815,9 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
           ...(card.pending !== undefined ? { pending: card.pending } : {}) },
       });
       bump();
+      if (!callId.includes(GHOST_CARD_SPAWN_SEP)) {
+        void discoverRemoteSpawnCards(deviceId, sessionId, callId);
+      }
       return;
     }
     if (result?.unsupported) {
@@ -823,6 +934,10 @@ export function __resetGhostCardStoreForTest(): void {
   remoteAttempted.clear();
   remoteUnread.clear();
   remoteEvictedSpawns.clear();
+  remoteOverflowedSpawnSessions.clear();
+  remoteEvictedSpawnGlobalOverflow = false;
+  remoteSpawnDiscoveries.clear();
+  remoteSpawnsDiscovered.clear();
   remoteReads.clear();
   remoteSubscribed = false;
   remoteViews.clear();
