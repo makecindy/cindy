@@ -650,3 +650,17 @@ it('shows not-in-applications on signedIn even when unconverted V1 routines exis
   expect(run.tell).not.toHaveBeenCalled();
   expect(run.notify).not.toHaveBeenCalled();
 });
+
+it('shows not-in-applications on upgraded even before signedIn when unconverted V1 routines exist', async () => {
+  await save([{ id: 'r1', botId: 'ada' }]);
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  run.state.waiting = [{ name: 'Ada' }];
+  await run.upgraded();
+  await run.signedIn();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.tell).not.toHaveBeenCalled();
+  expect(run.notify).not.toHaveBeenCalled();
+  expect(run.waiting).not.toHaveBeenCalled();
+});

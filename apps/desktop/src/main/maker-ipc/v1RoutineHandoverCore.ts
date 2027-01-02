@@ -175,6 +175,7 @@ export function createRoutineHandoverGate(ports: {
     async upgraded(): Promise<void> {
       if (settled() || !ports.handingOver()) return;
       const root = ports.ownerRoot();
+      if (stayForNotInApplications(root)) return;
       const left = await waiting();
       if (settled() || ports.ownerRoot() !== root || !ports.handingOver()) return;
       if (left?.length === 0) {
