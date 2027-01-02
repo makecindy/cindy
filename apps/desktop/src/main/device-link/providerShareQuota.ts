@@ -4,7 +4,12 @@ import { getAuthState } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { readPluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
-import { readPluginEnginePoolAccountUsages } from '../plugin-engine-accounts/runtime.js';
+import {
+  isPluginEngineQuotaCacheKeyCompatible,
+  listPluginEngineAccountIdentities,
+  readPluginEnginePoolAccountUsages,
+  readPluginEngineQuotaCacheKey,
+} from '../plugin-engine-accounts/runtime.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
 import { readProviderGroup } from '../provider-group/store.js';
@@ -24,6 +29,26 @@ import {
 import { remoteBackgroundInvoke } from './index.js';
 import { createProviderShareQuotaAccounts, type ProviderShareQuotaReadOptions } from './providerShareQuotaAccountCore.js';
 import { createProviderShareGroupQuotaReader, type ProviderShareGroupQuotaSources } from './providerShareGroupQuotaCore.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+
+function pluginEngineSuspended(providerId: string): boolean {
+  const key = pluginEngineKeyFromProviderId(providerId);
+  return !!key && readPluginEnginePrefs(key).suspended === true;
+}
+
+function isPluginEngineQuotaConfigCompatible(before: string, after: string): boolean {
+  if (before === after) return true;
+  try {
+    const left = JSON.parse(before) as [string, boolean];
+    const right = JSON.parse(after) as [string, boolean];
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === 2 && right.length === 2
+      && left[1] === right[1]
+      && isPluginEngineQuotaCacheKeyCompatible(left[0], right[0]);
+  } catch {
+    return false;
+  }
+}
 
 const quotaAccounts = createProviderShareQuotaAccounts({
   captureManagement: () => captureProviderManagementScope(),
@@ -32,6 +57,7 @@ const quotaAccounts = createProviderShareQuotaAccounts({
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   pluginEngineSuspended: (key) => readPluginEnginePrefs(key).suspended === true,
   pluginEnginePoolUsages: (providerId, options) => readPluginEnginePoolAccountUsages(providerId, options),
+  pluginEngineIdentities: (providerId) => listPluginEngineAccountIdentities(providerId),
   subscriptionPoolUsages: (providerId, options) => readSubscriptionPoolAccountUsages(providerId, options),
   claudeSubscriptionUsage: (...input) => readClaudeSubscriptionUsageSnapshotForDeviceLink(...input),
   xaiSubscriptionUsage: (...input) => readXaiSubscriptionUsageSnapshotForDeviceLink(...input),
@@ -77,5 +103,12 @@ export function createDesktopShareQuotaReader(readReshare: ProviderShareGroupQuo
       deviceId,
       { action: 'manage-share', command: { action: 'quota-account', providerId } },
     ) as ProviderShareQuotaAccountResult,
+    pluginEngineQuotaConfig: providerId =>
+      JSON.stringify([readPluginEngineQuotaCacheKey(providerId), pluginEngineSuspended(providerId)]),
+    isPluginEngineQuotaConfigCompatible,
   });
+}
+
+export function invalidateProviderShareQuotaCache(): void {
+  quotaAccounts.reader.clear();
 }

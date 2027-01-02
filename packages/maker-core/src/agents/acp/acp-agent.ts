@@ -762,6 +762,7 @@ export class AcpAgent extends BaseAgent {
           ...(extra?.readMcpCatalogFootprint ? { readMcpCatalogFootprint: (names) => extra?.readMcpCatalogFootprint?.(names) } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: (query) => extra?.takeMcpToolResult?.(query) ?? null } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
+          ...(account ? { assertAccountCurrent: () => account.assertCurrent() } : {}),
           ...(onPromptSent ? { onPromptSent } : {}),
           logger,
           onVendorOptionsChange: (patch) => {

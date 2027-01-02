@@ -332,6 +332,7 @@ export interface RemoteAgentHostDeps {
     canUse?(controller: string): boolean;
     supportsHostToolsOnly?(providerId: string): boolean;
     isOffered(providerId: string, controller: string, model?: string): boolean;
+    isSessionCurrent?(providerId: string, hostSessionId: string): boolean;
     assertBudget?(providerId: string, controller: string): void;
     start(input: PluginEngineHostedStartInput): Promise<AgentSessionHandle>;
   };
@@ -4531,7 +4532,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           && deps.directGuestExecution.sessionAllowed(run.controller, run.sessionId)
         ))
         && !!run.providerId
-        && deps.pluginEngines.isOffered(run.providerId, run.controller, currentPluginEngineModel(run));
+        && deps.pluginEngines.isOffered(run.providerId, run.controller, currentPluginEngineModel(run))
+        && (!run.hostSessionId || deps.pluginEngines.isSessionCurrent?.(run.providerId, run.hostSessionId) !== false);
     }
     return !!run.relayKey || !deps.directGuestExecution
       || (run.sessionId !== undefined && deps.directGuestExecution.sessionAllowed(run.controller, run.sessionId, builtinKindOf(run.kind)));
@@ -4619,7 +4621,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       let targetProviderId: string | undefined;
       let runtimeAxes: ReturnType<typeof readRemoteRuntimeAxes>;
       const pluginEngineRun = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-      if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel' || method === 'compactSession')) {
+      const pluginEngineDispatch = method === 'send' || method === 'steer' || method === 'compactSession'
+        || method === 'setModel' || method === 'setEffort' || method === 'setPermissionMode'
+        || method === 'setPlanMode' || method === 'setFastMode' || method === 'setThinkingEnabled'
+        || method === 'resumeBackgroundTask' || method === 'commitRewindFiles';
+      if (pluginEngineRun && pluginEngineDispatch) {
         const opts = method === 'setModel' ? args[1] : undefined;
         const requested = opts && typeof opts === 'object' && !Array.isArray(opts) && 'providerId' in opts
           ? (opts as { providerId?: unknown }).providerId : run.providerId;
@@ -4628,6 +4634,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           : currentPluginEngineModel(run);
         if (!run.providerId || requested !== run.providerId
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, targetModel)) failProviderNotAllowed();
+        if (run.hostSessionId && deps.pluginEngines?.isSessionCurrent?.(run.providerId, run.hostSessionId) === false) {
+          fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'The task subscription account is unavailable');
+        }
         deps.pluginEngines?.assertBudget?.(run.providerId, run.controller);
       }
       if (pluginEngineRun && run.trust === 'guest' && method === 'setFastMode' && args[0] !== false) {
@@ -6588,7 +6597,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       textJobs.revalidate();
       await Promise.all([...runs.values()]
         .filter(run => (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND
-          ? !run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, currentPluginEngineModel(run))
+          ? !run.providerId
+            || !deps.pluginEngines?.isOffered(run.providerId, run.controller, currentPluginEngineModel(run))
+            || (!!run.hostSessionId && deps.pluginEngines?.isSessionCurrent?.(run.providerId, run.hostSessionId) === false)
           : run.relay && !run.relay.modelAccess && run.providerId
             && deps.providerAccess?.restricted?.(run.providerId, run.controller, run.sessionId)))
         .map(run => finishRun(run, 'access-revoked', 'navigation')));

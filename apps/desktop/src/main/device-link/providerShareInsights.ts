@@ -27,6 +27,8 @@ export interface ProviderShareInsightsDeps {
   tokenLimit?(providerId: string, memberId: string): Promise<ProviderShareMemberTokenLimitStatus | null>;
   history(providerId: string): Promise<ProviderUsageHistoryView>;
   quota(providerId: string, viewer?: Pick<ProviderShareGuestAccess, 'shareId' | 'memberId'>): Promise<NonNullable<ProviderShareInsights['quota']>>;
+  quotaVersion?(providerId: string): string;
+  isQuotaVersionCompatible?(before: string, after: string): boolean;
   reshareAllows?(peer: string, key: string): boolean;
   reshareQuota?(providerId: string): Promise<NonNullable<ProviderShareInsights['quota']>>;
 }
@@ -201,7 +203,8 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
     if (!access) throwIpcError('PERMISSION_DENIED', 'Provider share is not available');
     const visibility = deps.visibility(access.providerId);
     const revision = deps.revision();
-    const assertCurrent = () => {
+    let quotaVersion = visibility.quota ? deps.quotaVersion?.(access.providerId) : undefined;
+    const assertCurrent = (allowCompatibleQuota = false) => {
       assertOwner();
       const latest = deps.access(peer);
       if (
@@ -215,6 +218,15 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
         deps.visibility(access.providerId).revision !== visibility.revision
       ) {
         throwIpcError('PERMISSION_DENIED', 'Provider share access changed');
+      }
+      if (visibility.quota && quotaVersion !== undefined) {
+        const latestQuotaVersion = deps.quotaVersion?.(access.providerId);
+        const matches = latestQuotaVersion === quotaVersion
+          || (allowCompatibleQuota && latestQuotaVersion !== undefined
+            && (deps.isQuotaVersionCompatible?.(quotaVersion, latestQuotaVersion) ?? false));
+        if (!matches) {
+          throwIpcError('PERMISSION_DENIED', 'Provider share access changed');
+        }
       }
     };
     assertCurrent();
@@ -242,15 +254,32 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
         if (histories.get(access.providerId)?.read === read) histories.delete(access.providerId);
       });
     }
+    let settledQuotaVersion: string | undefined;
     const [historyResult, quotaResult, budgetResult, tokenLimitResult] = await Promise.allSettled([
       visibility.usage && includeUsage ? cached!.read : null,
-      !visibility.quota ? null : reshareKey
-        ? deps.reshareQuota?.(access.providerId) ?? null
-        : deps.quota(access.providerId, { shareId: access.shareId, memberId: access.memberId }),
+      !visibility.quota
+        ? null
+        : Promise.resolve(
+          reshareKey
+            ? deps.reshareQuota?.(access.providerId) ?? null
+            : deps.quota(access.providerId, { shareId: access.shareId, memberId: access.memberId }),
+        ).then((value) => {
+          if (quotaVersion !== undefined) settledQuotaVersion = deps.quotaVersion?.(access.providerId);
+          return value;
+        }),
       reshareKey ? null : deps.budget?.(access.providerId, access.memberId) ?? null,
       reshareKey ? null : deps.tokenLimit?.(access.providerId, access.memberId) ?? null,
     ]);
-    assertCurrent();
+    assertCurrent(true);
+    if (visibility.quota && quotaVersion !== undefined) {
+      const latestQuotaVersion = deps.quotaVersion?.(access.providerId);
+      if (settledQuotaVersion !== undefined && settledQuotaVersion !== latestQuotaVersion
+        && !(latestQuotaVersion !== undefined
+          && (deps.isQuotaVersionCompatible?.(settledQuotaVersion, latestQuotaVersion) ?? false))) {
+        throwIpcError('PERMISSION_DENIED', 'Provider share access changed');
+      }
+      quotaVersion = latestQuotaVersion;
+    }
     const allShares = deps.shares();
     const share = allShares.find(
       (item) => item.shareId === access.shareId && item.providerId === access.providerId,

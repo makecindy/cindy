@@ -111,15 +111,20 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
     return `${permissionGeneration}:${permissionEpochs.get(remoteAccessProviderId(providerId)) ?? 0}`;
   }
 
-  function isRemoteProviderInvocationAllowed(providerId: string): boolean {
+  function isRemoteProviderInvocationAllowed(providerId: string, options?: { fresh?: boolean }): boolean {
     if (!providerId) return false;
     const canonicalId = remoteAccessProviderId(providerId);
     if (!supportsRemoteProviderInvocation(canonicalId)) return false;
-    store.invalidateIfChanged(60_000);
+    if (options?.fresh) store.invalidateIfChanged();
+    else store.invalidateIfChanged(60_000);
     return store.read().allowedProviders[canonicalId] === true;
   }
 
-  async function setRemoteProviderInvocationEnabled(providerId: string, enabled: boolean): Promise<void> {
+  async function setRemoteProviderInvocationEnabled(
+    providerId: string,
+    enabled: boolean,
+    options?: { assertAllowed?: () => void; onlyIfAllowed?: boolean },
+  ): Promise<void> {
     return ports.withAvailabilityPolicyMutation(providerId, async () => {
       if (!providerId) return;
       if (enabled && !supportsRemoteProviderInvocation(remoteAccessProviderId(providerId))) {
@@ -127,6 +132,11 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
       }
       store.invalidateIfChanged();
       const prefs = store.read();
+      if (enabled) {
+        options?.assertAllowed?.();
+      } else if (options?.onlyIfAllowed && prefs.allowedProviders[providerId] !== true) {
+        return;
+      }
       const allowedProviders = { ...prefs.allowedProviders };
       const disabledProviders = { ...prefs.disabledProviders };
       if (enabled) {

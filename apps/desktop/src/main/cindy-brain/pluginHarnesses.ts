@@ -92,6 +92,7 @@ interface UsageReadFeedback {
 export const PLUGIN_USAGE_WORKER_FAILURE = Symbol('plugin usage worker failure');
 
 export interface PluginHarnessRegistry {
+  engineGeneration?(key: string): number;
   list(): PluginHarness[];
   onChange(listener: (list: PluginHarness[]) => void): () => void;
   spawn(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
@@ -285,6 +286,34 @@ interface UsageFlightRecord {
   preview: Promise<GhostHarnessUsage>;
 }
 
+function createEngineGenerationCounter(max: number) {
+  let next = 0;
+  let floor = 0;
+  const entries = new Map<string, number>();
+  return {
+    get: (key: string): number => entries.get(key) ?? floor,
+    bump: (key: string): number => {
+      next += 1;
+      entries.delete(key);
+      entries.set(key, next);
+      if (entries.size > max) {
+        const oldest = entries.entries().next().value;
+        if (oldest) {
+          floor = Math.max(floor, oldest[1]);
+          entries.delete(oldest[0]);
+        }
+      }
+      return next;
+    },
+    bumpAll: (): number => {
+      next += 1;
+      floor = next;
+      entries.clear();
+      return next;
+    },
+  };
+}
+
 function usageCacheKey(key: string, accountDir?: string): string {
   return `${key}\0${accountDir ? path.resolve(accountDir) : ''}`;
 }
@@ -331,6 +360,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const manualCooldownMs = Math.min(MANUAL_QUOTA_REFRESH_COOLDOWN_MS, timing.activeThrottleMs);
   const usageCache = new Map<string, UsageCacheEntry>();
   const usageInFlight = new Map<string, UsageFlightRecord>();
+  const engineGenerations = createEngineGenerationCounter(MAX_USAGE_CACHE_ENTRIES);
   const activeUsageOps = new Map<string, Set<{ invalidated: boolean }>>();
   const ownerUsageKeys = new Set<string>();
   const persistedKeysByCacheKey = new Map<string, string>();
@@ -464,6 +494,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const syncUsageOwnerScope = (): string => {
     const scope = deps.ownerScopeKey?.() ?? '';
     if (scope !== usageOwnerScope) {
+      engineGenerations.bumpAll();
       usageOwnerScope = scope;
       cancelAllActiveUsageOps();
       usageCache.clear();
@@ -516,6 +547,11 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   };
   const compute = (ghosts?: InstalledGhost[]): PluginHarness[] => projectHarnesses(deps, ghosts ?? deps.listGhosts());
   const snapshot = (list: PluginHarness[]) => list.map((item) => ({ ...item, availability: { ...item.availability } }));
+  const accountsCapabilitySignature = (harness: PluginHarness): string => (
+    harness.accounts
+      ? harness.accounts.methods.map((method) => `${method.id}:${method.kind}`).join(',')
+      : 'none'
+  );
   const reconcile = (ghosts?: InstalledGhost[]): PluginHarness[] => {
     const previous = current;
     const previousPluginRevisions = currentPluginRevisions;
@@ -525,25 +561,42 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     const revisionByGhostId = new Map(resolvedGhosts.map((item) => [installedGhostStoragePart(item), ghostPluginRevision(item)]));
     const nextPluginRevisions = new Map(next.map((item) => [item.key, revisionByGhostId.get(item.ghostId)]));
     if (previous && currentOwnerScope === scope) {
+      const prevByKey = new Map(previous.map((item) => [item.key, item]));
       const nextByKey = new Map(next.map((item) => [item.key, item]));
       for (const prev of previous) {
         const after = nextByKey.get(prev.key);
         const availabilityLost = after
           && prev.availability.state !== after.availability.state
           && !(prev.availability.state === 'unknown' && after.availability.state === 'available');
-        const usageCapabilityLost = prev.reportsUsage === true && after?.reportsUsage !== true;
-        const accountSupportChanged = Boolean(prev.accounts) !== Boolean(after?.accounts);
+        const versionChanged = Boolean(
+          after
+          && prev.availability.version !== after.availability.version
+          && (prev.availability.version !== undefined || prev.availability.state === 'available'),
+        );
+        const reportsUsageChanged = Boolean(after && Boolean(prev.reportsUsage) !== Boolean(after.reportsUsage));
+        const accountsCapabilityChanged = Boolean(
+          after && accountsCapabilitySignature(prev) !== accountsCapabilitySignature(after),
+        );
+        const workspaceCapabilityChanged = Boolean(
+          after && (
+            Boolean(prev.remoteWorkspace) !== Boolean(after.remoteWorkspace)
+            || Boolean(prev.guestWorkspace) !== Boolean(after.guestWorkspace)
+            || Boolean(prev.hostToolsOnly) !== Boolean(after.hostToolsOnly)
+          ),
+        );
         const prevPluginRevision = previousPluginRevisions.get(prev.key);
         const nextPluginRevision = nextPluginRevisions.get(prev.key);
         const pluginRevisionChanged = prevPluginRevision !== undefined && nextPluginRevision !== prevPluginRevision;
-        if (
-          !after
-          || usageCapabilityLost
+        const invalidateUsage = !after
+          || versionChanged
+          || (reportsUsageChanged && prev.availability.state !== 'unknown')
+          || accountsCapabilityChanged
+          || workspaceCapabilityChanged
           || availabilityLost
-          || accountSupportChanged
           || pluginRevisionChanged
-          || (prev.reportsUsage === true && after.availability.version !== prev.availability.version)
-        ) {
+          || (prev.reportsUsage === true && after.availability.version !== prev.availability.version);
+        if (invalidateUsage || reportsUsageChanged) engineGenerations.bump(prev.key);
+        if (invalidateUsage) {
           evictUsageByEngineKey(
             prev.key,
             scope,
@@ -551,6 +604,9 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             usagePersistenceVersionToken(prevPluginRevision, prev.availability.version),
           );
         }
+      }
+      for (const after of next) {
+        if (!prevByKey.has(after.key)) engineGenerations.bump(after.key);
       }
     }
     const nextFingerprint = JSON.stringify(next);
@@ -954,10 +1010,15 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ? deps.spawn(harness.ghostId, harness.harnessId, spawnOptions)
         : deps.spawn(harness.ghostId, harness.harnessId);
     },
+    engineGeneration(key) {
+      syncUsageOwnerScope();
+      return engineGenerations.get(key);
+    },
     reconcile(ghosts) {
       reconcile(ghosts);
     },
     invalidate() {
+      engineGenerations.bumpAll();
       current = null;
       currentOwnerScope = '';
       currentPluginRevisions = new Map();

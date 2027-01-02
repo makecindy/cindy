@@ -37,12 +37,15 @@ export function ProviderShareApproveDialog({
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
   const { request, share, hostDeviceId } = item;
   const name = request.displayName;
-  const provider = share.providerLabel;
   const isPluginEngine = pluginEngineKeyFromProviderId(share.providerId) !== null;
   const { providers } = useProviders();
   const remote = useDeviceProviders(isPluginEngine ? undefined : hostDeviceId);
   const localPluginEngines = usePluginEngines(isPluginEngine && !hostDeviceId);
   const remotePluginEngines = useRemotePluginEngines(isPluginEngine && hostDeviceId ? hostDeviceId : undefined, 'once');
+  const pluginEngineForApproval = isPluginEngine
+    ? (hostDeviceId ? remotePluginEngines.engines ?? [] : localPluginEngines).find((engine) => engine.providerId === share.providerId)
+    : undefined;
+  const provider = pluginEngineForApproval?.name || share.providerLabel;
   const providerForApproval = isPluginEngine
     ? undefined
     : (hostDeviceId ? remote.providers : providers).find((view) => view.id === share.providerId);
@@ -57,10 +60,8 @@ export function ProviderShareApproveDialog({
     ? 'providerShare.approve.calloutGroup'
     : hostDeviceId ? 'providerShare.approve.calloutRemote' : 'providerShare.approve.callout';
   const providerClassificationReady = isPluginEngine
-    ? (hostDeviceId
-        ? remotePluginEngines.engines !== null
-          && remotePluginEngines.engines.some((engine) => engine.providerId === share.providerId && engine.remoteUse?.shareSupported === true)
-        : localPluginEngines.some((engine) => engine.providerId === share.providerId && engine.remoteUse?.shareSupported === true))
+    ? (hostDeviceId ? remotePluginEngines.engines !== null : true)
+      && pluginEngineForApproval?.remoteUse?.shareSupported === true
     : providerForApproval !== undefined
       && (hostDeviceId
         ? !remote.loading && remote.error === null

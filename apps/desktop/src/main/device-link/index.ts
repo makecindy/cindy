@@ -287,7 +287,7 @@ import { getKnownControllerIds } from './subscriptions';
 import { createDesktopSharedTaskWiring, startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, requestSharedTaskAuthoritySync } from './sharedTaskRuntime.js';
 import { isLegacyProviderShareActive, startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
-import { normalizeAgentNetReportedName, providerShareGuestPeer, shortDeviceRef } from '@cindy/device-link';
+import { normalizeAgentNetReportedName, providerShareGuestPeer, scrubSharedPluginEngineLabel, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 import { createSharedTaskHostSessionNotifier } from './sharedTaskHostSession.js';
@@ -4264,7 +4264,16 @@ export async function remoteBackgroundInvoke(
       : await backgroundInvokeDevice(deviceId, channel, ownerArgs, ownerOptions);
     assertCurrent();
     options?.preSend?.();
-    if (result.ok) return result;
+    if (result.ok) {
+      if (channel !== PLUGIN_ENGINES_INVOKE.LIST) return result;
+      return {
+        ...result,
+        result: parseOfferedPluginEngines(result.result).map(({ reportsUsage: _reportsUsage, ...rest }) => ({
+          ...rest,
+          name: scrubSharedPluginEngineLabel(rest.name, [], rest.providerId, Boolean(rest.accountProviderOf || rest.key.includes('~'))),
+        })),
+      };
+    }
     if (!isProviderShareRefusal(result.error.code, result.error.message)) {
       if (!isTemporaryProviderMetadataFailure(result.error)) return result;
       return readStandbyCatalog().then(fallback => fallback ?? result);

@@ -620,7 +620,11 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   const observedReadOptions = [];
   pluginEngineAccountCommandOverride = async (command, options) => {
     if (command.action === 'read') {
-      observedReadOptions.push({ forceRefresh: command.forceRefresh, options });
+      observedReadOptions.push({
+        forceRefresh: command.forceRefresh,
+        staleWhileRevalidate: options?.staleWhileRevalidate,
+        hasCanWrite: typeof options?.canWrite === 'function',
+      });
       return { providerId: command.providerId, configured: true, strategy: 'order', accounts: [] };
     }
     throw new Error('account_mismatch');
@@ -644,8 +648,8 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
     });
     assert.equal(forcedRead.ok, true, JSON.stringify(forcedRead));
     assert.deepEqual(observedReadOptions, [
-      { forceRefresh: undefined, options: { staleWhileRevalidate: true } },
-      { forceRefresh: true, options: undefined },
+      { forceRefresh: undefined, staleWhileRevalidate: true, hasCanWrite: true },
+      { forceRefresh: true, staleWhileRevalidate: undefined, hasCanWrite: true },
     ]);
 
     const mismatch = await controller.invoke('host', {
@@ -718,6 +722,25 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   });
   assert.equal(poolSched.ok, true, JSON.stringify(poolSched));
   assert.equal(poolSched.result.scheduling, null);
+});
+
+test('plugin account remote exposure requires confirmation and hides revocation failures', async () => {
+  const providerId = 'acp-plugin:agy:agy~aaaa1111';
+  const invoke = command => controller.invoke('host', { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [command] });
+  pluginEngineAccountCommandOverride = async ({ action }) => {
+    throw new Error(action === 'merge' ? 'target_remote_access_confirmation_required' : 'remote_access_revoke_failed');
+  };
+  try {
+    const merge = await invoke({ action: 'merge', providerId, target: 'acp-plugin:agy:agy~bbbb2222' });
+    assert.equal(merge.ok, false);
+    assert.equal(merge.error.message, '[PRECONDITION_FAILED] target_remote_access_confirmation_required');
+
+    const remove = await invoke({ action: 'remove-provider', providerId });
+    assert.equal(remove.ok, false);
+    assert.equal(remove.error.message, '[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account');
+  } finally {
+    pluginEngineAccountCommandOverride = null;
+  }
 });
 
 test('the owner\'s phone changes accounts through the same commands as the window, while guests and a held profile are refused first', async () => {

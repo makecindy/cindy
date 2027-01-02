@@ -164,6 +164,9 @@ const log = createLogger('host-device-link-usage-plugins');
 
 export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
+  isPluginEngineRemoteAccessAllowed?(providerId: string): boolean;
+  withProviderAccessLock?<T>(providerId: string, work: () => Promise<T>): Promise<T>;
+  revokePluginEngineRemoteAccess?(providerId: string): Promise<void>;
   runPluginEngineAccountCommand?: typeof runPluginEngineAccountCommand;
 }
 
@@ -307,6 +310,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   assertCurrent(): void;
   refuseWhileHeld(): void;
   isProfileHeld(): boolean;
+  profileHoldGeneration?(): number;
   isControllerAuthorized(controllerDeviceId: string): boolean;
   emitScoped(channel: string, payload: unknown): void;
   computerLocations(): Promise<LocationsSnapshot>;
@@ -977,7 +981,16 @@ async function readDefaultLegacySubscriptionPoolUsage(
 }
 
 export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegisterArgs): { dispose(): void } {
-  const { registry, current, assertCurrent, refuseWhileHeld, isProfileHeld, emitScoped } = args;
+  const { registry, current, assertCurrent, refuseWhileHeld, isProfileHeld, profileHoldGeneration, emitScoped } = args;
+  const captureCanWrite = (): (() => boolean) => {
+    const startOwner = activeOwnerScopeKey();
+    const startHoldGen = profileHoldGeneration?.();
+    return () => current()
+      && activeOwnerScopeKey() === startOwner
+      && !isAppSessionBoundaryPending()
+      && !isProfileHeld()
+      && (startHoldGen === undefined || profileHoldGeneration?.() === startHoldGen);
+  };
   const readRemoteSubscription = async <Result>(read: () => Promise<Result>): Promise<Result> => {
     const owner = activeOwnerScopeKey();
     const isCurrent = () => current() && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
@@ -1088,6 +1101,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
             ownComputer: isOwnComputerContext(context),
             isRemoteOffered: (providerId, model) =>
               subPorts?.isPluginEngineRemoteOffered?.(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL) ?? false,
+            canWrite: captureCanWrite(),
           }));
         } catch (error) {
           if (isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
@@ -1134,26 +1148,41 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Existing subscription login discovery is unavailable on Node Host');
     }
 
+    if (context && !isOwnComputerContext(context)) {
+      throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
+    }
     const command = parseSubscriptionAccountCommand(raw, false);
     if (context && 'secret' in command && command.secret !== undefined) {
       throwIpcError('PERMISSION_DENIED', 'Enter the key on the computer that has the plugin');
     }
     const readOnly = command.action === 'read' || command.action === 'preview';
     if (!readOnly) {
-      if (context && !isOwnComputerContext(context)) {
-        throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
-      }
       refuseWhileHeld();
     }
 
     try {
       if (isPluginEngineProviderIdShape(command.providerId)) {
         const executePluginCommand = subPorts?.runPluginEngineAccountCommand ?? runPluginEngineAccountCommand;
+        const canWrite = captureCanWrite();
         if (readOnly) {
           const swr = command.action === 'read' && command.forceRefresh !== true;
-          return await readRemoteSubscription(() => executePluginCommand(command, swr ? { staleWhileRevalidate: true } : undefined));
+          return await readRemoteSubscription(() => executePluginCommand(
+            command,
+            swr ? { canWrite, staleWhileRevalidate: true } : { canWrite },
+          ));
         }
-        const result = await executePluginCommand(command);
+        const result = await executePluginCommand(command, {
+          canWrite,
+          onSeparateProviderRetired: async (providerId, assertStillOwner) => {
+            assertCurrent();
+            assertStillOwner();
+            await subPorts?.revokePluginEngineRemoteAccess?.(providerId);
+          },
+          isTargetRemotelyAccessible: (providerId) => subPorts?.isPluginEngineRemoteAccessAllowed?.(providerId) === true,
+          withProviderAccessLock: subPorts?.withProviderAccessLock
+            ? (providerId, work) => subPorts.withProviderAccessLock!(providerId, work)
+            : undefined,
+        });
         assertCurrent();
         return result;
       }

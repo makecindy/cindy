@@ -13,6 +13,7 @@ const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
   'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
   'Account is in use', 'Account not found', 'Too many subscription accounts',
   'Subscription accounts changed', 'Codex CLI unavailable',
+  'target_remote_access_confirmation_required', 'remote_access_revoke_failed',
 ]);
 
 export function throwSubscriptionAccountError(error: unknown, action: string, providerId: string, window = false): never {
@@ -32,6 +33,9 @@ export function throwSubscriptionAccountError(error: unknown, action: string, pr
   }
   if (reason === 'Account not found' || reason === 'Unknown subscription provider') {
     throwIpcError('NOT_FOUND', 'Subscription account not found');
+  }
+  if (reason === 'target_remote_access_confirmation_required') {
+    throwIpcError('PRECONDITION_FAILED', 'target_remote_access_confirmation_required');
   }
   if (unreachable) {
     throwIpcError(

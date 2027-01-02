@@ -1,4 +1,4 @@
-import { PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, scrubProviderShareLabel } from '@cindy/device-link';
+import { PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, scrubProviderShareLabel, scrubSharedPluginEngineLabel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ProviderShareCommand, ProviderShareLinkCreated } from '../../shared/providerShare.js';
 import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
@@ -48,6 +48,9 @@ export function parseProviderShareOwnerWriteCommand(value: Readonly<Record<strin
 
 export interface ProviderSharePluginEngineView {
   name: string;
+  key?: string;
+  accountProviderOf?: string;
+  declaredName?: string;
   availability: { state: string };
   remoteUse?: { shareSupported?: boolean };
 }
@@ -58,6 +61,7 @@ export interface ProviderShareHostReadinessPorts {
   remoteInvocationAllowed(providerId: string): boolean;
   pluginEngineOffered(providerId: string): boolean;
   pluginEngineView(providerId: string): ProviderSharePluginEngineView | undefined;
+  pluginEngineIdentities?(providerId: string): readonly (string | undefined)[];
   listProviders(): Promise<readonly ProviderView[]>;
   deviceId(): string | null | undefined;
 }
@@ -89,7 +93,13 @@ export async function assertProviderShareHostReady(
     if (!engine || engine.availability.state === 'unavailable' || engine.remoteUse?.shareSupported !== true) {
       throwIpcError('PRECONDITION_FAILED', 'Plugin engine is not available for sharing');
     }
-    providerLabel = scrubProviderShareLabel(engine.name, [], providerId);
+    providerLabel = scrubSharedPluginEngineLabel(
+      engine.name,
+      ports.pluginEngineIdentities?.(providerId) ?? [],
+      providerId,
+      Boolean(engine.accountProviderOf || engine.key?.includes('~')),
+      Boolean(engine.declaredName),
+    );
   } else {
     const providers = await ports.listProviders();
     assertCurrent();

@@ -75,6 +75,7 @@ import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMember
 import { readRemotePluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
 import {
+  isPluginEngineDefaultAccountOnBase,
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
   onPluginEngineAccountsChanged,
@@ -9802,6 +9803,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
+      isDefaultOnBase: isPluginEngineDefaultAccountOnBase,
     },
     isCurrentOwner: (stamp) => {
       const current = getActiveDataOwnerPushStamp();
