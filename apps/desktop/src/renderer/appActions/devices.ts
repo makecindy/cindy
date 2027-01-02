@@ -25,7 +25,7 @@ import {
   setRemoteConnectionV2Enabled,
 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, pinAccount, requireApplied, unavailable } from './error';
 
 const api = () => window.electronAPI;
 const link = () => api().deviceLink;
@@ -369,9 +369,11 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     return pending ? pendingOf(confirmationId) : readRemoteControl();
   },
   'remote-control.disconnect': async ({ deviceId }) => {
+    const sameAccount = pinAccount();
     const { controlledBy } = await link().getState();
     if (deviceId && !controlledBy.some(controller => controller.deviceId === deviceId))
       throw new AppActionError('NOT_FOUND', '这台设备现在没有在控制本机。');
+    sameAccount();
     await (deviceId ? link().disconnectController(deviceId) : link().disconnectAll());
     return readRemoteControl();
   },
@@ -422,14 +424,18 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   },
   'device.delete': ({ deviceId }) => deleteDevice(deviceId),
   'device.set-control': async ({ deviceId, enabled }) => {
+    const sameAccount = pinAccount();
     if ((await requireDevice(deviceId)).isSelf) throw new AppActionError('NOT_ALLOWED', '请选择另一台设备。');
+    sameAccount();
     const { disabledControlDeviceIds } = await link().setDeviceControlEnabled(deviceId, enabled);
     requireApplied(disabledControlDeviceIds.includes(deviceId) !== enabled);
     return { deviceId, enabled };
   },
   'device.set-route': async ({ deviceId, route }) => {
+    const sameAccount = pinAccount();
     const set = link().setPeerPathPreference ?? unavailable();
     await requireDevice(deviceId);
+    sameAccount();
     const result = await set(deviceId, route);
     requireApplied(result.preference === route);
     return { deviceId, route: result.preference };
@@ -452,7 +458,9 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     changeSshAccess(() => api().sshAccess.setEnabled(enabled), state => state.setting === enabled),
   'ssh-access.restore-default': () => changeSshAccess(() => api().sshAccess.restoreDefault(), state => !state.customized),
   'ssh-access.add-key': async ({ publicKey, label }) => {
+    const sameAccount = pinAccount();
     await requireSshAccess();
+    sameAccount();
     const { fingerprint } = await api().sshAccess.addKey(publicKey, label || undefined);
     const state = await api().sshAccess.read();
     requireApplied(state.manualKeys.some(key => key.fingerprint === fingerprint));
@@ -464,8 +472,10 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     return api().sshAccess.removeKey(fingerprint);
   }, state => !state.manualKeys.some(key => key.fingerprint === fingerprint)),
   'ssh-access.remove-device': async ({ deviceId }) => {
+    const sameAccount = pinAccount();
     if (!(await requireSshAccess()).devices.some(row => row.deviceId === deviceId))
       throw new AppActionError('NOT_FOUND', '这台设备没有 SSH 登录权限。');
+    sameAccount();
     const result = await api().sshAccess.removeDevice(deviceId);
     if (result.pending) return { pending: true, state: result.state };
     requireApplied(result.revoked);
@@ -480,12 +490,16 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
 
   'local-app.list': () => api().localAgent.connections(),
   'local-app.set-visible-tasks': async ({ connectionId, enabled }) => {
+    const sameAccount = pinAccount();
     await requireLocalApp(connectionId);
+    sameAccount();
     requireApplied(await api().localAgent.setCreateVisibleSessions(connectionId, enabled));
     return api().localAgent.connections();
   },
   'local-app.revoke': async ({ connectionId, name }) => {
+    const sameAccount = pinAccount();
     if ((await requireLocalApp(connectionId)).name !== name) throw new AppActionError('NAME_MISMATCH', '名字与实际不符，请重新读取后再试。');
+    sameAccount();
     requireApplied(await api().localAgent.revoke(connectionId));
     return api().localAgent.connections();
   },
@@ -502,12 +516,16 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
       ?? (() => { throw new AppActionError('NOT_FOUND', '没有找到这台设备。'); })(),
   'ssh-host.connect': ({ hostId }) => connectSshHost(hostId),
   'ssh-host.disconnect': async ({ hostId }) => {
+    const sameAccount = pinAccount();
     await readSshHost(hostId);
+    sameAccount();
     await api().remoteSsh.disconnect(hostId);
     return readSshHost(hostId);
   },
   'ssh-host.set-auto-connect': async ({ hostId, enabled }) => {
+    const sameAccount = pinAccount();
     await readSshHost(hostId);
+    sameAccount();
     await api().remoteSsh.setAutoConnect(hostId, enabled);
     const state = await readSshHost(hostId);
     requireApplied(state.autoConnect === enabled);
@@ -546,23 +564,29 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   'cloud-computer.reconnect': ({ computerId }) => reconnectCloudComputer(computerId),
 
   'network.set-agent-net': async ({ enabled }) => {
+    const sameAccount = pinAccount();
     await runRelay({ type: 'state' });
+    sameAccount();
     await setRemoteConnectionV2Enabled(enabled);
     const state = await readNetwork();
     requireApplied(state.agentNet === enabled);
     return state;
   },
   'network.set-only-encrypted': async ({ enabled }) => {
+    const sameAccount = pinAccount();
     await runRelay({ type: 'state' });
+    sameAccount();
     await setRemoteConnectionOnlyEncrypted(enabled);
     const state = await readNetwork();
     requireApplied(state.onlyEncrypted === enabled);
     return state;
   },
   'network.reset-credentials': async () => {
+    const sameAccount = pinAccount();
     const { state } = await api().selfHostedRelay.command({ type: 'state' });
     const unreadable = state.agentNetLocalCredentialsUnreadable;
     if (!unreadable?.identity && !unreadable?.sharingVault) unavailable('本机凭据可以正常读取，不需要重置。');
+    sameAccount();
     const outcome = await resetUnreadableAgentNetCredentials();
     return { outcome, ...(outcome === 'rejoined' ? {} : { pending: true }), state: await readNetwork() };
   },

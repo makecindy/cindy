@@ -49,7 +49,7 @@ import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, pinAccount, requireApplied, unavailable } from './error';
 
 type GroupUpdate = Extract<ChatGroupAction, { type: 'update' }>;
 type GroupChange = Partial<Omit<GroupUpdate, 'type' | 'expectedRevision'>>;
@@ -343,15 +343,19 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     });
   },
   'group.set-nickname': async ({ groupId, nickname }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
     await manage(group, { type: 'nickname', actorId: selfOf(group).actorId, nickname: nickname || null });
+    sameAccount();
     const next = await settled(groupId, group => (selfOf(group).nickname || null) === (nickname || null));
     return { groupId, name: selfOf(next).name, nickname: selfOf(next).nickname ?? null };
   },
   'group.set-notifications': async ({ groupId, mode }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
     requireSupport(group.supportsNotificationSettings);
     await manage(group, { type: 'notifications', mode });
+    sameAccount();
     const next = await settled(groupId, group => group.notificationMode === mode);
     return { groupId, notifications: next.notificationMode };
   },
@@ -377,52 +381,64 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
       ...(result.folderRepository ? { folderRepository: result.folderRepository } : {}) };
   },
   'group.set-cindy-computer': async ({ groupId, deviceId }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
     requireActive(group);
     if (!group.assistantComputers?.some(computer => computer.id === deviceId)) {
       throw new AppActionError('DEVICE_NOT_FOUND', '这台电脑不在可选列表里。');
     }
     await manage(group, { type: 'assistantDevice', deviceId });
+    sameAccount();
     const next = await settled(groupId, group => group.assistantDeviceId === deviceId);
     return { groupId, cindyComputerId: next.assistantDeviceId };
   },
   'group.cancel-computer-wait': async ({ groupId, executionId }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
     if (!group.assistantDeviceWaits?.some(wait => wait.executionId === executionId)) {
       throw new AppActionError('REQUEST_NOT_FOUND', '没有这条等待中的请求。');
     }
     await manage(group, { type: 'cancelAssistantDeviceWait', executionId });
+    sameAccount();
     const next = await settled(groupId, group => !group.assistantDeviceWaits?.some(wait => wait.executionId === executionId));
     return { groupId, waitingForComputer: view(next).waitingForComputer };
   },
 
   'group.set-role': async ({ groupId, actorId, role }) => {
+    const sameAccount = pinAccount();
     const group = await loadManaged(groupId);
     if (memberOf(group, actorId).role === 'owner') throw new AppActionError('OWNER_ROLE_FIXED', '群主的角色只能通过转让群主来改变。');
     await manage(group, { type: 'member', actorId, action: 'role', role });
+    sameAccount();
     const member = memberOf(await settled(groupId, group => memberOf(group, actorId).role === role), actorId);
     return { groupId, actorId, name: member.name, role: member.role };
   },
   'group.transfer-owner': async ({ groupId, actorId }) => {
+    const sameAccount = pinAccount();
     const group = await loadManaged(groupId);
     if (!chatGroupMembership(group).owner) throw new AppActionError('GROUP_OWNER_REQUIRED', '只有群主可以转让。');
     if (memberOf(group, actorId).actorKind !== 'human') throw new AppActionError('HUMAN_OWNER_REQUIRED', '群主只能转让给真人成员。');
     await manage(group, { type: 'transfer', actorId });
+    sameAccount();
     return view(await settled(groupId, group => memberOf(group, actorId).role === 'owner'));
   },
   'group.remove-member': async ({ groupId, actorId }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
     const member = memberOf(group, actorId);
     if (member.isSelf) throw new AppActionError('USE_LEAVE', '退出群聊请使用 group.leave。');
     await manage(group, { type: 'member', actorId, action: 'remove' });
+    sameAccount();
     const next = await settled(groupId, group => !hasMember(group, actorId));
     return { groupId, removed: member.name, memberCount: next.members.length };
   },
   'group.ban-member': async ({ groupId, actorId }) => {
+    const sameAccount = pinAccount();
     const group = await loadManaged(groupId);
     const member = memberOf(group, actorId);
     if (member.isSelf) throw new AppActionError('USE_LEAVE', '不能禁止自己。');
     await manage(group, { type: 'member', actorId, action: 'ban' });
+    sameAccount();
     const next = await settled(groupId, group => !hasMember(group, actorId));
     return { groupId, actorId, banned: member.name, memberCount: next.members.length };
   },
@@ -433,6 +449,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return { groupId, actorId, canJoinAgain: true };
   },
   'group.add-companion': async ({ groupId, actorId }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
     requireActive(group);
     if (group.canInviteBots === false) throw new AppActionError('INVITE_NOT_ALLOWED', '你没有权限在这个群添加伙伴。');
@@ -440,6 +457,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     if (!bot) throw new AppActionError('BOT_NOT_FOUND', '没有找到这位伙伴。');
     if (hasMember(group, actorId)) throw new AppActionError('MEMBER_EXISTS', '这位伙伴已经在群里。');
     await manage(group, { type: 'member', actorId, action: 'invite' });
+    sameAccount();
     const member = memberOf(await settled(groupId, group => hasMember(group, actorId)), actorId);
     return { groupId, actorId, name: member.name, guestAccess: member.guestAccess ?? 'chat' };
   },
@@ -449,6 +467,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return companionView(member, await client.read());
   },
   'group.update-companion': async ({ groupId, actorId, guestsCanAsk, project, followCompanionModel, ...rest }) => {
+    const sameAccount = pinAccount();
     const { group, member, client } = await companion(groupId, actorId);
     const before = await client.read();
     if (typeof project === 'object' && !before.availableProjects.some(option => option.path === project.path)) {
@@ -467,6 +486,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const enabled = guestsCanAsk ?? current !== 'none';
     const access = enabled ? serverAccessForGuests(rest.guestPermission ?? before.settings.guestPermission) : 'none';
     const syncs = (guestsCanAsk !== undefined || rest.guestPermission !== undefined) && access !== current;
+    sameAccount();
     if (syncs && access === 'none') await setGuestAccess(group, member, access);
     const saved = Object.keys(patch).length ? await client.write(patch) : before;
     if (syncs && access !== 'none') {
@@ -488,15 +508,19 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
   },
 
   'group.create-invite': async ({ groupId }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
     requireActive(group);
     if (!group.canInvite) throw new AppActionError('INVITE_NOT_ALLOWED', '你没有权限邀请成员。');
+    sameAccount();
     const invite = accepted(await server().createInvite({ groupId: group.id, clientId: crypto.randomUUID() }));
     return { groupId, group: group.name, link: invite.link, expiresAt: invite.expiresAt, reusable: invite.reusable ?? null,
       isPublicAddress: invite.publicAddress === true, joinRules: joinPolicy(group) };
   },
   'group.revoke-invite': async ({ groupId, link }) => {
+    const sameAccount = pinAccount();
     const group = await loadShared(groupId);
+    sameAccount();
     const { revoked } = accepted(await server().revokeInvite({ groupId: group.id, link, clientId: crypto.randomUUID() }));
     requireApplied(revoked === true);
     return { groupId, revoked };
@@ -564,8 +588,10 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return { groupId, name: group.name, pinned: Boolean(readPinnedBotGroups(ownerId)[groupId]) };
   },
   'group.set-archived': async ({ groupId, archived }) => {
+    const sameAccount = pinAccount();
     const group = await loadManaged(groupId);
     if (Boolean(group.archived) !== archived) await manage(group, { type: 'archive', archived, expectedRevision: revisionOf(group) });
+    sameAccount();
     return view(await settled(groupId, next => Boolean(next.archived) === archived));
   },
   'group.set-hidden-here': async ({ groupId, hidden }) => {
@@ -663,9 +689,11 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return plansView(await load(groupId));
   },
   'group.set-plan-auto-continue': async ({ groupId, enabled }) => {
+    const sameAccount = pinAccount();
     const group = await load(groupId);
     const own = group.plans.filter(plan => plan.autoContinue !== undefined).map(plan => plan.id);
     if (group.archived || !own.length) unavailable('群里没有从这台电脑开始、可以自动继续的分工。');
+    sameAccount();
     accepted(await setBotGroupAutoContinue(groupId, enabled));
     return plansView(await settled(groupId, next => next.plans.every(plan => !own.includes(plan.id) || plan.autoContinue === enabled)));
   },

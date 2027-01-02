@@ -130,12 +130,14 @@ async function readKeypad() {
 export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'voice.read': readVoice,
   'voice.update': async (patch) => {
+    const sameAccount = pinAccount();
     const voice = api().voiceInput;
     const before = await readVoice();
     if (patch.microphoneDeviceId && !before.microphones.some(device => device.id === patch.microphoneDeviceId))
       throw new AppActionError('NOT_FOUND', '找不到这个麦克风。');
     if (patch.speakerFilterEnabled && !before.speakerFilter.supported) unavailable('这台电脑不支持只听我的声音。');
     if ((patch.offlineAsrEnabled || patch.offlineAsrAlwaysLocal) && !before.offlineAsr.supported) unavailable('这台电脑不支持离线识别。');
+    sameAccount();
     requireApplied(matches(patch, await voice.updateSettings(patch)));
     if (patch.speakerFilterEnabled && voiceModelNeedsDownload(before.speakerFilter)) await voice.speakerFilter.downloadModels();
     if (patch.offlineAsrEnabled && voiceModelNeedsDownload(before.offlineAsr)) await voice.localAsr.downloadModel();
@@ -191,9 +193,11 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     return entry;
   },
   'voice-dictionary.remove': async ({ ids, candidate }) => {
+    const sameAccount = pinAccount();
     if (ids) requireDictionaryEntries(ids);
     if (candidate) requireCandidate(candidate);
     if (ids) await api().voiceInput.deleteDictionaryEntries(ids);
+    sameAccount();
     if (candidate) await api().voiceInput.deleteDictionaryCandidate(candidate);
     const next = readDictionary();
     requireApplied(!next.entries.some(entry => ids?.includes(entry.id))
@@ -217,10 +221,12 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   },
   'voice-service.read': async () => publicVoiceService(await api().voiceInput.getModelSelection()),
   'voice-service.update': async ({ refinerFallbackProvider, ...patch }) => {
+    const sameAccount = pinAccount();
     const voice = api().voiceInput;
     const own = patch.asrProvider || patch.refinerProvider || patch.refinerModel || patch.customAsr || refinerFallbackProvider;
     if (own && patch.serviceMode === undefined && (await voice.getModelSelection()).selection.serviceMode !== 'byok')
       throw new AppActionError('PRECONDITION_FAILED', '现在用的是 Cindy 语音服务，需要同时把 serviceMode 设为 byok。');
+    sameAccount();
     const result = await voice.setModelSelection({ ...patch,
       ...(refinerFallbackProvider === undefined ? {} : { refinerProviderChain: refinerFallbackProvider ? [refinerFallbackProvider] : null }) });
     const { selection } = result;
@@ -261,6 +267,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     return next;
   },
   'voice-call.select-model': async (args) => {
+    const sameAccount = pinAccount();
     const call = api().voiceConversation;
     if (args.mode === 'realtime') {
       if (!call.setGlobalRealtimePreference) unavailable();
@@ -269,6 +276,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
       return next;
     }
     if (!call.setGlobalSpeechPreference) unavailable();
+    sameAccount();
     const next = await call.setGlobalSpeechPreference(args.selection);
     requireApplied(!args.selection || matches({ modelId: args.selection.modelId, voice: args.selection.voice }, next.speechSelection ?? {}));
     return next;
@@ -309,9 +317,11 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'memory-care.clear': ({ target }) => target === 'cindy' ? api().maker.makerMemoryReset() : api().maker.memoryReset(target),
   'terminal-shell.read': readShell,
   'terminal-shell.set': async ({ shell }) => {
+    const sameAccount = pinAccount();
     const { available } = await readShell();
     const choice = shell === 'auto' ? shell : available.find(item => item.id === shell)?.id;
     if (!choice) throw new AppActionError('NOT_FOUND', '这台电脑上没有这个 Shell。');
+    sameAccount();
     await api().terminal.setDefaultShellPref(choice);
     const next = await readShell();
     requireApplied(next.current === choice);
@@ -319,7 +329,9 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   },
   'labs.read': readLabs,
   'labs.update': async ({ silentRetry, semanticIndex, lsp }) => {
+    const sameAccount = pinAccount();
     if (semanticIndex && (await api().maker.chatEmbeddingGet()).available === false) unavailable('当前账号或运行方式不支持对话语义索引。');
+    sameAccount();
     if (silentRetry !== undefined) await saveSilentEncryptedRetry(silentRetry);
     if (semanticIndex !== undefined && await saveChatEmbedding(semanticIndex) === 'superseded')
       throw new AppActionError('CONFLICT', '对话语义索引刚被改过，请重新读取。');
@@ -388,6 +400,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   },
   'keypad.reset': async ({ model }) => (await api().workLouderCodex.resetSettings(model))[model],
   'keypad.codex-guard': async ({ type }) => {
+    const sameAccount = pinAccount();
     const guard = api().codexMicroGuard;
     const state = await guard.getState();
     if (!state.supported) unavailable('这项保护只在 macOS 上可用。');
@@ -398,6 +411,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
       return next;
     }
     if (state.status === 'paused' || state.status === 'recovery-required') unavailable('这项保护已暂停，暂时不能开关。');
+    sameAccount();
     const next = await guard.setEnabled(type === 'enable');
     requireApplied(next.enabled === (type === 'enable') && next.status !== 'error');
     return next;
@@ -418,8 +432,10 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   },
   'beta.read': () => api().getUpdateChannelSettings(),
   'beta.set': async ({ enabled }) => {
+    const sameAccount = pinAccount();
     const before = await api().getUpdateChannelSettings();
     if (before.enableBeta === enabled) return before;
+    sameAccount();
     if (await saveBetaChannel(enabled) === 'unavailable') unavailable('暂时连不上 Beta 更新服务器。');
     const next = await api().getUpdateChannelSettings();
     requireApplied(next.enableBeta === enabled);

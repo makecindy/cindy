@@ -72,7 +72,7 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, pinAccount, requireApplied, unavailable } from './error';
 
 type Args<Id extends keyof typeof tasksActions> = AppActionArgs<(typeof tasksActions)[Id]>;
 type Owner = ReturnType<typeof getDataOwnerGeneration>;
@@ -618,10 +618,12 @@ export const tasksHandlers: AppActionHandlers<typeof tasksActions> = {
   },
 
   'session-import.cancel': async ({ requestId }) => {
+    const sameAccount = pinAccount();
     const { sessionImport } = api().localDb;
     const job = await sessionImport.status(requestId);
     if (!job) throw new AppActionError('IMPORT_NOT_FOUND', '没有找到这次导入。');
     if (job.status !== 'running') throw new AppActionError('NOT_AVAILABLE', '这次导入已经结束，不需要停止。');
+    sameAccount();
     if (!await sessionImport.cancel(requestId)) throw new AppActionError('NOT_APPLIED', '没能停止这次导入，它可能刚刚结束。');
     const next = await sessionImport.status(requestId);
     return { requestId, status: next?.status === 'running' ? 'stopping' : next?.status ?? 'cancelled',
