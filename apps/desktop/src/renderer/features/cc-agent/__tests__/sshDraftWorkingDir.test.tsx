@@ -61,7 +61,7 @@ const engine: ActivePluginEngine = {
     models: [{ id: 'fixture-model', displayName: 'Fixture model' }],
     permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default',
   },
-  modelId: 'fixture-model', effort: null, permissionMode: 'default',
+  modelId: 'fixture-model', effort: null, fastMode: false, permissionMode: 'default',
 };
 const providers = [sshNativeCodexProvider([sshModel('gpt-5.5')])];
 const createRow = vi.fn(async (body: Record<string, unknown>) => ({ ...body, status: 'active' }));

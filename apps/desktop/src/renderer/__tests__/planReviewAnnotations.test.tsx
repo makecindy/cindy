@@ -221,6 +221,82 @@ describe('计划审阅逐段批注', () => {
     expect(feedback).toContain('这段需要拆开');
   });
 
+  it.each([
+    ['toolbar.minimize', 'restoreAria'],
+    ['toolbar.edit', 'toolbar.exitEdit'],
+  ])('切换 %s 保留两类草稿，明确发送时才合并当前意见', (hide, show) => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '撤回原意见');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '改为分阶段发布' },
+    });
+    selectInPreview('Second paragraph text');
+    fireEvent.click(screen.getByText('newChat.planReview.addComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.commentInputAria'), {
+      target: { value: '先做验证' },
+    });
+    fireEvent.click(screen.getByLabelText(`newChat.planReview.${hide}`));
+    fireEvent.click(screen.getByLabelText(`newChat.planReview.${show}`));
+    expect(screen.getByDisplayValue('改为分阶段发布')).toBeTruthy();
+    expect(screen.getByDisplayValue('先做验证')).toBeTruthy();
+    expect(onRespond).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond).toHaveBeenCalledWith('req-1', false, expect.stringMatching(
+      /> First paragraph text[\s\S]+改为分阶段发布[\s\S]+> Second paragraph text[\s\S]+先做验证/,
+    ));
+    expect(onRespond.mock.calls[0][2]).not.toContain('撤回原意见');
+  });
+
+  it('清空编辑后发送会返回批注框，取消编辑才恢复已保存的意见', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '保存的意见');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '  ' },
+    });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.minimize'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'));
+    fireEvent.click(screen.getByText('newChat.planReview.cancelComment'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledWith('req-1', false, expect.stringContaining('保存的意见'));
+  });
+
+  it('仅新批注草稿也可直接发送，重试时不会重复追加', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    selectInPreview('First paragraph text');
+    fireEvent.click(screen.getByText('newChat.planReview.addComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.commentInputAria'), {
+      target: { value: '先验证' },
+    });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.edit'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledWith('req-1', false, expect.stringContaining('先验证'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond.mock.calls[1]).toEqual(onRespond.mock.calls[0]);
+  });
+
+  it('更换请求后移除新批注草稿及其发送入口', () => {
+    const onRespond = vi.fn();
+    const { rerender } = render(<PlanReviewHarness onRespond={onRespond} />);
+    selectInPreview('First paragraph text');
+    fireEvent.click(screen.getByText('newChat.planReview.addComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.commentInputAria'), {
+      target: { value: '旧计划草稿' },
+    });
+    expect(screen.getByLabelText('newChat.planReview.submitFeedbackAria')).toBeTruthy();
+    rerender(<PlanReviewHarness requestId="req-2" onRespond={onRespond} />);
+    expect(screen.queryByDisplayValue('旧计划草稿')).toBeNull();
+    expect(screen.queryByLabelText('newChat.planReview.submitFeedbackAria')).toBeNull();
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
   it('无评论时保持原有整体反馈发送行为', () => {
     const onRespond = vi.fn();
     render(<PlanReviewHarness onRespond={onRespond} />);
@@ -375,5 +451,34 @@ describe('计划审阅逐段批注', () => {
     expect(onRespond).not.toHaveBeenCalled();
     expect(screen.queryByLabelText('newChat.planReview.editCommentPlaceholder')).toBeNull();
     expect(screen.getByText('原批注')).toBeTruthy();
+  });
+});
+
+describe('计划批注输入法 Escape', () => {
+  it('新建批注选字中按 Escape 保留草稿，结束后正常取消', () => {
+    const onWindowKeyDown = vi.fn(); window.addEventListener('keydown', onWindowKeyDown);
+    render(<PlanReviewHarness />); selectInPreview('First paragraph text');
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.planReview.addComment' }));
+    const input = screen.getByPlaceholderText('newChat.planReview.commentPlaceholder');
+    fireEvent.change(input, { target: { value: '先补测试' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    window.removeEventListener('keydown', onWindowKeyDown);
+    expect(onWindowKeyDown).not.toHaveBeenCalled();
+    expect.soft(screen.queryByPlaceholderText('newChat.planReview.commentPlaceholder')).toBe(input); expect.soft((input as HTMLTextAreaElement).value).toBe('先补测试');
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByPlaceholderText('newChat.planReview.commentPlaceholder')).toBeNull();
+  });
+  it('编辑批注选字中按 Escape 保留草稿，结束后正常取消', () => {
+    const onWindowKeyDown = vi.fn(); window.addEventListener('keydown', onWindowKeyDown);
+    render(<PlanReviewHarness />); addCommentOnText('First paragraph text', '原批注');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    const input = screen.getByLabelText('newChat.planReview.editCommentPlaceholder');
+    fireEvent.change(input, { target: { value: '修改后的批注' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    window.removeEventListener('keydown', onWindowKeyDown);
+    expect(onWindowKeyDown).not.toHaveBeenCalled();
+    expect.soft(screen.queryByLabelText('newChat.planReview.editCommentPlaceholder')).toBe(input); expect.soft((input as HTMLTextAreaElement).value).toBe('修改后的批注');
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByLabelText('newChat.planReview.editCommentPlaceholder')).toBeNull(); expect(screen.getByText('原批注')).toBeTruthy();
   });
 });

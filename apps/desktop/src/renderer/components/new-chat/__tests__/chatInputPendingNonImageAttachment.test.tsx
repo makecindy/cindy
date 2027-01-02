@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ComponentProps, ReactNode } from 'react';
+import { StrictMode, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { ChatInput } from '../ChatInput';
-import { clearDraft } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft, hasComposerVoiceDictation, markComposerVoiceDictation, plainTextToTiptapDoc, saveDraft, tiptapDocHasContent } from '@/lib/composerDraftStore';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { ReviewTabBody } from '@/features/right-sidebar/plugins/review/ReviewTabBody';
+import type { ReviewState } from '@/features/right-sidebar/plugins/review';
+import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { leadingSlashInvocation } from '@/lib/slashCommands';
+import { mapEditorTextRange, type EditorTextRange } from '@/voice-input/editorRangeMapping';
 import { useAttachments } from '@/hooks/useAttachments';
 import type { ModelSelector } from '../ModelSelector';
 import type { ExtraDirsButton } from '../ExtraDirsButton';
@@ -16,7 +22,9 @@ import type { UseVoiceInputResult } from '@/voice-input/useVoiceInput';
 
 const h = vi.hoisted(() => ({
   t: (key: string) => key,
+  realConfirm: false,
   confirm: vi.fn(),
+  gitReview: undefined as Partial<Window['electronAPI']['gitReview']> | undefined,
   editor: null as Editor | null,
   localProviders: [] as ProviderView[],
   stageChatAttachment: vi.fn(),
@@ -44,10 +52,10 @@ vi.mock('react-router-dom', async (original) => ({
   ...(await original<typeof import('react-router-dom')>()),
   useNavigate: () => vi.fn(),
 }));
-vi.mock('@/components/ui/confirm-dialog-provider', async (original) => ({
-  ...(await original<typeof import('@/components/ui/confirm-dialog-provider')>()),
-  useConfirmDialog: () => ({ confirm: h.confirm }),
-}));
+vi.mock('@/components/ui/confirm-dialog-provider', async (original) => {
+  const real = await original<typeof import('@/components/ui/confirm-dialog-provider')>();
+  return { ...real, useConfirmDialog: () => h.realConfirm ? real.useConfirmDialog() : { confirm: h.confirm } };
+});
 vi.mock('@/components/sidebar/SortableList', () => ({
   SortableList: ({ items, renderItem }: { items: readonly unknown[]; renderItem: (item: unknown, index: number) => ReactNode }) => (
     <div>{items.map((item, index) => <div key={index}>{renderItem(item, index)}</div>)}</div>
@@ -146,6 +154,7 @@ const api = new Proxy(
       if (key === 'getMicrophonePermissionCached') return () => ({ ok: true, status: 'granted' });
       if (key === 'platform') return 'darwin';
       if (key === 'modelAccess') return undefined;
+      if (key === 'gitReview') return h.gitReview;
       if (key === 'then') return undefined;
       if (String(key).startsWith('on')) return () => noOp;
       return new Proxy(() => Promise.resolve(undefined), { get: (_fn, nested) => (api as Record<PropertyKey, unknown>)[nested] });
@@ -201,6 +210,8 @@ function TestComposer({
 
 beforeEach(() => {
   h.editor = null;
+  h.realConfirm = false;
+  h.gitReview = undefined;
   h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
   h.stageChatAttachment.mockReset();
   h.cleanupStagedChatAttachments.mockReset().mockResolvedValue(undefined);
@@ -218,6 +229,10 @@ afterEach(() => {
   cleanup();
   clearDraft('task-non-img-stage');
   clearDraft('task-non-img-peek');
+  clearDraft(reviewSession);
+  clearDraft(otherReviewSession);
+  clearDraft(NEW_MAKER_DRAFT_KEY);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -374,4 +389,156 @@ it('cleans up staged dangerous image file when cancelled during readFileForAttac
 
   expect(state.attachments).toHaveLength(0);
   expect(h.cleanupStagedChatAttachments).toHaveBeenCalledWith(['/tmp/staged-evil.bin']);
+});
+
+const reviewSession = 'task-review-conflict';
+const otherReviewSession = 'task-review-other';
+const conflictPrompt = 'newChat.branchSync.agentPromptSyncAndPush';
+
+function setupConflictReview() {
+  h.realConfirm = true;
+  const data = {
+    scope: { vcs: 'git', repoRoot: '/synthetic-workspace', workdir: '/synthetic-workspace', branch: 'feature', aheadBehind: { ahead: 1, behind: 2, upstream: 'origin/feature' } },
+    status: { files: [], writeDisabledReasons: [], unstagedCount: 0, stagedCount: 0 },
+    diffs: { unstaged: [], staged: [] },
+    summary: { dirty: false },
+  };
+  const push = vi.fn().mockResolvedValue({
+    kind: 'needs-force', canSyncCleanly: false, branch: 'feature', upstream: 'origin/feature',
+    remote: 'origin', remoteRef: 'refs/heads/feature', remoteOid: 'ab'.repeat(20),
+    ahead: 1, behind: 2, dirty: false, conflictFiles: ['notes.md'], data,
+  });
+  h.gitReview = {
+    get: vi.fn().mockResolvedValue(data),
+    commits: vi.fn().mockResolvedValue({ commits: [], branchBaseCandidates: [] }),
+    push,
+  };
+  return push;
+}
+
+function ConflictReview({ sessionId = reviewSession }: { sessionId?: string }) {
+  const state: ReviewState = {
+    descriptor: { kind: 'unstaged' }, messageSnapshot: null, jumpTarget: null,
+    diffsExpanded: false, diffViewMode: 'unified', fileTreeVisible: false, wordWrap: false,
+    wordDiff: false, hideWhitespace: false, richMarkdownPreview: false, branchBaseRef: null,
+  };
+  return <ReviewTabBody state={state} ctx={{
+    tabId: 'review', sessionId, workdir: '/synthetic-workspace', remoteHostId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => vi.fn(),
+  }} />;
+}
+
+async function openConflictConfirm() {
+  fireEvent.click(await screen.findByRole('button', { name: 'rightSidebar.review.topAction.label' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: /rightSidebar.review.push.submit/ }));
+  return screen.findByRole('button', { name: 'rightSidebar.review.push.askAgentSyncConfirm' });
+}
+
+it.each(['/clear', '/compact', '/cindy:example'])(
+  'prepends the conflict instructions to unsaved editor text starting with %s under StrictMode',
+  async (command) => {
+    const push = setupConflictReview();
+    render(<StrictMode><ConfirmDialogProvider>
+      <TestComposer sessionId={reviewSession} onSend={vi.fn()} />
+      <ConflictReview />
+    </ConfirmDialogProvider></StrictMode>);
+    const ask = await openConflictConfirm();
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    vi.useFakeTimers();
+    const text = `${command} keep these notes`;
+    act(() => { h.editor!.commands.insertContent(text); });
+    expect(leadingSlashInvocation(h.editor!.getText())?.name).toBe(command.slice(1));
+    expect(tiptapDocHasContent(getDraft(reviewSession)?.text)).toBe(false);
+    markComposerVoiceDictation(reviewSession);
+    await act(async () => { fireEvent.click(ask); });
+    expect(h.editor!.getText()).toBe(`${conflictPrompt}\n\n${text}`);
+    expect(leadingSlashInvocation(h.editor!.getText())).toBeUndefined();
+    expect(hasComposerVoiceDictation(reviewSession)).toBe(true);
+    expect(push).toHaveBeenCalledExactlyOnceWith({ sessionId: reviewSession });
+  },
+);
+
+it('preserves the original task, quoted content and attachments when switching tasks during confirmation', async () => {
+  const push = setupConflictReview();
+  const neighbor = { text: plainTextToTiptapDoc('Other task'), attachments: [] };
+  saveDraft(otherReviewSession, neighbor);
+  saveDraft(NEW_MAKER_DRAFT_KEY, neighbor);
+  const file = { id: 'audit', name: 'audit.txt', path: '/synthetic-workspace/audit.txt', ext: '.txt', size: 3, category: 'text' as const, mimeType: 'text/plain' };
+  const browserComments = [{
+    id: 'comment', markerNumber: 1, pageUrl: 'https://example.test', comment: 'Keep this comment',
+    target: {
+      kind: 'text' as const, point: { x: 1, y: 1 }, viewport: { width: 10, height: 10 },
+      region: null, selectedText: 'Selected text', immediate: false, targetTag: null, targetLabel: null,
+      targetRole: null, targetSelector: null, targetPath: null, nearbyText: null, themeVariant: null,
+      designBaseline: null, markerNumber: 1,
+    },
+    screenshot: file,
+  }];
+  saveDraft(reviewSession, { text: null, attachments: [file], quotes: [{ text: 'Keep this quote' }], browserComments });
+  const previous = getDraft(reviewSession)!.text!.content!;
+  const view = render(<ConfirmDialogProvider><ConflictReview /></ConfirmDialogProvider>);
+  const ask = await openConflictConfirm();
+  view.rerender(<ConfirmDialogProvider><ConflictReview sessionId={otherReviewSession} /></ConfirmDialogProvider>);
+  await act(async () => { fireEvent.click(ask); });
+  const draft = getDraft(reviewSession);
+  expect(draft?.text?.content).toEqual([...plainTextToTiptapDoc(conflictPrompt).content!, ...previous]);
+  expect(draft?.attachments).toEqual([file]);
+  expect(draft?.browserComments).toEqual(browserComments);
+  expect(getDraft(otherReviewSession)).toEqual(neighbor);
+  expect(getDraft(NEW_MAKER_DRAFT_KEY)).toEqual(neighbor);
+  expect(push).toHaveBeenCalledExactlyOnceWith({ sessionId: reviewSession });
+});
+
+it('keeps a staging attachment when prefilling an empty editor', async () => {
+  setupConflictReview();
+  const staged = Promise.withResolvers<{ success: true; path: string }>();
+  h.stageChatAttachment.mockReturnValue(staged.promise);
+  let attachments!: ReturnType<typeof useAttachments>;
+  render(<ConfirmDialogProvider>
+    <TestComposer sessionId={reviewSession} onSend={vi.fn()} onAttachmentState={(state) => { attachments = state; }} />
+    <ConflictReview />
+  </ConfirmDialogProvider>);
+  let adding!: Promise<void>;
+  await act(async () => { adding = attachments.addFiles([makeLocalFile('audit.sh', '/synthetic-workspace/audit.sh', 'application/x-sh')]); });
+  await waitFor(() => expect(h.stageChatAttachment).toHaveBeenCalledOnce());
+  const ask = await openConflictConfirm();
+  await act(async () => { fireEvent.click(ask); });
+  expect(getDraft(reviewSession)?.text).toEqual(plainTextToTiptapDoc(conflictPrompt));
+  await act(async () => { staged.resolve({ success: true, path: '/synthetic-workspace/staged.sh' }); await adding; });
+  expect(getDraft(reviewSession)?.attachments.map((file) => file.name)).toEqual(['audit.sh']);
+  expect(getDraft(reviewSession)?.text).toEqual(plainTextToTiptapDoc(conflictPrompt));
+});
+
+it('keeps both the original text and the simulated transcript when prefilling during dictation', async () => {
+  setupConflictReview();
+  const original = 'abc DEF ghi';
+  saveDraft(reviewSession, { text: plainTextToTiptapDoc(original), attachments: [] });
+  render(<ConfirmDialogProvider>
+    <TestComposer sessionId={reviewSession} onSend={vi.fn()} />
+    <ConflictReview />
+  </ConfirmDialogProvider>);
+  const ask = await openConflictConfirm();
+  const editor = h.editor!;
+  let range: EditorTextRange | null = { from: 5, to: 8 };
+  editor.on('transaction', ({ transaction }) => {
+    if (transaction.docChanged) range = mapEditorTextRange(range, transaction);
+  });
+  expect(editor.state.doc.textBetween(range.from, range.to)).toBe('DEF');
+  await act(async () => { fireEvent.click(ask); });
+  expect(range).toEqual({ from: editor.state.doc.content.size - 1, to: editor.state.doc.content.size - 1 });
+  await act(async () => { editor.view.dispatch(editor.state.tr.insertText('VOICE', range!.from, range!.to)); });
+  expect(editor.getText()).toBe(`${conflictPrompt}\n\n${original}VOICE`);
+});
+
+it('does not add the same conflict instructions again while they still lead the draft', async () => {
+  const push = setupConflictReview();
+  saveDraft(reviewSession, { text: plainTextToTiptapDoc('Keep my notes'), attachments: [] });
+  render(<ConfirmDialogProvider><ConflictReview /></ConfirmDialogProvider>);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ask = await openConflictConfirm();
+    await act(async () => { fireEvent.click(ask); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'rightSidebar.review.push.askAgentSyncConfirm' })).toBeNull());
+  }
+  expect(getDraft(reviewSession)?.text).toEqual(plainTextToTiptapDoc(`${conflictPrompt}\nKeep my notes`));
+  expect(push).toHaveBeenCalledTimes(2);
 });

@@ -922,9 +922,10 @@ describe("loadCatalog", () => {
   });
 
   it("keeps the published catalog authoritative over the bundled projection", () => {
+    const bundledRegistry = BUNDLED_CATALOG.modelRegistry!;
     const publishedRegistry = {
-      ...BUNDLED_CATALOG.modelRegistry!,
-      updatedAt: "2026-12-24T06:59:00.000Z",
+      ...bundledRegistry,
+      updatedAt: new Date(Date.parse(bundledRegistry.updatedAt) + 1).toISOString(),
       models: [],
     };
     const merged = mergeWithBundled({ ...MINIMAL, modelRegistry: publishedRegistry });

@@ -1,4 +1,6 @@
-import type { SlackHookView, ProviderHookView, ProviderBindingView } from '../../../desktop/src/shared/hookControlIpc.js';
+import {
+  HOOK_AUTHORIZATION_OPEN_CHANNEL, type SlackHookView, type ProviderHookView, type ProviderBindingView,
+} from '../../../desktop/src/shared/hookControlIpc.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { wireWave4ImSettings } from './wiring/wave4-im-settings.js';
@@ -60,7 +62,7 @@ const providerBinding = {
   remediationUrl: required, actions: required,
 } satisfies ResultFields<ProviderBindingView>;
 const device = { name: required, isCurrent: required } satisfies ResultFields<NonNullable<ProviderBindingView['workingDevice']>>;
-function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk') {
+function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap') {
   const path = 'result.hook.' + provider;
   return {
     [path]: {
@@ -81,9 +83,10 @@ export const hookFields = {
   result: { hook: required } satisfies ResultFields<{ hook: SlackHookView }>,
   'result.hook': {
     enabled: required, companionBotId: optional, lifecycleAnnouncement: required, url: required, workspaces: required,
+    removedProjects: optional,
     status: required, lastError: required, binding: required, bindings: required, pendingBind: required, serverMultiTeam: required,
     serverSlackCommunications: optional, telegram: required, x: required, feishu: required, discord: required,
-    wecom: required, dingtalk: required,
+    wecom: required, dingtalk: required, taptap: required,
   } satisfies ResultFields<SlackHookView>,
   'result.hook.binding': {
     state: required, slackUserId: required, slackUserName: required, message: required, authorizeUrl: required,
@@ -98,13 +101,13 @@ export const hookFields = {
     installUrl: required, teamId: required, intent: required,
   } satisfies ResultFields<NonNullable<SlackHookView['pendingBind']>>,
   ...laneFields('telegram'), ...laneFields('x'), ...laneFields('feishu'), ...laneFields('discord'), ...laneFields('wecom'),
-  ...laneFields('dingtalk'),
+  ...laneFields('dingtalk'), ...laneFields('taptap'),
 };
 
 export const wave4ImSettingsFamily = {
   family: 'wave4-im-settings',
   ports: { imSettings: 'lazy' },
-  nativeOwnerPushChannels: ['maker:hook-control:status-changed'],
+  nativeOwnerPushChannels: ['maker:hook-control:status-changed', { channel: HOOK_AUTHORIZATION_OPEN_CHANNEL, stampedOnly: true }],
   resultFields: {
     'discordBot:disconnect': discordFields,
     'discordBot:reconnect': discordFields,
@@ -112,6 +115,7 @@ export const wave4ImSettingsFamily = {
     'feishuBot:clear': { result: { ok: 'required' } satisfies ResultFields<{ ok: true }> },
     'maker:hook-control:add-binding': hookFields,
     'maker:hook-control:add-project': hookFields,
+    'maker:hook-control:remove-project': hookFields,
     'maker:hook-control:get': hookFields,
     'maker:hook-control:provider-bind-revoke': hookFields,
     'maker:hook-control:rebind-team': hookFields,
@@ -136,6 +140,7 @@ export const wave4ImSettingsFamily = {
       'feishuBot:clear': command('feishuBot:clear'),
       'maker:hook-control:add-binding': command('maker:hook-control:add-binding'),
       'maker:hook-control:add-project': command('maker:hook-control:add-project'),
+      'maker:hook-control:remove-project': command('maker:hook-control:remove-project'),
       'maker:hook-control:get': command('maker:hook-control:get'),
       'maker:hook-control:provider-bind-revoke': command('maker:hook-control:provider-bind-revoke'),
       'maker:hook-control:rebind-team': command('maker:hook-control:rebind-team'),

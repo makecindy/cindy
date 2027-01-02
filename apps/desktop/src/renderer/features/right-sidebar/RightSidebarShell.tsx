@@ -13,6 +13,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { createLogger } from '@/lib/logger';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -23,6 +24,7 @@ import { RightSidebarMaximize } from '@/components/layout/RightSidebarMaximize';
 import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { TabBar, TabStrip, TabTitleLabel, type PopoutWindowOption } from './TabBar';
+import { TabGroupHostProvider, useTabGroupHost } from './tabGroupHost';
 import { EmptyState } from './EmptyState';
 import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import {
@@ -41,6 +43,7 @@ import type { TabKindHostContext, TabKindId, TabState } from './types';
 import './plugins';
 import { initRsbBrowserBridge } from './lib/rsbBrowserBridge';
 import { initPopupRouter, setPopupFallbackSession } from './lib/popupRouter';
+import { triggerReopenClosedSidebarTab } from './lib/reopenClosedSidebarTab';
 import { TabBodyErrorBoundary } from './TabBodyErrorBoundary';
 import { useRetainedPluginTaskHosts } from './hooks/useRetainedPluginTaskHosts';
 import { useRetainedBrowserTabHosts } from './hooks/useRetainedBrowserTabHosts';
@@ -48,6 +51,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
+import { supersedeDmThreadOpen } from './lib/dmThreadOpenIntent';
 import { openGroupThreadListTab } from './lib/openTopicTab';
 import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { GroupThreadEditProvider } from '@/features/bots/BotGroupMessageEditState';
@@ -547,15 +551,16 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         return;
       }
       if (!sessionId) return;
-      void closeTab(sessionId, tabId).catch((err) => {
+      void closeTab(sessionId, tabId, { recordClosed: !soloMode }).catch((err) => {
         log.error('handleClose failed', { sessionId, tabId, err });
       });
     },
-    [sessionId],
+    [sessionId, soloMode],
   );
 
   const handleActivate = useCallback(
     (tabId: string) => {
+      supersedeDmThreadOpen();
       const selection = tabId === activeTabId ? undefined : tabs.find(tab => tab.id === tabId);
       const kind = selection?.kind === 'plugin-view' ? 'panel'
         : selection?.kind === 'plugin-task' && !deviceLinkDeviceId && !remoteHostId ? 'task-view' : undefined;
@@ -667,12 +672,42 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [activeTabId, handleActivate, sessionId, shellVisible, soloMode, tabs],
   );
 
+  const currentShellStateRef = useRef({ sessionId, shellVisible, mounted: true });
+  currentShellStateRef.current.sessionId = sessionId;
+  currentShellStateRef.current.shellVisible = shellVisible;
+  useEffect(() => {
+    currentShellStateRef.current.mounted = true;
+    return () => {
+      currentShellStateRef.current.mounted = false;
+    };
+  }, []);
+
+  const canReopenClosedTab =
+    !soloMode &&
+    isPrimaryGroup &&
+    Boolean(sessionId) &&
+    !groupIdFromBotGroupSidebarSessionId(sessionId) &&
+    (!isSidebarWindow() || shellVisible);
+  const handleReopenClosedTab = useCallback((): boolean => {
+    if (!canReopenClosedTab || !sessionId) return false;
+    return triggerReopenClosedSidebarTab(sessionId, {
+      isCurrentSession: () =>
+        currentShellStateRef.current.mounted &&
+        currentShellStateRef.current.sessionId === sessionId &&
+        (!isSidebarWindow() || currentShellStateRef.current.shellVisible),
+    });
+  }, [canReopenClosedTab, sessionId]);
+
   useAppShortcut('right-tab-prev', () => handleCycleTab('prev'), {
     enabled: soloMode || (Boolean(sessionId) && isPrimaryGroup),
     stopImmediate: true,
   });
   useAppShortcut('right-tab-next', () => handleCycleTab('next'), {
     enabled: soloMode || (Boolean(sessionId) && isPrimaryGroup),
+    stopImmediate: true,
+  });
+  useAppShortcut('reopen-closed-tab', handleReopenClosedTab, {
+    enabled: canReopenClosedTab,
     stopImmediate: true,
   });
 
@@ -682,14 +717,14 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       const targets = sessionTabs.filter((t) => t.id !== keepTabId).map((t) => t.id);
       for (const tabId of targets) {
         try {
-          await closeTab(sessionId, tabId);
+          await closeTab(sessionId, tabId, { recordClosed: !soloMode });
         } catch (err) {
           log.error('handleCloseOthers: closeTab failed', { sessionId, tabId, err });
           break;
         }
       }
     },
-    [sessionId, sessionTabs],
+    [sessionId, sessionTabs, soloMode],
   );
 
   const handleCloseAll = useCallback(async () => {
@@ -697,13 +732,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     const targets = sessionTabs.map((t) => t.id);
     for (const tabId of targets) {
       try {
-        await closeTab(sessionId, tabId);
+        await closeTab(sessionId, tabId, { recordClosed: !soloMode });
       } catch (err) {
         log.error('handleCloseAll: closeTab failed', { sessionId, tabId, err });
         break;
       }
     }
-  }, [sessionId, sessionTabs]);
+  }, [sessionId, sessionTabs, soloMode]);
 
   useEffect(() => {
     initPopupRouter();
@@ -719,10 +754,12 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         handleCycleTab('prev');
       } else if (command === 'right-tab-next') {
         handleCycleTab('next');
+      } else if (command === 'reopen-closed-tab' && canReopenClosedTab) {
+        handleReopenClosedTab();
       }
     });
     return off;
-  }, [handleCycleTab, isPrimaryGroup, sessionId, soloMode]);
+  }, [canReopenClosedTab, handleCycleTab, handleReopenClosedTab, isPrimaryGroup, sessionId, soloMode]);
 
   const activeTab = useMemo(
     () => (activeTabId ? tabs.find((tab) => tab.id === activeTabId) ?? null : null),
@@ -758,8 +795,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     ...taskHosts,
   ];
 
-  return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+  const groupHost = useTabGroupHost();
+  const headerHost = useMemo(() => groupHost ?? {
+    sessionId, workdir, remoteHostId, deviceLinkDeviceId, isMac,
+    sidebarCollapsed: false, hasRailChromeActions: false,
+  }, [groupHost, sessionId, workdir, remoteHostId, deviceLinkDeviceId, isMac]);
+  const header = (
+    <TabGroupHostProvider value={headerHost}>
       {unifiedTopbar ? (
         <div
           data-testid="right-sidebar-unified-topbar"
@@ -891,6 +933,15 @@ export const RightSidebarShell = memo(function RightSidebarShell({
           chromeWindowDrag={chromeWindowDrag}
         />
       )}
+    </TabGroupHostProvider>
+  );
+
+  return (
+    <div
+      data-displayed-sidebar-tab={shellVisible ? activeTab?.id : undefined}
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      {header}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
         {!contentReady || soloMode || !sessionId || !isPrimaryGroup ? null : tabs.length === 0 ? (
           <EmptyState menu={creationMenu} selectionOptions={{

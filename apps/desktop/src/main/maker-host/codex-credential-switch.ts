@@ -69,6 +69,7 @@ interface LocalAgentSession {
   agentKind: EngineKind;
   remoteHostId?: string | null;
   isTurnRunning?: () => boolean;
+  isCompacting?: () => boolean;
 }
 
 interface LocalCredentialModeSwitchMaker {
@@ -245,10 +246,11 @@ function isLocalCodexSession(session: LocalAgentSession): boolean {
 }
 
 export function isLocalSessionBusy(
-  session: Pick<LocalAgentSession, 'id' | 'isTurnRunning'>,
+  session: Pick<LocalAgentSession, 'id' | 'isTurnRunning' | 'isCompacting'>,
   isSessionInTurn?: (sessionId: string) => boolean,
 ): boolean {
-  return session.isTurnRunning?.() === true || isSessionInTurn?.(session.id) === true;
+  return session.isTurnRunning?.() === true || session.isCompacting?.() === true
+    || isSessionInTurn?.(session.id) === true;
 }
 
 const isSessionBusy = isLocalSessionBusy;

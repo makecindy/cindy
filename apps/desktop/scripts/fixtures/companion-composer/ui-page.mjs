@@ -12,14 +12,28 @@ export default {
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/hooks/useProviders': `const providers = [{ id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, agents: ['codex'], auth: { method: 'oauth' }, routing: { codex: { upstream: 'https://example.test', authStrategy: 'oauth-passthrough' } }, models: { codex: [{ id: 'fixture-chat', name: 'Fixture', contextWindow: 200000, efforts: [], defaultEffort: null }] } }]; export const useProviders = () => ({ providers, loading: false });`,
     'src/renderer/hooks/useDeviceProviders': {
-      partial: `export const useDeviceProviders = () => ({ providers: [], loading: false, unsupported: false });`,
+      partial: `import { useEffect, useState } from 'react';
+const remoteProviders = [{ id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, agents: ['codex'], auth: { method: 'oauth' }, routing: { codex: { upstream: 'https://example.test', authStrategy: 'oauth-passthrough' } }, models: { codex: [{ id: 'fixture-chat', name: 'Fixture', contextWindow: 200000, efforts: [], defaultEffort: null }] } }];
+export const prefetchDeviceProviders = async () => null;
+export const useDeviceProviders = () => {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const load = () => setReady(true);
+    window.addEventListener('fixture-remote-models-ready', load);
+    return () => window.removeEventListener('fixture-remote-models-ready', load);
+  }, []);
+  if (!window.__uiPage.ctx.data.remoteModelsBusy) return { providers: [], loading: false, unsupported: false };
+  return { providers: ready ? remoteProviders : [], loading: false, unsupported: false, error: ready ? null : '[DEVICE_LINK_BUSY] busy' };
+};`,
     },
     'src/renderer/hooks/useConnectedSource': `export const useConnectedSource = () => ({ hasConnectedSource: true, loading: false });`,
     'src/renderer/hooks/useAvailableAgents': {
       partial: `export const useAvailableAgents = () => ({ agents: [], loading: false });`,
     },
     'src/renderer/hooks/useAgentCapabilities': {
-      partial: `export const useAgentCapabilities = () => ({ capabilities: null, loading: false });`,
+      partial: `const remoteCapabilities = { availableModels: [{ id: 'fixture-chat', displayName: 'Fixture', contextWindow: 200000, efforts: [], defaultEffort: null }], hasFastMode: false, effortLevels: [], permissionModes: [] };
+export const prefetchDeviceCapabilities = async () => {};
+export const useAgentCapabilities = () => ({ capabilities: window.__uiPage.ctx.data.remoteModelsBusy ? remoteCapabilities : null, loading: false });`,
     },
     'src/renderer/components/new-chat/ExtraDirsButton': `export const ExtraDirsButton = () => null;`,
     'src/renderer/components/new-chat/PermissionSelector': `export const PermissionSelector = () => null;`,
@@ -47,6 +61,9 @@ export default {
     'voice-hold': {
       about: 'Empty composer hints, native mouse selection during hold, and button hold/click release semantics',
       viewport: { width: 360, height: 400 },
+    },
+    'voice-click-focus': {
+      about: 'Clicking the microphone while focus is elsewhere brings it back to the composer, so Enter and Cmd/Ctrl+Enter finish dictation and send',
     },
     'voice-speaker-filtered': {
       about: 'Recording explains above the composer that the voiceprint filter ignored someone else',
@@ -80,6 +97,19 @@ export default {
       about:
         'A `> ` quote stays put and left-aligned with the comment typed under it during IME composition; Tab nests a list item',
     },
+    'remote-models-busy': {
+      about: 'A new task on a busy computer keeps the message and waits visibly; cancelling makes it editable again',
+      data: { remoteModelsBusy: true },
+    },
+    'remote-models-recovered': {
+      about: 'The waiting message is sent once after the busy computer returns its models',
+      data: { remoteModelsBusy: true },
+    },
+    'remote-models-busy-narrow': {
+      about: 'The wait for a busy computer fits a narrow composer',
+      data: { remoteModelsBusy: true },
+      viewport: { width: 360, height: 400 },
+    },
     default: {
       about:
         'Empty/text/attachment action switch, stable target, keyboard send, call return and stop/queue',
@@ -93,6 +123,32 @@ export default {
     await page.locator('[contenteditable="true"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case.startsWith('remote-models-')) {
+      const editor = page.locator('.ProseMirror');
+      const send = page.getByRole('button', { name: await ui.t('newChat.sendButton.send'), exact: true });
+      const waiting = page.getByText(await ui.t('newChat.modelSelector.remoteSendWaiting'), { exact: true });
+      await editor.fill('Check the build on the other computer');
+      assert.equal(await send.isEnabled(), true);
+      await send.click();
+      await waiting.waitFor();
+      assert.equal(await editor.getAttribute('contenteditable'), 'false');
+      assert.equal(await page.getByTestId('sent').textContent(), '');
+      if (ui.case === 'remote-models-recovered') {
+        await page.evaluate(() => window.dispatchEvent(new Event('fixture-remote-models-ready')));
+        await page.waitForFunction(() =>
+          document.querySelector('[data-testid="sent"]')?.textContent === 'Check the build on the other computer');
+        await waiting.waitFor({ state: 'detached' });
+        return;
+      }
+      await page.getByRole('button', { name: await ui.t('newChat.modelSelector.remoteSendWaitingCancel'), exact: true }).click();
+      await waiting.waitFor({ state: 'detached' });
+      assert.equal(await editor.getAttribute('contenteditable'), 'true');
+      assert.equal(await editor.textContent(), 'Check the build on the other computer');
+      assert.equal(await page.getByTestId('sent').textContent(), '');
+      await send.click();
+      await waiting.waitFor();
+      return;
+    }
     if (ui.case === 'pending-image') {
       const editor = page.locator('.ProseMirror');
       const send = page.getByRole('button', { name: await ui.t('newChat.sendButton.send'), exact: true });
@@ -422,6 +478,30 @@ export default {
       await page.mouse.up();
       await page.waitForFunction(() => document.querySelector('.ProseMirror')?.textContent === 'Dictated message');
       assert.equal(await notice.count(), 0);
+      return;
+    }
+    if (ui.case === 'voice-click-focus') {
+      const platform = await page.evaluate(() => window.electronAPI.platform);
+      const editor = page.locator('.ProseMirror');
+      const elsewhere = page.getByTestId('attachment');
+      const sent = page.getByTestId('sent');
+      const mic = page.getByRole('button', { name: await ui.t('newChat.chatInput.voiceInput.start'), exact: true });
+      const stop = page.getByRole('button', { name: await ui.t('newChat.chatInput.voiceInput.stop'), exact: true });
+      const focusIsElsewhere = () => elsewhere.evaluate((node) => node === document.activeElement);
+      for (const key of ['Enter', platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter']) {
+        await editor.fill('Draft');
+        await elsewhere.focus();
+        assert.equal(await focusIsElsewhere(), true);
+        await mic.click();
+        await stop.waitFor();
+        assert.equal(await focusIsElsewhere(), false, 'Clicking the microphone takes focus away from the previous control');
+        if (platform === 'darwin')
+          assert.equal(await editor.evaluate((node) => node === document.activeElement), true, 'The composer holds focus while dictating');
+        await ui.capture(`listening-${key.replace('+', '-').toLowerCase()}`);
+        await page.keyboard.press(key);
+        await page.waitForFunction(() => document.querySelector('.ProseMirror[contenteditable="true"]')?.editor.isEmpty);
+        assert.equal(await sent.textContent(), 'Dictated message');
+      }
       return;
     }
     if (ui.case === 'voice-hold') {

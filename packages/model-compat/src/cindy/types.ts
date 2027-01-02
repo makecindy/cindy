@@ -296,6 +296,10 @@ export interface ChatBridgeLogger {
   error?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
+export interface ResponseStreamDiagnostics {
+  responseStreamDiagnostics(): Record<string, unknown>;
+}
+
 export interface ChatBridgeUpstreamErrorInfo {
   status: number;
   body: string;

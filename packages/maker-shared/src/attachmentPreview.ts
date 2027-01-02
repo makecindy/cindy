@@ -32,6 +32,12 @@ export function previewAdjacentIndex(
   return Math.max(0, Math.min(Math.max(0, count - 1), index + delta));
 }
 
+export function hasVideoCover(url: string): boolean {
+  if (!url.startsWith("xdt-file://")) return false;
+  const params = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  return !params.has("remoteHostId") && attachmentPreviewKind(params.get("path") ?? "") === "video";
+}
+
 export function attachmentPreviewKind(
   name: string,
   mimeType?: string,

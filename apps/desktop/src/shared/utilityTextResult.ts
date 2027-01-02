@@ -20,6 +20,7 @@ type UtilityTextAttemptBase = {
   transport: UtilityModelTransport;
   status: 'skipped' | 'failed';
   paused?: true;
+  incompatibleInput?: true;
   outputRejected?: true;
 };
 

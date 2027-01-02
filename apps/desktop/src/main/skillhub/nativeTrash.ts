@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { getAppDataDir } from '../userDataPath.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isStandaloneSkillPath } from './localSkillTarget.js';
@@ -163,13 +164,15 @@ export async function runNativeSkillUninstall(raw: unknown, ports: {
       };
       checkStage();
       if (fileIdentity(staged)) throwIpcError('PRECONDITION_FAILED', 'Skill trash staging path is occupied');
-      fs.renameSync(source, staged);
-      checkStage();
-      if (fileIdentity(staged) !== identity || fs.realpathSync.native(staged) !== staged) {
-        throwIpcError('PRECONDITION_FAILED', 'Staged Skill changed');
-      }
-      checkBudget();
-      await ports.trashItem(staged);
+      await trackManualTeammateWrite({ path: source, crossProcess: true }, async () => {
+        fs.renameSync(source, staged);
+        checkStage();
+        if (fileIdentity(staged) !== identity || fs.realpathSync.native(staged) !== staged) {
+          throwIpcError('PRECONDITION_FAILED', 'Staged Skill changed');
+        }
+        checkBudget();
+        await ports.trashItem(staged);
+      });
     });
   } catch (error) {
     if (!begun) throw error;

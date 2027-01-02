@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
@@ -98,6 +99,13 @@ export type ProviderGroupUsageOf = (
   directoryDeviceId: string | null,
   providerId: string,
 ) => ProviderGroupUsage | null;
+
+export function providerGroupUsageNote(group: ProviderGroupUsage, t: TFunction) {
+  if (group.kind === 'unassigned') return t('newChat.modelSelector.unified.providerGroupUnassigned');
+  return group.deviceName === null
+    ? t('newChat.modelSelector.unified.providerGroupRunningHere')
+    : t('newChat.modelSelector.unified.providerGroupRunningOn', { device: group.deviceName });
+}
 
 type CodexBucket = MobileCodexRateLimitsResult['rateLimits'];
 
@@ -311,7 +319,7 @@ export function useProviderUsageSnapshots(
     : [];
   const source = existingSource ?? (commandCodeAgents.length ? 'command-code' : null);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
-  const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
+  const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id, { live: true });
   const localWeb = useAccountUsage(
     undefined,
     local && web && reader === 'codex' && !pickerAccount ? 'codex' : undefined,
@@ -360,8 +368,8 @@ export function useProviderUsageSnapshots(
     && accountUsage.result.error === 'no-credentials' ? commandCodeAgents[1] : undefined;
   const fallbackUsage = useProviderAccountUsage(fallbackAgent ? provider : undefined, fallbackAgent);
   const commandCodeResult = fallbackAgent ? fallbackUsage.result : accountUsage.result;
-  const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
-  const localXai = useXaiSubscriptionUsage(local && source === 'xai', provider.id);
+  const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id, { live: true });
+  const localXai = useXaiSubscriptionUsage(local && source === 'xai', provider.id, { live: true });
   const remoteCodex = useRemoteCodexAccountUsage(
     reader === 'codex' && !pickerAccount ? remoteDeviceId : null,
     provider.id,

@@ -44,6 +44,15 @@ private enum PermissionGuideHitTests {
               "a window behind Settings is not a sheet")
         check(attachedAppPicker(windows: [(2, picker.offsetBy(dx: 180, dy: 0)), (1, pane)], parentID: 1) == nil,
               "a separate settings window is not a sheet")
+        let laptopPane = CGRect(x: 268, y: 84, width: 740, height: 873)
+        let shiftedPicker = CGRect(x: 150, y: 170, width: 881, height: 448)
+        check(attachedAppPicker(windows: [(2, shiftedPicker), (1, laptopPane)], parentID: 1)?.id == 2,
+              "a file picker that is off-center over Settings is still recognized")
+        check(attachedAppPicker(windows: [(2, shiftedPicker.offsetBy(dx: 0, dy: 440)), (1, laptopPane)], parentID: 1) == nil,
+              "a window over the lower half of Settings is not a file picker")
+        let detail = CGRect(x: 300, y: 170, width: 480, height: 400)
+        check(attachedAppPicker(windows: [(2, detail), (1, laptopPane)], parentID: 1) == nil,
+              "a smaller off-center window is not a file picker")
         check(inferredPickerParent(windows: [(2, picker), (1, pane)], pickerID: 2) == 1,
               "an already-open file picker resolves to its Settings window before binding")
         check(inferredPickerParent(windows: [(1, pane)], pickerID: 1) == nil,
@@ -81,6 +90,8 @@ private enum PermissionGuideHitTests {
         }
         let controlPanes: [(String, SettingsTarget.Pane)] = [
             ("辅助功能", .accessibility), ("System & App Protection Override", .protectionOverride),
+            ("系统与App保护覆盖", .accessibility), ("系统与App保护覆盖", .protectionOverride),
+            ("覆蓋系統與App防護", .protectionOverride), ("系統與App保護覆蓋", .protectionOverride),
             ("设备控制和数据访问", .accessibility), ("设备控制和数据访问", .protectionOverride),
             ("裝置控制與資料取用", .protectionOverride), ("Device Control & Data Access", .accessibility),
             ("Device Control and Data Access", .protectionOverride),
@@ -222,7 +233,7 @@ private enum PermissionGuideHitTests {
             check(drag.accessibilityHelp() == GuideCopy.resolve(.zhCN).pickerTitle, "accessible picker instructions")
             remote.present(.drag, listName: nil, pickerVisible: true)
             check(drag.emphasizesDrag && texts(remoteCard).contains("按住拖动"), "highlight drag when the picker opens")
-            check(texts(remoteCard).contains(GuideCopy.resolve(.zhCN).pickerDropTitle), "the picker prompts for the app and Open")
+            check(texts(remoteCard).contains("把下方 App 拖进文件选择窗口，再点「打开」"), "the picker prompts for the app and Open")
             for direction in [RemoteGuidePlacement.Direction.left, .right, .up, .down] {
                 drag.pointTowardList(direction)
                 for x in [26, 118, 250, 312] {
@@ -237,7 +248,7 @@ private enum PermissionGuideHitTests {
             let selected = resolveCardMode(complete: false, dragging: false, confirming: false, dragged: false,
                                            listReadable: false, row: nil, switchHint: false, pickerSelection: true)
             remote.present(selected, listName: nil)
-            check(!remote.hasBeenDragged && !drag.completed && texts(remoteCard).contains(GuideCopy.resolve(.zhCN).pickerSelection),
+            check(!remote.hasBeenDragged && !drag.completed && texts(remoteCard).contains("核对选中的 App，点「打开」后按系统提示授权"),
                   "open panel selection requires explicit confirmation and never grants permission")
             remote.present(.dropping, listName: nil)
             drag.onDragEnded?([])
@@ -288,11 +299,12 @@ private enum PermissionGuideHitTests {
                     let shown = texts(control.view)
                     check(control.usesAppPicker == modern, "only modern control uses the picker")
                     check(shown.contains(modern ? localized.controlAddTitle : localized.remoteDragTitle), "correct control instructions")
-                    check(control.appRow.emphasizesDrag == !modern && control.appRow.dragEnabled == !modern,
-                          "modern control starts with the plus button, legacy with a drag")
+                    check(control.appRow.emphasizesDrag == !modern, "modern control starts with the plus button, legacy with a drag")
+                    check(control.appRow.dragEnabled, "control app stays draggable before the file picker is recognized")
                     check(control.appRow.accessibilityHelp() == (modern ? localized.controlAddTitle : localized.remoteDragTitle),
                           "control accessibility guidance matches the visible text")
-                    check(shown.contains("System & App Protection Override") == modern, "control pane follows desktop version")
+                    let paneName = language == .zhCN ? "系统与App保护覆盖" : "System & App Protection Override"
+                    check(shown.contains(paneName) == modern, "control pane follows desktop version and language")
                     check(shown.contains(where: { $0.contains("整台 Mac") || $0.contains("entire Mac") }) == modern, "whole Mac control")
                     control.present(.turnOn(located: true), listName: nil)
                     check(texts(control.view).contains(where: { $0.contains("ⓘ") }) == modern, "review the whole Mac scope after dropping")
@@ -312,13 +324,17 @@ private enum PermissionGuideHitTests {
                     check(texts(control.view).contains(GuideCopy.resolve(language).wholeMac) == modern, "whole Mac control remains gated")
                     if modern {
                         control.present(.drag, listName: nil, pickerVisible: true)
-                        check(texts(control.view).contains(localized.pickerDropTitle),
-                              "control file picker asks to drag the app and click Open")
+                        check(texts(control.view).contains(localized.picker(localized.pickerDropTitle, adding: true)),
+                              "control file picker asks to drag the app and click Add")
                         check(control.appRow.emphasizesDrag && control.appRow.dragEnabled,
                               "control file picker highlights dragging")
                         control.present(.dropping, listName: nil, pickerVisible: true)
-                        check(texts(control.view).contains(localized.pickerDropTitle),
+                        check(texts(control.view).contains(localized.picker(localized.pickerDropTitle, adding: true)),
                               "control drag keeps the picker instructions")
+                        control.present(.pickerSelection, listName: nil, pickerVisible: true)
+                        check(texts(control.view).contains(where: { $0.contains(localized.pickerAdd) }) &&
+                              !texts(control.view).contains(where: { $0.contains(localized.pickerOpen) }),
+                              "control selection names the Add button")
                         control.present(.drag, listName: nil)
                     }
                     control.update(accessibilityGranted: true, screenRecordingGranted: false,
@@ -389,7 +405,7 @@ private enum PermissionGuideHitTests {
                     check(texts(card).contains(modern ? copy.pickerTitle : copy.remoteDragTitle), "new pane resets copy and drag feedback")
                     if modern {
                         controller.present(.drag, listName: nil, pickerVisible: true)
-                        check(texts(card).contains(copy.pickerDropTitle), "picker instructions follow the sheet")
+                        check(texts(card).contains(copy.picker(copy.pickerDropTitle, adding: false)), "picker instructions follow the sheet")
                         checkLayout(.drag)
                     }
                     for mode in [CardMode.drag, .dropping, .pickerSelection, .stale] {

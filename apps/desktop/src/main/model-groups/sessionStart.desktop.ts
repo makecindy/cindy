@@ -13,6 +13,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import type { SupportedLocale } from '../../shared/locale.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
@@ -21,7 +22,7 @@ import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
 import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
-import { bindModelGroupSession, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
+import { bindModelGroupSession, clearModelGroupSessionState, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
 import { recordModelGroupStartFailure } from './startRetry.js';
@@ -39,13 +40,16 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
   return Number.isFinite(at) ? at : null;
 }
 
-export function findDesktopModelGroupLocationName(agentDeviceId: string): string | null {
+export function findDesktopModelGroupLocationName(
+  agentDeviceId: string,
+  locale: SupportedLocale = getResolvedMainLocale(),
+): string | null {
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
   if (shareId) {
     const share = findReceivedShare(shareId, { retainUnavailable: true });
     const ownerName = share?.owner?.displayName?.trim();
     if (ownerName) {
-      return t('providerShare.received.fromOwner').replaceAll('{{name}}', () => ownerName);
+      return t('providerShare.received.fromOwner', locale).replaceAll('{{name}}', () => ownerName);
     }
     return null;
   }
@@ -56,7 +60,7 @@ export function findDesktopModelGroupLocationName(agentDeviceId: string): string
       return trimmed;
     }
     if (agentDeviceId === getSelfDeviceId()) {
-      return t('bots.cloud.thisComputer' as never) as string;
+      return t('bots.cloud.thisComputer', locale);
     }
   } catch (error) {
     const now = performance.now();
@@ -70,8 +74,11 @@ export function findDesktopModelGroupLocationName(agentDeviceId: string): string
   return null;
 }
 
-export function resolveDesktopModelGroupLocationName(agentDeviceId: string): string {
-  return findDesktopModelGroupLocationName(agentDeviceId) ?? t('bots.cloud.unknownDevice' as never) as string;
+export function resolveDesktopModelGroupLocationName(
+  agentDeviceId: string,
+  locale: SupportedLocale = getResolvedMainLocale(),
+): string {
+  return findDesktopModelGroupLocationName(agentDeviceId, locale) ?? t('bots.cloud.unknownDevice', locale);
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
@@ -87,6 +94,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   },
   bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
   isBound: (...args) => isModelGroupSessionBound(...args),
+  clearBinding: clearModelGroupSessionState,
   bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
   recordFailure: (target, options) => recordModelGroupStartFailure(activeOwnerScopeKey(), target, options),
   pinLocalSource: async (sessionId, { providerId, accountId }) => {

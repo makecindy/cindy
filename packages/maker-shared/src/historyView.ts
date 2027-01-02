@@ -131,13 +131,30 @@ export type HistoryViewItem<TMessage extends HistoryMessageSource> =
   | { type: 'messages'; key: string; messages: TMessage[]; deferred?: HistoryWorkSummary }
   | { type: 'work'; key: string; summary: HistoryWorkSummary; children?: HistoryViewItem<TMessage>[] };
 
+function forEachHistoryLeaf<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[], visit: (item: HistoryViewItem<T>) => void,
+): void {
+  for (const item of items) {
+    if (item.type === 'work' && item.children) forEachHistoryLeaf(item.children, visit);
+    else visit(item);
+  }
+}
+
 export function historyViewLeaves<T extends HistoryMessageSource>(items: readonly HistoryViewItem<T>[]): HistoryViewItem<T>[] {
-  return items.flatMap((item) => item.type === 'work' && item.children ? historyViewLeaves(item.children) : [item]);
+  const leaves: HistoryViewItem<T>[] = [];
+  forEachHistoryLeaf(items, item => leaves.push(item));
+  return leaves;
 }
 
 export function historyWorkSummaries<T extends HistoryMessageSource>(items: readonly HistoryViewItem<T>[]): HistoryWorkSummary[] {
-  return historyViewLeaves(items).flatMap((item) => item.type === 'work'
-    ? [item.summary, ...(item.summary.preview ? [item.summary.preview] : [])] : item.deferred ? [item.deferred] : []);
+  const summaries: HistoryWorkSummary[] = [];
+  forEachHistoryLeaf(items, item => {
+    if (item.type === 'work') {
+      summaries.push(item.summary);
+      if (item.summary.preview) summaries.push(item.summary.preview);
+    } else if (item.deferred) summaries.push(item.deferred);
+  });
+  return summaries;
 }
 
 export function mapHistoryViewMessages<T extends HistoryMessageSource, U extends HistoryMessageSource>(
@@ -145,6 +162,34 @@ export function mapHistoryViewMessages<T extends HistoryMessageSource, U extends
 ): HistoryViewItem<U>[] {
   return items.map((item) => item.type === 'messages' ? { ...item, messages: map(item.messages) }
     : { ...item, children: item.children ? mapHistoryViewMessages(item.children, map) : undefined });
+}
+
+function settleHistoryWorkSummary(summary: HistoryWorkSummary): HistoryWorkSummary {
+  const { hasRunningTools: _dropRunning, ...rest } = summary;
+  return {
+    ...rest,
+    isStreaming: false,
+    ...(summary.preview ? { preview: settleHistoryWorkSummary(summary.preview) } : {}),
+  };
+}
+
+export function settleHistoryMessages<T extends HistoryMessageSource>(rows: readonly T[]): T[] {
+  return rows.map((row) => {
+    const meta = row.agentMeta as { isStreaming?: unknown; streaming?: unknown } | null | undefined;
+    if (meta?.isStreaming !== true && meta?.streaming !== true) return row;
+    return { ...row, agentMeta: { ...meta,
+      ...(meta.isStreaming === true ? { isStreaming: false } : {}),
+      ...(meta.streaming === true ? { streaming: false } : {}),
+    } };
+  });
+}
+
+export function settleHistoryViewItems<T extends HistoryMessageSource>(items: readonly HistoryViewItem<T>[]): HistoryViewItem<T>[] {
+  return items.map((item) => item.type === 'messages'
+    ? { ...item, messages: settleHistoryMessages(item.messages),
+      ...(item.deferred ? { deferred: settleHistoryWorkSummary(item.deferred) } : {}) }
+    : { ...item, summary: settleHistoryWorkSummary(item.summary),
+      ...(item.children ? { children: settleHistoryViewItems(item.children) } : {}) });
 }
 
 export interface HistoryViewPage<TMessage extends HistoryMessageSource> {
@@ -160,9 +205,13 @@ function historyPrefixBoundary<T extends HistoryMessageSource>(
   const firstSourceId = (item: HistoryViewItem<T> | undefined) => item?.type === 'work'
     ? item.summary.firstMessageId : item?.messages[0]?.id;
   const first = page.items[0];
+  if (!first) return -1;
   const sourceId = firstSourceId(first);
-  return previous.findIndex(item => item.key === first?.key
-    || (sourceId !== undefined && firstSourceId(item) === sourceId));
+  for (let i = 0; i < previous.length; i++) {
+    const item = previous[i];
+    if (item.key === first.key || (sourceId !== undefined && firstSourceId(item) === sourceId)) return i;
+  }
+  return -1;
 }
 
 export function retainHistoryViewPrefix<T extends HistoryMessageSource>(
@@ -202,6 +251,26 @@ export function historyNeedsGapFill<T extends HistoryMessageSource>(
   return startedAt(page.items[0]) >= startedAt(previous.items[0]);
 }
 
+export const HISTORY_EARLIER_WINDOW_LIMIT = 4;
+
+export interface HistoryEarlierWindow<T extends HistoryMessageSource> {
+  items: readonly HistoryViewItem<T>[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export function stitchHistoryWindows<T extends HistoryMessageSource>(
+  page: HistoryViewPage<T>,
+  windows: readonly HistoryEarlierWindow<T>[],
+): { page: HistoryViewPage<T>; windows: readonly HistoryEarlierWindow<T>[] } {
+  let stitched = page;
+  for (let index = windows.length - 1; index >= 0; index--) {
+    if (historyNeedsGapFill(stitched, windows[index])) return { page: stitched, windows: windows.slice(0, index + 1) };
+    stitched = retainHistoryViewPrefix(stitched, windows[index]);
+  }
+  return { page: stitched, windows: [] };
+}
+
 export async function readContinuousHistoryPage<T extends HistoryMessageSource>(
   latest: HistoryViewPage<T>,
   previous: { items: readonly HistoryViewItem<T>[]; hasMore: boolean; nextCursor: string | null } | null | undefined,
@@ -212,17 +281,27 @@ export async function readContinuousHistoryPage<T extends HistoryMessageSource>(
   let page = latest;
   const maxPages = options?.maxPages ?? Number.POSITIVE_INFINITY;
   const seen = new Set<string>();
+  const newer: HistoryViewItem<T>[][] = [];
+  const keys = new Set<string>();
+  const joined = () => {
+    if (!newer.length) return page;
+    const items = page.items.slice();
+    for (let i = newer.length - 1; i >= 0; i--) {
+      for (const item of newer[i]) items.push(item);
+    }
+    return { ...page, items };
+  };
   while (isCurrent() && historyNeedsGapFill(page, previous)) {
     if (seen.size >= maxPages) {
       options?.onDiagnostic?.({ gapPages: seen.size, gapCapped: true, gapFallbackOnError: false });
-      return isCurrent() ? page : null;
+      return isCurrent() ? joined() : null;
     }
     const cursor = page.nextCursor;
     if (!cursor || seen.has(cursor)) {
       const error = new Error('History page cursor did not advance');
       if (options?.fallbackOnError) {
         options.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: true, gapError: error });
-        return isCurrent() ? page : null;
+        return isCurrent() ? joined() : null;
       }
       throw error;
     }
@@ -234,7 +313,7 @@ export async function readContinuousHistoryPage<T extends HistoryMessageSource>(
       if (!isCurrent()) return null;
       if (options?.fallbackOnError && !isHistoryViewUnavailable(error)) {
         options.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: true, gapError: error });
-        return page;
+        return joined();
       }
       throw error;
     }
@@ -243,17 +322,19 @@ export async function readContinuousHistoryPage<T extends HistoryMessageSource>(
       const error = new Error('History page is unavailable while filling a gap');
       if (options?.fallbackOnError) {
         options.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: true, gapError: error });
-        return page;
+        return joined();
       }
       throw error;
     }
-    const keys = new Set(page.items.map(item => item.key));
-    page = { ...older, items: [...older.items.filter(item => !keys.has(item.key)), ...page.items] };
+    for (const item of page.items) keys.add(item.key);
+    const prefix = older.items.filter(item => !keys.has(item.key));
+    if (prefix.length) newer.push(page.items);
+    page = { ...older, items: prefix.length ? prefix : page.items };
   }
   if (isCurrent() && seen.size > 0) {
     options?.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: false });
   }
-  return isCurrent() ? page : null;
+  return isCurrent() ? joined() : null;
 }
 
 export interface HistoryWorkPatch {

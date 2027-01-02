@@ -41,6 +41,7 @@ interface WorkerRequest {
   dbPath?: string;
   sql?: string;
   params?: unknown;
+  readonlyOnly?: boolean;
   statements?: Array<{ sql: string; params?: unknown }>;
   targetVersion?: number;
   steps?: Array<{ toVersion: number; sql: string[] }>;
@@ -66,7 +67,12 @@ activePort.on('message', async (req: WorkerRequest) => {
         result = { ok: true, closedAll: true };
         break;
       case 'exec':
-        result = core.execStatement(req.dbPath ?? '', req.sql ?? '', req.params);
+        result = core.execStatement(
+          req.dbPath ?? '',
+          req.sql ?? '',
+          req.params,
+          req.readonlyOnly === true ? { readonlyOnly: true } : undefined,
+        );
         break;
       case 'batch':
         result = core.batch(req.dbPath ?? '', req.statements ?? []);

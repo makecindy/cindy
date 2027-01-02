@@ -272,6 +272,28 @@ describe('mobile composer document', () => {
     });
   });
 
+  it('restores sent ranges on repeated body text after a CRLF quote', () => {
+    const body = '/help payload';
+    const quote = formatQuoteForSend({ text: [body, '', body].join('\n') });
+    const encoded = [quote, body].join('\n\n');
+    const content = encoded.replaceAll('\n', '\r\n');
+    const bodyStart = content.length - body.length;
+    const restored = composerDocumentFromSerializedMessage(content, {
+      quotesEncoded: true,
+      pastedTextRanges: [{ start: bodyStart + 6, end: content.length, display: 'Pasted text' }],
+      slashCommandRanges: [{ start: bodyStart, end: bodyStart + 5 }],
+    });
+    const serializedBodyStart = encoded.length - body.length;
+
+    expect(serializeComposerDocument(restored)).toEqual({
+      text: encoded,
+      quotesEncoded: true,
+      agentReferences: [],
+      pastedTextRanges: [{ start: serializedBodyStart + 6, end: encoded.length, display: 'Pasted text' }],
+      slashCommandRanges: [{ start: serializedBodyStart, end: serializedBodyStart + 5 }],
+    });
+  });
+
   it('roundtrips message, conversation and project references while keeping deep-link wire text', () => {
     const messageHref = 'cindy://session/session-a?message=message-a';
     const sessionHref = 'cindy://session/session-b';

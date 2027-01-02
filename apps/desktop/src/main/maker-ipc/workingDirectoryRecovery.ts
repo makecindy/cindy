@@ -310,6 +310,7 @@ export function createWorkingDirectoryRecovery(io: {
       let stage = 'mount-check';
       let admissionError: unknown;
       let hasAdmissionError = false;
+      let boundaryRejected = false;
       const assertAdmitted = (): void => {
         if (!options?.assertWritable) return;
         try {
@@ -356,11 +357,20 @@ export function createWorkingDirectoryRecovery(io: {
           });
           return false;
         }
+        if (!canRecreate(workingDir)) return false;
+        if (selectedFallback && !canRecreate(path.resolve(selectedFallback))) return false;
+        const assertFallbackWritable = (): void => {
+          assertAdmitted();
+          if (!canRecreate(workingDir)) {
+            boundaryRejected = true;
+            throw new Error('Working directory recovery admission lost');
+          }
+        };
         const fallback = path.resolve(
-          selectedFallback ?? await allocateFallback!(sessionId, workingDir, noteMode, assertAdmitted),
+          selectedFallback ?? await allocateFallback!(sessionId, workingDir, noteMode, assertFallbackWritable),
         );
         assertAdmitted();
-        if (pending.get(sessionId) !== own) return false;
+        if (pending.get(sessionId) !== own || !canRecreate(workingDir) || !canRecreate(fallback)) return false;
         pending.set(sessionId, { ...own, fallback, note: [
           '[Working directory recovery]',
           ...(noteMode === 'unrestored-worktree' ? [
@@ -400,10 +410,10 @@ export function createWorkingDirectoryRecovery(io: {
           }
           stage = 'fallback-mkdir';
           assertAdmitted();
-          if (!canRecreate(own.fallback)) return false;
-          await io.mkdir(own.fallback, { recursive: true }, () => canCommitMkdir(own.fallback!));
+          if (!canRecreate(workingDir) || !canRecreate(own.fallback)) return false;
+          await io.mkdir(own.fallback, { recursive: true }, () => canCommitMkdir(workingDir) && canCommitMkdir(own.fallback!));
           assertAdmitted();
-          if (pending.get(sessionId) !== own) return false;
+          if (pending.get(sessionId) !== own || !canRecreate(workingDir) || !canRecreate(own.fallback)) return false;
           pending.set(sessionId, { ...own, note: [
             own.note ?? '[Working directory recovery]',
             `The temporary conversation directory ${JSON.stringify(own.fallback)} was also missing and has been recreated. Its previous files have not been recovered. The original workspace remains ${JSON.stringify(own.workingDir)}; do not create a substitute at that location.`,
@@ -521,15 +531,18 @@ export function createWorkingDirectoryRecovery(io: {
         return true;
       } catch (error) {
         if (hasAdmissionError) throw admissionError;
+        if (boundaryRejected) return false;
         reportFailure(error);
         if (
           stage !== 'fallback-lookup' &&
           stage !== 'missing-fallback-lookup' &&
+          stage !== 'fallback-allocation' &&
           !own?.fallback &&
           isUnavailableFilesystemError(error)
         ) {
           return useFallback(undefined, 'ordinary').catch((fallbackError) => {
             if (hasAdmissionError) throw admissionError;
+            if (boundaryRejected) return false;
             reportFailure(fallbackError);
             return false;
           });

@@ -92,6 +92,21 @@ describe('owner namespace in workdir recovery', () => {
     expect(h.recovery.resolve('task', original)).toBe(original);
   });
 
+  it('does not redirect an old-owner path even when a saved fallback exists', async () => {
+    const root = path.resolve('profile');
+    const original = path.join(root, 'owners', 'old', 'bots', 'buddy', 'workspace');
+    const h = harness('ENOENT', true, {
+      original,
+      canRecreateDirectory: (dir) => canRecreateOwnerWorkingDirectory(root, path.join(root, 'owners', 'current'), dir),
+    });
+    h.readiness.mockResolvedValue('gone');
+    expect(await h.check('task', original, 'codex')).toBe(false);
+    expect(h.mkdir).not.toHaveBeenCalled();
+    expect(h.allocate).not.toHaveBeenCalled();
+    expect(h.recovery.isFallback('task', original)).toBe(false);
+    expect(h.recovery.resolve('task', original)).toBe(original);
+  });
+
   it('rechecks Windows casing and separators without allowing a sibling owner', async () => {
     const root = 'C:\\Profile';
     for (const [original, allowed] of [

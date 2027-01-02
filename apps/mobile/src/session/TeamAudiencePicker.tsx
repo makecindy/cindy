@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import {
-  audienceEmailCandidate, audienceOverLimit, departmentParentName, draftItemCount, indexDepartments, isDepartmentCovered, isMemberCovered,
+  audienceEmailCandidate, departmentParentName, draftItemCount, indexDepartments, isDepartmentCovered, isMemberCovered,
   memberDetail, memberLabel, removeRole, toggleDepartment, toggleEmail, toggleMember,
-  type AudienceDepartment, type AudienceDraft, type AudienceMember,
+  type AudienceDepartment, type AudienceDraft, type AudienceLimit, type AudienceMember,
 } from '@cindy/plugin-protocol/audience-draft';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
@@ -12,12 +12,15 @@ import { useAuth } from '@/auth/AuthContext';
 import { AUTH_API_BASE_URL } from '@/config/env';
 import { spacing, textStyles, useTheme } from '@/theme';
 
+const EMAIL_PAGE_SIZE = 50;
+
 function memberName(member: AudienceMember) {
   return [memberLabel(member), memberDetail(member)].filter(Boolean).join(' · ');
 }
 
-export function TeamAudiencePicker({ draft, onChange, disabled }: {
+export function TeamAudiencePicker({ draft, limitError, onChange, disabled }: {
   draft: AudienceDraft;
+  limitError: AudienceLimit | null;
   onChange(draft: AudienceDraft): void;
   disabled: boolean;
 }) {
@@ -31,6 +34,9 @@ export function TeamAudiencePicker({ draft, onChange, disabled }: {
   const [matches, setMatches] = useState<AudienceMember[] | null>(null);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(25);
+  const [emailPage, setEmailPage] = useState(1);
+  const pages = Math.ceil(draft.emails.length / EMAIL_PAGE_SIZE);
+  const page = Math.min(emailPage, pages);
   const [retry, setRetry] = useState(0);
   const [departmentError, setDepartmentError] = useState(false);
   const [searchError, setSearchError] = useState(false);
@@ -67,7 +73,6 @@ export function TeamAudiencePicker({ draft, onChange, disabled }: {
 
   const byId = indexDepartments(departments);
   const selected = new Set(draft.departmentIds);
-  const limitError = audienceOverLimit(draft);
   const departmentName = (id: string) =>
     [byId.get(id)?.name ?? id, departmentParentName(id, byId)].filter(Boolean).join(' · ');
   const filtered = departments.filter(item => item.name.toLowerCase().includes(search.toLowerCase()));
@@ -82,11 +87,18 @@ export function TeamAudiencePicker({ draft, onChange, disabled }: {
     {action(t(copy + '.specified'), () => onChange({ ...draft, mode: 'matchAny' }), specified)}
     {specified && <View style={{ gap: spacing.xs }}>
       <Text style={body}>{t(copy + '.selected', { count: draftItemCount(draft) })}</Text>
+      {limitError && <Text style={body}>{limitError.kind === 'payload' ? t(copy + '.payloadTooLarge')
+        : t(copy + '.tooMany', { ...limitError, kind: t(copy + '.specified') })}</Text>}
       {draft.departmentIds.map(id => remove(departmentName(id), 'remove-dept:' + id, () => toggleDepartment(draft, id, false, byId)))}
       {draft.members.map(m => remove(memberName(m), 'remove-member:' + m.membershipId, () => toggleMember(draft, m, false)))}
-      {draft.emails.map(value => remove(value, 'remove-email:' + value, () => toggleEmail(draft, value, false)))}
-      {draft.roles.map(role => remove(t(copy + '.roleLabels.' + role), 'remove-role:' + role, () => removeRole(draft, role)))}
-      {limitError && <Text style={body}>{t(copy + '.tooMany', { ...limitError, kind: t(copy + '.specified') })}</Text>}
+      {pages > 1 && <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+        {action(t(copy + '.previousPage'), () => setEmailPage(page - 1), false, 'previous-emails', page === 1)}
+        <Text style={body}>{page} / {pages}</Text>
+        {action(t(copy + '.nextPage'), () => setEmailPage(page + 1), false, 'next-emails', page === pages)}
+      </View>}
+      {draft.emails.slice((page - 1) * EMAIL_PAGE_SIZE, page * EMAIL_PAGE_SIZE).map(value =>
+        remove(value, 'remove-email:' + value, () => toggleEmail(draft, value, false)))}
+      {draft.roles.map(role => remove(t(copy + '.roleLabels.' + role, { defaultValue: role }), 'remove-role:' + role, () => removeRole(draft, role)))}
       <TextInput accessibilityLabel={t(copy + '.search')} placeholder={t(copy + '.search')} value={query}
         autoCapitalize="none" onChangeText={setQuery} style={{ color: colors.textPrimary, minHeight: 44 }} />
       {(departmentError || searchError) && <>

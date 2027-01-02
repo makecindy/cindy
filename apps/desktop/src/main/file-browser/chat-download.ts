@@ -1,6 +1,5 @@
 import { constants, createReadStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { Transform, type Readable } from 'node:stream';
 import type { MigrationFile, MigrationFileRef } from '@cindy/device-link';
 
 import { sanitizeSaveFileName } from '../cindy-brain/dirDeposit.js';
@@ -12,6 +11,7 @@ import { isWorkdirRoot } from '../../shared/workdirPath.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { extractDirectoryArchive } from './dir-archive.js';
 import type { DirExportStatus } from './dir-export.js';
+import { downloadSshDirectory, type SshTarStream } from './sshDirectoryDownloadCore.js';
 import { downloadCandidateName } from './downloadNameCore.js';
 import type { FetchProgressFn } from './remote-file-cache.js';
 
@@ -30,12 +30,7 @@ export type ChatDownloadResult =
       message?: string;
     };
 
-export interface SshTarStream {
-  stream: Readable;
-  done: Promise<number | null>;
-  stderr(): string;
-  kill(): void;
-}
+export type { SshTarStream } from './sshDirectoryDownloadCore.js';
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('DOWNLOAD_CANCELLED');
@@ -57,7 +52,7 @@ export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshSta
     signal?: AbortSignal,
   ): Promise<void>;
   discardPart(deviceId: string, part: MigrationFileRef): Promise<void>;
-  sshTar(hostId: string, absDir: string): Promise<SshTarStream>;
+  sshTar(hostId: string, absDir: string, signal?: AbortSignal): Promise<SshTarStream>;
   pollMs?: number;
 }
 
@@ -241,43 +236,6 @@ async function waitDirExport(
   }
 }
 
-async function downloadSshDirectory(
-  hostId: string,
-  absDir: string,
-  root: string,
-  onProgress: ChatDownloadProgress,
-  deps: ChatDownloadDeps,
-  signal?: AbortSignal,
-): Promise<number> {
-  throwIfAborted(signal);
-  const tar = await deps.sshTar(hostId, absDir);
-  const onAbort = () => tar.stream.destroy(new Error('DOWNLOAD_CANCELLED'));
-  signal?.addEventListener('abort', onAbort, { once: true });
-  let received = 0;
-  const count = new Transform({
-    transform(chunk: Buffer, _enc, done) {
-      received += chunk.length;
-      onProgress(received, 0, 'download');
-      done(null, chunk);
-    },
-  });
-  let skipped: number;
-  try {
-    skipped = await extractDirectoryArchive(tar.stream.pipe(count), root);
-  } catch (err) {
-    tar.kill();
-    throw err;
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
-  const code = await tar.done;
-  if (code === 0) return skipped;
-  if (code === null || received === 0) {
-    throw new Error(`remote tar failed (${code}): ${tar.stderr()}`);
-  }
-  return skipped + 1;
-}
-
 export async function downloadChatEntry(
   args: ChatFileFetchArgs,
   onProgress: ChatDownloadProgress,
@@ -387,11 +345,11 @@ export async function downloadChatEntry(
     const skipped =
       origin.kind === 'ssh'
         ? await downloadSshDirectory(
-            origin.remoteHostId,
-            sshAbsDir,
-            root,
-            onProgress,
-            deps,
+            () => signal
+              ? deps.sshTar(origin.remoteHostId, sshAbsDir, signal)
+              : deps.sshTar(origin.remoteHostId, sshAbsDir),
+            (input) => extractDirectoryArchive(input, root),
+            (bytes) => onProgress(bytes, 0, 'download'),
             signal,
           )
         : await downloadDeviceDirectory(

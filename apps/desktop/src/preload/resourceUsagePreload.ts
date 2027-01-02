@@ -13,6 +13,7 @@ import {
   type TerminateAgentProcessResult,
 } from '../shared/processMonitor';
 import {
+  RESOURCE_USAGE_WINDOW_SESSION_CHANNEL,
   RESOURCE_USAGE_WINDOW_CLOSE_CHANNEL,
   RESOURCE_USAGE_WINDOW_PRESENTATION_READY_CHANNEL,
   RESOURCE_USAGE_WINDOW_RENDERER_READY_CHANNEL,
@@ -108,6 +109,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload(RESOURCE_USAGE_WINDOW_LOCALE_CHANGED_CHANNEL, cb),
   },
   processMonitor: {
+    openSession: (request: { pid: number; processInstanceId: string }): Promise<void> =>
+      ipcRenderer.invoke(RESOURCE_USAGE_WINDOW_SESSION_CHANNEL, request),
     subscribe: (): Promise<void> => ipcRenderer.invoke(PROCESS_MONITOR_SUBSCRIBE_CHANNEL),
     unsubscribe: (): Promise<void> => ipcRenderer.invoke(PROCESS_MONITOR_UNSUBSCRIBE_CHANNEL),
     terminate: (request: TerminateAgentProcessRequest): Promise<TerminateAgentProcessResult> =>

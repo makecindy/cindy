@@ -26,6 +26,8 @@ import type { GhostGrantConfirmDecision, GhostGrantConfirmPayload } from './ghos
 import { installedGhostMutationTargetToken } from '../../shared/pluginIdentity.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 import type { PickedDirectory } from './pickGrantsStore.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 
 export interface FsSessionSnapshot {
   workingDir: string | null;
@@ -211,10 +213,17 @@ function foldCase(p: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
-function isInsideDir(base: string, target: string): boolean {
-  const b = foldCase(path.resolve(base));
-  const t = foldCase(path.resolve(target));
-  return t === b || t.startsWith(b + path.sep);
+export function isInsideDir(
+  base: string,
+  target: string,
+  pathOps: Pick<typeof path, 'resolve' | 'parse' | 'sep'> = path,
+): boolean {
+  if (!base || !target) return false;
+  const fold = (value: string) =>
+    pathOps === path.win32 || (pathOps === path && process.platform === 'win32')
+      ? value.toLowerCase()
+      : value;
+  return isSameOrInside(fold(pathOps.resolve(base)), fold(pathOps.resolve(target)), pathOps);
 }
 
 async function deepestExistingAncestorInside(realBase: string, target: string): Promise<boolean> {
@@ -493,7 +502,10 @@ export class GhostFsSlot {
     if (op === 'write') {
       const decoded = decodeContent(req.content, req.encoding);
       if ('error' in decoded) return fail(decoded.error);
-      await writeFileBytes(root, relPath, decoded.bytes, scope.verify);
+      await trackManualTeammateWrite(
+        { path: target },
+        () => writeFileBytes(root, relPath, decoded.bytes, scope.verify),
+      );
       return { ok: true, op: 'write', path: relPath, bytes: decoded.bytes.byteLength };
     }
     let stat: fs.Stats;
@@ -578,7 +590,7 @@ export class GhostFsSlot {
     const latest = await fs.promises.lstat(target);
     if (latest.isSymbolicLink() || latest.dev !== stat.dev || latest.ino !== stat.ino || !current()) return fail('删除目标已变化');
     await scope.verify();
-    await deleteEntry(root, relPath);
+    await trackManualTeammateWrite({ path: target }, () => deleteEntry(root, relPath));
     return current() ? { ok: true, op: 'delete', path: relPath, existed: true } : fail('调用已结束');
   }
 

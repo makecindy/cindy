@@ -670,7 +670,11 @@ export function prCheckRerunFixture(total: 1 | 101) {
   const headSha = 'rerun-' + total;
   const attempt = (databaseId: number, conclusion: string) => ({
     __typename: 'CheckRun', databaseId, name: 'verify', status: 'COMPLETED', conclusion,
-    checkSuite: { databaseId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: 7 } } },
+    checkSuite: {
+      databaseId,
+      app: { slug: 'github-actions' },
+      workflowRun: { event: 'pull_request', workflow: { databaseId: 7 } },
+    },
   });
   const page = ({ kind, after }: { kind: string; after?: string }) => {
     if (kind !== 'checks') return { ok: true, items: [] };

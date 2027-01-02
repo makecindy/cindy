@@ -26,12 +26,15 @@ export interface PeerStreamFileResult extends DeviceFileResult {
 export async function openRemotePeerMediaStream(device: string, url: string,
   invoke: Parameters<typeof tryPeerFileRange>[2], metadata: DeviceFileResult,
   current: () => boolean, signal?: AbortSignal,
-  fallbackStream?: PeerStreamFallback, cache?: VideoRangeCache): Promise<PeerStreamFileResult | null> {
+  fallbackStream?: PeerStreamFallback, cache?: VideoRangeCache, yieldsToReads = false): Promise<PeerStreamFileResult | null> {
   if (!validFileVersion(metadata.version) || !Number.isSafeInteger(metadata.size) ||
     metadata.size <= 0 || metadata.size > FILE_PEER_MAX_BYTES) return null;
   const fetch = async (start: number, end: number, readSignal?: AbortSignal) => {
     if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
-    const file = await tryPeerFileRange(device, url, invoke, { start, end, version: metadata.version! }, readSignal);
+    const range = { start, end, version: metadata.version! };
+    const file = await (yieldsToReads
+      ? tryPeerFileRange(device, url, invoke, range, readSignal, true)
+      : tryPeerFileRange(device, url, invoke, range, readSignal));
     if (!file) return null;
     try {
       if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');

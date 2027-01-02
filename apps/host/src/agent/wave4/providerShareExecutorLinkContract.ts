@@ -19,6 +19,7 @@ export interface ShareExecutorGrant {
   readonly expiresAt: number;
   readonly phase: ShareExecutorGrantPhase;
   readonly historyChecked?: true;
+  readonly runsOnOwner?: true;
   assertCurrent(): void;
 }
 

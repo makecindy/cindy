@@ -4,7 +4,7 @@ export default {
   name: 'conversation-search',
   entry: './fixture.tsx',
   viewport: { width: 360, height: 340 },
-  real: 'SearchResultsBody, SearchResultRow, SearchResultTaskMenu, SessionTaskMenu, TaskTagDots and theme tokens',
+  real: 'SidebarInlineSearch, SearchResultsBody, SearchResultRow, SearchResultTaskMenu, SessionTaskMenu, TaskTagDots and theme tokens',
   notCovered: 'Live database search, device-link transport and the mobile native screen',
   stubs: {
     'src/renderer/contexts/AuthContext': {
@@ -13,6 +13,8 @@ export default {
   },
   cases: {
     'emoji-titles': { about: 'Search for 🚀 without matching or marking unrelated emoji', viewport: { width: 360, height: 220 } },
+    inline: { about: 'The sidebar search row collapses after a quick pointer pass and keeps its placeholder whole', viewport: { width: 256, height: 120 } },
+    'inline-wide': { about: 'The shortcut hint shows when the placeholder leaves room for it', viewport: { width: 360, height: 120 } },
     'pinned-filter': { about: 'Switch between pinned, all projects and a multi-project selection', viewport: { width: 640, height: 480 } },
     'path-highlights': { about: 'Repeated path matches render bounded highlights and keep all path text' },
     default: { about: 'Labels beside short/long search titles; untagged and old-host results' },
@@ -21,6 +23,52 @@ export default {
     'context-menu': { about: 'Right-clicking a searched task opens SessionTaskMenu; companion chats stay excluded', viewport: { width: 420, height: 520 } },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('inline')) {
+      const surface = page.locator('[data-conversation-search-surface]');
+      const collapsed = surface.getByLabel(await ui.t('ccAgent.search.open'), { exact: true });
+      const expanded = surface.getByLabel(await ui.t('ccAgent.search.placeholder'), { exact: true });
+      const centerOf = async (locator) => {
+        const box = await locator.boundingBox();
+        return [box.x + box.width / 2, box.y + box.height / 2];
+      };
+      const above = await centerOf(page.locator('[data-row="above"]'));
+      const below = await centerOf(page.locator('[data-row="below"]'));
+      await collapsed.waitFor();
+      const label = await collapsed.boundingBox();
+      const row = [label.x + 12, label.y + label.height / 2];
+      await ui.capture('resting');
+      await page.mouse.move(...above);
+      await page.mouse.move(...row);
+      await expanded.waitFor();
+      await page.mouse.move(...below);
+      await page.mouse.move(below[0] + 4, below[1]);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await ui.capture('after-quick-pass');
+      if (ui.role === 'after') await collapsed.waitFor({ timeout: 2000 });
+      await page.mouse.move(row[0], row[1], { steps: 8 });
+      await expanded.waitFor();
+      await ui.capture('hovered');
+      if (ui.role !== 'after') return;
+      const layout = await expanded.evaluate((input) => {
+        const probe = document.createElement('span');
+        probe.textContent = input.placeholder;
+        probe.style.cssText = `position:absolute;white-space:pre;font:${getComputedStyle(input).font}`;
+        document.body.append(probe);
+        const text = probe.getBoundingClientRect().width;
+        probe.remove();
+        const line = input.parentElement;
+        const hint = line.querySelector('span[aria-hidden="true"]').getBoundingClientRect();
+        const box = line.getBoundingClientRect();
+        return {
+          needed: text + parseFloat(getComputedStyle(line).columnGap) + hint.width,
+          available: box.width,
+          hintShown: hint.top + hint.height / 2 < box.bottom,
+        };
+      });
+      assert.equal(layout.hintShown, layout.needed <= layout.available,
+        `the shortcut hint shows only beside a whole placeholder: ${JSON.stringify(layout)}`);
+      return;
+    }
     if (ui.case === 'emoji-titles') {
       const rows = page.locator('[data-session-id]');
       assert.equal(await rows.count(), 2);

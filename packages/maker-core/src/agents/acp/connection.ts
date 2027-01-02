@@ -58,7 +58,7 @@ export class AcpHandlerError extends Error {
 export interface AcpConnectionOptions {
   logger?: Logger;
   onNotification(method: string, params: AcpRecord): void;
-  onRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown>;
+  onRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown>;
   requestTimeoutMs?: number;
 }
 
@@ -224,9 +224,12 @@ export class AcpConnection {
 
   private async answer(id: string | number, method: string, params: AcpRecord): Promise<void> {
     const controller = new AbortController();
+    let replySettled: (() => void) | undefined;
     this.incoming.add(controller);
     try {
-      const result = await this.options.onRequest(method, params, controller.signal);
+      const result = await this.options.onRequest(method, params, controller.signal, (callback) => {
+        replySettled = callback;
+      });
       if (!this.closedInfo) this.send({ jsonrpc: '2.0', id, result: result ?? null });
     } catch (error) {
       if (this.closedInfo) return;
@@ -240,6 +243,7 @@ export class AcpConnection {
       } catch { }
     } finally {
       this.incoming.delete(controller);
+      replySettled?.();
     }
   }
 

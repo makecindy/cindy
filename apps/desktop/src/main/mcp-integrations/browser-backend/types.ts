@@ -16,6 +16,7 @@ export interface BrowserBackend {
   call(request: BrowserControlRequest, options?: BrowserBackendCallOptions): Promise<BrowserControlResult>;
   activate?(): void;
   probeControl?(options?: { ensureHost?: boolean }): Promise<void>;
+  clearSessionMarks?(sessionId: string): Promise<void> | void;
   dispose(): Promise<void>;
 }
 

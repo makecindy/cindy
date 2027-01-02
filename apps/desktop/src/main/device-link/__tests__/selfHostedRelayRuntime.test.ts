@@ -93,13 +93,12 @@ vi.mock('node:fs', () => ({ default: {
     h.files.set(to, h.files.get(from)!);
     h.files.delete(from);
   },
-  watch: (directory: string, listener: (event: string, name: string | null) => void) => {
-    const entry = { directory, listener: AsyncLocalStorage.bind(listener) };
-    h.watchers.add(entry);
-    const watcher = { on: () => watcher, close: () => { h.watchers.delete(entry); } };
-    return watcher;
-  },
-} }));
+}, watch: (directory: string, _options: object, listener: (event: string, name: string | null) => void) => {
+  const entry = { directory, listener: AsyncLocalStorage.bind(listener) };
+  h.watchers.add(entry);
+  const watcher = { on: () => watcher, close: () => { h.watchers.delete(entry); } };
+  return watcher;
+}, }));
 vi.mock('../ownership.js', () => ({
   createSqliteExclusiveFileLock: () => {
     let mine = false;
@@ -725,6 +724,130 @@ it('resumes an incomplete persisted deployment with the same relay identity', as
   expect(deploymentOf()?.complete).toBe(true);
 });
 
+it('keeps an existing completed deployment usable when in-place redeploy fails before configure', async () => {
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.2.0' });
+  await command(deployCommand);
+  await vi.runAllTimersAsync();
+  const existing = structuredClone(deploymentOf()!);
+  expect(existing.complete).toBe(true);
+
+  h.deploy.mockImplementationOnce(async (params: DeployParams & { onStep?: (step: string) => void }) => {
+    params.onStep?.('check');
+    params.onServerChange?.();
+    params.onStep?.('runtime');
+    throw new Error('runtime download failed');
+  });
+  await command({ ...deployCommand, name: 'Updated relay' });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({
+    relayId: existing.relayId,
+    name: existing.name,
+    relayVersion: '0.2.0',
+    complete: true,
+  });
+  expect(deploymentOf()?.updateIncomplete).toBeUndefined();
+  expect(getState().deployments[0]).toMatchObject({
+    relayId: existing.relayId,
+    relayVersion: '0.2.0',
+  });
+  expect(getState().deployments[0]?.updateIncomplete).toBeUndefined();
+  expect(getState().deployJob).toMatchObject({
+    action: 'deploy',
+    status: 'failed',
+    step: 'runtime',
+    relayId: existing.relayId,
+    serverChanged: true,
+  });
+
+  const switched = await command({ type: 'use-deployment', relayId: existing.relayId });
+  expect(switched.error).toBeUndefined();
+  expect(h.config.get('account-a')?.active?.relayId).toBe(existing.relayId);
+});
+
+it('marks updateIncomplete without breaking the existing deployment when in-place redeploy fails after configure', async () => {
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.2.0' });
+  await command(deployCommand);
+  await vi.runAllTimersAsync();
+  const existing = structuredClone(deploymentOf()!);
+
+  h.deploy.mockImplementationOnce(async (params: DeployParams & { onStep?: (step: string) => void }) => {
+    params.onStep?.('check');
+    params.onServerChange?.();
+    params.onStep?.('runtime');
+    params.onStep?.('upload');
+    params.onStep?.('configure');
+    params.onStep?.('certificate');
+    throw new Error('certificate timed out');
+  });
+  await command({ ...deployCommand, address: '203.0.113.11', name: 'Updated relay' });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({
+    relayId: existing.relayId,
+    address: existing.address,
+    name: existing.name,
+    relayVersion: '0.2.0',
+    complete: true,
+    updateIncomplete: true,
+  });
+  expect(getState().deployments[0]).toMatchObject({
+    relayId: existing.relayId,
+    relayVersion: '0.2.0',
+    updateIncomplete: true,
+  });
+
+  await command({ type: 'dismiss-deploy-job' });
+  expect(getState().deployJob).toBeNull();
+  expect(getState().deployments[0]).toMatchObject({
+    relayId: existing.relayId,
+    relayVersion: '0.2.0',
+    updateIncomplete: true,
+  });
+
+  const switched = await command({ type: 'use-deployment', relayId: existing.relayId });
+  expect(switched.error).toBeUndefined();
+
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.3.0' });
+  await command({ ...deployCommand, address: '203.0.113.11', name: 'Updated relay' });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({
+    relayId: existing.relayId,
+    address: '203.0.113.11',
+    name: 'Updated relay',
+    relayVersion: '0.3.0',
+    complete: true,
+  });
+  expect(deploymentOf()?.updateIncomplete).toBeUndefined();
+  expect(getState().deployments[0]?.updateIncomplete).toBeUndefined();
+});
+
+it('marks updateIncomplete when upgrade fails after configure and clears it after retry succeeds', async () => {
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.2.0' });
+  await command(deployCommand);
+  await vi.runAllTimersAsync();
+  const relayId = deploymentOf()!.relayId;
+
+  h.deploy.mockImplementationOnce(async (params: DeployParams & { onStep?: (step: string) => void }) => {
+    params.onServerChange?.();
+    params.onStep?.('configure');
+    throw new Error('restart failed');
+  });
+  await command({ type: 'upgrade-deployment', relayId });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({ relayId, relayVersion: '0.2.0', complete: true, updateIncomplete: true });
+  expect(getState().deployments[0]).toMatchObject({ relayId, relayVersion: '0.2.0', updateIncomplete: true });
+
+  h.deploy.mockResolvedValueOnce({ relayVersion: RELAY_VERSION });
+  await command({ type: 'upgrade-deployment', relayId });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({ relayId, relayVersion: RELAY_VERSION, complete: true });
+  expect(deploymentOf()?.updateIncomplete).toBeUndefined();
+});
+
 it.each(['resolve', 'reject'] as const)('ignores an old deployment that later %s after a new account starts its own', async (outcome) => {
   const old = deferred<{ relayVersion: string }>();
   const next = deferred<{ relayVersion: string }>();
@@ -1296,6 +1419,13 @@ it('exposes agentNetIdentityRefused and reason in getState() and reacts to refus
   expect(getState().agentNetIdentityRefusedReason).toBe('refused');
 
   h.identityRefused = false;
+  h.identityRefusalReason = 'UNTRUSTED_ENROLLMENT';
+  h.identityRefusedListener?.();
+  expect(getState()).toMatchObject({
+    agentNetIdentityRefused: true,
+    agentNetIdentityRefusedReason: 'enrollment-untrusted',
+  });
+
   h.identityRefusalReason = null;
   h.identityRefusedListener?.();
   expect(getState().agentNetIdentityRefused).toBeUndefined();
@@ -2809,4 +2939,37 @@ it('starts the original account relay again after an account switch during hando
   expect(handoverPhase('account-a')).toBe('none');
   expect(getState().host.running).toBe(true);
   expect(h.relayLock.held).toBe(true);
+});
+
+it('marks state unsupported and refuses self-hosted relay mutations in host client mode while keeping agent-net toggles working', async () => {
+  await disposeRelay();
+  h.startServer.mockClear();
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'residual-relay' };
+  disposeRelay = registerSelfHostedRelayIpc({ hostClientMode: true });
+  await Promise.resolve();
+  expect(h.startServer).not.toHaveBeenCalled();
+
+  const routeCommand = vi.fn(async (_raw: unknown, _event: unknown, local: () => Promise<SelfHostedRelayCommandResult>) => local());
+  const detachRoute = setSelfHostedRelayHostRoute({
+    command: routeCommand,
+    view: () => null,
+    reclaim: async () => undefined,
+  });
+  try {
+    const stateResult = await command({ type: 'state' });
+    expect(stateResult.state.unsupported).toBe(true);
+    expect(routeCommand).toHaveBeenCalledOnce();
+    routeCommand.mockClear();
+
+    await expect(command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null })).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    await expect(command({ type: 'join', link: 'https://relay.example.com' })).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    expect(routeCommand).not.toHaveBeenCalled();
+
+    const agentNetResult = await command({ type: 'set-agent-net', enabled: true });
+    expect(agentNetResult.state.unsupported).toBe(true);
+    expect(h.agentNetEnabled).toBe(true);
+    expect(h.startServer).not.toHaveBeenCalled();
+  } finally {
+    detachRoute();
+  }
 });

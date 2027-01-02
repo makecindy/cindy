@@ -236,9 +236,10 @@ async function recentMessagesWithClearedAt(
   snapshotUpperRowid: number | null,
   latestTurnIsInFlight: boolean,
   preferHookUserText: boolean,
+  client: DbClient = getDbClient(),
 ): Promise<RecentMessage[]> {
   if (limit <= 0 || snapshotUpperRowid == null) return [];
-  const db = getDbClient().drizzle;
+  const db = client.drizzle;
   const conds = [
     eq(messages.sessionId, sessionId),
     sql`${messages.role} IN ('user', 'assistant')`,
@@ -327,21 +328,37 @@ async function recentMessagesWithClearedAt(
   return selected;
 }
 
-async function firstUserMessageWithClearedAt(
+export async function recentConversationMessages(
+  sessionId: string,
+  limit: number,
+  client: DbClient = getDbClient(),
+): Promise<RecentMessage[]> {
+  const [clearedAt, snapshot] = await Promise.all([
+    sessionClearedAt(sessionId, client),
+    client.drizzle.select({ rowid: sql<number | null>`max(${messageRowid})` })
+      .from(messages)
+      .where(eq(messages.sessionId, sessionId))
+      .get(),
+  ]);
+  return recentMessagesWithClearedAt(sessionId, limit, clearedAt, snapshot?.rowid ?? null, false, true, client);
+}
+
+export async function firstUserMessageWithClearedAt(
   sessionId: string,
   clearedAt: number | null,
-  snapshotUpperRowid: number | null,
+  snapshotUpperRowid: number | null | undefined,
   preferHookUserText: boolean,
+  client: DbClient = getDbClient(),
 ): Promise<OpeningMessage> {
-  if (snapshotUpperRowid == null) return { text: '', createdAt: null, rowid: null };
-  const db = getDbClient().drizzle;
+  if (snapshotUpperRowid === null) return { text: '', createdAt: null, rowid: null };
+  const db = client.drizzle;
   const conds = [
     eq(messages.sessionId, sessionId),
     eq(messages.role, 'user'),
     sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
-    lte(messageRowid, snapshotUpperRowid),
   ];
+  if (snapshotUpperRowid !== undefined) conds.push(lte(messageRowid, snapshotUpperRowid));
   if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
   const rows = await db
     .select({

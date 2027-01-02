@@ -5,6 +5,7 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('maker-ipc:bot-project-gitignore');
 
+export const TEAMMATE_MEMORY_MOVE_RECEIPT_FILE = 'project-memory-move.json';
 export const TEAMMATE_GITIGNORE_RECEIPT_FILE = 'project-gitignore.json';
 
 export async function isTeammateProjectIgnoreReady(workspace: string): Promise<boolean> {

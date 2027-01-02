@@ -38,6 +38,8 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       supportsDissolve: 'required',
       supportsListRemoval: 'required',
       supportsMemberAvatar: 'required',
+      supportsGroupAvatar: 'optional',
+      avatarUrl: 'optional',
       supportsMessageReaders: 'optional',
       supportsNotificationSettings: 'required',
       notificationMode: 'optional',

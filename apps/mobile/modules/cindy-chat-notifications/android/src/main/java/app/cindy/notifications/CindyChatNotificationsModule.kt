@@ -53,6 +53,7 @@ class CindyChatNotificationsModule : Module() {
       ChatConnectionService.refreshRequested = { force -> sendEvent("refreshRequested", mapOf("force" to force)) }
       ChatConnectionService.onRefreshListenerAttached()
     }
+    OnActivityEntersForeground { ChatConnectionService.onAppForegrounded() }
     OnDestroy { ChatConnectionService.refreshRequested = null }
     AsyncFunction("setIdentity") { actor: String ->
       val context = appContext.reactContext ?: return@AsyncFunction
@@ -97,7 +98,7 @@ class CindyChatNotificationsModule : Module() {
       startConnectionService(context)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("stop") {
-      appContext.reactContext?.let { ChatConnectionService.clear(); it.stopService(Intent(it, ChatConnectionService::class.java)) }
+      ChatConnectionService.stop()
     }.runOnQueue(Queues.MAIN)
   }
 }

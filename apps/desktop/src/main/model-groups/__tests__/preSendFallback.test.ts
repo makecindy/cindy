@@ -7,7 +7,7 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
-import { runModelGroupBeforeSend } from '../applyTurnRouting.js';
+import { recoverScheduledGroupBeforeSend, runModelGroupBeforeSend } from '../applyTurnRouting.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
 import { resetRouteSourceCooldownsForTests, routeSourceCooldownUntil } from '../sourceCooldown.js';
 import { readModelGroupCustomProviderDeletions, recordModelGroupCustomProviderDeletion } from '../sourceStatus.js';
@@ -75,6 +75,52 @@ describe('smart routing pre-send fallback', () => {
     bindingsState.config = null;
   });
 
+  it.each(['eligible', 'disabled', 'pinned', 'detached', 'unbound', 'stale', 'exhausted'] as const)(
+    'rechecks the session route after a scheduled bootstrap reports an offline device (%s)', async scenario => {
+      const current = { agentKind: 'cc', model: 'model-a', providerId: 'provider-a', agentDeviceId: 'device-a' } as const;
+      const alternative = { ...current, agentDeviceId: 'device-c' };
+      const route: ModelGroupRoute = {
+        id: 'group', name: 'Group', strategy: 'order',
+        ...(scenario === 'disabled' ? { autoSwitch: false as const } : {}),
+        candidates: [current, { ...current, model: 'model-b' }, { ...current, agentDeviceId: 'device-b' }, alternative],
+      };
+      const selection = { type: 'route' as const, id: route.id, ...(scenario === 'pinned' ? { deviceId: 'device-a' } : {}) };
+      bindingsState.binding = scenario === 'unbound' ? null : { selection, pickedKey: modelGroupCandidateKey(current), at: 1_000 };
+      bindingsState.detached = scenario === 'detached';
+      const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+      const recordCandidates = vi.fn();
+      const recovery = {
+        failedDeviceId: scenario === 'stale' ? 'old-device' : 'device-a',
+        unavailableDeviceIds: new Set(['device-a', 'device-b']),
+        recordCandidates, assertCurrent: vi.fn(),
+      };
+      const switched = await recoverScheduledGroupBeforeSend('session', recovery, undefined, options => runModelGroupBeforeSend({
+        readSession: async () => ({ source: 'user', ...current }),
+        evaluateTurnRouting: (id, target, turn) => evaluateModelGroupBeforeSend({
+          readBinding: () => bindingsState.binding,
+          config: () => ({ routes: [route] }),
+          candidateFacts: async () => route.candidates.map(c => ({
+            available: scenario !== 'exhausted' || c !== alternative, acceptsImage: true,
+            modelName: c.model, sourceName: 'Source', windows: [],
+          })),
+          now: () => 2_000,
+        }, id, target, turn),
+        applySameEngineRoute: vi.fn(async () => ({})),
+        performCrossSwitch,
+        commitRoutePick: vi.fn(),
+      }, 'session', options));
+      expect(switched).toBe(scenario === 'eligible');
+      if (scenario === 'eligible') {
+        expect(performCrossSwitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          agentDeviceId: 'device-c', skipBootstrap: true,
+        }));
+        expect(recordCandidates).toHaveBeenCalledWith('group', expect.arrayContaining(['device-offline']));
+      } else {
+        expect(performCrossSwitch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('does not send an automatic retry back to a failed Pi source after an ACP fallback', async () => {
     const id = 'smart-route-cross-engine-retry';
     const pi = { agentKind: 'pi', providerId: '92api', model: 'gpt-6.3-astra' } as const;
@@ -93,9 +139,9 @@ describe('smart routing pre-send fallback', () => {
     });
     expect(getSessionRuntimeControlSnapshot(id).visitedRoutes).toContain(modelGroupCandidateKey(pi));
 
-    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const performCrossSwitch = vi.fn(async (_params: object) => ({ switched: true }));
     const ports: Parameters<typeof runModelGroupBeforeSend>[0] = {
-      readSession: async () => ({ ...agy, source: 'bot' }),
+      readSession: async () => ({ ...agy, source: 'bot', fastMode: true }),
       evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
         readBinding: () => bindingsState.binding,
         config: () => config,
@@ -115,7 +161,36 @@ describe('smart routing pre-send fallback', () => {
 
     startSessionRuntimeFallbackTurn(id);
     await expect(runModelGroupBeforeSend(ports, id)).resolves.toMatchObject({ switched: true });
-    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model }));
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model, fastMode: false }));
+  });
+
+  it('keeps the speed as a preference when a group moves to another account of the same engine', async () => {
+    const id = 'group-engine-accounts';
+    const first = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-hydrogen' } as const;
+    const second = { ...first, providerId: 'acp-plugin:agy:agy~abcd1234' } as const;
+    const route: ModelGroupRoute = { id: 'accounts', name: 'Accounts', strategy: 'order', candidates: [first, second] };
+    const config: ModelGroupsConfig = { routes: [route] };
+    bindingsState.binding = { selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(first), at: 1_000 };
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    startSessionRuntimeFallbackTurn(id);
+    await expect(runModelGroupBeforeSend({
+      readSession: async () => ({ ...first, source: 'desktop', fastMode: true }),
+      evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
+        readBinding: () => bindingsState.binding,
+        config: () => config,
+        candidateFacts: async () => [
+          { available: true, modelName: first.model, sourceName: 'A', windows: [{ usedPercent: 100, resetAtMs: 50_000, windowMs: 30_000 }] },
+          { available: true, modelName: second.model, sourceName: 'B', windows: [] },
+        ],
+        now: () => 2_000,
+      }, sessionId, current, turn),
+      commitRoutePick: vi.fn(),
+      applySameEngineRoute: vi.fn(async () => ({})),
+      performCrossSwitch,
+    }, id)).resolves.toMatchObject({ switched: true });
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: second.providerId, fastMode: true, fastModeCarried: true,
+    }));
   });
 
   it('skips excludedCandidateKeys in evaluateModelGroupBeforeSend and retries next candidate when first switch fails', async () => {
@@ -203,6 +278,84 @@ describe('smart routing pre-send fallback', () => {
     expect(performCrossSwitch).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'share:flaky-b' }));
     expect(performCrossSwitch).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentDeviceId: 'share:healthy-c' }));
     expect(evalCalls).toEqual([[], [modelGroupCandidateKey(flakyB)]]);
+  });
+
+  it('does not poison healthy candidates when pre-send switch hits SESSION_RUNNING', async () => {
+    const deadA: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:dead-a',
+    };
+    const healthyB: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic-sub-b',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:healthy-b',
+    };
+    const healthyC: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic-sub-c',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:healthy-c',
+    };
+    const route: ModelGroupRoute = {
+      id: 'src:opus-merged',
+      name: 'Opus 5.6',
+      strategy: 'order',
+      candidates: [deadA, healthyB, healthyC],
+    };
+    const config: ModelGroupsConfig = { routes: [route] };
+    bindingsState.binding = {
+      selection: { type: 'route', id: route.id },
+      pickedKey: modelGroupCandidateKey(deadA),
+      at: 1_000,
+    };
+    const facts: ModelGroupCandidateFacts[] = [
+      { available: false, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Dead A', windows: [] },
+      { available: true, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Healthy B', windows: [] },
+      { available: true, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Healthy C', windows: [] },
+    ];
+    const onSwitchCandidateFailed = vi.fn();
+    const performCrossSwitch = vi.fn(async () => {
+      throw Object.assign(new Error('[SESSION_RUNNING] Session has an active turn'), { code: 'SESSION_RUNNING' });
+    });
+
+    const result = await runModelGroupBeforeSend(
+      {
+        commitRoutePick: () => {},
+        onSwitchCandidateFailed,
+        readSession: async () => ({
+          source: 'desktop',
+          agentKind: 'cc',
+          providerId: deadA.providerId,
+          model: deadA.model,
+          agentDeviceId: deadA.agentDeviceId ?? null,
+          effort: 'high',
+          fastMode: false,
+        }),
+        evaluateTurnRouting: async (sid, current, turn) =>
+          evaluateModelGroupBeforeSend(
+            {
+              readBinding: () => bindingsState.binding,
+              config: () => config,
+              candidateFacts: async () => facts,
+              now: () => 2_000,
+            },
+            sid,
+            current,
+            turn,
+          ),
+        applySameEngineRoute: vi.fn(async () => ({})),
+        performCrossSwitch,
+      },
+      'sess-busy-race',
+      { bootstrapAfterSwitch: false },
+    );
+
+    expect(result.switched).toBe(false);
+    expect(performCrossSwitch).toHaveBeenCalledOnce();
+    expect(onSwitchCandidateFailed).not.toHaveBeenCalled();
   });
 
   it.each([{ deferred: true }, { superseded: true }])(

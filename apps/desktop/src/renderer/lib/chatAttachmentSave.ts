@@ -1,8 +1,11 @@
 import { i18n } from '@/i18n';
+import { extractIpcError } from '@/utils/ipcError';
 import {
   attachmentExtension,
   isDangerousAttachmentName,
 } from '../../shared/attachmentSafety';
+import type { FileTransferObserver } from './fileTransferProgress';
+import { toLocalFileUrl } from './localPathResolver';
 import { toast } from './toast';
 import { fetchChatFileWithToasts } from './remoteFileOpen';
 import { isRemoteFileOrigin, type SessionFileOrigin } from './sessionFileOrigin';
@@ -25,8 +28,10 @@ export interface ChatAttachmentSaveDeps {
     origin: Exclude<SessionFileOrigin, { kind: 'local' }>,
     workingDir: string,
     sourcePath: string,
+    observer?: FileTransferObserver,
   ): Promise<string | null>;
   saveAs(params: { sourcePath: string; suggestedName: string }): Promise<SaveResult>;
+  saveLocalFile(params: { url: string; exactPath?: boolean }): ReturnType<typeof window.electronAPI.saveMediaAs>;
   success(message: string): void;
   warning(message: string): void;
   error(message: string): void;
@@ -68,6 +73,7 @@ function defaultDeps(): ChatAttachmentSaveDeps {
     cleanupStaged: (filePaths) => window.electronAPI.cleanupStagedChatAttachments(filePaths),
     fetchRemoteFile: fetchChatFileWithToasts,
     saveAs: (params) => window.electronAPI.saveChatAttachmentAs(params),
+    saveLocalFile: (params) => window.electronAPI.saveMediaAs(params),
     success: (message) => {
       toast.success(message);
     },
@@ -84,11 +90,37 @@ export async function saveChatAttachmentWithToasts(
   ctx: { origin: SessionFileOrigin; workingDir: string },
   file: ChatAttachmentFile,
   deps: ChatAttachmentSaveDeps = defaultDeps(),
+  observer?: FileTransferObserver,
 ): Promise<'saved' | 'canceled' | 'failed'> {
   let sourcePath = isRemoteFileOrigin(ctx.origin)
-    ? await deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path)
+    ? await (observer
+      ? deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path, observer)
+      : deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path))
     : file.path;
   if (!sourcePath) return 'failed';
+
+  if (
+    !isRemoteFileOrigin(ctx.origin) &&
+    !isSafetyDowngradedAttachment({ name: file.name, path: sourcePath })
+  ) {
+    try {
+      const saved = await deps.saveLocalFile({ url: toLocalFileUrl(sourcePath), exactPath: true });
+      if (saved.canceled) return 'canceled';
+      deps.success(i18n.t('chat.userMessage.attachmentSaved', { name: file.name }));
+      return 'saved';
+    } catch (err) {
+      const code = extractIpcError(err)?.code;
+      if (code === 'NOT_FOUND') {
+        deps.error(i18n.t('chat.userMessage.attachmentSourceMissing'));
+      } else if (code === 'PERMISSION_DENIED' || code === 'INVALID_PARAMS') {
+        deps.error(i18n.t('chat.userMessage.attachmentSaveForbidden'));
+      } else {
+        deps.error(i18n.t('chat.userMessage.attachmentSaveFailed'));
+      }
+      return 'failed';
+    }
+  }
+
   let stagedForSave: string | null = null;
 
   if (

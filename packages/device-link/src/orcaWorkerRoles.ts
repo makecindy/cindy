@@ -57,6 +57,7 @@ export interface OrcaWorkerRolePluginEngine {
   providerId: string;
   model: string;
   effort?: string;
+  fast?: true | "ultrafast";
   agentDeviceId: string | null;
   modelGroup?: string;
   routeTaskEffort?: string | null;
@@ -175,6 +176,7 @@ function parsePluginEngine(value: unknown): OrcaWorkerRolePluginEngine {
     model: id(raw.model),
     agentDeviceId: raw.agentDeviceId === null ? null : id(raw.agentDeviceId),
     ...(effort ? { effort } : {}),
+    ...(raw.fast === true || raw.fast === "ultrafast" ? { fast: raw.fast } : {}),
     ...(raw.modelGroup === undefined || raw.modelGroup === null ? {} : { modelGroup: id(raw.modelGroup) }),
     ...routeTaskEffortFields(raw),
   };

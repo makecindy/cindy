@@ -200,4 +200,16 @@ describe('IM message persistence content', () => {
       ],
     });
   });
+
+  it('wraps only JSON-valid plain-text messages and keeps ordinary multiline text raw', () => {
+    expect(buildPersistedUserContent('first line\nregressionneedle', [])).toBe(
+      'first line\nregressionneedle',
+    );
+    expect(buildPersistedUserContent('{"text":"你好","id":7}', [])).toEqual({
+      text: '{"text":"你好","id":7}',
+    });
+    expect(buildPersistedUserContent('1234567890123456789', [])).toEqual({
+      text: '1234567890123456789',
+    });
+  });
 });

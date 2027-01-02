@@ -6,6 +6,7 @@ import {
 } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
@@ -101,6 +102,7 @@ export function resolveMobileLiveActivityFilterScope(
       hideAutomations: rawFilters.hideAutomations === true,
       hideIm: rawFilters.hideIm === true,
       hideTaskCreated: rawFilters.hideTaskCreated === true,
+      hideGroupChat: rawFilters.hideGroupChat === true,
       teammateFilter: rawFilters.teammateFilter,
     },
   };
@@ -117,6 +119,7 @@ function toHomeContentFilters(filters: HomeFilterSelection): HomeContentFilters 
     hideAutomations: filters.hideAutomations,
     hideIm: filters.hideIm,
     hideTaskCreated: filters.hideTaskCreated,
+    hideGroupChat: filters.hideGroupChat,
     projects: filters.projectFilter,
     teammates: filters.teammateFilter,
     plugins: filters.pluginFilter,
@@ -130,7 +133,10 @@ export function createMobileLiveActivityScopeMatcher(
   options?: Pick<
     ProjectAgentActivityOptions,
     'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata' | 'pendingInteractionCount'
-  > & { readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null },
+  > & {
+    readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null;
+    scheduleIndex?: HomeTaskFilterMetadata['scheduleIndex'];
+  },
 ) {
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
@@ -158,6 +164,7 @@ export function createMobileLiveActivityScopeMatcher(
     return matchesContent({
       session,
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
+      scheduleInfo: options?.scheduleIndex?.get(session.id) ?? null,
       liveActivity: options?.readActivity?.(session) ?? null,
       pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
     }, () => options?.homeMetadata?.teammateKey?.(session) ?? taskCreatorTeammateKey(session, cloudIds, cindyIds),
@@ -238,8 +245,7 @@ export function projectTaskBadgeCounts(
   let unreadCount = 0;
   let runningCount = 0;
   for (const candidate of candidates) {
-    if (candidate.status === 'completed' && candidate.session.orcaRemoteLead != null
-        && !options?.visibleWorkerIds?.has(candidate.session.id)) continue;
+    if (!isTaskListSession(candidate.session) && !options?.visibleWorkerIds?.has(candidate.session.id)) continue;
     if (candidate.status === 'attention') waitingCount += 1;
     else if (candidate.status === 'error' || candidate.status === 'completed') unreadCount += 1;
     else if (candidate.status === 'running') runningCount += 1;

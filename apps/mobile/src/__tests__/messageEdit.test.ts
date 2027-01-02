@@ -61,7 +61,7 @@ describe('commitMessageEditRewind', () => {
     expect(invoke.mock.calls).toEqual([
       rewind,
       ['device', 'maker:input:stop', ['s1', {
-        keepQueue: true, pauseQueue: true, expectedClearBoundaryMs: 100, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/),
+        keepQueue: true, pauseQueue: true, stopTrigger: 'edit-message', expectedClearBoundaryMs: 100, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/),
       }]],
       ...(visible ? [] : [rewind]),
     ]);

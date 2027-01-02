@@ -25,6 +25,7 @@ export interface DbMaintenanceSources {
   getMaker(): Pick<Maker, 'listActiveSessions'> | null;
   queueBusy(sessionId: string): boolean;
   captureHome(raw: unknown, request: HostIpcHandlerContext): DbMaintenanceHomeCapture;
+  canScheduleWorkspaceMaintenance?(): boolean;
   recycleCredentials?(): RecycleCredentials | null;
   recycleMaintenance?(): RecycleMaintenanceView | null;
   publishWorktreeChanged?(): void;
@@ -38,6 +39,7 @@ export interface DbMaintenanceSourceDeps {
   inputQueue(): ReturnType<typeof createInputQueue>;
   background(sessionId: string): boolean;
   companionAssembly(): ReturnType<typeof createHostCompanionAssembly> | null | undefined;
+  canScheduleWorkspaceMaintenance?: () => boolean;
   credentials?: RecycleCredentials | null;
   recycleMaintenance?: () => RecycleMaintenanceView | null;
   publishWorktreeChanged?: () => void;
@@ -61,6 +63,9 @@ export function createDbMaintenanceSources(deps: DbMaintenanceSourceDeps): DbMai
     queueBusy: id =>
       Boolean(queue.isTurnRunning(id) || queue.isTurnRecovering(id) || queue.hasPendingQueuedWork(id) ||
       deps.background(id) || originalMaker?.getSession(id)?.isTurnRunning()),
+    ...(deps.canScheduleWorkspaceMaintenance
+      ? { canScheduleWorkspaceMaintenance: deps.canScheduleWorkspaceMaintenance }
+      : {}),
     ...(deps.credentials ? { recycleCredentials: () => (activeDb() ? deps.credentials ?? null : null) } : {}),
     ...(deps.recycleMaintenance ? { recycleMaintenance: () => (activeDb() ? deps.recycleMaintenance!() : null) } : {}),
     ...(deps.publishWorktreeChanged ? { publishWorktreeChanged: () => { if (activeDb()) deps.publishWorktreeChanged!(); } } : {}),

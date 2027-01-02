@@ -1030,7 +1030,7 @@ describe('push notification realm routing', () => {
         scope: 'network',
         args: ['push registration', { stage: 'failed', code: 'AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018' }],
       }));
-      expect(shouldDeferAutomaticPushRegistration()).toBe(false);
+      await expect(shouldDeferAutomaticPushRegistration()).resolves.toBe(false);
     } finally {
       setMobileDebugSink(undefined);
       installMobileAgentNetPush({

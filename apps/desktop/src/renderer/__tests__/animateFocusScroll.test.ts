@@ -4,7 +4,14 @@ import { animateFocusScroll } from '../components/chat/animateFocusScroll';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-function fixture({ start = 22962, absolute = 14370, reduced = false, clockStart = 0 } = {}) {
+function fixture({
+  start = 22962,
+  absolute = 14370,
+  reduced = false,
+  clockStart = 0,
+  scrollPaddingTop = '',
+  scrollPaddingBottom = '',
+} = {}) {
   let now = clockStart;
   let nextFrame = 0;
   let exists = true;
@@ -18,6 +25,8 @@ function fixture({ start = 22962, absolute = 14370, reduced = false, clockStart 
   const root = document.createElement('div');
   const target = document.createElement('div');
   root.scrollTop = start;
+  if (scrollPaddingTop) root.style.scrollPaddingTop = scrollPaddingTop;
+  if (scrollPaddingBottom) root.style.scrollPaddingBottom = scrollPaddingBottom;
   Object.defineProperty(root, 'clientHeight', { value: 1000 });
   root.getBoundingClientRect = () => ({ top: 0 } as DOMRect);
   root.scrollTo = ((options: ScrollToOptions) => {
@@ -111,4 +120,22 @@ it('finishes a target at the scroll boundary without oscillation', () => {
   f.frame(900);
   expect(f.root.scrollTop).toBe(0);
   expect(f.onFinish).toHaveBeenCalledOnce();
+});
+
+it('centers the focused target above scrollPaddingBottom and clamps oversized padding safely', () => {
+  const f = fixture({ start: 10000, absolute: 14370, reduced: true, scrollPaddingBottom: '400px' });
+  expect(f.frame(17)).toBeCloseTo(175);
+  expect(f.onFinish).toHaveBeenCalledOnce();
+
+  const cramped = fixture({
+    start: 10000,
+    absolute: 14370,
+    reduced: true,
+    scrollPaddingTop: '120px',
+    scrollPaddingBottom: '2000px',
+  });
+  const top = cramped.frame(17);
+  expect(Number.isFinite(top)).toBe(true);
+  expect(top).toBeCloseTo(15);
+  expect(cramped.onFinish).toHaveBeenCalledOnce();
 });

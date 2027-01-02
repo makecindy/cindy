@@ -171,6 +171,21 @@ it.each([null, { deviceId: 'desktop', sessionId: 'task' }])(
   },
 );
 
+it('notes an omitted table column while keeping the other columns and sending available', async () => {
+  const send = vi.fn(async () => true);
+  const answer = [
+    { id: 'costs', kind: 'table', props: { columns: [{ key: '金额(元)' }, { key: 'No.' }], rows: [{ '金额(元)': 12, 'No.': 1 }] } },
+    { id: 'submit', kind: 'button', props: { label: 'Continue', send: 'Continue with these costs' } },
+  ].map((node, index) => JSON.stringify({ version: 1, seq: index + 1, op: 'create', ...node })).join('\n');
+  await act(async () => root.render(createElement(SessionQuickSendProvider, { value: send },
+    createElement(RichAnswer, { source: answer, stateKey: 'omitted-column', complete: true, renderMarkdown: text => text }))));
+  expect(container.textContent).toContain('金额(元)12');
+  expect(container.textContent).not.toContain('No.');
+  expect(container.textContent).toContain('message.richAnswer.incomplete');
+  await act(async () => container.querySelector('button')!.click());
+  expect(send).toHaveBeenCalledWith('Continue with these costs');
+});
+
 it('replaces the incomplete notice with the late full answer without remounting', async () => {
   const full = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'answer', kind: 'markdown', props: { text: 'Complete findings' } });
   const renderSnapshot = async (snapshot: string) => {

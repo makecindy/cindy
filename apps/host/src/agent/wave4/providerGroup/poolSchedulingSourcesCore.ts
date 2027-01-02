@@ -5,6 +5,7 @@ import { mergePoolCooling, poolAccountModelAvailable, poolCoolingFor, poolProfil
 import { parseSubscriptionPoolScheduling, type SubscriptionAccountConfig, type SubscriptionPoolConfig,
   type SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostBoundReserveReader, type HostBoundReservePorts, type HostReadBoundSubscriptionBelowReserve } from './boundReserveCore.js';
+import type { SubscriptionAccountFactsOptions } from './subscriptionAccountFactsCore.js';
 
 type ReadScheduling = ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'];
 type ReadAvailability = ProviderGroupRuntimePorts['readSubscriptionPoolModelAvailability'];
@@ -34,7 +35,7 @@ export interface HostPoolSchedulingPorts extends HostBoundReservePorts {
   readPool(provider: SubscriptionProvider): SubscriptionPoolConfig | null;
   accountsOf(provider: SubscriptionProvider, accounts: readonly SubscriptionAccountConfig[], providerId: string): SubscriptionAccountConfig[];
   ownerOf(provider: SubscriptionProvider, accountId: string): string;
-  facts(provider: SubscriptionProvider, accountId: string, check: Check): Promise<HostPoolAccountFacts | null>;
+  facts(provider: SubscriptionProvider, accountId: string, check: Check, options?: SubscriptionAccountFactsOptions): Promise<HostPoolAccountFacts | null>;
   cooling(provider: SubscriptionProvider, accountId: string): readonly (ProviderGroupCooling | undefined)[];
   defaultBound(provider: SubscriptionProvider, pool: SubscriptionPoolConfig): boolean;
   legacyProviderId(accountId: string): string | undefined;

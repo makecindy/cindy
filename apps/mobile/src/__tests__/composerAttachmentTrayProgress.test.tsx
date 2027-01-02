@@ -94,6 +94,36 @@ const statusOf = (index = 0) =>
     ?.querySelector('[data-testid="t.attachmentPendingStatus"]') ?? null;
 
 describe("composer attachment tray upload feedback", () => {
+  it("shows file verification progress without claiming uploaded bytes", () => {
+    render([video({ hashPercent: 50 })]);
+    expect(statusOf()?.textContent).toBe("准备中 · 已校验 50%");
+  });
+
+  it("keeps the stage and offers cancellation only when available during a stall", () => {
+    const cancel = vi.fn();
+    const file = video({ stalled: true, progress: { loaded: VIDEO_BYTES / 2, total: VIDEO_BYTES } });
+    const draw = (disabled: boolean) => act(() => root.render(
+      <ComposerAttachmentTray
+        attachments={[]} previews={{}} testIDPrefix="t" pendingUploads={[file, video({ localId: "other" })]}
+        onPreview={() => {}} onPreviewPending={() => {}} onRemove={() => {}}
+        onRemovePending={cancel} removeDisabled={disabled}
+      />,
+    ));
+    draw(false);
+    expect(statusOf()?.textContent).toBe("上传中 50%");
+    expect(statusOf()?.parentElement?.textContent).toContain("进度暂未更新，可等待或点 × 取消");
+    expect(statusOf(1)?.parentElement?.textContent).not.toContain("进度暂未更新");
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="t.attachmentPendingRemoveButton"]')!;
+    button.click();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(file.localId);
+    draw(true);
+    expect(button.disabled).toBe(true);
+    expect(host.textContent).toContain("进度暂未更新");
+    expect(host.textContent).not.toContain("点 × 取消");
+    render([{ ...file, stalled: false }]);
+    expect(host.textContent).not.toContain("进度暂未更新");
+  });
+
   it("labels a file without byte counts as preparing and never invents a percentage", () => {
     render([video()]);
     expect(statusOf()?.textContent).toBe("准备中…");

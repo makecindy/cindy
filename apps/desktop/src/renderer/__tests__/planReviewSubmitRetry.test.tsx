@@ -188,6 +188,28 @@ describe('plan review submission recovery', () => {
     },
   );
 
+  it('retries the submitted edit instead of the old saved comment after reopening', async () => {
+    showPlan('plan-1');
+    addComment();
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: 'Keep this step together' },
+    });
+    resolveInteraction.mockResolvedValueOnce({ accepted: false });
+    fireEvent.click(sendButton());
+    await flush();
+    const first = resolveInteraction.mock.calls[0];
+    expect(first[1].reason).toContain('Keep this step together');
+    expect(first[1].reason).not.toContain(COMMENT);
+    cleanup();
+    render(<PlanPane />);
+    expect(screen.getByText('Keep this step together')).toBeTruthy();
+    expect(resolveInteraction).toHaveBeenCalledTimes(1);
+    fireEvent.click(sendButton());
+    await flush();
+    expect(resolveInteraction.mock.calls[1]).toEqual(first);
+  });
+
   it('keeps comments when approving or cancelling fails', async () => {
     showPlan('plan-1');
     addComment();

@@ -3,11 +3,11 @@ import { z } from 'zod';
 import {
   isMemoryType,
   isSafeMemoryMarkdownFilename,
+  MakerMemoryManager,
   MemoryError,
   parseFilename,
   resolveMemoryScopeKey,
   validateSlug,
-  type MakerMemoryManager,
   type MakerMemoryStore,
   type WriteOptions,
 } from '@cindy/maker-core';
@@ -33,6 +33,7 @@ export type WithStoreContext = {
   scopeKey: string;
   manager: MakerMemoryManager;
   scopes: { user: string | null; project: string | null };
+  projectOnly: boolean;
   open(scope: MemoryScopeName, opts?: { createIfMissing?: boolean }): Promise<MakerMemoryStore | null>;
 };
 
@@ -110,7 +111,7 @@ function validateMissingTarget(
   throw new MemoryError('not-found', `memory not found: ${filename}`);
 }
 
-function availableScopes(ctx: WithStoreContext, scope?: MemoryScopeName): readonly MemoryScopeName[] {
+export function availableScopes(ctx: WithStoreContext, scope?: MemoryScopeName): readonly MemoryScopeName[] {
   if (!scope) return SCOPE_NAMES.filter((name) => ctx.scopes[name]);
   if (!ctx.scopes[scope]) throw new MemoryError('invalid-scope', `scope "${scope}" is unavailable in this task`);
   return [scope];
@@ -118,6 +119,9 @@ function availableScopes(ctx: WithStoreContext, scope?: MemoryScopeName): readon
 
 export function scopeForNew(ctx: WithStoreContext, scope: MemoryScopeName | undefined, type: string): MemoryScopeName {
   const candidates = availableScopes(ctx, scope);
+  if (ctx.projectOnly && scope === undefined && type === 'user') {
+    throw new MemoryError('invalid-scope', 'scope "user" is unavailable in this task');
+  }
   const wanted = type === 'user' ? 'user' : 'project';
   const name = candidates.includes(wanted) ? wanted : candidates[0];
   if (!name) throw new MemoryError('not-ready', 'no available memory scope');
@@ -217,103 +221,142 @@ export async function withStore(
     | ((store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>),
   options: { project?: string; accountWide?: boolean; createIfMissing?: boolean; mutating?: boolean } = {},
 ): Promise<MemoryToolResult> {
-  let store: MakerMemoryStore | null;
-  let manager: MakerMemoryManager;
-  let scopeKey: string;
-  let scopes: WithStoreContext['scopes'];
-  let scopeAtEntry: string | null = null;
-  try {
-    manager = deps.getManager();
-    const ctx = deps.getSessionContext?.();
-    if (options.mutating && ctx?.vendorOptions?.orcaRole === 'worker') {
-      return buildJsonResult(
-        {
-          ok: false,
-          code: 'INVALID_PARAMS',
-          message: 'Orca worker sessions cannot modify long-term memory (read-only); report durable preferences or project rules to the Lead instead.',
-        },
-        true,
-      );
-    }
-    if (!manager.isEnabled(ctx?.memoryScopeKey)) {
-      return buildJsonResult(
-        { ok: false, code: 'MAKER_MEMORY_NOT_READY', message: 'maker memory disabled (mode != "maker")' },
-        true,
-      );
-    }
-    scopeAtEntry = manager.currentOwnerScopeKey?.() ?? null;
-    const workdir = ctx?.workingDir ?? deps.workdir;
-    scopeKey =
-      ctx?.memoryScopeKey ?? (await resolveMemoryScopeKey(workdir, ctx?.remoteHostId));
-    manager = deps.getManager();
-    if (scopeAtEntry !== null && manager.currentOwnerScopeKey?.() !== scopeAtEntry) {
-      return buildJsonResult(
-        {
-          ok: false,
-          code: 'MAKER_MEMORY_NOT_READY',
-          message: 'owner scope changed during async memory operation; aborting (retry against current scope)',
-        },
-        true,
-      );
-    }
-    scopes = manager.memoryScopesFor(scopeKey);
-    if ((options.project !== undefined || options.accountWide) && !scopes.user) {
-      return buildJsonResult(
-        { ok: false, code: 'INVALID_PARAMS', message: 'this task has only its own memory; other projects are not available' },
-        true,
-      );
-    }
-    if (options.project !== undefined) {
-      const listed = await manager.listScopes();
-      if (!listed.some((scope) => scope.kind === 'project' && scope.scopeKey === options.project)) {
+  const runWithStore = async (): Promise<MemoryToolResult> => {
+    let store: MakerMemoryStore | null;
+    let manager: MakerMemoryManager;
+    let scopeKey: string;
+    let scopes: WithStoreContext['scopes'];
+    let projectOnly = false;
+    let scopeAtEntry: string | null = null;
+    const assertMemoryAccess = (): void => {
+      const live = deps.getSessionContext?.();
+      if (live?.isMemoryAccessAllowed && live.isMemoryAccessAllowed() !== true) {
+        throw new MemoryError('not-ready', 'memory access for this shared provider is not authorized');
+      }
+    };
+    try {
+      manager = deps.getManager();
+      const ctx = deps.getSessionContext?.();
+      assertMemoryAccess();
+      if (options.mutating && ctx?.vendorOptions?.orcaRole === 'worker') {
         return buildJsonResult(
-          { ok: false, code: 'NOT_FOUND', message: 'no memory for that project; call memory_scopes for the valid values' },
+          {
+            ok: false,
+            code: 'INVALID_PARAMS',
+            message: 'Orca worker sessions cannot modify long-term memory (read-only); report durable preferences or project rules to the Lead instead.',
+          },
           true,
         );
       }
-      scopeKey = options.project;
-      scopes = { user: scopes.user, project: options.project };
-    }
-    const primaryKey = scopes.project ?? scopes.user!;
-    store = options.createIfMissing === false
-      ? await manager.getStore(primaryKey, { createIfMissing: false })
-      : await manager.getStore(primaryKey);
-  } catch (err) {
-    return buildJsonResult({ ok: false, ...classifyMemoryError(err) }, true);
-  }
-  try {
-    const opened = manager;
-    const open = async (
-      scope: MemoryScopeName,
-      openOpts?: { createIfMissing?: boolean },
-    ): Promise<MakerMemoryStore | null> => {
-      const key = scopes[scope];
-      if (!key) return null;
-      if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {
-        throw new MemoryError(
-          'not-ready',
-          'owner scope changed during async memory operation; aborting (retry against current scope)',
+      if (!manager.isEnabled(ctx?.memoryScopeKey)) {
+        return buildJsonResult(
+          { ok: false, code: 'MAKER_MEMORY_NOT_READY', message: 'maker memory disabled (mode != "maker")' },
+          true,
         );
       }
-      return openOpts?.createIfMissing === false
-        ? opened.getStore(key, { createIfMissing: false })
-        : opened.getStore(key);
-    };
-    const data = await (fn as (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>)(
-      store,
-      { store, scopeKey, manager, scopes, open },
-    );
-    if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {
-      return buildJsonResult(
-        {
-          ok: false,
-          code: 'MAKER_MEMORY_NOT_READY',
-          message: 'owner scope changed during memory operation; result not trusted',
-        },
-        true,
-      );
+      scopeAtEntry = manager.currentOwnerScopeKey?.() ?? null;
+      const workdir = ctx?.workingDir ?? deps.workdir;
+      scopeKey =
+        ctx?.memoryScopeKey ?? (await resolveMemoryScopeKey(workdir, ctx?.remoteHostId));
+      manager = deps.getManager();
+      assertMemoryAccess();
+      if (scopeAtEntry !== null && manager.currentOwnerScopeKey?.() !== scopeAtEntry) {
+        return buildJsonResult(
+          {
+            ok: false,
+            code: 'MAKER_MEMORY_NOT_READY',
+            message: 'owner scope changed during async memory operation; aborting (retry against current scope)',
+          },
+          true,
+        );
+      }
+      projectOnly = ctx?.memoryProjectOnly === true;
+      scopes = manager.memoryScopesFor(scopeKey);
+      if (projectOnly) {
+        scopes = { user: null, project: scopes.project };
+        if (!scopes.project) {
+          return buildJsonResult(
+            { ok: false, code: 'INVALID_PARAMS', message: 'project memory is unavailable for this task' },
+            true,
+          );
+        }
+      }
+      if ((options.project !== undefined || options.accountWide) && !scopes.user) {
+        return buildJsonResult(
+          { ok: false, code: 'INVALID_PARAMS', message: 'this task has only its own memory; other projects are not available' },
+          true,
+        );
+      }
+      if (options.project !== undefined) {
+        const listed = await manager.listScopes();
+        if (!listed.some((scope) => scope.kind === 'project' && scope.scopeKey === options.project)) {
+          return buildJsonResult(
+            { ok: false, code: 'NOT_FOUND', message: 'no memory for that project; call memory_scopes for the valid values' },
+            true,
+          );
+        }
+        scopeKey = options.project;
+        scopes = { user: scopes.user, project: options.project };
+      }
+      const primaryKey = scopes.project ?? scopes.user!;
+      store = options.createIfMissing === false
+        ? await manager.getStore(primaryKey, { createIfMissing: false })
+        : await manager.getStore(primaryKey);
+      assertMemoryAccess();
+    } catch (err) {
+      return buildJsonResult({ ok: false, ...classifyMemoryError(err) }, true);
     }
-    return buildJsonResult({ ok: true, data });
+    try {
+      const opened = manager;
+      const open = async (
+        scope: MemoryScopeName,
+        openOpts?: { createIfMissing?: boolean },
+      ): Promise<MakerMemoryStore | null> => {
+        assertMemoryAccess();
+        const key = scopes[scope];
+        if (!key) return null;
+        if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {
+          throw new MemoryError(
+            'not-ready',
+            'owner scope changed during async memory operation; aborting (retry against current scope)',
+          );
+        }
+        const openedStore = openOpts?.createIfMissing === false
+          ? await opened.getStore(key, { createIfMissing: false })
+          : await opened.getStore(key);
+        assertMemoryAccess();
+        return openedStore;
+      };
+      assertMemoryAccess();
+      const data = await (fn as (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>)(
+        store,
+        { store, scopeKey, manager, scopes, projectOnly, open },
+      );
+      assertMemoryAccess();
+      if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {
+        return buildJsonResult(
+          {
+            ok: false,
+            code: 'MAKER_MEMORY_NOT_READY',
+            message: 'owner scope changed during memory operation; result not trusted',
+          },
+          true,
+        );
+      }
+      return buildJsonResult({ ok: true, data });
+    } catch (err) {
+      return buildJsonResult({ ok: false, ...classifyMemoryError(err) }, true);
+    }
+  };
+  const entryCtx = deps.getSessionContext?.();
+  if (!entryCtx?.isMemoryAccessAllowed) return runWithStore();
+  try {
+    return await MakerMemoryManager.withRequestAdmission(() => {
+      const live = deps.getSessionContext?.();
+      if (live?.isMemoryAccessAllowed && live.isMemoryAccessAllowed() !== true) {
+        throw new MemoryError('not-ready', 'memory access for this shared provider is not authorized');
+      }
+    }, runWithStore);
   } catch (err) {
     return buildJsonResult({ ok: false, ...classifyMemoryError(err) }, true);
   }

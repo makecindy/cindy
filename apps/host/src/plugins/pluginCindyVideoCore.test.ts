@@ -197,10 +197,12 @@ test('submit returns a job at once; query_job reports it running and then return
   await f.gw.received.promise;
   const running = await f.send({ kind: 'query_job', jobId: submitted.jobId });
   assert.equal(running.status, 'running');
+  assert.equal(f.requests.anyInflightWork(), true);
   gate.open();
   const done = await queryUntilSettled(f, submitted.jobId);
   assert.equal(done.ok, true, JSON.stringify(done));
   assert.equal(done.model, gatewayVideo);
+  assert.equal(f.requests.anyInflightWork(), false);
   assert.deepEqual(f.a.galleryHashes(), [done.hash]);
   const unknown = await f.send({ kind: 'query_job', jobId: 'missing-job' });
   assert.match(String(unknown.message), /查无此任务/);

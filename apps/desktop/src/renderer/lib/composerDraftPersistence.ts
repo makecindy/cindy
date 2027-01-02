@@ -384,6 +384,44 @@ export function writePersistedRemoteComposerDraft(
   return false;
 }
 
+export function isRemoteComposerDraftPersisted(
+  ownerScopedKey: string,
+  deviceId: string,
+  expected: {
+    text?: JSONContent | null;
+    dirtyText?: { updatedAt: number };
+    pendingClear?: PersistedRemoteComposerDraftPendingClear;
+    pendingRemovedAttachmentIds?: readonly string[];
+  },
+): boolean {
+  try {
+    const raw = storage()?.getItem(remoteStorageKeyFor(ownerScopedKey));
+    const snapshot = raw ? parseStoredRemoteSnapshot(raw) : null;
+    if (!snapshot || snapshot.deviceId !== deviceId) return false;
+    if (expected.text !== undefined && JSON.stringify(snapshot.text ?? null) !== JSON.stringify(expected.text ?? null)) {
+      return false;
+    }
+    if (expected.dirtyText && (!snapshot.dirtyText || snapshot.updatedAt < expected.dirtyText.updatedAt)) {
+      return false;
+    }
+    if (expected.pendingClear) {
+      const saved = snapshot.pendingClear;
+      if (!saved || saved.clearedAt !== expected.pendingClear.clearedAt
+        || saved.reason !== expected.pendingClear.reason
+        || saved.baseRevision !== expected.pendingClear.baseRevision) {
+        return false;
+      }
+    }
+    if (expected.pendingRemovedAttachmentIds?.length) {
+      const savedIds = new Set(snapshot.pendingRemovedAttachmentIds ?? []);
+      if (!expected.pendingRemovedAttachmentIds.every((id) => savedIds.has(id))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function removePersistedRemoteComposerDraft(ownerScopedKey: string): void {
   const store = storage();
   if (!store) return;

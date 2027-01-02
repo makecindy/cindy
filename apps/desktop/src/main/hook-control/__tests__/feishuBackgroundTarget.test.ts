@@ -27,6 +27,7 @@ vi.mock('../taskCards.js', () => ({
 import { resolveOfficialFeishuBackgroundTarget } from '../feishuBackgroundTarget';
 import { scheduledOfficialChannel } from '../taskCards';
 
+const CONNECTION = 'slack:acct:feishu';
 const EXTERNAL_KEY = 'feishu:topic:cli_app:oc_chat:om_root:ou_owner:g1';
 
 function createMockDb() {
@@ -58,6 +59,7 @@ beforeEach(() => {
     await check();
   });
   mocks.scheduledChannel = {
+    connectionId: CONNECTION,
     route: {
       channel: 'official',
       scopeId: 'cli_app',
@@ -76,7 +78,7 @@ beforeEach(() => {
 describe('resolveOfficialFeishuBackgroundTarget', () => {
   it('resolves an active official Feishu companion lane and re-verifies before sending', async () => {
     const target = await resolveOfficialFeishuBackgroundTarget(
-      'slack:acct:feishu',
+      CONNECTION,
       EXTERNAL_KEY,
       'session-1',
       '/workspace/bot',
@@ -94,26 +96,33 @@ describe('resolveOfficialFeishuBackgroundTarget', () => {
 
   it('returns null when session is inactive, shadowed, bound to personal Feishu, or mismatched', async () => {
     mocks.rows = [{ ...mocks.rows[0]!, status: 'archived' }];
-    expect(await resolveOfficialFeishuBackgroundTarget('conn', EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
+    expect(await resolveOfficialFeishuBackgroundTarget(CONNECTION, EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
 
     mocks.rows = [{ ...mocks.rows[0]!, status: 'active', personal: 'cli_personal' }];
-    expect(await resolveOfficialFeishuBackgroundTarget('conn', EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
+    expect(await resolveOfficialFeishuBackgroundTarget(CONNECTION, EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
 
     mocks.rows = [{ ...mocks.rows[0]!, personal: null }];
     mocks.shadowed = true;
-    expect(await resolveOfficialFeishuBackgroundTarget('conn', EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
+    expect(await resolveOfficialFeishuBackgroundTarget(CONNECTION, EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
 
     mocks.shadowed = false;
-    expect(await resolveOfficialFeishuBackgroundTarget('conn', EXTERNAL_KEY, 'session-1', '/other/dir')).toBeNull();
+    expect(await resolveOfficialFeishuBackgroundTarget(CONNECTION, EXTERNAL_KEY, 'session-1', '/other/dir')).toBeNull();
 
-    expect(await resolveOfficialFeishuBackgroundTarget('conn', 'feishu:dm:cli_app:ou_other:g1', 'session-1', '/workspace/bot')).toBeNull();
+    expect(await resolveOfficialFeishuBackgroundTarget(CONNECTION, 'feishu:dm:cli_app:ou_other:g1', 'session-1', '/workspace/bot')).toBeNull();
 
     mocks.assertCurrent.mockImplementationOnce(() => { throw new Error('CARD_CONNECTION_UNAVAILABLE'); });
-    expect(await resolveOfficialFeishuBackgroundTarget('conn', EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
+    expect(await resolveOfficialFeishuBackgroundTarget(CONNECTION, EXTERNAL_KEY, 'session-1', '/workspace/bot')).toBeNull();
+  });
+
+  it('refuses the copy of a conversation kept under an earlier account id, so a result is sent once', async () => {
+    const resolve = (connectionId: string) =>
+      resolveOfficialFeishuBackgroundTarget(connectionId, EXTERNAL_KEY, 'session-1', '/workspace/bot');
+    expect(await resolve('slack:earlier-acct:feishu')).toBeNull();
+    expect(await resolve(CONNECTION)).not.toBeNull();
   });
 
   it('aborts chunk delivery if the account or session link changes before send', async () => {
-    const target = await resolveOfficialFeishuBackgroundTarget('conn', EXTERNAL_KEY, 'session-1', '/workspace/bot');
+    const target = await resolveOfficialFeishuBackgroundTarget(CONNECTION, EXTERNAL_KEY, 'session-1', '/workspace/bot');
     expect(target).not.toBeNull();
 
     mocks.rows = [{ ...mocks.rows[0]!, linkedAt: 200 }];

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { HistoryViewController, HistoryViewHandoff, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { appendOptimisticUserMessage, confirmedHistoryUserClientIds, projectOptimisticUserMessages, reconcileOptimisticUserMessages, repliedHistoryUserClientIds } from '../session/optimisticUserMessages';
+import { historySnapshotAgedOutAnchor } from '../session/durableOutbox';
 import { buildMobileHistoryRenderItems } from '../session/mobileHistoryRender';
 import { buildMobileMessageRenderItems } from '../session/messageRenderModel';
 import { buildPendingSendItems, mergePendingSendItems } from '../session/pendingSendItems';
-import { settleEnqueueResult, type QueueSettlingInput } from '../session/queueSettling';
+import { computeVanishedQueueItems, settleEnqueueResult, type QueueSettlingInput } from '../session/queueSettling';
 import type { QueuedRemoteMessage, RemoteMessage } from '../session/types';
 
 const none: ReadonlySet<string> = new Set();
@@ -224,6 +225,55 @@ describe('sent message handoff', () => {
     expect(settling).toEqual([]);
     view.setActive(false);
   });
+
+  it.each(['queue drain', 'enqueue result', 'late echo', 'saved anchor'])(
+    'retires an answered send outside the latest history page on %s', async (source) => {
+      const sent = { ...echo, rowid: 10 };
+      const reply: RemoteMessage = { ...sent, id: 'reply', clientId: 'reply', role: 'assistant', rowid: 11,
+        createdAt: '2026-09-17T00:00:30Z', agentMeta: { turnCompleted: true } };
+      const newer = { ...sent, id: 'newer', clientId: 'newer', rowid: 50, createdAt: '2026-09-21T00:00:00Z' };
+      const latest = { ...reply, id: 'latest', clientId: 'latest', rowid: 51, createdAt: '2026-09-21T00:00:30Z' };
+      const view = new HistoryViewController<RemoteMessage>({
+        page: async before => ({ version: 1, items: projectHistoryView(before ? [sent, reply] : [newer, latest], false),
+          hasMore: !before, nextCursor: before ? null : 'older' }),
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      await view.refresh();
+      const handoff = new HistoryViewHandoff<RemoteMessage>(() => false);
+      const old = { ...queued, chatMessage: { ...queued.chatMessage, createdAt: sent.createdAt } };
+      const fresh = { ...queued, clientId: 'fresh', chatMessage: { ...queued.chatMessage, clientId: 'fresh' } };
+      const raw = source === 'saved anchor' ? [] : [sent, reply];
+      const snapshot = view.getSnapshot();
+      const scope = { sessionId: 's', clientIds: new Set(['sent', 'fresh']) };
+      const agedOut = source === 'saved anchor' && historySnapshotAgedOutAnchor(snapshot, sent)
+        ? new Set([sent.clientId]) : none;
+      const confirmed = confirmedHistoryUserClientIds(snapshot, raw, scope, agedOut);
+      const input = queueInput([], { previous: [old], hiddenClientIds: source === 'late echo' ? none : confirmed });
+      const vanished = source === 'enqueue result' ? settleEnqueueResult([], old, true, input)
+        : computeVanishedQueueItems(input);
+      const settling = source === 'late echo' ? vanished.filter(item => !confirmed.has(item.clientId)) : vanished;
+      const render = () => {
+        const snapshot = view.getSnapshot();
+        const { messages } = handoff.reconcile(snapshot, raw);
+        const pending = buildPendingSendItems({ queue: [], settling: [...settling, fresh], outbox: [],
+          hiddenClientIds: new Set(messages.map(row => row.clientId)), sendingClientIds: none,
+          editingClientId: null, steeringClientIds: none, presentationByClientId: new Map() });
+        return mergePendingSendItems(buildMobileHistoryRenderItems({ view, snapshot, messages,
+          streaming: false, sessionId: 's' }), pending, none).map(item => [item.key, item.type]);
+      };
+      const tail = [['message-newer', 'message'], ['message-latest', 'message'], ['message-fresh', 'pending_send']];
+      expect(render()).toEqual(tail);
+      expect(settling).toEqual([]);
+      for (const unconfirmed of [{ ...sent, sessionId: 'other' }, { ...sent, rowid: undefined },
+        { ...sent, id: 'mobile-stream-sent' }, { ...sent, createdAt: latest.createdAt, rowid: 52 }]) {
+        expect(confirmedHistoryUserClientIds(snapshot, [unconfirmed], scope).has('sent')).toBe(false);
+      }
+      await view.loadOlder();
+      expect(render()).toEqual([['message-sent', 'message'], ['message-reply', 'message'], ...tail]);
+      view.setActive(false);
+    },
+  );
 
   it('drops a reservation when the raw echo is deleted before history takes over', () => {
     let slots = appendOptimisticUserMessage([], [], queued, 's');

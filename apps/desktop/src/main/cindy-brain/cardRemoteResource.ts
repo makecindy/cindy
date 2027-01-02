@@ -2,7 +2,7 @@ import { decodeText, stripStyleAndScript, readAttr, readTaskArchiveButton } from
 export { readTaskArchiveButton } from './cardHtmlRead.js';
 import { cardPrSlotKey as prSlotKey, cardPrLinkKey as githubPrKey } from '@cindy/maker-shared';
 import { GHOST_CARD_ACTION_ID_RE, isGhostCardIconName, isGhostCardLinkAllowed, isGhostCardModelSelection, isGhostCardStatus, parseGhostCardProgress, type GhostCardIconName, type GhostCardModelSelection, type GhostCardStatus } from '../../shared/ghost.js';
-import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, parseGhostCardSessionLink, PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
+import { GHOST_CARD_CONTEXTUAL_ACTION_ATTRS, canOfferGhostCardTaskShortcut, readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, parseGhostCardSessionLink, PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRow } from './cardService.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { PLUGIN_CARD_PENDING_PRIMITIVE, normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut, readGhostCardPendingLabel, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
@@ -507,9 +507,7 @@ export function projectGhostCardActions(
 ): RemotePluginCardAction[] {
   const source = stripStyleAndScript(html);
   const items: RemotePluginCardAction[] = [];
-  const allowShortcut = source.includes('data-ghost-task-shortcut="') &&
-    !readGhostCardForm(source) && !readMailCard(source) && !isLegacyMailCard(source) &&
-    !readGhostCardSupersededBy(source) && !source.includes('data-ghost-pr-open-only=');
+  const allowShortcut = canOfferGhostCardTaskShortcut(source);
   const details = structured && rich ? markedElements(source, DETAILS_MARK) : [];
   for (const { id, tag: match, action, url } of cardActionElements(source, externalLinks, sessionLinks, remoteSessionLinks)) {
     const attrs = match[2];
@@ -539,8 +537,7 @@ export function projectGhostCardActions(
       : undefined;
     const disabled = /(?:^|\s)disabled(?:\s|$|=)/.test(attrs);
     const shortcut = allowShortcut && action && !url && !disabled && match[1] === 'button' &&
-      !['data-ghost-prompt', 'data-ghost-submit', 'data-ghost-model-select', 'data-ghost-session-link',
-        'data-ghost-toggle', 'data-ghost-disclosure', 'data-ghost-pr-merge-ready'].some(name => read(name) !== undefined)
+      !GHOST_CARD_CONTEXTUAL_ACTION_ATTRS.some(name => read(name) !== undefined)
       ? normalizeGhostCardTaskShortcut(read('data-ghost-task-shortcut'), read('data-ghost-task-shortcut-title'))
       : undefined;
     items.push({ id, label: label || action || url!,

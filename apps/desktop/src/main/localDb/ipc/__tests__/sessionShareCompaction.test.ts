@@ -111,4 +111,20 @@ describe('session share replacement compaction', () => {
       expect.any(Object),
     );
   });
+
+  it('compacts through the shared database client and rechecks a guarded import before each batch', async () => {
+    const { commitSessionShareOnHost } = await import('../../../session-share/sessionShareHost.desktop.js');
+    let current = true;
+    await commitSessionShareOnHost({ draftId: 'draft-1', overwrite: true } as never, () => {
+      if (!current) throw new Error('import superseded');
+    }, vi.fn());
+
+    const [options] = h.compactSessionToolResultsBestEffort.mock.calls[0] as unknown as [
+      { client: unknown; assertCurrent: () => void },
+    ];
+    expect(options.client).toBe(h.client);
+    expect(options.assertCurrent).not.toThrow();
+    current = false;
+    expect(options.assertCurrent).toThrow('import superseded');
+  });
 });

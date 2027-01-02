@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { callbacksFromSessionModule } from './loadSidebarCallback';
 import * as coordinator from '@/lib/agentSwitchCoordinator';
+import { resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode } from '@/lib/pluginEngineSelection';
 import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { createIpcError } from '../../../../shared/ipc-errors';
 
@@ -18,7 +19,8 @@ function setup(pluginEngineDeviceId: string | null = 'device') {
     makerApiFor: () => api, refreshServerSession: vi.fn(), modelSwitchErrorText,
     pluginEngineSwitchEligible: true, readOnly: false, remoteWritesBlocked: false,
     makerApiForDevice: () => api, noteSafetyRefusalModelSwitched: vi.fn(), switchablePluginEngines: [],
-    resolvePluginEngineSessionSwitchEffort: () => undefined, runningSessionPluginEngineChoice: null,
+    resolvePluginEngineSessionSwitchEffort: () => undefined, pluginEngine: null,
+    resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode, runningSessionPluginEngineChoice: null,
     activeSessionPluginEngineChoice: null, pluginEngineTask: true, pluginEngineAgentDeviceId: null,
     makerChatStore: { getAgentSwitchIntent: () => null }, log: { warn: vi.fn() },
     toast: { error: vi.fn() }, t: (key: string) => key,

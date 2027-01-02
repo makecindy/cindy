@@ -62,7 +62,9 @@ export function createHostGroupChatRequest(ports: {
           'CONVERSATION_DISSOLVED', 'EXECUTION_NOT_FOUND', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED',
           'ROLE_REQUIRED', 'OWNER_REQUIRED', 'LAST_OWNER', 'ACTOR_NOT_OWNED', 'MEMBER_NOT_FOUND', 'MEMBER_LIMIT',
           'HUMAN_OWNER_REQUIRED', 'LIFECYCLE_UNAVAILABLE', 'UNSUPPORTED_OPERATION', 'MESSAGE_DELETE_FORBIDDEN',
-          'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'SLOWMODE_LIMITED', 'INVITE_REVOKE_UNSUPPORTED', ...joinControlErrors,
+          'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED',
+          'TOPIC_LOCKED', 'TOPIC_ROOT_DELETED', 'TOPIC_POST_FORBIDDEN', 'QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE',
+          'ALL_HUMANS_MENTION_FORBIDDEN', 'ALL_BOTS_MENTION_DISABLED', 'SLOWMODE_LIMITED', 'INVITE_REVOKE_UNSUPPORTED', ...joinControlErrors,
           ...(route === '/invite-links/preview' || route === '/invite-links/accept' || route === '/invite-links/request' || route.endsWith('/invite-links/revoke')
             ? inviteErrors
             : route === '/public-addresses/preview' || route === '/public-addresses/join' || route === '/public-addresses/request' ? addressErrors

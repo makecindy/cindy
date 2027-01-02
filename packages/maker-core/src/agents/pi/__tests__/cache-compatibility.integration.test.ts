@@ -26,6 +26,125 @@ function responses() {
 }
 
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
+  it.each(['recover', 'transient-retry', 'ordinary-error', 'second-rejection'])('handles resumed opaque thinking over Chat Completions (%s)', async mode => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-thinking-'));
+    const home = path.join(root, 'agent');
+    const instructions = path.join(root, 'AGENTS.md');
+    const fixtureFile = path.join(root, 'fixture.txt');
+    writeFileSync(fixtureFile, 'SYNTHETIC_TOOL_RESULT');
+    writeFileSync(instructions, 'Fixture instructions before resume.');
+    const received: any[] = [];
+    const rejected = 'Copilot: messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.';
+    const gateway = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const payload = JSON.parse(raw);
+      received.push(payload);
+      const changed = JSON.stringify(payload.messages[0]).includes('after resume');
+      if (changed && (mode === 'ordinary-error' || mode === 'second-rejection'
+        || JSON.stringify(payload.messages).includes('opaque-before-resume'))) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: {
+          type: 'invalid_request_body',
+          param: mode === 'ordinary-error' ? 'temperature' : undefined,
+          message: mode === 'ordinary-error' ? 'Invalid temperature' : rejected,
+        } }));
+        return;
+      }
+      if (mode === 'transient-retry' && received.length === 4) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'temporary gateway failure' } }));
+        return;
+      }
+      const first = received.length === 1;
+      const delta = first ? { role: 'assistant', reasoning_opaque: 'opaque-before-resume',
+        reasoning_content: 'Fixture reasoning', tool_calls: [{ index: 0, id: 'read_fixture', type: 'function',
+          function: { name: 'read', arguments: JSON.stringify({ path: fixtureFile }) } }] }
+        : { role: 'assistant', content: 'OK', reasoning_opaque: changed ? 'opaque-after-resume' : 'opaque-before-resume-2',
+          reasoning_content: 'Fixture reasoning' };
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n'
+        + 'data: ' + JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: first ? 'tool_calls' : 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }) + '\n\ndata: [DONE]\n\n');
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+      const address = gateway.address();
+      if (!address || typeof address === 'string') throw new Error('missing listener');
+      const agent = new PiAgent({ binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' }, resolvePiAgentHome: () => home,
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'fixture', name: 'Fixture', api: 'openai-completions',
+          baseUrl: 'http://127.0.0.1:' + address.port + '/v1', apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE',
+          models: [{ id: 'claude-sonnet-5.6', reasoning: true, contextWindow: 32768, maxTokens: 100 }] }],
+        env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root } }),
+      });
+      const config = { sessionId: 'thinking', workingDir: root, model: 'claude-sonnet-5.6',
+        providerId: 'fixture', effort: 'high' as const, permissionMode: 'bypassPermissions' as const };
+      const send = async (content: string) => {
+        const session = handle!;
+        const collect = (async () => {
+          const events: AgentEvent[] = [];
+          for await (const event of session.events()) {
+            events.push(event);
+            if (event.type === 'done') break;
+          }
+          return events;
+        })();
+        await session.send({ type: 'user', content });
+        return collect;
+      };
+      handle = await agent.startSession(config);
+      expect((await send('Read the fixture')).filter(event => event.type === 'tool_result')).toHaveLength(1);
+      expect(received).toHaveLength(2);
+      expect(JSON.stringify(received[1].messages)).toContain('opaque-before-resume');
+      await handle.close();
+      const sessions = path.join(home, 'sessions');
+      const files = readdirSync(sessions, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.jsonl'));
+      expect(files).toHaveLength(1);
+      const transcript = path.join(sessions, files[0]);
+      writeFileSync(instructions, 'Fixture instructions after resume.');
+      handle = await agent.startSession({ ...config, resumeSessionId: transcript });
+      const resumed = await send('Continue');
+      expect(JSON.stringify(received[2].messages[0])).toContain('after resume');
+      expect(JSON.stringify(received[2].messages)).toContain('opaque-before-resume-2');
+      expect(resumed.filter(event => event.type === 'tool_result')).toEqual([]);
+      if (mode === 'ordinary-error' || mode === 'second-rejection') {
+        const text = mode === 'ordinary-error' ? 'Invalid temperature' : rejected;
+        expect(resumed.find(event => event.type === 'error')?.data).toMatchObject({ sdkError: expect.stringContaining(text) });
+        expect(received).toHaveLength(mode === 'ordinary-error' ? 3 : 4);
+        if (mode === 'second-rejection') expect(JSON.stringify(received[3].messages)).not.toContain('opaque-before-resume');
+        return;
+      }
+      const transient = mode === 'transient-retry';
+      expect(resumed.filter(event => event.type === 'error').map(event => event.data)).toEqual(
+        transient ? [expect.objectContaining({ isTerminal: false, willRetry: true, sdkError: expect.stringContaining('502:') })] : [],
+      );
+      expect(received).toHaveLength(transient ? 5 : 4);
+      const retried = JSON.parse(JSON.stringify(received[2]));
+      for (const message of retried.messages) {
+        delete message.reasoning_opaque;
+        delete message.reasoning_content;
+      }
+      expect(received[3]).toEqual(retried);
+      if (transient) expect(received[4]).toEqual(retried);
+      expect(JSON.stringify(received[3].messages)).toContain('SYNTHETIC_TOOL_RESULT');
+      expect((await send('One more turn')).filter(event => event.type === 'error' || event.type === 'tool_result')).toEqual([]);
+      expect(received).toHaveLength(transient ? 6 : 5);
+      expect(JSON.stringify(received.at(-1).messages)).toContain('opaque-after-resume');
+      expect(JSON.stringify(received.at(-1).messages)).not.toContain('opaque-before-resume');
+      expect(readFileSync(transcript, 'utf8')).toContain('opaque-before-resume');
+    } finally {
+      await handle?.close();
+      gateway.closeAllConnections();
+      await new Promise<void>(resolve => gateway.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
+
   const smallPng = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==';
   const thresholdPng = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
   it.each([

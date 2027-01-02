@@ -146,3 +146,17 @@ it('blocks duplicate OAuth actions while busy and reports failures', async () =>
   await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
   expect(toast.error).toHaveBeenLastCalledWith('settings.mcp.oauthActionFailed');
 });
+
+it('renders unreadable-header servers alongside healthy servers with a status warning and edit/delete controls', async () => {
+  api.list.mockResolvedValueOnce([
+    server('healthy_a', 'Healthy A', 'connected'),
+    { ...server('broken_b', 'Broken B'), headersUnreadable: true },
+  ]);
+  render(<McpServersSection />);
+  await screen.findByText('Healthy A');
+  expect(screen.getByText('Broken B')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe('settings.mcp.headersUnreadable');
+  expect(screen.getAllByRole('button', { name: 'settings.mcp.editAria' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: 'settings.mcp.deleteAria' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: 'settings.mcp.oauthRelogin' })).toHaveLength(1);
+});

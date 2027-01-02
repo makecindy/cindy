@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "wechatBot:set-long-task-processing-notice",
+  "row": "| `wechatBot:set-long-task-processing-notice` | invoke | contract | — | 0 | `im/index.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

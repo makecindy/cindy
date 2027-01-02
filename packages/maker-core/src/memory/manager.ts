@@ -123,6 +123,7 @@ export interface SetEnabledResult {
 }
 
 interface PooledEntry {
+  retireMergedSource: () => void;
   scopeKey: string;
   storageDir: string;
   localProject: boolean;
@@ -130,6 +131,8 @@ interface PooledEntry {
   db: Database.Database;
   independent: boolean;
   generation: number;
+  evictWhenIdle?: boolean;
+  reacquiredWhileBusy?: boolean;
 }
 
 const MEMORY_SUBDIR = 'maker-memory';
@@ -266,7 +269,13 @@ const PROJECT_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — project (scope "proje
 const WITHHELD_USER_INDEX = [
   USER_INDEX_HEADING,
   '',
-  '_(not listed in this conversation: people other than the owner can talk to you here. Look entries up with `memory_list` / `memory_search` (scope "user") when they are needed; a lookup made for someone other than the owner waits for the owner\'s confirmation.)_',
+  '_(not listed in this conversation: people other than the account\'s user can talk to you here. Look entries up with `memory_list` / `memory_search` (scope "user") when they are needed; a lookup made for anyone else waits for the account\'s user to confirm, not for whoever is speaking.)_',
+  '',
+].join('\n');
+const PROJECT_ONLY_USER_INDEX = [
+  USER_INDEX_HEADING,
+  '',
+  '_(unavailable in this task: account-level ("user") and cross-project memories stay on this computer when running on a shared provider; only this project\'s memory (scope "project") is available here.)_',
   '',
 ].join('\n');
 
@@ -275,8 +284,15 @@ const requestAdmission = new AsyncLocalStorage<{ check?: MemoryRequestAdmission 
 
 export class MakerMemoryManager {
   static async withRequestAdmission<T>(check: MemoryRequestAdmission, run: () => Promise<T>): Promise<T> {
-    const admission: { check?: typeof check } = { check };
-    check();
+    const outer = requestAdmission.getStore()?.check;
+    const combined: MemoryRequestAdmission = outer
+      ? (directory, opening) => {
+          outer(directory, opening);
+          check(directory, opening);
+        }
+      : check;
+    const admission: { check?: MemoryRequestAdmission } = { check: combined };
+    combined();
     try { return await requestAdmission.run(admission, run); }
     finally { admission.check = undefined; }
   }
@@ -523,6 +539,13 @@ export class MakerMemoryManager {
     const cached = this.stores.get(storeKey);
     if (cached) {
       if (cached.independent || cached.generation === this.poolGeneration) {
+        cached.evictWhenIdle = false;
+        if (cached.store.isBusy()) {
+          cached.reacquiredWhileBusy = true;
+          cached.store.notifyWhenIdle(() => {
+            cached.reacquiredWhileBusy = false;
+          });
+        }
         this.stores.delete(storeKey);
         this.stores.set(storeKey, cached);
         return cached.store;
@@ -626,6 +649,7 @@ export class MakerMemoryManager {
 
     const db = this.deps.sqliteFactory(dbPath);
     this.openingStores.set(db, independentScope);
+    let mergedSource = false;
     const store = new MakerMemoryStore({
       storageDir,
       absWorkdir: scopePath,
@@ -637,12 +661,16 @@ export class MakerMemoryManager {
         : this.deps.config ? { config: this.deps.config } : {}),
       scopeCheck: () => {
         checkDirectory();
+        if (mergedSource) throw unknownMemoryScope(storageDir);
         if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
       },
     });
     try {
       await store.init();
       checkDirectory();
+      if (localProject && fs.existsSync(path.join(storageDir, SUBSCOPE_MERGE_RECEIPT))) {
+        throw unknownMemoryScope(storageDir);
+      }
     } catch (e) {
       try {
         db.close();
@@ -652,6 +680,7 @@ export class MakerMemoryManager {
       throw e;
     }
     this.openingStores.delete(db);
+    if (db.open === false) throw new MemoryError('not-ready', 'memory store was closed while opening; retry');
     if (this.deps.ownerScopeKey && this.deps.ownerScopeKey() !== scopeAtEntry) {
       try {
         db.close();
@@ -689,6 +718,13 @@ export class MakerMemoryManager {
     const existing = this.stores.get(storeKey);
     if (existing) {
       if (existing.independent || existing.generation === this.poolGeneration) {
+        existing.evictWhenIdle = false;
+        if (existing.store.isBusy()) {
+          existing.reacquiredWhileBusy = true;
+          existing.store.notifyWhenIdle(() => {
+            existing.reacquiredWhileBusy = false;
+          });
+        }
         try {
           db.close();
         } catch {
@@ -702,6 +738,7 @@ export class MakerMemoryManager {
     }
     this.stores.delete(storeKey);
     this.stores.set(storeKey, {
+      retireMergedSource: () => { mergedSource = true; },
       scopeKey: scopePath,
       storageDir,
       localProject,
@@ -721,20 +758,17 @@ export class MakerMemoryManager {
       ? Math.floor(rawLimit)
       : 32;
     const userKey = localMemoryPathIdentity(normalizeLocalMemoryPath(USER_MEMORY_SCOPE_KEY));
+    const pickIdleVictim = (allowUser: boolean): string | undefined => {
+      for (const [candidate, entry] of this.stores) {
+        if (candidate === keepKey) continue;
+        if (!allowUser && candidate === userKey) continue;
+        if (entry.store.isBusy()) continue;
+        return candidate;
+      }
+      return undefined;
+    };
     while (this.stores.size > limit) {
-      let victimKey: string | undefined;
-      for (const candidate of this.stores.keys()) {
-        if (candidate === keepKey || candidate === userKey) continue;
-        victimKey = candidate;
-        break;
-      }
-      if (victimKey === undefined) {
-        for (const candidate of this.stores.keys()) {
-          if (candidate === keepKey) continue;
-          victimKey = candidate;
-          break;
-        }
-      }
+      const victimKey = pickIdleVictim(false) ?? pickIdleVictim(true);
       if (victimKey === undefined) break;
       const victim = this.stores.get(victimKey);
       this.stores.delete(victimKey);
@@ -743,6 +777,23 @@ export class MakerMemoryManager {
           victim.db.close();
         } catch {
         }
+      }
+    }
+    if (this.stores.size > limit) {
+      for (const [candidate, entry] of this.stores) {
+        if (candidate === keepKey || !entry.store.isBusy() || entry.reacquiredWhileBusy) continue;
+        entry.evictWhenIdle = true;
+        entry.store.notifyWhenIdle(() => {
+          if (!entry.evictWhenIdle) return;
+          if (this.stores.get(candidate) !== entry) return;
+          if (this.stores.size <= limit || entry.store.isBusy()) return;
+          entry.evictWhenIdle = false;
+          this.stores.delete(candidate);
+          try {
+            entry.db.close();
+          } catch {
+          }
+        });
       }
     }
   }
@@ -760,9 +811,21 @@ export class MakerMemoryManager {
     return { user: USER_MEMORY_SCOPE_KEY, project: scopeKey };
   }
 
-  async getPromptIndex(scopeKey: string, options: { withholdUser?: boolean } = {}): Promise<string> {
+  async getPromptIndex(scopeKey: string, options: { withholdUser?: boolean; projectOnly?: boolean } = {}): Promise<string> {
     const scopes = this.memoryScopesFor(scopeKey);
     const projectInFolder = scopes.project !== null && this.getProjectMemoryDirectory(scopes.project) !== undefined;
+    if (options.projectOnly === true) {
+      if (!scopes.project || projectInFolder) return '';
+      this.ensureOwnerScope();
+      const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+      const projectStore = await this.getStore(scopes.project, { createIfMissing: false });
+      const project = (projectStore ? await projectStore.getIndex() : renderMemoryIndex([])).replace(
+        MEMORY_INDEX_HEADING,
+        PROJECT_INDEX_HEADING,
+      );
+      this.assertScopeUnchanged(scopeAtEntry);
+      return `${PROJECT_ONLY_USER_INDEX.trimEnd()}\n\n${project}`;
+    }
     if (!scopes.user) {
       if (projectInFolder) return '';
       const store = await this.getStore(scopeKey, { createIfMissing: false });
@@ -1007,6 +1070,13 @@ export class MakerMemoryManager {
           `${JSON.stringify({ schemaVersion: 1, mergedInto, mergedAt: new Date().toISOString() })}\n`,
           'utf8',
         );
+        const source = localMemoryPathIdentity(dir);
+        for (const [key, entry] of this.stores) {
+          if (!entry.localProject || localMemoryPathIdentity(entry.storageDir) !== source) continue;
+          entry.retireMergedSource();
+          this.stores.delete(key);
+          entry.db.close();
+        }
         this.logger.info('memory scope merged', { merged });
       } catch (e) {
         this.logger.warn('memory scope merge failed (source kept, will retry next launch)', {
@@ -1014,6 +1084,23 @@ export class MakerMemoryManager {
         });
       }
     }
+  }
+
+  closeStoresUnder(directory: string): void {
+    const locate = (dir: string) => {
+      try { return localMemoryPathIdentity(fsSync.realpathSync.native(dir)); } catch { return localMemoryPathIdentity(path.resolve(dir)); }
+    };
+    const root = locate(directory);
+    const inside = (storageDir: string) => {
+      const relative = path.relative(root, locate(storageDir));
+      return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    };
+    for (const [key, { storageDir, db }] of this.stores) {
+      if (!inside(storageDir)) continue;
+      db.close();
+      this.stores.delete(key);
+    }
+    for (const db of this.openingStores.keys()) if (inside(path.dirname(db.name))) db.close();
   }
 
   hasStore(absWorkdir: string): boolean {
@@ -1180,11 +1267,14 @@ export class MakerMemoryManager {
     }
   }
 
-  async runReview(absWorkdir: string): Promise<{ suggestions: string }> {
+  async runReview(absWorkdir: string, options: { projectOnly?: boolean } = {}): Promise<{ suggestions: string }> {
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
     const scopes = this.memoryScopesFor(absWorkdir);
     const records: Array<MemoryRecord & { scope: 'user' | 'project' }> = [];
-    for (const [scope, key] of [['user', scopes.user], ['project', scopes.project]] as const) {
+    const targetScopes = options.projectOnly === true
+      ? ([['project', scopes.project]] as const)
+      : ([['user', scopes.user], ['project', scopes.project]] as const);
+    for (const [scope, key] of targetScopes) {
       if (!key) continue;
       const store = await this.getStore(key, { createIfMissing: false });
       if (!store) continue;

@@ -15,10 +15,12 @@ import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { botProfiles, botSessionLinks, messages, scheduleRuns, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
+import { getClaudeSessionBackgroundActivity } from '../maker-host/claude-session-background-activity.js';
 import { getMakerIfReady } from '../maker-host/index.js';
 import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { readSubscriptionPoolModelQuotaAvailability } from '../subscription-accounts/runtime.js';
+import { isTaskArchiveRuntimeSessionBusy } from '../task-management/service.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
 import {
   LEGACY_REVIEW_CONFIG_ID,
@@ -264,6 +266,17 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
     listLocalTeammates: () => listLocalTeammatesForTidy(ownerScopedUserDataPath(), {
       demotedBotIds: () => companionHomes.snapshot().demotedBotIds, readProfile: readBotSettingsProfile,
     }),
+    getRunningSessionChecker() {
+      const maker = getMakerIfReady();
+      if (!maker || typeof maker.getSession !== 'function') return null;
+      return (sessionId: string) => {
+        const session = maker.getSession(sessionId);
+        return session?.isTurnRunning() === true
+          || (session?.listBackgroundTasks().length ?? 0) > 0
+          || getClaudeSessionBackgroundActivity(sessionId)
+          || isTaskArchiveRuntimeSessionBusy(sessionId) !== false;
+      };
+    },
     turn: {
       getMaker: getMakerIfReady, resolveRoutes: () => resolveTidyRoutes(scope), hide: hideTidySessionInDb, archive: archiveSessionInDb,
       warn: (message, fields) => log.warn(message, fields),

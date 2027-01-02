@@ -1,3 +1,4 @@
+import { splitComputerHotkey } from '@cindy/mcps/computer-steps';
 import type { ComputerDriverToolSchema } from './computer-contract.js';
 
 type DriverSchemas = ReadonlyMap<string, ComputerDriverToolSchema>;
@@ -15,11 +16,6 @@ export function isVerifiedComputerDriverVersion(version: string): boolean {
   return major < verifiedMajor || (major === verifiedMajor && minor <= verifiedMinor);
 }
 
-const MODIFIER_KEYS = new Set([
-  'cmd', 'command', 'super', 'meta', 'win', 'windows',
-  'shift', 'option', 'alt', 'ctrl', 'control', 'fn',
-]);
-
 function advertises(schemas: DriverSchemas, tool: string, property: string, value?: string): boolean {
   const definition = schemas.get(tool)?.properties?.[property] as { enum?: unknown } | undefined;
   if (!definition) return false;
@@ -28,20 +24,6 @@ function advertises(schemas: DriverSchemas, tool: string, property: string, valu
 
 function invalidHotkey(message: string): Error {
   return Object.assign(new Error(`${message} No input was sent.`), { code: 'INVALID_ARGS', outcomeUnknown: false });
-}
-
-function splitHotkey(keys: unknown): { key: string; modifiers: string[] } {
-  const parts = Array.isArray(keys)
-    ? keys.filter((part): part is string => typeof part === 'string')
-      .flatMap((part) => part.length > 1 && part.includes('+') ? part.split('+') : [part])
-      .map((part) => part.length > 1 ? part.trim() : part)
-      .filter(Boolean)
-    : [];
-  const modifiers = parts.filter((part) => MODIFIER_KEYS.has(part.toLowerCase())).map((part) => part.toLowerCase());
-  const pressed = parts.filter((part) => !MODIFIER_KEYS.has(part.toLowerCase()));
-  if (pressed.length === 0) throw invalidHotkey('A shortcut needs one key besides its modifiers.');
-  if (pressed.length > 1) throw invalidHotkey(`A shortcut presses one key, but this one names ${pressed.length}. Send them as separate shortcuts.`);
-  return { key: pressed[0], modifiers };
 }
 
 export function resolveComputerDriverRequest(
@@ -58,7 +40,10 @@ export function resolveComputerDriverRequest(
   }
   if (name === 'hotkey' && advertises(schemas, 'press_key', 'modifiers')) {
     const { keys, ...rest } = args;
-    return { name: 'press_key', args: { ...rest, ...splitHotkey(keys) } };
+    const { pressed, modifiers } = splitComputerHotkey(keys);
+    if (pressed.length === 0) throw invalidHotkey('A shortcut needs one key besides its modifiers.');
+    if (pressed.length > 1) throw invalidHotkey(`A shortcut presses one key, but this one names ${pressed.length}. Send them as separate shortcuts.`);
+    return { name: 'press_key', args: { ...rest, key: pressed[0], modifiers } };
   }
   if (name === 'move_cursor' && advertises(schemas, 'click', 'button', 'none')) {
     const { x, y, session } = args;

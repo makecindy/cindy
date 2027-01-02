@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { usePaletteRetry } from './usePaletteRetry';
 import type { MobileAgentKind, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
@@ -17,7 +18,8 @@ type PaletteScan = CachedAtResourceScan & {
 
 const empty: PaletteScan = { scope: '', items: [], truncated: false, loading: false, failure: null };
 
-export function useAtResourcePalette({ deviceId, agentKind, workingDir, sessionId, query, maker, openLink }: {
+export function useAtResourcePalette({ deviceId, agentKind, workingDir, sessionId, query, maker, openLink, controlsAvailable = true }: {
+  controlsAvailable?: boolean;
   deviceId: string;
   agentKind: MobileAgentKind;
   workingDir?: string | null;
@@ -27,9 +29,9 @@ export function useAtResourcePalette({ deviceId, agentKind, workingDir, sessionI
   openLink(deviceId: string): Promise<unknown>;
 }) {
   const [scan, setScan] = useState(empty);
-  const [attempt, setAttempt] = useState(0);
   const scope = deviceId && workingDir && query !== undefined
     ? buildComposerPaletteCacheKey(deviceId, agentKind, workingDir, sessionId) : '';
+  const { attempt, retry } = usePaletteRetry(controlsAvailable, !!scope && scan.failure !== 'unregistered');
   useEffect(() => {
     if (!scope || !workingDir || query === undefined) {
       setScan(empty);
@@ -75,5 +77,5 @@ export function useAtResourcePalette({ deviceId, agentKind, workingDir, sessionI
       clearTimeout(timer);
     };
   }, [scope, deviceId, agentKind, workingDir, query, maker, openLink, attempt]);
-  return { ...(scan.scope === scope ? scan : empty), retry: () => setAttempt(value => value + 1) };
+  return { ...(scan.scope === scope ? scan : empty), retry };
 }

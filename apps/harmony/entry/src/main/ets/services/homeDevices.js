@@ -1,10 +1,11 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, inboxAutoRuns, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
-import { hostGroups, hostGroupHistory, hostGroupSend } from './groupChats';
+import { hostGroups, hostGroupHistory, hostGroupAction } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
-import { ProjectSettings } from './taskActions';
+import { feedbackError } from './interfaceFeedback';
+import { ProjectSettings, supportsProjectMute } from './taskActions';
 import { isHomeTaskListSession, homeTask, matchesHomeDisplay } from './homeList';
 
 function scheduleIndex(bindings, snapshot) {
@@ -104,7 +105,7 @@ export class HomeDevices {
   clear(close) {
     for (const id of this.peers.keys()) this.drop(id, close);
   }
-  sync(refresh = false, details = refresh) {
+  sync(refresh = false, details = refresh, verifiedLinks) {
     const app = this.app;
     const owner = app.session?.id;
     const request = this.syncRequest = (this.syncRequest || 0) + 1;
@@ -112,7 +113,7 @@ export class HomeDevices {
     const removed = [...this.peers.keys()].filter(id => !ids.includes(id));
     for (const id of removed) this.drop(id, true);
     if (removed.length) app.show({});
-    return Promise.allSettled(ids.map(id => this.load(id, refresh, details))).then(results => {
+    return Promise.allSettled(ids.map(id => this.load(id, refresh, details, verifiedLinks?.get(id)))).then(results => {
       if (app.home !== this || app.session?.id !== owner || this.syncRequest !== request) return;
       results.forEach((result, i) => {
         const id = ids[i];
@@ -135,7 +136,7 @@ export class HomeDevices {
       }
     });
   }
-  load(id, refresh = false, details = false) {
+  load(id, refresh = false, details = false, verifiedLink) {
     const app = this.app;
     const status = this.listStatus;
     let peer = this.peers.get(id);
@@ -174,7 +175,8 @@ export class HomeDevices {
       guard();
       peer.deltas = new Map();
       if (!peer.opened) {
-        const accepted = await openControllerLink(peer.client, id);
+        const accepted = verifiedLink && peer.client.isLinkReady?.(id)
+          ? verifiedLink : await openControllerLink(peer.client, id);
         if (this.peers.get(id) !== peer && !this.peers.has(id)) peer.client.closeLink(id, 'user');
         guard();
         peer.capabilities = accepted?.capabilities || [];
@@ -215,8 +217,10 @@ export class HomeDevices {
         peer.refreshProjects = () => {
           if (peer.projectFlight) return peer.projectFlight;
           peer.projectFlight = this.pool.run(async () => {
+            const previous = peer.projects;
             const snap = parseHostProjectAliasesSnapshot(await optional(PROJECT_ALIASES_GET_CHANNEL, []));
             guard();
+            if (previous !== peer.projects) return;
             peer.projects = snap?.ownerStamp?.dataOwnerId === peer.owner ? snap : undefined;
             await this.publish(peer);
           }).catch(() => {}).finally(() => { peer.projectFlight = undefined; });
@@ -236,7 +240,7 @@ export class HomeDevices {
           const last = taskPage(visible, sessionId).reverse().find(hasMessageContent);
           return !!last?.voiceCall;
         };
-        peer.groupSend = (groupId, input) => hostGroupSend(call, groupId, input, app.locale);
+        peer.groupAction = (groupId, actionId, input) => hostGroupAction(call, groupId, actionId, input, app.locale);
         peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
         peer.bots.refresh();
         peer.groups.refresh().then(() => {
@@ -245,7 +249,7 @@ export class HomeDevices {
         });
       }
     }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
-      if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
+      if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id, error.code);
       throw error;
     }).finally(() => { peer.flight = null; peer.deltas = null; });
     return peer.flight;
@@ -289,7 +293,7 @@ export class HomeDevices {
       peer.signals = signals;
       await this.publish(peer);
     }).catch(async error => {
-      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
+      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id, error.code);
     }).finally(() => { peer.activity = peer.activityFlight = null; });
   }
   collectionReader(peer, guard, read, rows = []) {
@@ -304,7 +308,7 @@ export class HomeDevices {
         list.error = false;
       }).catch(async error => {
         if (this.peers.get(peer.id) !== peer) return;
-        if (['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) return this.app.forgetHost(peer.id);
+        if (['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) return this.app.forgetHost(peer.id, error.code);
         const absent = ['NOT_FOUND', 'CHANNEL_NOT_ALLOWED', 'PERMISSION_DENIED', 'FORBIDDEN'].includes(error.code);
         if (absent) list.rows = [];
         list.error = !absent;
@@ -333,7 +337,7 @@ export class HomeDevices {
       peer.schedules = next;
       await this.publish(peer);
     }).catch(async error => {
-      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
+      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id, error.code);
     }).finally(() => {
       peer.scheduleFlight = null;
       if (peer.scheduleDirty && this.peers.get(peer.id) === peer) {
@@ -484,12 +488,25 @@ export class HomeDevices {
     const current = snapshots.filter(Boolean);
     return { rows: buildMobileVoiceDictionaryEntryViews(current), available: current.length > 0 };
   }
+  async applyProjectSnapshot(peer, snapshot) {
+    if (this.peers.get(peer.id) !== peer || peer.owner !== this.app.session?.id || peer.client !== this.app.client ||
+        snapshot.ownerStamp?.dataOwnerId !== peer.owner) throw feedbackError('action_unavailable');
+    peer.projects = snapshot;
+    await this.publish(peer).catch(error => { if (this.peers.get(peer.id) === peer) this.app.report(error); });
+  }
   projectEditor(host, id) {
     const peer = this.peers.get(host);
     const row = peer?.rows.get(id);
     const path = row && homeTask(row).project;
-    if (!path || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
-    return new ProjectSettings(path, row.remoteHostId, peer.owner, peer.call, () => peer.refreshProjects());
+    if (!path || row.workspaceKind === 'dialogue' || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
+    const remote = row.remoteHostId;
+    const call = (channel, args) => {
+      const current = peer.rows.get(id);
+      if (this.peers.get(host) !== peer || !current || current.workspaceKind === 'dialogue' ||
+          homeTask(current).project !== path || current.remoteHostId !== remote) throw feedbackError('action_unavailable');
+      return peer.call(channel, args);
+    };
+    return new ProjectSettings(path, remote, peer.owner, call, (_, snapshot) => this.applyProjectSnapshot(peer, snapshot));
   }
   activeWorkerIndex() {
     const sessions = [];
@@ -512,7 +529,8 @@ export class HomeDevices {
       item.projectName = snap.aliases.find(a => projectAliasComparisonKey(a.projectKey, snap.platform) === comparison)?.alias;
       const icon = resolveProjectIcon(snap, key);
       item.projectIcon = PROJECT_EMOJIS.includes(icon) ? icon : parseProjectLetters(icon)?.text;
-      item.projectSettings = !!snap.settingsSupported;
+      item.projectSettings = row.workspaceKind !== 'dialogue' && !!snap.settingsSupported;
+      item.allowProjectMute = item.projectSettings && supportsProjectMute(snap);
       if (row.workspaceKind !== 'dialogue' && resolveProjectNotificationsMuted(snap, key)) item.projectMuted = true;
     }
     item.localDraft = peer.drafts?.has(row.id) || false;

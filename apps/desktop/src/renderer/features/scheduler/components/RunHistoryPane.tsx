@@ -846,7 +846,7 @@ export function RunHistoryPane({
                           ? 'bg-[var(--card-status-error)]'
                           : run.status === 'running'
                             ? 'bg-[var(--status-bar-accent)]'
-                            : 'bg-[var(--text-tertiary)]/35';
+                            : 'bg-[color-mix(in_srgb,var(--text-tertiary)_35%,transparent)]';
                     return (
                       <button
                         key={run.id}

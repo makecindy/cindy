@@ -106,13 +106,15 @@ describe('resolveUploadFiles', () => {
   it('rejects files outside the session roots; names inside them are not filtered', async () => {
     const outside = path.join(outsideRoot, 'outside.txt');
     const secret = path.join(allowedRoot, '.env.local');
+    const dotted = path.join(allowedRoot, '..notes.txt');
+    await fs.writeFile(dotted, 'notes');
     await fs.writeFile(outside, 'outside');
     await fs.writeFile(secret, 'TOKEN=not-real');
 
     await expect(resolveUploadFiles([outside], [allowedRoot])).rejects.toThrow(
       'inside the current session directory',
     );
-    await expect(resolveUploadFiles([secret], [allowedRoot])).resolves.toEqual([realpathSync(secret)]);
+    await expect(resolveUploadFiles([secret, dotted], [allowedRoot])).resolves.toEqual([realpathSync(secret), realpathSync(dotted)]);
   });
 
   it('resolves links before checking containment', async () => {

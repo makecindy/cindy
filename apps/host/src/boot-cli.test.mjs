@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const TEST_TIMEOUT_MS = 120_000;
+const PROCESS_TIMEOUT_MS = 120_000;
+const TEST_TIMEOUT_MS = 3 * PROCESS_TIMEOUT_MS + 30_000;
 const hostDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 function runHostCli(t, args, region) {
@@ -17,17 +18,15 @@ function runHostCli(t, args, region) {
       cwd: hostDir,
       env: { ...process.env, HOME: home, CINDY_HOST_DATA_DIR: path.join(home, 'profile'), CINDY_HOST_REGION: region },
       encoding: 'utf8',
-      timeout: TEST_TIMEOUT_MS,
+      timeout: PROCESS_TIMEOUT_MS,
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
   });
 }
 
 test('help stays available when CINDY_HOST_REGION holds a value the Host rejects', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const [overview, topic, flag] = await Promise.all([
-    runHostCli(t, ['--help'], 'invalid'),
-    runHostCli(t, ['help', 'status'], 'invalid'),
-    runHostCli(t, ['status', '--help'], 'invalid'),
-  ]);
+  const overview = await runHostCli(t, ['--help'], 'invalid');
+  const topic = await runHostCli(t, ['help', 'status'], 'invalid');
+  const flag = await runHostCli(t, ['status', '--help'], 'invalid');
   for (const result of [overview, topic, flag]) {
     assert.equal(result.code, 0, result.stderr);
     assert.doesNotMatch(result.stderr, /Invalid Cindy region|\n\s+at /);
@@ -41,7 +40,8 @@ test('help stays available when CINDY_HOST_REGION holds a value the Host rejects
 
 test('commands report the Host region error instead of a stack when CINDY_HOST_REGION is not cn or global', { timeout: TEST_TIMEOUT_MS }, async t => {
   const cases = [[['status'], 'invalid'], [['status', '--json'], 'invalid'], [['status'], 'dev']];
-  const results = await Promise.all(cases.map(([args, region]) => runHostCli(t, args, region)));
+  const results = [];
+  for (const [args, region] of cases) results.push(await runHostCli(t, args, region));
   for (const [index, result] of results.entries()) {
     const received = cases[index][1];
     assert.equal(result.code, 1, result.stderr);

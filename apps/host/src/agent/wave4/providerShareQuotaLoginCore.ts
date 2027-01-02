@@ -80,11 +80,16 @@ export function createShareQuotaLogins(sources: ShareQuotaLoginSources) {
 
   return {
     quotaGeneration: (): number => current(),
-    async prepareLogin(kind: SubscriptionProvider, accountId: string, check: () => void): Promise<void> {
+    async prepareLogin(
+      kind: SubscriptionProvider,
+      accountId: string,
+      check: () => void,
+      options?: { cacheOnly?: boolean },
+    ): Promise<void> {
       if (closed) return;
       const key = `${kind}:${accountId}`;
       try {
-        if (await sources.facts.facts(kind, accountId, check)) unread.delete(key);
+        if (await sources.facts.facts(kind, accountId, check, options)) unread.delete(key);
         else unread.add(key);
       } catch {
         unread.add(key);

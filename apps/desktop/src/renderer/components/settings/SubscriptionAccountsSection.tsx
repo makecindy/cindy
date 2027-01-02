@@ -43,6 +43,7 @@ import {
   formatCodexPlanLabel,
 } from '@/lib/subscriptionPlanLabel';
 import { toast } from '@/lib/toast';
+import { remainingPercentLabel } from '@/lib/quotaHeadline';
 import { subscriptionAccountErrorKey } from './subscriptionAccountErrors';
 import { cn } from '@/lib/utils';
 import {
@@ -211,6 +212,31 @@ function AccountTag({ children }: { children: ReactNode }) {
 function hasPluginQuotaReading(account: SubscriptionAccountView | undefined, now: number): boolean {
   const usage = account?.usage?.plugin;
   return Boolean(usage?.balances?.length || usage?.windows?.some(window => !window.resetsAt || window.resetsAt > now));
+}
+
+function verifiedAntigravityAccountKey(account: SubscriptionAccountView): string | null {
+  if (account.paused || account.apiKey || account.authIssue) return null;
+  if (account.status !== 'ready' && account.status !== 'limited') return null;
+  const key = account.accountKey?.trim();
+  return key ? key : null;
+}
+
+function sharedAntigravityQuotaAccountIds(
+  accounts: readonly SubscriptionAccountView[],
+  isAntigravity: boolean,
+): ReadonlySet<string> {
+  if (!isAntigravity || accounts.length < 2) return new Set();
+  const counts = new Map<string, number>();
+  for (const account of accounts) {
+    const key = verifiedAntigravityAccountKey(account);
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const ids = new Set<string>();
+  for (const account of accounts) {
+    const key = verifiedAntigravityAccountKey(account);
+    if (key && (counts.get(key) ?? 0) >= 2) ids.add(account.id);
+  }
+  return ids;
 }
 
 export function SubscriptionAccountsSection({
@@ -447,6 +473,8 @@ export function SubscriptionAccountsSection({
   const expanded = openChoice ?? (autoOpened || accounts.length > 1);
   const summaryNow = Date.now();
   const summaryFamily = plugin ? providerId : kind;
+  const antigravity = plugin && isAntigravityProviderId(providerId, providerName);
+  const sharedQuotaAccountIds = sharedAntigravityQuotaAccountIds(accounts, antigravity);
   const sectionPool = computeSettingsAccountsPool(accounts, summaryFamily, summaryNow, providerName);
   const memberShareById = new Map(
     (sectionPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
@@ -457,7 +485,7 @@ export function SubscriptionAccountsSection({
       { family: summaryFamily, usage: account.usage, ...(model ? { model } : {}) },
       summaryNow,
     );
-    const remaining = extracted !== null ? Math.round(extracted.usableNowPercent) : null;
+    const remaining = extracted?.usableNowPercent ?? null;
     return {
       id: account.id,
       name: account.label || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 }),
@@ -533,12 +561,20 @@ export function SubscriptionAccountsSection({
             <span key={item.id} className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
               <span className="min-w-0 [overflow-wrap:anywhere]">{item.name}</span>
               {item.remaining !== null && (
-                <span className={cn('shrink-0 tabular-nums', QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(100 - item.remaining)] ?? 'text-[var(--text-tertiary)]')}>
-                  {t('quotaCard.remainingPercent', { percent: item.remaining })}
+                <span className={cn('shrink-0 tabular-nums', QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(100 - Math.round(item.remaining))] ?? 'text-[var(--text-tertiary)]')}>
+                  {t('quotaCard.remainingPercent', { percent: remainingPercentLabel(item.remaining) })}
                 </span>
               )}
             </span>
           ))}
+          {sharedQuotaAccountIds.size > 0 && (
+            <span
+              data-testid="subscription-accounts-summary-shared-quota"
+              className="w-full text-12 text-[var(--text-secondary)]"
+            >
+              {t('chat.errorExplain.usageLimit.cause2')}
+            </span>
+          )}
         </button>
       )}
       <div data-testid="subscription-accounts-body" className={expanded ? undefined : 'hidden'}>
@@ -828,6 +864,14 @@ export function SubscriptionAccountsSection({
                           {localHost && account.status === 'signed-out' && account.authIssue === 'codex-provider-managed-auth' && (
                             <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
                               {t('subscriptionAccounts.providerManagedAuthRow')}
+                            </p>
+                          )}
+                          {sharedQuotaAccountIds.has(account.id) && (
+                            <p
+                              data-testid="subscription-account-shared-quota"
+                              className="mt-0.5 text-12 text-[var(--text-secondary)]"
+                            >
+                              {t('chat.errorExplain.usageLimit.cause2')}
                             </p>
                           )}
                         </div>

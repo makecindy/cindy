@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 
 import os from 'node:os';
 import path from 'node:path';
@@ -160,17 +161,17 @@ describe('feishu ImChannelAdapter characterization', () => {
     expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
   });
 
-  it('keeps private topics separate and restores only the original owner topic', () => {
-    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
-    const scope = 'feishu-topic:om_root:omt_private:oc_private';
-    expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
-    expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
-    expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
+  it.each(['feishu-topic:om_root:omt_private:oc_private', 'feishu-root:om_root:oc_private'])(
+    'keeps private topics separate and restores only the original owner topic %s', (scope) => {
+      const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+      expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
+      expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
+      expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
   });
 
   it('channel / source 恒为 feishu', () => {
@@ -509,14 +510,14 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  it('turnPolicyOptionalForMode: 本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
+  it('本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
     const policy = adapter.turnPermissionPolicyFor?.(groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }));
     expect(policy).toBeUndefined();
     const guest = adapter.turnPermissionPolicyFor?.(
       groupEvent({ messageId: 'om_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
     expect(guest?.autoReviewContext?.requesterAuthority).toBe('guest');
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guest!)).toBe(false);
+    expect(guestPolicySkipped(adapter, 'feishu', 'bypassPermissions')).toBe(false);
   });
 
   it('伙伴自有 bot: 本人轮次不挂策略, 成员轮次只对破坏性动作强确认, 完全访问取缔策略', () => {
@@ -540,8 +541,8 @@ describe('feishu group lane adapter hooks', () => {
       groupEvent({ messageId: 'om_personal_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
     expect(personalGuest!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
-    expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
-    expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
+    expect(guestPolicySkipped(teammate, 'feishu', 'bypassPermissions')).toBe(true);
+    expect(guestPolicySkipped(teammate, 'feishu', 'auto')).toBe(false);
   });
 
   it('prepareAgentTurnText: 群 lane 拉历史拼上下文前缀(带时间标注), 剔除触发消息', async () => {

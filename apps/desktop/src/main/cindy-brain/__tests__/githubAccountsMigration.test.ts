@@ -11,6 +11,7 @@ import {
   type GithubAccountsMigrationVault,
 } from '../githubAccountsMigration.js';
 
+const unrecorded = () => ({ isHandled: () => false, markHandled: () => true });
 const available = <T>(value: T) => ({ status: 'available' as const, value });
 const missing = { status: 'missing' as const };
 const retryableFailure = { status: 'retryable-failure' as const };
@@ -36,6 +37,7 @@ function makeDeps(overrides?: Partial<GithubAccountsMigrationDeps>): GithubAccou
     readLegacyToken: () => available('ghp_legacy_token'),
     readLegacyConnection: () => available({ host: 'github.com' }),
     vault: memoryVault(),
+    record: unrecorded(),
     ...overrides,
   };
 }

@@ -12,18 +12,20 @@ import type { ShareImageNativeButtonProps } from "./ShareImageNativeButton";
 
 export function ShareImageNativeButton(props: ShareImageNativeButtonProps) {
   const { colors, mode } = useTheme();
-  const glassStyle = useNativeGlassButtonStyle({ prominent: true });
+  const prominent = props.variant !== "secondary";
+  const glassStyle = useNativeGlassButtonStyle({ prominent });
+  const foreground = prominent ? colors.ctaText : colors.textPrimary;
 
   return (
     <Host
       colorScheme={mode}
-      seedColor={colors.cta}
+      {...(prominent ? { seedColor: colors.cta } : {})}
       ignoreSafeArea="all"
       matchContents
       style={{ flexShrink: 0 }}
     >
       <Button
-        testID="session.shareImage.share"
+        testID={props.testID ?? "session.shareImage.share"}
         onPress={() => {
           if (!props.disabled) props.onPress();
         }}
@@ -36,8 +38,8 @@ export function ShareImageNativeButton(props: ShareImageNativeButtonProps) {
       >
         <Label
           title={props.label}
-          systemImage="square.and.arrow.up"
-          modifiers={[foregroundStyle(colors.ctaText)]}
+          systemImage={prominent ? "square.and.arrow.up" : "doc.text"}
+          modifiers={[foregroundStyle(foreground)]}
         />
       </Button>
     </Host>

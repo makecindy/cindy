@@ -102,6 +102,7 @@
   "computerAuthorization": "Callback auf dem Computer erforderlich",
   "oauthUpdateRequired": "Aktualisiere Cindy auf diesem Handy, um die Browser-Autorisierung abzuschließen.",
   "computerAuthorizationHint": "Diese Anmeldemethode verwendet einen Callback auf dem Computer. Schließe sie über den Computereintrag auf dieser Karte ab und kehre dann zurück, um den Status zu prüfen.",
+  "authorizationDisconnected": "Die Verbindung zum Computer wurde getrennt. Die Autorisierung konnte nicht bestätigt werden. Verbinde dich erneut und versuche es noch einmal.",
   "authorizationCheckHint": "Prüfe den Status dieses Einrichtungsschritts. Unbestätigte Aktionen werden nicht automatisch erneut ausgeführt.",
   "connectionHost": "Verbindungshost (HTTPS-Domain)",
   "connectionToken": "Verbindungstoken",
@@ -151,6 +152,10 @@
     "computerSettings": "Öffne zum Konfigurieren dieses Plugins seine Details unter Cindy → Plugins auf deinem Computer.",
     "computerSettingsTitle": "Einrichtung am Computer abschließen",
     "runtimeIssue": "Das Plugin wurde unerwartet beendet. Versuche, es erneut zu öffnen oder in einer Aufgabe zu verwenden.",
+    "accountReconnect": {
+      "here": "Öffne dieses Plugin in Cindy auf {{device}}, um das Konto erneut zu verbinden, oder versuche es später noch einmal.",
+      "source": "Dieses Konto wird von einem anderen Plugin bereitgestellt. Verbinde es in Cindy auf {{device}} in jenem Plugin erneut oder versuche es später noch einmal."
+    },
     "runtimeFused": "Das Plugin wurde nach wiederholten Fehlern gestoppt. Deaktiviere und aktiviere es, um es erneut zu versuchen.",
     "status": {
       "offline": "Computer offline. Verbinde ihn erneut, um dieses Plugin zu verwenden.",
@@ -190,6 +195,8 @@
   "mailAttaching": "Anhang wird hinzugefügt…",
   "mailAttachFailed": "Der Anhang konnte nicht hinzugefügt werden. Prüfe deine Verbindung und versuche es erneut.",
   "mailAttachTooLarge": "Jeder E-Mail-Anhang darf höchstens 16 MB groß sein.",
+  "mailBodyTooLong": "Die Nachricht überschreitet das Längenlimit. Kürze sie vor dem Senden.",
+  "mailBodyInvalidCharacter": "Die Nachricht enthält nicht unterstützte Steuerzeichen. Entferne sie vor dem Senden.",
   "mailRemoveAttachment": "{{name}} entfernen",
   "management": {
     "checkResult": "Ergebnis prüfen",
@@ -368,6 +375,7 @@
       "resultUnknown": "Ergebnis unbestätigt",
       "writeFailed": "Einstellungsvorgang fehlgeschlagen",
       "readFailed": "Einstellungen konnten nicht geladen werden",
+      "accountReconnect": "Konto muss möglicherweise erneut verbunden werden",
       "managementFailed": "Vorgang fehlgeschlagen",
       "confirmation": "Plugin-Berechtigungen prüfen"
     },

@@ -484,6 +484,15 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
         else if (state !== 'submitting' && state !== 'refining' && start()) beginPress();
         return;
       }
+      if (phase === 'cancel') {
+        if (suppressRelease) {
+          suppressRelease = false;
+          return;
+        }
+        startedOnPress = false;
+        if (state === 'listening') void cancel();
+        return;
+      }
       if (phase === 'end' || phase === 'tap') {
         if (suppressRelease) {
           suppressRelease = false;

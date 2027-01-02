@@ -24,23 +24,26 @@ const lengths = new Set([
   "flexGrow",
   "flexShrink",
 ]);
-const enums: Record<string, readonly string[]> = {
-  textAlign: ["left", "center", "right", "justify"],
-  fontStyle: ["normal", "italic"],
-  alignItems: ["flex-start", "center", "flex-end", "stretch"],
-  justifyContent: [
-    "flex-start",
-    "center",
-    "flex-end",
-    "space-between",
-    "space-around",
-    "space-evenly",
+const enums = new Map<string, readonly string[]>([
+  ["textAlign", ["left", "center", "right", "justify"]],
+  ["fontStyle", ["normal", "italic"]],
+  ["alignItems", ["flex-start", "center", "flex-end", "stretch"]],
+  [
+    "justifyContent",
+    [
+      "flex-start",
+      "center",
+      "flex-end",
+      "space-between",
+      "space-around",
+      "space-evenly",
+    ],
   ],
-  flexDirection: ["row", "column", "row-reverse", "column-reverse"],
-  flexWrap: ["wrap", "nowrap"],
-  textDecorationLine: ["none", "underline", "line-through"],
-  borderStyle: ["solid", "dashed", "dotted"],
-};
+  ["flexDirection", ["row", "column", "row-reverse", "column-reverse"]],
+  ["flexWrap", ["wrap", "nowrap"]],
+  ["textDecorationLine", ["none", "underline", "line-through"]],
+  ["borderStyle", ["solid", "dashed", "dotted"]],
+]);
 export const RICH_COLOR_ROLES = [
   "primary",
   "secondary",
@@ -95,6 +98,7 @@ export function richVisualStyle(
       out[key] = value;
     } else if (
       key === "fontWeight" &&
+      (typeof value === "string" || typeof value === "number") &&
       /^(?:[1-9]00|normal|bold)$/.test(String(value))
     )
       out[key] = String(value);
@@ -110,7 +114,8 @@ export function richVisualStyle(
       Number.isFinite(value)
     )
       out[key] = Math.max(0, Math.min(1, value));
-    else if (enums[key]?.includes(String(value))) out[key] = String(value);
+    else if (typeof value === "string" && enums.get(key)?.includes(value))
+      out[key] = value;
   }
   if (palette && (out.borderWidth || out.borderStyle)) {
     out.borderWidth ??= 1;
@@ -118,6 +123,33 @@ export function richVisualStyle(
     out.borderColor = palette.border;
   }
   return out;
+}
+export function richWrappedHeight(
+  visual: RichVisualStyle,
+  children: number,
+  columns: number,
+  wideColumns: number,
+): { height: "auto"; minHeight: number } | undefined {
+  if (
+    visual.flexDirection === "column" ||
+    visual.flexDirection === "column-reverse" ||
+    visual.flexWrap === "nowrap" ||
+    children <= 0 ||
+    columns <= 0 ||
+    wideColumns <= 0 ||
+    Math.ceil(children / columns) <= Math.ceil(children / wideColumns)
+  )
+    return undefined;
+  const { height, minHeight = 0, maxHeight = Infinity } = visual;
+  if (
+    typeof height !== "number" ||
+    height <= 0 ||
+    typeof minHeight !== "number" ||
+    typeof maxHeight !== "number" ||
+    Math.max(height, minHeight) > maxHeight
+  )
+    return undefined;
+  return { height: "auto", minHeight: Math.max(height, minHeight) };
 }
 export type RichVectorShape = {
   type:
@@ -179,9 +211,9 @@ export function richVector(
           : undefined));
   const vb = Array.isArray(node.props.viewBox)
     ? node.props.viewBox
-    : String(node.props.viewBox ?? "")
-        .split(/[ ,]+/)
-        .map(Number);
+    : typeof node.props.viewBox === "string"
+      ? node.props.viewBox.split(/[ ,]+/).map(Number)
+      : [];
   const viewBox =
     vb.length === 4 &&
     vb.every((v) => typeof v === "number" && Number.isFinite(v)) &&
@@ -223,24 +255,28 @@ export function richVector(
         props[k] = v;
       else if (
         k === "textAnchor" &&
-        ["start", "middle", "end"].includes(String(v))
+        typeof v === "string" &&
+        ["start", "middle", "end"].includes(v)
       )
-        props[k] = String(v);
+        props[k] = v;
       else if (
         k === "fontWeight" &&
+        (typeof v === "string" || typeof v === "number") &&
         /^(?:[1-9]00|normal|bold)$/.test(String(v))
       )
         props[k] = String(v);
       else if (
         k === "strokeLinecap" &&
-        ["butt", "round", "square"].includes(String(v))
+        typeof v === "string" &&
+        ["butt", "round", "square"].includes(v)
       )
-        props[k] = String(v);
+        props[k] = v;
       else if (
         k === "strokeLinejoin" &&
-        ["miter", "round", "bevel"].includes(String(v))
+        typeof v === "string" &&
+        ["miter", "round", "bevel"].includes(v)
       )
-        props[k] = String(v);
+        props[k] = v;
     }
     const runs =
       options.rawColors && raw.type === "text" && Array.isArray(raw.runs)
@@ -255,7 +291,14 @@ export function richVector(
     shapes.push({
       type: raw.type,
       props,
-      text: raw.type === "text" ? String(raw.text ?? "") : undefined,
+      text:
+        raw.type === "text"
+          ? typeof raw.text === "string" ||
+            typeof raw.text === "number" ||
+            typeof raw.text === "boolean"
+            ? String(raw.text)
+            : ""
+          : undefined,
       ...(runs?.length ? { runs } : {}),
     });
   }

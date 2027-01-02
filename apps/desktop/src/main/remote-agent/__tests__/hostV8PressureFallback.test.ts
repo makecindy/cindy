@@ -103,7 +103,10 @@ describe('remote agent host pressure fallback when macOS system memory sampling 
   it('reclaims an idle remote agent run under V8 code space pressure when injected macOS sampling fails', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const started = whenStarted();
+    const info = vi.fn();
     const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      log: { info, warn: vi.fn() },
       readLimits: () => ({ perDevice: 64, total: 256, idleMinutes: 30 }),
       isAgentAvailable: () => true,
       startHosted: async (input) => {
@@ -155,6 +158,10 @@ describe('remote agent host pressure fallback when macOS system memory sampling 
       expect(rows.find((row: { t?: string }) => row.t === 'closed')).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
       await host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
       expect(host.limitUsage().total).toBe(0);
+      expect(info).toHaveBeenCalledWith('remote agent: gently reclaiming cold idle run', expect.objectContaining({
+        trigger: 'memory-pressure', pressureSources: ['v8-code'],
+        v8CodeCommittedBytes: Math.round(CODE_LIMIT * 0.59), v8CodeLimitBytes: CODE_LIMIT,
+      }));
     } finally {
       await host.dispose();
     }

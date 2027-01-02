@@ -149,15 +149,19 @@ it('bounds native startup even if the first frame arrives before the IPC reply',
   expect(track.stop).toHaveBeenCalledOnce();
 });
 
-it('waits for a fresh GPU frame across hold and resume during in-place display swap', async () => {
+async function startStream() {
   stubCanvasCapture();
-  const stream = await gpuCaptureStream(
+  return gpuCaptureStream(
     async () => {
       queueMicrotask(() => canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME)));
       return true;
     },
     () => true,
   );
+}
+
+it('waits for a fresh GPU frame across hold and resume during in-place display swap', async () => {
+  const stream = await startStream();
   stream.hold();
   let resolved = false;
   const resuming = stream.resume(500).then((ok) => {
@@ -168,5 +172,57 @@ it('waits for a fresh GPU frame across hold and resume during in-place display s
   expect(resolved).toBe(false);
   canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
   await expect(resuming).resolves.toBe(true);
+  stream.stop();
+});
+
+it('accepts a frame drawn before resume only for the hold it belongs to', async () => {
+  vi.useFakeTimers();
+  const stream = await startStream();
+  stream.hold();
+  canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  await expect(stream.resume()).resolves.toBe(true);
+  stream.hold();
+  const missing = stream.resume();
+  vi.advanceTimersByTime(500);
+  canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  await expect(missing).resolves.toBe(false);
+  await expect(stream.resume()).resolves.toBe(false);
+  stream.stop();
+});
+
+it('cancels obsolete GPU waits without consuming the next display frame', async () => {
+  vi.useFakeTimers();
+  const stream = await startStream();
+  stream.hold();
+  const first = stream.resume();
+  stream.hold();
+  const second = stream.resume();
+  await expect(first).resolves.toBe(false);
+  const latest = stream.resume();
+  canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  await expect(second).resolves.toBe(false);
+  await expect(latest).resolves.toBe(true);
+  stream.hold();
+  const stopped = stream.resume();
+  stream.stop();
+  await expect(stopped).resolves.toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reports a failed display swap when only the previous GPU frame is available', async () => {
+  vi.useFakeTimers();
+  stubCanvasCapture();
+  const stream = await gpuCaptureStream(async () => {
+    canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    return true;
+  }, () => true);
+  stream.hold();
+  const stalled = stream.resume(120);
+  await vi.advanceTimersByTimeAsync(120);
+  await expect(stalled).resolves.toBe(false);
+
+  stream.hold();
+  canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  await expect(stream.resume(120)).resolves.toBe(true);
   stream.stop();
 });
