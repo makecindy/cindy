@@ -96,6 +96,8 @@ import {
   type SessionMessageWorkLease,
 } from '@/session/sessionMessageLifecycle';
 import { classifySessionRetention, type SessionRetentionKind } from '@/session/sessionRetention';
+import { getHomeViewSession } from '@/session/homeViewSession';
+import { readSessionScheduleRunningInIndexCache } from '@/session/scheduleIndex';
 import {
   createOfflineInboxSignalHold,
   mergeOfflineInboxSignals,
@@ -1494,11 +1496,34 @@ function sessionById(sessionId: string): RemoteSession | undefined {
   return mergedSessionById.get(sessionId);
 }
 
-function readLiveInboxSignals(sessionId: string, deviceId: string): OfflineInboxSignals | undefined {
+function isSessionScheduleRunning(
+  sessionId: string,
+  deviceId: string,
+  fallbackScheduleRunning?: (id: string) => boolean,
+): boolean {
+  const cached = readSessionScheduleRunningInIndexCache(deviceId, sessionId);
+  if (cached !== undefined) return cached;
+  if (fallbackScheduleRunning) return fallbackScheduleRunning(sessionId);
+  const viewSession = getHomeViewSession();
+  if (!viewSession.has('scheduleIndex')) return false;
+  const index = viewSession.read<ReadonlyMap<string, { running?: boolean }>>('scheduleIndex', new Map());
+  return index.get(sessionId)?.running === true;
+}
+
+function readLiveInboxSignals(
+  sessionId: string,
+  deviceId: string,
+  isScheduleRunning?: (id: string) => boolean,
+): OfflineInboxSignals | undefined {
   const session = sessionById(sessionId);
   if (session && !isTaskListSession(session)) {
     const leadId = session.orcaRemoteLead?.leadSessionId ?? session.orcaLeadSessionId;
-    return readWorkerInboxSignals(session, leadId ? sessionById(leadId) : undefined, remoteSessionStore);
+    return readWorkerInboxSignals(
+      session,
+      leadId ? sessionById(leadId) : undefined,
+      remoteSessionStore,
+      id => isSessionScheduleRunning(id, deviceId, isScheduleRunning),
+    );
   }
   const starting = startingSessions.has(sessionId);
   return readTaskInboxSignals({
@@ -8145,10 +8170,13 @@ export const remoteSessionStore = {
     return offlineInboxHold.index();
   },
 
-  captureInboxSignals(): OfflineInboxSignalIndex {
+  captureInboxSignals(isScheduleRunning?: (sessionId: string) => boolean): OfflineInboxSignalIndex {
     const signals = new Map(offlineInboxHold.index());
     for (const [sessionId, deviceId] of sessionDeviceIndex) {
-      const seen = mergeOfflineInboxSignals(signals.get(sessionId), readLiveInboxSignals(sessionId, deviceId));
+      const seen = mergeOfflineInboxSignals(
+        signals.get(sessionId),
+        readLiveInboxSignals(sessionId, deviceId, isScheduleRunning),
+      );
       if (seen) signals.set(sessionId, seen);
     }
     return projectUncachedOrcaWorkerInboxSignals(visibleSessions, signals);

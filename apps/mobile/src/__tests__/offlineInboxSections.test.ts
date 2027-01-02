@@ -21,10 +21,17 @@ import { projectOrcaLeadInboxSignals } from '@/session/offlineInboxSignals';
 import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
 import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
+import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { SESSION_STARTING_TTL_MS } from '@/session/sessionStarting';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { invalidateRunningSessionScheduleEntries, restoreSessionScheduleIndexEntries } from '@/session/scheduleIndex';
+import {
+  clearSessionScheduleIndexCache,
+  invalidateRunningSessionScheduleEntries,
+  loadSessionScheduleIndexThrottled,
+  noteScheduleEventInIndexCache,
+  restoreSessionScheduleIndexEntries,
+} from '@/session/scheduleIndex';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { collectMobileOrcaLeadFollowingKeys } from '@/session/teammateWorkspaceTasks';
 import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
@@ -561,5 +568,159 @@ describe('a message just sent from this phone', () => {
     disconnect();
     expect(sectionOf('idle')).toBe('working');
     expect(remoteSessionStore.isSessionRunningOrStarting('idle')).toBe(false);
+  });
+
+  it('keeps an Orca Lead in Working on disconnect when its Worker only has a running schedule', () => {
+    clearSessionScheduleIndexCache();
+    const scheduleOnlyLead = task('sched-lead', { orcaRole: 'lead' });
+    const scheduleOnlyWorker = worker('sched-worker', 'sched-lead');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, scheduleOnlyLead, scheduleOnlyWorker]);
+    const schedules: ScheduleIndex = new Map([
+      ['sched-worker', automation({ running: true })],
+    ]);
+    getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, schedules);
+
+    const snapshot = collectHomeListSnapshot();
+    expect(snapshot.inboxSignals?.get('sched-lead')?.running).toBe(true);
+
+    disconnect();
+    const projected = projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    );
+    expect(projected.get('sched-lead')?.running).toBe(true);
+  });
+
+  it('ignores stale retained home scheduleIndex running state after a schedule event invalidates the device index', () => {
+    clearSessionScheduleIndexCache();
+    const scheduleOnlyLead = task('sched-lead-stale', { orcaRole: 'lead' });
+    const scheduleOnlyWorker = worker('sched-worker-stale', 'sched-lead-stale');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, scheduleOnlyLead, scheduleOnlyWorker]);
+    getHomeViewSession().write(
+      HOME_SCHEDULE_INDEX_KEY,
+      new Map<string, RemoteSessionScheduleInfo>([['sched-worker-stale', automation({ running: true })]]),
+    );
+
+    noteScheduleEventInIndexCache(MAC, {
+      invalidate: true,
+      sessionId: 'sched-worker-stale',
+      scheduleListChanged: false,
+    });
+
+    const snapshot = collectHomeListSnapshot();
+    expect(snapshot.inboxSignals?.get('sched-lead-stale')?.running).not.toBe(true);
+
+    disconnect();
+    const projected = projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    );
+    expect(projected.get('sched-lead-stale')?.running).not.toBe(true);
+    clearSessionScheduleIndexCache();
+  });
+
+  it('preserves invalidation during pending refresh, keeps running across force reloads, and restores running on history refresh', async () => {
+    clearSessionScheduleIndexCache();
+    const lead = task('sched-lead-refresh', { orcaRole: 'lead' });
+    const child = worker('sched-worker-refresh', 'sched-lead-refresh');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, lead, child]);
+    getHomeViewSession().write(
+      HOME_SCHEDULE_INDEX_KEY,
+      new Map<string, RemoteSessionScheduleInfo>([['sched-worker-refresh', automation({ running: true })]]),
+    );
+
+    let resolveForceA!: (v: Map<string, RemoteSessionScheduleInfo>) => void;
+    const forcePending = loadSessionScheduleIndexThrottled(
+      MAC,
+      () => new Promise(resolve => { resolveForceA = resolve; }),
+      { includeHistory: false },
+    );
+    const forceReload = loadSessionScheduleIndexThrottled(
+      MAC,
+      async () => new Map([['sched-worker-refresh', automation({ running: true })]]),
+      { force: true, includeHistory: false },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-refresh')?.running).toBe(true);
+    resolveForceA(new Map());
+    await Promise.all([forcePending, forceReload]);
+
+    noteScheduleEventInIndexCache(MAC, {
+      invalidate: true,
+      sessionId: 'sched-worker-refresh',
+      scheduleListChanged: false,
+    });
+    let resolvePendingRefresh!: (v: Map<string, RemoteSessionScheduleInfo>) => void;
+    const pendingRefresh = loadSessionScheduleIndexThrottled(
+      MAC,
+      () => new Promise(resolve => { resolvePendingRefresh = resolve; }),
+      { includeHistory: false },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-refresh')?.running).not.toBe(true);
+
+    await loadSessionScheduleIndexThrottled(
+      MAC,
+      async () => new Map([['sched-worker-refresh', automation({ running: true })]]),
+      { includeHistory: true },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-refresh')?.running).toBe(true);
+
+    resolvePendingRefresh(new Map([['sched-worker-refresh', automation({ running: true })]]));
+    await pendingRefresh;
+    clearSessionScheduleIndexCache();
+  });
+
+  it('keeps running state across read/all-read events and rejects older cross-cache schedule loads', async () => {
+    clearSessionScheduleIndexCache();
+    const lead = task('sched-lead-order', { orcaRole: 'lead' });
+    const child = worker('sched-worker-order', 'sched-lead-order');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, lead, child]);
+    getHomeViewSession().write(
+      HOME_SCHEDULE_INDEX_KEY,
+      new Map<string, RemoteSessionScheduleInfo>([['sched-worker-order', automation({ running: true })]]),
+    );
+
+    remoteScheduleEventStore.apply(MAC, { type: 'read', scheduleId: 'sched-1' });
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).toBe(true);
+    remoteScheduleEventStore.apply(MAC, { type: 'all-read' });
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).toBe(true);
+
+    let resolveOlderHistory!: (v: Map<string, RemoteSessionScheduleInfo>) => void;
+    const olderHistory = loadSessionScheduleIndexThrottled(
+      MAC,
+      () => new Promise(resolve => { resolveOlderHistory = resolve; }),
+      { includeHistory: true, force: true },
+    );
+    await loadSessionScheduleIndexThrottled(
+      MAC,
+      async () => new Map([['sched-worker-order', automation({ running: false })]]),
+      { includeHistory: false, force: true },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).not.toBe(true);
+
+    resolveOlderHistory(new Map([['sched-worker-order', automation({ running: true })]]));
+    await olderHistory;
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).not.toBe(true);
+    clearSessionScheduleIndexCache();
+  });
+
+  it('keeps a schedule-only Worker running across another schedule starting before the index refresh finishes', async () => {
+    clearSessionScheduleIndexCache();
+    const lead = task('sched-lead-fired', { orcaRole: 'lead' });
+    const child = worker('sched-worker-fired', 'sched-lead-fired');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, lead, child]);
+    const running = new Map<string, RemoteSessionScheduleInfo>([['sched-worker-fired', automation({ running: true })]]);
+    await loadSessionScheduleIndexThrottled(MAC, async () => running, { includeHistory: false, force: true });
+    getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, running);
+
+    remoteScheduleEventStore.apply(MAC, { type: 'fired', scheduleId: 'sched-other', runId: 'run-other' });
+
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-fired')?.running).toBe(true);
+    disconnect();
+    const projected = projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    );
+    expect(projected.get('sched-lead-fired')?.running).toBe(true);
+    clearSessionScheduleIndexCache();
   });
 });

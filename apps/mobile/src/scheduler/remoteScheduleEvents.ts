@@ -148,10 +148,16 @@ export const remoteScheduleEventStore = {
       projection.event.type === 'ready'
       || projection.event.type === 'unknown'
       || projection.runPatch.sessionId !== null;
+    const runningStateChanged =
+      projection.event.type !== 'read'
+      && projection.event.type !== 'all-read'
+      && projection.event.type !== 'fired'
+      && (projection.refresh.sessionIndex || projection.refresh.scheduleList);
     noteScheduleEventInIndexCache(deviceId, {
       invalidate: projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread,
       sessionId: projection.runPatch.sessionId,
       scheduleListChanged: projection.refresh.scheduleList,
+      runningStateChanged,
       definitionsUnchanged: projection.event.type === 'changed'
         && projection.event.skippedRunId !== undefined
         && receivedSkippedRunIds.get(deviceId)?.get(projection.event.scheduleId) === projection.event.skippedRunId,

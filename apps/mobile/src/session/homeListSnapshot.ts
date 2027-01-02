@@ -16,7 +16,9 @@ export function collectHomeListSnapshot(): HomeListSnapshot {
     getHomeViewSession().read(HOME_SCHEDULE_INDEX_KEY, () => new Map<string, RemoteSessionScheduleInfo>()),
     getAllOptimisticallyReadMobileRunIds(),
   );
-  const inboxSignals = new Map(remoteSessionStore.captureInboxSignals());
+  const inboxSignals = new Map(
+    remoteSessionStore.captureInboxSignals((sessionId) => scheduleIndex.get(sessionId)?.running === true),
+  );
   const followingLeads = collectMobileOrcaLeadFollowingKeys(
     withoutCachedOrcaWorkers(sessions),
     (sessionId) => scheduleIndex.get(sessionId)?.hasActiveFollowUp === true,
