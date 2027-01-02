@@ -907,6 +907,7 @@ export interface PendingPlanReview {
   requestId: string;
   plan: string;
   planFilePath: string;
+  requiresContent?: boolean;
 }
 
 export interface PendingIssueConfirm {
@@ -8674,13 +8675,15 @@ export function handleStreamEvent(
         requestId: string;
         plan: string;
         planFilePath: string;
+        savedPlan?: string;
       };
       if (!data.requestId || !data.plan) return state;
       const keepPlanProgress = state.pendingPlanReview?.requestId === data.requestId;
       const pendingPlan = keepPlanProgress ? state.pendingPlanReview! : {
         requestId: data.requestId,
-        plan: data.plan,
+        plan: data.savedPlan ?? data.plan,
         planFilePath: data.planFilePath,
+        requiresContent: data.plan.trim() !== '',
       };
       const finalized = finalizeStreamingInState(state);
       const clientId = event.persistId ?? crypto.randomUUID();
@@ -10615,6 +10618,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       sessionId?: string;
       request?: { kind: string; requestId: string; persistId?: string; [k: string]: unknown };
       persistId?: string;
+      savedPlan?: string;
       fromPendingSnapshot?: boolean;
     } | null;
     if (!payload?.sessionId || !payload.request) return;
@@ -10804,7 +10808,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         planFilePath: (request.planFilePath as string) ?? '',
       };
       setState(sessionId, (s) =>
-        handleStreamEvent(s, { sessionId, type: 'plan_review', data, persistId }),
+        handleStreamEvent(s, { sessionId, type: 'plan_review', data: { ...data, savedPlan: payload.savedPlan }, persistId }),
       );
       return;
     }
@@ -13381,6 +13385,7 @@ function reconcilePendingInteractionsDetailed(
             sessionId,
             request: item.request,
             persistId: item.persistId,
+            savedPlan: item.savedPlan,
             fromPendingSnapshot: true,
           },
           {
@@ -21148,6 +21153,7 @@ function respondToPlanReview(
   if (!sessionId) return;
   const pending = getOrCreateState(sessionId).pendingPlanReview;
   if (pending?.requestId !== requestId) return;
+  if (approved && pending.requiresContent && !pending.plan.trim()) return;
   const trimmedFeedback = feedback?.trim() || undefined;
   submitPlanReviewDecision(sessionId, requestId, {
     kind: 'plan_review',

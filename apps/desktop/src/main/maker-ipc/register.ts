@@ -231,7 +231,11 @@ import { createHash as pluginTaskConfigHash } from 'node:crypto';
 import { finishCompanionEnvironmentRemoval } from '../bot-import/runtime.js';
 import { setImportProbeConfirmation } from '../bot-import/probeAuthorization.js';
 import { requestHostInteraction, allowHostPagePermission } from './interactionRouter.js';
-import { pendingInteractionResolvers, type PendingInteractionEntry } from './pendingInteractionRegistry.js';
+import {
+  attachSavedPlans,
+  pendingInteractionResolvers,
+  type PendingInteractionEntry,
+} from './pendingInteractionRegistry.js';
 import { schedulePendingInteractionTimeout } from './interactionTimeout.js';
 import { createTaskActionConfirmation } from './taskActionConfirmation.js';
 import { readTaskActionInput } from './taskActionInput.js';
@@ -30189,11 +30193,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           request.kind !== 'issue_confirm' &&
           request.kind !== 'ghost_grant_confirm',
       );
-    return projectPendingInteractionsForRemote(pending, isDeviceLinkInvoke(), {
+    const projected = projectPendingInteractionsForRemote(pending, isDeviceLinkInvoke(), {
       includeGhostGrantPreviews: supportsRemoteGhostGrantPlatform(
         deviceLinkContext?.controllerPlatform,
       ),
     });
+    return attachSavedPlans(projected, isDeviceLinkInvoke());
   });
 
   ipcMain.handle(INPUT_HANDOFF_LOCAL_CHANNEL, async (event, requestId: unknown, submission: unknown) => {

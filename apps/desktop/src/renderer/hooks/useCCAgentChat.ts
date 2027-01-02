@@ -785,12 +785,12 @@ export function useCCAgentChat(
 
       if (planWriteTimerRef.current) clearTimeout(planWriteTimerRef.current);
       if (isRemoteSessionSticky(sessionId)) return;
-      if (!planFilePath) return;
+      if (!planFilePath && (window.electronAPI.hostClientMode !== false || !window.electronAPI.maker.writePlanFile)) return;
       planWriteTimerRef.current = setTimeout(() => {
         planWriteTimerRef.current = null;
         if (isRemoteSessionSticky(sessionId)) return;
         window.electronAPI.maker
-          .writePlanFile({ sessionId, requestId, planFilePath, content })
+          .writePlanFile({ sessionId, requestId, planFilePath: planFilePath ?? '', content })
           .then((result) => {
             if (!result.success) {
               const msg = result.error || 'Failed to save plan';

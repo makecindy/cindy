@@ -81,6 +81,7 @@ function PlanReviewRequest({
         inputDeviceActionsEnabled={inputDeviceActionsEnabled}
         requestId={pending.requestId}
         submitting={pending.submitting}
+        approveBlocked={pending.requiresContent && !pending.plan.trim()}
         onRespond={onRespond}
         onCancel={onCancel ? handleViewerCancel : undefined}
         annotations={annotations}

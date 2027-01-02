@@ -8218,6 +8218,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       Array<{
         request: { kind: string; requestId: string; [k: string]: unknown };
         persistId?: string;
+        savedPlan?: string;
       }>
     > => ipcRenderer.invoke('maker:get-pending-interactions', sessionId),
 

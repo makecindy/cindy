@@ -21,6 +21,7 @@ interface PlanActionCardProps {
   inputDeviceActionsEnabled?: boolean;
   requestId: string;
   submitting?: boolean;
+  approveBlocked?: boolean;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   onCancel?: (requestId: string) => void;
   annotations?: PlanAnnotation[];
@@ -33,6 +34,7 @@ const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
 export function PlanActionCard({
   requestId, submitting: submitted = false, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   inputDeviceActionsEnabled = false,
+  approveBlocked = false,
   annotations: annotationsProp,
   hasNewComment = false,
   commitAnnotations,
@@ -101,10 +103,10 @@ export function PlanActionCard({
   }, [isEditing]);
 
   const handleApprove = useCallback(() => {
-    if (submitted || voiceSubmitRef.current) return;
+    if (submitted || approveBlocked || voiceSubmitRef.current) return;
     if (voiceRef.current.isBusy) void voiceRef.current.cancel();
     onRespond(requestId, true);
-  }, [requestId, onRespond, submitted]);
+  }, [requestId, onRespond, submitted, approveBlocked]);
 
   const handleSubmitFeedback = useCallback(async () => {
     if (submitted || voiceSubmitRef.current) return;
@@ -218,12 +220,12 @@ export function PlanActionCard({
       <button
         type="button"
         onClick={handleApprove}
-        disabled={submitted || voiceLocked}
+        disabled={submitted || voiceLocked || approveBlocked}
         className={cn(
           'flex w-full items-center gap-2.5 border-b px-4 py-3.5 text-left',
           'border-[var(--plan-action-row-divider)]',
           'transition-colors hover:bg-[var(--plan-action-row-hover-bg)]',
-          (submitted || voiceLocked) && 'cursor-not-allowed opacity-60 hover:bg-transparent',
+          (submitted || voiceLocked || approveBlocked) && 'cursor-not-allowed opacity-60 hover:bg-transparent',
         )}
       >
         <span
