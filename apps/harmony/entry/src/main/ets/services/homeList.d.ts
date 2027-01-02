@@ -1,5 +1,6 @@
 import type { AutomationGroup, Companion, Row, ViewState } from './workspace';
 export interface HomeDirectoryState {
+  homeGuide?: ViewState['homeGuide']; directoryStatus?: ViewState['directoryStatus'] | 'offline';
   account: string; devices: Row[]; device: string; relay: string; linked: boolean; liveHosts: string[];
   tasks: Map<string, Row>; homeDisplay?: HomeDisplay; homeIndex?: Row[]; companions?: Companion[]; companionsCollapsed: boolean;
   showCollapsedCompanionAvatars: boolean; companionError?: boolean; networkUnavailable?: boolean;
@@ -10,7 +11,8 @@ export function homeTaskKey(task: Row): string;
 export function homeTaskAccessible(item: Row, state: HomeDirectoryState | ViewState): boolean;
 export function homeDirectoryState(state: ViewState, previous?: HomeDirectoryState, visible?: boolean): HomeDirectoryState;
 export function homeTaskSwipe(item: Row, directory: HomeDirectoryState | ViewState, pickingShareTarget: boolean): HomeTaskSwipe | undefined;
-export interface HomeGroup { key: string; kind: string; head: Row; rows: Row[]; total: number; hiddenCount?: number }
+export interface HomeGroupHead extends Row { allowProjectMute?: boolean }
+export interface HomeGroup { key: string; kind: string; head: HomeGroupHead; rows: Row[]; total: number; hiddenCount?: number }
 export interface AutomationCollapseView { rows: Row[]; hiddenCount: number; total: number }
 export function groupHomeRows(rows: Row[], groupProjects: boolean, flat: boolean, searching: boolean, deviceOrder?: string[], collapsed?: string[], foldAutomations?: boolean): HomeGroup[];
 export function matchingCompanions(rows: Companion[], query: string, scope?: string): Companion[];

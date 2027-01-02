@@ -591,6 +591,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     || (!!effectiveModelGroupsActive && !!modelGroupsProp?.active && !activeSourceRoute && !modelGroupsProp.managedMeta?.isSourceRoute);
   const pendingManagedRoute = modelGroupsProp?.managedMeta?.pendingSwitch === true && !pendingSelection;
   const deferredManagedEffort = pendingManagedRoute ? modelGroupsProp?.managedMeta?.deferredEffort : undefined;
+  const deferredManagedFastMode = pendingManagedRoute ? modelGroupsProp?.managedMeta?.deferredFastMode : undefined;
   const pendingSourceRouteAgent = useMemo<AgentKind | null>(() => {
     if (!pendingManagedRoute || !modelGroupsProp?.managedMeta?.isSourceRoute || !isSourceRouteProviderId(currentProviderId)) {
       return null;
@@ -617,6 +618,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           providerId: pendingProviderId,
           modelId: pendingModelId,
           ...(isPluginEngineEffort(deferredManagedEffort) ? { effort: deferredManagedEffort } : {}),
+          ...(deferredManagedFastMode ? { fastMode: deferredManagedFastMode } : {}),
         };
       }
       return mapSelection(pluginEngines.active);
@@ -633,7 +635,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         return invokeMergedRoutePick(
           pickMerged,
           hit.route.id,
-          selection.effort ? { effort: selection.effort, taskEffort: true } : {},
+          buildMergedPickContext(selection.effort, selection.fastMode, true),
         );
       }
       const activeEngineMatchesHitRoute =
@@ -662,7 +664,9 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           modelId: currentActive.modelId,
           ...(currentActive.deviceId ? { deviceId: currentActive.deviceId } : { deviceId: undefined }),
         });
-        return applyDraftRouteTaskEffort(applied, selection.effort, routeTaskEffortOnChange);
+        const speedOnly = selection.effort === currentActive.effort
+          && (selection.fastMode ?? false) !== (currentActive.fastMode ?? false);
+        return applyDraftRouteTaskEffort(applied, speedOnly ? undefined : selection.effort, routeTaskEffortOnChange);
       }
       const concreteSelection = {
         ...selection,
@@ -680,7 +684,10 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       active,
       running: mapSelection(pluginEngines.running ?? null),
       onSelect: wrapPluginSelect(pluginEngines.onSelect),
-      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? pluginEngines.onSelect : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort, true) } : {}),
+      ...(pluginEngines.onSelectConfigure
+        ? { onSelectConfigure: wrapPluginSelect(pluginEngines.onSelectConfigure, pluginEngines.onSelectConfigure, true) }
+        : {}),
+      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? (pluginEngines.onSelectConfigure ?? pluginEngines.onSelect) : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort, true) } : {}),
     };
   }, [
     pluginEngines,
@@ -694,6 +701,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     activeSourceRoute,
     pendingManagedRoute,
     deferredManagedEffort,
+    deferredManagedFastMode,
   ]);
 
   const resolveStoredProviderAlias = useCallback(
@@ -829,6 +837,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     effectiveModelGroupsActive,
     activeSourceRouteAtOpen,
     sourceRoutesListed,
+    sourceRouteRemoteCatalogs,
     sourceRoutes,
     homeSourceRoutes,
     sourceRoutePluginEngines,

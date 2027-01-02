@@ -1,15 +1,22 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { emptyPluginBrowserCache, mergePluginItems, readReusedMarketIcon, reuseMarketIcon, samePluginValue, PLUGIN_CATALOG_REFRESH_MS, type MarketIconCache } from './pluginBrowserCache';
+import { peekMarketDetailCache } from './marketDetailCache';
 import { ghostWebviewOwnerKey } from './ghostPluginViewModel';
 import { resolveSystemLocale } from '../../../../shared/locale';
 import type { PluginGridCache } from '../PluginVirtualGrid';
-import type { PluginMarketItem, PluginMarketSnapshot } from '../../../../shared/pluginMarket';
+import type { PluginMarketInstallEntry, PluginMarketItem, PluginMarketSnapshot } from '../../../../shared/pluginMarket';
 import type { PluginManagementSnapshot } from '../../../../shared/pluginManagement';
 import type { PluginCatalogFilter } from './pluginMarketPresentation';
 
 function emptyCatalogMemory() {
   return {
     query: '', catalogTab: 'installed' as 'installed' | 'market', originFilter: 'all' as PluginCatalogFilter,
+    question: null as null | {
+      key: string;
+      installedId: string | null;
+      market?: { pluginId: string; source: PluginMarketInstallEntry };
+      reviewId?: string;
+    },
     searchScope: 'all' as PluginCatalogFilter,
     installedLimit: 10, marketTotal: null as number | null,
     browser: { current: emptyPluginBrowserCache() },
@@ -47,11 +54,43 @@ export function pluginCatalogMemory(ownerKey: string, target: string): CatalogMe
   return memory;
 }
 
-export function usePluginCatalogMemory(ownerKey: string, target: string): CatalogMemory {
+export function peekPublicMarketShare(ownerKey: string, url: string) {
+  const preview = peekMarketDetailCache(ownerKey)?.publicShare(url);
+  if (!preview) return;
+  const item = peekPublicMarketItem(ownerKey, preview.pluginId);
+  if (!item || !('sourceType' in item)) return item ?? preview;
+  const { pluginId, name, description, icon } = item;
+  return { pluginId, name, description, icon: icon && Date.parse(icon.expiresAt) > Date.now() ? icon.thumbnailUrl ?? icon.url : null };
+}
+
+export function peekPublicMarketItem(ownerKey: string, pluginId: string) {
+  const matches = (item: PluginMarketItem) => item.pluginId === pluginId && item.scope === 'public' && item.sourceType === 'server';
+  const detail = peekMarketDetailCache(ownerKey)?.publicItem(pluginId);
+  const local = catalogs.get('local');
+  if (local?.ownerKey !== ownerKey) return detail?.item;
+  const { snapshot, snapshotAt, todayPool, recommendationsAt, browser, marketIcons } = local.memory;
+  let latest = detail?.at ?? Date.now() - PLUGIN_CATALOG_REFRESH_MS;
+  let match: PluginMarketItem | undefined;
+  function consider(items: PluginMarketItem[] | undefined, at: number) {
+    if (at <= latest) return;
+    const item = items?.find(matches);
+    if (item) { match = item; latest = at; }
+  }
+  consider(snapshot?.items, snapshotAt);
+  consider(todayPool, recommendationsAt);
+  for (const list of browser.current.variants?.values() ?? [browser.current]) {
+    if (list.refreshedAt <= latest) continue;
+    for (const page of list.pages.values()) consider(page, list.refreshedAt);
+  }
+  return match ? readReusedMarketIcon(marketIcons, match, true) : detail?.item;
+}
+
+export function usePluginCatalogMemory(ownerKey: string, target: string, locationKey?: string): CatalogMemory {
   const memory = pluginCatalogMemory(ownerKey, target);
   const visit = useRef<CatalogMemory | null>(null);
   if (visit.current !== memory) {
     visit.current = memory;
+    if (memory.question && memory.question.key === locationKey) return memory;
     memory.query = '';
     memory.catalogTab = 'installed';
     memory.originFilter = 'all';

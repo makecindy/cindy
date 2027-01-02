@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { NativeChromeButton } from "../platform/chrome/NativeChromeButton.ios";
 import { LoginNativeButton } from "../components/LoginNativeButton.ios";
 import { ShareImageNativeButton } from "../session/ShareImageNativeButton.ios";
+import { CompanionThreadPinButton } from "../session/CompanionThreadPinButton.ios";
 import { useNativeGlassButtonStyle } from "../platform/chrome/nativeGlassButtonStyle.ios";
 import { NewTaskSelectionSheet } from "../session/NewTaskSelectionSheet.ios";
 import { ContextSheetFooterButton, ContextSheetInfoCard, ContextSheetRow } from "../session/ContextSheet.ios";
@@ -162,9 +163,10 @@ vi.mock("@expo/ui/swift-ui", async () => {
       <span data-label-style={JSON.stringify(modifiers)}>{title}</span>
     ),
     ProgressView: ({ modifiers }: any) => <span role="progressbar" data-progress-style={JSON.stringify(modifiers)} />,
-    Button: ({ children, label, onPress, testID, modifiers = [] }: any) => (
+    Button: ({ children, label, systemImage, onPress, testID, modifiers = [] }: any) => (
       <button
         data-testid={testID}
+        data-system-image={systemImage}
         data-button-style={JSON.stringify(modifiers)}
         disabled={modifiers.some((m: any) => m.name === "disabled" && m.value)}
         onClick={onPress}
@@ -320,6 +322,16 @@ it("lets the whole preview menu circle open the menu, not just the ellipsis", ()
     { name: "frame", value: { width: 44, height: 44 } },
     { name: "contentShape", value: "circle" },
   ]);
+});
+
+it("lets the whole home display circle open the menu, not just the icon", () => {
+  const host = mount(<HomeDisplayMenu actions={[]} onAction={vi.fn()} accessibilityLabel="Display">
+    <span data-testid="home.displayIcon" />
+  </HomeDisplayMenu>);
+  const label = host.querySelector('[data-testid="home.displaySettingsButton"] [data-testid="home.displayIcon"]')!.parentElement!;
+  expect(JSON.parse(label.getAttribute("data-rn-style")!)).toEqual({
+    width: 44, height: 44, alignItems: "center", justifyContent: "center",
+  });
 });
 
 it("reports a touch on the preview menu but not on the other header controls", () => {
@@ -563,6 +575,24 @@ it("prevents disabled glass actions", () => {
   );
   expect(click).not.toHaveBeenCalled();
 });
+it("gives the topic pin its own name and changes it with the icon", () => {
+  const press = vi.fn();
+  const pin = (pinned: boolean, disabled = false) => (
+    <CompanionThreadPinButton pinned={pinned} label={pinned ? "Unpin" : "Pin"} disabled={disabled} onPress={press} />
+  );
+  const host = mount(pin(false));
+  const button = host.querySelector<HTMLButtonElement>('[data-testid="companion.thread.pin"]')!;
+  const shown = () => [button.textContent, button.getAttribute("data-system-image")];
+  expect(shown()).toEqual(["Pin", "pin"]);
+  act(() => button.click());
+  expect(press).toHaveBeenCalledOnce();
+  act(() => roots.at(-1)!.render(pin(true)));
+  expect(host.contains(button)).toBe(true);
+  expect(shown()).toEqual(["Unpin", "pin.fill"]);
+  act(() => roots.at(-1)!.render(pin(true, true)));
+  act(() => button.click());
+  expect(press).toHaveBeenCalledOnce();
+});
 it.each(["light", "dark"])(
   "pairs the share label with the CTA foreground and disables activation in %s",
   (mode) => {
@@ -585,6 +615,34 @@ it.each(["light", "dark"])(
     });
     act(() => host.querySelector("button")!.click());
     expect(click).not.toHaveBeenCalled();
+  },
+);
+it.each(["light", "dark"])(
+  "renders secondary share button with textPrimary foreground and custom testID in %s",
+  (mode) => {
+    state.mode = mode;
+    const click = vi.fn();
+    const host = mount(
+      <ShareImageNativeButton
+        label="Share text"
+        disabled={false}
+        onPress={click}
+        testID="session.shareImage.shareMarkdown"
+        variant="secondary"
+      >
+        <button>fallback</button>
+      </ShareImageNativeButton>,
+    );
+    const button = host.querySelector('[data-testid="session.shareImage.shareMarkdown"]') as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    const label = host.querySelector("[data-label-style]")!;
+    expect(label.textContent).toBe("Share text");
+    expect(JSON.parse(label.getAttribute("data-label-style")!)).toContainEqual({
+      name: "foregroundStyle",
+      value: "primary",
+    });
+    act(() => button.click());
+    expect(click).toHaveBeenCalledTimes(1);
   },
 );
 it.each(["light", "dark"])(

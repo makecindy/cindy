@@ -22,6 +22,8 @@ export interface HostProviderShareOwnerWriteDeps {
   profileHoldGeneration(): number;
   agentNet?: ProviderShareOwnerWriteLocalSources['agentNet'];
   link?: ProviderShareOwnerWriteLocalSources['link'];
+  forceV1ForProvider?: ProviderShareOwnerWriteLocalSources['forceV1ForProvider'];
+  forceLegacyProvider?: ProviderShareOwnerWriteLocalSources['forceLegacyProvider'];
   approvalWindows?: ProviderShareOwnerWriteLocalSources['approvalWindows'];
   memberNotes?: ProviderShareOwnerWriteLocalSources['memberNotes'];
   listSource?: ProviderShareOwnerWriteLocalSources['listSource'];
@@ -44,6 +46,8 @@ export function createHostProviderShareOwnerWrite(deps: HostProviderShareOwnerWr
       return owner && hostProviderShareOwnerRuntime(owner);
     },
     api, agentNet, link: deps.link, approvalWindows: deps.approvalWindows,
+    ...(deps.forceV1ForProvider ? { forceV1ForProvider: deps.forceV1ForProvider } : {}),
+    ...(deps.forceLegacyProvider ? { forceLegacyProvider: deps.forceLegacyProvider } : {}),
     memberNotes: deps.memberNotes ?? providerShareMemberNotes,
     ...(deps.listSource ? { listSource: deps.listSource } : {}),
     captureOwner: () => deps.captureOwner?.() ?? captureProviderManagementScope(),

@@ -58,6 +58,7 @@ export const DEVICE_LINK_PUSH = {
   PEER_LINK_REOPENED: 'device-link:peer-link-reopened',
   PEER_LINK_CLOSED: 'device-link:peer-link-closed',
   PEER_LINKS_CHANGED: 'device-link:peer-links-changed',
+  SHARED_TASK_HOST_SESSION: 'device-link:shared-task-host-session',
   PRESENCE_CHANGED: 'device-link:presence-changed',
   STATUS_CHANGED: 'device-link:status-changed',
   DEVICE_DIRECTORY_INVALIDATED: 'device-link:device-directory-invalidated',
@@ -74,6 +75,11 @@ export const DEVICE_LINK_PUSH = {
   OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
   REMOTE_POWER_CONTROL_CHANGED: 'device-link:remote-power-control-changed',
 } as const;
+
+export interface SharedTaskHostSessionState {
+  deviceId: string;
+  connected: boolean;
+}
 
 export type ControlledByActivity = 'viewing' | 'executing';
 

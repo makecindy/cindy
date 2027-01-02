@@ -4,7 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import type { AgentEvent, AgentSessionHandle, UserMessage } from '@cindy/maker-core';
+import Database from 'better-sqlite3';
+import {
+  MakerMemoryManager,
+  USER_MEMORY_SCOPE_KEY,
+  type AgentEvent,
+  type AgentSessionHandle,
+  type Logger,
+  type PiExtraSpawnConfigContext,
+  type UserMessage,
+} from '@cindy/maker-core';
 import { createRemoteAgentHost, type HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { RemoteConnectionPool } from '../../../desktop/src/main/remote-agent/controller/connectionPool.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -70,6 +79,10 @@ function setupJoint(
     idleMinutes?: number;
     requestPermissionOnFirstSend?: boolean;
     holdFirstSend?: boolean;
+    makerMemory?: () => MakerMemoryManager | undefined;
+    canInheritProjectMemory?: (sessionId: string) => Promise<boolean>;
+    skipCredentialConsent?: (shareId: string) => boolean;
+    onPrepareMcp?: (ctx: PiExtraSpawnConfigContext) => void;
   } = {},
 ) {
   const t = lifoCleanup(context);
@@ -108,7 +121,7 @@ function setupJoint(
     hostedRuns.set(deviceId, stats);
     const oldHost = machine.host;
     void oldHost.dispose();
-    const newHost = createRemoteAgentHost({
+    const newHost = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       async startHosted(input: HostedStartInput) {
         const resumeId = input.options.resumeSessionId;
@@ -179,6 +192,7 @@ function setupJoint(
             p.ledger.allocateFails--;
             throw new Error('[REMOTE_AGENT_UNAVAILABLE] the owner is busy');
           }
+          if (p.ledger.ownerRuns) return null;
           const row = { generation: crypto.randomUUID(), deviceId: p.ledger.executorFor };
           const slot = p.ledger.slots.get(request.sessionId) ?? { latest: row.generation, active: [] };
           slot.active.push(row);
@@ -195,8 +209,8 @@ function setupJoint(
           p.ledger.slots.delete(request.sessionId);
         },
         async switch() { return {}; },
-        sessionAllowed: (_controller: string, sessionId: string) =>
-          p.ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
+        sessionAllowed: (_controller: string, sessionId: string) => (p.ledger.ownerRuns && deviceId === OWNER_DEVICE)
+          || p.ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
         sessionDelegated: () => false,
         usage() {},
         async delegate() { return false; },
@@ -274,7 +288,13 @@ function setupJoint(
     readProviderGroupBinding: id => state.bindings.get(id) ?? null,
     rgPath: () => path.join(workDir, 'rg'),
     mcpProviders: [],
-    prepareMcpBridge: async () => null,
+    prepareMcpBridge: async (_providers, ctx) => {
+      options.onPrepareMcp?.(ctx);
+      return null;
+    },
+    ...(options.makerMemory ? { makerMemory: options.makerMemory } : {}),
+    ...(options.canInheritProjectMemory ? { canInheritProjectMemory: options.canInheritProjectMemory } : {}),
+    ...(options.skipCredentialConsent ? { skipCredentialConsent: options.skipCredentialConsent } : {}),
     disabledSkillPaths: () => [],
     createPool: (wirePeer, readCaps) => {
       const pool = new RemoteConnectionPool({
@@ -450,6 +470,28 @@ test('same-region share conversation runs end to end with reverse reply, resume 
   assert.equal(ownHandle.id, 'device-own-mac');
   assert.equal(h.state.deviceStarterCalls, 1);
   await ownHandle.close({ reason: 'navigation' });
+});
+
+test('a run on the owner computer leaves the owner group free to route it, unless a group here already assigned it', async t => {
+  const h = setupJoint(t);
+  h.ledger.ownerRuns = true;
+  const target = h.targetForShare();
+  const sent: unknown[] = [];
+  for (const binding of [null, { providerId: 'group-1', memberKey: target.memberKey, at: 1 }]) {
+    if (binding) h.state.bindings.set('s1', binding);
+    await h.handoff();
+    const handle = await h.starter.startDeviceAgentSession({
+      deviceId: target.agentDeviceId, agentKind: 'claude-code',
+      options: { sessionId: 's1', workingDir: h.workDir, model: TASK.model, providerId: PROVIDER_ID },
+    });
+    await collectTurn(handle, 'hello');
+    sent.push(h.openPayloads.at(-1)!.groupAssigned);
+    await handle.close();
+  }
+  assert.deepEqual(sent, [undefined, true]);
+  assert.deepEqual(h.hostedRuns.get(OWNER_DEVICE)!.starts.map(start => start.groupAssigned), [false, true]);
+  assert.equal(h.hostedRuns.get('exec-1')!.starts.length, 0);
+  assert.deepEqual([h.ledger.allocations.length, h.ledger.releases], [1, []]);
 });
 
 test('cross-region share conversation runs end to end without same-region writes or fallback', async t => {
@@ -695,4 +737,104 @@ test('brief executor disconnect ends the turn without resending, and the next tu
   assert.equal(h.hostedRuns.get('exec-1')!.starts[1]?.resumeSessionId, nativeId);
   assert.equal(h.writes('call', 'send').length, 2);
   await handle2.close({ reason: 'navigation' });
+});
+
+test('trusted host share session enables project-only memory snapshot and enforces live trust gating', async t => {
+  const memoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-share-memory-'));
+  const noopLogger: Logger = {
+    trace: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    fatal: () => {},
+    child: () => noopLogger,
+  };
+  const memory = new MakerMemoryManager({
+    basePath: memoryRoot,
+    sqliteFactory: file => new Database(file),
+    agents: {},
+    logger: noopLogger,
+    initialEnabled: true,
+    ownerScopeKey: () => 'owner:host-test',
+  });
+  t.after(() => {
+    memory.dispose();
+    fs.rmSync(memoryRoot, { recursive: true, force: true });
+  });
+  let trusted = true;
+  const checkedShareIds: string[] = [];
+  const mcpContexts: PiExtraSpawnConfigContext[] = [];
+  const h = setupJoint(t, {
+    makerMemory: () => memory,
+    canInheritProjectMemory: async () => true,
+    skipCredentialConsent: shareId => {
+      checkedShareIds.push(shareId);
+      return trusted && shareId === SHARE;
+    },
+    onPrepareMcp: ctx => { mcpContexts.push(ctx); },
+  });
+  await (await memory.getStore(USER_MEMORY_SCOPE_KEY)).write({
+    type: 'user',
+    name: 'personal-secret',
+    title: 'Personal Secret',
+    description: 'Must stay on local computer',
+    body: 'HOST_USER_CANARY',
+  });
+  await (await memory.getStore(h.workDir)).write({
+    type: 'project',
+    name: 'host-project-rule',
+    title: 'Host Project Rule',
+    description: 'Rule for shared host project',
+    body: 'HOST_PROJECT_CANARY',
+  });
+
+  const target = h.targetForShare(SHARE);
+  await h.handoff('s1', SHARE);
+  const handle = await h.starter.startDeviceAgentSession({
+    deviceId: target.agentDeviceId,
+    agentKind: 'claude-code',
+    options: {
+      sessionId: 's1',
+      workingDir: h.workDir,
+      projectDir: h.workDir,
+      workspaceKind: 'project',
+      model: 'claude-opus',
+      providerId: PROVIDER_ID,
+      makerMemoryEnabled: true,
+      makerMemoryIndexSnapshot: 'EXTERNAL_SNAPSHOT_MUST_BE_DISCARDED',
+    },
+  });
+  assert.ok(checkedShareIds.includes(SHARE));
+  const openOpts = h.openPayloads[0]!.options as Record<string, unknown>;
+  assert.equal(openOpts.makerMemoryEnabled, true);
+  assert.equal(typeof openOpts.makerMemoryIndexSnapshot, 'string');
+  assert.ok(String(openOpts.makerMemoryIndexSnapshot).includes('[project_host-project-rule.md]'));
+  assert.equal(String(openOpts.makerMemoryIndexSnapshot).includes('personal-secret'), false);
+  assert.equal(String(openOpts.makerMemoryIndexSnapshot).includes('EXTERNAL_SNAPSHOT_MUST_BE_DISCARDED'), false);
+  assert.equal(mcpContexts.length, 1);
+  assert.equal(mcpContexts[0]!.memoryEnabled, true);
+  assert.equal(mcpContexts[0]!.memoryProjectOnly, true);
+  assert.equal(mcpContexts[0]!.isMemoryAccessAllowed?.(), true);
+  trusted = false;
+  assert.equal(mcpContexts[0]!.isMemoryAccessAllowed?.(), false);
+  await handle.close({ reason: 'navigation' });
+
+  trusted = true;
+  const disabledHandle = await h.starter.startDeviceAgentSession({
+    deviceId: target.agentDeviceId,
+    agentKind: 'claude-code',
+    options: {
+      sessionId: 's1',
+      workingDir: h.workDir,
+      projectDir: h.workDir,
+      workspaceKind: 'project',
+      model: 'claude-opus',
+      providerId: PROVIDER_ID,
+      makerMemoryEnabled: false,
+    },
+  });
+  const disabledOpenOpts = h.openPayloads[1]!.options as Record<string, unknown>;
+  assert.equal(disabledOpenOpts.makerMemoryEnabled, false);
+  await disabledHandle.close({ reason: 'navigation' });
 });

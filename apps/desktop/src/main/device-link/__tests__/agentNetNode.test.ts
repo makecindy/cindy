@@ -594,9 +594,99 @@ describe('sharing reads on the Agent-Net node', () => {
     const view = agentNetNodeSharingView(node);
     expect(Object.isFrozen(view)).toBe(true);
     expect(Object.keys(view).sort()).toEqual(['active', 'certificateFor', 'currentMember', 'onDelegationsChange', 'openScopedSocket',
-      'refreshDirectory', 'relayConnected', 'scopedPeerTarget']);
+      'refreshDirectory', 'relayConnected', 'scopedPeerTarget', 'supportsLinkedProviderShares']);
     expect(view.active()).toBe(true);
     fx.state.enabled = false;
     expect(view.active()).toBe(false);
+  });
+
+  it('tracks linked-provider-shares-v1 capability from /api/agent-net/info and fails closed when unavailable or inactive', async () => {
+    resetAgentNetNodeRelayCacheForTest();
+    const { queue } = opening();
+    const fx = ready();
+    fx.ports.base = () => 'https://linked-cap.example.test/';
+    let mode: 'supported' | 'missing' | 'error' = 'error';
+    fx.ports.fetch = async () => {
+      if (mode === 'error') throw new Error('INFO_UNAVAILABLE');
+      return Response.json({
+        protocolVersion: 2,
+        mode: 'official',
+        features: mode === 'supported' ? ['sharing-authority-v2', 'linked-provider-shares-v1'] : ['sharing-authority-v2'],
+      });
+    };
+    const node = createAgentNetNode(fx.ports);
+    const view = agentNetNodeSharingView(node);
+    queue.push(fakeSocket(), fakeSocket(), fakeSocket());
+    try {
+      await node.openSocket('account-a');
+      const api = node.currentMember()!;
+      expect(node.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(false);
+      expect(view.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(false);
+
+      mode = 'supported';
+      await node.openSocket('account-a');
+      expect(node.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(true);
+      expect(view.supportsLinkedProviderShares(api.base + '/', api.rootPublicKey)).toBe(true);
+      expect(node.supportsLinkedProviderShares(api.base, 'wrong-root')).toBe(false);
+      expect(node.supportsLinkedProviderShares('https://other.example.test', api.rootPublicKey)).toBe(false);
+
+      fx.state.enabled = false;
+      expect(node.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(false);
+      expect(view.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(false);
+      fx.state.enabled = true;
+      expect(view.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(true);
+
+      mode = 'missing';
+      await node.openSocket('account-a');
+      expect(node.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(false);
+      expect(view.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(false);
+    } finally {
+      node.close();
+      resetAgentNetNodeRelayCacheForTest();
+    }
+  });
+
+  it('prevents scoped sockets and superseded primary opens from poisoning or clearing linked-provider-shares-v1 cache', async () => {
+    resetAgentNetNodeRelayCacheForTest();
+    const { queue } = opening();
+    const fx = ready();
+    fx.ports.base = () => 'https://linked-guard.example.test';
+    let releaseFirstInfo!: (response: Response) => void;
+    let infoCall = 0;
+    fx.ports.fetch = async () => {
+      infoCall += 1;
+      if (infoCall === 1) {
+        return await new Promise<Response>((resolve) => { releaseFirstInfo = resolve; });
+      }
+      return Response.json({
+        protocolVersion: 2,
+        mode: 'official',
+        features: ['sharing-authority-v2', 'linked-provider-shares-v1'],
+      });
+    };
+    const node = createAgentNetNode(fx.ports);
+    queue.push(fakeSocket(), fakeSocket(), fakeSocket());
+    try {
+      const staleOpen = node.openSocket('account-a');
+      await vi.waitFor(() => expect(infoCall).toBe(1));
+      await node.openSocket('account-a');
+      const api = node.currentMember()!;
+      expect(node.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(true);
+
+      releaseFirstInfo(Response.json({ protocolVersion: 2, mode: 'official', features: [] }));
+      await expect(staleOpen).rejects.toThrow('AGENT_NET_CONNECTION_SUPERSEDED');
+      expect(node.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(true);
+
+      const foreign = Object.assign(Object.create(Object.getPrototypeOf(api)), api, {
+        rootPublicKey: 'foreign-root-key',
+        delegation: { id: 'foreign-grant' },
+      });
+      await node.openScopedSocket(foreign, () => undefined);
+      expect(node.supportsLinkedProviderShares(api.base, api.rootPublicKey)).toBe(true);
+      expect(node.supportsLinkedProviderShares(api.base, 'foreign-root-key')).toBe(false);
+    } finally {
+      node.close();
+      resetAgentNetNodeRelayCacheForTest();
+    }
   });
 });

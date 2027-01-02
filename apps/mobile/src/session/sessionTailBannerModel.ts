@@ -1,6 +1,7 @@
-import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import { pendingSessionInterruptionKind, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 import { readModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   APP_EXIT_INTERRUPTED_REASON,
@@ -44,7 +45,7 @@ export type SessionTailBannerState = SessionTailErrorBanner | SessionTailInterru
 
 export interface ResolveSessionTailBannerInput {
   messages: readonly RemoteMessage[];
-  session: Pick<RemoteSession, 'activeTurnStartedAt' | 'lastTurnEndedAt' | 'clearedAt' | 'source' | 'providerId'> | null;
+  session: (SessionInterruptionState & Pick<RemoteSession, 'source' | 'providerId'>) | null;
   projection: Pick<InputProjection, 'error' | 'credentialSwitchWait' | 'autoResumePending'>;
   isSessionStreaming: boolean;
   continuationInFlight: boolean;
@@ -76,10 +77,11 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
   const tail = findErrorTailMessage(input.messages);
   if (tail && !input.hiddenErrorClientIds.has(tail.clientId)) {
     const errorProviderId = tail.providerId ?? input.session?.providerId ?? null;
+    const isPolicyRefusal = tail.reason === ACP_POLICY_REFUSAL_REASON;
     const isSafetyRefusal = isProviderSafetyRefusalError(tail.text, tail.reason ?? undefined);
     const nonRetryableGuidance = describeNonRetryableAgentError(tail.text, tail.reason);
     const retryable = tail.reason === ACP_ACTION_REQUIRED_REASON
-      || (!isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text));
+      || (!isPolicyRefusal && !isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text));
     const agentErrorGuidance = localizeAgentError(
       tail.reason,
       tail.toolLoop,
@@ -105,12 +107,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
 
   if (!input.sessionMetadataSyncedForConnection) return null;
   if (input.interruptAcked || !input.session) return null;
-  const started = input.session.activeTurnStartedAt ?? null;
-  if (!started) return null;
-  const ended = input.session.lastTurnEndedAt ?? 0;
-  const cleared = input.session.clearedAt ? Date.parse(input.session.clearedAt) : 0;
-  if (started > ended && started > cleared) return { kind: 'interrupted' };
-  return null;
+  return pendingSessionInterruptionKind(input.session) === 'interrupted' ? { kind: 'interrupted' } : null;
 }
 
 interface ErrorTailMessage {

@@ -15,7 +15,8 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../textClipboard.js', () => ({ rememberIssuedClipboardText: clipboard.remember }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }), getDeviceId: () => 'host-device' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: true }) }));
 vi.mock('../providerShareApi.js', () => ({
   providerShareOwnerKey: () => state.scope,

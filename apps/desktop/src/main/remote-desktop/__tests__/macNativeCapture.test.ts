@@ -755,6 +755,82 @@ it('notifies onUserStopped on Mac GPU DESKTOP_STOPPED without falling back to JP
   expect(h.open).toHaveBeenCalledTimes(2);
 });
 
+it('recovers Mac GPU capture after transient backlog cooldown and locks fallback after repeated or permanent errors', async () => {
+  vi.useFakeTimers();
+  h.gpu = true;
+  const fallbackA = makeChild();
+  const fallbackB = makeChild();
+  const fallbackC = makeChild();
+  const fallbackD = makeChild();
+  const fallbackE = makeChild();
+  h.spawn
+    .mockReturnValueOnce(fallbackA)
+    .mockReturnValueOnce(fallbackB)
+    .mockReturnValueOnce(fallbackC)
+    .mockReturnValueOnce(fallbackD)
+    .mockReturnValueOnce(fallbackE);
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true });
+  owners.push(owner);
+  const texture = { target: {} as Electron.WebContents, current: () => true };
+  const read = () => owner.frame('1', false, undefined, { unchanged: true, keyframe: true, texture });
+
+  h.gpuFrame.mockRejectedValueOnce(new Error('DESKTOP_GPU_FRAME_BACKLOG'));
+  const firstFallback = read();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.open).toHaveBeenCalledTimes(1);
+  expect(h.spawn).toHaveBeenCalledTimes(1);
+  fallbackA.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(firstFallback).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  await vi.advanceTimersByTimeAsync(5000);
+  const stillFallback = read();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.open).toHaveBeenCalledTimes(1);
+  fallbackA.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(stillFallback).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  await vi.advanceTimersByTimeAsync(5000);
+  const recovered = read();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.open).toHaveBeenCalledTimes(2);
+  await expect(recovered).resolves.toHaveProperty('textureId');
+
+  for (const [attempt, child] of [
+    [1, fallbackB],
+    [2, fallbackC],
+    [3, fallbackD],
+  ] as const) {
+    h.gpuFrame.mockRejectedValueOnce(new Error('DESKTOP_GPU_TRANSFER_TIMEOUT'));
+    const next = read();
+    await vi.advanceTimersByTimeAsync(0);
+    child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+    await expect(next).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+    expect(h.open).toHaveBeenCalledTimes(attempt === 1 ? 2 : 2 + attempt - 1);
+    if (attempt < 3) await vi.advanceTimersByTimeAsync(10_000);
+  }
+
+  await vi.advanceTimersByTimeAsync(20_000);
+  const lockedFallback = read();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.open).toHaveBeenCalledTimes(4);
+  fallbackD.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(lockedFallback).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  owner.stop();
+  h.gpuFrame.mockRejectedValueOnce(new Error('MODULE_NOT_FOUND'));
+  const permanentFallback = read();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.open).toHaveBeenCalledTimes(5);
+  fallbackE.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(permanentFallback).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+  await vi.advanceTimersByTimeAsync(20_000);
+  const permanentAgain = read();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.open).toHaveBeenCalledTimes(5);
+  fallbackE.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(permanentAgain).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+});
+
 it('does not retry preparePrivacy on exit code 6 and notifies onUserStopped', async () => {
   const child = makeChild();
   h.spawn.mockReturnValueOnce(child);

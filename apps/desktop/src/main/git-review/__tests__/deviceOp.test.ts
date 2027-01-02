@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +47,10 @@ vi.mock('../ipc.js', async (importOriginal) => {
   };
 });
 
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 import { panelReadDeps } from '../ipc.js';
+import type { FileStatus, GitReviewDeps, ReviewScope, ReviewStatus } from '../types.js';
 import { __gitReviewDeviceOpTesting } from '../device-op.js';
 
 const { handleRemoteOp, GIT_REVIEW_MAX_JSON_BYTES } = __gitReviewDeviceOpTesting;
@@ -94,6 +100,44 @@ describe('git-review device-op', () => {
     const res = await handleRemoteOp({ op: 'get', payload: { sessionId: 's1', ignoreWhitespace: true } });
     expect(readReviewDataMock).toHaveBeenCalledWith('s1', { ignoreWhitespace: true }, panelReadDeps);
     expect(res).toEqual({ ok: true, result: { scope: { sessionId: 's1' } } });
+  });
+
+  it('judges files below a linked folder by where the folder leads for guests', async ({ onTestFinished }) => {
+    const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'guest-review-links-')));
+    onTestFinished(() => fs.rm(base, { recursive: true, force: true }));
+    const repoRoot = path.join(base, 'repo');
+    for (const folder of ['repo/inner', 'outside']) {
+      await fs.mkdir(path.join(base, folder), { recursive: true });
+      await fs.writeFile(path.join(base, folder, 'note.txt'), 'text');
+    }
+    for (const [target, name] of [['outside', 'away'], ['repo/inner', 'inside']] as const) {
+      await fs.symlink(path.join(base, target), path.join(repoRoot, name), process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    const scope = { sessionId: 's1', repoRoot, workingDir: repoRoot, source: 'workingDir' } as ReviewScope;
+    const changed = (name: string, more: Partial<FileStatus> = {}): FileStatus => ({
+      path: name, oldPath: null, indexStatus: null, worktreeStatus: 'modified', isUntracked: false, isUnmerged: false,
+      isSubmodule: false, sources: ['unstaged'], rawXY: '.M', ...more,
+    });
+    const untracked = { worktreeStatus: null, isUntracked: true, rawXY: '??' };
+    const files = [changed('inner/note.txt'), changed('inside/note.txt', untracked), changed('away', untracked),
+      changed('away/note.txt'), changed('away/new.txt', untracked), changed('away/gone.txt', { worktreeStatus: 'deleted' })];
+    vi.spyOn(panelReadDeps, 'readStatus').mockImplementation(async () => ({ scope, files: [...files] }) as ReviewStatus);
+    readReviewDataMock.mockImplementation((_id: string, _options: unknown, deps: GitReviewDeps) => deps.readStatus(scope));
+    const guest = { author: { sharedTaskId: 'share', sessionId: 's1', memberId: 'member', accountId: 'guest', displayName: 'Guest' },
+      isCurrent: () => true, authorize: () => true } as SharedTaskPeerCapture;
+    const ask = async (op: string, more: object, sharedTask?: SharedTaskPeerCapture) => {
+      const reply = await runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'git-review:remote-op', sharedTask },
+        () => handleRemoteOp({ op, payload: { sessionId: 's1', ...more } }));
+      return (reply as { result: { files: FileStatus[]; diff: unknown } }).result;
+    };
+    expect((await ask('get', {})).files).toEqual(files);
+    const seen = (await ask('get', {}, guest)).files.map(file => file.path);
+    expect(seen).toEqual(['inner/note.txt', 'inside/note.txt', 'away/gone.txt']);
+    for (const { path: name, isUntracked, worktreeStatus } of files) {
+      const diff = { path: name, oldPath: null, source: 'unstaged', status: isUntracked ? 'untracked' : worktreeStatus };
+      readReviewFileDiffMock.mockResolvedValue({ scope, diff });
+      expect((await ask('file-diff', { source: 'unstaged', path: name }, guest)).diff, name).toEqual(seen.includes(name) ? diff : null);
+    }
   });
 
   it('routes summary / commits / commit-diff / branch-diff / file-diff / previews', async () => {

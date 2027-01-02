@@ -119,7 +119,7 @@ describe('Cindy Make creation from Settings', () => {
       await waitFor(() => expect(screen.getByTestId('preflight')).toBeTruthy());
       expect(mocks.preflight).toHaveBeenCalledWith({
         request,
-        onOpenChange: view.onOpenChange,
+        onOpenChange: expect.any(Function),
         createOptions: {
           agentKind: vendor,
           model: 'selected-model',
@@ -137,6 +137,21 @@ describe('Cindy Make creation from Settings', () => {
       expect(JSON.stringify(draft)).toBe(originalDraft);
     },
   );
+
+  it('returns to the unmodified requirement when preflight is cancelled', async () => {
+    const view = openDialog();
+    const request = '  Keep this request.\nSecond line  ';
+    fireEvent.change(view.input, { target: { value: request } });
+    fireEvent.click(view.submit);
+    await screen.findByTestId('preflight');
+    act(() => mocks.preflight.mock.lastCall![0].onOpenChange(false));
+    expect(view.onOpenChange).not.toHaveBeenCalled();
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(request);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.cindyMake.create.continue' }));
+    await screen.findByTestId('preflight');
+    act(() => mocks.preflight.mock.lastCall![0].onOpenChange(false, 'created'));
+    expect(view.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
 
   it('coalesces repeated submissions before opening preflight', async () => {
     const view = openDialog();

@@ -56,7 +56,7 @@ else if (mode === 'desktop') {
 } else {
   const before = fs.readFileSync(protectedFile), bBefore = fs.readFileSync(bRecord);
   const other = await cold('B');
-  assert.throws(() => projectAdoptedSession(other), /CREDENTIAL_STORE_UNAVAILABLE/);
+  assert.throws(() => projectAdoptedSession(other), { code: 'CREDENTIAL_STORE_UNDECRYPTABLE' });
   assert.deepEqual(fs.readFileSync(protectedFile), before);
   assert.deepEqual(projectAdoptedSession(await cold()), { authenticated: true, realm: 'global' });
   const entry = findHostIpcEntry('maker:side-chat:list:v1');

@@ -40,6 +40,7 @@ const memoryCache = new Map<string, CachedDictionary>();
 const cacheListeners = new Set<() => void>();
 const inFlight = new Map<string, Promise<void>>();
 let cacheEpoch = 0;
+let pendingClear: Promise<void> | null = null;
 
 export function readCachedMobileVoiceDictionary(
   hostDeviceId: string,
@@ -105,6 +106,7 @@ export async function hydrateMobileVoiceDictionary(hostDeviceId: string): Promis
   const epoch = cacheEpoch;
   const scope = accountScope;
   try {
+    if (pendingClear) await pendingClear;
     const currentKey = storageKeyForHost(host, scope);
     const raw = await AsyncStorage.getItem(currentKey);
     await AsyncStorage.removeItem(legacyStorageKeyForHost(host)).catch(() => undefined);
@@ -202,24 +204,49 @@ export async function clearAllMobileVoiceDictionaryCaches(): Promise<void> {
   cacheEpoch += 1;
   memoryCache.clear();
   inFlight.clear();
-  const [ownHosts, historyHosts] = await Promise.all([
-    readHostIndex(),
-    listMobileVoiceHistoryHosts().catch(() => [] as string[]),
-  ]);
-  const hosts = [...new Set([...(ownHosts.hosts ?? []), ...historyHosts])];
-  const scopes = [...knownScopes];
-  await Promise.all(
-    hosts.flatMap((host) => [
-      ...scopes.map((scope) =>
-        AsyncStorage.removeItem(storageKeyForHost(host, scope)).catch(() => undefined),
-      ),
-      AsyncStorage.removeItem(legacyStorageKeyForHost(host)).catch(() => undefined),
-    ]),
-  );
-  if (ownHosts.readable) {
-    await AsyncStorage.removeItem(STORAGE_INDEX_KEY).catch(() => undefined);
-    await AsyncStorage.removeItem(LEGACY_STORAGE_INDEX_KEY).catch(() => undefined);
+  const task = persistQueue.catch(() => undefined).then(removeStoredDictionaries);
+  persistQueue = task;
+  pendingClear = task;
+  try {
+    await task;
+  } finally {
+    if (pendingClear === task) pendingClear = null;
   }
+}
+
+async function removeStoredDictionaries(): Promise<void> {
+  const index = await readHostIndex();
+  let complete = index.readable;
+  let keys: readonly string[];
+  try {
+    keys = (await AsyncStorage.getAllKeys()).filter(
+      (key) =>
+        key.startsWith(`${STORAGE_KEY_PREFIX}.`) || key.startsWith(`${LEGACY_STORAGE_KEY_PREFIX}.`),
+    );
+  } catch {
+    complete = false;
+    keys = await listKnownDictionaryKeys(index.hosts);
+  }
+  await Promise.all(
+    keys
+      .filter((key) => key !== STORAGE_INDEX_KEY && key !== LEGACY_STORAGE_INDEX_KEY)
+      .map((key) =>
+        AsyncStorage.removeItem(key).catch(() => {
+          complete = false;
+        }),
+      ),
+  );
+  if (!complete) return;
+  await AsyncStorage.removeItem(STORAGE_INDEX_KEY).catch(() => undefined);
+  await AsyncStorage.removeItem(LEGACY_STORAGE_INDEX_KEY).catch(() => undefined);
+}
+
+async function listKnownDictionaryKeys(indexedHosts: string[]): Promise<string[]> {
+  const historyHosts = await listMobileVoiceHistoryHosts().catch(() => [] as string[]);
+  return [...new Set([...indexedHosts, ...historyHosts])].flatMap((host) => [
+    ...[...knownScopes].map((scope) => storageKeyForHost(host, scope)),
+    legacyStorageKeyForHost(host),
+  ]);
 }
 
 async function readHostIndex(): Promise<{ hosts: string[]; readable: boolean }> {
@@ -285,6 +312,7 @@ export function __resetMobileVoiceDictionaryCacheForTests(): void {
   inFlight.clear();
   cacheListeners.clear();
   persistQueue = Promise.resolve();
+  pendingClear = null;
 }
 
 function normalizeEntries(raw: unknown): MobileVoiceCredentialSyncDictionaryEntry[] {

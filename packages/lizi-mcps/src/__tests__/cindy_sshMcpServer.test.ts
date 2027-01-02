@@ -847,3 +847,28 @@ it('lists, renames and removes SSH hosts through native tools with safe receipts
     expect(remove).toHaveBeenCalledExactlyOnceWith('home');
   } finally { await client.close(); await server.close(); }
 });
+
+it('preserves structured error codes thrown from authorizeCall.run', async () => {
+  const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
+  const { deps } = makeDeps(pool, {
+    authorizeCall: async () => ({
+      ok: true,
+      run: async () => {
+        throw Object.assign(new Error('path blocked'), { code: 'PATH_NOT_ALLOWED' });
+      },
+    }),
+  });
+  const server = createSshMcpServer(deps);
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'ssh-auth-code', version: '1' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const res = await client.callTool({ name: 'call_tool', arguments: { name: 'ssh_list_hosts', args: {} } });
+    const parsed = JSON.parse((res.content as Array<{ text: string }>)[0].text) as { ok: boolean; errorCode: string };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.errorCode).toBe('PATH_NOT_ALLOWED');
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

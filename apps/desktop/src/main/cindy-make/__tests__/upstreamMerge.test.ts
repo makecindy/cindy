@@ -196,6 +196,14 @@ describe('upstream merge protection', () => {
     await expect(prepareUpstreamMerge(userData, state, git, async () => {})).rejects.toBe(failure);
     expect(git.mock.calls.some(([args]) => args.includes('--force'))).toBe(false);
   });
+  it('disables rebase.updateRefs via config instead of Git 2.38+ --no-update-refs', async () => {
+    await prepareUpstreamMerge(userData, state, git, async () => {});
+    const rebaseCall = git.mock.calls.find(([args]) => args.includes('rebase'));
+    expect(rebaseCall).toBeDefined();
+    const [args] = rebaseCall!;
+    expect(args).toContain('rebase.updateRefs=false');
+    expect(args).not.toContain('--no-update-refs');
+  });
   it('does not call a generic merge failure a conflict', async () => {
     const original = git.getMockImplementation()!;
     git.mockImplementation(async (args, cwd) => {

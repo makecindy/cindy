@@ -217,6 +217,7 @@ test('a detail read follows that room, while an unrelated account read does not 
 test('the fifth detail replaces the oldest unviewed scope and reconnect restores at most one room per interval', async t => {
   const rooms = Array.from({ length: 5 }, (_, index) => `33333333-3333-4333-8333-33333333333${index}`);
   const { sockets, changes, tick } = fixture(t, { hasViewer: id => id === rooms[0] });
+  t.mock.method(Math, 'random', () => 1);
   for (const id of rooms.slice(0, 4)) changes.watchRoom(actorId, id, '7');
   await next();
   const socket = sockets[0];
@@ -237,7 +238,7 @@ test('the fifth detail replaces the oldest unviewed scope and reconnect restores
   tick(499);
   await next();
   assert.equal(sockets.length, 1, 'a foreground read cannot bypass connection backoff');
-  tick(200);
+  tick(1);
   await next();
   assert.equal(sockets.length, 2);
   accepted(sockets[1]);
@@ -285,4 +286,57 @@ test('auth refresh asks an open view to re-read instead of reusing the former to
   assert.deepEqual(pushes, ['']);
   await next();
   assert.equal(sockets.length, 1, 'a fresh read must establish the next connection');
+});
+
+for (const [randomness, wait] of [[0, 1_000], [0.5, 5_500], [1, 10_000]]) {
+  test(`spreads a chat service restart over one to ten seconds (random ${randomness})`, async t => {
+    const { sockets, changes, tick } = fixture(t);
+    t.mock.method(Math, 'random', () => randomness);
+    changes.watchList(actorId, [groupId]);
+    await next();
+    accepted(sockets[0]);
+    sockets[0].readyState = 3;
+    sockets[0].emit('close', 1012);
+    tick(wait - 1);
+    changes.watchList(actorId, [groupId]);
+    await next();
+    assert.equal(sockets.length, 1);
+    tick(1); await next();
+    assert.equal(sockets.length, 2);
+  });
+}
+
+for (const [stableMs, wait] of [[9_999, 1_000], [10_000, 500]]) {
+  test(`resets the reconnect backoff only after ${stableMs === 10_000 ? 'ten stable seconds' : 'more than a short connection'}`, async t => {
+    const { sockets, changes, tick } = fixture(t);
+    t.mock.method(Math, 'random', () => 1);
+    changes.watchList(actorId, [groupId]);
+    await next();
+    sockets[0].terminate();
+    tick(500); await next();
+    assert.equal(sockets.length, 2);
+    accepted(sockets[1]);
+    frame(sockets[1], { type: 'changes', scope: actorScope, cursor: '1', changes: [] });
+    tick(stableMs);
+    sockets[1].terminate();
+    tick(wait - 1); await next();
+    assert.equal(sockets.length, 2);
+    tick(1); await next();
+    assert.equal(sockets.length, 3);
+  });
+}
+
+test('new credentials reconnect at once during a service restart wait', async t => {
+  const { sockets, changes, tick } = fixture(t);
+  t.mock.method(Math, 'random', () => 1);
+  changes.watchList(actorId, [groupId]);
+  await next();
+  accepted(sockets[0]);
+  sockets[0].readyState = 3;
+  sockets[0].emit('close', 1012);
+  changes.tokenChanged();
+  await next();
+  assert.equal(sockets.length, 2);
+  tick(10_000); await next();
+  assert.equal(sockets.length, 2);
 });

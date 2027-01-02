@@ -17,6 +17,7 @@ import {
   type MessageRenderWorkChildItem,
   type MessageRenderWorkGroupItem,
 } from '@cindy/maker-shared/message-render';
+import type { SilentTurnContent } from '@cindy/maker-shared/silent-turn-fold';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { AgentTaskStatus, AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { MobilePendingSendItem } from '@/session/pendingSendItems';
@@ -27,6 +28,8 @@ import {
   buildSubagentAwareRenderItems,
   hasSubagentMessages,
 } from '@/session/subagentGrouping';
+
+import type { MobileTurnChanges } from '@/session/mobileTurnChanges';
 
 const MAX_VALID_DATE_MS = 8.64e15;
 export type MobileTodoItem = MessageRenderTodoItem;
@@ -54,11 +57,26 @@ export interface MobileSubagentGroupItem {
   durationMs?: number;
 }
 
+export type MobileSilentTurn = SilentTurnContent<MobileMessageRenderItem>;
+
+export interface MobileSilentTurnsItem {
+  type: 'silent_turns';
+  key: string;
+  turns: MobileSilentTurn[];
+  preview: string;
+}
+
 export interface MobileForkOriginItem {
   type: 'fork_origin';
   key: string;
   parentSessionId: string;
   forkedAtMessageId: string;
+}
+
+export interface MobileHistoryGapItem {
+  type: 'history_gap';
+  key: string;
+  loading: boolean;
 }
 
 export interface MobileBotStartedTasksItem {
@@ -78,13 +96,17 @@ export type MobileMessageRenderItem =
   | MobileMessageItem
   | MobileSubagentGroupItem
   | MobileForkOriginItem
+  | MobileHistoryGapItem
   | MobileBotStartedTasksItem
+  | MobileSilentTurnsItem
+  | { type: 'turn_changes'; key: string; summary: MobileTurnChanges }
   | MobilePendingSendItem;
 
 export function buildMobileMessageRenderItems(
   messages: readonly RemoteMessage[],
   options: MessageRenderOptions & {
     autoResumePending?: Record<string, unknown> | null;
+    retainSyntheticTriggers?: boolean;
     sessionId?: string;
     preserveSourceOrder?: boolean;
     sessionSource?: string | null;
@@ -113,8 +135,10 @@ export function buildMobileMessageRenderItems(
   const items = hasSubagentMessages(normalized)
     ? buildSubagentAwareRenderItems(normalized, messages, options)
     : buildMessageRenderItems(normalized, options, taskUpdates);
-  return items.filter(item => !isHiddenSyntheticTriggerItem(item)
-    || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
+  return options.retainSyntheticTriggers
+    ? items
+    : items.filter(item => !isHiddenSyntheticTriggerItem(item)
+      || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
 }
 
 export function countRunningAgentTasks(items: readonly MobileWorkChildItem[]): number {
@@ -124,6 +148,12 @@ export function countRunningAgentTasks(items: readonly MobileWorkChildItem[]): n
 
 export function isHiddenSyntheticTriggerItem(item: MobileMessageRenderItem): boolean {
   return item.type === 'message' && item.message.isSyntheticTrigger === true && !item.message.systemCardType;
+}
+
+export function dropSyntheticTriggerItems(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];
+export function dropSyntheticTriggerItems(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[];
+export function dropSyntheticTriggerItems(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
+  return items.some(isHiddenSyntheticTriggerItem) ? items.filter((item) => !isHiddenSyntheticTriggerItem(item)) : items;
 }
 
 export function isHiddenTurnBoundary(item: MobileMessageRenderItem): boolean {
@@ -303,8 +333,8 @@ function mobileRenderItemStartMs(item: MobileMessageRenderItem | MobileWorkChild
       if (childMs !== null) return childMs;
     }
   }
-  if (item.type === 'subagent_group') {
-    for (const child of item.childItems) {
+  if (item.type === 'subagent_group' || item.type === 'silent_turns') {
+    for (const child of item.type === 'subagent_group' ? item.childItems : item.turns.flatMap(turn => turn.items)) {
       const childMs = mobileRenderItemStartMs(child);
       if (childMs !== null) return childMs;
     }

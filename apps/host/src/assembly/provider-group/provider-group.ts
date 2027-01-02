@@ -31,9 +31,4 @@ export function registerHostProviderGroupOwner(host: object, owner: HostProvider
   };
 }
 
-export function wireProviderGroupFamily(host: object) {
-  return {
-    providerGroupCommand: () => owners.get(host)?.providerGroupCommand() ?? null,
-    providerGroup: () => owners.get(host)?.providerGroup() ?? null,
-  };
-}
+export const registeredHostProviderGroupOwner = (host: object): HostProviderGroupOwner | undefined => owners.get(host);

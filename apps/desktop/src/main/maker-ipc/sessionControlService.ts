@@ -187,10 +187,16 @@ export interface SessionControlServiceDeps {
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
+  noteStopRequested?(sessionId: string): void | (() => void);
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   readQueueBlock(sessionId: string): Promise<SessionQueueBlock | undefined>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
-  setSessionPermissionMode?(params: { sessionId: string; mode: PermissionMode; beforeMutation?: () => Promise<void> }): Promise<unknown>;
+  setSessionPermissionMode?(params: {
+    sessionId: string;
+    mode: PermissionMode;
+    beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
+  }): Promise<unknown>;
   setSessionRuntime(params: {
     targetSessionId: string;
     expectedGeneration?: number;
@@ -626,7 +632,15 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       if (missing) return missing;
       const live = deps.getLiveSession(params.targetSessionId);
       if (!live) return { ok: true, status: 'no-active-turn' };
-      const result = await live.requestGracefulStop();
+      const withdrawStopNote = deps.noteStopRequested?.(params.targetSessionId);
+      let result: Awaited<ReturnType<typeof live.requestGracefulStop>>;
+      try {
+        result = await live.requestGracefulStop();
+      } catch (error) {
+        withdrawStopNote?.();
+        throw error;
+      }
+      if (result.status === 'unsupported' || result.status === 'no-active-turn') withdrawStopNote?.();
       if (result.status === 'unsupported') {
         return {
           ok: false,
@@ -680,6 +694,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
+      reportUnsupportedPiPermissionMode?: true;
       preserveModelGroupBinding?: boolean;
       modelGroupPickedKey?: string;
       builtinSourceOnly?: true;
@@ -760,7 +775,10 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         if (!result.ok) return result;
         try {
           await beforeMutation?.();
-          await deps.setSessionPermissionMode({ sessionId: params.targetSessionId, mode: permissionMode, beforeMutation });
+          await deps.setSessionPermissionMode({
+            sessionId: params.targetSessionId, mode: permissionMode, beforeMutation,
+            ...(!hasRuntimePatch && params.reportUnsupportedPiPermissionMode && { reportUnsupportedPiPermissionMode: true }),
+          });
         } catch (error) {
           if (!hasRuntimePatch) throw error;
           return { ok: false, errorCode: 'INTERNAL',

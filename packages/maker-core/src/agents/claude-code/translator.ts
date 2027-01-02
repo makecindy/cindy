@@ -2319,6 +2319,7 @@ function subscriptionResetForPeriod(
 
 function handleResult(
   msg: {
+    subtype?: string;
     stop_reason?: string;
     is_error?: boolean;
     errors?: string[];
@@ -3013,6 +3014,9 @@ function handleResult(
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };
+  const replyInterrupted = ctx.turn.interruptRequested
+    && ctx.turn.interruptGeneration === ctx.turn.generation
+    && (msg.is_error === true || msg.subtype === 'error_during_execution');
   const resultWithAssistantMessageId = ctx.turn.lastAssistantRequestId
     ? { ...resultWithUsageSegments, assistant_message_id: ctx.turn.lastAssistantRequestId }
     : resultWithUsageSegments;
@@ -3021,7 +3025,9 @@ function handleResult(
     data:
       isSilentStopTurn
         ? { ...resultWithAssistantMessageId, silentStop: true }
-        : resultWithAssistantMessageId,
+        : replyInterrupted
+          ? { ...resultWithAssistantMessageId, replyInterrupted }
+          : resultWithAssistantMessageId,
     source: 'claude-code',
   });
   resetTurnState(ctx.turn);

@@ -131,6 +131,7 @@ describe('feishu.read script target routing', () => {
       tool: 'call_tool',
       args: { name: 'im_list_chats', args: { sort_type: 'ByActiveTimeDesc', page_size: 20 } },
       callId: expect.any(String),
+      usageSource: 'automatic',
     }]);
     expect(result.registered).toEqual([XD_KEY]);
     expect(result.finalized).toEqual([result.dispatched[0]!.callId]);
@@ -175,6 +176,7 @@ describe('feishu.read script target routing', () => {
       tool: 'call_tool',
       args: { name: 'im_read_messages', args: { container_id: 'oc_1', page_size: 5, start_time: '1710000000' } },
       callId: expect.any(String),
+      usageSource: 'automatic',
     }]);
   });
 
@@ -334,6 +336,7 @@ describe('feishu.read script target routing', () => {
       tool: 'jira_issues',
       args: { action: 'get', issue_key: 'DING-1' },
       callId: expect.any(String),
+      usageSource: 'automatic',
     }]);
     expect(result.jiraStatus).toEqual({ capability: 'jira.read', state: 'ok' });
   });

@@ -44,6 +44,14 @@ export function createHostUsagePricing(options: {
   }));
   return {
     ...pricing,
+    open() {
+      currency.open();
+      pricing.open();
+    },
+    async drain() {
+      await Promise.all([pricing.drain(), currency.drain()]);
+      await currency.drain();
+    },
     readReferenceModelPricing: (opts?: Parameters<typeof getReferenceModelPricing>[0]) =>
       getReferenceModelPricing(opts),
   };

@@ -13,6 +13,8 @@ declare module './family-ports.js' {
 
 const channels = [
   'create-project-from-task:create',
+  'device-share:manage',
+  'device-share:prepare-project',
   'maker:session:enable-orca',
   'maker:shared-task',
   'shared-task:account',

@@ -415,7 +415,7 @@ describe('maker:session:handoff (receiving computer)', () => {
       expect(send).not.toHaveBeenCalled();
       expect(await within({ controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL },
         { action: 'task-action-capability' })).toMatchObject({ ordinaryCreateVersion: 1, ordinaryCreatePluginEngine: 1, ordinaryCreateAutoTitle: 1,
-        ordinaryCreateBaseRef: 1 });
+        ordinaryCreateBaseRef: 1, ordinaryCreateSparseProfile: 1 });
       expect(
         await within({ controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL }),
       ).toMatchObject({ ok: true, wakeKind: 'queued' });
@@ -552,6 +552,35 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('rejects invalid sparse selections before allocating a session and reports synchronous checkout metadata', async () => {
+    const { id, deps, insert } = creationFixture();
+    deps.prepareWorktree = vi.fn(async () => ({ ok: true as const, path: '/wt', sparseProfile: 'docs' }));
+    const open = createRemoteSessionOpener(deps);
+    const create = (sparseProfile: string, useWorktree = true) =>
+      open(id, { permissionMode: 'ask', sparseProfile, useWorktree }, async () => {});
+    expect(await create('docs', false)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(await create('bad/name')).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(insert).not.toHaveBeenCalled();
+    expect(deps.prepareWorktree).not.toHaveBeenCalled();
+    expect(await create('docs')).toMatchObject({ ok: true, worktreeSparseProfile: 'docs' });
+    expect(deps.prepareWorktree).toHaveBeenCalledWith(id, '/destination/project', undefined, undefined, 'docs');
+  });
+
+  it('rejects a missing sparse profile before opening the remote session or starting background work', async () => {
+    const { id, deps, insert } = creationFixture();
+    deps.preflightWorktree = vi.fn(async () => ({ ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Unknown sparse profile' }));
+    deps.beginAsyncWorktree = vi.fn();
+    const send = vi.fn();
+    const handle = createSessionHandoffHandler({ create: createRemoteSessionOpener(deps), send, validate: async () => true });
+    const result = await handle('source-device', { ...request, sessionId: id, action: 'create',
+      create: { permissionMode: 'ask', useWorktree: true, sparseProfile: 'missing' } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(deps.preflightWorktree).toHaveBeenCalledWith('/destination/project', 'missing');
+    expect(insert).not.toHaveBeenCalled();
+    expect(deps.beginAsyncWorktree).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('supports two-phase async worktree creation, preflight rejection, fast-path rollback, and capability advertisement', async () => {
     const capSend = vi.fn(async (): Promise<SessionHandoffSendResult> => ({
       ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null,
@@ -626,7 +655,7 @@ describe('maker:session:handoff (receiving computer)', () => {
         invoke: async (_device, _channel, args) => {
           const req = args[0] as { action?: string };
           if (req.action === 'task-action-capability') {
-            return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, ordinaryCreateVersion: 1, ordinaryCreateAsyncWorktree: 1 } };
+            return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, ordinaryCreateVersion: 1, ordinaryCreateAsyncWorktree: 1, ordinaryCreateSparseProfile: 1 } };
           }
           return { ok: true, result: await receive('source-device', args[0]) };
         },
@@ -636,15 +665,18 @@ describe('maker:session:handoff (receiving computer)', () => {
         {
           message: 'Fix build',
           sender: async () => ({ sessionId: 'sender-1', title: 'Lead' }),
-          create: async () => ({ permissionMode: 'ask', projectDir: '/destination/project', useWorktree: true }),
+          create: async () => ({ permissionMode: 'ask', projectDir: '/destination/project', useWorktree: true, sparseProfile: 'docs' }),
         },
       );
       expect(result).toMatchObject({
         ok: true,
         wakeKind: 'created',
         worktreeStatus: 'provisioning',
+        worktreeSparseProfile: 'docs',
         workingDir: '/destination/project',
       });
+      expect(deps.preflightWorktree).toHaveBeenCalledWith('/destination/project', 'docs');
+      expect(deps.beginAsyncWorktree).toHaveBeenCalledWith(expect.objectContaining({ sparseProfile: 'docs' }));
       expect(rows.size).toBe(1);
       expect(deps.broadcastCreated).toHaveBeenCalledOnce();
       expect(send).toHaveBeenCalledWith(expect.objectContaining({ forceQueue: true }));
@@ -856,7 +888,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       await expect(within({
         action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
-        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: true },
+        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: 'turbo' as never },
       })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       expect(await within({
         action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
@@ -1062,6 +1094,27 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       queuedMessageId: 'remote-task-action:receipt-steer-fallback',
       steerFallbackReason: 'INPUT_BOUNDARY_BUSY',
     });
+  });
+
+  it('does not report a busy boundary when a handoff expires during steering', async () => {
+    const live = {
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      capabilities: { sameTurnSteer: { supported: true } },
+    };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(999);
+    try {
+      expect(await attemptHandoffSteer({
+        delivery: 'steer',
+        getLiveSession: () => live,
+        buildItem: async () => ({ clientId: 'handoff', expiresAtMs: 1000 } as AgentInputQueuedMessage),
+        steerControlInput: async () => {
+          now.mockReturnValue(1000);
+          return 'not-attempted';
+        },
+      })).toEqual({ kind: 'fallback' });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('handles all attemptHandoffSteer outcomes and fallback reasons cleanly', async () => {

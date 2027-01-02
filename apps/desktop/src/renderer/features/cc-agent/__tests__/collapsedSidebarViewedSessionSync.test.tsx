@@ -6,9 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FeatureSidebarSlotProvider, useFeatureSidebarUpper } from '../../feature-context';
 import { useRegisterCCAgentSidebar } from '../useRegisterCCAgentSidebar';
+import type { Session } from '@/lib/ccAgent.types';
+import { PluginSessionContent } from '../PluginSessionContent';
 import { SessionNotificationProvider } from '../SessionNotificationProvider';
 
 const mocks = vi.hoisted(() => ({
+  botSessionId: undefined as string | undefined,
+  completion: 0,
   scheduleIndex: new Map<string, unknown>(),
   state: {
     remote: [] as unknown[],
@@ -28,7 +32,22 @@ vi.mock('react-i18next', async (original) => ({
 }));
 
 vi.mock('@/features/bots/useViewedBotSessionId', () => ({
-  useViewedBotSessionId: () => undefined,
+  useViewedBotSessionId: () => mocks.botSessionId,
+}));
+
+vi.mock('@/state/agentIslandActivity', async (original) => ({
+  ...await original<typeof import('@/state/agentIslandActivity')>(),
+  useAgentIslandActivity: (id: string) => id && mocks.completion
+    ? { phase: 'completed', attention: true, completionToken: String(mocks.completion) }
+    : undefined,
+}));
+vi.mock('@/components/chat/McpAppCard', () => ({
+  McpAppCard: ({ onPageReady }: { onPageReady: (ready: boolean) => void }) =>
+    <button onClick={() => onPageReady(true)}>Ready</button>,
+}));
+vi.mock('@/cindy-brain/useInstalledGhosts', async (original) => ({
+  ...await original<typeof import('@/cindy-brain/useInstalledGhosts')>(),
+  useInstalledGhostByInstance: () => undefined,
 }));
 
 vi.mock('@/hooks/useCCSessions', async (importOriginal) => {
@@ -137,7 +156,7 @@ function stub(): unknown {
   });
 }
 
-const clearAttention = vi.fn(async () => undefined);
+const clearAttention = vi.fn(async (_id?: string, ..._args: unknown[]) => undefined);
 const markRunRead = vi.fn(async () => undefined);
 
 function installElectronApi() {
@@ -159,6 +178,9 @@ function installElectronApi() {
 }
 
 beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  mocks.botSessionId = undefined;
+  mocks.completion = 0;
   clearAttention.mockClear();
   markRunRead.mockClear();
   mocks.scheduleIndex = new Map([
@@ -214,7 +236,9 @@ describe('viewed task attention sync without mounted sidebar feature content', (
     );
 
     await waitFor(() => {
-      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive');
+      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive', undefined, {
+        dismissReadCompletions: true,
+      });
     });
     expect(markRunRead).toHaveBeenCalledWith('run-1');
   });
@@ -225,7 +249,9 @@ describe('viewed task attention sync with sidebar feature content mounted', () =
     render(<SidebarMountHarness show />);
 
     await waitFor(() => {
-      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive');
+      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive', undefined, {
+        dismissReadCompletions: true,
+      });
     });
     await waitFor(() => {
       expect(markRunRead).toHaveBeenCalledWith('run-1');
@@ -252,5 +278,95 @@ describe('viewed task attention sync with sidebar feature content mounted', () =
     await act(async () => {});
     expect(clearAttention).toHaveBeenCalledTimes(1);
     expect(markRunRead).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('completion dismissal on session pages', () => {
+  it.each(['/bots/b1', '/bots/b1/session/chat', '/bots/b1/history/chat'])(
+    'requests dismissal on open, refocus and a new completion at %s', (path) => {
+      mocks.botSessionId = 'chat';
+      const page = () => (
+        <MemoryRouter initialEntries={[path]}>
+          <SessionNotificationProvider><div /></SessionNotificationProvider>
+        </MemoryRouter>
+      );
+      const expectRead = () => {
+        expect(clearAttention).toHaveBeenCalledWith('chat', 'passive', undefined, { dismissReadCompletions: true });
+        clearAttention.mockClear();
+      };
+      const view = render(page());
+      expectRead();
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expectRead();
+      mocks.completion++;
+      view.rerender(page());
+      expectRead();
+      expect(markRunRead).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not dismiss a local completion for a remote bot with the same session ID', () => {
+    mocks.botSessionId = 'chat';
+    mocks.completion++;
+    render(
+      <MemoryRouter initialEntries={['/bots/remote/device/b1']}>
+        <SessionNotificationProvider><div /></SessionNotificationProvider>
+      </MemoryRouter>,
+    );
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('retries a ready plugin dismissal after its activity is cleared and focus returns', () => {
+    Object.assign(window.electronAPI, { platform: 'win32' });
+    let mainFocused = false;
+    const notifications = new Set(['plugin', 'other']);
+    const handle = async (id?: string) => { if (mainFocused && id) notifications.delete(id); return undefined; };
+    clearAttention.mockImplementationOnce(handle).mockImplementationOnce(handle);
+    mocks.completion++;
+    const session = { id: 'plugin', source: 'plugin-page' } as Session;
+    const page = () => <MemoryRouter><PluginSessionContent session={session} ownsRoute={false} visible /></MemoryRouter>;
+    const view = render(page());
+    expect(clearAttention).not.toHaveBeenCalled();
+    act(() => { view.getByRole('button').click(); });
+    expect(clearAttention).toHaveBeenCalledTimes(1);
+    expect(notifications.has('plugin')).toBe(true);
+    view.rerender(page());
+    expect(clearAttention).toHaveBeenCalledTimes(1);
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    mocks.completion = 0;
+    view.rerender(page());
+    expect(clearAttention).toHaveBeenCalledTimes(1);
+    mainFocused = true;
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(clearAttention).toHaveBeenCalledTimes(2);
+    expect([...notifications]).toEqual(['other']);
+    expect(clearAttention).toHaveBeenLastCalledWith('plugin', 'passive', undefined, { dismissReadCompletions: true });
+    view.rerender(page());
+    expect(clearAttention).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a visible, ready local plugin page to gain focus', () => {
+    mocks.completion++;
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    const session = { id: 'plugin', source: 'plugin-page' } as Session;
+    const page = (visible: boolean) => (
+      <MemoryRouter>
+        <PluginSessionContent session={session} ownsRoute={false} visible={visible} />
+      </MemoryRouter>
+    );
+    const view = render(page(true));
+    expect(clearAttention).not.toHaveBeenCalled();
+    act(() => { view.getByRole('button').click(); });
+    expect(clearAttention).not.toHaveBeenCalled();
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(clearAttention).toHaveBeenCalledWith('plugin', 'passive', undefined, { dismissReadCompletions: true });
+    clearAttention.mockClear();
+    view.rerender(page(false));
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(clearAttention).not.toHaveBeenCalled();
   });
 });

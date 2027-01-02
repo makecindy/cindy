@@ -79,16 +79,18 @@ private struct RemoteGuidePlacement {
 
 private struct GuideCopy {
     static let recordingWithAudio = "录屏与系统录音"
-    static let protectionOverrideTitle = "System & App Protection Override"
 
     let close: String
     let accessibility: String
     let screenRecording: String
+    let protectionOverride: String
     let stepOf: String
     let pickerTitle: String
     let pickerDropTitle: String
     let pickerRetry: String
     let pickerSelection: String
+    let pickerOpen: String
+    let pickerAdd: String
     let remoteDragTitle: String
     let controlAddTitle: String
     let reviewControl: String
@@ -123,6 +125,10 @@ private struct GuideCopy {
         template.replacingOccurrences(of: "{{permission}}", with: permission)
     }
 
+    func picker(_ template: String, adding: Bool) -> String {
+        template.replacingOccurrences(of: "{{button}}", with: adding ? pickerAdd : pickerOpen)
+    }
+
     func step(_ index: Int, of total: Int) -> String {
         stepOf.replacingOccurrences(of: "{{n}}", with: String(index))
             .replacingOccurrences(of: "{{total}}", with: String(total))
@@ -133,11 +139,13 @@ private struct GuideCopy {
         case .zhCN:
             return GuideCopy(
                 close: "关闭", accessibility: "辅助功能", screenRecording: "屏幕录制",
+                protectionOverride: "系统与App保护覆盖",
                 stepOf: "第 {{n}} 步，共 {{total}} 步",
                 pickerTitle: "点「录屏与系统录音」列表下的「＋」，再把下方 App 拖进文件选择窗口",
-                pickerDropTitle: "把下方 App 拖进文件选择窗口，再点「打开」",
+                pickerDropTitle: "把下方 App 拖进文件选择窗口，再点「{{button}}」",
                 pickerRetry: "若仍未生效，选中 App 点「−」移除，再点「＋」重新添加",
-                pickerSelection: "核对选中的 App，点「打开」后按系统提示授权",
+                pickerSelection: "核对选中的 App，点「{{button}}」后按系统提示授权",
+                pickerOpen: "打开", pickerAdd: "添加",
                 remoteDragTitle: "列表里没有？将下方 App 拖入列表，再打开开关",
                 controlAddTitle: "点「＋」选择下方 App。已在列表里？点它右侧的 ⓘ", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
                 copyPath: "复制 App 路径", manualAdd: "仍没出现？复制 App 路径，再点列表下方的「＋」",
@@ -157,11 +165,13 @@ private struct GuideCopy {
         case .zhTW:
             return GuideCopy(
                 close: "關閉", accessibility: "輔助使用", screenRecording: "螢幕錄製",
+                protectionOverride: "覆蓋系統與App防護",
                 stepOf: "第 {{n}} 步，共 {{total}} 步",
                 pickerTitle: "按錄影列表下方的「＋」，再將下方 App 拖至檔案選擇視窗",
-                pickerDropTitle: "將下方 App 拖到檔案選擇視窗，再按「打開」",
+                pickerDropTitle: "將下方 App 拖到檔案選擇視窗，再按「{{button}}」",
                 pickerRetry: "若仍未生效，選取 App 按「−」移除，再按「＋」重新加入",
-                pickerSelection: "確認所選 App，按「打開」並依系統提示授權",
+                pickerSelection: "確認所選 App，按「{{button}}」並依系統提示授權",
+                pickerOpen: "打開", pickerAdd: "加入",
                 remoteDragTitle: "列表中沒有？將下方 App 拖入列表，再開啟開關",
                 controlAddTitle: "按「＋」選擇下方 App。已在列表中？按右側的 ⓘ", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
                 copyPath: "拷貝 App 路徑", manualAdd: "仍未出現？拷貝 App 路徑，再按列表下方的「＋」",
@@ -181,11 +191,13 @@ private struct GuideCopy {
         case .ja:
             return GuideCopy(
                 close: "閉じる", accessibility: "アクセシビリティ", screenRecording: "画面収録",
+                protectionOverride: "システムとアプリの保護の上書き",
                 stepOf: "ステップ {{n}}/{{total}}",
                 pickerTitle: "画面収録リスト下の「＋」を押し、下のアプリをファイル選択画面にドラッグ",
-                pickerDropTitle: "下のアプリをファイル選択画面にドラッグし、「開く」をクリックします。",
+                pickerDropTitle: "下のアプリをファイル選択画面にドラッグし、「{{button}}」をクリックします。",
                 pickerRetry: "反映されない場合はアプリを選択し、「−」で削除して「＋」で再追加します。",
-                pickerSelection: "選択したアプリを確認し、「開く」を押して許可します",
+                pickerSelection: "選択したアプリを確認し、「{{button}}」を押して許可します",
+                pickerOpen: "開く", pickerAdd: "追加",
                 remoteDragTitle: "一覧にない場合は下のアプリをドラッグし、オンにします",
                 controlAddTitle: "「＋」で下のアプリを選択します。一覧にある場合は右の ⓘ をクリックします。", reviewControl: "アプリの横の ⓘ で Mac 全体の制御権限を確認します",
                 copyPath: "パスをコピー", manualAdd: "表示されない場合はパスをコピーし、リストの「＋」をクリック",
@@ -205,11 +217,13 @@ private struct GuideCopy {
         case .ko:
             return GuideCopy(
                 close: "닫기", accessibility: "손쉬운 사용", screenRecording: "화면 기록",
+                protectionOverride: "시스템 및 앱 보호 기능 오버라이드",
                 stepOf: "{{total}}단계 중 {{n}}단계",
                 pickerTitle: "화면 기록 목록 아래 +를 클릭한 뒤 아래 앱을 파일 선택 창으로 드래그하세요.",
-                pickerDropTitle: "아래 앱을 파일 선택 창으로 드래그하고 열기를 누르세요.",
+                pickerDropTitle: "아래 앱을 파일 선택 창으로 드래그하고 {{button}}를 누르세요.",
                 pickerRetry: "계속 안 되면 앱을 선택해 −로 제거한 뒤 +로 다시 추가하세요.",
-                pickerSelection: "선택한 앱을 확인하고 열기를 클릭한 뒤 안내에 따라 허용하세요.",
+                pickerSelection: "선택한 앱을 확인하고 {{button}}를 클릭한 뒤 안내에 따라 허용하세요.",
+                pickerOpen: "열기", pickerAdd: "추가",
                 remoteDragTitle: "목록에 없으면 아래 앱을 목록으로 드래그하고 켜세요",
                 controlAddTitle: "+를 눌러 아래 앱을 선택하세요. 이미 목록에 있으면 옆에 있는 ⓘ를 누르세요.", reviewControl: "앱 옆의 ⓘ에서 Mac 전체 제어 권한을 확인하세요",
                 copyPath: "경로 복사", manualAdd: "목록에 없으면 경로를 복사하고 목록 아래의 +를 클릭하세요.",
@@ -229,11 +243,13 @@ private struct GuideCopy {
         case .es:
             return GuideCopy(
                 close: "Cerrar", accessibility: "Accesibilidad", screenRecording: "Grabación de pantalla",
+                protectionOverride: "Anulación de las protecciones del sistema y las apps",
                 stepOf: "Paso {{n}} de {{total}}",
                 pickerTitle: "Pulsa + bajo la lista de grabación y arrastra la app al selector de archivos.",
-                pickerDropTitle: "Arrastra la app al selector de archivos y pulsa Abrir.",
+                pickerDropTitle: "Arrastra la app al selector de archivos y pulsa {{button}}.",
                 pickerRetry: "Si sigue sin funcionar, selecciona la app, pulsa − y vuelve a añadirla con +.",
-                pickerSelection: "Comprueba la app, pulsa Abrir y sigue las indicaciones.",
+                pickerSelection: "Comprueba la app, pulsa {{button}} y sigue las indicaciones.",
+                pickerOpen: "Abrir", pickerAdd: "Añadir",
                 remoteDragTitle: "Si falta la app, arrástrala a la lista y actívala.",
                 controlAddTitle: "Pulsa + y elige la app de abajo. Si ya aparece, pulsa ⓘ a su lado.", reviewControl: "Pulsa ⓘ y revisa el control de todo el Mac.",
                 copyPath: "Copiar ruta", manualAdd: "¿No aparece? Copia la ruta y pulsa + bajo la lista.",
@@ -253,11 +269,13 @@ private struct GuideCopy {
         case .fr:
             return GuideCopy(
                 close: "Fermer", accessibility: "Accessibilité", screenRecording: "Enregistrement de l’écran",
+                protectionOverride: "Ignorer les protections du système et des apps",
                 stepOf: "Étape {{n}} sur {{total}}",
                 pickerTitle: "Cliquez sur + sous la liste de capture et glissez l’app dans le sélecteur de fichiers.",
-                pickerDropTitle: "Glissez l’app dans le sélecteur de fichiers puis cliquez sur Ouvrir.",
+                pickerDropTitle: "Glissez l’app dans le sélecteur de fichiers puis cliquez sur {{button}}.",
                 pickerRetry: "Si nécessaire, sélectionnez l’app, retirez-la avec − puis rajoutez-la avec +.",
-                pickerSelection: "Vérifiez l’app, cliquez sur Ouvrir et suivez les instructions.",
+                pickerSelection: "Vérifiez l’app, cliquez sur {{button}} et suivez les instructions.",
+                pickerOpen: "Ouvrir", pickerAdd: "Ajouter",
                 remoteDragTitle: "App absente ? Glissez-la dans la liste et activez-la.",
                 controlAddTitle: "Cliquez sur + et choisissez l’app ci-dessous. Déjà dans la liste ? Cliquez sur ⓘ.", reviewControl: "Cliquez sur ⓘ et vérifiez le contrôle de tout le Mac.",
                 copyPath: "Copier le chemin", manualAdd: "App absente ? Copiez le chemin et cliquez sur + sous la liste.",
@@ -277,11 +295,13 @@ private struct GuideCopy {
         case .de:
             return GuideCopy(
                 close: "Schließen", accessibility: "Bedienungshilfen", screenRecording: "Bildschirmaufnahme",
+                protectionOverride: "Umgehen von Schutzfunktionen für System und Apps",
                 stepOf: "Schritt {{n}} von {{total}}",
                 pickerTitle: "Klicke unter der Aufnahmeliste auf + und ziehe die App in die Dateiauswahl.",
-                pickerDropTitle: "Ziehe die App in die Dateiauswahl und klicke auf „Öffnen“.",
+                pickerDropTitle: "Ziehe die App in die Dateiauswahl und klicke auf „{{button}}“.",
                 pickerRetry: "Bei Bedarf die App auswählen, mit − entfernen und mit + neu hinzufügen.",
-                pickerSelection: "Prüfe die App, klicke auf „Öffnen“ und folge den Anweisungen.",
+                pickerSelection: "Prüfe die App, klicke auf „{{button}}“ und folge den Anweisungen.",
+                pickerOpen: "Öffnen", pickerAdd: "Hinzufügen",
                 remoteDragTitle: "App fehlt? Ziehe sie in die Liste und aktiviere sie.",
                 controlAddTitle: "Klicke auf + und wähle die App unten. Schon gelistet? Klicke daneben auf ⓘ.", reviewControl: "Prüfe unter ⓘ den Zugriff auf den gesamten Mac.",
                 copyPath: "Pfad kopieren", manualAdd: "App fehlt? Kopiere den Pfad und klicke unter der Liste auf +.",
@@ -301,11 +321,13 @@ private struct GuideCopy {
         case .ptPT:
             return GuideCopy(
                 close: "Fechar", accessibility: "Acessibilidade", screenRecording: "Gravação do ecrã",
+                protectionOverride: "Anulação das proteções do sistema e das aplicações",
                 stepOf: "Passo {{n}} de {{total}}",
                 pickerTitle: "Clique em + sob a lista de gravação e arraste a app para o seletor de ficheiros.",
-                pickerDropTitle: "Arraste a app para o seletor de ficheiros e clique em Abrir.",
+                pickerDropTitle: "Arraste a app para o seletor de ficheiros e clique em {{button}}.",
                 pickerRetry: "Se necessário, selecione a app, remova-a com − e volte a adicioná-la com +.",
-                pickerSelection: "Verifique a app, clique em Abrir e siga as instruções.",
+                pickerSelection: "Verifique a app, clique em {{button}} e siga as instruções.",
+                pickerOpen: "Abrir", pickerAdd: "Adicionar",
                 remoteDragTitle: "Não aparece? Arraste para a lista e ative.",
                 controlAddTitle: "Clique em + e escolha a app abaixo. Se já constar da lista, clique em ⓘ.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
                 copyPath: "Copiar caminho", manualAdd: "Não aparece? Copie o caminho e clique em + sob a lista.",
@@ -325,11 +347,13 @@ private struct GuideCopy {
         case .ptBR:
             return GuideCopy(
                 close: "Fechar", accessibility: "Acessibilidade", screenRecording: "Gravação de Tela",
+                protectionOverride: "Ignorar Proteção do Sistema e dos Apps",
                 stepOf: "Etapa {{n}} de {{total}}",
                 pickerTitle: "Clique em + abaixo da lista de gravação e arraste o app para o seletor de arquivos.",
-                pickerDropTitle: "Arraste o app para o seletor de arquivos e clique em Abrir.",
+                pickerDropTitle: "Arraste o app para o seletor de arquivos e clique em {{button}}.",
                 pickerRetry: "Se necessário, selecione o app, remova com − e adicione novamente com +.",
-                pickerSelection: "Confira o app, clique em Abrir e siga as instruções.",
+                pickerSelection: "Confira o app, clique em {{button}} e siga as instruções.",
+                pickerOpen: "Abrir", pickerAdd: "Adicionar",
                 remoteDragTitle: "Não aparece? Arraste para a lista e ative.",
                 controlAddTitle: "Clique em + e escolha o app abaixo. Se já estiver na lista, clique em ⓘ.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
                 copyPath: "Copiar caminho", manualAdd: "Não aparece? Copie o caminho e clique em + abaixo da lista.",
@@ -349,11 +373,13 @@ private struct GuideCopy {
         case .lzh:
             return GuideCopy(
                 close: "闔", accessibility: "輔助使用", screenRecording: "螢幕錄製",
+                protectionOverride: "覆蓋系統與App防護",
                 stepOf: "第 {{n}} 步，凡 {{total}} 步",
                 pickerTitle: "按錄影列下「＋」，再拖下方 App 至選檔窗",
-                pickerDropTitle: "曳下方應用至選檔窗，按「打開」。",
+                pickerDropTitle: "曳下方應用至選檔窗，按「{{button}}」。",
                 pickerRetry: "若仍未效，選之，按「−」移除，再按「＋」加入。",
-                pickerSelection: "核對所選 App，按「打開」，依提示授權",
+                pickerSelection: "核對所選 App，按「{{button}}」，依提示授權",
+                pickerOpen: "打開", pickerAdd: "加入",
                 remoteDragTitle: "列表中沒有？將下方 App 拖入列表，再開啟開關",
                 controlAddTitle: "按「＋」選下方應用。若已在列，按右側 ⓘ。", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
                 copyPath: "拷貝 App 路徑", manualAdd: "仍未出現？拷貝 App 路徑，再按列表下方的「＋」",
@@ -373,11 +399,13 @@ private struct GuideCopy {
         case .lzhHans:
             return GuideCopy(
                 close: "阖", accessibility: "辅助功能", screenRecording: "屏幕录制",
+                protectionOverride: "系统与App保护覆盖",
                 stepOf: "第 {{n}} 步，凡 {{total}} 步",
                 pickerTitle: "点录屏列下「＋」，再拖下方 App 至选档窗",
-                pickerDropTitle: "曳下方应用至选档窗，点「打开」。",
+                pickerDropTitle: "曳下方应用至选档窗，点「{{button}}」。",
                 pickerRetry: "若仍未效，选之，点「−」移除，再点「＋」添加。",
-                pickerSelection: "核对所选 App，点「打开」，依提示授权",
+                pickerSelection: "核对所选 App，点「{{button}}」，依提示授权",
+                pickerOpen: "打开", pickerAdd: "添加",
                 remoteDragTitle: "列表里没有？将下方 App 拖入列表，再打开开关",
                 controlAddTitle: "点「＋」选下方应用。若已在列，点右侧 ⓘ。", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
                 copyPath: "复制 App 路径", manualAdd: "仍没出现？复制 App 路径，再点列表下方的「＋」",
@@ -397,11 +425,13 @@ private struct GuideCopy {
         case .id:
             return GuideCopy(
                 close: "Tutup", accessibility: "Aksesibilitas", screenRecording: "Perekaman Layar",
+                protectionOverride: "Pengabaian Perlindungan Sistem & App",
                 stepOf: "Langkah {{n}} dari {{total}}",
                 pickerTitle: "Klik + di bawah daftar rekaman layar, lalu seret app ke pemilih file.",
-                pickerDropTitle: "Seret app ke pemilih file, lalu klik Buka.",
+                pickerDropTitle: "Seret app ke pemilih file, lalu klik {{button}}.",
                 pickerRetry: "Jika belum berfungsi, pilih app, hapus dengan − dan tambahkan lagi dengan +.",
-                pickerSelection: "Periksa app, klik Buka, lalu ikuti petunjuk sistem.",
+                pickerSelection: "Periksa app, klik {{button}}, lalu ikuti petunjuk sistem.",
+                pickerOpen: "Buka", pickerAdd: "Tambah",
                 remoteDragTitle: "Belum ada? Seret app ke daftar, lalu nyalakan.",
                 controlAddTitle: "Klik + dan pilih app di bawah. Jika sudah tercantum, klik ⓘ di sebelahnya.", reviewControl: "Klik ⓘ untuk meninjau izin mengontrol seluruh Mac.",
                 copyPath: "Salin jalur", manualAdd: "Belum muncul? Salin jalur dan klik + di bawah daftar.",
@@ -421,11 +451,13 @@ private struct GuideCopy {
         case .en:
             return GuideCopy(
                 close: "Close", accessibility: "Accessibility", screenRecording: "Screen Recording",
+                protectionOverride: "System & App Protection Override",
                 stepOf: "Step {{n}} of {{total}}",
                 pickerTitle: "Click + below the screen recording list, then drag this app into the file picker.",
-                pickerDropTitle: "Drag the app below into the file picker, then click Open.",
+                pickerDropTitle: "Drag the app below into the file picker, then click {{button}}.",
                 pickerRetry: "If it still fails, select the app, remove it with −, then add it again with +.",
-                pickerSelection: "Check the selected app, click Open and follow the system prompts.",
+                pickerSelection: "Check the selected app, click {{button}} and follow the system prompts.",
+                pickerOpen: "Open", pickerAdd: "Add",
                 remoteDragTitle: "Not listed? Drag the app below into the list, then turn it on.",
                 controlAddTitle: "Click + and choose the app below. Already listed? Click ⓘ next to it.", reviewControl: "Click ⓘ to review control of your entire Mac.",
                 copyPath: "Copy app path", manualAdd: "Still missing? Copy the app path and click + below the list.",
@@ -1098,7 +1130,7 @@ private final class PermissionCardController: NSViewController {
                protectionOverride || SettingsTarget.controlTitles.contains(livePaneTitle) {
                 return livePaneTitle
             }
-            return protectionOverride ? GuideCopy.protectionOverrideTitle : copy.accessibility
+            return protectionOverride ? copy.protectionOverride : copy.accessibility
         case .screenRecording:
             if remoteDesktop && (locale == .zhCN || locale == .lzhHans) && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15 {
                 return GuideCopy.recordingWithAudio
@@ -1118,7 +1150,7 @@ private final class PermissionCardController: NSViewController {
             eyebrowLabel.stringValue = pane
         }
         let wholeMacNote = usesAppPicker && permission == .accessibility
-        let recordingTitle = pickerVisible ? copy.pickerDropTitle : copy.pickerTitle
+        let recordingTitle = pickerVisible ? copy.picker(copy.pickerDropTitle, adding: wholeMacNote) : copy.pickerTitle
         let addTitle = wholeMacNote && !pickerVisible ? copy.controlAddTitle : recordingTitle
         let title: String
         let subtitle: String
@@ -1130,7 +1162,7 @@ private final class PermissionCardController: NSViewController {
             title = usesAppPicker ? addTitle : copy.dropTitle
             subtitle = usesAppPicker ? "" : copy.dragSubtitle
         case .pickerSelection:
-            title = copy.pickerSelection
+            title = copy.picker(copy.pickerSelection, adding: wholeMacNote)
             subtitle = wholeMacNote ? copy.wholeMac : ""
         case .confirming:
             title = copy.confirmTitle
@@ -1167,7 +1199,7 @@ private final class PermissionCardController: NSViewController {
         subtitleLabel.stringValue = showAlternative ? copy.manualAdd : subtitle
         subtitleLabel.isHidden = subtitleLabel.stringValue.isEmpty
         appRow.completed = mode == .complete
-        appRow.dragEnabled = mode != .complete && (!wholeMacNote || pickerVisible)
+        appRow.dragEnabled = mode != .complete
         appRow.showRemoteHint(for: mode, highlightDrag: !usesAppPicker || (pickerVisible && !copiedPath),
                               help: mode == .complete ? nil : titleLabel.stringValue)
         appRow.alphaValue = mode == .dropping ? 0.4 : 1
@@ -2090,10 +2122,11 @@ private struct SettingsTarget {
     private static let recordingTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).screenRecording })
         .union([GuideCopy.recordingWithAudio, "Screen & System Audio Recording", "Screen and System Audio Recording"])
     private static let accessibilityTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).accessibility })
-    static let controlTitles: Set<String> = [
-        GuideCopy.protectionOverrideTitle, "设备控制和数据访问", "裝置控制與資料取用",
+    static let controlTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).protectionOverride }).union([
+        "系統與App保護覆蓋", "Anular protección del sistema y de las apps", "Contournement des protections système et des apps",
+        "设备控制和数据访问", "裝置控制與資料取用",
         "Device Control & Data Access", "Device Control and Data Access",
-    ]
+    ])
 
     private var process: pid_t?
     private(set) var number: Int?
@@ -2243,9 +2276,11 @@ private func attachedAppPicker(
     let parent = windows[index].frame
     return windows[..<index].first { candidate in
         let frame = candidate.frame
-        return frame.width > 360 && frame.height > 260 &&
-            abs(frame.midX - parent.midX) <= 3 &&
-            (0...96).contains(frame.minY - parent.minY)
+        let topOffset = frame.minY - parent.minY
+        let centered = abs(frame.midX - parent.midX) <= 3 && (0...96).contains(topOffset)
+        let spansParent = frame.minX <= parent.minX && frame.maxX >= parent.maxX &&
+            (0...parent.height / 2).contains(topOffset)
+        return frame.width > 360 && frame.height > 260 && (centered || spansParent)
     }
 }
 

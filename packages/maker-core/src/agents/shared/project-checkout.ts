@@ -7,8 +7,9 @@ import {
   type TurnContinuationCancellationReason,
   type TurnContinuationState,
 } from '../base-agent.js';
-import type { UserMessage } from '../../types/common.js';
+import { matchEngineKind, type UserMessage } from '../../types/common.js';
 import { ERROR_DRAIN_COMPLETE, isTerminalAgentErrorEvent, type AgentEvent, type InteractionResolver } from '../../types/events.js';
+import { SNAPSHOT_TASK_ACTIONS } from './snapshot-checkout-text.js';
 
 type ProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
 
@@ -39,12 +40,24 @@ export function withProjectCheckout(
 ): AgentSessionHandle {
   const snapshot = query.snapshot;
   if (!snapshot) return initial;
+  const supportsExternalReadCheckout = matchEngineKind(initial.agentKind, {
+    'claude-code': () => true,
+    codex: () => true,
+    pi: () => false,
+    acp: () => false,
+  });
   const note = 'The project is pinned to Git commit ' + snapshot.commit +
     '. Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
     'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
     'These three accept optional sha (full lowercase hash of this commit or an ancestor). ' +
     'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ' +
-    'For edits, builds or tests call cindy_request_worktree and end this turn immediately. ' +
+    'For ' + SNAPSHOT_TASK_ACTIONS + ', call cindy_request_worktree. ' +
+    'For requested plugin or web queries, try approved project queries first. If unavailable, follow the checkout tool description. Never bypass a denial. ' +
+    (supportsExternalReadCheckout
+      ? 'For a user-requested external read, try project queries first. Only if they cannot perform that read, call cindy_request_worktree with purpose external_read. ' +
+        'After checkout, commands and network access still follow the current permissions. '
+      : '') +
+    'After a successful checkout request, end this turn immediately. ' +
     'Cindy then continues this request in an isolated checkout. Do not claim completion before that.';
   let activeInitial = initial;
   let reopenSource = initial;
@@ -78,6 +91,9 @@ export function withProjectCheckout(
   const checkoutContinuationListeners = new Set<
     (continuationId: number, state: TurnContinuationState, reason?: TurnContinuationCancellationReason) => void
   >();
+  function isCheckoutInProgress() {
+    return switching || activePromotionContinuationId !== undefined;
+  }
   function ensurePendingContinuationId(): number {
     if (pendingContinuationId === undefined) {
       pendingContinuationId = nextContinuationId++;
@@ -194,7 +210,7 @@ export function withProjectCheckout(
         activePromotionContinuationId = continuationId;
         retiredContinuationByHandle.set(loopHandle, continuationId);
         yield { ...event, turnContinuationId: continuationId };
-        switching = true;
+        let release: (() => void) | undefined;
         const abort = () => input.abort.abort();
         const signal = input.abort.signal;
         input.opts?.signal?.addEventListener('abort', abort, { once: true });
@@ -205,6 +221,9 @@ export function withProjectCheckout(
         try {
           yield { type: 'status', data: { status: 'Preparing isolated worktree', isRunning: true }, source: event.source };
           signal.throwIfAborted();
+          release = await snapshot.acquireCheckoutLock?.(signal);
+          signal.throwIfAborted();
+          switching = true;
           await Promise.all(updates);
           signal.throwIfAborted();
           handleClosedForSwitch = true;
@@ -282,6 +301,7 @@ export function withProjectCheckout(
           activePromotionContinuationId = undefined;
           pending = undefined;
           switching = false;
+          release?.();
           input.opts?.signal?.removeEventListener('abort', abort);
         }
         if (parkedForRetry) break;
@@ -312,7 +332,7 @@ export function withProjectCheckout(
         if (reopenMode === null && !currentClosed) current.setInteractionResolver(next);
       };
       if (key === 'send' && (!snapshot.activated || reopenMode !== null)) return async (message: UserMessage, opts?: SendOptions) => {
-        if (switching || reopening || closed) throw new Error('Project checkout in progress');
+        if (isCheckoutInProgress() || reopening || closed) throw new Error('Project checkout in progress');
         let target = current;
         let isWritableRetry = false;
         if (reopenMode !== null) {
@@ -385,8 +405,7 @@ export function withProjectCheckout(
           throw error;
         }
       };
-      const checkoutTransitionActive =
-        switching || reopening || activePromotionContinuationId !== undefined || reopenMode !== null;
+      const checkoutTransitionActive = isCheckoutInProgress() || reopening || reopenMode !== null;
       if (key === 'steer' && checkoutTransitionActive) return async () => { throw new Error('Project checkout in progress'); };
       if (key === 'requestGracefulStop' && checkoutTransitionActive) return async () => {
         pending?.abort.abort();
@@ -396,21 +415,20 @@ export function withProjectCheckout(
       if (key === 'abort') return async () => {
         pending?.abort.abort();
         activeReopenAbort?.abort();
-        if (reopenMode === null && !currentClosed && (!switching || current !== activeInitial)) await current.abort();
+        if (reopenMode === null && !currentClosed && (!isCheckoutInProgress() || current !== activeInitial)) await current.abort();
       };
       if (key === 'isTurnRunning' || key === 'hasPendingHostOperation') {
         const currentMethod = key;
         return () => !closed && (
-          switching ||
+          isCheckoutInProgress() ||
           reopening ||
           pendingContinuationId !== undefined ||
-          activePromotionContinuationId !== undefined ||
           (reopenMode === null && !currentClosed && Boolean(current[currentMethod]?.()))
         );
       }
       if (key === 'isAwaitingBackgroundTasks') {
-        return () => !closed && !switching && !reopening && reopenMode === null && !currentClosed &&
-          pendingContinuationId === undefined && activePromotionContinuationId === undefined &&
+        return () => !closed && !isCheckoutInProgress() && !reopening && reopenMode === null && !currentClosed &&
+          pendingContinuationId === undefined &&
           current.isAwaitingBackgroundTasks?.() === true;
       }
       if (key === 'beginTurnContinuationWait') return (continuationId?: number) => {

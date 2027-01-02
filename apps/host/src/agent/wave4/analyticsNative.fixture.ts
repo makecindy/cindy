@@ -99,6 +99,10 @@ async function start() {
           if (mode === 'close') main.close();
           if (mode === 'disconnect') lifetime.abort();
         }
+        if (step === 'finish') {
+          if (mode === 'late-close') main.close();
+          if (mode === 'late-disconnect') lifetime.abort();
+        }
         return response;
       });
     },

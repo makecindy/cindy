@@ -797,14 +797,15 @@ try {
         assert.equal(await window.webContents.executeJavaScript('fetch('+JSON.stringify(fileUrl)+').then(r=>r.ok).catch(()=>false)'),false);
         const forged=fileUrl.slice(0,fileUrl.lastIndexOf('/')+1)+'forged';
         assert.equal(await inner().executeJavaScript('fetch('+JSON.stringify(forged)+').then(r=>r.status)'),404);
-        const viewRequest=async(id,method,params)=>inner().executeJavaScript('new Promise(resolve=>{const handler=e=>{if(e.data.id==='+JSON.stringify(id)+'){removeEventListener("message",handler);resolve(e.data);}};addEventListener("message",handler);parent.postMessage('+JSON.stringify({jsonrpc:'2.0',id,method,params})+',"*");})');
+        const viewRequest=async(id,method,params,userGesture=false)=>inner().executeJavaScript('new Promise(resolve=>{const handler=e=>{if(e.data.id==='+JSON.stringify(id)+'){removeEventListener("message",handler);resolve(e.data);}};addEventListener("message",handler);parent.postMessage('+JSON.stringify({jsonrpc:'2.0',id,method,params})+',"*");})',userGesture);
         assert.ok((await viewRequest('download','ui/download-file',{contents:[{type:'resource_link',name:'fixture.txt',uri:'library:fixture.txt'}]})).result);
         assert.equal(readFileSync(process.env.CINDY_MCP_APP_TEST_DIR+'/saved-fixture.txt','utf8'),'host-only-file');
         assert.ok((await viewRequest('bad-download','ui/download-file',{contents:[{type:'resource_link',name:'secret',uri:'library:other.txt'}]})).error);
         const imageUri=probe.result.content[1].uri;
-        assert.ok((await viewRequest('image-message','ui/message',{role:'user',content:[{type:'resource_link',name:'picked.png',uri:imageUri}]})).result);
+        assert.equal((await viewRequest('unactivated-message','ui/message',{role:'user',content:[{type:'text',text:'No click'}]})).error?.message,'MCP_APP_USER_ACTION_REQUIRED');
+        assert.ok((await viewRequest('image-message','ui/message',{role:'user',content:[{type:'resource_link',name:'picked.png',uri:imageUri}]},true)).result);
         assert.equal(receivedImages[0].url,imageUri);assert.equal(receivedImages[0].category,'image');
-        assert.ok((await viewRequest('bad-image','ui/message',{role:'user',content:[{type:'resource_link',name:'other.png',uri:imageUri.replace('aaaa','bbbb')}]})).error);
+        assert.ok((await viewRequest('bad-image','ui/message',{role:'user',content:[{type:'resource_link',name:'other.png',uri:imageUri.replace('aaaa','bbbb')}]},true)).error);
         turns=0;
         await inner().executeJavaScript('(()=>{const input=document.createElement("input");input.type="file";input.id="file-input-probe";document.body.append(input);window.fileDropped=false;input.addEventListener("drop",event=>{event.preventDefault();window.fileDropped=event.dataTransfer.files.length===1;});})()');
         window.webContents.debugger.attach('1.3');
@@ -855,7 +856,7 @@ try {
           }
           console.log('PLUGIN_PAGE_APPROVAL=passed (click and script both await Host approval before execution)');
         }
-        stage='ui/message';await inner().executeJavaScript("document.querySelector('#ask').click()");await wait(()=>turns===1);
+        stage='ui/message';await inner().executeJavaScript("document.querySelector('#ask').click()",true);await wait(()=>turns===1);
         stage='display mode';await inner().executeJavaScript("document.querySelector('#mode').click()");await wait(()=>window.webContents.executeJavaScript("window.testState.mode==='fullscreen'"));
         assert.equal(await inner().executeJavaScript("window.rawApp.request('ui/request-display-mode',{mode:'pip'}).then(result=>result.mode)"),'fullscreen');
         stage='Escape from focused App input';

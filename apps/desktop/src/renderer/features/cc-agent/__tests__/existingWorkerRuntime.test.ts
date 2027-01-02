@@ -169,12 +169,12 @@ describe('runtime writes', () => {
       workerRuntimeFeatures(remoteTarget, modern), check)).rejects.toThrow(code);
   });
 
-  it('uses the ACP provider in set-model and disables Fast when editing the existing plugin', async () => {
+  it('uses the ACP provider in set-model and keeps the chosen speed when editing the existing plugin', async () => {
     const read = baseline();
     read.effective = { ...read.effective, agentKind: 'acp', providerId: 'acp:example' };
     await expect(saveWorkerRuntime(localTarget, read, { ...read.effective, model: 'plugin-model', fastMode: true },
       workerRuntimeFeatures(localTarget, modern), check)).resolves.toMatchObject({ decision: 'effective' });
-    expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'plugin-model', 'acp:example', undefined, { effort: 'high', fastMode: false });
+    expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'plugin-model', 'acp:example', undefined, { effort: 'high', fastMode: true });
   });
 
   it('does not claim success or commit a decision when the model changes but binding fails', async () => {
@@ -408,6 +408,38 @@ describe('runtime writes', () => {
     expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({
       sessionId: settings.id, selection: group, route, confirmBinding: true, taskEffort: false,
     });
+  });
+
+  it.each([
+    { name: 'another account', current: 'account-A', target: 'account-B', staged: true },
+    { name: 'an unknown current account', current: undefined, target: 'account-B', staged: true },
+    { name: 'the same account', current: 'account-A', target: 'account-A', staged: false },
+  ])('stages an ACP model group route unless its account matches the current binding ($name)', async ({ current: currentAccountId, target, staged }) => {
+    const group = { type: 'route' as const, id: 'pool-route' };
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'plugin-model', accountId: target };
+    const session = { ...settings, agentKind: 'acp', providerId: route.providerId, model: route.model } as unknown as Session;
+    api.localSession.mockResolvedValue(session);
+    api.getSessionBinding.mockResolvedValue({
+      selection: group, routeName: 'Pool', autoSwitch: true,
+      ...(currentAccountId ? { currentAccountId } : {}),
+    });
+    const read = await readWorkerRuntime(localTarget, { ...team, leadDeviceId: null }, current);
+    api.resolve.mockResolvedValue({ outcome: 'routed', supportsDeferredSessionSelection: true, decisionId: 'choice', route });
+    api.bindSession.mockImplementation(async ({ selection, deferSelection }) => deferSelection
+      ? { deferred: true }
+      : { deferred: false, sessionId: settings.id, selection, pickedKey: modelGroupCandidateKey(route) });
+    api.commit.mockResolvedValue(true);
+    const write = await saveWorkerRuntime(localTarget, read, { ...read.effective, group },
+      workerRuntimeFeatures(localTarget, modern), check);
+    if (staged) {
+      expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({ sessionId: settings.id, selection: group, deferSelection: {} });
+      expect(write.decision).toBe('deferred');
+    } else {
+      expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({
+        sessionId: settings.id, selection: group, route, confirmBinding: true, taskEffort: false,
+      });
+      expect(write.decision).toBe('effective');
+    }
   });
 
   it('stages a route over a pending model change instead of racing an agent switch intent', async () => {

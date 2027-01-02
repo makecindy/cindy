@@ -43,6 +43,7 @@ function createFakeHostPorts(overrides: Partial<DeviceLinkShareInboundHostPorts>
     purgeHostedTranscripts: async () => {
       state.builtinPurges++;
     },
+    checkHostedReserve: async () => 'ok',
     providerAccess: {
       resolve: async () => 'anthropic',
       isAllowed: () => true,

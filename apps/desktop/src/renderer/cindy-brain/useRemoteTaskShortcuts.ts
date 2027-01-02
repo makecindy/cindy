@@ -10,7 +10,6 @@ import {
 import {
   createTaskShortcutPeerCooldown,
   normalizeGhostCardTaskShortcut,
-  type GhostCardTaskShortcut,
 } from '@cindy/maker-shared/ghost-card-action';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
@@ -21,17 +20,7 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractIpcError } from '@/utils/ipcError';
 import { GHOST_CARD_ACTION_ID_RE } from '../../shared/ghost';
 import { retainRemoteCardSession } from './ghostCardStore';
-
-export interface RemoteTaskShortcut {
-  deviceId: string;
-  sessionId: string;
-  pluginId: string;
-  revision: string;
-  callId: string;
-  actionId: string;
-  label: string;
-  icon: GhostCardTaskShortcut['icon'];
-}
+import { TASK_SHORTCUT_LIMIT, taskShortcutLabel, type RemoteTaskShortcut } from './taskShortcuts';
 
 const MAX_TRACKED_PEERS = 128;
 const taskShortcutCooldown = createTaskShortcutPeerCooldown(REMOTE_RESOURCE_GET_CHANNEL, {
@@ -161,7 +150,7 @@ function shortcuts(raw: unknown, deviceId: string, sessionId: string): RemoteTas
   if (resource?.ref?.collectionId !== 'plugin-results' || resource.ref.kind !== 'card' ||
       resource.ref.id !== sessionId || !Array.isArray(resource.blocks)) return [];
   const seen = new Set<string>();
-  return resource.blocks.slice(0, 16).flatMap<RemoteTaskShortcut>(block => {
+  return resource.blocks.slice(0, TASK_SHORTCUT_LIMIT).flatMap<RemoteTaskShortcut>(block => {
     if (block?.primitive !== 'plugin-card-actions' || typeof block.id !== 'string' ||
         !block.id || block.id.length > 128 || seen.has(block.id)) return [];
     const data = block.data as Record<string, unknown> | null;
@@ -174,11 +163,10 @@ function shortcuts(raw: unknown, deviceId: string, sessionId: string): RemoteTas
         item.disabled !== false || item.prompt !== undefined || item.url !== undefined ||
         item.submit || item.toggle || item.clearAction) return [];
     seen.add(block.id);
-    const label = item.label.trim().slice(0, 80);
     return [{
       deviceId, sessionId, pluginId: data.pluginId, revision: data.revision,
       callId: block.id, actionId: item.id, icon: shortcut.icon,
-      label: shortcut.title && shortcut.title !== label ? label + ' · ' + shortcut.title : label,
+      label: taskShortcutLabel(item.label, shortcut),
     }];
   });
 }

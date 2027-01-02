@@ -425,6 +425,104 @@ class ChatNotificationLifecycleTest {
     )
   }
 
+  private class FakeServiceManager {
+    val queuedStarts = ArrayDeque<Pair<Int, Long>>()
+    var lastStartId = 0
+    var awaitingForeground = false
+    var alive = false
+    var crashed = false
+
+    fun startForegroundService(generation: Long) {
+      alive = true
+      awaitingForeground = true
+      queuedStarts.add(++lastStartId to generation)
+    }
+
+    fun stopSelf(startId: Int) {
+      if (startId != lastStartId) return
+      if (awaitingForeground) crashed = true
+      alive = false
+    }
+
+    fun deliverStart(state: ChatConnectionServiceState, onRefresh: () -> Unit = {}) {
+      val (startId, generation) = queuedStarts.removeFirst()
+      state.handleStartCommand(
+        isStopAction = false,
+        intentGeneration = generation,
+        isPaused = false,
+        promoteForeground = { awaitingForeground = false; true },
+        markPaused = { fail("Unexpected pause") },
+        stopCleanly = { stopSelf(startId) },
+        startRefresh = onRefresh,
+      )
+      state.onStartDelivered { stopSelf(startId) }
+    }
+  }
+
+  private fun ChatConnectionServiceState.requestStart(system: FakeServiceManager) =
+    startForegroundServiceIfNeeded(
+      isPaused = false,
+      hasWindowFocus = true,
+      startService = system::startForegroundService,
+      onStartFailure = { fail("Unexpected failure: $it") },
+    )
+
+  @Test
+  fun stopBeforeTheStartIsDeliveredLetsTheServicePromoteBeforeItEnds() {
+    val system = FakeServiceManager()
+    val state = ChatConnectionServiceState()
+    state.configure(sampleConfig())
+    assertTrue(state.requestStart(system))
+    state.onServiceCreated {}
+
+    state.stop()
+    state.stopIfStartDelivered()
+
+    assertTrue(system.alive)
+    assertNull(state.configuration)
+    system.deliverStart(state) { fail("A stopped connection must not refresh") }
+    assertFalse(system.alive)
+    assertFalse(system.crashed)
+    assertFalse(state.running)
+  }
+
+  @Test
+  fun stopEndsADeliveredServiceImmediately() {
+    val system = FakeServiceManager()
+    val state = ChatConnectionServiceState()
+    state.configure(sampleConfig())
+    assertTrue(state.requestStart(system))
+    state.onServiceCreated {}
+    system.deliverStart(state)
+    assertTrue(state.running)
+
+    state.stop()
+
+    assertFalse(system.alive)
+    assertFalse(system.crashed)
+    assertFalse(state.running)
+  }
+
+  @Test
+  fun stopWhileANewerStartIsQueuedWaitsForThatStart() {
+    val system = FakeServiceManager()
+    val state = ChatConnectionServiceState()
+    state.configure(sampleConfig("owner-a"))
+    assertTrue(state.requestStart(system))
+    state.configure(sampleConfig("owner-b"))
+    assertTrue(state.requestStart(system))
+    state.onServiceCreated {}
+    system.deliverStart(state)
+    system.awaitingForeground = true
+
+    state.stop()
+
+    assertTrue(system.alive)
+    system.deliverStart(state)
+    assertFalse(system.alive)
+    assertFalse(system.crashed)
+  }
+
   @Test
   fun startForegroundServiceIfNeededSkipsPausedOrRunningAndCatchesOsExceptions() {
     val state = ChatConnectionServiceState()
@@ -508,5 +606,207 @@ class ChatNotificationLifecycleTest {
     }
 
     assertFalse(submitIfActive(RejectingExecutor(), { false }) { fail("Should not run") })
+  }
+
+  private var clock = 0L
+  private var random = 1.0
+  private fun backoff() = ChatReconnectBackoff({ clock }, { random })
+
+  private fun ChatReconnectBackoff.dropAfter(
+    aliveMs: Long,
+    drained: Boolean,
+    closeCode: Int? = null,
+    owner: String = "owner-a",
+  ): Long? {
+    val connection = connecting(owner)
+    ready(connection)
+    if (drained) drained(connection)
+    clock += aliveMs
+    closeCode?.let { closing(connection, it) }
+    return disconnected(connection)
+  }
+
+  @Test
+  fun reconnectDelayKeepsGrowingWhileInboxDrainFails() {
+    val backoff = backoff()
+    val delays = List(7) { backoff.dropAfter(aliveMs = 25_000, drained = false) }
+    assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L), delays)
+  }
+
+  @Test
+  fun reconnectDelayResetsOnlyAfterDrainAndTenStableSeconds() {
+    val backoff = backoff()
+    assertEquals(1_000L, backoff.dropAfter(aliveMs = 9_999, drained = true))
+    assertEquals(2_000L, backoff.dropAfter(aliveMs = 9_999, drained = true))
+    assertEquals(4_000L, backoff.dropAfter(aliveMs = 9_999, drained = true))
+    assertEquals(1_000L, backoff.dropAfter(aliveMs = 10_000, drained = true))
+    assertEquals(2_000L, backoff.dropAfter(aliveMs = 0, drained = true))
+  }
+
+  @Test
+  fun reconnectDelayGrowsWhenConnectionNeverBecomesReady() {
+    val backoff = backoff()
+    val delays = List(3) {
+      val connection = backoff.connecting("owner-a")
+      assertNull(backoff.readyConnection())
+      clock += 20_000
+      backoff.disconnected(connection)
+    }
+    assertEquals(listOf(1_000L, 2_000L, 4_000L), delays)
+  }
+
+  @Test
+  fun reconnectJitterStaysWithinHalfToFullStep() {
+    random = 0.0
+    val lowest = backoff()
+    assertEquals(
+      listOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 15_000L),
+      List(7) { lowest.dropAfter(aliveMs = 0, drained = false) },
+    )
+    random = 0.5
+    assertEquals(750L, backoff().dropAfter(aliveMs = 0, drained = false))
+  }
+
+  @Test
+  fun serviceRestartSpreadsReconnectWithoutShorteningEarnedBackoff() {
+    random = 0.0
+    assertEquals(1_000L, backoff().dropAfter(aliveMs = 60_000, drained = true, closeCode = 1012))
+    random = 0.5
+    assertEquals(5_500L, backoff().dropAfter(aliveMs = 60_000, drained = true, closeCode = 1012))
+    random = 1.0
+    assertEquals(10_000L, backoff().dropAfter(aliveMs = 60_000, drained = true, closeCode = 1012))
+    assertEquals(1_000L, backoff().dropAfter(aliveMs = 60_000, drained = true, closeCode = 1001))
+
+    val waited = backoff()
+    repeat(5) { waited.dropAfter(aliveMs = 0, drained = false) }
+    assertEquals(30_000L, waited.dropAfter(aliveMs = 0, drained = false, closeCode = 1012))
+    random = 0.0
+    assertEquals(15_000L, waited.dropAfter(aliveMs = 0, drained = false, closeCode = 1012))
+  }
+
+  @Test
+  fun accountSwitchStartsReconnectDelayFromTheBeginning() {
+    val backoff = backoff()
+    repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+    val old = backoff.connecting("owner-a")
+    val next = backoff.connecting("owner-b")
+    assertNull(backoff.disconnected(old))
+    assertEquals(1_000L, backoff.disconnected(next))
+    assertEquals(2_000L, backoff.dropAfter(aliveMs = 0, drained = false, owner = "owner-b"))
+  }
+
+  @Test
+  fun lateCallbacksFromReplacedConnectionDoNotTouchTheNewOne() {
+    val backoff = backoff()
+    repeat(3) { backoff.dropAfter(aliveMs = 0, drained = false) }
+    val old = backoff.connecting("owner-a")
+    backoff.ready(old)
+    val next = backoff.connecting("owner-a")
+    backoff.ready(next)
+    backoff.drained(old)
+    backoff.closing(old, 1012)
+    clock += 60_000
+    assertNull(backoff.disconnected(old))
+    assertEquals(8_000L, backoff.disconnected(next))
+    assertNull(backoff.disconnected(next))
+    assertEquals(16_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+  }
+
+  @Test
+  fun resumeSkipsThePendingWaitAndKeepsEarnedBackoffAfterOneQuickRetry() {
+    val backoff = backoff()
+    assertFalse(backoff.resume())
+    repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+    assertTrue(backoff.resume())
+    assertEquals(1_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+    assertEquals(30_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+  }
+
+  @Test
+  fun replacingAConnectionResetsDelayOnlyWhenItWasStable() {
+    for ((aliveMs, expected) in listOf(9_999L to 16_000L, 10_000L to 1_000L)) {
+      val backoff = backoff()
+      repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+      val replaced = backoff.connecting("owner-a")
+      backoff.ready(replaced)
+      backoff.drained(replaced)
+      clock += aliveMs
+      assertEquals(expected, backoff.dropAfter(aliveMs = 0, drained = false))
+    }
+  }
+
+  @Test
+  fun timeAfterAConnectionEndsDoesNotCountAsStable() {
+    for ((aliveMs, expected) in listOf(5_000L to 16_000L, 9_999L to 16_000L, 10_000L to 1_000L)) {
+      val backoff = backoff()
+      repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+      val parked = backoff.connecting("owner-a")
+      backoff.ready(parked)
+      backoff.drained(parked)
+      clock += aliveMs
+      backoff.ended(parked)
+      clock += 60_000
+      assertEquals(expected, backoff.dropAfter(aliveMs = 0, drained = false))
+    }
+  }
+
+  @Test
+  fun drainFinishingAfterAConnectionEndsDoesNotMakeItStable() {
+    val backoff = backoff()
+    repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+    val connection = backoff.connecting("owner-a")
+    backoff.ready(connection)
+    clock += 20_000
+    backoff.ended(connection)
+    backoff.drained(connection)
+    assertEquals(16_000L, backoff.disconnected(connection))
+  }
+
+  @Test
+  fun networkChangesSkipTheWaitOncePerIntervalUntilStableAgain() {
+    val backoff = backoff()
+    assertFalse(backoff.networkAvailable())
+    repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+    assertTrue(backoff.networkAvailable())
+    assertEquals(1_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+    clock += 29_999
+    assertFalse(backoff.networkAvailable())
+    assertTrue(backoff.resume())
+    assertEquals(1_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+    clock += 1
+    assertTrue(backoff.networkAvailable())
+
+    assertEquals(1_000L, backoff.dropAfter(aliveMs = 10_000, drained = true))
+    assertTrue(backoff.networkAvailable())
+  }
+
+  @Test
+  fun networkChangeDuringAnAttemptIsLimitedToo() {
+    val backoff = backoff()
+    repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+    val delays = List(2) {
+      val connection = backoff.connecting("owner-a")
+      assertFalse(backoff.networkAvailable())
+      clock += 2_000
+      backoff.disconnected(connection)
+    }
+    assertEquals(listOf(1_000L, 30_000L), delays)
+  }
+
+  @Test
+  fun resumeDuringConnectionAttemptShortensOnlyItsNextWait() {
+    val backoff = backoff()
+    repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+    val connection = backoff.connecting("owner-a")
+    backoff.ready(connection)
+    assertFalse(backoff.resume())
+    assertEquals(1_000L, backoff.disconnected(connection))
+    assertEquals(30_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+
+    val replaced = backoff.connecting("owner-a")
+    assertFalse(backoff.resume())
+    val next = backoff.connecting("owner-a")
+    assertNull(backoff.disconnected(replaced))
+    assertEquals(30_000L, backoff.disconnected(next))
   }
 }

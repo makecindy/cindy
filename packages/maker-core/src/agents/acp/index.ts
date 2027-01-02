@@ -2,14 +2,18 @@ export {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
+  readAcpCindyRefusal,
   readAcpCindyRequestUsage,
   type AcpAuthMethod,
+  type AcpCindyActor,
+  type AcpCindyRefusal,
   type AcpCindyRequestUsage,
   type AcpConfigOption,
   type AcpElicitationResult,
   type AcpElicitationValue,
   type AcpInitializeResult,
   type AcpMcpServer,
+  type AcpNativeSessionInfo,
   type AcpTurnTiming,
 } from './protocol.js';
 export { AcpGenerationTiming, isAcpSummarizedThinkingModel } from './generation-timing.js';
@@ -45,6 +49,8 @@ export {
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,
   AcpSession,
+  AcpSpeedUnavailableError,
+  acpStartCapabilitiesOf,
   openAcpSession,
   type AcpBriefingResult,
   type AcpBriefingWithFootprint,
@@ -60,6 +66,17 @@ export {
   type AcpStartupFootprintBlocks,
   type OpenAcpSessionOptions,
 } from './session.js';
+export {
+  AcpNativeSessionUnsupportedError,
+  attachAcpNativeSession,
+  listAcpNativeSessions,
+  type AcpAttachedNativeSession,
+  type AcpHistoryMessage,
+  type AcpNativeSessionAccess,
+  type AcpNativeSessionList,
+  type AttachNativeSessionInput,
+  type ListNativeSessionsInput,
+} from './native-sessions.js';
 export {
   ACP_PLUGIN_PROVIDER_PREFIX,
   AcpAgent,
@@ -98,6 +115,7 @@ export {
   expandPluginEngineSkillInvocation,
 } from './skill-invocation.js';
 export {
+  ACP_MCP_INVOCATION_ID_META_KEY,
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   canonicalizeMcpToolInput,
   clipMcpToolResultText,
@@ -107,6 +125,7 @@ export {
   hasHostPresentationTokens,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  readAcpMcpInvocationId,
   shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,

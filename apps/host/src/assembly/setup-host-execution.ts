@@ -11,7 +11,8 @@ import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDat
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
-  setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
+  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient, setupTransferNegotiator,
   type SetupPreviewSkill, type TargetSkillFact,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -38,12 +39,12 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   managedRoots(): readonly string[];
   prepare?(): Promise<void> | undefined;
 }, network: SetupSkillNetwork = hostSetupSkillNetwork(s.skillhubMarketFetch)): SetupHostExecutionSources {
-  async function scanSkills(requireComplete = false) {
+  async function scanSkills() {
     const maker = skills.maker() ?? unsupported();
     await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
-    const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [], requireComplete }, maker, skills.managedRoots(),
+    const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills(setupSkillScanOptions(), maker, skills.managedRoots(),
       builtInSkillDescriptors(getUserDataDir(), getAppDataDir())), { passiveListing: true });
-    return scanned.skills;
+    return setupScannedSkills(scanned, 'Host');
   }
   return {
     platform: process.platform,
@@ -53,7 +54,7 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
     scanSkills,
-    previewSkills: setupLocalSkillState(() => scanSkills(true)),
+    previewSkills: setupLocalSkillState(scanSkills),
     identity: () => ({
       userId: s.account.authenticated ? s.accountUser?.id ?? null : null,
       dataOwnerId: s.taskWriteAdmission.readOwnerStamp().dataOwnerId,
@@ -156,11 +157,11 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
           readMcpServers: unsupported, readProviders: unsupported, isUserProvider: unsupported,
           readBuiltinToolOverrides: unsupported, readAccess: unsupported, readHints: unsupported, readSshHosts: unsupported,
         },
-        transfer: deviceId => ({
-          transfer: setupTransferClient(
-            deviceId,
-            transferCall(link, peer, ports.admission, source.grant.registration.signal),
-          ),
+        transfer: deviceId => {
+          const callTransfer = transferCall(link, peer, ports.admission, source.grant.registration.signal);
+          return {
+          negotiateTransfer: setupTransferNegotiator(deviceId, callTransfer),
+          transfer: setupTransferClient(deviceId, callTransfer),
           importLocalSkill: setupLocalSkillImporter({
             identity: sources.identity, inspect: inspectLocalSkill, changed: sources.changed,
             install: params => importLocalSkill({ userDataDir: sources.userDataDir,
@@ -174,7 +175,8 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
           }),
           generateSshKey: ssh ? () => ssh.generateSshKey() : unsupported,
           addSshHost: ssh ? (host, identityFile) => ssh.addSshHost(host, identityFile) : unsupported,
-        }),
+        };
+        },
         apply: {
           ...(plugins ?? {
             marketNames: unsupported, addMarketSource: unsupported, pluginDetail: unsupported, installPlugin: unsupported,

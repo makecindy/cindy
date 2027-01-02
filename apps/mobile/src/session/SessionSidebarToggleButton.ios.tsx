@@ -1,11 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { NativeChromeButton } from '@/platform/chrome/NativeChromeButton.ios';
 
-export interface SessionSidebarToggleState {
-  collapsed: boolean;
-  onToggle(): void;
-}
-
 export function SessionSidebarToggleButton({
   collapsed,
   onPress,

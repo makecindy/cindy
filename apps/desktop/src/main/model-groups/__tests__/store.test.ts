@@ -679,6 +679,42 @@ describe('model groups store', () => {
     expect(remoteViews).toHaveBeenCalledTimes(2);
   });
 
+  it('rechecks remote sources when picking a route for application', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({
+      routes: [{
+        id: 'remote-pick', name: 'Remote pick', strategy: 'order',
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-remote', agentDeviceId: 'peer-mac' }],
+      }],
+    });
+    let remoteReady = false;
+    let remoteReads = 0;
+    const locations = vi.fn(async () => ({ status: 'complete' as const, locations: [{ agentDeviceId: 'peer-mac' }] }));
+    const remoteViews = vi.fn(async () => {
+      remoteReads += 1;
+      if (remoteReads >= 3) remoteReady = true;
+      return { views: remoteReady ? [providerView('openai', 'gpt-remote')] : [], stale: false };
+    });
+    const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
+      scope: () => paths.file,
+      localViews: async () => [],
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations,
+      remoteViews,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => 100_000,
+    });
+    const picked = await runtime.pickModelGroupRoute('remote-pick', { dryRun: false });
+    expect(picked?.route).toMatchObject({ providerId: 'openai', model: 'gpt-remote', agentDeviceId: 'peer-mac' });
+    expect(remoteViews.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
   it('rebuilds menubar groups on a late remote catalog without delaying first paint or re-reading unchanged devices', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     vi.useFakeTimers();
@@ -794,6 +830,123 @@ describe('model groups store', () => {
     await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).rejects.toThrow('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
     await settle();
     expect(remoteViews).toHaveBeenCalledTimes(3);
+  });
+
+  it('serves cached remote catalogs immediately on model-groups:get after TTL expiry while refreshing in the background, and still waits on cold start or scope change', async () => {
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-swr-a-'));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-swr-b-'));
+    paths.file = path.join(dirA, 'model-groups.json');
+    let clock = 100_000;
+    let releaseSlowPeer: (() => void) | null = null;
+    const releasePeer = () => {
+      const fn = releaseSlowPeer;
+      releaseSlowPeer = null;
+      fn?.();
+    };
+    let slowNextRead = false;
+    let peerHasEngine = true;
+    const onRemoteCatalogUpdated = vi.fn();
+    const remotePluginEngines = vi.fn(async (deviceId: string) => {
+      if (slowNextRead) {
+        await new Promise<void>((resolve) => { releaseSlowPeer = resolve; });
+      }
+      return deviceId === 'peer-mac' && peerHasEngine ? [REMOTE_AGY('acp-plugin:_root__cindy-antigravity-acp:agy')] : [];
+    });
+    const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
+      scope: () => paths.file,
+      localViews: async () => [],
+      pluginEngines: () => [REMOTE_AGY('acp-plugin:_ns__local__agy-acp:agy')],
+      localAgents: () => ['codex', 'claude-code', 'pi'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: 'peer-mac' }] }),
+      remoteViews: async () => ({ views: [], stale: false }),
+      remotePluginEngines,
+      onRemoteCatalogUpdated,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => clock,
+    });
+    const handlers = createModelGroupHandlers({
+      runtime: () => runtime,
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readSessionTarget: async () => null,
+      readTaskAccount: () => undefined,
+      routeNotePorts: {} as ModelGroupRouteNotePorts,
+    });
+    try {
+      const cold = await handlers.get({ includeSourceRoutes: true });
+      expect(cold.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+      expect(remotePluginEngines).toHaveBeenCalledTimes(1);
+      expect(onRemoteCatalogUpdated).not.toHaveBeenCalled();
+
+      clock += 65_000;
+      slowNextRead = true;
+      const warmUnchanged = await handlers.get({ includeSourceRoutes: true });
+      expect(warmUnchanged.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(2));
+      expect(releaseSlowPeer).not.toBeNull();
+      releasePeer();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(onRemoteCatalogUpdated).not.toHaveBeenCalled();
+
+      clock += 65_000;
+      peerHasEngine = false;
+      const warmRemoved = await handlers.get({ includeSourceRoutes: true });
+      expect(warmRemoved.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(3));
+      releasePeer();
+      await vi.waitFor(() => expect(onRemoteCatalogUpdated).toHaveBeenCalledTimes(1));
+      const rereadRemoved = await handlers.get({ includeSourceRoutes: true });
+      expect(rereadRemoved.sourceRoutes?.map((route) => route.id) ?? []).not.toContain('auto:antigravity');
+      expect(remotePluginEngines).toHaveBeenCalledTimes(3);
+
+      clock += 65_000;
+      peerHasEngine = true;
+      const warmAdded = await handlers.get({ includeSourceRoutes: true });
+      expect(warmAdded.sourceRoutes?.map((route) => route.id) ?? []).not.toContain('auto:antigravity');
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(4));
+      releasePeer();
+      await vi.waitFor(() => expect(onRemoteCatalogUpdated).toHaveBeenCalledTimes(2));
+      const rereadAdded = await handlers.get({ includeSourceRoutes: true });
+      expect(rereadAdded.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+
+      peerHasEngine = false;
+      runtime.invalidateRemoteCatalogs();
+      void runtime.refreshAutoModelGroupRoutes();
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(5));
+      const joinedStale = await handlers.get({ includeSourceRoutes: true });
+      expect(joinedStale.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+      runtime.invalidateRemoteCatalogs();
+      releasePeer();
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(6));
+      releasePeer();
+      await vi.waitFor(() => expect(onRemoteCatalogUpdated).toHaveBeenCalledTimes(3));
+      const rereadAfterInvalidate = await handlers.get({ includeSourceRoutes: true });
+      expect(rereadAfterInvalidate.sourceRoutes?.map((route) => route.id) ?? []).not.toContain('auto:antigravity');
+
+      peerHasEngine = true;
+      paths.file = path.join(dirB, 'model-groups.json');
+      let scopeBSettled = false;
+      const scopeBRead = handlers.get({ includeSourceRoutes: true }).then((result) => {
+        scopeBSettled = true;
+        return result;
+      });
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(7));
+      expect(scopeBSettled).toBe(false);
+      releasePeer();
+      const scopeBResult = await scopeBRead;
+      expect(scopeBResult.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+      expect(onRemoteCatalogUpdated).toHaveBeenCalledTimes(3);
+    } finally {
+      releasePeer();
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    }
   });
 
   it('persists, preserves via keep, normalizes, and clears autoName overrides', () => {

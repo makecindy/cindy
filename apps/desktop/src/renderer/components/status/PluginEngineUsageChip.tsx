@@ -21,12 +21,13 @@ import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
-import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { handOffTabFromCard, handOffTabIntoCard } from '@/lib/focusTraversal';
 import { isClassicalLocale, modernLocaleOf } from '../../../shared/locale';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { pluginEngineProviderId } from '../../../shared/pluginEngines';
 import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
+  isInRightSidebarTerritory,
   registerStatusBarCard,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
   STATUS_CARD_HOVER_OPEN_DELAY_MS,
@@ -124,6 +125,7 @@ export function PluginEngineUsageChip({
   sessionInitialUsdApproximate = false,
   sessionInitialTokens = null,
   routingContext = null,
+  visible = true,
 }: {
   mixedBalance?: RouteBalance | null;
   engineKey: string;
@@ -142,6 +144,7 @@ export function PluginEngineUsageChip({
   sessionInitialUsdApproximate?: boolean;
   sessionInitialTokens?: number | null;
   routingContext?: SessionQuotaRoutingContext | null;
+  visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -323,7 +326,7 @@ export function PluginEngineUsageChip({
   const rollupC = useQuotaResetRollup(windowSlotC);
 
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
+  const [inRightSidebar, setInRightSidebar] = useState(false);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const pointerInsideRef = useRef(false);
@@ -331,6 +334,8 @@ export function PluginEngineUsageChip({
   const openSourceRef = useRef<'hover' | 'focus' | null>(null);
   const focusTakenRef = useRef(false);
   const restoringFocusRef = useRef(false);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const statusCardHandleRef = useRef<StatusBarCardHandle | null>(null);
@@ -353,7 +358,7 @@ export function PluginEngineUsageChip({
     const shouldRestore = focusTakenRef.current;
     focusTakenRef.current = false;
     openSourceRef.current = null;
-    if (!shouldRestore) return;
+    if (!shouldRestore || !visibleRef.current) return;
     const activeElement = document.activeElement;
     const focusStillOwned =
       triggerRef.current === activeElement || contentRef.current?.contains(activeElement) === true;
@@ -365,6 +370,7 @@ export function PluginEngineUsageChip({
     restoringFocusRef.current = false;
   }, []);
   const openImmediately = useCallback(() => {
+    if (!visibleRef.current) return;
     keepOpen();
     openSourceRef.current = 'focus';
     setNow(Date.now());
@@ -377,10 +383,12 @@ export function PluginEngineUsageChip({
     restoreFocus();
   }, [keepOpen, restoreFocus]);
   const scheduleOpen = useCallback(() => {
+    if (!visibleRef.current) return;
     clearCloseTimer();
     clearOpenTimer();
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = null;
+      if (!visibleRef.current) return;
       openSourceRef.current = 'hover';
       setNow(Date.now());
       setPopoverOpen(true);
@@ -416,6 +424,21 @@ export function PluginEngineUsageChip({
     }
     statusCardHandleRef.current?.request();
   }, [popoverOpen]);
+  useEffect(() => {
+    if (visible) return;
+    keepOpen();
+    pointerInsideRef.current = false;
+    focusInsideRef.current = false;
+    focusTakenRef.current = false;
+    openSourceRef.current = null;
+    setPopoverOpen(false);
+    statusCardHandleRef.current?.release();
+  }, [visible, keepOpen]);
+  useLayoutEffect(() => {
+    if (visible && popoverOpen) {
+      setInRightSidebar(isInRightSidebarTerritory(triggerRef.current ?? chipRef.current));
+    }
+  }, [visible, popoverOpen]);
 
   const contextIdentity = JSON.stringify([sessionId ?? null, engineKey, deviceId ?? null, modelId ?? null]);
   const prevContextRef = useRef(contextIdentity);
@@ -478,7 +501,7 @@ export function PluginEngineUsageChip({
   const sessionTokens = useSessionTokens(visibleTaskSessionId, sessionInitialTokens);
   const usageDetails = useUsageCostDetails(taskSessionId, popoverOpen);
   const costDetails = usageDetails?.rows;
-  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, latestTurnUsage } = useSessionQuotaInsights({
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, sessionCacheHitRateText, latestTurnUsage } = useSessionQuotaInsights({
     sessionId: taskSessionId,
     enabled: popoverOpen,
     routingContext,
@@ -505,6 +528,7 @@ export function PluginEngineUsageChip({
       (amounts?.length ? amounts : [fallback]).map((money) => formatTurnCostMoney(money)).join(' + ');
     return {
       costText: totalMoney?.amount ? formatTurnCostMoney(totalMoney) : null,
+      cacheHitRateText: sessionCacheHitRateText,
       tokensText: positiveTokens !== null ? formatCompactTokens(positiveTokens) : null,
       costIsEstimate:
         totalMoney?.kind === 'value-estimate' ||
@@ -515,7 +539,7 @@ export function PluginEngineUsageChip({
         ? { estimatedValueText: formatAmounts(estimatedAmounts, estimatedValueMoney) }
         : {}),
     };
-  }, [taskSessionId, sessionUsage, sessionTokenTotal]);
+  }, [taskSessionId, sessionUsage, sessionTokenTotal, sessionCacheHitRateText]);
 
   const chipRef = useRef<HTMLDivElement | null>(null);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -672,7 +696,7 @@ export function PluginEngineUsageChip({
   return (
     <div ref={chipRef} className="inline-flex h-5 shrink-0 items-center gap-3">
       <Popover
-        open={popoverOpen}
+        open={visible && popoverOpen}
         onOpenChange={(open) => {
           if (!open) closeImmediately();
         }}
@@ -704,9 +728,15 @@ export function PluginEngineUsageChip({
               scheduleClose();
             }}
             onKeyDown={(event) => {
-              if (event.key !== 'Escape') return;
-              event.preventDefault();
-              closeImmediately();
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                closeImmediately();
+                return;
+              }
+              if (event.key === 'Tab' && handOffTabIntoCard(contentRef.current, event)) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
             }}
             className={buttonClass}
             aria-label={t('quotaCard.usageTitle')}
@@ -715,15 +745,14 @@ export function PluginEngineUsageChip({
             {renderSegmentedLabel(chipSegments)}
           </button>
         </PopoverTrigger>
-        <div ref={setPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={contentRef}
-          portalContainer={popoverPortalHost}
+          data-rsb-territory={inRightSidebar ? '' : undefined}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Tab') return;
             const cardRoot = event.currentTarget;
             if (!(cardRoot instanceof HTMLElement)) return;
-            if (handOffTabFromCard(cardRoot, event)) {
+            if (handOffTabFromCard(cardRoot, event, triggerRef.current)) {
               event.preventDefault();
               event.stopPropagation();
             }

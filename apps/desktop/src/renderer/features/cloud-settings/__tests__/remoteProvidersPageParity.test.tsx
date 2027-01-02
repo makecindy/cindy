@@ -153,7 +153,10 @@ function setup(options: {
   });
   Object.assign(window, {
     electronAPI: new Proxy(
-      { deviceLink: { invoke }, openExternal: async () => ({ success: true }) },
+      {
+        deviceLink: { invoke }, openExternal: async () => ({ success: true }),
+        hostConnection: undefined, onScreenLockedChange: () => () => undefined,
+      },
       {
         get(target, key) {
           if (key in target) return target[key as keyof typeof target];

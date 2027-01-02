@@ -171,3 +171,50 @@ it.each([
   expect(read).toHaveBeenCalledOnce();
   service.dispose();
 });
+
+it('keeps an unread mention ahead of a newer individually read mention on the island', () => {
+  const unread = message('unread', { mentions: ['me'] });
+  const read = message('read', { seq: '9007199254740994', mentions: ['me'] });
+  const snapshot = { room: { name: 'Team' }, messages: [read, unread], mentionReadIds: [read.id], reads: [] };
+  expect(selectChatAttentionMessage(snapshot, 'me')).toBe(unread);
+  expect(selectChatAttentionMessage({ ...snapshot, messages: [read] }, 'me')).toBe(read);
+});
+
+it('drops an individually read mention in an unfollowed thread from the island', () => {
+  const reply = message('reply', { threadRootId: 'topic', mentions: ['me'] });
+  const snapshot = { room: { name: 'Team' }, messages: [reply], mentionReadIds: [reply.id], reads: [] };
+  expect(selectChatAttentionMessage(snapshot, 'me')).toBeNull();
+});
+
+it('checks individual mention receipts before delivering queued mentions-only alerts', async () => {
+  vi.useFakeTimers();
+  const mention = message('mention', { mentions: ['me'] });
+  const f = fixture([mention]);
+  f.service.enqueue('room', mention.id);
+  Object.assign(f.snapshot, { room: { name: 'Team', default_notification_scope: 'mentions' }, mentionReadIds: [mention.id] });
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(f.notify).not.toHaveBeenCalled();
+  f.service.dispose();
+});
+
+it.each([
+  { name: 'every waiting message is known to be quiet', cached: { ids: ['quiet', 'other'] }, queued: ['quiet', 'other'], reads: 0, notified: [] },
+  { name: 'personal settings are missing', cached: { ids: ['quiet'], withoutReads: true }, queued: ['quiet'], reads: 1, notified: [] },
+  { name: 'the message is not cached yet', cached: { ids: ['other'] }, queued: ['mention'], reads: 1, notified: ['mention'] },
+  { name: 'one message in the batch needs an alert', cached: { ids: ['quiet', 'mention', 'other'] }, queued: ['quiet', 'mention', 'other'], reads: 1, notified: ['mention'] },
+])('rereads the group before alerting unless the cache settles the whole batch: $name', async ({ cached, queued, reads, notified }) => {
+  vi.useFakeTimers();
+  const messages = [message('quiet'), message('mention', { mentions: ['me'] }), message('other')];
+  const complete = { room: { name: 'Team', kind: 'group', default_notification_scope: 'mentions' as const }, messages,
+    reads: [{ thread_key: 'main', read_seq: '0' }] };
+  const snapshot = vi.fn(async () => complete), notify = vi.fn();
+  const service = createChatMessageNotifications({ current: () => true, selfId: () => 'me', snapshot, notify,
+    cachedSnapshot: () => ({ ...complete, messages: messages.filter(item => cached.ids.includes(item.id)),
+      ...('withoutReads' in cached ? { reads: undefined } : {}) }),
+    present: async () => ({ senderName: 'Peer', avatar: '', preview: 'Hello' }) });
+  for (const id of queued) service.enqueue('room', id);
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(snapshot).toHaveBeenCalledTimes(reads);
+  expect(notify.mock.calls.map(([event]) => event.messageId)).toEqual(notified);
+  service.dispose();
+});

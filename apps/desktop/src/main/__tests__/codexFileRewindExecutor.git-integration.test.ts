@@ -22,7 +22,7 @@ let repoPath: string;
 
 const repoTemplate = new TestDirectoryTemplate('xdt-codex-rewind-', async (dir) => {
   await gitExec(['init'], dir);
-  for (const args of [['config', 'user.email', 'test@xdt.local'], ['config', 'user.name', 'XDT Test'], ['config', 'commit.gpgsign', 'false'], ['config', 'core.autocrlf', 'false']]) await gitExec(args, dir);
+  for (const args of [['config', 'user.email', 'test@xdt.local'], ['config', 'user.name', 'XDT Test'], ['config', 'commit.gpgsign', 'false'], ['config', 'core.autocrlf', 'false'], ['config', 'core.hooksPath', '.git/hooks']]) await gitExec(args, dir);
 });
 
 async function initRepo() {
@@ -101,6 +101,8 @@ describe('executeCodexFileRewindPlan', () => {
   it('restores files, records rollback, and can compensate it', async () => {
     const savepoint = await editedSavepoint();
     const hookPath = await gitInternalPath('hooks/prepare-commit-msg');
+    expect(path.relative(repoPath, hookPath).startsWith('..')).toBe(false);
+    expect(path.isAbsolute(path.relative(repoPath, hookPath))).toBe(false);
     await fs.mkdir(path.dirname(hookPath), { recursive: true });
     await fs.writeFile(hookPath, '#!/bin/sh\necho prepare-commit-msg should not run >&2\nexit 1\n', 'utf8');
     await fs.chmod(hookPath, 0o755);

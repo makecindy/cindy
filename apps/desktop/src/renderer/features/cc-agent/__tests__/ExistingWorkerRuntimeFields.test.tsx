@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   readRemoteGroups: vi.fn(),
   selectable: [] as { deviceId: string; name: string; online: boolean }[],
   groups: null as ModelGroupsConfig | null,
+  engine: null as object | null,
 }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -38,7 +39,7 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: mocks.routeDevices }));
 vi.mock('@/hooks/useControllableDevices', () => ({ useSelectableDevices: () => ({ devices: mocks.selectable, loaded: true }) }));
 vi.mock('@/hooks/usePickerPluginEngines', () => ({
-  usePickerPluginEngines: () => ({ engines: [], findEngine: () => null, isDeviceSettled: () => true, readCatalogue: vi.fn() }),
+  usePickerPluginEngines: () => ({ engines: mocks.engine ? [mocks.engine] : [], findEngine: () => mocks.engine, isDeviceSettled: () => true, readCatalogue: vi.fn() }),
 }));
 vi.mock('@/features/model-groups/modelGroupsClient', () => ({ useModelGroups: () => ({ config: mocks.groups }) }));
 vi.mock('@/features/model-groups/remoteModelGroups', () => ({
@@ -162,4 +163,24 @@ it('shows the merged route on an existing member only while the member is bound 
   const bound = { ...selection, group: { type: 'route' as const, id: 'src:sonnet' } };
   render(<Fields editor={{ ...editorFor(target), runtime: bound }} />);
   expect(shownRoute()).toBe('src:sonnet');
+});
+
+it('changes only the speed of an engine member and keeps its route', () => {
+  const providerId = 'acp-plugin:example:engine';
+  mocks.engine = {
+    key: 'example:engine', providerId, ghostId: 'example', harnessId: 'engine', name: 'Engine', availability: { state: 'available' },
+    models: [{ id: 'm', displayName: 'M', speeds: ['standard', 'fast'] }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+  };
+  const runtime: WorkerRuntimeSelection = {
+    ...selection, agentKind: 'acp', model: 'm', providerId, agentDeviceId: null, effort: 'high',
+    group: { type: 'route', id: 'r1' }, routeTaskEffort: 'high',
+  };
+  const base = editorFor({ sessionId: 'worker', deviceId: null, crossDevice: false });
+  const editor = { ...base, runtime, loaded: { ...base.loaded!, read: { ...base.loaded!.read, effective: runtime } } };
+  render(<Fields editor={editor} />);
+  const props = mocks.selector.mock.lastCall![0] as { pluginEngineSession: { onSelectSpeed(speed: true): void } };
+  props.pluginEngineSession.onSelectSpeed(true);
+  expect(editor.changeRuntime).toHaveBeenCalledExactlyOnceWith({ ...runtime, fastMode: true });
+  mocks.engine = null;
 });

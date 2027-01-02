@@ -13,6 +13,7 @@ import {
   PROVIDER_SHARE_LOCAL_ROUTES,
   type ProviderShareLocalRoute,
 } from './providerShareCommandRoutesCore.js';
+import { createProviderShareCustodyLocal } from './providerShareCustodyLocalCore.js';
 import { createProviderShareGuestLocal } from './providerShareGuestLocalCore.js';
 import { createProviderShareGuestReadLocal } from './providerShareGuestReadLocalCore.js';
 import { createProviderShareLocalPolicy } from './providerShareLocalPolicyCore.js';
@@ -34,11 +35,12 @@ const cores: Record<ProviderShareLocalRoute, ProviderShareLocal> = {
   policy: createProviderShareLocalPolicy({
     ...owner,
     limits: { read: never, save: never },
-    access: { read: never, save: never, readLimit: never, setLimit: never },
+    access: { read: never, readInheritedReserve: () => 0, save: never, readLimit: never, setLimit: never },
     pluginEngine: () => undefined,
   }),
   quota: createProviderShareQuotaAccountLocal({ assertCurrent: owner.assertCurrent }),
   reshare: createProviderShareReshareLocal({ assertCurrent: owner.assertCurrent }),
+  custody: createProviderShareCustodyLocal({ assertCurrent: owner.assertCurrent }),
   'guest-request': createProviderShareGuestLocal({ receivedShares: () => null, sha256Hex: value => value, assertCurrent: owner.assertCurrent }),
   'guest-read': createProviderShareGuestReadLocal({ receivedShares: () => null, writable: owner.assertCurrent, assertCurrent: owner.assertCurrent }),
 };

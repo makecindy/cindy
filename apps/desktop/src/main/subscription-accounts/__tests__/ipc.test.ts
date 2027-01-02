@@ -591,6 +591,17 @@ describe('subscription management boundary', () => {
     expect(mapIpcErrorToI18nKey(error)).toBe(`ipcError.${code}`);
   });
 
+  it.each(['acp-plugin:antigravity:agy', 'openai', 'anthropic'])(
+    'returns a provider-neutral account_mismatch detail for %s while keeping the mismatch code',
+    async providerId => {
+      h.execute.mockRejectedValue(new Error('account_mismatch'));
+      const command = { action: 'login', providerId, accountId: 'default', loginKey: 'renew' };
+      await expect(invoke(command)).rejects.toThrow(
+        '[SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH] Sign in again with the selected account',
+      );
+    },
+  );
+
   it('reports provider-managed authentication through the owner IPC error protocol', async () => {
     h.execute.mockRejectedValue(new Error('codex_provider_managed_auth'));
     const error = await invoke({ action: 'connect', target: 'default', providerId: 'openai', loginKey: 'login' }).catch(error => error);
@@ -731,6 +742,17 @@ describe('subscription management boundary', () => {
       .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED]');
     expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
       { action: 'login', providerId: 'openai', reason: 'SyntaxError' });
+  });
+  it('limits configured-only account reads to the local OpenAI picker', async () => {
+    const read = { action: 'read', providerId: 'openai' };
+    const picker = { ...read, configuredOnly: true };
+    await invoke(picker);
+    expect(h.execute).toHaveBeenLastCalledWith(picker);
+    await invoke({ ...picker, forceRefresh: true });
+    expect(h.execute).toHaveBeenLastCalledWith({ ...read, forceRefresh: true });
+    h.context = {};
+    await invoke(picker);
+    expect(h.execute).toHaveBeenLastCalledWith(read);
   });
   it('admits the trusted owner and paired owner remote context, never an untrusted frame or shared-task guest', async () => {
     const command = { action: 'read', providerId: 'anthropic', taskId: 'task-one' };

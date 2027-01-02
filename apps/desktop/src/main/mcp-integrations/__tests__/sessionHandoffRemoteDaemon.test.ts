@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
+import { authenticateClient } from '../../../../../remote-daemon/src/bridgeAuth.js';
 import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { buildRemoteDaemonPaths } from '../../../../../remote-daemon/src/paths.js';
 import { createRemoteSessionHandoff } from '../sessionHandoffRemote.js';
@@ -22,7 +23,9 @@ it.each((['result', 'close', 'timeout'] as const).flatMap(exit => [false, true].
   let writeNotifications = 0;
   let reportRefusal!: () => void;
   const refusal = new Promise<void>(resolve => { reportRefusal = resolve; });
-  server.on('connection', socket => socket.on('message', raw => {
+  server.on('connection', async socket => {
+    await authenticateClient(socket, { token: 'a'.repeat(64), instanceId: 'legacy' });
+    socket.on('message', raw => {
     const message = JSON.parse(String(raw)) as {
       type: string; id: string; ok?: boolean;
       payload?: { args?: Array<{ action?: string; taskActionReceipt?: string }> };
@@ -59,13 +62,14 @@ it.each((['result', 'close', 'timeout'] as const).flatMap(exit => [false, true].
         }
       }
     }
-  }));
+    });
+  });
   const paths = buildRemoteDaemonPaths(rootDir);
   await fs.mkdir(path.dirname(paths.endpointFile), { recursive: true });
   await fs.writeFile(paths.tokenFile, 'a'.repeat(64), 'utf8');
   await fs.writeFile(paths.endpointFile, JSON.stringify({ protocolVersion: 1, daemonVersion: '0.0.9',
     instanceId: 'legacy', url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}/ws`,
-    pid: process.pid, startedAt: Date.now(), installRoot: rootDir, activeVersionDir: null, platform: process.platform }), 'utf8');
+    pid: process.pid, startedAt: Date.now(), installRoot: rootDir, activeVersionDir: null, platform: process.platform, mutualAuth: true }), 'utf8');
   const bridge = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '2.0.0', onInvoke: async () => null });
   try {
     await bridge.connect();

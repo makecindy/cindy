@@ -22,12 +22,13 @@ import { joinAnthropicMessagesUrl } from '@cindy/responses-anthropic-bridge';
 
 import {
   classifyProviderError,
+  classifyStreamedProviderError,
   providerNetworkErrorCode,
   providerRetryAfterAt,
-  type ProviderErrorClassification,
   type ProviderErrorCode,
 } from '../../shared/providerErrors.js';
 import { getActiveCatalog } from './active-catalog.js';
+import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { getModelVisibilityOverride } from './model-visibility-mirror.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
@@ -343,23 +344,6 @@ async function readFirstSsePayload(
   }
 }
 
-function classifyStreamedError(error: Record<string, unknown>): ProviderErrorClassification {
-  const bodyText = JSON.stringify(error).slice(0, MAX_ERROR_BODY_BYTES);
-  const explicitStatus =
-    typeof error.status === 'number'
-      ? error.status
-      : typeof error.status_code === 'number'
-        ? error.status_code
-        : typeof error.code === 'number'
-          ? error.code
-          : undefined;
-  const type = typeof error.type === 'string' ? error.type.toLowerCase() : '';
-  const inferredStatus =
-    explicitStatus ?? (type.includes('server') || type.includes('overload') ? 503 : 400);
-  return classifyProviderError({ status: inferredStatus, bodyText });
-}
-
-
 function probeUpstreamOrigin(baseUrl: string): string {
   try {
     return new URL(baseUrl).origin;
@@ -533,7 +517,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
           try {
             const event: unknown = JSON.parse(firstPayload);
             if (isPlainObject(event) && isPlainObject(event.error)) {
-              const cls = classifyStreamedError(event.error);
+              const cls = classifyStreamedProviderError(event.error);
               return { ok: false, code: cls.code, status: res.status, latencyMs, detail: cls.detail };
             }
           } catch {
@@ -590,7 +574,12 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       ...(billingCode ? { billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
   }
 
-  async function resolveSavedProbeSpec(providerId: string, agent: AgentKind, probeModelId?: string): Promise<ProviderProbeSpec> {
+  async function resolveSavedProbeSpec(
+    providerId: string,
+    agent: AgentKind,
+    probeModelId?: string,
+    tokenOptions?: { userInitiated?: boolean },
+  ): Promise<ProviderProbeSpec> {
     const provider = getActiveCatalog().providers.find((p) => p.id === providerId);
     if (!provider) throw new Error(`provider '${providerId}' not found`);
     if (provider.source !== 'user')
@@ -598,6 +587,9 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     const routing = provider.routing[agent];
     if (!routing) throw new Error(`provider '${providerId}' has no runtime for '${agent}'`);
     if (routing.disabled) throw new Error(`provider '${providerId}' runtime '${agent}' is disabled`);
+    if (routing.headerOverrideState === 'unknown') {
+      throw new Error(`provider '${providerId}' runtime '${agent}' has unreadable custom headers`);
+    }
     const candidates = provider.models[agent] ?? [];
     const selectable = (m: (typeof candidates)[number]): boolean =>
       isAgentSelectableModel(m, { userProvider: provider.source === 'user' });
@@ -644,7 +636,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       const revision = getProviderRouteCredentialRevision(providerId);
       const connectionSignature = JSON.stringify({ auth: provider.auth, routing, route: model.route, api: modelApi });
       const oauthToken = grokSubscription
-        ? await readProviderOAuthToken(providerId, agent)
+        ? await readProviderOAuthToken(providerId, agent, tokenOptions)
         : await oauthProbeTokenReader(providerId);
       const currentProvider = getActiveCatalog().providers.find(p => p.id === providerId);
       const currentModel = currentProvider?.models[agent]?.find(m => m.id === model.id);
@@ -669,10 +661,12 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
           requireResponsesGeneration: true,
         };
       }
+      const destination = buildRouteDecision(modelRouting, null, agent, null, oauthToken)?.upstreamOverride ?? baseUrl;
+      const headers = withoutCredentialHeaders(routing.headerOverride);
       return {
         providerId,
         agent,
-        baseUrl: buildRouteDecision(modelRouting, null, agent, null, oauthToken)?.upstreamOverride ?? baseUrl,
+        baseUrl: destination,
         modelId: model.id,
         ...native,
         ...(catalogPresetId ? { catalogPresetId } : {}),
@@ -680,7 +674,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
         requestPath,
         apiKey: null,
         headers: {
-          ...withoutCredentialHeaders(routing.headerOverride),
+          ...(catalogPresetId === 'github-copilot' ? withCopilotInferenceHeaders(destination, headers) : headers),
           ...(oauthToken ? { authorization: `Bearer ${oauthToken}` } : {}),
         },
       };
@@ -724,7 +718,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     const started = Date.now();
     try {
       return await runProviderConnectionTest(
-        () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent) : input.spec,
+        () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent, undefined, { userInitiated: true }) : input.spec,
         async spec => ({ ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId }),
         () => signal?.throwIfAborted());
     } catch (error) {

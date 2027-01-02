@@ -5,7 +5,7 @@ import React, {
   type ComponentProps,
   type ReactNode,
 } from 'react';
-import { View, type ViewProps } from 'react-native';
+import { Pressable, View, type ViewProps } from 'react-native';
 import type {
   Gesture as GestureApi,
   GestureDetector as GestureDetectorApi,
@@ -133,6 +133,14 @@ export const GestureDetector =
   (NoopGestureDetector as unknown as typeof GestureDetectorApi);
 
 export const Gesture = loadGestureHandler()?.Gesture ?? noopGestureApi;
+
+const ControlPressable = loadGestureHandler()?.Pressable;
+
+export function NativeControlPressable({ onPress, style }: { onPress(): void; style: ViewProps['style'] }) {
+  return ControlPressable
+    ? <ControlPressable accessible={false} onPressIn={onPress} style={style} />
+    : <Pressable accessible={false} onPress={onPress} style={style} />;
+}
 
 export const ReanimatedSwipeable =
   loadReanimatedSwipeable()?.default ??

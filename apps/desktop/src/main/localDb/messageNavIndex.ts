@@ -222,8 +222,8 @@ export async function readSessionNavIndex(
           rowid: messageRowid,
           createdAt: messages.createdAt,
           role: messages.role,
-          contentLen: sql<number>`LENGTH(${messages.content})`,
-          metaLen: sql<number>`LENGTH(COALESCE(${messages.agentMeta}, ''))`,
+          contentLen: sql<number>`octet_length(${messages.content})`,
+          metaLen: sql<number>`COALESCE(octet_length(${messages.agentMeta}), 0)`,
         })
         .from(messages)
         .where(and(...baseConds, ...cursorConds))

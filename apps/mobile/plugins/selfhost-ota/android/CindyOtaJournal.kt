@@ -106,7 +106,8 @@ internal object CindyOtaJournal {
   }
 
   private fun isCurrentEmbedded(update: UpdateEntity, config: UpdatesConfiguration): Boolean =
-    update.id == embeddedUpdate?.id && update.status == UpdateStatus.EMBEDDED &&
+    update.id == embeddedUpdate?.id &&
+      (update.status == UpdateStatus.EMBEDDED || update.status == UpdateStatus.READY) &&
       update.runtimeVersion == config.getRuntimeVersion() && update.scopeKey == config.scopeKey &&
       update.url == defaults?.updateUrl && update.requestHeaders == headers("release")
 

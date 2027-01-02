@@ -20,7 +20,7 @@ import {
   type RuntimePluginSettings,
 } from '../../shared/pluginRuntime.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
+import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget, type RuntimePluginOptimizationDiagnostic } from '../cindy-brain/runtimeControl.js';
 import {
   defaultRetentionRoot,
   getToolResultRetention,
@@ -28,6 +28,10 @@ import {
   writeRetainedPayloadFile,
   type ToolResultRetention,
 } from '../cindy-brain/toolResultRetention.js';
+import {
+  deriveSessionRetentionTokenSecret,
+  resolvePersistedRetentionTokenSecret,
+} from './retentionTokenSecretCore.js';
 
 const decompressors: Record<string, (bytes: Uint8Array) => Promise<Buffer>> = {
   zstd: promisify(zstdDecompress),
@@ -42,7 +46,6 @@ const compressors: typeof decompressors = {
 };
 
 const MODEL_REQUEST_PATH_RE = /\/(?:responses|messages|chat\/completions)\/?(?:\?.*)?$/;
-const PROCESS_RETENTION_TOKEN_SECRET = randomBytes(32);
 
 export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
   file?: string;
@@ -73,15 +76,19 @@ export type ModelRequestPayloadRunResult =
   | { kind: 'skip'; reason: string; failure: boolean; pluginId: string }
   | { kind: 'block'; reason: string; failure: boolean; pluginId: string };
 
+export type ModelRequestDiagnosticReason = RuntimePluginOptimizationDiagnostic;
+
 export interface ModelRequestPayloadRunnerDeps {
   control(): ReturnType<typeof createRuntimePluginControl>;
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   changed?(sessionId: string, pluginId: string, phase: string): void;
+  diagnose(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
   retention?: ToolResultRetention;
   rootDir?: string;
   readOwnerId?: () => string;
   tokenSecret?: Buffer | string;
+  resolveTokenSecret?: () => Buffer | string;
 }
 
 function isModelRequestSelectionChanged(error: unknown): boolean {
@@ -114,7 +121,21 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
   const readOwnerId = deps.readOwnerId ?? activeOwnerScopeKey;
-  const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
+  const resolveTokenSecret = deps.tokenSecret !== undefined
+    ? () => deps.tokenSecret!
+    : (deps.resolveTokenSecret ?? resolvePersistedRetentionTokenSecret);
+
+  const lastDiagnostic = new Map<string, number>();
+  function diagnose(sessionId: string, reason: ModelRequestDiagnosticReason) {
+    const key = reason + ':' + sessionId;
+    const now = performance.now();
+    const last = lastDiagnostic.get(key);
+    if (last !== undefined && now - last < 60_000) return;
+    lastDiagnostic.delete(key);
+    if (lastDiagnostic.size >= 128) lastDiagnostic.delete(lastDiagnostic.keys().next().value!);
+    lastDiagnostic.set(key, now);
+    deps.diagnose('payload', reason);
+  }
 
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
     const activeTokens = new Set<string>();
@@ -194,9 +215,10 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         if (publicItems.length) retainedForPlugin = publicItems;
       } else {
         try {
+          const sessionTokenSecret = deriveSessionRetentionTokenSecret(resolveTokenSecret(), input.sessionId);
           const compacted = compactModelRequestForPlugin(
             pluginRequest,
-            (text, disambiguator = 0) => createHmac('sha256', tokenSecret)
+            (text, disambiguator = 0) => createHmac('sha256', sessionTokenSecret)
               .update(input.sessionId)
               .update('\0')
               .update(disambiguator ? `${disambiguator}\0` : '')
@@ -261,14 +283,16 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           if (!('phase' in data) || data.phase !== 'payload' || !data.retained?.length) return;
           const aliasesByToken = new Map<string, string>();
           const tokensByAlias = new Map<string, string>();
+          const isGrantCurrent = () => scope.isGrantCurrent() && installationCurrent();
+          const isDeliveryCurrent = async () => await scope.isConversationCurrent() && isGrantCurrent();
           const retained = data.retained.map(item => {
             const entry = retention.meta(item.token);
             const alias = (entry?.sessionId === input.sessionId && entry.ownerId === readOwnerId()
               ? retention.bindCompanionReader(item.token, {
                 grant: scope.grant,
                 pluginId: target.pluginId,
-                isCurrent: async () => await scope.isConversationCurrent()
-                  && scope.isGrantCurrent() && installationCurrent(),
+                isCurrent: isDeliveryCurrent,
+                isGrantCurrent,
               }) : undefined) ?? randomBytes(8).toString('hex');
             aliasesByToken.set(item.token, alias);
             tokensByAlias.set(alias, item.token);
@@ -322,10 +346,14 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           try {
             return await check();
           } catch (error) {
-            if (isModelRequestSelectionChanged(error)) return false;
+            if (isModelRequestSelectionChanged(error)) {
+              diagnose(input.sessionId, 'selection-changed');
+              return false;
+            }
             throw error;
           }
         })),
+        onDiagnostic: (reason) => diagnose(input.sessionId, reason),
       },
     );
 
@@ -335,9 +363,15 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     try {
       finalData = await pending;
     } catch (error) {
-      if (isModelRequestSelectionChanged(error)) return { kind: 'unchanged' };
+      if (isModelRequestSelectionChanged(error)) {
+        diagnose(input.sessionId, 'selection-changed');
+        return { kind: 'unchanged' };
+      }
       if (error instanceof RuntimePluginControlError) {
-        if (error.action === 'skip-optimization') return { kind: 'degraded' };
+        if (error.action === 'skip-optimization') {
+          if (error.diagnostic) diagnose(input.sessionId, error.diagnostic);
+          return { kind: 'degraded' };
+        }
         if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
         if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
       }

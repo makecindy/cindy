@@ -64,6 +64,34 @@ describe('sent slash command presentation ranges', () => {
     ]);
   });
 
+  it.each([['LF', '\n'], ['CRLF', '\r\n']])(
+    'keeps sent ranges on repeated body text after %s quotes',
+    (_label, newline) => {
+      const body = '/help payload';
+      const quote = formatQuoteForSend({ text: [body, '', body].join('\n') }).replaceAll('\n', newline);
+      const separator = newline.repeat(2);
+      const content = [quote, body, quote, body].join(separator);
+      const bodyStarts = [quote.length + separator.length, content.length - body.length];
+      const pastes = bodyStarts.map(start => ({ start: start + 6, end: start + body.length, display: 'Pasted text' }));
+      const commands = bodyStarts.map(start => ({ start, end: start + 5 }));
+      const segments = parseChatQuoteSegments(content);
+      const starts = locateChatQuoteTextSegmentStarts(content, segments);
+
+      expect(segments.flatMap((segment, index) => segment.kind === 'quote' ? [] : [
+        buildSentInlineTokens(
+          segment.text,
+          projectSentRanges(pastes, starts[index], segment.text.length),
+          projectSentRanges(commands, starts[index], segment.text.length),
+        ),
+      ])).toEqual(bodyStarts.map(() => [
+        { kind: 'slash', text: '/help' },
+        { kind: 'text', text: ' ' },
+        { kind: 'pasted', text: 'payload', display: 'Pasted text' },
+      ]));
+      expect(starts).toEqual([null, bodyStarts[0], null, bodyStarts[1]]);
+    },
+  );
+
   it('supports multiple lines and does not promote an unknown /foo without a range', () => {
     const content = 'prefix /git\n/help tail\n/foo';
     const ranges = [

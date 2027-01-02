@@ -321,6 +321,55 @@ describe('Session & Maker MCP hot-mount orchestration', () => {
     await session.close();
   });
 
+  it.each(['idle', 'reserved', 'cancelled'] as const)(
+    'applies the latest plugin selection when it changes during MCP sync (%s)',
+    async (phase) => {
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      let enabled = true;
+      let mounted = false;
+      const syncMcpServers = vi.fn(async (): Promise<AgentMcpSyncResult> => {
+        const snapshot = enabled;
+        started.resolve();
+        await release.promise;
+        mounted = snapshot;
+        return snapshot
+          ? { status: 'synced', added: ['search'], removed: [] }
+          : { status: 'synced', added: [], removed: ['search'] };
+      });
+      const mock = createControllableHandle({ id: 'plugin-change', syncMcpServers });
+      const session = new Session({
+        id: mock.handle.id, agentKind: 'claude-code', workDir: '/repo', handle: mock.handle,
+        capabilities: createMockCapabilities(), logger: createLogger(), turnStallMs: 0,
+      });
+      const dispatched: boolean[] = [];
+      mock.send.mockImplementation(async () => { dispatched.push(mounted); });
+      try {
+        const first = phase === 'idle' ? session.syncMcpServers(1) : undefined;
+        const sending = session.send('check available tools', {
+          afterTurnReserved: async () => {
+            if (!first) await session.syncMcpServers(1);
+          },
+        });
+        await started.promise;
+        enabled = false;
+        const latest = session.syncMcpServers(2);
+        if (phase === 'cancelled') session.cancelPendingSend();
+        release.resolve();
+        await Promise.all([first, latest, sending]);
+        if (phase === 'cancelled') {
+          expect(mock.send).not.toHaveBeenCalled();
+          await session.send('retry');
+        }
+        expect(dispatched).toEqual([false]);
+        expect(syncMcpServers).toHaveBeenCalledTimes(2);
+      } finally {
+        release.resolve();
+        await session.close();
+      }
+    },
+  );
+
   it('defers hot-mount during an active turn and automatically syncs once the turn settles', async () => {
     const syncMcpServers = vi.fn(async (): Promise<AgentMcpSyncResult> => ({
       status: 'synced',

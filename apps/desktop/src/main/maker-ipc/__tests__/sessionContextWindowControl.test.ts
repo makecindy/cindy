@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionContextWindowBounds } from '../../../shared/sessionContextWindowBounds.js';
+import {
+  normalizeSessionContextWindowBounds,
+  type SessionContextWindowBounds,
+} from '../../../shared/sessionContextWindowBounds.js';
+import { resolveContextWindowBudgetTiers } from '../../../shared/sessionContextWindowBudget.js';
+import { createSessionContextBudget } from '../../maker-host/sessionContextBudgetCore.js';
 import { __testing, resetModelContextLimits, writeModelCompactionWithRefresh, writeModelContextLimit } from '../../maker-host/model-context-limit-store.js';
 import { configureOwnerContext } from '../../ownerContext.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
@@ -11,6 +16,8 @@ import { createModelGroupHandlers } from '../../model-groups/handlersCore.js';
 import {
   projectSessionContextWindow,
   resolveRemoteSessionContextWindowBounds,
+  resolveRequestedSessionContextWindowProviderId,
+  resolveSessionContextWindowBoundsAcrossCatalogs,
   resolveSessionContextWindowBudget,
   resolveSessionContextWindowCompactionPercent,
   type SessionContextWindowSource,
@@ -560,5 +567,155 @@ describe('resolveRemoteSessionContextWindowBounds', () => {
     });
     expect(await svc.setSessionContextWindow({ targetSessionId: 't', window: 'max' }))
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  });
+});
+
+describe('resolveRequestedSessionContextWindowProviderId', () => {
+  it('preserves the task live provider when requestedRoute omits providerId for the same saved route', () => {
+    expect(resolveRequestedSessionContextWindowProviderId({
+      requestedRoute: { agent: 'codex', providerId: null, model: 'gpt-6.3-astra' },
+      savedAgent: 'codex',
+      savedModel: 'gpt-6.3-astra',
+      liveProviderId: 'openai-sub-12345678',
+      savedProviderId: null,
+    })).toBe('openai-sub-12345678');
+
+    expect(resolveRequestedSessionContextWindowProviderId({
+      requestedRoute: { agent: 'codex', providerId: 'xd', model: 'gpt-6.3-astra' },
+      savedAgent: 'codex',
+      savedModel: 'gpt-6.3-astra',
+      liveProviderId: 'openai',
+      savedProviderId: 'openai',
+    })).toBe('xd');
+
+    expect(resolveRequestedSessionContextWindowProviderId({
+      requestedRoute: { agent: 'codex', providerId: null, model: 'other-model' },
+      savedAgent: 'codex',
+      savedModel: 'gpt-6.3-astra',
+      liveProviderId: 'openai',
+      savedProviderId: 'openai',
+    })).toBeNull();
+
+    expect(resolveRequestedSessionContextWindowProviderId({
+      requestedRoute: null,
+      savedAgent: 'codex',
+      savedModel: 'gpt-6.3-astra',
+      liveProviderId: null,
+      savedProviderId: 'openai',
+    })).toBe('openai');
+  });
+});
+
+describe('resolveSessionContextWindowBoundsAcrossCatalogs', () => {
+  it('resolves subscription-pool OpenAI Codex bounds so the chip matches get_session_context_window at 436K', () => {
+    writeModelContextLimit('codex', 'openai', 'gpt-6.3-astra', 436_000);
+    const budgetCore = createSessionContextBudget({
+      resolveContextProviderId: (_catalog, _agent, providerId) => providerId ?? null,
+      readSessionContextWindowBudget: () => 436_000,
+      isSubscriptionAccountPoolProvider: (providerId) => providerId === 'openai',
+      logger: { warn: vi.fn() },
+    });
+    const emptyActiveCatalog = {
+      providers: [{
+        id: 'openai',
+        name: 'OpenAI',
+        source: 'builtin',
+        auth: { method: 'oauth' },
+        routing: { codex: {} },
+        models: { codex: [] },
+      } as never],
+    };
+    const projectedPoolCatalog = {
+      providers: [{
+        id: 'openai',
+        name: 'OpenAI',
+        source: 'builtin',
+        auth: { method: 'oauth' },
+        routing: { codex: {} },
+        models: {
+          codex: [{
+            id: 'gpt-6.3-astra',
+            name: 'GPT-6.3 Astra',
+            contextWindow: 272_000,
+            contextWindowMax: 1_050_000,
+            contextWindowVerified: true,
+            efforts: [],
+            defaultEffort: null,
+          }],
+        },
+      } as never],
+    };
+
+    const rawFromEmptyActive = budgetCore.resolveSessionContextWindowBounds({
+      catalog: emptyActiveCatalog,
+      agent: 'codex',
+      providerId: 'openai',
+      modelId: 'gpt-6.3-astra',
+      budget: 436_000,
+      budgetCustomized: true,
+    });
+    expect(normalizeSessionContextWindowBounds(rawFromEmptyActive)).toBeNull();
+
+    const fallbackSpy = vi.fn(() => projectedPoolCatalog);
+    const resolved = resolveSessionContextWindowBoundsAcrossCatalogs({
+      catalogs: [() => emptyActiveCatalog, fallbackSpy],
+      resolve: (catalog) => budgetCore.resolveSessionContextWindowBounds({
+        catalog,
+        agent: 'codex',
+        providerId: 'openai',
+        modelId: 'gpt-6.3-astra',
+        budget: 436_000,
+        budgetCustomized: true,
+      }),
+    });
+    expect(fallbackSpy).toHaveBeenCalledOnce();
+    const normalized = normalizeSessionContextWindowBounds(resolved);
+    expect(normalized).toMatchObject({
+      providerId: 'openai',
+      defaultWindow: 272_000,
+      maxWindow: 1_050_000,
+      defaultEffectiveWindow: 436_000,
+      maxEffectiveWindow: 1_050_000,
+      effectiveWindowsReported: true,
+      modelLimit: 436_000,
+      budget: 436_000,
+      budgetCustomized: true,
+    });
+    const chipTiers = resolveContextWindowBudgetTiers({
+      defaultWindow: normalized!.defaultWindow,
+      maxWindow: normalized!.maxWindow,
+      modelLimit: normalized!.modelLimit,
+      effectiveWindowsReported: normalized!.effectiveWindowsReported,
+      maxEffectiveWindow: normalized!.maxEffectiveWindow,
+      defaultEffectiveWindow: normalized!.defaultEffectiveWindow,
+      storedBudget: normalized!.budget,
+    });
+    const controlView = projectSessionContextWindow({
+      agent: 'codex',
+      providerId: 'openai',
+      modelId: 'gpt-6.3-astra',
+      bounds: resolved,
+      compactionPercent: null,
+    });
+    expect(chipTiers.defaultTokens).toBe(436_000);
+    expect(chipTiers.selectedTokens).toBe(436_000);
+    expect(chipTiers.options.map((option) => option.tokens)).toEqual([218_000, 436_000]);
+    expect(controlView.defaultWindow).toBe(chipTiers.defaultTokens);
+    expect(controlView.currentWindow).toBe(chipTiers.selectedTokens);
+    expect(controlView.options.map((option) => option.tokens)).toEqual([218_000, 436_000]);
+
+    const skippedFallback = vi.fn(() => emptyActiveCatalog);
+    resolveSessionContextWindowBoundsAcrossCatalogs({
+      catalogs: [() => projectedPoolCatalog, skippedFallback],
+      resolve: (catalog) => budgetCore.resolveSessionContextWindowBounds({
+        catalog,
+        agent: 'codex',
+        providerId: 'openai',
+        modelId: 'gpt-6.3-astra',
+        budget: 436_000,
+        budgetCustomized: true,
+      }),
+    });
+    expect(skippedFallback).not.toHaveBeenCalled();
   });
 });

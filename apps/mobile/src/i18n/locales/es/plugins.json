@@ -104,6 +104,7 @@
   "computerAuthorization": "Se requiere devolución de llamada en la computadora",
   "oauthUpdateRequired": "Actualiza Cindy en este teléfono para completar la autorización en el navegador.",
   "computerAuthorizationHint": "Este método de inicio de sesión utiliza una devolución de llamada en la computadora. Complétalo desde la entrada de computadora de esta tarjeta y luego vuelve aquí para comprobar su estado.",
+  "authorizationDisconnected": "Se perdió la conexión con el ordenador y no se pudo confirmar la autorización. Vuelve a conectarte e inténtalo de nuevo.",
   "authorizationCheckHint": "Comprueba el estado de este paso de configuración. Las acciones no confirmadas no se reenvían automáticamente.",
   "connectionHost": "Host de conexión (dominio HTTPS)",
   "connectionToken": "Token de conexión",
@@ -152,6 +153,10 @@
     "computerSettings": "Para configurar este complemento, abre sus detalles en Cindy → Complementos en tu computadora.",
     "computerSettingsTitle": "Termina la configuración en el ordenador",
     "runtimeIssue": "El complemento se detuvo inesperadamente. Intenta abrirlo de nuevo o usarlo en una tarea.",
+    "accountReconnect": {
+      "here": "Abre este complemento en Cindy en {{device}} para volver a conectarla o inténtalo más tarde.",
+      "source": "Otro complemento proporciona esta cuenta. Vuelve a conectarla en ese complemento, en Cindy en {{device}}, o inténtalo más tarde."
+    },
     "runtimeFused": "El complemento se detuvo después de repetidos fallos. Apágalo y enciéndelo para volver a intentarlo.",
     "status": {
       "offline": "Computadora sin conexión. Vuelve a conectarla para usar este complemento.",
@@ -191,6 +196,8 @@
   "mailAttaching": "Agregando archivo adjunto…",
   "mailAttachFailed": "No se pudo agregar el archivo adjunto. Comprueba tu conexión y vuelve a intentarlo.",
   "mailAttachTooLarge": "Cada archivo adjunto de correo electrónico debe tener 16 MB o menos.",
+  "mailBodyTooLong": "El mensaje supera el límite de longitud. Acórtalo antes de enviarlo.",
+  "mailBodyInvalidCharacter": "El mensaje contiene caracteres de control no compatibles. Elimínalos antes de enviarlo.",
   "mailRemoveAttachment": "Quitar {{name}}",
   "management": {
     "checkResult": "Comprobar resultado",
@@ -369,6 +376,7 @@
       "resultUnknown": "Resultado no confirmado",
       "writeFailed": "Error en la operación de configuración",
       "readFailed": "No se pudo cargar la configuración",
+      "accountReconnect": "Es posible que debas volver a conectar la cuenta",
       "managementFailed": "Operación fallida",
       "confirmation": "Revisar los permisos del complemento"
     },

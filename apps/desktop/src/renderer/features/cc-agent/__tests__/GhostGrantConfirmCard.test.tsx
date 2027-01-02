@@ -24,6 +24,32 @@ afterEach(() => {
 });
 
 describe('GhostGrantConfirmCard', () => {
+  it('lets the card shrink and actions wrap while preserving full paths and both responses', () => {
+    const pending = makeGrant('narrow');
+    const name = 'report.pdf';
+    pending.items = ['drafts', 'final'].map((folder) => ({
+      name,
+      absPath: `/Demo/${'collection/'.repeat(12)}${folder}/${name}`,
+      size: 1024,
+    }));
+    const onRespond = vi.fn();
+    render(<GhostGrantConfirmCard pending={pending} onRespond={onRespond} />);
+
+    expect(screen.getByRole('group').classList.contains('min-w-0')).toBe(true);
+    for (const item of pending.items) {
+      expect(screen.getByTitle(item.absPath).textContent).toBe(item.absPath);
+    }
+    const deny = screen.getByRole('button', { name: /ghostGrant\.confirm\.deny/ });
+    const allow = screen.getByRole('button', { name: /ghostGrant\.confirm\.allow/ });
+    expect(allow.parentElement?.classList.contains('flex-wrap')).toBe(true);
+    fireEvent.click(deny);
+    fireEvent.click(allow);
+    expect(onRespond.mock.calls).toEqual([
+      ['narrow', { confirmed: false }],
+      ['narrow', { confirmed: true }],
+    ]);
+  });
+
   it('handles unclaimed shortcuts on the newly mounted focused pane only and binds pending.requestId', () => {
     const onRespondA = vi.fn();
     const onRespondB = vi.fn();
@@ -52,6 +78,14 @@ describe('GhostGrantConfirmCard', () => {
     fireEvent.keyDown(externalInput, { key: 'Escape' });
     expect(onRespondA).toHaveBeenCalledTimes(2);
     expect(onRespondB).not.toHaveBeenCalled();
+  });
+
+  it('says the files are on the controller only for SSH tasks', () => {
+    const pending = makeGrant('ssh');
+    const { rerender } = render(<GhostGrantConfirmCard pending={pending} onRespond={vi.fn()} sshTask />);
+    expect(screen.getByText('ghostGrant.confirm.sshLocalFiles')).toBeTruthy();
+    rerender(<GhostGrantConfirmCard pending={pending} onRespond={vi.fn()} />);
+    expect(screen.queryByText('ghostGrant.confirm.sshLocalFiles')).toBeNull();
   });
 
   it('ignores shortcuts while submitting', () => {

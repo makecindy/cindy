@@ -144,7 +144,7 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     requests.length = 0;
 
     const agent = new PiAgent(piDeps(path.join(root, 'pi-home')));
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: (kind) => kind === 'pi',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,
@@ -267,7 +267,7 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     steps = commands.map(command => ({ name: 'bash', input: { command } }));
     requests.length = 0;
     const agent = new PiAgent(piDeps(path.join(root, 'pi-home-ask')));
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,

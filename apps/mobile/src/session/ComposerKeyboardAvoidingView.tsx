@@ -31,7 +31,7 @@ export function ComposerKeyboardAvoidingView({
   return (
     <KeyboardAvoidingView
       {...props}
-      behavior={behavior}
+      behavior={enabled ? behavior : undefined}
       contentContainerStyle={contentContainerStyle}
       enabled={enabled}
       keyboardVerticalOffset={keyboardVerticalOffset}

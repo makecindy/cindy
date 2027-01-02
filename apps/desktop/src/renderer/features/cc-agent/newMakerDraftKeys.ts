@@ -1,6 +1,10 @@
 export const NEW_MAKER_DRAFT_KEY = '__new_maker_draft__';
 export const REMOTE_NEW_MAKER_DRAFT_PREFIX = '__new_maker_draft__:remote:';
 
+export function pluginQuestionKey(value: unknown): string | null {
+  return typeof value === 'string' && /^__plugin_question__:[0-9a-f-]{36}$/.test(value) ? value : null;
+}
+
 export function remoteNewMakerDraftKey(deviceId: string): string {
   return `${REMOTE_NEW_MAKER_DRAFT_PREFIX}${deviceId}`;
 }

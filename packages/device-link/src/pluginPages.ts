@@ -1,3 +1,5 @@
+import type { PluginComputerPreviewIntent } from "./pluginPreview.js";
+
 export const PLUGIN_COLLECTION = "plugins";
 export const PLUGIN_PAGE_PRIMITIVE = "plugin-page";
 export type PluginPageSurface = "panel" | "mainView" | "settings";
@@ -92,6 +94,14 @@ export function parsePluginConfigurationSummary(
   }
   return { items, alternatives };
 }
+export type PluginAccountReconnect = "here" | "source";
+
+export function parsePluginAccountReconnect(
+  value: unknown,
+): PluginAccountReconnect | undefined {
+  return value === "here" || value === "source" ? value : undefined;
+}
+
 export interface PluginUsageSummary {
   taskUsable: boolean;
   hasSettings: boolean;
@@ -99,6 +109,7 @@ export interface PluginUsageSummary {
   builtin: boolean;
   retired: boolean;
   runtimeIssue?: "crashed" | "fused";
+  accountReconnect?: PluginAccountReconnect;
   configuration?: PluginConfigurationSummary;
   setup: {
     state: "ready" | "required" | "unknown";
@@ -157,6 +168,7 @@ export function parsePluginUsageSummary(
     !["crashed", "fused"].includes(v.runtimeIssue as string)
   )
     return null;
+  const accountReconnect = parsePluginAccountReconnect(v.accountReconnect);
   return {
     taskUsable: v.taskUsable as boolean,
     hasSettings: v.hasSettings as boolean,
@@ -167,6 +179,7 @@ export function parsePluginUsageSummary(
     ...(v.runtimeIssue
       ? { runtimeIssue: v.runtimeIssue as "crashed" | "fused" }
       : {}),
+    ...(accountReconnect ? { accountReconnect } : {}),
     setup: {
       state: setup.state as PluginUsageSummary["setup"]["state"],
       missing: [...setup.missing],
@@ -317,7 +330,7 @@ export type PluginNativeIntent = {
   ghostName: string;
 } & (
   | { kind: "task"; taskId: string }
-  | { kind: "preview"; url: string }
+  | { kind: "preview"; url: string; computer?: PluginComputerPreviewIntent }
   | { kind: "schedule"; name: string; prompt: string; intervalMs?: number; preRunPlugin?: { pluginId: string; onFailure: "allow" } }
   | { kind: "simulator" }
   | { kind: "media"; path: string; mediaKind: "image" | "video" }

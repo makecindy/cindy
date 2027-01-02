@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -6,7 +8,25 @@ const noop = () => undefined;
 const asyncNoop = async () => undefined;
 let memoizedTempRoot: string | null = null;
 
+const profileKey = Symbol.for('cindy.vitest.electronProfile');
+const scope = globalThis as typeof globalThis & { [profileKey]?: string };
+
+export function installElectronTestDirectory(): () => Promise<void> {
+  const previous = scope[profileKey];
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-e-'));
+  scope[profileKey] = root;
+  return async () => {
+    if (scope[profileKey] === root) {
+      if (previous === undefined) delete scope[profileKey];
+      else scope[profileKey] = previous;
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  };
+}
+
 function getTempRoot(): string {
+  const profile = scope[profileKey];
+  if (profile) return profile;
   if (memoizedTempRoot) {
     return memoizedTempRoot;
   }

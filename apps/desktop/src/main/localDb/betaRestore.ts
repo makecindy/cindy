@@ -62,6 +62,20 @@ function snapshotIdentity(file: string): string {
   return [identity(file), info.size, info.mtimeNs].join(':');
 }
 
+function samePersistedIdentity(live: string, recorded: string | undefined): boolean {
+  if (!recorded) return false;
+  if (live === recorded) return true;
+  if (process.platform === 'win32') return false;
+  const liveParts = live.split(':');
+  const recParts = recorded.split(':');
+  if (liveParts.length !== recParts.length || (liveParts.length !== 3 && liveParts.length !== 5)) return false;
+  if (!/^\d+$/.test(recParts[0]!) || !/^[1-9]\d*$/.test(liveParts[1]!)) return false;
+  for (let i = 1; i < liveParts.length; i += 1) {
+    if (liveParts[i] !== recParts[i]) return false;
+  }
+  return true;
+}
+
 function readSourceManifest(file: string) {
   const manifest = migrationRuntimeManifestPath(file);
   if (!inspectEntry(manifest)) return;
@@ -92,7 +106,7 @@ function handleRetries(request: Request, operation: 'capture' | 'archive' | 'dis
       const expected = request.retries?.[name];
       if (operation === 'discard') {
         if (expected && inspectEntry(archived)) {
-          check(snapshotIdentity(archived) === expected);
+          check(samePersistedIdentity(snapshotIdentity(archived), expected));
           fs.unlinkSync(archived);
           syncFolder(archived);
         }
@@ -106,10 +120,10 @@ function handleRetries(request: Request, operation: 'capture' | 'archive' | 'dis
       if (inspectEntry(current)) {
         renameSyncWithRetry(current, archived, true, () => {
           assertBetaRecoveryAdmission(request.file);
-          check(!inspectEntry(archived) && expected && snapshotIdentity(current) === expected);
+          check(!inspectEntry(archived) && expected && samePersistedIdentity(snapshotIdentity(current), expected));
         });
       }
-      check(!inspectEntry(current) && (expected ? snapshotIdentity(archived) === expected : !inspectEntry(archived)));
+      check(!inspectEntry(current) && (expected ? samePersistedIdentity(snapshotIdentity(archived), expected) : !inspectEntry(archived)));
       if (expected) syncFolder(archived);
     }
   } finally {
@@ -207,7 +221,7 @@ export class BetaRestore {
         if (inspectEntry(pending(file))) {
           const prior = this.read(file, pending(file));
           check(!prior.staged && !inspectEntry(archive(prior)) && !inspectEntry(staging(prior)) &&
-            prior.source === identity(file));
+            samePersistedIdentity(identity(file), prior.source));
           previous.set(file, prior);
         }
         if (plan.backup) {
@@ -255,14 +269,16 @@ export class BetaRestore {
     const stage = staging(request);
     if (request.staged && inspectEntry(saved)) {
       if (inspectEntry(file)?.nlink === 1n) {
-        check(identity(saved) === request.source && identity(file) === request.staged);
+        check(samePersistedIdentity(identity(saved), request.source) && samePersistedIdentity(identity(file), request.staged));
         this.finish(request);
         return;
       }
-      check(identity(file, 2) === request.source && identity(saved, 2) === request.source);
+      const liveFile = identity(file, 2);
+      check(liveFile === identity(saved, 2) && samePersistedIdentity(liveFile, request.source));
       fs.unlinkSync(saved);
     }
-    check(!inspectEntry(saved) && identity(file) === request.source);
+    const liveSource = identity(file);
+    check(!inspectEntry(saved) && samePersistedIdentity(liveSource, request.source));
     const newerStable = stable && !version.includes('-') && compareAppUpdateVersions(version, request.version) === 'newer';
     if (version !== request.version && !newerStable) {
       clearStage(stage);
@@ -274,7 +290,7 @@ export class BetaRestore {
     check(schema !== undefined && (newerStable ? schema >= request.schema : schema === request.schema));
     const plan = await planBetaOwner(file, schema, request.plan);
     assertExclusive();
-    check(this.read(file, pending(file)).id === request.id && identity(file) === request.source);
+    check(this.read(file, pending(file)).id === request.id && identity(file) === liveSource);
     if (plan.mode === 'current') {
       clearStage(stage);
       fs.unlinkSync(pending(file));
@@ -282,7 +298,8 @@ export class BetaRestore {
     }
     check(samePlan(plan, request.plan));
     const backup = plan.backup ? path.join(path.dirname(file), plan.backup) : null;
-    if (backup) check(snapshotIdentity(backup) === request.snapshot);
+    const liveBackup = backup ? snapshotIdentity(backup) : null;
+    if (backup) check(samePersistedIdentity(liveBackup!, request.snapshot));
     const sourceManifest = readSourceManifest(file);
     prepareMigrationRuntimeManifest(file, drizzleDir, schema, false, () => {});
     checkpoint(file);
@@ -296,7 +313,7 @@ export class BetaRestore {
     request.retries = undefined;
     handleRetries(request, 'capture');
     ensureCold(stage);
-    if (backup) check(snapshotIdentity(backup) === request.snapshot);
+    if (backup) check(snapshotIdentity(backup) === liveBackup);
     request.staged = identity(stage);
     const fd = fs.openSync(stage, 'r+');
     try {
@@ -312,7 +329,7 @@ export class BetaRestore {
     renameSyncWithRetry(stage, file, true, () => {
       assertExclusive();
       check(readSourceManifest(file) === sourceManifest);
-      check(identity(file, 2) === request.source && identity(saved, 2) === request.source);
+      check(identity(file, 2) === liveSource && identity(saved, 2) === liveSource);
       check(identity(stage) === request.staged);
       ensureCold(file);
     });
@@ -337,7 +354,7 @@ export class BetaRestore {
     const request = this.read(file, record);
     const saved = archive(request);
     check(receipt(request) === record);
-    check(request.staged && identity(file) !== request.source && identity(saved) === request.source);
+    check(request.staged && !samePersistedIdentity(identity(file), request.source) && samePersistedIdentity(identity(saved), request.source));
     return request;
   }
 

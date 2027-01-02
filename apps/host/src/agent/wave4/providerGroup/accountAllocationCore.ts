@@ -7,7 +7,9 @@ import type { HostSubscriptionAccountFactsSource, SubscriptionAccountFactsOwner 
 export interface GroupAccountAllocator {
   readonly acquire: AcquireMixedAccount;
   readonly readSubscriptionPoolScheduling: ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'];
+  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent?: number): Promise<boolean>;
   memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined;
+  load?(accountId: string): number;
   close(): Promise<void>;
 }
 
@@ -49,9 +51,9 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
         const source = factory(owner);
         const facts: HostSubscriptionAccountFactsSource = {
           ...source,
-          facts(provider, accountId, check) {
+          facts(provider, accountId, check, options) {
             current();
-            return source.facts(provider, accountId, check);
+            return source.facts(provider, accountId, check, options);
           },
           invalidate(provider, accountId, reason) {
             current();
@@ -71,9 +73,15 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
       };
     },
     acquireAccount: (): AcquireMixedAccount | null => current()?.acquire ?? null,
+    canSwitchAccount: (providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent?: number): Promise<boolean> =>
+      current()?.canSwitchAccount?.(providerId, hostSessionId, model, check, reservePercent) ?? Promise.resolve(false),
     allocator: (): GroupAccountAllocator | null => current(),
     memoryCooling: (provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined =>
       current()?.memoryCooling(provider, accountId),
+    load: (accountId: string): number => live?.allocator.load?.(accountId) ?? 0,
+    invalidateAccount(provider: SubscriptionProvider, accountId: string, reason: 'quota-reset'): void {
+      if (!closed) adopted?.facts.invalidate(provider, accountId, reason);
+    },
     async close(): Promise<void> {
       closed = true;
       adopted = null;

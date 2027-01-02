@@ -1,4 +1,5 @@
 import { buildProviderShareLink } from '@cindy/device-link';
+import { deviceName } from '../../../desktop/src/main/device-link/deviceName.js';
 import type { ProviderShareWatchedRequest } from '../../../desktop/src/main/device-link/providerShareHost.js';
 import { readOwnedMemberTokenLimitStatus } from '../../../desktop/src/main/device-link/providerShareMemberTokenLimitCore.js';
 import { providerShareVisibility } from '../../../desktop/src/main/device-link/providerShareVisibility.js';
@@ -9,6 +10,7 @@ import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-hos
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { PluginEngineView } from '../../../desktop/src/shared/pluginEngines.js';
+import type { ProviderGroupConfig } from '../../../desktop/src/shared/providerGroup.js';
 import type { RemoteAgentLimitUsage } from '../../../desktop/src/shared/remoteAgentLimits.js';
 import type { ModelPricingCatalog } from '../../../desktop/src/shared/regionalMoney.js';
 import type { HostEnterpriseQuotaReader } from '../agent/enterprise-quota.js';
@@ -67,10 +69,12 @@ export interface HostShareLocalPortsSources {
   catalog(): Catalog;
   pluginEngines: {
     list(): readonly PluginEngineView[];
+    listForAdmission(target: { selection: 'all'; providerId: string }): Promise<readonly PluginEngineView[]>;
     remoteUse: { isPluginEngineOfferedToGuests(providerId: string): boolean };
     remoteModelAccess: HostShareAttributionPolicyInputs['remoteModelAccess'];
   };
   remoteInvocationAllowed(providerId: string): boolean;
+  beforeShareLink?(providerId: string, loadRoute: () => Promise<void>): Promise<void>;
   pricing: { getGatewayModelPricing(): Promise<ModelPricingCatalog | null> };
   usageService(): Pick<HostUsageService, 'readCodexRateLimits'> & HostShareAttributionPolicyInputs['usageService'] | null;
   enterpriseQuota: Pick<HostEnterpriseQuotaReader, 'readSnapshot' | 'readQuotaClear' | 'triggerRefresh'>;
@@ -78,6 +82,7 @@ export interface HostShareLocalPortsSources {
   serverApi: ReturnType<typeof createHostServerApi>;
   accountFacts: ShareQuotaLoginSources['facts'];
   providerConfig(): ProviderConfig | null;
+  readProviderGroup(providerId: string): ProviderGroupConfig | null;
   owner(): string;
   held(): boolean;
   holdGeneration(): number;
@@ -86,6 +91,20 @@ export interface HostShareLocalPortsSources {
     ownerView: Required<Pick<NonNullable<WireDeps['ownerView']>, 'fastPolicy' | 'fastPolicyChanged'>>;
     guestRead: NonNullable<WireDeps['guestRead']>;
   };
+}
+
+const LOOPBACK_CONSOLE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function resolveHostConsoleUrl(authBaseUrl: string, consoleUrlPath: string): string | null {
+  try {
+    const auth = new URL(authBaseUrl);
+    if (auth.username || auth.password) return null;
+    if (auth.protocol !== 'https:' && !(auth.protocol === 'http:' && LOOPBACK_CONSOLE_HOSTS.has(auth.hostname.toLowerCase()))) return null;
+    if (!consoleUrlPath.startsWith('/') || consoleUrlPath.startsWith('//')) return null;
+    return new URL(`/console${consoleUrlPath}`, auth.origin).href;
+  } catch {
+    return null;
+  }
 }
 
 function unavailable(message: string): never {
@@ -167,13 +186,32 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
       authEndpoint: () => sources.endpoints().authApiBaseUrl,
       deviceId: () => sources.selfDeviceId(),
       link,
+      ...(sources.beforeShareLink ? { beforeCreate: sources.beforeShareLink } : {}),
     },
     guestRequest: {
       authApiBaseUrl: () => sources.endpoints().authApiBaseUrl,
     },
     reshare: { warn: (message, detail) => { log.warn(message, detail); } },
+    custody: {
+      isOrgMember: () => sources.accountKind() === 'org',
+      authEndpoint: () => sources.endpoints().authApiBaseUrl,
+      serverApi: sources.serverApi,
+      readiness: {
+        remoteControlEnabled: link.remoteControlEnabled,
+        remoteInvocationAllowed: link.remoteInvocationAllowed,
+        pluginEngineOffered: link.pluginEngineOffered,
+        pluginEngineView: link.pluginEngineView,
+        listProviders: link.listProviders,
+        deviceId: link.deviceId,
+      },
+      deviceName: () => deviceName(),
+      readProviderGroup: sources.readProviderGroup,
+      resolveConsoleUrl: async consoleUrlPath => resolveHostConsoleUrl(sources.endpoints().authApiBaseUrl, consoleUrlPath),
+      ownedChanged,
+      warn: (message, detail) => { log.warn(message, detail); },
+    },
     guestRead: sources.sessionHooks.guestRead,
-  } satisfies Pick<WireDeps, 'ownerView' | 'ownerWrite' | 'guestRequest' | 'reshare' | 'guestRead'>;
+  } satisfies Pick<WireDeps, 'ownerView' | 'ownerWrite' | 'guestRequest' | 'reshare' | 'custody' | 'guestRead'>;
 
   function policyInputs(authority: SharePolicyAuthority): HostShareAttributionPolicyInputs {
     const endpoints = () => sources.endpoints();
@@ -184,7 +222,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
       remoteModelAccess: sources.pluginEngines.remoteModelAccess,
       runHost,
       providers: { listProviders: options => sources.listProviders(options) },
-      pluginEngines: () => sources.pluginEngines.list().map(view => ({ providerId: view.providerId, name: view.name, models: view.models })),
+      pluginEngines: providerId => sources.pluginEngines.listForAdmission({ selection: 'all', providerId }),
       modelAvailable(providerId, model) {
         const provider = sources.catalog().providers.find(item => item.id === providerId);
         return Object.values(provider?.models ?? {}).some(models => models?.some(item => item.id === model && !item.disabled));

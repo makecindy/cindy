@@ -121,4 +121,22 @@ describe('provider share alias api', () => {
     expect(() => createProviderShareAliasApi(strict.value).withdraw('req-1')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
     expect(strict.log).toEqual([]);
   });
+
+  it('forces legacy V1 createLink when forceLegacy or forceLegacyProvider is set even while Agent-Net is active', async () => {
+    const byFlag = ports();
+    await createProviderShareAliasApi(byFlag.value).createLink({ providerId: 'anthropic', forceLegacy: true } as never);
+    expect(byFlag.log).toEqual(['card', expect.stringMatching(/^createLink:.*"identityCard":"card"/)]);
+    expect(byFlag.log[1]).not.toContain('forceLegacy');
+    expect(byFlag.vault).toEqual([]);
+
+    const byPredicate = ports({ forceLegacyProvider: providerId => providerId === 'anthropic' });
+    await createProviderShareAliasApi(byPredicate.value).createLink({ providerId: 'anthropic' } as never);
+    expect(byPredicate.log).toEqual(['card', expect.stringMatching(/^createLink:.*"identityCard":"card"/)]);
+    expect(byPredicate.vault).toEqual([]);
+
+    const blocked = ports({ allowsLegacy: () => false, forceLegacyProvider: providerId => providerId === 'anthropic' });
+    await expect(createProviderShareAliasApi(blocked.value).createLink({ providerId: 'anthropic' } as never))
+      .rejects.toMatchObject({ code: 'REMOTE_AGENT_SHARE_LEGACY_DISABLED' });
+    expect(blocked.log).toEqual([]);
+  });
 });

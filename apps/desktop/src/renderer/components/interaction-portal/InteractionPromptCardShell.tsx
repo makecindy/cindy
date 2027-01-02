@@ -1,6 +1,7 @@
 import { Minus, Plus } from 'lucide-react';
 import type { ReactNode } from 'react';
 
+import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 export type InteractionPromptViewerState = 'expanded' | 'minimized';
@@ -89,21 +90,23 @@ export function InteractionPromptCardShell({
           <div className="flex min-h-7 items-start justify-between gap-2">
             <div className="flex min-h-7 min-w-0 flex-1 items-center">{headerLeading}</div>
             {collapsible ? (
-              <button
-                type="button"
-                onClick={() => onViewerStateChange('minimized')}
-                disabled={minimizeDisabled}
-                aria-label={minimizeAriaLabel}
-                className={cn(
-                  'flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg',
-                  'border border-[var(--confirm-btn-secondary-border)] bg-transparent',
-                  'text-[var(--confirm-btn-secondary-text)] transition-colors',
-                  'hover:bg-[var(--confirm-btn-secondary-hover)]',
-                  minimizeDisabled && 'cursor-not-allowed opacity-40 hover:bg-transparent',
-                )}
-              >
-                <Minus size={16} />
-              </button>
+              <Tip text={minimizeAriaLabel}>
+                <button
+                  type="button"
+                  onClick={() => onViewerStateChange('minimized')}
+                  disabled={minimizeDisabled}
+                  aria-label={minimizeAriaLabel}
+                  className={cn(
+                    'flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg',
+                    'border border-[var(--confirm-btn-secondary-border)] bg-transparent',
+                    'text-[var(--confirm-btn-secondary-text)] transition-colors',
+                    'hover:bg-[var(--confirm-btn-secondary-hover)]',
+                    minimizeDisabled && 'cursor-not-allowed opacity-40 hover:bg-transparent',
+                  )}
+                >
+                  <Minus size={16} />
+                </button>
+              </Tip>
             ) : null}
           </div>
         ) : null}

@@ -38,6 +38,7 @@ function fixture(offered: Map<string, string>) {
       const view = {
         chatId: 'oc_group', kind: 'group', name: null, avatarUrl: null, project: null, route: null,
         permissionMode: null, members: true, membersPaused: false,
+        ...(name.endsWith(':v4') && args[2]?.inheritedEffort ? { inheritedEffort: args[2].inheritedEffort } : {}),
         ...(name.endsWith(':v2') ? { receiveTopicVideos: args[2]?.receiveTopicVideos === true } : {}),
       };
       const result = name.includes(':list')
@@ -77,6 +78,12 @@ it.each(['old', 'partial', 'mismatch', 'current'])('negotiates Feishu settings w
   } finally { f.close(); }
 });
 
+const currentV3 = new Map(current);
+for (const key of original.keys()) {
+  const entry = findHostIpcEntry(key + ':v3')!;
+  currentV3.set(entry.channel, hostIpcFingerprint(entry));
+}
+
 it('leaves non-Feishu groups on the original channels even when v2 is available', async () => {
   const f = fixture(current);
   try {
@@ -84,5 +91,46 @@ it('leaves non-Feishu groups on the original channels even when v2 is available'
     await f.invoke('set', ['telegram', '-1001', { members: true }, null]);
     await f.invoke('resume-members', ['telegram', '-1001', null]);
     expect(f.calls).toEqual([...original.keys()]);
+  } finally { f.close(); }
+});
+
+it('negotiates v3 across all channels including imessage and fails closed on older hosts for v3-only fields', async () => {
+  const f3 = fixture(currentV3);
+  try {
+    await f3.invoke('list', ['imessage', { connectionId: 'a1b2c3d4e5f6' }]);
+    await f3.invoke('set', ['telegram', '-1001', { memberPermission: 'all', groupActivation: 'always' }, null, 'a1b2c3d4e5f6']);
+    await f3.invoke('resume-members', ['feishu', 'oc_group', null, 'a1b2c3d4e5f6']);
+    expect(f3.calls).toEqual([...original.keys()].map(name => name + ':v3'));
+  } finally { f3.close(); }
+
+  const f2 = fixture(current);
+  try {
+    await expect(f2.invoke('list', ['imessage', {}])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(f2.invoke('list', ['feishu', { connectionId: 'a1b2c3d4e5f6' }])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(f2.invoke('set', ['feishu', 'oc_group', { memberPermission: 'all' }, null])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(f2.invoke('set', ['telegram', '-1001', { groupActivation: 'always' }, null])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(f2.calls).toEqual([]);
+  } finally { f2.close(); }
+});
+
+it.each(['complete', 'partial', 'older'])('saves effort without pinning a model against a %s v4 manifest', async mode => {
+  const offered = new Map(currentV3);
+  for (const key of original.keys()) {
+    if (mode === 'older' || (mode === 'partial' && key.endsWith(':list'))) continue;
+    const entry = findHostIpcEntry(key + ':v4')!;
+    offered.set(entry.channel, hostIpcFingerprint(entry));
+  }
+  const f = fixture(offered);
+  try {
+    const write = f.invoke('set', ['telegram', '-1001', { route: null, inheritedEffort: 'low' }, null, 'a1b2c3d4e5f6']);
+    if (mode === 'complete') {
+      await expect(write).resolves.toMatchObject({ route: null, inheritedEffort: 'low' });
+      expect(f.calls).toEqual(['maker:im-chat-settings:set:v4']);
+    } else {
+      await expect(write).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(f.calls).toEqual([]);
+      await f.invoke('set', ['telegram', '-1001', { route: null }, null, 'a1b2c3d4e5f6']);
+      expect(f.calls).toEqual(['maker:im-chat-settings:set:v3']);
+    }
   } finally { f.close(); }
 });

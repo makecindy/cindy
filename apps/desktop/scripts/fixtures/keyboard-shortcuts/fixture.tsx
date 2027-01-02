@@ -1,6 +1,6 @@
 import { mountPage, subscription } from '../../ui-page/harness';
 import { KeyboardShortcutsSection } from '../../../src/renderer/components/settings/KeyboardShortcutsSection';
-import { formatAppShortcutCombo, type AppShortcutCombo, type AppShortcutId, type AppShortcutOverrides } from '../../../src/shared/appShortcuts';
+import { formatAppShortcutCombo, getAppShortcutDefinition, type AppShortcutCombo, type AppShortcutId, type AppShortcutOverrides } from '../../../src/shared/appShortcuts';
 import type { VoiceInputShortcut } from '../../../src/shared/voiceInputData';
 import { createIpcError } from '../../../src/shared/ipc-errors';
 
@@ -12,12 +12,11 @@ mountPage({
     }
     const state = () => ({ platform: ctx.platform, linuxX11: ctx.platform === 'linux', overrides: { ...overrides } });
     const modifiers = { ctrl: ctx.platform !== 'darwin', meta: ctx.platform === 'darwin', alt: true, shift: false };
-    const occupiedCombo = ctx.platform === 'linux'
-      ? { ...modifiers, code: 'KeyA', ctrl: false, shift: true }
-      : { ...modifiers, code: 'KeyC' };
+    const occupiedCombo = getAppShortcutDefinition('show-main-window').getDefaultCombos(ctx.platform)[0]
+      ?? getAppShortcutDefinition('region-screenshot').getDefaultCombos(ctx.platform)[0]!;
     let occupied = ctx.case === 'reset-all-occupied';
     if (occupied) {
-      if (ctx.platform !== 'linux') overrides['toggle-sidebar'] = occupiedCombo;
+      if (ctx.platform === 'win32') overrides['toggle-sidebar'] = occupiedCombo;
       overrides['region-screenshot'] = { code: 'F18', meta: false, ctrl: false, shift: false, alt: false };
     }
     subscription('release-occupied-key')(() => { occupied = false; });

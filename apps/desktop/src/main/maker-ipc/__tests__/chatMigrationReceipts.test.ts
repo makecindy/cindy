@@ -118,7 +118,8 @@ it('moves a restarted public task and its queued turn from pending storage to th
   const create = (actor = 'alice') => createGroupTaskCards({
     current: () => true, store: () => chatServerTaskCards(endpoint, actor, () => true), deviceId: () => 'desktop',
     post: vi.fn(), edit: vi.fn(), competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
-    storedReply: async () => null, inputSender: async () => null,
+    storedReply: async () => null,
+    inputSender: async (sessionId, inputId) => sessionId === 'child' && inputId === 'work' ? 'opener' : null,
     labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
     changed() {},
   });
@@ -128,7 +129,9 @@ it('moves a restarted public task and its queued turn from pending storage to th
     ...target, ...view, ...execution, threadRootId: null,
   });
   await original.noteTurn({ sessionId: 'child', activeInputClientId: 'work', outcome: 'done', resultText: 'Draft ready' }, false);
+  await original.noteTurn({ sessionId: 'child', activeInputClientId: 'direct', outcome: 'done', resultText: 'Private draft' }, false);
   const store = chatServerTaskCards(endpoint, 'alice', () => true);
+  expect(JSON.stringify(store.readPendingCards())).not.toContain('Private draft');
   const { taskId: _taskId, ...legacy } = Object.values(store.readPendingCards())[0]!;
   store.savePendingCards({ child: legacy });
   const restored = create();

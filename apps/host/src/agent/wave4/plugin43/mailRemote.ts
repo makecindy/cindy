@@ -91,8 +91,20 @@ export function createPluginMailRemoteSource(ports: PluginMailRemotePorts) {
     deliver();
     registerReplyCheck(() => valid(deliver));
 
-    function bindSession(id: string, peer: string | null) {
-      const snapshot = ports.session(id, peer) ?? expired();
+    function bindLocalSession(id: string) {
+      const snapshot = ports.session(id, null) ?? expired();
+      const { sessionGeneration, clearedAt } = snapshot;
+      if (sessionGeneration == null || snapshot.id !== id) expired();
+      checks.push(() => {
+        const row = ports.session(id, null);
+        if (!row || row.id !== id ||
+            row.sessionGeneration !== sessionGeneration || row.clearedAt !== clearedAt) expired();
+      });
+    }
+
+    function bindRemoteSession(id: string, peer: string) {
+      const snapshot = ports.session(id, peer);
+      if (!snapshot) return;
       const { sessionGeneration, clearedAt } = snapshot;
       if (sessionGeneration == null || snapshot.id !== id || snapshot.sharedTask || snapshot.remoteHostId !== peer) expired();
       checks.push(() => {
@@ -104,7 +116,7 @@ export function createPluginMailRemoteSource(ports: PluginMailRemotePorts) {
 
     async function remote(peer: string, channel: string, args: unknown[], session: string, call: string) {
       if (isScopedPeer(peer)) expired();
-      bindSession(session, peer);
+      bindRemoteSession(session, peer);
       const device = ports.device() ?? expired();
       const deviceEpoch = device.getRemoteLinkCloseEpoch(peer);
       const access = device.captureRemoteAgentAccess(peer, true);
@@ -159,7 +171,7 @@ export function createPluginMailRemoteSource(ports: PluginMailRemotePorts) {
       const reader = createMailReader({
         captureScope: () => () => valid(deliver),
         async authorize(id) {
-          if (!bound) { bindSession(id, null); bound = true; }
+          if (!bound) { bindLocalSession(id); bound = true; }
           deliver();
           if (!await getSessionRowSnapshot(id) || !hasRemoteBotSessionLookup()) expired();
           await assertRemoteBotInvocationAllowed([id]);

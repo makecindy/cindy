@@ -20,6 +20,7 @@ import {
 } from '@/features/cc-agent/remotePrecreatedWorktree';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { readWorktreeOverview } from '@/lib/worktreeStorageReads';
@@ -74,7 +75,8 @@ export function WorktreeRecycleCard() {
   const [busy, setBusy] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const loading = useRef(false);
-  const refreshQueued = useRef(false);
+  const refreshQueued = useRef<{ scope: 'local' | 'all'; done: PromiseWithResolvers<void> } | null>(null);
+  const localControl = useRef<'pending' | 'changed' | null>(null);
   const controlBusy = useRef(false);
   const mountedRef = useRef(true);
   const deviceLinkDirectoryBlockedRef = useRef(false);
@@ -161,7 +163,9 @@ export function WorktreeRecycleCard() {
     const viewId = crypto.randomUUID();
     viewRef.current = { id: viewId, project };
     void refreshGovernance();
+    const unsubscribeTrust = onRepositoryTrusted(() => void refreshGovernance());
     return () => {
+      unsubscribeTrust();
       viewRef.current = null;
       void readWorktreeOverview(false, true, viewId).catch(() => {});
     };
@@ -239,8 +243,13 @@ export function WorktreeRecycleCard() {
     [cleaningRepo, policy.deleteMergedBranches, refreshGovernance, t],
   );
 
-  const refresh = useCallback(async (): Promise<void> => {
-    if (loading.current) { refreshQueued.current = true; return; }
+  const refresh = useCallback(async (scope: 'local' | 'all' = 'all'): Promise<void> => {
+    if (loading.current) {
+      refreshQueued.current ??= { scope, done: Promise.withResolvers<void>() };
+      const queued = refreshQueued.current;
+      if (scope === 'all') queued.scope = 'all';
+      return queued.done.promise;
+    }
     loading.current = true;
     try {
       const localPromise = window.electronAPI.worktreeRecycle.list()
@@ -252,7 +261,7 @@ export function WorktreeRecycleCard() {
           setFailed(true);
         });
 
-      const remoteLedgerApi = window.electronAPI?.remotePrecreatedWorktreeLedger;
+      const remoteLedgerApi = scope === 'all' ? window.electronAPI?.remotePrecreatedWorktreeLedger : undefined;
       const remotePromise = remoteLedgerApi?.list
         ? remoteLedgerApi.list()
           .then(async (snapshot) => {
@@ -299,7 +308,9 @@ export function WorktreeRecycleCard() {
       await Promise.all([localPromise, remotePromise]);
     } finally {
       loading.current = false;
-      if (refreshQueued.current) { refreshQueued.current = false; void refresh(); }
+      const queued = refreshQueued.current;
+      refreshQueued.current = null;
+      if (queued) void refresh(queued.scope).then(queued.done.resolve, queued.done.reject);
     }
   }, []);
 
@@ -338,24 +349,44 @@ export function WorktreeRecycleCard() {
         void refresh();
       }
     });
+    const offWorktree = window.electronAPI?.onWorktreeChanged?.(() => {
+      if (localControl.current) localControl.current = 'changed';
+      else void refresh('local');
+    });
     window.addEventListener('focus', onFocus);
     return () => {
       mountedRef.current = false;
+      refreshQueued.current?.done.resolve();
+      refreshQueued.current = null;
+      offWorktree?.();
       offStatus?.();
       offOwner();
       window.removeEventListener('focus', onFocus);
     };
   }, [refresh, refreshGovernance, refreshPolicy]);
 
+  const finishLocalControl = () => {
+    const changed = localControl.current === 'changed';
+    localControl.current = null;
+    return changed;
+  };
+
   const control = async (row: WorktreeRecycleStatus, action: 'retry' | 'keep') => {
     if (controlBusy.current) return;
     controlBusy.current = true;
+    localControl.current = 'pending';
     setBusy(`local:${row.id}`);
     try {
       await window.electronAPI.worktreeRecycle.control({ id: row.id, generation: row.generation, action });
+      localControl.current = null;
       await refresh();
-    } catch { toast.error(t('settings.worktreeRecycle.actionFailed')); }
-    finally { controlBusy.current = false; setBusy(null); }
+    } catch {
+      toast.error(t('settings.worktreeRecycle.actionFailed'));
+      if (finishLocalControl()) await refresh('local');
+    } finally {
+      controlBusy.current = false;
+      setBusy(null);
+    }
   };
 
   const recoverRemoteRecord = async (
@@ -476,6 +507,7 @@ export function WorktreeRecycleCard() {
     const ownerAtStart = getDataOwnerGeneration();
     const isCurrent = () => isDataOwnerGenerationCurrent(ownerAtStart);
     controlBusy.current = true;
+    if (retryableLocalRows.length > 0) localControl.current = 'pending';
     setBusy('all');
     let hadError = false;
     try {
@@ -502,8 +534,10 @@ export function WorktreeRecycleCard() {
       if (hadError) {
         toast.error(t('settings.worktreeRecycle.actionFailed'));
       }
+      localControl.current = null;
       await refresh();
     } finally {
+      localControl.current = null;
       controlBusy.current = false;
       setBusy(null);
     }

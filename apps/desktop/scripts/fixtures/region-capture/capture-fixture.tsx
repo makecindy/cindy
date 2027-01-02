@@ -70,6 +70,7 @@ mountPage({
       autoScroll: async (_token, enabled) => { qa.automatic = enabled; return true; },
       shellReady() { queueMicrotask(() => begin?.({ token: 'fixture', locale: ctx.locale, viewport: { width: innerWidth, height: innerHeight }, scaleFactor: 1, frame: frame(), windows: snapping ? [{ id: 0, rect: { x: 0, y: 0, width: 700, height: 500 } }] : [], lastRegion: null, cursor: ctx.case === 'inactive' ? null : snapping ? { x: 150, y: 180 } : { x: 0, y: 0 }, safeArea: { x: 0, y: 0, width: innerWidth, height: innerHeight } })); },
       onBegin: (callback) => { begin = callback; return () => { begin = undefined; }; }, onEnd: () => () => {}, onClear: () => () => {},
+      onCrossPreview: () => () => {}, crossDisplay: async () => false,
       painted() {}, focused() {}, selectionStarted() {}, copyText() {}, cancel() {}, abandon() {},
       elementsAt: async (_token, _window, x) => snapping ? { window: { id: 1, rect: { x: 100, y: 100, width: 480, height: 360 } }, rects: [x < 320 ? { x: 120, y: 140, width: 180, height: 140 } : { x: 340, y: 140, width: 200, height: 140 }] } : null,
       startLive: async (_token, captureMode, selection) => { selected = selection; return { mode: captureMode, selection, first: frame(qa.manualScroll ?? 0), scrollLayout: scrollCaptureLayout(selection, { width: innerWidth, height: innerHeight })!, recordingLayout: { viewport: { width: innerWidth, height: innerHeight }, controls: recordingControlsBounds(selection, { width: innerWidth, height: innerHeight }, false)! } }; },

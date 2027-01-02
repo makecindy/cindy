@@ -1,9 +1,12 @@
 import { assertSessionCreationCurrent, currentSessionCreationSignal, runSessionCreationAttempt } from '../localDb/sessionRuntimeCleanup.js';
-import type { EngineKind } from '@cindy/maker-core';
+import { LOCAL_AGENT_CLIENT, type EngineKind } from '@cindy/maker-core';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, isScopedPeer } from '@cindy/device-link';
 
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import {
   type MakerSessionCreateOpts,
   readCreateSessionOpts,
@@ -85,6 +88,7 @@ export interface MakerSessionCreateHandlerDeps<
   TSession extends MakerSessionCreateResultSession = MakerSessionCreateResultSession,
 > {
   creationOwner?: () => object;
+  isUnpersistedTask?: (sessionId: string) => Promise<boolean>;
   closeCancelledSession?: (session: TSession) => Promise<void>;
   prepareSession?: (opts: MakerSessionCreateOpts) => Promise<{
     sessionId: string;
@@ -131,6 +135,23 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
 
     const run = async () => {
       assertSessionCreationCurrent();
+      const channel = getDeviceLinkInvokeContext()?.channel;
+      const isUnpersistedTask = deps.isUnpersistedTask;
+      if (owner && explicitSessionId && isUnpersistedTask && readDeviceLinkModelSelectionOrigin() === 'owner'
+        && (channel === MAKER_INVOKE.CREATE_SESSION || channel === CREATE_SESSION_AND_ENQUEUE_CHANNEL)) {
+        o.isNewMakerTask = async () => {
+          assertSessionCreationCurrent();
+          if (o.id !== explicitSessionId || o.workspaceKind !== 'project' || !o.projectDir
+            || !o.agentDeviceId || isProviderShareAgentDeviceId(o.agentDeviceId) || isScopedPeer(o.agentDeviceId)
+            || o.resumeSessionId || o.remoteHostId || o.deviceHosted || o[LOCAL_AGENT_CLIENT]
+            || o.orcaRole || o.vendorOptions?.orcaRole || o.reviewMode || o.readOnlyTools || o.botRuntimeProfile
+            || o.makerMemoryEnabled !== undefined || o.makerMemoryIndexSnapshot !== undefined
+            || o.makerMemoryScopeKey !== undefined || o.makerMemoryProjectDir !== undefined || o.makerMemorySwitchOwned) return false;
+          const fresh = await isUnpersistedTask(explicitSessionId).catch(() => false);
+          assertSessionCreationCurrent();
+          return fresh;
+        };
+      }
       if (o.deferRuntimeStart === true && o.id && o.workspaceKind === 'dialogue'
         && !o.remoteHostId && !o.agentDeviceId && !o.orcaRole && !o.resumeSessionId
         && o.agentKind !== 'acp' && deps.prepareSession) {

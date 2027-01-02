@@ -13,6 +13,9 @@ import {
   formatDiffPayloadRows,
   formatDiffPayloadView,
   formatMediaActionNotice,
+  filePayloadPreviewKind,
+  filePayloadPreviewName,
+  imagePreviewPayloadForFile,
   isPayloadDesktopLocalMediaUrl,
   isPayloadDirectPreviewableUrl,
   payloadMediaKindLabel,
@@ -368,5 +371,50 @@ describe('Windows attachment fetching', () => {
       { kind: 'audio', url: 'xdt-file://open?path=%2Faudio%2Fclip.flac', previewable: false },
       { front: true, signal, forceRefresh: true },
     );
+  });
+});
+
+describe('file payload preview kind and name fallback', () => {
+  const imageUrl = 'xdt-file://open?path=D%3A%5Cproject%5Ccindy%5Cdocs%5C01-%E5%B0%81%E9%9D%A2.png';
+  const rawWindowsImageWithHash = 'D:\\project\\draft#1\\01-封面.png';
+  const markdownUrl = 'xdt-file://open?path=%2Fdocs%2F%E6%96%87%E6%A1%88.md';
+
+  it('detects preview kind from the source path when the display title has no extension', () => {
+    expect(filePayloadPreviewKind('贴图1-封面', imageUrl)).toBe('image');
+    expect(filePayloadPreviewKind('01-封面.png', imageUrl)).toBe('image');
+    expect(filePayloadPreviewKind('贴图1-封面', rawWindowsImageWithHash)).toBe('image');
+    expect(filePayloadPreviewKind('贴图文案 + 发布说明', markdownUrl)).toBe('markdown');
+    expect(filePayloadPreviewKind('演示录像', 'xdt-file://open?path=%2Fdocs%2Fdemo.mp4')).toBe('video');
+    expect(filePayloadPreviewKind('语音播报', 'D:\\audio\\#1\\voice.mp3')).toBe('audio');
+    expect(filePayloadPreviewKind('附件', 'https://fixture.invalid/download')).toBe('file');
+  });
+
+  it('falls back preview name to the source basename only when the title lacks a preview extension', () => {
+    expect(filePayloadPreviewName('01-封面.png', imageUrl)).toBe('01-封面.png');
+    expect(filePayloadPreviewName('贴图1-封面', imageUrl)).toBe('01-封面.png');
+    expect(filePayloadPreviewName('贴图1-封面', rawWindowsImageWithHash)).toBe('01-封面.png');
+    expect(filePayloadPreviewName('贴图文案 + 发布说明', markdownUrl)).toBe('文案.md');
+    expect(filePayloadPreviewName('附件', 'https://fixture.invalid/download')).toBe('附件');
+  });
+
+  it('converts image file payloads to image media previews even without an extension in the title', () => {
+    expect(imagePreviewPayloadForFile(buildFilePayload('贴图1-封面', imageUrl))).toMatchObject({
+      kind: 'media',
+      title: '贴图1-封面',
+      media: { kind: 'image', url: imageUrl, previewable: false },
+    });
+    expect(imagePreviewPayloadForFile(buildFilePayload('贴图1-封面', rawWindowsImageWithHash))).toMatchObject({
+      kind: 'media',
+      title: '贴图1-封面',
+      media: {
+        kind: 'image',
+        url: `xdt-file://open?path=${encodeURIComponent(rawWindowsImageWithHash)}`,
+        previewable: false,
+      },
+    });
+    expect(imagePreviewPayloadForFile(buildFilePayload('贴图文案 + 发布说明', markdownUrl))).toMatchObject({
+      kind: 'file',
+      title: '贴图文案 + 发布说明',
+    });
   });
 });

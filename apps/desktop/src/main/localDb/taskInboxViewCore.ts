@@ -23,6 +23,7 @@ import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessi
 import { isTeammateTaskSession } from '../../shared/sessionSource.js';
 import { queryAutoRunTimings } from './autoRunTimings.js';
 import type { DbClient } from './client/DbClient.js';
+import { nonTerminalBoundaryMessage } from './sessionTerminal.js';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
 import {
   botDelegations,
@@ -445,6 +446,7 @@ const terminalErrorAtSql = sql<number | null>`(
   WHERE tail.session_id = sessions.id
     AND tail.rewind_at IS NULL
     AND (sessions.cleared_at IS NULL OR tail.created_at > sessions.cleared_at)
+    AND ${nonTerminalBoundaryMessage('tail')}
   ORDER BY tail.created_at DESC, tail.rowid DESC
   LIMIT 1
 )`;
@@ -740,13 +742,14 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
         : (row.summary || (isSilentGroupRun(row.scheduledPreviewRun) ? '' : row.listPreview) || '').trim().slice(0, 120) || undefined;
       const inProcessedSection = section === 'archived';
       const sortAt = inProcessedSection
-        ? Math.max(
-            (isArchived ? row.archivedAt : row.inboxHandledAt) ?? 0,
-            row.lastActivityAt ?? 0,
-            row.userSendAt ?? 0,
-            isArchived ? row.updatedAt ?? 0 : 0,
-            row.createdAt ?? 0,
-          )
+        ? isArchived
+          ? row.archivedAt ?? row.lastActivityAt ?? row.userSendAt ?? row.updatedAt ?? row.createdAt ?? 0
+          : Math.max(
+              row.inboxHandledAt ?? 0,
+              row.lastActivityAt ?? 0,
+              row.userSendAt ?? 0,
+              row.createdAt ?? 0,
+            )
         : Math.max(
             activity?.lastActivityAtMs ?? 0,
             row.lastActivityAt ?? 0,

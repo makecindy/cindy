@@ -19,6 +19,8 @@ export interface UpdateAllRow {
   pluginId: string;
   ghostId: string;
   namespace?: string | null;
+  sourceType?: PluginMarketItem['sourceType'];
+  scope?: PluginMarketItem['scope'];
   name: string;
   fromVersion: string;
   toVersion: string;
@@ -29,17 +31,23 @@ export interface UpdateAllRow {
   assetId?: number;
 }
 
+export function isUpdateWaiting(item: PluginMarketItem | null | undefined): boolean {
+  return !!item?.pendingUpdateVersion || item?.updateScheduled === true;
+}
+
 export function buildUpdateAllRows(
   marketItems: readonly PluginMarketItem[],
   installedVersionByPluginId: ReadonlyMap<string, string>,
   githubUpdates: readonly NamedGithubReleaseUpdate[] = [],
 ): UpdateAllRow[] {
   const marketRows = marketItems
-    .filter((item) => item.installState === 'update-available')
+    .filter((item) => item.installState === 'update-available' && !isUpdateWaiting(item))
     .map((item) => ({
       pluginId: item.pluginId,
       ghostId: item.ghostId,
       ...deliveryNamespaceFields(item),
+      sourceType: item.sourceType,
+      scope: item.scope,
       name: item.name,
       fromVersion: installedVersionByPluginId.get(item.pluginId) ?? '',
       toVersion: item.version,
@@ -104,7 +112,7 @@ export function updateRoundKey(
 ): string {
   return [
     ...marketItems
-      .filter((item) => item.installState === 'update-available')
+      .filter((item) => item.installState === 'update-available' && !isUpdateWaiting(item))
       .map((item) => `${item.pluginId}@${item.version}`),
     ...githubUpdates.map((update) => `${githubUpdateKey(update.instanceId)}@${update.version}`),
   ]

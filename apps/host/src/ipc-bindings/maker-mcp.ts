@@ -4,7 +4,7 @@ import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   BOT_MODEL_CHAIN_INPUT_MAX,
-  normalizeBotModelChain,
+  readExplicitBotModelChain,
   normalizeBotModelRoute,
   type BotModelRoute,
 } from '../../../desktop/src/shared/botModelChain.js';
@@ -14,6 +14,7 @@ import type {
   CustomMcpListContext,
   CustomMcpListEntry,
   CustomMcpListResult,
+  CustomMcpOAuthState,
   McpDuplicateChoice,
   McpDuplicateConnection,
   McpDuplicateReport,
@@ -24,7 +25,7 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { buildBotMcpCatalog } from '../../../desktop/src/main/maker-host/botMcpCatalog.js';
-import { validateCustomMcpConfig } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
+import { CUSTOM_MCP_ID_RE, validateCustomMcpConfig } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
 import { getSessionEffort, getSessionFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { getSessionProvider, hasSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotModelRouteReconciler } from '../../../desktop/src/main/maker-ipc/botModelRouteReconciler.js';
@@ -33,7 +34,8 @@ import {
   captureSessionRuntimeControlOwnerEpoch,
   getSessionRuntimeControlSnapshot,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
-import { botModelGroupsSignature } from '../../../desktop/src/main/model-groups/botRoutes.js';
+import { readCompanionImChatModel } from '../../../desktop/src/main/im/shared/chatOverrides.js';
+import { botModelGroupsSignature, resolveBotLaneSelection } from '../../../desktop/src/main/model-groups/botRoutes.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
@@ -50,6 +52,10 @@ export interface HostCustomMcpIpcPort {
   updateCustomMcpServer(id: string, config: CustomMcpConfig): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
+  authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
+  forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
+  oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
+  readInitializeIssue?(id: string): CustomMcpInitializeIssue | undefined;
 }
 
 export interface HostMcpDuplicatesIpcPort {
@@ -139,21 +145,43 @@ const CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS = {
   httpStatus: 'optional',
 } as const satisfies ResultFields<CustomMcpInitializeIssue>;
 
+interface CustomMcpListEntryV2 extends CustomMcpListEntry {
+  oauthState?: CustomMcpOAuthState;
+}
+
+interface CustomMcpListResultV2 {
+  servers: CustomMcpListEntryV2[];
+  agentKind?: AgentKind;
+  engineKind?: EngineKind;
+}
+
 const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   id: 'required',
   name: 'required',
   transport: 'required',
   url: 'required',
   headers: 'required',
+  headersUnreadable: 'optional',
   available: 'optional',
   initializeIssue: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;
+
+const CUSTOM_MCP_LIST_ENTRY_V2_FIELDS = {
+  ...CUSTOM_MCP_LIST_ENTRY_FIELDS,
+  oauthState: 'optional',
+} as const satisfies ResultFields<CustomMcpListEntryV2>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
   servers: 'required',
   agentKind: 'optional',
   engineKind: 'optional',
 } as const satisfies ResultFields<CustomMcpListResult>;
+
+const CUSTOM_MCP_LIST_RESULT_V2_FIELDS = {
+  servers: 'required',
+  agentKind: 'optional',
+  engineKind: 'optional',
+} as const satisfies ResultFields<CustomMcpListResultV2>;
 
 const MCP_DUPLICATE_CONNECTION_FIELDS = {
   id: 'required',
@@ -176,6 +204,11 @@ export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:list': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
+    'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
+  },
+  'maker:mcp:custom:list:v2': {
+    result: CUSTOM_MCP_LIST_RESULT_V2_FIELDS,
+    'result.servers[]': CUSTOM_MCP_LIST_ENTRY_V2_FIELDS,
     'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
   },
   'maker:mcp:custom:refresh': { result: OK_TRUE_FIELDS },
@@ -236,6 +269,7 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
       const [row] = await snapshot.client.drizzle
         .select({
           capabilitiesJson: botProfileVersions.capabilitiesJson,
+          botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
           agentKind: sessions.agentKind,
           agentDeviceId: sessions.agentDeviceId,
           model: sessions.model,
@@ -277,12 +311,11 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
       } catch {
         parsedConfig = {};
       }
-      const selection = deps.readEffectiveBotModelSelection
-        ? await deps.readEffectiveBotModelSelection(parsedConfig)
-        : {
-            chain: normalizeBotModelChain(parsedConfig.modelChain, parsedConfig),
-            followsCindyDefault: false,
-          };
+      const im = readCompanionImChatModel(row.botId, row.role, row.routeKey);
+      const selection = await resolveBotLaneSelection(im.route, im.inheritedEffort, readModelGroupsConfigForSelected, async () =>
+        deps.readEffectiveBotModelSelection
+          ? deps.readEffectiveBotModelSelection(parsedConfig)
+          : { chain: readExplicitBotModelChain(parsedConfig) ?? [], followsCindyDefault: false });
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const intent = deps.getPendingSwitchIntent?.(sessionId);
       const live = deps.getBotLiveSession?.(sessionId);
@@ -291,6 +324,7 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
       const isPluginEngine = currentAgentKind === 'acp';
       return {
         chain: selection.chain,
+        inheritedEffort: selection.inheritedEffort,
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
@@ -304,9 +338,9 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
             ? getSessionProvider(sessionId) ?? null
             : row.providerId,
           effort: (!isPluginEngine && live ? getSessionEffort(sessionId) : row.effort) ?? null,
-          fastMode: isPluginEngine
-            ? false
-            : (live ? getSessionFastMode(sessionId) : (row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true)),
+          fastMode: !isPluginEngine && live
+            ? getSessionFastMode(sessionId)
+            : (row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true),
         },
         hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null || !!intent,
         next: intent
@@ -377,13 +411,104 @@ export function makerMcpIpcBindings(
     }
   };
 
+  const forgetOAuth = (customMcp: HostCustomMcpIpcPort, id: string, next?: CustomMcpConfig): void => {
+    try {
+      customMcp.forgetMcpOAuth?.(id, next);
+    } catch (error) {
+      deps.assertWritable();
+      if (error instanceof Error && error.message.startsWith('MCP_OAUTH_')) {
+        throwIpcError('PRECONDITION_FAILED', 'MCP connections changed; check the current connections');
+      }
+      throw error;
+    }
+  };
+
+  const listServers = async (rawContext: unknown, includeOAuthState: boolean): Promise<CustomMcpListResultV2> => {
+    const customMcp = requireCustomMcp();
+    const context = parseListContext(rawContext);
+    const runtime = context?.botSessionId
+      ? await resolveHostBotMcpContext(
+          context.botSessionId,
+          context.modelChain,
+        )
+      : context
+        ? { agentKind: context.agentKind }
+        : undefined;
+    if (context?.botSessionId && !runtime) {
+      throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
+    }
+    const servers = await customMcp.listCustomMcpServers();
+    if (!runtime) {
+      return {
+        servers: servers.map((server) => {
+          const initializeIssue = customMcp.readInitializeIssue?.(server.id);
+          const oauthState = includeOAuthState && !server.headersUnreadable ? customMcp.oauthState?.(server) : undefined;
+          return {
+            ...server,
+            ...(oauthState ? { oauthState } : {}),
+            ...(initializeIssue ? { initializeIssue } : {}),
+          };
+        }),
+      };
+    }
+    const engineKind = runtime.agentKind;
+    const agentKind: AgentKind = engineKind === 'acp' ? 'pi' : engineKind;
+    const catalog = buildBotMcpCatalog({
+      agentKind,
+      remoteHostId: runtime.remoteHostId,
+      providers: deps.getMcpProviders(),
+      builtinNames: customMcp.getBuiltinMcpServerNames(),
+      customServers: await customMcp.listRuntimeGenerations(),
+    });
+    const available = new Set(
+      catalog
+        .filter((entry) => entry.source === 'custom' && entry.available !== false)
+        .map((entry) => entry.name),
+    );
+    return {
+      agentKind,
+      ...(engineKind === 'acp' && !runtime.agentDeviceId ? { engineKind } : {}),
+      servers: servers.map((server) => ({ ...server, available: available.has(server.id) })),
+    };
+  };
+
   return {
+    'desktop:mcp:authorize': async ([raw], ctx) => {
+      deps.assertWritable();
+      const customMcp = requireCustomMcp();
+      if (!customMcp.authorizeMcp) return false;
+      const input = raw as Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>;
+      try {
+        await customMcp.authorizeMcp(input, ctx.signal);
+        if (!deps.isOwnerCurrent(ctx.owner)) return false;
+        await afterChange(ctx.owner);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    'desktop:mcp:disconnect': async ([mcpId], ctx) => {
+      deps.assertWritable();
+      const customMcp = requireCustomMcp();
+      if (typeof mcpId !== 'string' || mcpId.length === 0 || mcpId.length > 40 || !CUSTOM_MCP_ID_RE.test(mcpId)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid custom MCP id');
+      }
+      if (!customMcp.forgetMcpOAuth) return false;
+      forgetOAuth(customMcp, mcpId);
+      await afterChange(ctx.owner);
+      return true;
+    },
+
     'maker:mcp:custom:create': async ([input], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
       const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
       if (!validation.ok) throwIpcError(validation.code, validation.message);
       const config = input as CustomMcpConfig;
+      if (config.headersUnreadable) {
+        throwIpcError('INVALID_PARAMS', 'headersUnreadable cannot be true on create');
+      }
       if (await customMcp.customMcpServerExists(config.id)) {
         throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
       }
@@ -398,47 +523,15 @@ export function makerMcpIpcBindings(
       if (typeof mcpId !== 'string' || mcpId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'mcpId required');
       }
+      forgetOAuth(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);
       await afterChange(ctx.owner);
       return { ok: true as const };
     },
 
-    'maker:mcp:custom:list': async ([rawContext]): Promise<CustomMcpListResult> => {
-      const customMcp = requireCustomMcp();
-      const context = parseListContext(rawContext);
-      const runtime = context?.botSessionId
-        ? await resolveHostBotMcpContext(
-            context.botSessionId,
-            context.modelChain,
-          )
-        : context
-          ? { agentKind: context.agentKind }
-          : undefined;
-      if (context?.botSessionId && !runtime) {
-        throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
-      }
-      const servers = await customMcp.listCustomMcpServers();
-      if (!runtime) return { servers };
-      const engineKind = runtime.agentKind;
-      const agentKind: AgentKind = engineKind === 'acp' ? 'pi' : engineKind;
-      const catalog = buildBotMcpCatalog({
-        agentKind,
-        remoteHostId: runtime.remoteHostId,
-        providers: deps.getMcpProviders(),
-        builtinNames: customMcp.getBuiltinMcpServerNames(),
-        customServers: await customMcp.listRuntimeGenerations(),
-      });
-      const available = new Set(
-        catalog
-          .filter((entry) => entry.source === 'custom' && entry.available !== false)
-          .map((entry) => entry.name),
-      );
-      return {
-        agentKind,
-        ...(engineKind === 'acp' && !runtime.agentDeviceId ? { engineKind } : {}),
-        servers: servers.map((server) => ({ ...server, available: available.has(server.id) })),
-      };
-    },
+    'maker:mcp:custom:list': async ([rawContext]): Promise<CustomMcpListResult> => listServers(rawContext, false),
+
+    'maker:mcp:custom:list:v2': async ([rawContext]): Promise<CustomMcpListResultV2> => listServers(rawContext, true),
 
     'maker:mcp:custom:refresh': async (_args, ctx) => {
       deps.assertWritable();
@@ -454,7 +547,14 @@ export function makerMcpIpcBindings(
       const config = input as CustomMcpConfig;
       const updated = await customMcp.updateCustomMcpServer(config.id, config);
       if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
+      let forgetError: unknown;
+      try {
+        forgetOAuth(customMcp, config.id, updated);
+      } catch (error) {
+        forgetError = error;
+      }
       await afterChange(ctx.owner);
+      if (forgetError) throw forgetError;
       return { ok: true as const };
     },
 

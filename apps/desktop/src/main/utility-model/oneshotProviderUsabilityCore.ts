@@ -36,7 +36,7 @@ export function createOneshotProviderUsability(ports: OneshotProviderUsabilityPo
       }
     }
     const routing = provider.routing[agentKind];
-    if (!routing) return false;
+    if (!routing || routing.headerOverrideState === 'unknown') return false;
     if (routing.authStrategy === 'none') return true;
     if (routing.authStrategy === 'oauth-token') {
       return ports.readCachedGenericOAuthAccessToken(storedCustomProviderId(provider.id), provider.auth?.oauth) != null;

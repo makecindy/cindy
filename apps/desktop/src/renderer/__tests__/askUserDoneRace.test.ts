@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
@@ -38,11 +38,13 @@ vi.mock('@/lib/memorySettingsStore', () => ({
   getMakerMemoryEnabled: () => true,
 }));
 
+const logWarn = vi.hoisted(() => vi.fn());
+
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: logWarn,
     error: vi.fn(),
   }),
 }));
@@ -67,6 +69,10 @@ import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { aroundClientId, updateContent as updateMessageContent } from '@/lib/messageService';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
 import { toast } from '@/lib/toast';
+import { collectUnsentWork } from '@/lib/unsentWork';
+import { i18n } from '@/i18n';
+import { createModelImageInputUnsupportedError } from '../../shared/inputError';
+import type { AttachedFile } from '@/lib/fileTypes';
 
 const SESSION_ID = 'ask-user-done-race';
 const getPendingInteractions = vi.fn<() => Promise<unknown[]>>(async () => []);
@@ -181,6 +187,7 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.__teardownGlobalListeners();
     makerChatStore.purgeSession(SESSION_ID);
     makerChatStore.initGlobalListeners();
+    logWarn.mockClear();
   });
 
   afterEach(() => {
@@ -352,6 +359,24 @@ describe('ask_user 与 done 的时序', () => {
     }
   });
 
+  it.each([
+    ['typed text', { customInput: 'Half an ans' }],
+    ['a chosen option', { selectedLabels: ['A'] }],
+    ['an answered page', { answers: { 'First?': 'yes' } }],
+    ['a picture', { attachments: [{ id: 'shot' } as AttachedFile] }],
+  ])('reports a half-filled question with %s until it is gone', async (_name, filled) => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    const empty = { requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: '' };
+    makerChatStore.setAskUserDraft(SESSION_ID, empty);
+    expect(await collectUnsentWork()).toEqual([]);
+    makerChatStore.setAskUserDraft(SESSION_ID, { ...empty, ...filled });
+    expect(await collectUnsentWork()).toEqual(['question']);
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
+    expect(await collectUnsentWork()).toEqual(['question']);
+    makerChatStore.purgeSession(SESSION_ID);
+    expect(await collectUnsentWork()).toEqual([]);
+  });
+
   it('does not protect untouched cards or synchronous drafts', () => {
     emitAskUserRequest('untouched', [{ question: 'Q?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'untouched', currentIndex: 0, answers: {} });
@@ -363,7 +388,7 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
-  it.each(['close', 'stop', 'execution-pause', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
+  it.each(['close', 'stop', 'execution-pause', 'accepted-here', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
     if (action === 'stop' || action === 'execution-pause') {
@@ -376,26 +401,50 @@ describe('ask_user 与 done 的时序', () => {
     } else {
       onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
     }
-    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: action === 'accepted-here' });
     if (action === 'accepted-elsewhere' || action === 'unknown') {
       vi.mocked(aroundClientId).mockResolvedValueOnce([{
         clientId: 'persist-async-1', role: 'ask_user', content: {
           requestId: 'async-1', status: action === 'unknown' ? 'pending' : 'answered',
+          answers: { 'Original?': 'Other window answer' },
         },
       }] as never);
     }
-    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', action === 'close' ? {} : { 'Original?': 'Finished' });
+    const onOutcome = vi.fn();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', action === 'close' ? {} : { 'Original?': 'Finished' }, { onOutcome });
     if (action === 'unknown') {
       await vi.waitFor(() => expect(aroundClientId).toHaveBeenCalled());
       expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
     } else {
       await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull());
     }
+    if (action !== 'close') {
+      const expected = action === 'accepted-elsewhere' ? 'ended' : action === 'unknown' ? 'unconfirmed' : 'accepted';
+      await vi.waitFor(() => expect(onOutcome.mock.calls).toEqual([[expected]]));
+    }
     expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(action === 'stop' || action === 'execution-pause' ? 1 : 0);
     expect(window.electronAPI.maker.input.resume).toHaveBeenCalledTimes(action === 'stop' ? 1 : 0);
     if (action === 'stop') {
       expect(window.electronAPI.maker.input.resume).toHaveBeenCalledWith(SESSION_ID, { resumeExecution: false });
     }
+  });
+
+  it('logs only a safe diagnostic before reporting an unconfirmed supplement when formatting throws', async () => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
+    const onOutcome = vi.fn();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', {
+      get 'Original?'(): string { throw new SyntaxError('private answer'); },
+    }, { onOutcome });
+
+    await vi.waitFor(() => expect(onOutcome).toHaveBeenCalledExactlyOnceWith('unconfirmed'));
+    expect(logWarn.mock.calls).toEqual([
+      ['Async question supplement was not confirmed', { stage: 'prepare', code: 'SUPPLEMENT_REJECTED' }],
+    ]);
+    expect(logWarn).toHaveBeenCalledBefore(onOutcome);
+    expect(window.electronAPI.maker.resolveInteraction).not.toHaveBeenCalled();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
   });
 
   it('keeps the same delivery ID when a supplemental receipt is lost and retried', async () => {
@@ -406,6 +455,9 @@ describe('ask_user 与 done 的时序', () => {
     vi.mocked(window.electronAPI.maker.input.enqueue).mockRejectedValueOnce(new Error('lost receipt'));
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
     await vi.waitFor(() => expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce());
+    expect(logWarn.mock.calls).toEqual([
+      ['Async question supplement was not confirmed', { stage: 'submit', code: 'SUPPLEMENT_UNCONFIRMED' }],
+    ]);
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
     onEvent?.({ sessionId: SESSION_ID, event: { type: 'status', source: 'codex', data: { isRunning: true } } });
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
@@ -413,6 +465,35 @@ describe('ask_user 与 done 的时序', () => {
     const calls = vi.mocked(window.electronAPI.maker.input.enqueue).mock.calls;
     expect(calls[0][1].text).not.toBe(calls[1][1].text);
     expect(calls[0][1].clientId).toBe(calls[1][1].clientId);
+  });
+
+  it.each(['steer', 'enqueue'] as const)('shows the image-unsupported notice when an async answer with an image is rejected during %s', async (stage) => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex' });
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: 'Finished',
+    });
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
+    if (stage === 'steer') {
+      onEvent?.({ sessionId: SESSION_ID, event: { type: 'status', source: 'codex', data: { isRunning: true } } });
+    }
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValue({ accepted: false });
+    const reason = createModelImageInputUnsupportedError().message;
+    const error = new Error(`Error invoking remote method 'maker:input:${stage}': Error: [PRECONDITION_FAILED] ${reason}`);
+    if (stage === 'steer') vi.mocked(window.electronAPI.maker.input.steer).mockRejectedValueOnce(error);
+    else vi.mocked(window.electronAPI.maker.input.enqueue).mockRejectedValueOnce(error);
+    const attachment = {
+      id: 'image', name: 'screen.png', path: 'screen.png', ext: '.png', size: 1, category: 'image', mimeType: 'image/png',
+    } as AttachedFile;
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' }, { attachments: [attachment] });
+
+    await vi.waitFor(() => expect(
+      stage === 'steer' ? window.electronAPI.maker.input.steer : window.electronAPI.maker.input.enqueue,
+    ).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED')));
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
   });
 
   it.each(['codex', 'claude-code', 'pi'] as const)('%s preserves each live question and draft across completion and navigation', async (agentKind) => {
@@ -803,6 +884,26 @@ describe('ask_user 与 done 的时序', () => {
     expect(queued.chatMessage.content).toBe('> Keep alive?\n\nYes, please continue');
   });
 
+  it.each([
+    ['from the restored bar after the other device answered first', true, '[PRECONDITION_FAILED] RESTORED_QUESTION_ALREADY_ANSWERED', 'stale'],
+    ['from the restored bar for any other refusal', true, '[PRECONDITION_FAILED] Account is changing', 'failed'],
+    ['from the history even when the card was answered elsewhere', false, '[PRECONDITION_FAILED] RESTORED_QUESTION_ALREADY_ANSWERED', 'failed'],
+  ] as const)('tells the user what happened to a follow-up sent %s', async (_case, restored, message, shown) => {
+    vi.mocked(window.electronAPI.maker.input.enqueue).mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'maker:input:enqueue': Error: ${message}`));
+    const sent = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
+      requestId: 'async-restored', questions: [{ question: 'Keep it?' }], answers: { 'Keep it?': 'Yes' }, restored,
+    });
+    expect(sent).toBe(false);
+    if (shown === 'stale') {
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(i18n.t('chat.askUserQuestion.restoredStale'));
+      expect(toast.warning).not.toHaveBeenCalled();
+    } else {
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      expect(toast.info).not.toHaveBeenCalled();
+    }
+  });
+
   it('releases protected draft image URLs when interaction_dismissed or session purge discards the draft', () => {
     const syncSpy = vi.mocked(setRemoteOptimisticAttachmentUrls);
     const blobUrlA = `cindy-media://blobs/${'e'.repeat(64)}.png`;
@@ -1139,6 +1240,140 @@ describe('ask_user 与 done 的时序', () => {
       ).toMatchObject({ askUserStatus: 'answered', askUserAnswers: { q2: 'Proceed' } });
     });
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+  });
+
+  it('reports ended instead of accepted when a protected async question was already answered elsewhere', async () => {
+    emitAskUserRequest('async-race-db', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-db',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(aroundClientId).mockResolvedValueOnce([{
+      clientId: 'persist-async-race-db',
+      role: 'ask_user',
+      content: { requestId: 'async-race-db', status: 'answered', answers: { 选择交付方式: '方案乙' } },
+    }] as never);
+    const dbOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-db',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: dbOutcome },
+    );
+
+    await vi.waitFor(() => expect(dbOutcome).toHaveBeenCalledTimes(1));
+    expect(dbOutcome).toHaveBeenCalledWith('ended');
+    expect(
+      makerChatStore.getSnapshot(SESSION_ID).messages.find((m) => m.askUserRequestId === 'async-race-db'),
+    ).toMatchObject({ askUserStatus: 'answered', askUserAnswers: { 选择交付方式: '方案乙' } });
+
+    emitAskUserRequest('async-race-event', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-event',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    let resolveLosing!: (value: { accepted: boolean }) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockImplementationOnce(
+      () => new Promise<{ accepted: boolean }>((resolve) => { resolveLosing = resolve; }),
+    );
+    const eventOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-event',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: eventOutcome },
+    );
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-race-event',
+      reason: 'resolved',
+      resolved: { answers: { 选择交付方式: '方案乙' } },
+    });
+    resolveLosing({ accepted: false });
+
+    await vi.waitFor(() => expect(eventOutcome).toHaveBeenCalledTimes(1));
+    expect(eventOutcome).toHaveBeenCalledWith('ended');
+
+    emitAskUserRequest('async-race-self-win', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-self-win',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    let resolveWinning!: (value: { accepted: boolean }) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockImplementationOnce(
+      () => new Promise<{ accepted: boolean }>((resolve) => { resolveWinning = resolve; }),
+    );
+    const winOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-self-win',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: winOutcome },
+    );
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-race-self-win',
+      reason: 'resolved',
+      resolved: { answers: { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) } },
+    });
+    resolveWinning({ accepted: true });
+
+    await vi.waitFor(() => expect(winOutcome).toHaveBeenCalledTimes(1));
+    expect(winOutcome).toHaveBeenCalledWith('accepted');
+
+    emitAskUserRequest('async-race-supplement', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-supplement',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-race-supplement', reason: 'turn_completed' });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(aroundClientId).mockResolvedValueOnce([{
+      clientId: 'persist-async-race-supplement',
+      role: 'ask_user',
+      content: { requestId: 'async-race-supplement', status: 'cancelled' },
+    }] as never);
+    vi.mocked(window.electronAPI.maker.input.enqueue).mockImplementationOnce(async () => {
+      onInteractionDismissed?.({
+        sessionId: SESSION_ID,
+        requestId: 'async-race-supplement',
+        reason: 'resolved',
+        resolved: { answers: { 选择交付方式: '方案乙' } },
+      });
+      return emptyProjection(SESSION_ID) as never;
+    });
+    const supplementOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-supplement',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: supplementOutcome },
+    );
+
+    await vi.waitFor(() => expect(supplementOutcome).toHaveBeenCalledTimes(1));
+    expect(supplementOutcome).toHaveBeenCalledWith('accepted');
+    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(1);
   });
 
 });

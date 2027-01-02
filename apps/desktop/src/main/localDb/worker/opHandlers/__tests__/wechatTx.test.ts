@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import Database from 'better-sqlite3';
@@ -8,6 +9,7 @@ import { tx } from '../tx.js';
 import { WECHAT_OUTBOX_AGE_LIMIT_MS, WECHAT_OUTBOX_ATTEMPT_LIMIT } from '../../../client/tx/types.js';
 
 const HASH = 'a'.repeat(64);
+const HASH_VIDEO = 'b'.repeat(64);
 const CONTEXT = {
   nonce: Buffer.alloc(12, 1).toString('base64'),
   ciphertext: Buffer.from('encrypted-context').toString('base64'),
@@ -15,9 +17,11 @@ const CONTEXT = {
 };
 
 const databases: Database.Database[] = [];
+const tempDirs: string[] = [];
 
 afterEach(() => {
   for (const db of databases.splice(0)) db.close();
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('WeChat reliable worker transactions', () => {
@@ -100,6 +104,33 @@ describe('WeChat reliable worker transactions', () => {
     expect(runTx(db, 'wechatCommitTerminal', terminal)).toEqual({ committed: true, alreadyCommitted: true });
     expect(count(db, 'wechat_outbox')).toBe(1);
   });
+  it('leases messages received together in the order they were sent', () => {
+    const db = createDb();
+    activate(db, 'epoch-1', null);
+    const batch = (cursor: string, receivedAt: number, items: Array<[id: string, seq: number, text?: string]>) =>
+      commitBatch(db, {
+        expectedCursor: cursor,
+        nextCursor: `${cursor}+`,
+        messages: items.map(([id, platformSeq, text = id]) => ({
+          ...message(id, `platform-${id}`, 'session-1'),
+          platformSeq,
+          receivedAt,
+          payloadJson: JSON.stringify({ text }),
+        })),
+      });
+    batch('', 100, [['c', 501], ['b', 502], ['a', 503], ['0-stop', 504, '/stop']]);
+    batch('+', 101, [['later', 1]]);
+
+    const order: string[] = [];
+    for (let now = 200; now < 210; now += 1) {
+      const task = lease(db, 'epoch-1', now) as { id: string } | null;
+      if (!task) break;
+      order.push(task.id);
+      db.prepare("UPDATE wechat_inbox SET status = 'completed' WHERE id = ?").run(task.id);
+    }
+    expect(order).toEqual(['0-stop', 'c', 'b', 'a', 'later']);
+  });
+
   it('uses binding epoch and cursor CAS to reject stale callbacks', () => {
     const db = createDb();
 
@@ -947,6 +978,194 @@ describe('WeChat reliable worker transactions', () => {
     });
     expect(count(db, 'wechat_sync_state')).toBe(0);
     expect(count(db, 'wechat_inbox')).toBe(0);
+  });
+
+  it.each([
+    {
+      label: 'image registered as png but detected as jpeg',
+      hash: HASH,
+      kind: 'image' as const,
+      existingExt: '.png',
+      existingMime: 'image/png',
+      incomingExt: '.jpg',
+      incomingMime: 'image/jpeg',
+      fileName: 'wechat-image.jpg',
+      content: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+    },
+    {
+      label: 'video registered as quicktime mov but detected as mp4',
+      hash: HASH_VIDEO,
+      kind: 'file' as const,
+      existingExt: '.mov',
+      existingMime: 'video/quicktime',
+      incomingExt: '.mp4',
+      incomingMime: 'video/mp4',
+      fileName: 'clip.mp4',
+      content: Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]),
+    },
+  ])(
+    'reuses existing blob format and aligns payload attachment for $label',
+    ({ hash, kind, existingExt, existingMime, incomingExt, incomingMime, fileName, content }) => {
+      const db = createDb();
+      activate(db, 'epoch-1', null);
+      const root = mkdtempSync(path.join(os.tmpdir(), 'wechat-tx-media-'));
+      tempDirs.push(root);
+      const bucketDir = path.join(root, 'cindy-media', 'blobs', hash.slice(0, 2));
+      mkdirSync(bucketDir, { recursive: true });
+      const existingPath = path.join(bucketDir, `${hash}${existingExt}`);
+      const incomingPath = path.join(bucketDir, `${hash}${incomingExt}`);
+      writeFileSync(existingPath, content);
+
+      db.prepare(
+        `INSERT INTO media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at)
+         VALUES (?, ?, ?, ?, 1, 50, 50)`,
+      ).run(hash, existingExt, existingMime, content.byteLength);
+
+      const result = commitBatch(db, {
+        bindingEpoch: 'epoch-1',
+        expectedCursor: '',
+        nextCursor: 'cursor-1',
+        now: 200,
+        messages: [
+          {
+            ...message('task-1', 'platform-1', 'session-1'),
+            payloadJson: JSON.stringify({
+              text: 'look',
+              attachments: [
+                {
+                  kind,
+                  absPath: incomingPath,
+                  originalName: fileName,
+                  mimeType: incomingMime,
+                  url: `cindy-media://blobs/${hash}${incomingExt}`,
+                  storage: 'cindy-media',
+                },
+              ],
+              unsupportedMedia: [],
+            }),
+          },
+        ],
+        mediaBlobs: [
+          {
+            hash,
+            ext: incomingExt,
+            mimeType: incomingMime,
+            bytes: content.byteLength,
+            isCache: false,
+            createdAt: 200,
+            lastAccessAt: 200,
+          },
+        ],
+        mediaRefs: [
+          {
+            id: 'media-ref-1',
+            hash,
+            taskId: 'task-1',
+            label: fileName,
+            createdAt: 200,
+          },
+        ],
+      });
+
+      expect(result).toEqual({
+        committed: true,
+        insertedTaskIds: ['task-1'],
+        duplicateTaskIds: [],
+        rejectedTaskIds: [],
+      });
+      expect(
+        db
+          .prepare('SELECT sync_cursor AS cursor FROM wechat_sync_state WHERE binding_epoch = ?')
+          .get('epoch-1'),
+      ).toEqual({ cursor: 'cursor-1' });
+      expect(
+        db
+          .prepare(
+            'SELECT ext, mime_type AS mimeType, bytes, is_cache AS isCache, last_access_at AS lastAccessAt FROM media_blobs WHERE hash = ?',
+          )
+          .get(hash),
+      ).toEqual({
+        ext: existingExt,
+        mimeType: existingMime,
+        bytes: content.byteLength,
+        isCache: 0,
+        lastAccessAt: 200,
+      });
+      expect(
+        db.prepare('SELECT hash, ref_kind AS refKind, ref_id AS refId FROM media_refs').all(),
+      ).toEqual([{ hash, refKind: 'im-inbox', refId: 'task-1' }]);
+
+      const storedPayload = JSON.parse(
+        db.prepare("SELECT payload_json FROM wechat_inbox WHERE id = 'task-1'").pluck().get() as string,
+      ) as {
+        attachments: Array<{
+          kind: string;
+          absPath: string;
+          originalName: string;
+          mimeType: string;
+          url: string;
+          storage: string;
+        }>;
+      };
+      expect(storedPayload.attachments).toEqual([
+        {
+          kind,
+          absPath: existingPath,
+          originalName: fileName,
+          mimeType: existingMime,
+          url: `cindy-media://blobs/${hash}${existingExt}`,
+          storage: 'cindy-media',
+        },
+      ]);
+      expect(readFileSync(storedPayload.attachments[0]!.absPath)).toEqual(content);
+    },
+  );
+
+  it('rejects poll batch when an existing media blob has a different byte size', () => {
+    const db = createDb();
+    activate(db, 'epoch-1', null);
+    db.prepare(
+      `INSERT INTO media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at)
+       VALUES (?, '.png', 'image/png', 10, 0, 50, 50)`,
+    ).run(HASH);
+
+    expect(() =>
+      commitBatch(db, {
+        bindingEpoch: 'epoch-1',
+        expectedCursor: '',
+        nextCursor: 'cursor-1',
+        now: 200,
+        messages: [message('task-1', 'platform-1', 'session-1')],
+        mediaBlobs: [
+          {
+            hash: HASH,
+            ext: '.jpg',
+            mimeType: 'image/jpeg',
+            bytes: 11,
+            isCache: false,
+            createdAt: 200,
+            lastAccessAt: 200,
+          },
+        ],
+        mediaRefs: [
+          {
+            id: 'media-ref-1',
+            hash: HASH,
+            taskId: 'task-1',
+            label: 'wechat-image.jpg',
+            createdAt: 200,
+          },
+        ],
+      }),
+    ).toThrowError(/media metadata mismatch/);
+
+    expect(count(db, 'wechat_inbox')).toBe(0);
+    expect(count(db, 'media_refs')).toBe(0);
+    expect(
+      db
+        .prepare('SELECT sync_cursor AS cursor FROM wechat_sync_state WHERE binding_epoch = ?')
+        .get('epoch-1'),
+    ).toEqual({ cursor: '' });
   });
 });
 

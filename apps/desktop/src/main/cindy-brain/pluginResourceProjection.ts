@@ -13,6 +13,7 @@ import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../dev
 import { compactIconDataUrlForRemote, compactIconDataUrlForRemoteList } from './ghostIconCompaction.js';
 import { mobilePluginConfiguration } from './mobilePluginConfiguration.js';
 import { mobilePluginUsage } from './mobilePluginUsage.js';
+import { remoteAccountReconnect, type ReconnectSuggestionLookup } from './remoteAccountReconnect.js';
 
 interface PluginResourceProjection {
   list(): InstalledGhost[] | Promise<InstalledGhost[]>;
@@ -23,8 +24,10 @@ interface PluginResourceProjection {
   setupAssessment?(id: string): GhostSetupAssessment;
   configuration?(id: string, assessment?: GhostSetupAssessment): PluginConfigurationSummary;
   runtimeState?(id: string): string;
+  reconnectSuggestion?: ReconnectSuggestionLookup;
   translate(key: string, locale: ReturnType<typeof resolvePreferredSystemLocale>): string;
   pages: boolean;
+  taskSettings?: boolean;
   showLocation: boolean;
 }
 
@@ -241,7 +244,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
                 })) ?? [],
               permissions,
               details: detailFacts,
-              tasks: deps.pages && ghost.manifest.showTaskPreferences !== false && Boolean(ghost.manifest.agent?.tasks || ghost.manifest.agent?.errand || ghost.manifest.workspace),
+              tasks: (deps.taskSettings ?? deps.pages) && ghost.manifest.showTaskPreferences !== false && Boolean(ghost.manifest.agent?.tasks || ghost.manifest.agent?.errand || ghost.manifest.workspace),
               ...(deps.pages && ghost.manifest.readme ? { readme: true } : {}),
               mobile: deps.pages && parsePluginMobileDeclaration(ghost.manifest.mobile) !== null,
               usage: mobilePluginUsage(
@@ -249,6 +252,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
                 assessment,
                 deps.runtimeState?.(installedGhostStoragePart(ghost)),
                 configuration,
+                remoteAccountReconnect(ghost, deps.reconnectSuggestion),
               ),
             },
           },

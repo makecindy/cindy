@@ -622,6 +622,26 @@ describe('explicit task search', () => {
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
+  it('skips the quoted cloud-history reads when no reply was imported', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    const query = vi.spyOn(client, 'query');
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    try {
+      insertSearchSession(db, 'local', 3000, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('local-hit', 'client-local-hit', 'local', 'assistant', '登录失败 build', 1000, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run('local-hit', cjkSeg('登录失败 build'));
+
+      const found = await searchConversations({ query: '"登录失败 build"' });
+      expect(found.results.map((item) => item.session.id)).toEqual(['local']);
+      const cloudReads = query.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('m.client_id >='));
+      expect(cloudReads).toHaveLength(1);
+      expect(cloudReads[0]).not.toContain('m.content');
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
   it('does not let Porter prefix expansion on single-token quoted queries exhaust the budget with stem-distinct words', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);
@@ -1169,6 +1189,52 @@ it('merges cloud companion hits into searchConversations and searchCompanionHist
       { searchCloudCompanions: async () => { throw new Error('CLOUD_OFFLINE'); } },
     );
     expect(failOpenResult.results).toEqual([]);
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+  }
+});
+
+it.each(['paused', 'error'] as const)('merges cloud companion hits for %s companions whose sessions remain searchable', async (status) => {
+  const db = createSearchDb();
+  const client = makeSearchDbClient(db);
+  setCurrentDbClient(client, 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({
+    hits: [],
+    vectorUsed: false,
+    vectorSkipReason: 'disabled',
+    nextOffset: null,
+    hasMore: false,
+    poolSize: 0,
+    poolCapped: false,
+  });
+  try {
+    insertSearchSession(db, 'bot-main', 5_000, null);
+    db.exec(`
+      UPDATE sessions SET title = 'Mia' WHERE id = 'bot-main';
+      INSERT INTO bot_profiles (id, display_name, status) VALUES ('bot-mia', 'Mia', '${status}');
+      INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('bot-main', 'bot-mia', 'canonical');
+    `);
+    const cloudHits = [
+      { teammateId: 'bot-mia', messageId: 'c-old', role: 'assistant' as const, text: 'espresso from cloud archive', createdAt: 1000 },
+    ];
+    const globalResult = await searchConversations(
+      { query: 'espresso', semanticMode: 'keyword' },
+      { readClient: () => client, searchCloudCompanions: async () => cloudHits },
+    );
+    expect(globalResult.results.map(item => [item.session.id, item.contentHits.map(hit => hit.messageId)])).toEqual([
+      ['bot-main', ['cloud:c-old']],
+    ]);
+    const botHistoryResult = await searchCompanionHistory(
+      { client, assertCurrent: () => undefined },
+      'bot-mia',
+      'espresso',
+      10,
+      { searchCloudCompanions: async () => cloudHits },
+    );
+    expect(botHistoryResult.results.map(item => [item.session.id, item.contentHits.map(hit => hit.messageId)])).toEqual([
+      ['bot-main', ['cloud:c-old']],
+    ]);
   } finally {
     clearCurrentDbClient(client);
     db.close();

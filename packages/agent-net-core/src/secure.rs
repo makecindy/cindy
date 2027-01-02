@@ -858,6 +858,16 @@ impl<C: Crypto> SecureConnection<C> {
         self.connection.effective_send_limit()
     }
 
+    pub fn try_set_send_packet_size(&mut self, size: usize) -> bool {
+        self.connection.try_set_send_packet_size(size)
+    }
+
+    pub fn on_overlay_path_change(&mut self, now_us: u64) {
+        if self.is_established() {
+            self.connection.on_path_change(now_us);
+        }
+    }
+
     pub fn validating(&self) -> impl Iterator<Item = u64> + '_ {
         self.paths.candidates.iter().map(|candidate| candidate.path)
     }

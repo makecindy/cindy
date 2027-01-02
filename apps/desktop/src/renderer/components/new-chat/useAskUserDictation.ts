@@ -534,9 +534,12 @@ export function useAskUserDictation(
       }
       if (attemptRef.current !== attempt) return;
       if (!guards.ok) {
-        const message = guards.permission.ok
+        const rawMessage = guards.permission.ok
           ? (guards.readiness.error ?? t('settings.voiceInput.serviceSource.credentialError.customAsrConfigMissing'))
           : guards.permission.error;
+        const message = guards.permission.ok && guards.readiness.failureReason === 'local-asr-model-unavailable'
+          ? formatError(rawMessage)
+          : rawMessage;
         setVoiceState('error');
         anchorRef.current = null;
         await stopEngine();

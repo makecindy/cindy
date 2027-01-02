@@ -52,6 +52,8 @@ export interface WorktreeCandidateSize {
   measuredAt: number;
 }
 
+export type WorktreeCurrentSize = Omit<WorktreeCandidateSize, 'approximate'> & { approximate?: boolean };
+
 export interface WorktreeCleanupCandidatesRequest {
   baseRepo: string;
 }

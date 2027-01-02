@@ -266,6 +266,13 @@ export class GhostSetupInteractionBridge {
     }
   }
 
+  hasPendingForGhost(id: string): boolean {
+    for (const entry of this.pending.values()) {
+      if (!entry.completed && entry.snapshot.ghost.id === id && entry.isTargetCurrent?.() !== false) return true;
+    }
+    return false;
+  }
+
   pendingSnapshots(sessionId?: string): Array<{
     sessionId: string;
     request: GhostSetupInteractionSnapshot;

@@ -136,7 +136,9 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     dataOwnerGeneration = 0,
     credentialStoreUnavailable = false,
     recoveringSession = false,
+    localSessionBlock,
     hostUnavailableReason = null,
+    hostUnavailableHasMultipleAccounts = false,
     hasAccountDeletionReceipt = false,
     getAccountDeletionStatus,
     clearAccountDeletionReceipt,
@@ -1227,14 +1229,16 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       else void dispatch({ type: 'back' });
     };
     if (hostUnavailableReason !== null && !(canStartHostRecoveryLogin && hostRecoveryLoginOpen)) {
-      const keys = hostStartFailureMessageKeys(hostUnavailableReason);
+      const keys = hostStartFailureMessageKeys(hostUnavailableReason, {
+        hasMultipleAccounts: hostUnavailableHasMultipleAccounts,
+      });
       return {
         ssoOrgGroupY: false,
         node: (
           <LoginPanel testId="login-panel-host-unavailable">
             <LoginTitleBlock
               subtitleMaxLines={6}
-              title={t('login.hostUnavailable.title')}
+              title={t(keys.title)}
               subtitle={
                 <>
                   {t(keys.body)}
@@ -1282,10 +1286,14 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
         node: (
           <LoginPanel testId="login-panel-recovering">
             <LoginTitleBlock
-              title={t('login.recoveringTitle')}
-              subtitle={t('login.recoveringSubtitle')}
+              title={t(localSessionBlock ? 'login.localBlocked' : 'login.recoveringTitle')}
+              subtitle={t(localSessionBlock === 'other-instance'
+                ? 'login.quitOtherInstance'
+                : localSessionBlock ? 'login.localRetry' : 'login.recoveringSubtitle')}
             />
-            <LoginLoadingRing y={LOADING_RING.yBrowser} label={t('login.working')} />
+            {(!localSessionBlock || isLoading) && (
+              <LoginLoadingRing y={LOADING_RING.yBrowser} label={t('login.working')} />
+            )}
             <LoginPrimaryButton
               disabled={isLoading || localModePending}
               onClick={reset}

@@ -1,4 +1,5 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useSyncLayout } from '@legendapp/list/react-native';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
@@ -22,6 +23,8 @@ import { SelectionQuoteContext, commitSelectionMenuAction, selectionQuoteMenuLab
 import { interceptHtmlNavigation } from './htmlNavigationPolicy';
 import type { MessageContentLayout } from './messageContentLayout';
 import { useMessageHistoryActive } from './messageHistoryActivity';
+import { useSettledPaneEdge } from './sessionPaneMotion';
+import { rectOf } from './useSidebarReadingPosition';
 import { MessageListItemInViewportContext, MessageListVisibility, useRowVisibilitySnapshot } from './messageListVisibility';
 import type { MobileMarkdownBlock } from './messageMarkdown';
 import { TABLE_MESSAGE_SHELL, buildTableMessageContent, parseTableMessageObservation, tableMessageCss, tableMessageUpdateScript,
@@ -101,9 +104,25 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   const latestQuote = useRef(quote);
   useLayoutEffect(() => { latestQuote.current = quote; }, [quote]);
   const [width, setWidth] = useState(0);
+  const box = useRef<ComponentRef<typeof View>>(null);
+  const edge = useSettledPaneEdge();
+  const measuredEdge = useRef(edge);
+  useLayoutEffect(() => {
+    if (measuredEdge.current === edge) return;
+    measuredEdge.current = edge;
+    const rect = rectOf(box.current);
+    if (rect) setWidth(Math.round(rect.width));
+  }, [edge]);
   const [selectionActive, setSelectionActive] = useState(false);
   const [height, setHeight] = useState(() => initialHeight || Math.max(100,
     Math.ceil(text.length / Math.max(12, layout.markdownTableAvailableWidth / 10)) * lineHeight.bodyLarge));
+  const syncLayout = useSyncLayout();
+  const laidOut = useRef(height);
+  useLayoutEffect(() => {
+    if (laidOut.current === height) return;
+    laidOut.current = height;
+    syncLayout();
+  }, [height, syncLayout]);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [linkState, setLinkState] = useState<{ contentId: string; values: Record<string, TableMessageLinkState> } | null>(null);
   const linkActions = useRef({ contentId: '', values: new Map<string, LinkAction>() });
@@ -125,9 +144,9 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   const displayStates = useMemo(() => Object.fromEntries(content.links.map(link => [link.id,
     (linkState?.contentId === contentId ? linkState.values[link.id] : undefined)
       ?? { text: link.text, lit: false, code: link.code }])), [content.links, linkState, contentId]);
-  const heightKey = useMemo(() => JSON.stringify(['table-body-height', documentKey, textDigest, width, scale, layout, codeCopyEnabled,
+  const heightKey = useMemo(() => JSON.stringify(['table-body-height', documentKey, textDigest, width, scale, layout.compact, codeCopyEnabled,
     content.copies.length, Object.values(displayStates).map(state => [state.text, state.code])]),
-  [documentKey, textDigest, width, scale, layout, codeCopyEnabled, content.copies.length, displayStates]);
+  [documentKey, textDigest, width, scale, layout.compact, codeCopyEnabled, content.copies.length, displayStates]);
   const mounted = useDeferredRichContent(
     historyActive && width > 0 && ((row?.visible ?? true) || selectionActive),
     contentId,
@@ -139,9 +158,9 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     generation.current = { mounted, value: generation.current.value + 1 };
     loaded.current = false; settled.current = false;
   }
-  const layoutSignature = useMemo(() => JSON.stringify([width, scale, layout, colors, tableSurface, codeCopyEnabled,
+  const layoutSignature = useMemo(() => JSON.stringify([width, scale, layout.compact, colors, tableSurface, codeCopyEnabled,
     selectable, streaming, Object.values(displayStates)]),
-  [width, scale, layout, colors, tableSurface, codeCopyEnabled, selectable, streaming, displayStates]);
+  [width, scale, layout.compact, colors, tableSurface, codeCopyEnabled, selectable, streaming, displayStates]);
   const layoutVersion = useRef({ signature: '', version: 0 });
   if (layoutVersion.current.signature !== layoutSignature) {
     layoutVersion.current = { signature: layoutSignature, version: layoutVersion.current.version + 1 };
@@ -150,6 +169,8 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   const revision = `${contentId}:${mountGeneration}:${layoutVersion.current.version}`;
   const current = useRef({ mounted, revision, contentId, heightKey, width });
   current.current = { mounted, revision, contentId, heightKey, width };
+  const painted = useRef('');
+  const paintKey = `${contentId}:${mountGeneration}`;
   const isCurrentMount = () => generation.current.mounted && generation.current.value === mountGeneration;
   const documentCss = useMemo(
     () => tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth, tableSurface) + content.tableStyles,
@@ -186,12 +207,14 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     return registerMobileMessageWebView('table-body');
   }, [mounted]);
   useLayoutEffect(() => {
+    const repainting = mounted && painted.current === paintKey;
     const cached = runtime?.get(heightKey);
-    if (!cached) { setSlots([]); return; }
+    if (!cached) { if (!repainting) setSlots([]); return; }
     try {
       const value = JSON.parse(cached);
+      if (repainting && value.height < laidOut.current) return;
       if (Number.isFinite(value.height) && value.height > 0 && Array.isArray(value.slots)) {
-        setHeight(value.height); setSlots(value.slots);
+        setHeight(value.height); if (!repainting) setSlots(value.slots);
       }
     } catch { }
   }, [runtime, heightKey]);
@@ -209,7 +232,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     ...(quote.askInSideChat ? [{ key: menuPrefix + 'side-chat', label: t('session.sideChat.title') }] : []),
   ], [menuPrefix, quote?.commitQuote, !!quote?.askInSideChat, streaming, t]);
   const maxHeight = Math.ceil((text.length + blocks.length * 8 + 10) * lineHeight.listTitle * scale);
-  return <View style={{ height, alignSelf: 'stretch' }} testID="message.tableTextDocument"
+  return <View ref={box} style={{ height, alignSelf: 'stretch' }} testID="message.tableTextDocument"
     onLayout={event => {
       const next = Math.round(event.nativeEvent.layout.width);
       setWidth(old => old === next ? old : next);
@@ -254,6 +277,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
           }
           if (Math.abs(Math.round(value.width) - now.width) > 1) return;
           const nextSlots = value.slots.filter(slot => content.copies.some(copy => copy.id === slot.id));
+          painted.current = paintKey;
           setHeight(old => old === value.height ? old : value.height);
           setSlots(old => JSON.stringify(old) === JSON.stringify(nextSlots) ? old : nextSlots);
           runtime?.set(now.heightKey, JSON.stringify({ height: value.height, slots: nextSlots }));

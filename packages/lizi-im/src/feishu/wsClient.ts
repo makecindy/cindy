@@ -19,6 +19,8 @@ import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
 const ws_SLOT = Symbol('feishu.ws');
+class DirectTopicUnavailableError extends Error {}
+
 function createWsState() {
   return {
     client: null as Lark.WSClient | null,
@@ -26,6 +28,7 @@ function createWsState() {
     currentBotAppId: null as string | null,
     currentService: null as BotCredentials['service'] | null,
     pendingStartAccount: null as Pick<BotCredentials, 'appId' | 'service'> | null,
+    resumeKey: null as string | null,
     topicLeaseDiscardThroughGeneration: 0,
     currentStatus: 'idle' as FeishuConnectionStatus,
     currentError: undefined as string | undefined,
@@ -187,16 +190,32 @@ export function emitRendererStatus(): void {
 function setStatus(status: FeishuConnectionStatus, error?: string): void {
   S().currentStatus = status;
   S().currentError = error;
+  if (status === 'connected') {
+    S().resumeKey = null;
+    outbound.retireOtherAccountCards();
+  }
   emitRendererStatus();
   feishuEvents.emit('imStatus', toImStatus(status, error));
 }
 
+function currentAccountKey(): string | null {
+  return S().currentBotAppId ? `${S().currentService}:${S().currentBotAppId}` : null;
+}
+
 function toImStatus(s: FeishuConnectionStatus, error?: string) {
-  if (s === 'idle') return { kind: 'idle' as const };
+  const resumable = S().resumeKey ? { resumeKey: S().resumeKey! } : {};
+  if (s === 'idle') return { kind: 'idle' as const, ...resumable };
   if (s === 'testing' || s === 'reconnecting') return { kind: 'connecting' as const };
-  if (s === 'connected') return { kind: 'connected' as const, appId: S().currentBotAppId ?? '' };
-  if (s === 'conflict') return { kind: 'conflict' as const, appId: S().currentBotAppId ?? '' };
-  return { kind: 'error' as const, reason: error ?? 'unknown' };
+  if (s === 'connected') {
+    return { kind: 'connected' as const, appId: S().currentBotAppId ?? '', resumeKey: currentAccountKey() ?? undefined };
+  }
+  if (s === 'conflict') return { kind: 'conflict' as const, appId: S().currentBotAppId ?? '', ...resumable };
+  return { kind: 'error' as const, reason: error ?? 'unknown', ...resumable };
+}
+
+function trackResumableStop(reason: string | undefined): void {
+  if (reason === 'manual-reconnect' || reason === 'credentials-replaced') S().resumeKey ??= currentAccountKey();
+  else if (reason !== 'connection-conflict' && !reason?.endsWith(':replace-existing-client')) S().resumeKey = null;
 }
 
 export function getCurrentStatus(): FeishuConnectionStatus {
@@ -522,6 +541,7 @@ export async function start(
             data as RawMessageEvent,
           );
         } catch (err) {
+          if (err instanceof DirectTopicUnavailableError) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           log.error('[feishu/wsClient] handleIncomingMessage threw:', msg);
         }
@@ -727,7 +747,8 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     S().seenInboundMessages.delete(key);
   }
   S().inboundInFlight.clear();
-  outbound.unbindClient();
+  trackResumableStop(opts.reason);
+  outbound.unbindClient({ keepQuestions: S().resumeKey !== null });
   if (opts.clearOwnerBeforeIdle) {
     S().pendingOfflineNoticeOwner = null;
     ownerGuard.clear();
@@ -914,6 +935,15 @@ async function handleIncomingMessage(
   }
 }
 
+async function prepareGuestAccess(): Promise<void> {
+  try {
+    await getScope().prepareGuests?.();
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : 'lookup_failed';
+    getLog().warn(`[feishu/wsClient] member access lookup failed (reason=${code})`);
+  }
+}
+
 async function processClaimedMessage(
   botAppId: string,
   service: BotCredentials['service'],
@@ -943,17 +973,26 @@ async function processClaimedMessage(
       return;
     }
     if (!ownerGuard.check(senderOpenId) && !getScope().guestsFor(chatId)) {
-      const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
-      if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
-        S().strangerNoticeAt.set(senderOpenId, Date.now());
-        try {
-          await outbound.replyText(messageId, transportMessages.group.strangerNotice);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.warn(`[feishu/wsClient] stranger notice failed (non-fatal): ${msg}`);
+      await prepareGuestAccess();
+      if (!isActiveConnection(generation, botAppId)) {
+        if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+          abandonInboundTurn(botAppId, messageId);
         }
+        return;
       }
-      return;
+      if (!getScope().guestsFor(chatId)) {
+        const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
+        if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
+          S().strangerNoticeAt.set(senderOpenId, Date.now());
+          try {
+            await outbound.replyText(messageId, transportMessages.group.strangerNotice);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`[feishu/wsClient] stranger notice failed (non-fatal): ${msg}`);
+          }
+        }
+        return;
+      }
     }
 
     const createTime = data.message?.create_time;
@@ -1082,6 +1121,27 @@ async function processClaimedMessage(
     }
   }
 
+  const { root_id: root, thread_id: thread } = data.message ?? {};
+  let directScope: string | undefined;
+  const directTopics = getScope().directTopics;
+  if (!isGroup && senderIsOwner && directTopics && /^oc_[A-Za-z0-9_-]+$/.test(chatId)) {
+    const initial = !root && !thread && !parentMessageId;
+    const rootId = initial ? messageId : isFeishuTopicId(thread) ? root : undefined;
+    if (isFeishuMessageId(rootId) && (!initial || directTopics())) {
+      const key = 'feishu-root:' + rootId + ':' + chatId;
+      const lane = [botAppId, senderOpenId, key].join(':');
+      const route = storage.resolveDirectTopic(lane, rootId, initial);
+      if (route === 'unavailable') {
+        if (initial || directTopics() || storage.hasKnownDirectTopic(lane, rootId)) {
+          abandonInboundTurn(botAppId, messageId);
+          throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+        }
+      } else if (route === 'root') {
+        directScope = key;
+      }
+    }
+  }
+
   feishuEvents.emit('message', {
     channelName: 'feishu',
     invoked: isGroup,
@@ -1091,6 +1151,7 @@ async function processClaimedMessage(
           replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
           ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
+    ...(directScope ? { scopeKey: directScope } : {}),
     chatId,
     contextId: botAppId,
     messageId,
@@ -1115,8 +1176,8 @@ async function processClaimedMessage(
 
 async function handleCardAction(data: unknown, generation: number, appId: string): Promise<unknown> {
   const log = getLog();
-  if (!S().acceptingInbound) {
-    log.info('[feishu/wsClient] drop card action while connection is stopping');
+  if (!isActiveConnection(generation, appId)) {
+    log.info('[feishu/wsClient] drop card action from a stale or stopping connection');
     return {};
   }
   const taskAction = readTaskCardAction(data);
@@ -1130,14 +1191,19 @@ async function handleCardAction(data: unknown, generation: number, appId: string
   try {
     const event = parseCardAction({ raw: data });
     if (event) {
+      if (outbound.isRetiredCardLane(event.messageId)) return {};
       const lane = outbound.resolveCardLane(event.messageId, event.chatId);
-      if (lane) {
+      if (lane?.startsWith('feishu-root:')) {
+        if (!event.actorIsOwner || !isActiveConnection(generation, appId)) return {};
+        event.scopeKey = lane;
+      } else if (lane) {
         event.senderId = lane;
         log.info(
           `[feishu/wsClient] card action sender normalized to lane ...${lane.slice(-8)}`,
         );
       }
       setImmediate(() => {
+        if (!isActiveConnection(generation, appId) || (event.scopeKey && !ownerGuard.check(event.senderId))) return;
         feishuEvents.emit('cardAction', event);
       });
       parsedOk = true;

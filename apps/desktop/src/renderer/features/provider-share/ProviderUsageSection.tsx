@@ -4,7 +4,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import '@/components/settings/usage/usageCharts.css';
 
 import { History, Monitor, RefreshCw } from 'lucide-react';
-import { Fragment, useCallback, useId, useMemo, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { UsageHeatmap } from '@/components/new-chat/UsageHeatmap';
@@ -14,7 +14,9 @@ import { UsageSeriesBars } from '@/components/settings/usage/UsageTokenBars';
 import { formatUsagePercent } from '@/components/settings/usage/formatUsagePercent';
 import { usageHistoryModelColor } from '@/components/settings/usage/usageHistoryColors';
 import { isUsageHistorySingleDay, modelTokenTotal, usageRangeDay, type UsageHistoryRange } from '@/components/settings/usage/usageHistoryStats';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
@@ -83,6 +85,7 @@ interface UsageParty {
 interface ComputerLabel {
   name: string;
   source: string | null;
+  alias?: string;
 }
 
 export function ProviderUsageSection({
@@ -214,6 +217,7 @@ export function ProviderUsageSection({
       if (deviceId) {
         return {
           name: devices?.find((device) => device.deviceId === deviceId)?.name || member?.label || t('providerGroup.usage.unknownDevice'),
+          alias: member?.label,
           source: t('providerGroup.member.sourceDevice'),
         };
       }
@@ -427,7 +431,10 @@ export function ProviderUsageSection({
         </UsageCard>
       )}
 
-      <UsageCard
+      <UsageBreakdownCard
+        key={providerId}
+        dimension={breakdown}
+        panelId={`${breakdownId}-panel`}
         title={(
           <SegmentedControl
             role="tablist"
@@ -485,7 +492,7 @@ export function ProviderUsageSection({
             </>
           )}
         </div>
-      </UsageCard>
+      </UsageBreakdownCard>
 
       {(history || sharedUsage) && rows.length === 0 && (
         <p className="mb-3.5 text-center text-13 text-[var(--text-tertiary)]">{t('usageHistory.empty')}</p>
@@ -537,10 +544,85 @@ function UsageCard({
       <div className="mb-3 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
         <div className="min-w-0 text-14 font-medium text-[var(--text-primary)]">{title}</div>
         {subtitle ? <span className="text-12 text-[var(--text-tertiary)]">{subtitle}</span> : null}
-        {right ? <div className="ml-auto">{right}</div> : null}
+        {right ? <div className="ml-auto min-w-0 max-w-full">{right}</div> : null}
       </div>
       {children}
     </div>
+  );
+}
+
+const UsageSearchContext = createContext({ query: '', clear: () => {} });
+
+function UsageBreakdownCard({ dimension, panelId, title, subtitle, children }: {
+  dimension: StackBy;
+  panelId: string;
+  title: ReactNode;
+  subtitle: string;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const input = useRef<HTMLInputElement>(null);
+  const [queries, setQueries] = useState({ party: '', computer: '', model: '' });
+  const value = queries[dimension];
+  const setValue = (next: string) => setQueries((current) => ({ ...current, [dimension]: next }));
+  const clear = () => {
+    setValue('');
+    input.current?.focus();
+  };
+  const label = t(`providerGroup.usage.search.${dimension}`);
+  return (
+    <UsageCard
+      title={title}
+      subtitle={subtitle}
+      right={(
+        <SearchInput
+          role="searchbox"
+          ariaLabel={label}
+          aria-controls={panelId}
+          placeholder={label}
+          className="w-52 max-w-full"
+          inputRef={input}
+          value={value}
+          onChange={setValue}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || !value || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            clear();
+          }}
+        />
+      )}
+    >
+      <UsageSearchContext.Provider value={{ query: value.trim().toLowerCase(), clear }}>
+        {children}
+      </UsageSearchContext.Provider>
+    </UsageCard>
+  );
+}
+
+function UsageRows<T>({ items, columns, fields, children }: {
+  items: readonly T[];
+  columns: number;
+  fields: (item: T) => (string | null | undefined)[];
+  children: (item: T) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const { query, clear } = useContext(UsageSearchContext);
+  const visible = query ? items.filter((item) => fields(item).some((field) => field?.toLowerCase().includes(query))) : items;
+  return (
+    <tbody>
+      {visible.map(children)}
+      {query && visible.length === 0 && (
+        <tr>
+          <td colSpan={columns}>
+            <div className="sticky left-0 flex min-h-24 w-[100cqw] flex-wrap items-center justify-center gap-2 text-13 text-[var(--text-secondary)]">
+              <span role="status">{t('providerGroup.usage.search.empty')}</span>
+              <Button variant="secondary" size="sm" onClick={clear}>{t('commonUi.clearSearch')}</Button>
+            </div>
+          </td>
+        </tr>
+      )}
+    </tbody>
   );
 }
 
@@ -616,11 +698,11 @@ function PartyTable({
   return (
     <>
       <ShareStrip items={items.map((item) => ({ key: item.party.key, tokens: item.totals.tokens, color: item.color }))} />
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto [container-type:inline-size]">
         <table className="w-full min-w-[760px] border-collapse">
           <thead>
             <tr>
-              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('providerGroup.usage.byParty.col.party')}</th>
+              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'min-w-64 text-left')}>{t('providerGroup.usage.byParty.col.party')}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.totalInRange', { range: rangeLabel })}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.share')}</th>
               {showToday && <th className={TH_CLASS}>{t('usageHistory.byAgent.col.today')}</th>}
@@ -631,8 +713,12 @@ function PartyTable({
               {actionColumn && <th className={cn(TH_CLASS, 'w-10')} aria-label={t('providerGroup.usage.byParty.col.actions')} />}
             </tr>
           </thead>
-          <tbody>
-            {items.map(({ party, totals, today, computers, color }) => {
+          <UsageRows
+            items={items}
+            columns={columns}
+            fields={({ party }) => [party.name, party.member?.displayName, party.member?.memberId]}
+          >
+            {({ party, totals, today, computers, color }) => {
               const { member } = party;
               const paused = member?.status === 'paused';
               const used = totals.tokens > 0;
@@ -641,6 +727,9 @@ function PartyTable({
               const lastUsed = party.lastUsedAt
                 ? t('providerShare.manage.members.lastUsed', { time: time.relative(party.lastUsedAt) })
                 : t('providerShare.manage.members.neverUsed');
+              const activity = member
+                ? `${t('providerShare.manage.members.joined', { date: time.date(Date.parse(member.joinedAt)) })} · ${lastUsed}`
+                : lastUsed;
               const toggleLabel = isSelected
                 ? t('providerGroup.usage.focus.clear')
                 : t('providerGroup.usage.focus.only', { name: party.name });
@@ -673,7 +762,7 @@ function PartyTable({
                           </span>
                         )}
                         <div className={cn('flex min-w-0 flex-col gap-0.5', paused && 'opacity-70')}>
-                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 whitespace-normal">
                             <Tip text={toggleLabel}>
                               <button
                                 type="button"
@@ -695,10 +784,8 @@ function PartyTable({
                               {t('providerShare.manage.memberNote.username', { name: member.displayName })}
                             </span>
                           )}
-                          <span className="truncate text-12 text-[var(--text-secondary)]">
-                            {member
-                              ? `${t('providerShare.manage.members.joined', { date: time.date(Date.parse(member.joinedAt)) })} · ${lastUsed}`
-                              : lastUsed}
+                          <span className="truncate text-12 text-[var(--text-secondary)]" title={activity}>
+                            {activity}
                           </span>
                           {member?.tokenLimit?.enabled && member.tokenLimit.limitTokens !== null && (
                             <span className="truncate text-12 tabular-nums text-[var(--text-secondary)]">
@@ -756,8 +843,8 @@ function PartyTable({
                   )}
                 </Fragment>
               );
-            })}
-          </tbody>
+            }}
+          </UsageRows>
         </table>
       </div>
     </>
@@ -795,6 +882,7 @@ function ComputerTable({
       const list = byComputer.get(key) ?? [];
       return {
         key,
+        label: labelOf(key),
         totals: summarizeUsageRows(list),
         today: summarizeUsageRows(todayByComputer.get(key) ?? []).tokens,
         parties: new Set(list.filter((row) => modelTokenTotal(row) > 0).map((row) => row.party)).size,
@@ -806,11 +894,11 @@ function ComputerTable({
   return (
     <>
       <ShareStrip items={items.map((item) => ({ key: item.key ?? UNATTRIBUTED, tokens: item.totals.tokens, color: item.color }))} />
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto [container-type:inline-size]">
         <table className="w-full min-w-[720px] border-collapse">
           <thead>
             <tr>
-              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('providerGroup.usage.byComputer.col.computer')}</th>
+              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'min-w-60 text-left')}>{t('providerGroup.usage.byComputer.col.computer')}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.totalInRange', { range: rangeLabel })}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.share')}</th>
               {showToday && <th className={TH_CLASS}>{t('usageHistory.byAgent.col.today')}</th>}
@@ -820,9 +908,12 @@ function ComputerTable({
               <th className={TH_CLASS}>{t('providerGroup.usage.byComputer.col.parties')}</th>
             </tr>
           </thead>
-          <tbody>
-            {items.map(({ key, totals, today, parties, color }) => {
-              const label = labelOf(key);
+          <UsageRows
+            items={items}
+            columns={showToday ? 8 : 7}
+            fields={({ label }) => [label.name, label.source, label.alias]}
+          >
+            {({ key, label, totals, today, parties, color }) => {
               const used = totals.tokens > 0;
               const isSelected = key !== null && selected === key;
               const Icon = key === null ? History : Monitor;
@@ -860,7 +951,7 @@ function ComputerTable({
                           </button>
                         </Tip>
                       )}
-                      {label.source && <span className="shrink-0 text-12 text-[var(--text-secondary)]">{label.source}</span>}
+                      {label.source && <span className="max-w-[50%] truncate text-12 text-[var(--text-secondary)]" title={label.source}>{label.source}</span>}
                     </span>
                   </td>
                   <td className={cn(TD_CLASS, used && 'text-[var(--text-primary)]')}>{used ? formatShareTokens(totals.tokens) : NONE}</td>
@@ -876,8 +967,8 @@ function ComputerTable({
                   <td className={cn(TD_CLASS, 'text-[var(--text-tertiary)]')}>{used ? parties : NONE}</td>
                 </tr>
               );
-            })}
-          </tbody>
+            }}
+          </UsageRows>
         </table>
       </div>
     </>
@@ -905,11 +996,11 @@ function ModelTable({
     return <p className="py-5 text-center text-13 text-[var(--text-tertiary)]">{t('providerGroup.usage.emptyRange')}</p>;
   }
   return (
-    <div className="overflow-x-auto">
+    <div className="overflow-x-auto [container-type:inline-size]">
       <table className="w-full min-w-[820px] border-collapse">
         <thead>
           <tr>
-            <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('usageHistory.byModel.col.model')}</th>
+            <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'min-w-60 text-left')}>{t('usageHistory.byModel.col.model')}</th>
             <th className={TH_CLASS}>{t('usageHistory.byModel.col.totalInRange', { range: rangeLabel })}</th>
             <th className={TH_CLASS}>{t('usageHistory.byModel.col.share')}</th>
             <th className={TH_CLASS}>{t('usageHistory.byModel.col.input')}</th>
@@ -921,8 +1012,8 @@ function ModelTable({
             <th className={TH_CLASS} title={t('providerGroup.usage.col.unitPriceTooltip')}>{t('providerGroup.usage.col.unitPrice')}</th>
           </tr>
         </thead>
-        <tbody>
-          {items.map(({ key, kind, model, totals }) => {
+        <UsageRows items={items} columns={10} fields={({ model, kind }) => [model, formatModelShort(model), kind]}>
+          {({ key, kind, model, totals }) => {
             const color = colorOf(key);
             const used = totals.tokens > 0;
             return (
@@ -947,8 +1038,8 @@ function ModelTable({
                 <td className={TD_CLASS}>{formatShareUnitPrice(totals.pricedAmount, totals.pricedTokens) ?? NONE}</td>
               </tr>
             );
-          })}
-        </tbody>
+          }}
+        </UsageRows>
       </table>
     </div>
   );

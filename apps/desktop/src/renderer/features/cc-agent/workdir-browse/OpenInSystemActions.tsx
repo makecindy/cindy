@@ -5,18 +5,20 @@ import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
 import { Eye, ExternalLink, FolderOpen, Package } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import type { MouseEvent } from 'react';
+import { useState, type MouseEvent } from 'react';
 
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface OpenInSystemActionsProps {
-  absPath: string;
+  absPath: string | (() => Promise<string | null>);
   fileName?: string;
   className?: string;
   systemPreview?: boolean;
+  canOpen?: boolean;
   primaryOnly?: boolean;
   onOpened?: () => void;
+  onFetchingChange?: (fetching: boolean) => void;
 }
 
 export function canOpenSystemPreview() {
@@ -46,21 +48,39 @@ export function OpenInSystemActions({
   fileName,
   className,
   systemPreview = true,
+  canOpen = true,
   primaryOnly = false,
   onOpened,
+  onFetchingChange,
 }: OpenInSystemActionsProps) {
   const { t } = useTranslation();
-  const isCindyPackage = isCindyPackageFilePath(fileName ?? absPath);
+  const isCindyPackage = isCindyPackageFilePath(fileName ?? (typeof absPath === 'string' ? absPath : ''));
+  const [fetching, setFetching] = useState(false);
 
-  const onOpenFile = async (event: MouseEvent<HTMLButtonElement>) => {
+  const withLocalPath = async (
+    event: MouseEvent<HTMLButtonElement>,
+    action: (path: string, button: HTMLButtonElement) => Promise<void>,
+  ) => {
     const button = event.currentTarget;
+    if (typeof absPath === 'string') return action(absPath, button);
+    setFetching(true);
+    onFetchingChange?.(true);
+    const path = await absPath().catch(() => null);
+    setFetching(false);
+    onFetchingChange?.(false);
+    if (!button.isConnected) return;
+    if (path) await action(path, button);
+    else toast.error(t('ccAgent.common.openFailed'));
+  };
+
+  const openFile = async (path: string, button: HTMLButtonElement) => {
     if (isCindyPackage) {
       if (button.isConnected) onOpened?.();
-      await openCindyPackageFile(absPath, undefined, { t });
+      await openCindyPackageFile(path, undefined, { t });
       return;
     }
     try {
-      const r = await window.electronAPI.openPath(absPath);
+      const r = await window.electronAPI.openPath(path);
       if (shouldShowOpenPathError(r)) toast.error(r.error || t('ccAgent.common.openFailed'));
       if (r.success && button.isConnected) onOpened?.();
     } catch (err) {
@@ -74,18 +94,22 @@ export function OpenInSystemActions({
 
   return (
     <div className={cn('flex flex-wrap items-center justify-center gap-2', className)}>
-      {!primaryOnly && !isCindyPackage && systemPreview && canOpenSystemPreview() && (
+      {!primaryOnly && !isCindyPackage && systemPreview && typeof absPath === 'string' && canOpenSystemPreview() && (
         <Button variant="secondary" size="md" compact type="button"
           onClick={() => void openSystemPreview(absPath, t('ccAgent.common.openFailed'))}>
           <Eye size={14} />{t('ccAgent.workdirBrowse.systemPreview')}
         </Button>
       )}
-      <Button variant="cta" size="md" compact type="button" onClick={onOpenFile}>
-        {isCindyPackage ? <Package size={14} /> : <ExternalLink size={14} />}
-        {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem')}
-      </Button>
+      {canOpen && (
+        <Button variant="cta" size="md" compact type="button" disabled={fetching}
+          onClick={(event) => void withLocalPath(event, openFile)}>
+          {isCindyPackage ? <Package size={14} /> : <ExternalLink size={14} />}
+          {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem')}
+        </Button>
+      )}
       {!primaryOnly && (
-        <Button variant="secondary" size="md" compact type="button" onClick={() => void revealFileInFolder({ filePath: absPath }, t)}>
+        <Button variant="secondary" size="md" compact type="button" disabled={fetching}
+          onClick={(event) => void withLocalPath(event, (path) => revealFileInFolder({ filePath: path }, t))}>
           <FolderOpen size={14} />
           {t('ccAgent.workdirBrowse.unrenderable.revealFolder')}
         </Button>

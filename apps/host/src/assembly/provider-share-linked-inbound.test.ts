@@ -12,7 +12,11 @@ import {
   createProviderShareLinkedInbound, type LinkedInboundNode, type LinkedInboundSources,
 } from '../agent/wave4/providerShareLinkedInboundCore.js';
 import { createHostProviderShareLinkedExecutor } from './provider-share-linked-executor.js';
-import { createHostProviderShareLinkedInbound } from './provider-share-linked-inbound.js';
+import {
+  composeHostProviderShareLinkedInbound, createHostProviderShareLinkedInbound,
+} from './provider-share-linked-inbound.js';
+import { createHostProviderShareLinkedHost } from './provider-share-linked-host.js';
+import os from 'node:os';
 
 const input = { shareId: 'share-1', memberId: 'member-1', guestDeviceId: 'guest-1', executorDeviceId: 'worker-1' };
 const base = 'https://relay.example';
@@ -552,4 +556,211 @@ test('owner binding is reference counted, conflicting owners fail closed and pro
   assert.equal(proofGuard.current(), true);
   assert.equal(exec.state.captures, writes);
   d();
+});
+
+test('composed encrypted share admission approves authorized guests and rejects unauthorized, revoked, switched-owner, held, unreadable, and non-share requests', async () => {
+  const { owner, host } = world();
+  const state = {
+    scope: 'owner-a:1' as string | null,
+    device: host.deviceId as string | null,
+    official: base as string | null,
+    revision: 1,
+    held: false,
+    authority: 1,
+    linkedVerdict: null as boolean | null,
+    linkedThrows: false,
+    nativeRoutes: new Set<string>(['native-share']),
+    routeViewThrows: false,
+    ready: true,
+    authorizedPeers: new Set<string>([
+      providerShareGuestPeer('native-share', 'member-1', 'guest-1'),
+      providerShareGuestPeer('linked-share', 'member-1', 'guest-1'),
+    ]),
+    refreshCalls: 0,
+    onRefresh: async () => undefined as void,
+    supportsLinked: true,
+    delegatedMember: false,
+  };
+  const eager = () => { throw new Error('eager'); };
+  assert.doesNotThrow(() => composeHostProviderShareLinkedInbound({
+    scope: eager, device: eager, official: eager, policyRevision: eager, held: eager,
+    node: eager, linked: eager, routeView: eager, guests: eager,
+    authority: { capture: eager }, reserve: eager,
+  }));
+
+  const composed = composeHostProviderShareLinkedInbound({
+    scope: () => state.scope,
+    device: () => state.device,
+    official: () => state.official,
+    policyRevision: () => state.revision,
+    held: () => state.held,
+    node: () => ({
+      ...owner.node,
+      currentMember: () => {
+        const api = owner.node.currentMember();
+        if (!api || !state.delegatedMember) return api;
+        return Object.assign(Object.create(Object.getPrototypeOf(api)), api, { delegation: { id: 'delegated-client' } });
+      },
+      supportsLinkedProviderShares: (url, root) => state.supportsLinked && url === base && root === owner.node.currentMember()!.rootPublicKey,
+    }),
+    linked: () => {
+      if (state.linkedThrows) throw new Error('LINKED_VAULT_UNREADABLE');
+      return {
+        admission: () => state.linkedVerdict,
+        executorSource: () => null,
+      };
+    },
+    routeView: () => {
+      if (state.routeViewThrows) throw new Error('SHARING_VAULT_UNREADABLE');
+      return { route: shareId => (state.nativeRoutes.has(shareId) ? true : null) };
+    },
+    guests: () => ({
+      async refresh() {
+        state.refreshCalls++;
+        await state.onRefresh();
+      },
+      ready: () => state.ready,
+      authorize: controller => (state.authorizedPeers.has(controller) ? { shareId: 'ok' } : null),
+    }),
+    authority: {
+      capture() {
+        const epoch = state.authority;
+        return { check() { if (state.held || state.authority !== epoch) throw new Error('AUTHORITY_LOST'); } };
+      },
+    },
+    reserve: () => ({ settle() {} }),
+  });
+
+  const nativeReq = request({ resourceId: 'native-share' });
+  const linkedReq = request({ resourceId: 'linked-share' });
+
+  assert.equal(await composed.authorize(nativeReq), true);
+  assert.equal(state.refreshCalls, 1);
+
+  state.linkedVerdict = true;
+  assert.equal(await composed.authorize(linkedReq), true);
+  assert.equal(state.refreshCalls, 2);
+
+  state.linkedVerdict = false;
+  assert.equal(await composed.authorize(linkedReq), false);
+  state.linkedVerdict = null;
+
+  assert.equal(await composed.authorize(request({ resourceId: 'unknown-share' })), false);
+  assert.equal(await composed.authorize(request({ resourceId: 'native-share', guestDeviceId: 'stranger-guest' })), false);
+  assert.equal(await composed.authorize(request({ resourceId: 'native-share', hostDeviceId: 'other-host' })), false);
+  assert.equal(await composed.authorize(request({ resourceId: 'native-share', networkId: 'account:other' })), false);
+
+  state.authorizedPeers.delete(providerShareGuestPeer('native-share', 'member-1', 'guest-1'));
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.authorizedPeers.add(providerShareGuestPeer('native-share', 'member-1', 'guest-1'));
+
+  state.ready = false;
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.ready = true;
+
+  assert.equal(await composed.authorize(request({ kind: 'shared-task' } as unknown as Partial<DelegationRequest>)), false);
+  assert.equal(await composed.authorize(request({ kind: 'other' } as unknown as Partial<DelegationRequest>)), false);
+
+  state.held = true;
+  assert.equal(await composed.authorize(nativeReq), false);
+  assert.equal(composed.supportsLinked(base, owner.node.currentMember()!.rootPublicKey), false);
+  state.held = false;
+  assert.equal(composed.supportsLinked(base, owner.node.currentMember()!.rootPublicKey), true);
+
+  state.onRefresh = async () => { state.held = true; };
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.held = false;
+  state.onRefresh = async () => { state.scope = 'owner-b:2'; };
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.scope = 'owner-a:1';
+  state.onRefresh = async () => { state.authority++; };
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.onRefresh = async () => { throw new Error('ROSTER_UNREADABLE'); };
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.onRefresh = async () => undefined;
+
+  state.routeViewThrows = true;
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.routeViewThrows = false;
+
+  state.linkedThrows = true;
+  assert.equal(await composed.authorize(linkedReq), false);
+  state.linkedThrows = false;
+
+  state.delegatedMember = true;
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.delegatedMember = false;
+
+  state.onRefresh = async () => { state.nativeRoutes.delete('native-share'); };
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.nativeRoutes.add('native-share');
+  state.onRefresh = async () => { state.routeViewThrows = true; };
+  assert.equal(await composed.authorize(nativeReq), false);
+  state.routeViewThrows = false;
+  state.onRefresh = async () => undefined;
+
+  assert.equal(await composed.authorize(nativeReq), true);
+});
+
+test('missing relay linked-provider-shares-v1 capability reports relay-unsupported and leaves normal Device Link guest access intact', async () => {
+  const { owner, host } = world();
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-linked-cap-fallback-'));
+  let capabilityAvailable = false;
+  const guestPeer = providerShareGuestPeer(input.shareId, input.memberId, input.guestDeviceId);
+  const authorizedGuests = new Set<string>([guestPeer]);
+  const api = owner.node.currentMember()!;
+  try {
+    const composed = composeHostProviderShareLinkedInbound({
+      scope: () => 'owner-a:1',
+      device: () => host.deviceId,
+      official: () => base,
+      policyRevision: () => 1,
+      held: () => false,
+      node: () => ({
+        ...owner.node,
+        supportsLinkedProviderShares: (url, root) => capabilityAvailable && url === base && root === api.rootPublicKey,
+      }),
+      linked: () => null,
+      routeView: () => ({ route: () => null }),
+      guests: () => ({
+        async refresh() {},
+        authorize: controller => (authorizedGuests.has(controller) ? { shareId: input.shareId } : null),
+      }),
+      authority: { capture: () => ({ check() {} }) },
+      reserve: () => ({ settle() {} }),
+    });
+    const linkedHost = createHostProviderShareLinkedHost({
+      profile,
+      owner: () => 'owner-a',
+      scope: () => 'owner-a:1',
+      codec: () => ({
+        encrypt: plain => plain,
+        decrypt: cipher => cipher,
+      }),
+      network: {
+        device: () => host.deviceId,
+        realm: () => 'global',
+        official: () => base,
+        member: () => api,
+        supportsLinked: (url, root) => composed.supportsLinked(url, root),
+        fetch: async () => { throw new Error('unexpected network'); },
+        identityCard: async () => { throw new Error('unexpected identityCard'); },
+      },
+      authority: { capture: () => ({ check() {} }) },
+      executors: { invalidate() {} },
+    });
+    assert.equal(composed.supportsLinked(base, api.rootPublicKey), false);
+    const guestIdentity = generateIdentity(input.guestDeviceId);
+    const linkReply = await linkedHost.link(guestPeer, {
+      version: 1,
+      signingKey: guestIdentity.signingKey,
+      transportKey: guestIdentity.transportKey,
+    });
+    assert.deepEqual(linkReply, { unavailable: 'relay-unsupported' });
+    assert.equal(authorizedGuests.has(guestPeer), true);
+    capabilityAvailable = true;
+    assert.equal(composed.supportsLinked(base, api.rootPublicKey), true);
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
 });

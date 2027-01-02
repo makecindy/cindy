@@ -99,15 +99,32 @@ describe('resolvePreferredSourceRef against real git', () => {
     await commit(repoDir, 'd.txt', 'local only');
     git(repoDir, 'switch', '-q', 'main');
 
-    expect(await resolvePreferredSourceRef(repoDir, 'team/feature'))
-      .toEqual({ sourceBranch: 'team/feature', fetched: true, reason: 'local-ahead-of-remote' });
+    expect(await resolvePreferredSourceRef(repoDir, 'team/feature')).toMatchObject({
+      sourceBranch: 'team/feature',
+      fetched: true,
+      reason: 'local-ahead-of-remote',
+      staleBase: {
+        code: 'local-ahead',
+        legacyReason: 'local-ahead-of-remote',
+        remote: 'origin',
+        remoteBranch: 'team/feature',
+      },
+    });
   });
 
   it('remote unreachable → falls back to the local copy and reports it was not refreshed', async () => {
     git(repoDir, 'remote', 'set-url', 'origin', path.join(root, 'missing.git'));
     try {
-      expect(await resolvePreferredSourceRef(repoDir, 'team/feature'))
-        .toEqual({ sourceBranch: 'team/feature', fetched: false, reason: 'fetch-failed' });
+      expect(await resolvePreferredSourceRef(repoDir, 'team/feature')).toMatchObject({
+        sourceBranch: 'team/feature',
+        fetched: false,
+        reason: 'fetch-failed',
+        staleBase: {
+          legacyReason: 'fetch-failed',
+          remote: 'origin',
+          remoteBranch: 'team/feature',
+        },
+      });
     } finally {
       git(repoDir, 'remote', 'set-url', 'origin', remoteDir);
     }
@@ -115,8 +132,17 @@ describe('resolvePreferredSourceRef against real git', () => {
 
   it('branch deleted on the remote → local branch kept and flagged; remote form falls back', async () => {
     git(peerDir, 'push', '-q', 'origin', '--delete', 'team/feature');
-    expect(await resolvePreferredSourceRef(repoDir, 'team/feature'))
-      .toEqual({ sourceBranch: 'team/feature', fetched: false, reason: 'not-on-remote' });
+    expect(await resolvePreferredSourceRef(repoDir, 'team/feature')).toMatchObject({
+      sourceBranch: 'team/feature',
+      fetched: false,
+      reason: 'not-on-remote',
+      staleBase: {
+        code: 'not-on-remote',
+        legacyReason: 'not-on-remote',
+        remote: 'origin',
+        remoteBranch: 'team/feature',
+      },
+    });
     expect(await resolvePreferredSourceRef(repoDir, 'origin/team/feature')).toBeNull();
   });
 

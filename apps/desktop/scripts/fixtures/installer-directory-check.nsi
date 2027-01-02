@@ -9,12 +9,15 @@ OutFile "${TEST_ROOT}\directory-check.exe"
 !include "installer-directory.nsh"
 
 !define APP_FILENAME CindyInstallerProbe
+!define APP_EXECUTABLE_FILENAME "${APP_FILENAME}.exe"
+!define UNINSTALL_FILENAME "Uninstall ${APP_FILENAME}.exe"
 Var installMode
 Var hasPerUserInstallation
 Var hasPerMachineInstallation
 Var testCase
 Var testAdmin
 Var testInner
+Var testUpdated
 Var testElevationResult
 Var testChildExit
 Var testElevationCalls
@@ -43,7 +46,7 @@ Var testLock
 !macroend
 !define isUpdated `"" HarnessIsUpdated ""`
 !macro _HarnessIsUpdated _a _b _t _f
-  !insertmacro _= 0 1 `${_t}` `${_f}`
+  !insertmacro _= $testUpdated 1 `${_t}` `${_f}`
 !macroend
 !macro customCheckAppRunning
   IntOp $testPrepareCalls $testPrepareCalls + 1
@@ -62,6 +65,8 @@ Section
   ReadINIStr $testChildExit "${TEST_ROOT}\case.ini" input childExit
   StrCpy $testElevationCalls 0
   StrCpy $testPrepareCalls 0
+  StrCpy $testInner 0
+  StrCpy $testUpdated 0
   StrCpy $installMode CurrentUser
 
   ${If} $testCase == "locked"
@@ -69,7 +74,15 @@ Section
     StrCpy $testLock $0
   ${EndIf}
 
-  ${If} $testCase == "resume-user"
+  ${If} $testCase == "normalize"
+    ReadINIStr $cindyDirectoryInput "${TEST_ROOT}\case.ini" input directory
+    Call CindyNormalizeDirectory
+  ${ElseIf} $testCase == "before-install"
+    Call CindyDirectoryBeforeInstall
+  ${ElseIf} $testCase == "before-install-updated"
+    StrCpy $testUpdated 1
+    Call CindyDirectoryBeforeInstall
+  ${ElseIf} $testCase == "resume-user"
   ${OrIf} $testCase == "resume-other"
   ${OrIf} $testCase == "resume-all"
     StrCpy $testInner 1

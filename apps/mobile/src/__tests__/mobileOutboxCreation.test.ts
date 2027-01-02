@@ -19,7 +19,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { OutboxCreationError } from '@/device-link/remoteStatus';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
+import { parseHostModelGroupResult } from '@/session/hostModelGroups';
 import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -71,7 +73,7 @@ function makeRecord(
   };
 }
 
-function makeMockHarness(initial: DurableOutboxRecord) {
+function makeMockHarness(initial: DurableOutboxRecord, isCurrent = () => true) {
   let stored: DurableOutboxRecord = initial;
   const sessionStore = {
     getSessions: vi.fn<() => RemoteSession[]>(() => []),
@@ -187,7 +189,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
 
   const handlers = createMobileOutboxCreationHandlers({
     ownerAccountKey: 'official:user-1',
-    isCurrent: () => true,
+    isCurrent,
     canRun: () => true,
     hidden: () => false,
     getRecords: () => [stored],
@@ -263,6 +265,38 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(atomic).toHaveBeenCalledTimes(shouldTry ? 1 : 0);
     if (!shouldTry) expect(harness.updateRecord).not.toHaveBeenCalled();
   });
+
+  it.each(['account switch', 'cancellation'] as const)(
+    'does not restore an accepted task after %s during worktree cleanup',
+    async (change) => {
+      const record = makeRecord({
+        worktree: {
+          workingDir: '/repo/app', recoveryKey: 'recovery-key-1234567890', worktreeAccountId: 'official:user-1',
+        },
+      });
+      let current = true;
+      const harness = makeMockHarness(record, () => current);
+      Object.assign(harness.host, {
+        createSessionAndEnqueue: async () => ({
+          status: 'accepted', sessionId: 'sess-1',
+          session: { id: 'sess-1', status: 'active', workingDir: '/repo/app' },
+        }),
+      });
+      harness.forgetPrecreatedWorktree.mockImplementationOnce(async () => {
+        if (change === 'account switch') current = false;
+        else harness.stored = { ...harness.stored, cancelRequested: true };
+        return undefined;
+      });
+
+      const result = await harness.handlers.createSessionAndEnqueue(record,
+        { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+
+      expect(harness.forgetPrecreatedWorktree).toHaveBeenCalledOnce();
+      expect(harness.sessionStore.upsertDeviceSession).not.toHaveBeenCalled();
+      expect(harness.sessionStore.applySessionPatch).not.toHaveBeenCalled();
+      expect(result.kind).toBe('paused');
+    },
+  );
 
   describe('accepted task times', () => {
     const optimisticAt = '2026-01-01T00:00:00.000Z';
@@ -531,6 +565,30 @@ describe('createMobileOutboxCreationHandlers', () => {
       harness.handlers.createMissingSession(harness.stored, harness.updateRecord),
     ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'auth');
     expect(harness.host.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['openai', 'openai'], ['other', 'openai'], [undefined, 'openai'],
+    ['openai', null], ['other', null],
+  ] as const)('checks blocked fallback providers before creation (%s, draft %s)', async (provider, providerId) => {
+    const harness = makeMockHarness(makeRecord({
+      draft: makeDraft({ providerId }),
+      modelRoute: { routeId: 'route-1', isSourceRoute: true, keptModelName: 'gpt-5', resolved: false },
+    }));
+    harness.resolveModelGroup.mockResolvedValueOnce(parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Daily',
+      ...(provider ? { blockedFallbackProviderIds: [provider] } : {}),
+      trace: [{ state: 'skipped', why: 'limited', providerId: 'openai', model: 'gpt-5' }],
+    }));
+    const creation = harness.handlers.createMissingSession(harness.stored, harness.updateRecord);
+    if (provider === 'openai') {
+      await expect(creation).rejects.toMatchObject({ failureKind: 'model' });
+      expect(harness.host.createSession).not.toHaveBeenCalled();
+      expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
+    } else {
+      await expect(creation).resolves.toBe(true);
+      expect(harness.host.createSession).toHaveBeenCalledOnce();
+    }
   });
 
   it.each([
@@ -825,5 +883,259 @@ describe('createMobileOutboxCreationHandlers', () => {
       recoveryKey: 'retired-deleted-key-1234',
       createdAt: 7_777,
     });
+  });
+
+  it('tracks atomicEnqueueStarted across ambiguous failures and clears it on confirmed pre-enqueue exits unless already set', async () => {
+    const firstMessage = { clientId: 'client-1', text: 'hello' } as QueuedRemoteMessage;
+
+    const ambiguous = makeMockHarness(makeRecord());
+    const atomicAmbiguous = vi.fn(async () => {
+      throw new DeviceLinkError('INVOKE_TIMEOUT', 'response lost');
+    });
+    ambiguous.maker.mockImplementation(() => ({ ...ambiguous.host, createSessionAndEnqueue: atomicAmbiguous }) as unknown as MobileMakerTransport);
+    trackLateVoiceRefinement(ambiguous.stored.item, { submittedText: 'hello', refinedText: Promise.resolve('Hello.') });
+    await Promise.resolve();
+    await expect(
+      ambiguous.handlers.createSessionAndEnqueue(ambiguous.stored, firstMessage, ambiguous.updateRecord, 1_000),
+    ).rejects.toThrow('response lost');
+    expect(ambiguous.stored.creation?.hostCreateStarted).toBe(true);
+    expect(ambiguous.stored.creation?.atomicEnqueueStarted).toBe(true);
+    expect(lateVoiceRefinementPatch(ambiguous.stored)).toBeUndefined();
+
+    const unsupported = makeMockHarness(makeRecord());
+    unsupported.maker.mockImplementation(() => ({
+      ...unsupported.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new Error('UNSUPPORTED_CAPABILITY');
+      }),
+    }) as unknown as MobileMakerTransport);
+    expect(
+      await unsupported.handlers.createSessionAndEnqueue(unsupported.stored, firstMessage, unsupported.updateRecord, 1_000),
+    ).toEqual({ kind: 'unsupported' });
+    expect(unsupported.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+
+    const authRejected = makeMockHarness(makeRecord());
+    authRejected.maker.mockImplementation(() => ({
+      ...authRejected.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new Error('[AUTH_REQUIRED] login needed');
+      }),
+    }) as unknown as MobileMakerTransport);
+    await expect(
+      authRejected.handlers.createSessionAndEnqueue(authRejected.stored, firstMessage, authRejected.updateRecord, 1_000),
+    ).rejects.toThrow(OutboxCreationError);
+    expect(authRejected.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+
+    const worktreeRejected = makeMockHarness(makeRecord());
+    worktreeRejected.maker.mockImplementation(() => ({
+      ...worktreeRejected.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new Error('[WORKTREE_UNAVAILABLE] no worktree');
+      }),
+    }) as unknown as MobileMakerTransport);
+    await expect(
+      worktreeRejected.handlers.createSessionAndEnqueue(worktreeRejected.stored, firstMessage, worktreeRejected.updateRecord, 1_000),
+    ).rejects.toThrow(OutboxCreationError);
+    expect(worktreeRejected.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+
+    const preSendBackpressure = makeMockHarness(makeRecord());
+    preSendBackpressure.maker.mockImplementation(() => ({
+      ...preSendBackpressure.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+      }),
+    }) as unknown as MobileMakerTransport);
+    trackLateVoiceRefinement(preSendBackpressure.stored.item, { submittedText: 'hello', refinedText: Promise.resolve('Hello.') });
+    await Promise.resolve();
+    await expect(
+      preSendBackpressure.handlers.createSessionAndEnqueue(preSendBackpressure.stored, firstMessage, preSendBackpressure.updateRecord, 1_000),
+    ).rejects.toThrow('queue busy');
+    expect(preSendBackpressure.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+    expect(lateVoiceRefinementPatch(preSendBackpressure.stored)?.item?.text).toBe('Hello.');
+
+    const inFlightBackpressure = makeMockHarness(makeRecord());
+    inFlightBackpressure.maker.mockImplementation(() => ({
+      ...inFlightBackpressure.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw Object.assign(new DeviceLinkError('BACKPRESSURE', 'queue busy'), { inFlight: true });
+      }),
+    }) as unknown as MobileMakerTransport);
+    trackLateVoiceRefinement(inFlightBackpressure.stored.item, { submittedText: 'hello', refinedText: Promise.resolve('Hello.') });
+    await Promise.resolve();
+    await expect(
+      inFlightBackpressure.handlers.createSessionAndEnqueue(inFlightBackpressure.stored, firstMessage, inFlightBackpressure.updateRecord, 1_000),
+    ).rejects.toThrow('queue busy');
+    expect(inFlightBackpressure.stored.creation?.atomicEnqueueStarted).toBe(true);
+    expect(lateVoiceRefinementPatch(inFlightBackpressure.stored)).toBeUndefined();
+
+    const sticky = makeMockHarness(makeRecord({ hostCreateStarted: true, atomicEnqueueStarted: true }));
+    sticky.maker.mockImplementation(() => ({
+      ...sticky.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel not allowed');
+      }),
+    }) as unknown as MobileMakerTransport);
+    expect(
+      await sticky.handlers.createSessionAndEnqueue(sticky.stored, firstMessage, sticky.updateRecord, 1_000),
+    ).toEqual({ kind: 'unsupported' });
+    expect(sticky.stored.creation?.atomicEnqueueStarted).toBe(true);
+  });
+
+  it('derives orcaEnable from legacy collabDraft on afterHostSessionReady and createSessionAndEnqueue while skipping applied or invalid drafts', async () => {
+    const collabDraft = {
+      role: 'reviewer',
+      agent: 'codex' as const,
+      model: { id: 'gpt-5.4', providerId: 'openai', effort: 'medium', fast: false },
+      permissionMode: 'auto' as const,
+      initialTask: 'Review changes',
+    };
+    const legacyPostHost = makeRecord({ hostCreated: true, collabDraft, orcaEnable: undefined });
+    const postHarness = makeMockHarness(legacyPostHost);
+    await postHarness.handlers.afterHostSessionReady(postHarness.stored, postHarness.updateRecord);
+    expect(postHarness.enableOrca).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      expect.objectContaining({
+        workerAgent: 'codex',
+        role: 'reviewer',
+        providerId: 'openai',
+        delegateTask: expect.stringContaining('hello'),
+      }),
+    );
+    expect(postHarness.stored.creation?.collabApplied).toBe(true);
+
+    const legacyAtomic = makeRecord({ needsHostCreation: true, collabDraft, orcaEnable: undefined });
+    const atomicHarness = makeMockHarness(legacyAtomic);
+    const createSessionAndEnqueue = vi.fn(async () => ({
+      status: 'accepted',
+      session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null },
+    }));
+    Object.assign(atomicHarness.host, { createSessionAndEnqueue });
+    const atomicOutcome = await atomicHarness.handlers.createSessionAndEnqueue(
+      atomicHarness.stored,
+      { clientId: legacyAtomic.item.clientId, text: 'hello' } as QueuedRemoteMessage,
+      atomicHarness.updateRecord,
+    );
+    expect(atomicOutcome).toMatchObject({ kind: 'accepted', orcaApplied: false });
+    expect(createSessionAndEnqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orcaEnable: expect.objectContaining({
+          workerAgent: 'codex',
+          role: 'reviewer',
+          delegateTask: expect.stringContaining('hello'),
+        }),
+      }),
+    );
+
+    const leadAtomicHarness = makeMockHarness(makeRecord({ needsHostCreation: true, collabDraft, orcaEnable: undefined }));
+    Object.assign(leadAtomicHarness.host, {
+      createSessionAndEnqueue: vi.fn(async () => ({
+        status: 'accepted',
+        session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null, orcaRole: 'lead' },
+      })),
+    });
+    const leadOutcome = await leadAtomicHarness.handlers.createSessionAndEnqueue(
+      leadAtomicHarness.stored,
+      { clientId: leadAtomicHarness.stored.item.clientId, text: 'hello' } as QueuedRemoteMessage,
+      leadAtomicHarness.updateRecord,
+    );
+    expect(leadOutcome).toMatchObject({ kind: 'accepted', orcaApplied: true });
+
+    const invalidCollab = {
+      ...collabDraft,
+      executionDeviceId: 'dev-2',
+      remoteDirMode: 'path' as const,
+      remoteDir: 'relative/path',
+    };
+    const invalidHarness = makeMockHarness(makeRecord({ hostCreated: true, collabDraft: invalidCollab, orcaEnable: undefined }));
+    await invalidHarness.handlers.afterHostSessionReady(invalidHarness.stored, invalidHarness.updateRecord);
+    expect(invalidHarness.enableOrca).not.toHaveBeenCalled();
+
+    const malformedHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, initialTask: 123 as unknown as string },
+      orcaEnable: undefined,
+    }));
+    await malformedHarness.handlers.afterHostSessionReady(malformedHarness.stored, malformedHarness.updateRecord);
+    expect(malformedHarness.enableOrca).not.toHaveBeenCalled();
+
+    const missingPermissionHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, permissionMode: undefined as unknown as 'auto' },
+      orcaEnable: undefined,
+    }));
+    await missingPermissionHarness.handlers.afterHostSessionReady(
+      missingPermissionHarness.stored,
+      missingPermissionHarness.updateRecord,
+    );
+    expect(missingPermissionHarness.enableOrca).not.toHaveBeenCalled();
+
+    const badFollowDefaultHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, followPermissionDefault: 'yes' as unknown as boolean },
+      orcaEnable: undefined,
+    }));
+    await badFollowDefaultHarness.handlers.afterHostSessionReady(
+      badFollowDefaultHarness.stored,
+      badFollowDefaultHarness.updateRecord,
+    );
+    expect(badFollowDefaultHarness.enableOrca).not.toHaveBeenCalled();
+
+    const blankExecutionDeviceHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, executionDeviceId: '   ' },
+      orcaEnable: undefined,
+    }));
+    await blankExecutionDeviceHarness.handlers.afterHostSessionReady(
+      blankExecutionDeviceHarness.stored,
+      blankExecutionDeviceHarness.updateRecord,
+    );
+    expect(blankExecutionDeviceHarness.enableOrca).not.toHaveBeenCalled();
+
+    const badAgentDeviceHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, agentDeviceId: 123 as unknown as string },
+      orcaEnable: undefined,
+    }));
+    await badAgentDeviceHarness.handlers.afterHostSessionReady(
+      badAgentDeviceHarness.stored,
+      badAgentDeviceHarness.updateRecord,
+    );
+    expect(badAgentDeviceHarness.enableOrca).not.toHaveBeenCalled();
+
+    const blankRoleHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, role: '   ' },
+      orcaEnable: undefined,
+    }));
+    await blankRoleHarness.handlers.afterHostSessionReady(
+      blankRoleHarness.stored,
+      blankRoleHarness.updateRecord,
+    );
+    expect(blankRoleHarness.enableOrca).not.toHaveBeenCalled();
+
+    const malformedLeadInputHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      draft: makeDraft({ firstMessage: 42 as unknown as string }),
+      collabDraft,
+      orcaEnable: { workerAgent: 'codex', role: 'reviewer', label: 'reviewer' },
+    }));
+    await malformedLeadInputHarness.handlers.afterHostSessionReady(
+      malformedLeadInputHarness.stored,
+      malformedLeadInputHarness.updateRecord,
+    );
+    expect(malformedLeadInputHarness.enableOrca).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      expect.objectContaining({
+        workerAgent: 'codex',
+        role: 'reviewer',
+        delegateTask: 'Review changes',
+      }),
+    );
+
+    const appliedHarness = makeMockHarness(makeRecord({ hostCreated: true, collabDraft, collabApplied: true }));
+    await appliedHarness.handlers.afterHostSessionReady(appliedHarness.stored, appliedHarness.updateRecord);
+    expect(appliedHarness.enableOrca).not.toHaveBeenCalled();
   });
 });

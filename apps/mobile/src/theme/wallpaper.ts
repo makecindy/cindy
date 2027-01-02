@@ -273,6 +273,13 @@ export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearanc
   return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), READING_ARTWORK_VISIBILITY, 0);
 }
 
+export function wallpaperStatusBarFill(surface: string, mode: ThemeMode, visibility: number) {
+  const maxVisibilityForIconContrast = mode === 'dark' ? 35 : 50;
+  return visibility > maxVisibilityForIconContrast
+    ? textSurfaceFill(surface, visibility, maxVisibilityForIconContrast, 0)
+    : null;
+}
+
 export function wallpaperReadingSurface(selected: WallpaperId, surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
   return !isWallpaperActive(selected, appearance)
     ? undefined : { backgroundColor: wallpaperReadingFill(surface, mode, appearance) };

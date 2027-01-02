@@ -18,9 +18,21 @@ export const delegatedHostAuth = {
   },
 };
 
+function withoutHostAuthEnvelope(state: HostAuthState | null) {
+  if (!state) return null;
+  const copy: Record<string, unknown> = { ...state };
+  if (typeof copy.ok === 'boolean') delete copy.ok;
+  if (copy.type === 'auth_changed') {
+    delete copy.type;
+    if (typeof copy.seq === 'number') delete copy.seq;
+  }
+  return copy;
+}
+
 export function isRepeatedSignedOutAttachment(auth: AuthState, previousInstance?: string, instance?: string) {
   return !!instance && previousInstance === instance && auth.mode === 'signed-out' && auth.dataOwnerId === null &&
-    !auth.ownerBoundaryPending && !isAppSessionBoundaryPending() && isDeepStrictEqual(auth, delegatedHostAuth.state);
+    !auth.ownerBoundaryPending && !isAppSessionBoundaryPending() &&
+    isDeepStrictEqual(withoutHostAuthEnvelope(auth as HostAuthState), withoutHostAuthEnvelope(delegatedHostAuth.state));
 }
 
 export function shouldResetMigrationAttachment(input: {

@@ -21,6 +21,7 @@ type Sent = Parameters<PeerInboxHost['send']>[0];
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(directories.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })));
 });
 
@@ -30,6 +31,7 @@ async function harness(options: {
   local?: unknown;
   usable?: string[];
   request?: AccountPreferenceRequest;
+  preferenceRows?: () => unknown;
 } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'peer-inbox-holder-'));
   directories.push(dir);
@@ -55,6 +57,7 @@ async function harness(options: {
     if (route.startsWith('/inbox/messages?box=in')) return { messages: [message], people: { [LIN]: { id: LIN, name: 'Lin' } }, nextBefore: null };
     if (route.startsWith('/inbox/messages?box=out')) return { messages: [], people: {} };
     if (route === '/inbox/contacts') return [];
+    if (route.startsWith('/preferences?') && options.preferenceRows) return options.preferenceRows();
     if (route.endsWith('/claim')) return { epoch: 1 };
     if (route.endsWith('/state') || route.endsWith('/release') || route === '/inbox/messages') {
       settled.push({ path: route, body: init.body });
@@ -181,6 +184,43 @@ describe('Cindy message inbox holder', () => {
     h.holder.dispose();
     expect(h.preferenceListener()).toBeNull();
     expect(h.outcome()).toBeNull();
+  });
+
+  it('retries a damaged preference by itself, backs off, and fills the inbox once it recovers', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    let rows: unknown = { unexpected: true };
+    const h = await harness({ preferenceRows: () => rows });
+    const inbox = h.holder.inbox();
+    const loads = () => h.paths.filter(route => route.startsWith('/preferences?')).length;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loads()).toBe(1);
+    expect(inbox.snapshot()).toMatchObject({ available: true, settings: null, messages: [] });
+    expect(h.warnings).toEqual(['Cindy message sync failed (INVALID_RESPONSE)']);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(loads()).toBe(2);
+    expect(h.sent).toEqual([]);
+
+    rows = [{ key: PEER_INBOX_PREFERENCE_KEY, value: { hourlyCap: 7 }, revision: 2 }];
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(loads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(loads()).toBe(3);
+    expect(inbox.snapshot()).toMatchObject({ settings: { enabled: true }, preferences: { hourlyCap: 7 }, messages: [{ id: MESSAGE }] });
+    h.holder.dispose();
+  });
+
+  it('keeps what the inbox already shows when a later preference load is damaged', async () => {
+    let rows: unknown = [{ key: PEER_INBOX_PREFERENCE_KEY, value: { hourlyCap: 7 }, revision: 2 }];
+    const h = await harness({ preferenceRows: () => rows });
+    const inbox = h.holder.inbox();
+    await inbox.sync();
+    rows = [{ key: PEER_INBOX_PREFERENCE_KEY }];
+    await inbox.sync();
+    expect(h.warnings).toEqual(['Cindy message sync failed (INVALID_RESPONSE)']);
+    expect(inbox.snapshot()).toMatchObject({ available: true, preferences: { hourlyCap: 7 }, messages: [{ id: MESSAGE }] });
+    h.holder.dispose();
   });
 
   it('releases the running inbox so the next read starts a fresh one', async () => {

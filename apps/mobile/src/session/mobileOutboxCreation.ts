@@ -18,9 +18,11 @@ import { isScopedPeer } from '@cindy/device-link';
 import { agentAuthGateHint, confirmNewSessionAgentAuth } from './agentAuthGate';
 import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from './agentCapabilitiesCache';
 import type { DurableOutboxRecord } from './durableOutbox';
+import { settleLateVoiceRefinement } from './lateVoiceRefinement';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  isHostModelGroupFallbackBlocked,
   bindHostModelGroupSession,
   buildHostModelGroupRouteNote,
   hostModelGroupUnavailableText,
@@ -28,13 +30,14 @@ import {
   resolveHostModelGroupLocationName,
   type HostModelGroupResult,
 } from './hostModelGroups';
+import { resolveCreationOrcaEnable } from './orcaEnableOptions';
 import { seedOutboxSessionHandoff } from './mobileOutboxSessionAdapter';
 import {
   buildRemoteCreateSessionOptions,
   normalizeCreateSessionResult,
   shouldDeferDialogueRuntimeStart,
 } from './newSession';
-import { createOutboxClientId } from './sessionOutbox';
+import { createOutboxClientId, isSafelyUnsentOutboxEnqueueError } from './sessionOutbox';
 import { revalidateNewSessionDraftAfterAuth } from './newSessionRuntimeReconciliation';
 import {
   buildWorktreeCreateRequest,
@@ -199,8 +202,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
-      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
-        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+      if (resolvedResult && isHostModelGroupFallbackBlocked(
+        resolvedResult, effectiveDraft, effectiveDraft.providerId ? undefined : getCachedDeviceProviders(currentRecord.deviceId)?.providers,
+      )) {
         throw new OutboxCreationError(
           'model',
           hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, locationNameFor(currentRecord.deviceId),
@@ -554,8 +558,8 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
     }
-    const orcaEnable = currentRecord.creation?.orcaEnable;
-    if (orcaEnable && !currentRecord.creation?.collabApplied) {
+    const orcaEnable = resolveCreationOrcaEnable(currentRecord.creation);
+    if (orcaEnable) {
       try {
         await enableOrca(deps.maker(currentRecord), currentRecord.item.sessionId, orcaEnable);
       } catch (error) {
@@ -723,9 +727,10 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             },
           }
         : {}),
-      ...(record.creation.orcaEnable && !record.creation.collabApplied
-        ? { orcaEnable: record.creation.orcaEnable as unknown as Record<string, unknown> }
-        : {}),
+      ...(() => {
+        const orcaEnable = resolveCreationOrcaEnable(record.creation);
+        return orcaEnable ? { orcaEnable: orcaEnable as unknown as Record<string, unknown> } : {};
+      })(),
       firstMessage: {
         ...firstMessage,
         durableDelivery: true,
@@ -747,16 +752,29 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       return { kind: 'unsupported' };
     }
     let currentRecord = record;
-    if (!currentRecord.creation?.hostCreateStarted) {
+    const hadAtomicEnqueueStarted = currentRecord.creation?.atomicEnqueueStarted === true;
+    const clearAtomicEnqueueStarted = async () => {
+      if (hadAtomicEnqueueStarted) return;
       currentRecord = await updateRecord({
-        creation: { ...currentRecord.creation!, hostCreateStarted: true },
+        creation: { ...currentRecord.creation!, atomicEnqueueStarted: undefined },
+      });
+    };
+    if (!currentRecord.creation?.hostCreateStarted || !hadAtomicEnqueueStarted) {
+      currentRecord = await updateRecord({
+        creation: {
+          ...currentRecord.creation!,
+          hostCreateStarted: true,
+          atomicEnqueueStarted: true,
+        },
       });
     }
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) {
+      await clearAtomicEnqueueStarted().catch(() => undefined);
       return { kind: 'paused' };
     }
     const host = deps.maker(currentRecord);
     if (typeof host.createSessionAndEnqueue !== 'function') {
+      await clearAtomicEnqueueStarted().catch(() => undefined);
       return { kind: 'unsupported' };
     }
 
@@ -766,18 +784,27 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     } catch (error) {
       if (isAtomicCreateChannelUnsupportedError(error)) {
         unsupportedAtomicCreateEpochs.set(record.deviceId, epoch);
+        await clearAtomicEnqueueStarted().catch(() => undefined);
         return { kind: 'unsupported' };
       }
       if (isAtomicCreateCapabilityUnsupportedError(error)) {
+        await clearAtomicEnqueueStarted().catch(() => undefined);
         return { kind: 'unsupported' };
       }
       const message = formatRemoteError(error);
       if (message.includes('[AUTH_REQUIRED]') && !effectiveDraft.pluginEngine) {
+        await clearAtomicEnqueueStarted().catch(() => undefined);
         throw new OutboxCreationError('auth', agentAuthGateHint(effectiveDraft.agentKind), error);
       }
       if (message.includes('[WORKTREE_UNAVAILABLE]')) {
+        await clearAtomicEnqueueStarted().catch(() => undefined);
         throw new OutboxCreationError('worktree', message.replace(/^.*\[WORKTREE_UNAVAILABLE\]\s*/, ''), error);
       }
+      if (isSafelyUnsentOutboxEnqueueError(error)) {
+        await clearAtomicEnqueueStarted().catch(() => undefined);
+        throw error;
+      }
+      settleLateVoiceRefinement(currentRecord.item.clientId);
       throw error;
     }
 
@@ -794,6 +821,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (wt?.worktreeAccountId && wt.recoveryKey) {
       await forgetWorktreeLedger(currentRecord, wt);
+    }
+    if (!deps.isCurrent() || !deps.getRecords().includes(currentRecord) || deps.hidden(currentRecord)) {
+      return { kind: 'paused' };
     }
     if (response.orcaError) {
       rememberOrcaFailure(currentRecord.item.sessionId, response.orcaError);
@@ -823,7 +853,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       kind: 'accepted',
       projection: response.projection as InputProjection | undefined,
       modelRouteApplied: response.modelRouteApplied === true,
-      orcaApplied: response.orcaApplied === true || Boolean(response.orcaError),
+      orcaApplied: response.orcaApplied === true
+        || Boolean(response.orcaError)
+        || createdSession?.orcaRole === 'lead',
     };
   };
 

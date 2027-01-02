@@ -20,9 +20,7 @@ export function pendingHarnessRuntimeMutation(
       model: intent.model,
       providerId: intent.providerId ?? null,
       effort: (intent.effort ?? null) as Effort | null,
-      fastMode: intent.targetAgentKind === 'acp'
-        ? false
-        : (intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true),
+      fastMode: intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true,
     },
   };
 }
@@ -39,9 +37,7 @@ export function stagedSelectionProfile(
     model: intent.model,
     providerId: intent.providerId ?? null,
     effort: (intent.effort ?? null) as Effort | null,
-    fastMode: intent.targetAgentKind === 'acp'
-      ? false
-      : (intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true),
+    fastMode: intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true,
   };
 }
 
@@ -53,6 +49,21 @@ export function userStagedSelectionProjection(
   if (!isUserPendingAgentSwitchIntent(intent)) return null;
   const profile = stagedSelectionProfile(intent, currentAgentDeviceId);
   return profile ? { generation, source: 'user', profile } : null;
+}
+
+export const LOCAL_WORKER_ACP_EXIT_REQUIRED =
+  'To switch this plugin-engine Worker, specify a built-in agent and model on this computer.';
+
+export function isLocalWorkerAcpExit(patch: {
+  harness?: EngineKind;
+  model?: string;
+  agentDeviceId?: string | null;
+  modelGroup?: string;
+}, selfDeviceId?: string | null): boolean {
+  return (patch.harness === 'claude-code' || patch.harness === 'codex' || patch.harness === 'pi')
+    && Boolean(patch.model?.trim())
+    && !patch.modelGroup
+    && (patch.agentDeviceId == null || patch.agentDeviceId === selfDeviceId);
 }
 
 export function workerModelGroupRouteAxes<Kind extends EngineKind = EngineKind>(
@@ -186,7 +197,7 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
           effort: patch.effort !== undefined ? patch.effort : (engineChanged ? null : base.effort),
           fastMode: patch.fastMode !== undefined
             ? patch.fastMode
-            : (targetHarness === 'acp' || engineChanged ? false : base.fastMode),
+            : (engineChanged ? false : base.fastMode),
         },
         { effort: patch.effort !== undefined, fast: patch.fastMode !== undefined },
       );
@@ -249,6 +260,10 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
       code === 'UNSUPPORTED_CAPABILITY' ||
       code === 'SSH_HARNESS_SWITCH_UNSUPPORTED' ||
       code === 'CREDENTIAL_SWITCH_BUSY' ||
+      code === 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE' ||
+      code === 'REMOTE_PROVIDER_UPDATING' ||
+      code === 'REMOTE_PROVIDER_UNSUPPORTED' ||
+      code === 'REMOTE_NATIVE_OAUTH_UNAVAILABLE' ||
       code === 'PROVIDER_ROUTE_UNAVAILABLE' ||
       code === 'PROVIDER_GROUP_UNAVAILABLE' ||
       code === 'REMOTE_AGENT_DEVICE_UNREACHABLE' ||

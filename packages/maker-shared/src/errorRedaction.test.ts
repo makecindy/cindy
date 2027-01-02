@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  ACP_POLICY_REFUSAL_REASON,
   canOfferCodexHistoryRecovery,
+  classifyProviderLimitMessage,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
+  isAcpMcpSetupErrorMessage,
   isCindyGatewayProxyTokenInvalidError,
   isClaudeSessionOwnerRefusedError,
   isGatewayProxyTokenInvalidError,
@@ -24,6 +27,25 @@ import {
   pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
+
+describe('controlled ACP MCP setup diagnostic', () => {
+  const message = 'ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "Tools 503" could not initialize or sync tools, so this task did not start.';
+  it.each(['', 'AcpRpcError: ', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: ', 'agent-start-failed: ', '[IPC_ERROR] LAZY_CREATE_FAILED: ', "Error invoking remote method 'maker': Error: LAZY_CREATE_FAILED: "])(
+    'recognizes the diagnostic through the %j wrapper', (prefix) => {
+      expect(isAcpMcpSetupErrorMessage(prefix + message)).toBe(true);
+    },
+  );
+  it.each([
+    'ACP session/new failed (-32603): Internal error',
+    'ACP session/new failed (-32603): connect ECONNREFUSED',
+    message.replace('session/new', 'session/prompt'),
+    message.replace('-32603', '-32000'),
+    message.replace('[ACP_MCP_SETUP_FAILED] ', ''),
+    'MCP server "ACP_MCP_SETUP_FAILED": connection failed',
+  ])('does not exempt unrelated failures (%s)', (failure) => {
+    expect(isAcpMcpSetupErrorMessage(failure)).toBe(false);
+  });
+});
 
 it('preserves word boundaries in multiline ACP guidance and removes bidi controls', () => {
   expect(sanitizeAcpActionRequiredText('  Run dr\u202Eoid.\r\n\tThen\t  retry.  '))
@@ -138,6 +160,21 @@ describe('Responses Lite request error classification', () => {
   });
   it.each(['Invalid API key', 'Unsupported effort value', 'parallel_tool_calls is unsupported', ''])('does not misclassify unrelated errors: %s', message => {
     expect(isResponsesLiteParallelToolCallsError(message)).toBe(false);
+  });
+});
+
+describe('classifyProviderLimitMessage', () => {
+  const body = '{"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}';
+
+  it.each(['status 429', 'status code \t: 429', 'API error ( 429)'])('recognizes %s around a provider response', status => {
+    expect(classifyProviderLimitMessage(status + ' ' + body, false)).toBe('RATE_LIMITED');
+    expect(classifyProviderLimitMessage('Request failed: ' + body + ' ' + status, false)).toBe('RATE_LIMITED');
+  });
+
+  it('keeps the quota fallback when long whitespace is followed by a missing or unrelated status', () => {
+    const label = 'status' + '\t'.repeat(8192);
+    expect(classifyProviderLimitMessage(label + 'unknown ' + body, false)).toBe('QUOTA_EXCEEDED');
+    expect(classifyProviderLimitMessage(body + ' ' + label + '400', false)).toBe('QUOTA_EXCEEDED');
   });
 });
 
@@ -748,6 +785,11 @@ describe('isProviderSafetyRefusalError', () => {
     'HTTP 429 Too Many Requests: rate_limit_exceeded',
   ])('does not misclassify ordinary chat quotes, plugin/tool errors, or quota errors: %s', (message) => {
     expect(isProviderSafetyRefusalError(message)).toBe(false);
+  });
+
+  it('never classifies ACP_POLICY_REFUSAL_REASON as a provider safety refusal even when message mentions policy', () => {
+    expect(isProviderSafetyRefusalError('Output blocked by content filtering policy', ACP_POLICY_REFUSAL_REASON)).toBe(false);
+    expect(isProviderSafetyRefusalError('Guest turn declined', ACP_POLICY_REFUSAL_REASON)).toBe(false);
   });
 
   it('recognizes normalized stop reasons across mainstream harnesses and providers', () => {

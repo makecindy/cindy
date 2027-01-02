@@ -570,6 +570,7 @@ async function estimateViaBoundedWalk(
           totalBytes += stat.size;
         }
       } catch {
+        approximate = true;
       }
     }
   }
@@ -832,8 +833,10 @@ export interface IdleCleanupDeps {
 async function readMainWorktreeBranches(baseRepo: string): Promise<Pick<WorktreeCleanupCandidatesResponse, 'mainBranch' | 'defaultBranch'>> {
   const gitDir = path.join(baseRepo, '.git');
   if (!(await fs.lstat(gitDir, { bigint: true }).catch(() => null))?.isDirectory()) return {};
-  const readRef = (file: string, limit = 4096) => readBoundedFileNoFollow(path.join(gitDir, file), limit, {
-    containWithin: gitDir, nonBlocking: true,
+  const realGitDir = await fs.realpath(gitDir).catch(() => null);
+  if (!realGitDir) return {};
+  const readRef = (file: string, limit = 4096) => readBoundedFileNoFollow(path.join(realGitDir, file), limit, {
+    containWithin: realGitDir, nonBlocking: true,
   }).then(bytes => bytes?.toString('utf8').trim()).catch(() => undefined);
   const [head, origin] = await Promise.all([readRef('HEAD'), readRef('refs/remotes/origin/HEAD')]);
   const mainBranch = head && parseHeadContent(head)?.branch;

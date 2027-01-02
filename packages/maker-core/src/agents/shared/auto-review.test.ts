@@ -4640,6 +4640,9 @@ describe('read-only git/sed local fast-path and inspection classification', () =
       'git branch --list --no-li newbranch',
       'git tag --list --no-list v9',
       'git branch --edit-desc',
+      'git branch --delete-merged=base',
+      'git branch --delete-m=base',
+      'git branch --list --delete-merged=base',
       'git ls-remote --tags origin',
       'git fetch -q origin tag v0.1.179-beta',
     ]) {
@@ -4737,6 +4740,9 @@ describe('read-only git/sed local fast-path and inspection classification', () =
       'git -C /tmp/other-repo config -- test.setting --get',
       'git -C /tmp/other-repo config --add test.setting x --get',
       'git config --unset test.setting --list',
+      'git branch --delete-merged=base',
+      'git branch --delete-m=base',
+      'git branch --list --delete-merged=base',
       './cd /tmp',
       '/tmp/pushd /tmp',
       './cd /tmp && ls',
@@ -5046,6 +5052,54 @@ describe('findCatastrophicDeleteTarget', () => {
       resolvedPath: '/d/foo',
       reason: 'workspace-ancestor',
     });
+  });
+
+  it('treats trailing-slash directory globs like the bare globs they expand from', () => {
+    const macOpts = { platform: 'darwin' as const, cwd: '/Users/qa21026/parent/project', homeDir: '/Users/qa21026' };
+    const macRoots = ['/Users/qa21026/parent/project'];
+    for (const [command, resolvedPath, reason] of [
+      ['cd .. && rm -rf */', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf **/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf .*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf ./*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf *//', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['rm -rf ../*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['bash -c "cd .. && rm -rf */"', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd ~ && rm -rf */', '/Users/qa21026', 'home-dir'],
+      ['rm -rf ~/*/', '/Users/qa21026', 'home-dir'],
+      ['cd / && rm -rf */', '/', 'filesystem-root'],
+      ['rm -rf /*/', '/', 'filesystem-root'],
+    ] as const) {
+      const bare = command.replace(/\/+(?=$|")/, '');
+      expect(findCatastrophicDeleteTarget(bare, macRoots, macOpts), bare).toMatchObject({ resolvedPath, reason });
+      expect(findCatastrophicDeleteTarget(command, macRoots, macOpts), command).toMatchObject({ resolvedPath, reason });
+    }
+
+    const winOpts = { platform: 'win32' as const, cwd: 'C:\\qa21026\\parent\\project', homeDir: 'C:\\Users\\qa21026' };
+    const winRoots = ['C:\\qa21026\\parent\\project'];
+    for (const command of [
+      'cd .. && rm -rf */',
+      'Set-Location ..; Remove-Item -Recurse -Force *\\',
+      'Remove-Item -Recurse -Force ..\\*\\',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, winRoots, winOpts), command).toMatchObject({
+        resolvedPath: 'C:/qa21026/parent',
+        reason: 'workspace-ancestor',
+      });
+    }
+
+    for (const command of [
+      'rm -rf */',
+      'rm -rf ./*/',
+      'rm -rf dist/*/',
+      'cd dist && rm -rf */',
+      'cd .. && rm -rf *.tmp/',
+      'cd .. && rm -rf project/*/',
+      'cd .. && rm -f */',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, macRoots, macOpts), command).toBeNull();
+    }
+    expect(findCatastrophicDeleteTarget('rm -rf */', macRoots, { ...macOpts, cwd: '/Users/qa21026/parent', cwdUnknown: true })).toBeNull();
   });
 
   it('allows normal workspace, temp and non-recursive delete commands without false positives', () => {
