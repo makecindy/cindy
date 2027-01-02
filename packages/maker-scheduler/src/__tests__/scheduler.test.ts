@@ -10328,6 +10328,22 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
       await scheduler.stop();
     });
 
+    it('keeps asking when a detached catch-up run is deferred after it was accepted', async () => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      const { scheduler } = makeHarness({ storage, clock, runnerImpl: async () => ({ sessionId: '', deferred: true }) });
+      await scheduler.start();
+      const missed = async () => (await storage.listRuns('once')).find(run => run.firedAt === planned)?.status;
+
+      const accepted = await scheduler.runNow('once', { returnOnAccept: true });
+      expect(accepted.runId).toBeTruthy();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(await missed()).toBe('failed');
+      await scheduler.stop();
+    });
+
     it('keeps the miss in the history, settled, once a new time is set', async () => {
       const { scheduler, storage } = await startAt('2027-01-02T12:00:00');
       const reported = (await storage.get('once'))!;

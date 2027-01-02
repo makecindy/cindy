@@ -2721,6 +2721,7 @@ export class Scheduler extends EventEmitter {
 
   private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: InterruptedRunClaim, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null, onDetached?: () => void): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     let continuationAccepted = false;
+    let detached = false;
     try {
     const schedule = loaded === undefined ? await this.storage.get(id) : loaded;
     if (!schedule || (schedule.source === 'bot' && !options?.internalRoutine))
@@ -2799,8 +2800,11 @@ export class Scheduler extends EventEmitter {
       },
       isTurnAccepted: () => continuationAccepted,
       expectedScheduleRevision, expectedUpdatedAt, hadInMemoryBackoffAtStart, persistentResetGenAtStart,
-    }, assertFireContext, onDetached);
-    if (!result.deferred) await this.answerMissedOnce(schedule);
+    }, assertFireContext, () => {
+      detached = true;
+      onDetached?.();
+    });
+    if (!result.deferred && !detached) await this.answerMissedOnce(schedule);
     return result;
     } catch (error) {
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {
