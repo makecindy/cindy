@@ -600,4 +600,53 @@ describe('atomic SKILL.md writes', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('preserves existing restricted file mode (0600) when saving SKILL.md', async () => {
+    if (process.platform === 'win32') return;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-mode-'));
+    try {
+      const first = await saveBotSkill(dir, 'bot_a', {
+        slug: 'secret',
+        name: 'Secret',
+        description: 'first',
+        body: 'original',
+      });
+      await fs.chmod(first.record.filePath, 0o600);
+      await saveBotSkill(dir, 'bot_a', {
+        slug: 'secret',
+        name: 'Secret',
+        description: 'second',
+        body: 'updated',
+      });
+      const stat = await fs.stat(first.record.filePath);
+      expect(stat.mode & 0o777).toBe(0o600);
+      expect(await fs.readFile(first.record.filePath, 'utf8')).toContain('updated');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves symlink and updates its real target when saving SKILL.md', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-symlink-'));
+    try {
+      const sharedDir = path.join(dir, 'shared');
+      await fs.mkdir(sharedDir, { recursive: true });
+      const realTarget = path.join(sharedDir, 'shared-SKILL.md');
+      await fs.writeFile(realTarget, '---\nname: Linked\ndescription: first\n---\ninitial\n', 'utf8');
+      const skillDir = path.join(botSkillsDir(dir, 'bot_a'), 'linked');
+      await fs.mkdir(skillDir, { recursive: true });
+      const linkPath = path.join(skillDir, 'SKILL.md');
+      await fs.symlink(realTarget, linkPath);
+
+      await saveBotSkillSource(dir, 'bot_a', 'linked', '---\nname: Linked\ndescription: second\n---\nupdated-via-link\n');
+
+      const linkStat = await fs.lstat(linkPath);
+      expect(linkStat.isSymbolicLink()).toBe(true);
+      expect(await fs.readFile(realTarget, 'utf8')).toContain('updated-via-link');
+      expect(await fs.readdir(skillDir)).toEqual(['SKILL.md']);
+      expect(await fs.readdir(sharedDir)).toEqual(['shared-SKILL.md']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

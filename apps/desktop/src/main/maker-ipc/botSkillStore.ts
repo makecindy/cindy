@@ -212,10 +212,27 @@ export function parseBotSkillFile(source: string): {
 }
 
 async function writeSkillFileAtomic(filePath: string, content: string): Promise<void> {
-  const temporary = path.join(path.dirname(filePath), `.skill-${randomUUID()}.tmp`);
+  let target = filePath;
+  let existingMode: number | undefined;
   try {
-    await fs.writeFile(temporary, content, { encoding: 'utf8', flag: 'wx' });
-    await fs.rename(temporary, filePath);
+    const linkStat = await fs.lstat(filePath);
+    if (linkStat.isSymbolicLink()) {
+      target = await fs.realpath(filePath);
+    }
+    const targetStat = await fs.stat(target);
+    existingMode = targetStat.mode & 0o777;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  const temporary = path.join(path.dirname(target), `.skill-${randomUUID()}.tmp`);
+  try {
+    await fs.writeFile(temporary, content, {
+      encoding: 'utf8',
+      flag: 'wx',
+      ...(existingMode !== undefined ? { mode: existingMode } : {}),
+    });
+    if (existingMode !== undefined) await fs.chmod(temporary, existingMode);
+    await fs.rename(temporary, target);
   } finally {
     await fs.rm(temporary, { force: true });
   }
