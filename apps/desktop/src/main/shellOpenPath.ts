@@ -3,13 +3,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
+import { createLogger } from './logger.js';
 import { stripWinNamespace } from './filePathPolicy.js';
 
 import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCore.js';
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
-import { isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
+import { canOpenCodeOriginal, codeOriginalPath, isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
 
 const EDITOR_BUNDLES: Record<TaskEditor, string> = {
   vscode: 'com.microsoft.VSCode',
@@ -80,7 +81,7 @@ export function isLocalOriginalFile(
 
 interface OriginalFileSystem {
   realpath(path: string): Promise<string>;
-  stat(path: string): Promise<{ isFile(): boolean }>;
+  stat(path: string): Promise<{ isFile(): boolean; mode?: number }>;
 }
 
 async function resolveLocalOriginalFile(
@@ -112,10 +113,52 @@ async function resolveLocalOriginalFile(
     const allRoots = [...managedCopyRoots, ...roots];
     if (!isLocalOriginalFile(input, resolved.absPath, allRoots)
       || !isLocalOriginalFile(input, resolved.realPath, allRoots)) return null;
-    return (await files.stat(resolved.realPath)).isFile() ? resolved : null;
+    const stat = await files.stat(resolved.realPath);
+    return stat.isFile() ? { ...resolved, mode: stat.mode } : null;
   } catch {
     return null;
   }
+}
+
+const openPathLog = createLogger('shell:open-path');
+type NativeOpenFailure = 'NATIVE_OPEN_ERROR' | 'NATIVE_OPEN_EXCEPTION';
+const lastNativeOpenWarning = new Map<NativeOpenFailure, number>();
+
+function nativeOpenFailure(code: NativeOpenFailure): OpenPathResult {
+  const now = Date.now();
+  const last = lastNativeOpenWarning.get(code);
+  if (last === undefined || now - last >= 60_000) {
+    lastNativeOpenWarning.set(code, now);
+    openPathLog.warn('preview-original native open failed', { code });
+  }
+  return { success: false };
+}
+
+export async function openCodeOriginal(
+  input: string,
+  deps: {
+    managedCopyRoots: readonly string[];
+    isPathAllowed(path: string): boolean;
+    requestIsCurrent(): boolean;
+    openPath(path: string): Promise<string>;
+  },
+): Promise<OpenPathResult> {
+  if (typeof input !== 'string' || !deps.requestIsCurrent()) return { success: false };
+  const filePath = codeOriginalPath(input, process.platform);
+  if (!filePath || !path.isAbsolute(filePath)) return { success: false };
+  const original = await resolveLocalOriginalFile(
+    input, filePath, deps.managedCopyRoots, deps.isPathAllowed, fs, false,
+  );
+  if (!original || !canOpenCodeOriginal(original.realPath)
+    || (process.platform !== 'win32' && ((original.mode ?? 0) & 0o111) !== 0)
+    || !deps.requestIsCurrent()) return { success: false };
+  let error: string;
+  try {
+    error = await deps.openPath(original.realPath);
+  } catch {
+    return nativeOpenFailure('NATIVE_OPEN_EXCEPTION');
+  }
+  return error ? nativeOpenFailure('NATIVE_OPEN_ERROR') : { success: true };
 }
 
 export async function resolveLocalOriginalForPluginOpen(

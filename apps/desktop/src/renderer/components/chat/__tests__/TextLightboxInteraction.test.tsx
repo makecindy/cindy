@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { use, useRef, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { toast } from '@/lib/toast';
 import { i18n } from '@/i18n';
 import { TextLightbox } from '../TextLightbox';
 import { ChatSessionFileProvider, type ChatSessionFileContextValue } from '../ChatSessionFileContext';
@@ -523,6 +524,70 @@ function mockOversizeFile(name: string) {
 
 const remoteContext = () => gitFileContext({
   workingDir: '/remote', localConfirmed: false, origin: { kind: 'device', deviceId: 'device-1' },
+});
+
+it.each([
+  ['win32', '/c/work/query 1.sql', 'C:\\work\\query 1.sql'],
+  ['win32', '/D:/work/source.ts', 'D:\\work\\source.ts'],
+  ['darwin', '/c/work/query.sql', '/c/work/query.sql'],
+] as const)('opens the same local preview on %s for %s', async (platform, input, expected) => {
+  mockFile('preview');
+  const openPath = vi.fn().mockResolvedValue({ success: true });
+  const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
+  Object.assign(window.electronAPI, { platform, openPath, showItemInFolder });
+  render(renderDocument(input));
+  await screen.findByText('preview');
+  openFileActions();
+  await act(async () => { fireEvent.click(screen.getByText(i18n.t('chat.media.openWithApp'))); });
+  expect(openPath).toHaveBeenCalledExactlyOnceWith(expected, 'preview-original');
+  expect(screen.getByText('preview')).toBeTruthy();
+  openFileActions();
+  await act(async () => { fireEvent.click(screen.getByText(i18n.t('chat.lightbox.openInExplorer'))); });
+  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: expected });
+});
+
+it('opens the original SQL file on demand and keeps the preview and reveal action on failure', async () => {
+  mockFile('SELECT 1');
+  const openPath = vi.fn().mockResolvedValue({ success: false });
+  const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+  Object.assign(window.electronAPI, { openPath });
+  render(renderDocument('/alias/query 1.sql'));
+  await screen.findByText('SELECT 1');
+  openFileActions();
+  expect(screen.getByText(i18n.t('chat.lightbox.openInExplorer'))).toBeTruthy();
+  expect(openPath).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByText(i18n.t('chat.media.openWithApp'))); });
+  expect(openPath).toHaveBeenCalledExactlyOnceWith('/alias/query 1.sql', 'preview-original');
+  expect(error).toHaveBeenCalledExactlyOnceWith(i18n.t('chat.textLightbox.openSystemFailed'));
+  expect(screen.getByText('SELECT 1')).toBeTruthy();
+});
+
+it.each([
+  ['/alias/query.sql', gitFileContext({ localConfirmed: false })],
+  ['/alias/script.py', gitFileContext()],
+  ['/alias/script.mjs', gitFileContext()],
+  ['cindy-media://copy.sql', gitFileContext()],
+] as const)('omits default open for %s', async (filePath, context) => {
+  mockFile('preview');
+  render(renderDocument(filePath, context));
+  await screen.findByText('preview');
+  openFileActions();
+  expect(screen.getByText(i18n.t('chat.lightbox.openInExplorer'))).toBeTruthy();
+  expect(screen.queryByText(i18n.t('chat.media.openWithApp'))).toBeNull();
+});
+
+it('keeps only download for a remote SQL preview', async () => {
+  mockFile('');
+  Object.assign(window.electronAPI, { fileBrowser: {
+    onTransferProgress: () => () => {},
+    chatFetch: async () => ({ ok: true, stale: false, size: 8, cachePath: '/cache/query.sql' }),
+    readCached: async () => ({ ok: true, kind: 'text', content: 'SELECT 1' }),
+  } });
+  render(renderDocument('/remote/query.sql', remoteContext()));
+  await screen.findByText('SELECT 1');
+  openFileActions();
+  expect(screen.getByText(i18n.t('chat.remoteFile.downloadToLocal'))).toBeTruthy();
+  expect(screen.queryByText(i18n.t('chat.media.openWithApp'))).toBeNull();
 });
 
 it.each(['build.js', 'build.py'])('downloads oversized remote %s instead of opening it', async (name) => {

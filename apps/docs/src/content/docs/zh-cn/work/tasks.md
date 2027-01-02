@@ -4,6 +4,8 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/TextLightbox.tsx"
+  - "apps/desktop/src/shared/openPathResult.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
@@ -132,7 +134,7 @@ sources:
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
+verifiedRevision: 4acf32e5f9750689fed18e92709bca818eecd5b6
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -215,6 +217,12 @@ verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 准备过程中可以点 **取消**。失败或取消后，副本会保留，任务可以继续，也可以点 **重试**。自动化任务和从手机、聊天发起的任务只会使用已有的允许记录；没有记录时不安装，直接继续。
 
 有多种包管理器的锁文件，且 `package.json` 没有用 `packageManager` 指明时，Cindy 不会猜测。使用稀疏检出配置的副本也不会自动准备。
+
+## 从预览打开本地代码文件
+
+在桌面端聊天里预览本机的 SQL、TypeScript 等代码文件时，点击右上角的「…」，选择「用默认应用打开」。系统会把磁盘上的原文件交给关联的应用。如果希望使用 VS Code，请先在系统中将它设为该文件类型的默认应用。
+
+远程文件和部分脚本没有这个选项。如果打开失败，仍可选择「在文件管理器中打开」，再从文件管理器选择编辑器。
 
 ## 从审查面板请求修改
 

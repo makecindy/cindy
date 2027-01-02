@@ -3,18 +3,134 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../logger.js', () => ({ createLogger: () => ({ warn }) }));
+
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/cindy-shell-open-test' },
 }));
 
 const {
   isLocalOriginalFile,
+  openCodeOriginal,
   openTaskDirectoryInEditor,
   resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
 } = await import('../shellOpenPath.js');
+
+it('opens only an allowed non-executable local code original in the current session', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
+  try {
+    warn.mockClear();
+    const file = path.join(dir, 'query 1.SQL');
+    const cache = path.join(dir, 'cache');
+    await fs.writeFile(file, 'SELECT 1');
+    const openPath = vi.fn(async (_target: string) => '');
+    const deps = { managedCopyRoots: [cache], isPathAllowed: () => true, requestIsCurrent: () => true, openPath };
+    const target = await fs.realpath(file);
+    expect(await openCodeOriginal(file, deps)).toEqual({ success: true });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+    if (process.platform === 'win32') {
+      const msys = (value: string) => '/' + value[0].toLowerCase() + value.slice(2).replaceAll('\\', '/');
+      openPath.mockClear();
+      expect(await openCodeOriginal(msys(file), deps)).toEqual({ success: true });
+      expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+      expect(await openCodeOriginal(msys(file), { ...deps, managedCopyRoots: [dir] })).toEqual({ success: false });
+      expect(openPath).toHaveBeenCalledTimes(1);
+    }
+    expect(warn).not.toHaveBeenCalled();
+    openPath.mockClear();
+    await fs.mkdir(cache);
+    const copy = path.join(cache, 'copy.sql');
+    await fs.copyFile(file, copy);
+    for (const input of [copy, 'relative.sql', 'cindy-media://copy.sql', '//server/share/query.sql']) {
+      expect(await openCodeOriginal(input, deps)).toEqual({ success: false });
+    }
+    expect(await openCodeOriginal(file, { ...deps, isPathAllowed: () => false })).toEqual({ success: false });
+    const requestIsCurrent = vi.fn(() => false).mockReturnValueOnce(true);
+    expect(await openCodeOriginal(file, { ...deps, requestIsCurrent })).toEqual({ success: false });
+    if (process.platform !== 'win32') {
+      const script = path.join(dir, 'script.sh');
+      const alias = path.join(dir, 'alias.sql');
+      await fs.writeFile(script, '');
+      await fs.symlink(script, alias);
+      expect(await openCodeOriginal(alias, deps)).toEqual({ success: false });
+      await fs.chmod(file, 0o755);
+      expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    }
+    expect(openPath).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('opens only the exact file read by the preview and rechecks its physical location', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
+  try {
+    const parent = path.join(dir, 'other');
+    const nested = path.join(parent, 'nested');
+    await fs.mkdir(nested, { recursive: true });
+    const file = path.join(parent, 'query%201.sql');
+    await fs.writeFile(file, '');
+    await fs.writeFile(path.join(parent, 'query 1.sql'), '');
+    let input = file;
+    if (process.platform !== 'win32') {
+      const link = path.join(dir, 'link');
+      await fs.symlink(nested, link);
+      input = link + '/../query%201.sql';
+      await fs.writeFile(path.join(dir, 'query%201.sql'), '');
+    }
+    const target = await fs.realpath(file);
+    const openPath = vi.fn(async (_target: string) => '');
+    const deps = { managedCopyRoots: [], isPathAllowed: () => true, requestIsCurrent: () => true, openPath };
+    expect(await openCodeOriginal(input, deps)).toEqual({ success: true });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+    openPath.mockClear();
+    expect(await openCodeOriginal(input, { ...deps, isPathAllowed: p => p !== target })).toEqual({ success: false });
+    expect(await openCodeOriginal(input, { ...deps, managedCopyRoots: [parent] })).toEqual({ success: false });
+    await fs.unlink(file);
+    for (const missing of new Set([input, file])) {
+      expect(await openCodeOriginal(missing, deps)).toEqual({ success: false });
+    }
+    expect(openPath).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('reports native preview failures once per code without logging or returning private details', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
+  try {
+    warn.mockClear();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const file = path.join(dir, 'private.sql');
+    await fs.writeFile(file, '');
+    const openPath = vi.fn<() => Promise<string>>()
+      .mockResolvedValueOnce(`No association for ${file}`)
+      .mockResolvedValueOnce(`No association for ${file}`)
+      .mockRejectedValueOnce(new Error(`Failed to open ${file}`))
+      .mockImplementationOnce(() => { throw new Error(file); })
+      .mockResolvedValueOnce('No association');
+    const deps = { managedCopyRoots: [], isPathAllowed: () => true, requestIsCurrent: () => true, openPath };
+    for (let attempt = 0; attempt < 4; attempt++) {
+      expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    }
+    expect(openPath).toHaveBeenCalledTimes(4);
+    expect(warn.mock.calls).toEqual([
+      ['preview-original native open failed', { code: 'NATIVE_OPEN_ERROR' }],
+      ['preview-original native open failed', { code: 'NATIVE_OPEN_EXCEPTION' }],
+    ]);
+    vi.advanceTimersByTime(60_000);
+    expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    expect(warn).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 describe('openTaskDirectoryInEditor', () => {
   function setup() {

@@ -4,6 +4,8 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/TextLightbox.tsx"
+  - "apps/desktop/src/shared/openPathResult.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
@@ -132,7 +134,7 @@ sources:
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
+verifiedRevision: 4acf32e5f9750689fed18e92709bca818eecd5b6
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -215,6 +217,12 @@ Before the first setup for a project, a card above the input shows the command a
 You can select **Cancel** during setup. If setup fails or is canceled, the copy stays, your task can continue, and you can select **Retry**. Automations and tasks started from a phone or chat only use an existing approval. Without one, they continue without installing.
 
 Cindy doesn’t guess when a project has lockfiles for several package managers and `packageManager` in `package.json` doesn’t name one. Copies that use a sparse checkout profile aren’t set up automatically either.
+
+## Open local code in your default app
+
+In a desktop chat, preview a supported local file such as SQL or TypeScript. Click **…** in the upper right and choose **Open with default app**. Your system opens the original file on disk. To use VS Code, set it as the default app for that file type in your operating system.
+
+This option is unavailable for remote files and some scripts. If opening fails, choose **Open in file manager** and select an editor there.
 
 ## Request changes from Review
 

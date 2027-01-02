@@ -40,7 +40,7 @@ import {
 } from './PreviewChrome';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
-import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { codeOriginalPath, shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import type { DocumentGitOutcome, DocumentGitTarget } from './DocumentGitChanges';
@@ -593,6 +593,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment
     }
   }
 
+  const originalPath = loadState.phase === 'ready' && renderable.kind === 'code'
+    && localConfirmed && !remoteOrigin && !window.electronAPI.hostClientMode
+    ? codeOriginalPath(filePath, window.electronAPI.platform) : null;
+
+  async function openOriginal() {
+    if (!originalPath) return;
+    const res = await window.electronAPI.openPath(originalPath, 'preview-original');
+    if (shouldShowOpenPathError(res)) toast.error(t('chat.textLightbox.openSystemFailed'));
+  }
+
   async function openInSystem() {
     const target = remoteOrigin ? remoteCopy?.cachePath : filePath;
     if (!target) return;
@@ -607,7 +617,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment
       await downloadRemoteChatEntry(remoteOrigin, sessionFileCtx.workingDir, filePath);
       return;
     }
-    const res = await window.electronAPI.showItemInFolder({ filePath });
+    const res = await window.electronAPI.showItemInFolder({ filePath: originalPath ?? filePath });
     if (!res.success) {
       toast.error(res.error || t('chat.textLightbox.openSystemFailed'));
     }
@@ -786,8 +796,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment
                 {lineNumbers ? ' ✓' : ''}
               </DropdownMenuItem>
               <DropdownMenuItem onClick={copyPath}>
-              {t('chat.lightbox.clickToCopyPath')}
-            </DropdownMenuItem>
+                {t('chat.lightbox.clickToCopyPath')}
+              </DropdownMenuItem>
+              {originalPath && (
+                <DropdownMenuItem onClick={openOriginal}>
+                  {t('chat.media.openWithApp')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={showInFolder}
                   disabled={!localActionsReady}>
                 {remoteOrigin ? t('chat.remoteFile.downloadToLocal') : t('chat.lightbox.openInExplorer')}
