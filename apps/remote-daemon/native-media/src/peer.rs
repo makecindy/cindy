@@ -379,6 +379,27 @@ fn windows_frame_wait(
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn windows_capture_update<T>(
+    last_sent: Option<u64>,
+    retry_until: Option<std::time::Instant>,
+    now: impl Fn() -> std::time::Instant,
+    mut capture: impl FnMut(u32) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let deadline = retry_until
+        .filter(|_| last_sent.is_some_and(|id| id & 1 == 0))
+        .map(|end| end.min(now() + Duration::from_millis(16)));
+    let image = capture(2)?;
+    let Some(end) = deadline.filter(|_| image.is_none()) else {
+        return Ok(image);
+    };
+    let remaining = end.saturating_duration_since(now()).as_millis() as u32;
+    if remaining == 0 {
+        return Ok(None);
+    }
+    capture(remaining)
+}
+
+#[cfg(any(target_os = "windows", test))]
 async fn wait_for_windows_interaction(
     order: &Mutex<crate::input_order::InputOrder>,
     started: &tokio::sync::Notify,
@@ -439,6 +460,12 @@ struct WindowsFrameDelivery {
 
 #[cfg(any(target_os = "windows", test))]
 impl WindowsFrameDelivery {
+    fn can_retry_capture(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(|write| write.task.is_finished())
+    }
+
     fn skip_id(&self, require_frame: bool) -> Option<u64> {
         if require_frame {
             None
@@ -2833,12 +2860,13 @@ impl MediaHost {
                                         continue;
                                     }
                                     let auto = capture_settings.quality == "auto";
+                                    let interactive = interacting && !is_bg && pacing.permits_boost(now);
                                     let (rate, encoder_rate) = windows_capture_rates(
                                         target_fps,
                                         auto,
                                         is_bg,
                                         hardware.available(),
-                                        interacting && pacing.permits_boost(now),
+                                        interactive,
                                     );
                                     let frame_dur = windows_frame_interval(rate, is_bg);
                                     let force_kf = kf_ref.swap(false, Ordering::SeqCst);
@@ -2854,15 +2882,29 @@ impl MediaHost {
                                         bitrate
                                     };
                                     let mut uhd_surface = false;
-                                    let captured = capturer.video_frame(skip_id, |surface| {
-                                        uhd_surface = matches!((surface.width, surface.height), (3840, 2160) | (2160, 3840));
-                                        hardware.encode(
-                                            Input::Surface(surface),
-                                            bitrate,
-                                            encoder_rate,
-                                            force_kf,
-                                        )
-                                    });
+                                    let retry_until = (interactive && delivery.can_retry_capture())
+                                        .then_some(deadline + frame_dur);
+                                    let capture = |timeout_ms| {
+                                        let frame = capturer.video_frame(skip_id, timeout_ms, |surface| {
+                                            uhd_surface = matches!((surface.width, surface.height), (3840, 2160) | (2160, 3840));
+                                            hardware.encode(
+                                                Input::Surface(surface),
+                                                bitrate,
+                                                encoder_rate,
+                                                force_kf,
+                                            )
+                                        })?;
+                                        if let Some(cursor) = frame.cursor {
+                                            *cursor_ref.blocking_lock() = Some(cursor);
+                                        }
+                                        Ok(frame.image)
+                                    };
+                                    let captured = windows_capture_update(
+                                        skip_id,
+                                        retry_until,
+                                        std::time::Instant::now,
+                                        capture,
+                                    );
                                     if delivery.pending.is_some() {
                                         match runtime.block_on(delivery.finish(&stop_capture, &kf_ref)) {
                                             Ok(true) => {}
@@ -2874,12 +2916,9 @@ impl MediaHost {
                                         }
                                     }
                                     match captured {
-                                        Ok(frame) => {
+                                        Ok(image) => {
                                             consecutive_errors = 0;
-                                            if let Some(cursor) = frame.cursor {
-                                                *cursor_ref.blocking_lock() = Some(cursor);
-                                            }
-                                            if let Some((id, image)) = frame.image {
+                                            if let Some((id, image)) = image {
                                                 let direct_uhd = uhd_surface && matches!(&image, VideoImage::Encoded(_));
                                                 let encoded = match image {
                                                     VideoImage::Encoded(bytes) => Some(bytes),
@@ -3477,6 +3516,76 @@ mod tests {
     }
 
     #[test]
+    fn windows_capture_update_catches_delayed_presents_after_cursor_or_timeout() {
+        use std::cell::Cell;
+        use std::time::Instant;
+        let start = Instant::now();
+        for fps in [30, 60] {
+            let interval = windows_frame_interval(fps, false);
+            for cursor_first in [false, true] {
+                for delay in 3..=15 {
+                    let present = start + Duration::from_millis(delay);
+                    let clock = Cell::new(start);
+                    let mut polls = Vec::new();
+                    let frame = windows_capture_update(
+                        Some(2),
+                        Some(start + interval),
+                        || clock.get(),
+                        |timeout| {
+                            polls.push(timeout);
+                            if !cursor_first || polls.len() > 1 {
+                                let until = clock.get() + Duration::from_millis(timeout.into());
+                                clock.set(until.min(present));
+                            }
+                            Ok((clock.get() == present).then_some(4))
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(frame, Some(4));
+                    assert_eq!(clock.get(), present);
+                    assert_eq!(polls, [2, if cursor_first { 16 } else { 14 }]);
+                    let mut deadline = start;
+                    let wait = windows_frame_wait(&mut deadline, interval, clock.get());
+                    assert_eq!(clock.get() + wait, start + interval);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windows_capture_update_limits_retries_to_unchanged_gpu_frames_with_time_left() {
+        use std::time::Instant;
+        let now = Instant::now();
+        let end = now + Duration::from_micros(6_900);
+        for (id, deadline, image, waits) in [
+            (None, Some(end), None, vec![2]),
+            (Some(3), Some(end), None, vec![2]),
+            (Some(2), None, None, vec![2]),
+            (Some(2), Some(now), None, vec![2]),
+            (Some(2), Some(end), Some(4), vec![2]),
+            (Some(2), Some(end), None, vec![2, 6]),
+        ] {
+            let mut polls = Vec::new();
+            let result = windows_capture_update(id, deadline, || now, |timeout| {
+                polls.push(timeout);
+                Ok(image)
+            });
+            assert_eq!(result.unwrap(), image);
+            assert_eq!(polls, waits);
+        }
+        for fail_at in [1, 2] {
+            let mut calls = 0;
+            let result = windows_capture_update::<u64>(Some(2), Some(end), || now, |_| {
+                calls += 1;
+                anyhow::ensure!(calls != fail_at, "capture failed");
+                Ok(None)
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, fail_at);
+        }
+    }
+
+    #[test]
     fn windows_capture_charges_work_against_each_frame_without_accumulating_debt() {
         let period = windows_frame_interval(30, false);
         let start = std::time::Instant::now();
@@ -3548,12 +3657,14 @@ mod tests {
                 assert_eq!(clock.advance(t, frame), None);
                 (clock, FrameOutcome::Sent)
             });
+            assert!(!delivery.can_retry_capture());
             assert_eq!(delivery.skip_id(false), Some(7));
             assert_eq!(delivery.skip_id(true), None);
             assert_eq!(delivery.last_sent, None);
             prepared.send(()).unwrap();
             assert!(runtime.block_on(delivery.finish(&stop, &keyframe)).unwrap());
             assert_eq!(delivery.last_sent, Some(7));
+            assert!(delivery.can_retry_capture());
             delivery.start(8, false, move |mut clock| async move {
                 assert_eq!(clock.advance(t + frame * 3, frame), Some(frame * 2));
                 (clock, FrameOutcome::Sent)
