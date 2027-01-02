@@ -1,0 +1,21 @@
+[package]
+name = "cindy-posix-process-group"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+napi-build = "=2.1.3"
+
+[dependencies]
+napi = { version = "2", default-features = false, features = ["napi6"] }
+napi-derive = "2"
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = "s"
+strip = true

@@ -1,3 +1,4 @@
+import '../executor/__tests__/foregroundScopeFixture.js';
 import { createDeviceShareTunnel } from '../host/deviceShareTunnelCore.js';
 import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';

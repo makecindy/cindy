@@ -16,7 +16,7 @@ import type { AdmitCommand } from '../../maker-host/command-admission.js';
 import { admitThroughSharedGate } from '../../maker-host/shared-command-gate.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
 import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
-import { trackTaskExecutionProcess } from '../../process-monitor/codex-process-registry.js';
+import { trackTaskExecutionProcess, type TrackedExecutionProcess } from '../../process-monitor/codex-process-registry.js';
 import type { ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -672,7 +672,7 @@ async function prepareAndStartRemoteAgentSession(
     ? (workingCount: number) =>
         deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
     : undefined;
-  const onLocalProcess = (child: ChildProcess) =>
+  const onLocalProcess = (child: TrackedExecutionProcess) =>
     trackTaskExecutionProcess(child, kind === 'claude-code' ? 'claude' : kind, opts.sessionId!);
   const commandLimits = deps.commandLimits ?? localCommandThreadCapEnv;
   const admitCommand = deps.admitCommand ?? admitThroughSharedGate(`remote-${deps.newId()}`);

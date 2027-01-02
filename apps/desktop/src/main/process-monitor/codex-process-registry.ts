@@ -223,7 +223,14 @@ export function registerAgentProcess(
   };
 }
 
-export function trackTaskExecutionProcess(child: ChildProcess, kind: MonitoredAgentKind, sessionId: string): void {
+export interface TrackedExecutionProcess {
+  pid?: number | undefined;
+  exitCode?: number | null;
+  signalCode?: NodeJS.Signals | null;
+  once(event: 'exit' | 'close', listener: () => void): unknown;
+}
+
+export function trackTaskExecutionProcess(child: TrackedExecutionProcess, kind: MonitoredAgentKind, sessionId: string): void {
   if (!child.pid || child.exitCode != null || child.signalCode != null) return;
   const pid = child.pid;
   const unregister = registerAgentProcess(pid, kind, 'task-executor', sessionId);

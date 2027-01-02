@@ -1,3 +1,4 @@
+import type { TrackedExecutionProcess } from '../../process-monitor/codex-process-registry.js';
 import {
   COMMAND_NOT_STARTED_MESSAGE, COMMAND_PERMISSION_CHANGED_MESSAGE, type AdmitCommand, type CommandPermit,
 } from '../../maker-host/command-admission.js';
@@ -61,7 +62,7 @@ export const FORWARDED_COMMAND_QUEUE_MAX_MS = 120_000;
 
 export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
-  onLocalProcess?(child: ChildProcess): void;
+  onLocalProcess?(child: TrackedExecutionProcess): void;
   gate: ExecutorGate;
   rgPath: string;
   compactToolCatalog?: boolean;
@@ -549,8 +550,13 @@ export class RemoteExecutor {
             permit.release();
             this.opts.capture?.noteOpaqueWrite();
           }
+          const diagnostic = [
+            result.signal ? `Terminated by signal ${result.signal}` : '',
+            result.observationUnconfirmed ? 'Could not confirm that the command and its descendants stopped and closed their output' : '',
+          ].filter(Boolean).join('; ');
+          const output = diagnostic ? Buffer.concat([result.output, Buffer.from(`\n[${diagnostic}]`)]) : result.output;
           return {
-            output: (await this.mapOutput(result.output)).toString('base64'),
+            output: (await this.mapOutput(output)).toString('base64'),
             exitCode: result.exitCode,
             ...(result.timedOut ? { timedOut: true } : {}),
             ...(result.aborted ? { aborted: true } : {}),
