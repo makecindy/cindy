@@ -1079,6 +1079,56 @@ it.each([
   }, write)).toThrow('[CONFLICT]');
 });
 
+it('preserves explicit Fast-off across save, projected binding readback, and a later effort edit', async () => {
+  const hostTeam = { ...team, leadDeviceId: null };
+  const group = { type: 'route' as const, id: 'demo-group' };
+  api.localSession.mockResolvedValue({ ...settings, effort: 'low', fastMode: true });
+  api.resolve.mockResolvedValue({
+    outcome: 'routed', supportsDeferredSessionSelection: true,
+    route: { agentKind: 'cc', model: 'routed-model', providerId: 'provider', effort: 'high', fastMode: false },
+  });
+  api.bindSession.mockImplementation(async ({ deferSelection }) => {
+    api.getSessionBinding.mockResolvedValue({
+      selection: group,
+      routeName: 'Example',
+      autoSwitch: false,
+      pendingSwitch: true,
+      ...(deferSelection.effort ? { deferredEffort: deferSelection.effort } : {}),
+      ...(deferSelection.fastMode !== undefined ? { deferredFastMode: deferSelection.fastMode } : {}),
+    });
+    return { deferred: true };
+  });
+
+  const before = await readWorkerRuntime(localTarget, hostTeam, current);
+  expect(before.effective.fastMode).toBe(true);
+  const firstWrite = await saveWorkerRuntime(
+    localTarget,
+    before,
+    { ...before.effective, group, routeTaskEffort: null, fastMode: false },
+    workerRuntimeFeatures(localTarget, null),
+    check,
+  );
+  expect(api.bindSession).toHaveBeenLastCalledWith({
+    sessionId: 'worker-task', selection: group, deferSelection: { fastMode: false },
+  });
+  const afterRead = await readWorkerRuntime(localTarget, hostTeam, current);
+  expect(confirmWorkerRuntimeWrite(afterRead, firstWrite)).toBe('deferred');
+  expect(afterRead.pending).toMatchObject({ group, fastMode: false });
+
+  await saveWorkerRuntime(
+    localTarget,
+    afterRead,
+    { ...afterRead.pending!, effort: 'medium', routeTaskEffort: 'medium' },
+    workerRuntimeFeatures(localTarget, null),
+    check,
+  );
+  expect(api.bindSession).toHaveBeenLastCalledWith({
+    sessionId: 'worker-task',
+    selection: group,
+    deferSelection: { effort: 'medium', taskEffort: true, fastMode: false },
+  });
+});
+
 it('accepts a staged group that has already taken effect and rejects conflicting profiles', () => {
   const read = baseline();
   const group = { type: 'route' as const, id: 'demo-group' };
