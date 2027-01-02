@@ -112,20 +112,47 @@ describe('mobile session page async controls', () => {
     expect(busy.mock.calls).toEqual([[{ clientId: 'requested', kind: 'delete' }], [null]]);
   });
 
-  it('resyncs once per recovered online connection without reloading on unchanged ticks', () => {
-    const bindings = { connectionEpoch: 1, status: 'online', syncedConnectionEpochRef: { current: 1 }, latchOutboxTransportHold: vi.fn(), load: vi.fn() };
-    const run = () => effect(['connectionEpoch', 'latchOutboxTransportHold', 'load', 'status'], bindings)();
+  it('resyncs once per recovered online connection without reloading on unchanged ticks or consuming epochs while backgrounded or blocked', () => {
+    const bindings = {
+      appStateActive: false,
+      connectionEpoch: 1,
+      deviceId: 'd1',
+      status: 'online',
+      recoveryLoadCommitRef: { current: false },
+      syncedConnectionEpochRef: { current: 1 },
+      targetAvailableForDispatch: false as boolean | null,
+      targetAvailableDeviceRef: { current: 'd1' as string | null },
+      targetAvailableRef: { current: false as boolean | null },
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: false },
+      remoteHistoryAvailable: false,
+      sessionSyncBlocked: true,
+      messageReloadRevision: 0,
+      latchOutboxTransportHold: vi.fn(),
+      load: vi.fn(),
+    };
+    const run = () => effect(['appStateActive', 'connectionEpoch', 'latchOutboxTransportHold', 'load', 'messageReloadRevision', 'remoteHistoryAvailable', 'sessionSyncBlocked', 'status'], bindings)();
+    const runPresence = () => effect(['deviceId', 'latchOutboxTransportHold', 'load', 'status', 'targetAvailableForDispatch'], bindings)();
     run();
     bindings.connectionEpoch = 2; bindings.status = 'offline'; run();
     expect(bindings.load).not.toHaveBeenCalled();
-    bindings.status = 'online'; run(); run();
+    bindings.status = 'online'; run();
+    expect(bindings.load).not.toHaveBeenCalled();
+    expect(bindings.syncedConnectionEpochRef.current).toBe(1);
+    bindings.appStateActive = true; bindings.messageAppActiveRef.current = true; bindings.remoteHistoryAvailable = true; bindings.targetAvailableForDispatch = true; run();
+    expect(bindings.load).not.toHaveBeenCalled();
+    expect(bindings.syncedConnectionEpochRef.current).toBe(1);
+    expect(bindings.targetAvailableRef.current).toBe(false);
+    bindings.sessionSyncBlocked = false; bindings.recoveryLoadCommitRef.current = false; run(); runPresence(); run();
     expect(bindings.load).toHaveBeenCalledTimes(1);
-    expect(bindings.latchOutboxTransportHold).toHaveBeenCalledExactlyOnceWith(null);
+    expect(bindings.syncedConnectionEpochRef.current).toBe(2);
+    expect(bindings.targetAvailableRef.current).toBe(true);
+    expect(bindings.latchOutboxTransportHold).toHaveBeenCalledWith(null);
   });
 
   it('resyncs only a same-device availability recovery and leaves initial or switched devices to mount', () => {
     const bindings = { deviceId: 'd1', targetAvailableDeviceRef: { current: null as string | null }, targetAvailableRef: { current: null as boolean | null },
-      targetAvailableForDispatch: true as boolean | null, status: 'online', latchOutboxTransportHold: vi.fn(), load: vi.fn() };
+      targetAvailableForDispatch: true as boolean | null, status: 'online', latchOutboxTransportHold: vi.fn(), recoveryLoadCommitRef: { current: false }, load: vi.fn() };
     const run = () => effect(['deviceId', 'latchOutboxTransportHold', 'load', 'status', 'targetAvailableForDispatch'], bindings)();
     run(); run();
     bindings.deviceId = 'd2'; run();

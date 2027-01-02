@@ -568,6 +568,7 @@ import {
   shouldBlockSessionSync,
   stashNewSessionDraftForEdit,
   useNewSessionCreationTask,
+  usePendingHostDialogueCreation,
   withNewSessionCreationRemoval,
   appendNewSessionEditComposer,
 } from '@/session/newSessionCreation';
@@ -1493,7 +1494,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const isReadingPositionActive = useCallback(
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, []);
   const handledMessageReloadRevisionRef = useRef(0);
+  const completedMessageReloadRevisionRef = useRef(0);
+  const attemptedMessageReloadKeyRef = useRef<string | null>(null);
   const [messageReloadRevision, setMessageReloadRevision] = useState(0);
+  const messageReloadRevisionRef = useRef(0);
+  messageReloadRevisionRef.current = messageReloadRevision;
   useFocusEffect(
     useCallback(() => {
       const releaseRecoveryFocus = focusRecoverySession(deviceId, sessionId);
@@ -1600,6 +1605,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const creationTask = useNewSessionCreationTask(sessionId);
   const creationBlocksReads = currentSession?.pendingLocalCreation === true
     || creationTask?.status === 'running' || creationTask?.status === 'create-failed';
+  const pendingHostDialogueCreation = usePendingHostDialogueCreation(sessionId, deviceId);
+  const sessionSyncBlocked = creationBlocksReads || pendingHostDialogueCreation;
   const sideChatPending = currentSession?.source === 'side-chat' && currentSession.pendingLocalCreation === true;
   const remoteHistoryAvailable = !sideChatPending && status === 'online' && getPresenceAvailability(deviceId) !== false;
   const localNetworkStatus = useLocalNetworkStatus();
@@ -2413,6 +2420,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     historyRequestSeqRef.current += 1;
     historyRequestInFlightRef.current = null;
     messageWindowReconciledRef.current = false;
+    completedMessageReloadRevisionRef.current = 0;
+    attemptedMessageReloadKeyRef.current = null;
   }
   useEffect(() => () => { historyRequestSeqRef.current += 1; }, []);
   const [outboxTransportHold, setOutboxTransportHold] = useState<{
@@ -4947,6 +4956,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const readAckEpochAtStart = readAckEpochRef.current;
+    const reloadRevisionAtStart = messageReloadRevisionRef.current;
     const reportSyncPhase = (phase: string, extra: { readMs?: number; commitMs?: number; outcome?: string } = {}) => {
       if (syncRun.isStale() || !messageAuthorityCurrent()) return;
       mobileDebugLog('debug', 'recovery', 'detail sync phase', {
@@ -5294,6 +5304,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       setOutboxTransportHold((current) => current?.deviceId === deviceId ? null : current);
       setLastSyncedAt(Date.now());
+      if (reloadRevisionAtStart > completedMessageReloadRevisionRef.current) {
+        completedMessageReloadRevisionRef.current = reloadRevisionAtStart;
+      }
       setContentSyncedKey(contentKeyAtStart);
       if (contentKeyAtStart !== null && contentRecoveryKeyRef.current === contentKeyAtStart) {
         syncRun.satisfy('subscription-acked');
@@ -5335,34 +5348,74 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!historyView.view.isActive() || !historyView.needsRawHistory) return;
     void requestSync({ reason: 'manual', replaceMessages: true });
   }, [historyView.needsRawHistory, historyView.view, requestSync]);
-  useEffect(function syncAfterSubscription() {
-    if (!contentRecoveryKey || status !== 'online') return;
-    if (contentSyncedKey === contentRecoveryKey) return;
-    if (!messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
-    void requestSync({ reason: 'subscription-acked', replaceMessages: false });
-  }, [contentRecoveryKey, contentSyncedKey, requestSync, status]);
   const load = useCallback(
     () => requestSync({ reason: 'passive-refresh' }),
     [requestSync],
   );
+  const recoveryLoadCommitRef = useRef(false);
+  useLayoutEffect(() => {
+    recoveryLoadCommitRef.current = false;
+  });
+  useEffect(function syncOnPendingReload() {
+    if (messageReloadRevision === 0) return;
+    if (handledMessageReloadRevisionRef.current === messageReloadRevision
+      && completedMessageReloadRevisionRef.current >= messageReloadRevision) return;
+    if (!appStateActive || !messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
+    if (!remoteHistoryAvailable || sessionSyncBlocked) return;
+    const attemptKey = `${messageReloadRevision}:${remoteSyncContextKey}`;
+    if (handledMessageReloadRevisionRef.current === messageReloadRevision
+      && attemptedMessageReloadKeyRef.current === attemptKey) return;
+    handledMessageReloadRevisionRef.current = messageReloadRevision;
+    attemptedMessageReloadKeyRef.current = attemptKey;
+    if (recoveryLoadCommitRef.current) return;
+    recoveryLoadCommitRef.current = true;
+    void load();
+  }, [
+    appStateActive,
+    load,
+    messageReloadRevision,
+    remoteHistoryAvailable,
+    remoteSyncContextKey,
+    sessionSyncBlocked,
+  ]);
+  useEffect(function syncAfterSubscription() {
+    if (!contentRecoveryKey || status !== 'online') return;
+    if (contentSyncedKey === contentRecoveryKey) return;
+    if (!appStateActive || !messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
+    if (!remoteHistoryAvailable || sessionSyncBlocked) return;
+    if (recoveryLoadCommitRef.current) return;
+    recoveryLoadCommitRef.current = true;
+    void requestSync({ reason: 'subscription-acked', replaceMessages: false });
+  }, [
+    appStateActive,
+    contentRecoveryKey,
+    contentSyncedKey,
+    remoteHistoryAvailable,
+    requestSync,
+    sessionSyncBlocked,
+    status,
+  ]);
   const pendingSideChatIdRef = useRef<string | null>(null);
-  useEffect(() => {
+  useEffect(function syncOnSideChatReady() {
     const wasPending = pendingSideChatIdRef.current === sessionId;
     pendingSideChatIdRef.current = sideChatPending ? sessionId : null;
     if (!wasPending || sideChatPending || !messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
-    void load();
+    if (!recoveryLoadCommitRef.current && remoteHistoryAvailable && !sessionSyncBlocked) {
+      recoveryLoadCommitRef.current = true;
+      void load();
+    }
     if (pendingSideChatTypingRef.current === sessionId) {
       pendingSideChatTypingRef.current = null;
       if (composerDocumentHasContent(composerDocumentRef.current)) prewarmAgentOnTyping();
     }
-  }, [sideChatPending, sessionId, load, prewarmAgentOnTyping]);
-  useEffect(() => {
-    if (messageReloadRevision === 0) return;
-    if (handledMessageReloadRevisionRef.current === messageReloadRevision) return;
-    if (!messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
-    handledMessageReloadRevisionRef.current = messageReloadRevision;
-    void load();
-  }, [load, messageReloadRevision]);
+  }, [
+    load,
+    prewarmAgentOnTyping,
+    remoteHistoryAvailable,
+    sessionId,
+    sessionSyncBlocked,
+    sideChatPending,
+  ]);
 
   const discardRecoveredAttachments = (attachments: readonly RemoteSerializedAttachment[]) => {
     for (const attachment of attachments) {
@@ -5479,10 +5532,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const status = creationTask?.status ?? pendingHostCreationStatus;
     prevCreationStatusRef.current = status;
     if (status === prev) return;
+    const triggerPostCreationSync = () => {
+      if (remoteHistoryAvailable && appStateActive && messageScreenFocusedRef.current && messageAppActiveRef.current) {
+        if (recoveryLoadCommitRef.current) return;
+        recoveryLoadCommitRef.current = true;
+        void load();
+        return;
+      }
+      setMessageReloadRevision((value) => value + 1);
+    };
     if (status === null) {
       if (prev === 'running') {
         setError(null);
-        void load();
+        triggerPostCreationSync();
       }
       return;
     }
@@ -5495,7 +5557,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }).catch((err) => {
           if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) setError(formatRemoteError(err));
         });
-        void load();
+        triggerPostCreationSync();
         return;
       }
       const { items: followUps } = takeOutboxForSession(sessionId, 'release-to-tray');
@@ -5521,9 +5583,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       setError(creationTask?.error ?? t('session.screen.firstMessageNotSent'));
       dismissNewSessionCreation(sessionId);
-      void load();
+      triggerPostCreationSync();
     }
-  }, [creationTask, deviceId, deviceName, load, navigation, pendingHostCreationStatus, router, sessionId, setComposerDraft]);
+  }, [appStateActive, creationTask, deviceId, deviceName, load, navigation, pendingHostCreationStatus, remoteHistoryAvailable, router, sessionId, setComposerDraft]);
 
   const sendingQueueBadgeClientIds = useMemo(() => {
     const creationPendingClientId = creationTask?.status === 'running'
@@ -5626,15 +5688,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession?._count?.messages, hasOlderMessages, isScheduleDetail, lastSyncedAt, messageStructureToken]);
 
-  useEffect(() => {
+  useEffect(function syncOnConnectionEpochChange() {
     if (status !== 'online') return;
     if (syncedConnectionEpochRef.current === connectionEpoch) return;
     latchOutboxTransportHold(null);
+    if (!appStateActive || !messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
+    if (!remoteHistoryAvailable || sessionSyncBlocked) return;
     syncedConnectionEpochRef.current = connectionEpoch;
+    if (recoveryLoadCommitRef.current) return;
+    recoveryLoadCommitRef.current = true;
     void load();
-  }, [connectionEpoch, latchOutboxTransportHold, load, status]);
+  }, [appStateActive, connectionEpoch, latchOutboxTransportHold, load, messageReloadRevision, remoteHistoryAvailable, sessionSyncBlocked, status]);
 
-  useEffect(() => {
+  useEffect(function syncOnTargetAvailabilityRecovered() {
     const sameDevice = targetAvailableDeviceRef.current === deviceId;
     const wasAvailable = sameDevice
       ? targetAvailableRef.current
@@ -5643,7 +5709,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     targetAvailableRef.current = targetAvailableForDispatch;
     if (targetAvailableForDispatch === true && wasAvailable !== true && status === 'online') {
       latchOutboxTransportHold(null);
-      if (sameDevice) void load();
+      if (sameDevice && !recoveryLoadCommitRef.current) {
+        recoveryLoadCommitRef.current = true;
+        void load();
+      }
     }
   }, [deviceId, latchOutboxTransportHold, load, status, targetAvailableForDispatch]);
 
@@ -5656,12 +5725,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [currentSession, deviceId, load, loading, sessionId, status]);
 
   const prevBreakerStateRef = useRef({ deviceId, unresponsive: isDeviceUnresponsive });
-  useEffect(() => {
+  useEffect(function syncOnDeviceBreakerRecovered() {
     const prev = prevBreakerStateRef.current;
     prevBreakerStateRef.current = { deviceId, unresponsive: isDeviceUnresponsive };
     if (prev.deviceId !== deviceId) return;
     if (!prev.unresponsive || isDeviceUnresponsive) return;
     if (!deviceId || !sessionId || status !== 'online') return;
+    if (recoveryLoadCommitRef.current) return;
+    recoveryLoadCommitRef.current = true;
     void load();
   }, [deviceId, isDeviceUnresponsive, load, sessionId, status]);
 

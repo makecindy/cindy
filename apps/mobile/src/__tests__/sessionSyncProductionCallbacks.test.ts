@@ -140,6 +140,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     historyView: { snapshot: { ready: false }, view: { refreshLatest: async (): Promise<unknown> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
     remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_CONTROL_FIELDS, SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
+    messageReloadRevisionRef: { current: 0 }, completedMessageReloadRevisionRef: { current: 0 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
     watchHistorySession: undefined as undefined | ((peer: string, id: string, ready: () => void) => () => void),
@@ -170,7 +171,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     latchOutboxTransportHold: (error: string) => { state.hold = { deviceId: 'd1', error }; },
     setLastSyncedAt: (value: number) => { state.synced = value; },
     setMessageHistoryRead: vi.fn(),
-    setContentSyncedKey: vi.fn(), contentRecoveryKeyRef: { current: null },
+    setContentSyncedKey: vi.fn(), contentRecoveryKeyRef: { current: null as string | null },
     setSessionMetadataSyncedKey: vi.fn(),
     setReadAckSyncedKey: (value: string) => { state.readAck = value; },
     formatRemoteError: (error: Error) => error.message,
@@ -210,8 +211,9 @@ function mountDetail(initial: 'unknown' | 'active' | 'background') {
   let revision = 0;
   let active: boolean | undefined;
   const setActive = vi.fn();
+  const { completedMessageReloadRevisionRef: _completedRef, messageReloadRevisionRef: _reloadRef, ...mountBindings } = f.bindings;
   const hooks = {
-    ...f.bindings, focusRecoverySession: () => () => {}, findRemoteHistoryView: () => ({ setActive }),
+    ...mountBindings, focusRecoverySession: () => () => {}, findRemoteHistoryView: () => ({ setActive }),
     getEffectiveAppState: foreground.getEffectiveState, subscribeAppForegroundState: foreground.subscribe,
     useCallback: (callback: unknown) => callback, useRef: (current: unknown) => ({ current }),
     useState: (value: boolean | number) => {
@@ -260,7 +262,15 @@ describe('production session recovery callbacks', () => {
     coordinator.setContext('d1:s1:online');
     const requestSync = vi.fn(coordinator.request);
     await pageCallback('syncAfterSubscription', {
-      ...f.refs, contentRecoveryKey: 'd1:s1:7', contentSyncedKey: null, status: 'online', requestSync,
+      ...f.refs,
+      appStateActive: f.snapshot().active,
+      contentRecoveryKey: 'd1:s1:7',
+      contentSyncedKey: null,
+      recoveryLoadCommitRef: { current: false },
+      remoteHistoryAvailable: f.bindings.remoteHistoryAvailable,
+      sessionSyncBlocked: false,
+      status: 'online',
+      requestSync,
     })();
     expect(requestSync).toHaveBeenCalledTimes(1);
     await requestSync.mock.results[0].value;
@@ -377,6 +387,16 @@ describe('production session recovery callbacks', () => {
         pendingHostCreationStatus: null,
         sessionId: 's1', deviceId: 'd1', setError: f.setError,
         load: () => reads.push(f.sync()),
+        remoteHistoryAvailable: true, appStateActive: true,
+        messageScreenFocusedRef: { current: true }, messageAppActiveRef: { current: true },
+        recoveryLoadCommitRef: { current: false },
+        connectionEpoch: 1,
+        syncedConnectionEpochRef: { current: 1 },
+        targetAvailableForDispatch: true as boolean | null,
+        targetAvailableDeviceRef: { current: 'd1' as string | null },
+        targetAvailableRef: { current: true as boolean | null },
+        latchOutboxTransportHold: vi.fn(),
+        setMessageReloadRevision: vi.fn(),
         getCurrentMobileOutboxRecords: () => [{ deviceId: 'd1', item: { sessionId: 's1' }, creation: {} }],
         mobileDurableOutbox: { update: async () => {} }, getMobileAuthOwner: () => 'owner',
         isMobileAuthOwnerCurrent: () => true, dismissNewSessionCreation: vi.fn(),
@@ -397,6 +417,16 @@ describe('production session recovery callbacks', () => {
       prevCreationStatusRef, creationTask: null, pendingHostCreationStatus,
       sessionId: 's1', deviceId: 'd1', setError: f.setError,
       load: () => reads.push(f.sync()),
+      remoteHistoryAvailable: true, appStateActive: true,
+      messageScreenFocusedRef: { current: true }, messageAppActiveRef: { current: true },
+      recoveryLoadCommitRef: { current: false },
+      connectionEpoch: 1,
+      syncedConnectionEpochRef: { current: 1 },
+      targetAvailableForDispatch: true as boolean | null,
+      targetAvailableDeviceRef: { current: 'd1' as string | null },
+      targetAvailableRef: { current: true as boolean | null },
+      latchOutboxTransportHold: vi.fn(),
+      setMessageReloadRevision: vi.fn(),
       getCurrentMobileOutboxRecords: () => [],
       mobileDurableOutbox: { update: async () => {} }, getMobileAuthOwner: () => 'owner',
       isMobileAuthOwnerCurrent: () => true, dismissNewSessionCreation: vi.fn(),
@@ -1899,5 +1929,603 @@ describe('destructive remote history pushes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps a pending foreground reload until remoteHistoryAvailable and creation unblock, then syncs once', async () => {
+    const f = fixture();
+    const handledMessageReloadRevisionRef = { current: 0 };
+    const attemptedMessageReloadKeyRef = { current: null as string | null };
+    const recoveryLoadCommitRef = { current: false };
+    let messageReloadRevision = 1;
+    let appStateActive = true;
+    let remoteHistoryAvailable = false;
+    let sessionSyncBlocked = true;
+    let remoteSyncContextKey = 'd1:s1:rev1:offline';
+    const messageScreenFocusedRef = { current: true };
+    const messageAppActiveRef = { current: true };
+    const load = vi.fn(() => {
+      f.bindings.messageReloadRevisionRef.current = messageReloadRevision;
+      return f.sync();
+    });
+    const runReload = () => pageCallback('syncOnPendingReload', {
+      messageReloadRevision,
+      handledMessageReloadRevisionRef,
+      completedMessageReloadRevisionRef: f.bindings.completedMessageReloadRevisionRef,
+      appStateActive,
+      messageScreenFocusedRef,
+      messageAppActiveRef,
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      remoteSyncContextKey,
+      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
+      load,
+    })();
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    expect(load).not.toHaveBeenCalled();
+    expect(handledMessageReloadRevisionRef.current).toBe(0);
+
+    remoteHistoryAvailable = true;
+    remoteSyncContextKey = 'd1:s1:rev1:online-blocked';
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    expect(load).not.toHaveBeenCalled();
+    expect(handledMessageReloadRevisionRef.current).toBe(0);
+
+    sessionSyncBlocked = false;
+    remoteSyncContextKey = 'd1:s1:rev1:ready';
+    f.coordinator.setContext(remoteSyncContextKey);
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    await tick();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(1);
+
+    remoteSyncContextKey = 'd1:s1:rev1:presence-updated';
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    expect(load).toHaveBeenCalledTimes(1);
+
+    appStateActive = false;
+    messageAppActiveRef.current = false;
+    messageReloadRevision = 2;
+    remoteSyncContextKey = 'd1:s1:rev2:background';
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(handledMessageReloadRevisionRef.current).toBe(1);
+  });
+
+  it('re-triggers a foreground reload if an in-flight sync is aborted by remoteSyncContextKey changing, without spinning on errors', async () => {
+    const f = fixture();
+    const firstStarted = deferred<void>();
+    const firstMeta = deferred<typeof session>();
+    f.maker.getSession
+      .mockImplementationOnce(() => {
+        firstStarted.resolve();
+        return firstMeta.promise;
+      })
+      .mockRejectedValueOnce(new Error('temporary offline'))
+      .mockResolvedValueOnce(session);
+
+    const handledMessageReloadRevisionRef = { current: 0 };
+    const attemptedMessageReloadKeyRef = { current: null as string | null };
+    const syncedConnectionEpochRef = { current: 1 };
+    const targetAvailableDeviceRef = { current: 'd1' as string | null };
+    const targetAvailableRef = { current: true as boolean | null };
+    const latchOutboxTransportHold = vi.fn();
+    const messageReloadRevision = 2;
+    f.bindings.messageReloadRevisionRef.current = messageReloadRevision;
+    let remoteSyncContextKey = 'd1:s1:rev2:ctx1';
+    f.coordinator.setContext(remoteSyncContextKey);
+    const load = vi.fn(() => f.coordinator.request({ reason: 'passive-refresh' }));
+    const runReload = () => pageCallback('syncOnPendingReload', {
+      deviceId: 'd1',
+      messageReloadRevision,
+      handledMessageReloadRevisionRef,
+      completedMessageReloadRevisionRef: f.bindings.completedMessageReloadRevisionRef,
+      appStateActive: true,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      remoteHistoryAvailable: true,
+      sessionSyncBlocked: false,
+      remoteSyncContextKey,
+      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef: { current: false },
+      syncedConnectionEpochRef,
+      connectionEpoch: 1,
+      targetAvailableForDispatch: true as boolean | null,
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      latchOutboxTransportHold,
+      load,
+    })();
+
+    await runReload();
+    await firstStarted.promise;
+    expect(load).toHaveBeenCalledTimes(1);
+
+    remoteSyncContextKey = 'd1:s1:rev2:ctx2';
+    f.coordinator.setContext(remoteSyncContextKey);
+    firstMeta.resolve(session);
+    await tick();
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(0);
+
+    await runReload();
+    await tick();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(0);
+
+    await runReload();
+    expect(load).toHaveBeenCalledTimes(2);
+
+    remoteSyncContextKey = 'd1:s1:rev2:ctx3';
+    f.coordinator.setContext(remoteSyncContextKey);
+    await runReload();
+    await tick();
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(2);
+
+    remoteSyncContextKey = 'd1:s1:rev2:ctx4';
+    await runReload();
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('queues a reload revision when creation finishes while backgrounded or offline and coalesces duplicate post-creation loads', async () => {
+    const setError = vi.fn();
+    const load = vi.fn();
+    let reloadRevision = 1;
+    const setMessageReloadRevision = vi.fn((update: (value: number) => number) => {
+      reloadRevision = update(reloadRevision);
+    });
+    const prevCreationStatusRef = { current: 'running' as string | null };
+    const recoveryLoadCommitRef = { current: false };
+
+    await pageCallback('syncAfterCreationTransition', {
+      prevCreationStatusRef,
+      creationTask: null,
+      pendingHostCreationStatus: null,
+      sessionId: 's1',
+      deviceId: 'd1',
+      setError,
+      load,
+      remoteHistoryAvailable: true,
+      appStateActive: false,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: false },
+      recoveryLoadCommitRef,
+      setMessageReloadRevision,
+      getCurrentMobileOutboxRecords: () => [],
+      mobileDurableOutbox: { update: async () => {} },
+      getMobileAuthOwner: () => 'owner',
+      isMobileAuthOwnerCurrent: () => true,
+      dismissNewSessionCreation: vi.fn(),
+    })();
+    expect(load).not.toHaveBeenCalled();
+    expect(setMessageReloadRevision).toHaveBeenCalledTimes(1);
+    expect(reloadRevision).toBe(2);
+
+    prevCreationStatusRef.current = 'running';
+    recoveryLoadCommitRef.current = true;
+    await pageCallback('syncAfterCreationTransition', {
+      prevCreationStatusRef,
+      creationTask: null,
+      pendingHostCreationStatus: null,
+      sessionId: 's1',
+      deviceId: 'd1',
+      setError,
+      load,
+      remoteHistoryAvailable: true,
+      appStateActive: true,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      recoveryLoadCommitRef,
+      setMessageReloadRevision,
+      getCurrentMobileOutboxRecords: () => [],
+      mobileDurableOutbox: { update: async () => {} },
+      getMobileAuthOwner: () => 'owner',
+      isMobileAuthOwnerCurrent: () => true,
+      dismissNewSessionCreation: vi.fn(),
+    })();
+    expect(load).not.toHaveBeenCalled();
+    expect(setMessageReloadRevision).toHaveBeenCalledTimes(1);
+
+    prevCreationStatusRef.current = 'running';
+    recoveryLoadCommitRef.current = false;
+    await pageCallback('syncAfterCreationTransition', {
+      prevCreationStatusRef,
+      creationTask: null,
+      pendingHostCreationStatus: null,
+      sessionId: 's1',
+      deviceId: 'd1',
+      setError,
+      load,
+      remoteHistoryAvailable: true,
+      appStateActive: true,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      recoveryLoadCommitRef,
+      setMessageReloadRevision,
+      getCurrentMobileOutboxRecords: () => [],
+      mobileDurableOutbox: { update: async () => {} },
+      getMobileAuthOwner: () => 'owner',
+      isMobileAuthOwnerCurrent: () => true,
+      dismissNewSessionCreation: vi.fn(),
+    })();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(recoveryLoadCommitRef.current).toBe(true);
+  });
+
+  it('deduplicates pending foreground reload with same-commit device availability recovery so syncSession runs once', async () => {
+    const f = fixture();
+    const firstMeta = deferred<typeof session>();
+    const firstStarted = deferred<void>();
+    f.maker.getSession
+      .mockImplementationOnce(() => {
+        firstStarted.resolve();
+        return firstMeta.promise;
+      })
+      .mockResolvedValue(session);
+
+    const handledMessageReloadRevisionRef = { current: 1 };
+    const attemptedMessageReloadKeyRef = { current: '1:d1:s1:rev1:prev' as string | null };
+    const recoveryLoadCommitRef = { current: false };
+    const syncedConnectionEpochRef = { current: 1 };
+    const targetAvailableDeviceRef = { current: 'd1' as string | null };
+    const targetAvailableRef = { current: false as boolean | null };
+    const latchOutboxTransportHold = vi.fn();
+    let targetAvailableForDispatch: boolean | null = false;
+    let remoteHistoryAvailable = false;
+    let remoteSyncContextKey = 'd1:s1:rev2:presence-false';
+    const messageReloadRevision = 2;
+    f.bindings.messageReloadRevisionRef.current = messageReloadRevision;
+    f.coordinator.setContext(remoteSyncContextKey);
+    const load = vi.fn(() => f.coordinator.request({ reason: 'passive-refresh' }));
+
+    const runPresenceEffect = () => pageCallback('syncOnTargetAvailabilityRecovered', {
+      deviceId: 'd1',
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      targetAvailableForDispatch,
+      status: 'online',
+      latchOutboxTransportHold,
+      recoveryLoadCommitRef,
+      load,
+    })();
+
+    const runReload = () => pageCallback('syncOnPendingReload', {
+      deviceId: 'd1',
+      messageReloadRevision,
+      handledMessageReloadRevisionRef,
+      completedMessageReloadRevisionRef: f.bindings.completedMessageReloadRevisionRef,
+      appStateActive: true,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      remoteHistoryAvailable,
+      sessionSyncBlocked: false,
+      remoteSyncContextKey,
+      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
+      syncedConnectionEpochRef,
+      connectionEpoch: 1,
+      targetAvailableForDispatch,
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      latchOutboxTransportHold,
+      load,
+    })();
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    runPresenceEffect();
+    expect(load).not.toHaveBeenCalled();
+
+    targetAvailableForDispatch = true;
+    remoteHistoryAvailable = true;
+    remoteSyncContextKey = 'd1:s1:rev2:presence-true';
+    f.coordinator.setContext(remoteSyncContextKey);
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    await firstStarted.promise;
+    runPresenceEffect();
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(latchOutboxTransportHold).toHaveBeenCalledWith(null);
+    expect(targetAvailableRef.current).toBe(true);
+
+    firstMeta.resolve(session);
+    await tick();
+    await tick();
+
+    expect(f.maker.getSession).toHaveBeenCalledTimes(1);
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(2);
+  });
+
+  it('coalesces side-chat completion and breaker recovery with same-commit foreground reload without dropping side-chat prewarm or next-commit recovery', async () => {
+    const f = fixture();
+    const firstMeta = deferred<typeof session>();
+    const firstStarted = deferred<void>();
+    f.maker.getSession
+      .mockImplementationOnce(() => {
+        firstStarted.resolve();
+        return firstMeta.promise;
+      })
+      .mockResolvedValue(session);
+
+    const handledMessageReloadRevisionRef = { current: 0 };
+    const attemptedMessageReloadKeyRef = { current: null as string | null };
+    const recoveryLoadCommitRef = { current: false };
+    const syncedConnectionEpochRef = { current: 1 };
+    const targetAvailableDeviceRef = { current: 'd1' as string | null };
+    const targetAvailableRef = { current: true as boolean | null };
+    const pendingSideChatIdRef = { current: null as string | null };
+    const pendingSideChatTypingRef = { current: 's1' as string | null };
+    const prevBreakerStateRef = { current: { deviceId: 'd1', unresponsive: true } };
+    const prewarmAgentOnTyping = vi.fn();
+    const latchOutboxTransportHold = vi.fn();
+    let sideChatPending = true;
+    let remoteHistoryAvailable = false;
+    let sessionSyncBlocked = true;
+    let isDeviceUnresponsive = true;
+    let remoteSyncContextKey = 'd1:s1:rev1:side-chat-pending';
+    const messageReloadRevision = 1;
+    f.bindings.messageReloadRevisionRef.current = messageReloadRevision;
+    f.coordinator.setContext(remoteSyncContextKey);
+    const load = vi.fn(() => f.coordinator.request({ reason: 'passive-refresh' }));
+
+    const runReload = () => pageCallback('syncOnPendingReload', {
+      deviceId: 'd1',
+      messageReloadRevision,
+      handledMessageReloadRevisionRef,
+      completedMessageReloadRevisionRef: f.bindings.completedMessageReloadRevisionRef,
+      appStateActive: true,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      remoteSyncContextKey,
+      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
+      syncedConnectionEpochRef,
+      connectionEpoch: 1,
+      targetAvailableForDispatch: true as boolean | null,
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      latchOutboxTransportHold,
+      load,
+    })();
+
+    const runSideChatReady = () => pageCallback('syncOnSideChatReady', {
+      pendingSideChatIdRef,
+      sessionId: 's1',
+      sideChatPending,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      recoveryLoadCommitRef,
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      syncedConnectionEpochRef,
+      connectionEpoch: 1,
+      targetAvailableForDispatch: true as boolean | null,
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      deviceId: 'd1',
+      latchOutboxTransportHold,
+      load,
+      pendingSideChatTypingRef,
+      composerDocumentHasContent: () => true,
+      composerDocumentRef: { current: { text: 'hello' } },
+      prewarmAgentOnTyping,
+    })();
+
+    const runBreakerRecovered = () => pageCallback('syncOnDeviceBreakerRecovered', {
+      prevBreakerStateRef,
+      deviceId: 'd1',
+      sessionId: 's1',
+      isDeviceUnresponsive,
+      status: 'online',
+      recoveryLoadCommitRef,
+      load,
+    })();
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    await runSideChatReady();
+    await runBreakerRecovered();
+    expect(load).not.toHaveBeenCalled();
+    expect(pendingSideChatIdRef.current).toBe('s1');
+    expect(prewarmAgentOnTyping).not.toHaveBeenCalled();
+
+    sideChatPending = false;
+    remoteHistoryAvailable = true;
+    sessionSyncBlocked = false;
+    isDeviceUnresponsive = false;
+    remoteSyncContextKey = 'd1:s1:rev1:side-chat-ready';
+    f.coordinator.setContext(remoteSyncContextKey);
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    await firstStarted.promise;
+    await runSideChatReady();
+    await runBreakerRecovered();
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(prewarmAgentOnTyping).toHaveBeenCalledTimes(1);
+
+    firstMeta.resolve(session);
+    await tick();
+    await tick();
+
+    expect(f.maker.getSession).toHaveBeenCalledTimes(1);
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(1);
+
+    isDeviceUnresponsive = true;
+    recoveryLoadCommitRef.current = false;
+    await runBreakerRecovered();
+    isDeviceUnresponsive = false;
+    recoveryLoadCommitRef.current = false;
+    await runBreakerRecovered();
+    await tick();
+    await tick();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(f.maker.getSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('defers subscription-acked recovery while backgrounded or blocked by creation and coalesces same-commit recovery triggers into one syncSession', async () => {
+    expect(source.text.indexOf('function syncOnPendingReload()'))
+      .toBeLessThan(source.text.indexOf('function syncAfterSubscription()'));
+
+    const f = fixture();
+    const firstMeta = deferred<typeof session>();
+    const firstStarted = deferred<void>();
+    f.maker.getSession
+      .mockImplementationOnce(() => {
+        firstStarted.resolve();
+        return firstMeta.promise;
+      })
+      .mockResolvedValue(session);
+
+    const latchOutboxTransportHold = vi.fn();
+    const handledMessageReloadRevisionRef = { current: 0 };
+    const attemptedMessageReloadKeyRef = { current: null as string | null };
+    const recoveryLoadCommitRef = { current: false };
+    const syncedConnectionEpochRef = { current: 1 };
+    const targetAvailableDeviceRef = { current: 'd1' as string | null };
+    const targetAvailableRef = { current: false as boolean | null };
+    const prevBreakerStateRef = { current: { deviceId: 'd1', unresponsive: false } };
+    let appStateActive = false;
+    let remoteHistoryAvailable = false;
+    let sessionSyncBlocked = true;
+    let targetAvailableForDispatch: boolean | null = false;
+    let connectionEpoch = 2;
+    let isDeviceUnresponsive = false;
+    let contentSyncedKey: string | null = null;
+    const contentRecoveryKey = '["d1","s1",2,10]';
+    f.bindings.readAckEpochRef.current = 2;
+    f.bindings.getSubscriptionIdentity = () => 10;
+    f.bindings.contentRecoveryKeyRef.current = contentRecoveryKey;
+    f.bindings.setContentSyncedKey.mockImplementation((key: string | null) => { contentSyncedKey = key; });
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    const requestSync = vi.fn(coordinator.request);
+    const load = vi.fn(() => requestSync({ reason: 'passive-refresh' }));
+    const messageScreenFocusedRef = { current: true };
+    const messageAppActiveRef = { current: false };
+    const messageReloadRevision = 1;
+    f.bindings.messageReloadRevisionRef.current = messageReloadRevision;
+    let remoteSyncContextKey = 'd1:s1:rev1:sub-blocked';
+    coordinator.setContext(remoteSyncContextKey);
+
+    const runReload = () => pageCallback('syncOnPendingReload', {
+      messageReloadRevision,
+      handledMessageReloadRevisionRef,
+      completedMessageReloadRevisionRef: f.bindings.completedMessageReloadRevisionRef,
+      appStateActive,
+      messageScreenFocusedRef,
+      messageAppActiveRef,
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      remoteSyncContextKey,
+      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
+      load,
+    })();
+    const runAck = () => pageCallback('syncAfterSubscription', {
+      contentRecoveryKey,
+      contentSyncedKey,
+      status: 'online',
+      appStateActive,
+      messageScreenFocusedRef,
+      messageAppActiveRef,
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      recoveryLoadCommitRef,
+      requestSync,
+    })();
+    const runEpoch = () => pageCallback('syncOnConnectionEpochChange', {
+      status: 'online',
+      syncedConnectionEpochRef,
+      connectionEpoch,
+      latchOutboxTransportHold,
+      appStateActive,
+      messageScreenFocusedRef,
+      messageAppActiveRef,
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      recoveryLoadCommitRef,
+      load,
+    })();
+    const runPresence = () => pageCallback('syncOnTargetAvailabilityRecovered', {
+      deviceId: 'd1',
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      targetAvailableForDispatch,
+      status: 'online',
+      latchOutboxTransportHold,
+      recoveryLoadCommitRef,
+      load,
+    })();
+    const runBreaker = () => pageCallback('syncOnDeviceBreakerRecovered', {
+      prevBreakerStateRef,
+      deviceId: 'd1',
+      sessionId: 's1',
+      isDeviceUnresponsive,
+      status: 'online',
+      recoveryLoadCommitRef,
+      load,
+    })();
+
+    recoveryLoadCommitRef.current = false;
+    await runAck();
+    expect(requestSync).not.toHaveBeenCalled();
+
+    appStateActive = true;
+    messageAppActiveRef.current = true;
+    remoteHistoryAvailable = true;
+    await runAck();
+    expect(requestSync).not.toHaveBeenCalled();
+
+    sessionSyncBlocked = false;
+    targetAvailableForDispatch = true;
+    remoteSyncContextKey = 'd1:s1:rev1:sub-ready';
+    coordinator.setContext(remoteSyncContextKey);
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    await firstStarted.promise;
+    await runAck();
+    await runEpoch();
+    runPresence();
+
+    expect(requestSync).toHaveBeenCalledTimes(1);
+    expect(syncedConnectionEpochRef.current).toBe(2);
+    expect(targetAvailableRef.current).toBe(true);
+    expect(latchOutboxTransportHold).toHaveBeenCalledWith(null);
+
+    firstMeta.resolve(session);
+    await tick();
+    await tick();
+
+    expect(f.maker.getSession).toHaveBeenCalledTimes(1);
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(1);
+    expect(contentSyncedKey).toBe(contentRecoveryKey);
+
+    contentSyncedKey = null;
+    targetAvailableRef.current = false;
+    prevBreakerStateRef.current = { deviceId: 'd1', unresponsive: true };
+    isDeviceUnresponsive = false;
+    recoveryLoadCommitRef.current = false;
+    await runAck();
+    runPresence();
+    await runBreaker();
+    await tick();
+    await tick();
+
+    expect(requestSync).toHaveBeenCalledTimes(2);
+    expect(requestSync).toHaveBeenLastCalledWith({ reason: 'subscription-acked', replaceMessages: false });
+    expect(f.maker.getSession).toHaveBeenCalledTimes(2);
+    expect(targetAvailableRef.current).toBe(true);
   });
 });
