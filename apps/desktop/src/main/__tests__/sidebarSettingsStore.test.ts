@@ -857,6 +857,72 @@ describe('sidebarSettingsStore', () => {
     expect(harness.sendSecond).not.toHaveBeenCalled();
   });
 
+  describe.each([
+    {
+      setting: 'pin',
+      write: pinnedHandler,
+      payload: { mutation: { kind: 'promote', entryId: 'project:local:/workspace/alpha' } },
+      field: 'pinnedOrder',
+      value: ['project:local:/workspace/alpha'],
+    },
+    {
+      setting: 'main-view',
+      write: mainViewHiddenHandler,
+      payload: { ghostId: 'fixture-main-view', hidden: true },
+      field: 'hiddenMainViewGhostIds',
+      value: ['fixture-main-view'],
+    },
+  ])('acknowledging a committed $setting mutation', ({ write, payload, field, value }) => {
+    it.each(['disconnect', 'generation change', 'account switch'] as const)(
+      'fences the result after a %s during lock release',
+      async (transition) => {
+        const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+        const originalWindowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+        let windowOwner = originalWindowOwner;
+        const connection = new AbortController();
+        let attachment = connection.signal;
+        registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+        const file = ownerFile();
+        const lock = `${file}.lock`;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '{}');
+        let valueAtRelease: unknown = null;
+        const rename = fs.promises.rename;
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+          if (from === lock && String(to).startsWith(`${lock}.release-`)) {
+            valueAtRelease = JSON.parse(fs.readFileSync(file, 'utf-8'));
+            connection.abort();
+            if (transition === 'account switch') setSession('cloud', 'owner-b');
+            if (transition !== 'disconnect') {
+              windowOwner = request({ ownerGeneration: originalWindowOwner.ownerGeneration + 1 });
+            }
+          }
+          return rename(from, to);
+        });
+
+        const result = await write({ ...originalWindowOwner, ...payload }).then(
+          response => ({ response }),
+          (error: unknown) => ({ error }),
+        );
+
+        expect(valueAtRelease).toMatchObject({ [field]: value });
+        expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual(valueAtRelease);
+        expect(fs.existsSync(lock)).toBe(false);
+        expect(fs.existsSync(ownerFile('owner-b'))).toBe(false);
+        expect(harness.send).not.toHaveBeenCalled();
+        expect(harness.sendSecond).not.toHaveBeenCalled();
+        if (transition === 'disconnect') {
+          expect(result).toEqual({ response: value });
+          expect(loadSnapshot()).toBeNull();
+          attachment = new AbortController().signal;
+          expect(loadSnapshot()).toMatchObject({ ...originalWindowOwner, [field]: value });
+        } else {
+          expect(result).toMatchObject({ error: { code: 'PRECONDITION_FAILED' } });
+        }
+      },
+    );
+  });
+
   it('releases settled per-owner write chains after success and failure', async () => {
     expect(sidebarTesting.pendingWriteChainCount()).toBe(0);
     await pinnedHandler(request({ mutation: { kind: 'promote', entryId: 'session-a' } }));

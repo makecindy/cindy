@@ -12731,9 +12731,8 @@ async function initializeReadyDesktop(): Promise<void> {
   if (!hostClientMode) registerComposerDraftSyncIpc();
   registerSidebarSettingsIpc(hostClientMode ? () => {
     const auth = delegatedHostAuth.state;
-    if (!sidebarHostAttachment || !auth?.isAuthenticated || auth.ownerBoundaryPending || auth.hostUnavailable || !isDataOwnerPushStamp(auth)) {
-      return null;
-    }
+    if (!auth || auth.ownerBoundaryPending || auth.hostUnavailable || !isDataOwnerPushStamp(auth)) return null;
+    if (!auth.isAuthenticated && authManager.resolveDelegatedHostOwnerId(auth) !== LOCAL_PROFILE_DATA_OWNER_ID) return null;
     return { dataOwnerId: auth.dataOwnerId, ownerGeneration: auth.ownerGeneration, attachment: sidebarHostAttachment };
   } : undefined);
   registerTaskManagementIpc();

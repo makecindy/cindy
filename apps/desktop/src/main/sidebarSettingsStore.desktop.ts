@@ -10,6 +10,7 @@ import {
   savePinnedOrder,
   setProjectHidden,
   setMainViewHidden,
+  type SidebarWriteGuard,
 } from './sidebarSettingsStoreCore.js';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
@@ -42,20 +43,23 @@ export {
   __testing,
 } from './sidebarSettingsStoreCore.js';
 
-type AttachedWindowOwner = DataOwnerPushStamp & { attachment: AbortSignal };
-let readWindowOwner: (() => AttachedWindowOwner | null) | undefined;
+type WindowOwner = DataOwnerPushStamp & { attachment: AbortSignal | undefined };
+let readWindowOwner: (() => WindowOwner | null) | undefined;
 
 function matchesOwner(left: DataOwnerPushStamp, right: DataOwnerPushStamp): boolean {
   return left.dataOwnerId === right.dataOwnerId && left.ownerGeneration === right.ownerGeneration;
 }
 
-function projectWindowOwner(local: DataOwnerPushStamp): AttachedWindowOwner | null {
+function projectWindowOwner(local: DataOwnerPushStamp): WindowOwner | null {
   const window = readWindowOwner?.();
-  return window?.dataOwnerId && !window.attachment.aborted && window.dataOwnerId === local.dataOwnerId &&
+  return window?.dataOwnerId && window.attachment && !window.attachment.aborted && window.dataOwnerId === local.dataOwnerId &&
     !isAppSessionBoundaryPending() && matchesOwner(local, getActiveDataOwnerPushStamp()) ? window : null;
 }
 
-async function writeFromWindow<T>(request: DataOwnerPushStamp, write: (request: DataOwnerPushStamp, assertWritable?: () => void) => Promise<T>): Promise<T> {
+async function writeFromWindow<T>(
+  request: DataOwnerPushStamp,
+  write: (request: DataOwnerPushStamp, guard?: SidebarWriteGuard) => Promise<T>,
+): Promise<T> {
   if (!readWindowOwner || !isDataOwnerPushStamp(request)) return write(request);
   const local = getActiveDataOwnerPushStamp();
   const initial = projectWindowOwner(local);
@@ -65,8 +69,17 @@ async function writeFromWindow<T>(request: DataOwnerPushStamp, write: (request: 
       throwIpcError('PRECONDITION_FAILED', 'active account changed during sidebar mutation');
     }
   };
+  const assertResultCurrent = () => {
+    const window = readWindowOwner?.();
+    if (!window || !matchesOwner(request, window) || !matchesOwner(local, getActiveDataOwnerPushStamp()) ||
+        isAppSessionBoundaryPending()) {
+      throwIpcError('PRECONDITION_FAILED', 'active account changed during sidebar mutation');
+    }
+  };
   assertWritable();
-  return write({ ...request, ...local }, assertWritable);
+  const result = await write({ ...request, ...local }, { assertWritable, assertResultCurrent });
+  assertResultCurrent();
+  return result;
 }
 
 configureSidebarSettingsPlatform({
@@ -95,7 +108,7 @@ function hasExclusiveRendererStorageAccess(): boolean {
     : hasExclusiveSharedLegacyUserDataAccess();
 }
 
-export function registerSidebarSettingsIpc(windowOwner?: () => AttachedWindowOwner | null): void {
+export function registerSidebarSettingsIpc(windowOwner?: () => WindowOwner | null): void {
   readWindowOwner = windowOwner;
   ipcMain.on('sidebar-settings:claim-renderer-legacy-owner-sync', (event) => {
     if (
@@ -130,8 +143,7 @@ export function registerSidebarSettingsIpc(windowOwner?: () => AttachedWindowOwn
   });
   ipcMain.handle('sidebar-settings:set-project-hidden', (event, request) => {
     assertTrustedAppRendererEvent(event);
-    return writeFromWindow(request as SidebarProjectHiddenWriteRequest, (input, assertWritable) =>
-      setProjectHidden(input, assertWritable && { assertWritable }));
+    return writeFromWindow(request as SidebarProjectHiddenWriteRequest, setProjectHidden);
   });
   ipcMain.handle('sidebar-settings:set-main-view-hidden', (event, request) => {
     assertTrustedAppRendererEvent(event);
