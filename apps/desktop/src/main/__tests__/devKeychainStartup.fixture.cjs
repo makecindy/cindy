@@ -464,6 +464,7 @@ if (scenario) {
       configureAppDataDir: noop,
     };
     boundaries['./authBoundaryQuarantine.js'] = { configureProjectionBoundaryPassive: noop };
+    boundaries['./worktree/idleWorktreeCleanup.js'] = { configureMacImportantCapacityNativePath: noop };
     boundaries['./utils/pinnedDirectory.js'] = { configureWindowsDirectoryPin: noop };
     boundaries['./windowsAtomicRename.js'] = { configureWindowsAtomicRename: noop };
     boundaries['@cindy/browser-control-runtime/config-dir'] = { refreshBrowserRuntimeConfigDir: noop };

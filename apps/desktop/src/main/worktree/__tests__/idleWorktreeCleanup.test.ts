@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import promisesFs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,7 @@ import {
   _resetRepositoryCheckWarningsForTest,
   _setWorktreeAutoCleanupPolicyStoreForTest,
   cleanupIdleWorktrees,
+  configureMacImportantCapacityNativePath,
   getWorktreeAutoCleanupPolicy,
   estimateYieldingDiskBytes,
   invalidateWorktreeSizeCache,
@@ -15,6 +17,7 @@ import {
   logRepositoryCheckFailure,
   readCandidateWorktreeSize,
   readWorktreeDiskSnapshot,
+  readVolumeDiskSpace,
   runIdleWorktreeAutoCleanupIfEnabled,
   setWorktreeAutoCleanupPolicy,
   type IdleCleanupDeps,
@@ -52,6 +55,65 @@ function makeMemoryPolicyStore() {
 
 beforeAll(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-idle-cleanup-unit-')));
+});
+
+describe('readVolumeDiskSpace', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('uses macOS important-usage capacity when available', async () => {
+    vi.spyOn(promisesFs, 'statfs').mockResolvedValue({ bsize: 1n, blocks: 200n, bavail: 16n } as never);
+    const readImportantCapacity = vi.fn(() => 160);
+
+    await expect(readVolumeDiskSpace('/repo', { platform: 'darwin', readImportantCapacity }))
+      .resolves.toEqual({ freeBytes: 160, totalBytes: 200 });
+    expect(readImportantCapacity).toHaveBeenCalledExactlyOnceWith('/repo');
+  });
+
+  it('falls back to statfs when the macOS API is unavailable', async () => {
+    vi.spyOn(promisesFs, 'statfs').mockResolvedValue({ bsize: 1n, blocks: 200n, bavail: 16n } as never);
+
+    await expect(readVolumeDiskSpace('/repo', { platform: 'darwin', readImportantCapacity: () => null }))
+      .resolves.toEqual({ freeBytes: 16, totalBytes: 200 });
+  });
+
+  it('keeps the macOS reader usable across query failures and warns only once', async () => {
+    vi.spyOn(promisesFs, 'statfs').mockResolvedValue({ bsize: 1n, blocks: 200n, bavail: 16n } as never);
+    const addon = path.join(root, 'disk-space-fixture.cjs');
+    fs.writeFileSync(addon, `
+      let failures = 0;
+      exports.volumeAvailableCapacityForImportantUsage = (dir) => {
+        if (dir === '/repo' && failures++ < 2) {
+          throw Object.assign(new Error('query failed'), { code: 'CINDY_MACOS_DISK_SPACE_QUERY_FAILED' });
+        }
+        return 160;
+      };
+    `);
+    configureMacImportantCapacityNativePath(addon);
+    const read = (dir: string) => readVolumeDiskSpace(dir, { platform: 'darwin' });
+    try {
+      await expect(read('/repo')).resolves.toMatchObject({ freeBytes: 16 });
+      await expect(read('/other')).resolves.toMatchObject({ freeBytes: 160 });
+      await expect(read('/repo')).resolves.toMatchObject({ freeBytes: 16 });
+      await expect(read('/repo')).resolves.toMatchObject({ freeBytes: 160 });
+      expect(logMocks.warn).toHaveBeenCalledExactlyOnceWith('macOS disk-space native module fallback', {
+        stage: 'invoke',
+        reason: 'capacity-query-failed',
+      });
+    } finally {
+      configureMacImportantCapacityNativePath(undefined);
+    }
+  });
+
+  it('keeps statfs as the non-macOS fallback', async () => {
+    vi.spyOn(promisesFs, 'statfs').mockResolvedValue({ bsize: 1n, blocks: 200n, bavail: 16n } as never);
+    const readImportantCapacity = vi.fn(() => 160);
+
+    await expect(readVolumeDiskSpace('/repo', { platform: 'linux', readImportantCapacity }))
+      .resolves.toEqual({ freeBytes: 16, totalBytes: 200 });
+    expect(readImportantCapacity).not.toHaveBeenCalled();
+  });
 });
 
 afterAll(() => {

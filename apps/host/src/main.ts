@@ -53,6 +53,7 @@ import {
   createHostLegacyShareAvailabilityDisabler,
   type HostLegacyShareAvailabilityDisableOptions,
 } from './assembly/agent-net-pool-revoke.js';
+import { configureMacImportantCapacityNativePath } from '../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
@@ -879,6 +880,7 @@ configureProviderShareGuestPrefs({ resolvePath: () => ownerScopedUserDataPath('p
 refuseSkillProjectionOwnerCommit();
 bindHostUiText();
 bindHostProjectIconRuntime();
+configureMacImportantCapacityNativePath(hostRuntimeLayout().macosDiskSpaceBinary);
 configureWindowsDirectoryPin(hostRuntimeLayout().directoryPinBinary);
 configureWindowsAtomicRename({
   packagedBinary: hostRuntimeLayout().atomicRenameBinary ?? undefined,

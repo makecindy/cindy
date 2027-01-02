@@ -1,5 +1,6 @@
 import { windowsTempStartup } from './windowsTempStartup.js';
 import './personalBuildMonitor.js';
+import { configureMacImportantCapacityNativePath } from './worktree/idleWorktreeCleanup.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
@@ -802,6 +803,10 @@ async function startDesktop(): Promise<void> {
   }
   if (baselineCodeFlushing) log.info('V8 baseline machine code flushing requested on arm64');
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+  configureMacImportantCapacityNativePath(path.join(
+    app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'),
+    'tools/macos-disk-space/cindy-macos-disk-space.node',
+  ));
   if (attachedClientData && (!preReadyElectronPathBound || app.getPath('userData') !== attachedClientData.root)) {
     applyAttachedClientElectronPaths(app, attachedClientData);
   }
