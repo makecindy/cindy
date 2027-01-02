@@ -456,7 +456,7 @@ const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED', reason?: strin
   ok: false,
   errorCode,
   message:
-    'The host could not admit this action for the current turn. Prepare the target, action and content for the owner instead of retrying.'
+    'The host could not admit this action for the current turn. Prepare the target, action and content for the task owner instead of retrying.'
     + (reason ? ` Reason: ${reason}` : ''),
 });
 
