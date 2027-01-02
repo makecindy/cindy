@@ -8,6 +8,7 @@ import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyB
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
 import { prependHandoffToUserMessage } from '../maker-ipc/agentHandoff';
+import { channelTurnReservation, channelTurnSourceFor } from '../maker-ipc/channelTurnSignal.js';
 import {
   GOAL_NETWORK_RECOVERY_BACKOFF_MS,
   GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
@@ -3109,10 +3110,14 @@ export class GoalController {
             origin: { kind: 'goal', goalSessionId: sessionId },
             executionActor: resolveExecutionActorFromTurnContext({ sessionId, originKind: 'goal' }),
             planMode: false,
-            onTurnReserved: noteReserved && (generation => {
-              if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
-              accumulator.reservation = noteReserved(generation, this.observeTurnEvents(session));
-            }),
+            onTurnReserved: channelTurnReservation(
+              session,
+              channelTurnSourceFor({ kind: 'goal', goalSessionId: sessionId }, false),
+              noteReserved && (generation => {
+                if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
+                accumulator.reservation = noteReserved(generation, this.observeTurnEvents(session));
+              }),
+            ),
             onDispatching: () => {
               assertCurrent();
               if (!isCurrentDispatch()) {
