@@ -1,6 +1,7 @@
 {
   "picker": {
     "shareName": "Von {{owner}} freigegeben",
+    "sessionOn": "Aufgabe auf {{computer}}",
     "numbered": "{{name}} ({{index}})",
     "unavailable": "Freigabe nicht verfügbar",
     "offline": "{{name}} · Vorübergehend offline",

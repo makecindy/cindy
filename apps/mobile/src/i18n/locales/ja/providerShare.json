@@ -1,6 +1,7 @@
 {
   "picker": {
     "shareName": "{{owner}} からの共有",
+    "sessionOn": "タスクの接続先：{{computer}}",
     "numbered": "{{name}} ({{index}})",
     "unavailable": "利用できなくなった共有",
     "offline": "{{name}} · 一時的にオフライン",

@@ -720,6 +720,7 @@ import { formatProviderAccountLabel, resolveSessionUsageAccount } from '@/sessio
 import { switchOfferCatalogProviders, switchOfferStillCurrent, type LiveSwitchOffer } from '@/session/switchOfferCatalog';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
+import { sharedModelSessionContext } from '@/session/sharedModelSessionContext';
 import { useSessionProviderGroup } from '@/session/useSessionProviderGroup';
 import {
   acceptMobilePluginGroupSwitchOffer,
@@ -3719,6 +3720,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const name = currentSession?.deviceLinkDeviceName?.trim();
     return name && name !== deviceId ? name : null;
   })();
+  const sharedRouteContext = Platform.OS === 'android'
+    && !isScopedPeer(deviceId) && !isDeviceAccessRevoked
+    && currentSession?.agentKind === 'pi' && !currentSession.remoteHostId && !currentSession.modelGroupBinding
+    ? sharedModelSessionContext({
+        catalogs: remoteAgentCatalogs,
+        agentDeviceId: currentAgentDeviceId,
+        providerId: currentSession.providerId,
+        sessionComputerId: deviceId,
+        sessionComputerName: knownDeviceName,
+      })
+    : null;
   const paneLayout = useSessionPaneLayout();
   const sidebarToggle = useSessionSidebarToggleControl();
   const paneMotion = useSessionPaneMotion();
@@ -16824,6 +16836,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     >
                       <MobileVoiceCallBar mode="inline" />
                     </View>
+                  ) : null}
+                  {sharedRouteContext ? (
+                    <Text
+                      numberOfLines={2}
+                      style={{
+                        color: colors.textSecondary,
+                        fontSize: typeScale.caption,
+                        lineHeight: lineHeight.caption,
+                        paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
+                      }}
+                      testID="session.sharedModelSessionContext"
+                    >
+                      {t('providerShare.picker.sessionOn', { computer: sharedRouteContext.computer })}
+                      {' · '}{sharedRouteContext.provider}{' · '}{sharedRouteContext.source}
+                    </Text>
                   ) : null}
                   <SessionComposerInput
                     split={splitComposer}
