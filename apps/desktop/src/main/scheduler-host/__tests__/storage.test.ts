@@ -65,6 +65,8 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     intervalMs: undefined,
     agentKind: 'claude-code',
     executionMode: 'agent',
+    lifecycle: 'oneshot',
+    residentConfig: null,
     scriptConfig: undefined,
     fastMode: false,
     workspaceKind: 'project',

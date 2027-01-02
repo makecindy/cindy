@@ -4,6 +4,8 @@ import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createSchedulePreRunCommands } from './schedulePreRunCommandsCore.js';
+import '../scheduler-host/pre-run-hook-windows.desktop.js';
+import '../scheduler-host/pre-run-hook.desktop.js';
 import path from 'node:path';
 import { isIpcError } from '../../shared/ipc-errors.js';
 

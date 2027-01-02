@@ -1,3 +1,4 @@
+vi.mock('../scheduler-host/pre-run-hook-windows.desktop.js', () => ({}));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async value => value) }));
 vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn() }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -13,7 +14,7 @@ const diagnosticLog = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: v
 vi.mock('../logger', () => ({ createLogger: () => diagnosticLog }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-  app: { getVersion: () => '1.0.0', getPath: () => '/tmp/cindy-dispatch-test' },
+  app: { getVersion: () => '1.0.0', getPath: () => '/tmp/cindy-dispatch-test', getAppPath: () => '/tmp/cindy-dispatch-app' },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
 vi.mock('../device-link/providerShareDelegatedAccess.js', () => ({

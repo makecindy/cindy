@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Session, type AgentSessionHandle, type Capabilities, type Logger, type Maker } from '@cindy/maker-core';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
@@ -17,6 +18,10 @@ import { getModelAccessCredentialsStore } from '../../../../desktop/src/main/mod
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { readModelDisableOverrides } from '../../../../desktop/src/main/maker-host/model-disable-store.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import {
+  configurePreRunPosixLauncher,
+  configurePreRunWindowsJobAddon,
+} from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { createHostGhostManager } from '../../plugins-installed.js';
 import { createSnapshotProcess } from '../../snapshot-process.mjs';
 import { libraryPaths } from '../../plugins/presweep/libraryRecovery.js';
@@ -32,6 +37,12 @@ import {
 
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
 const owner = 'fixture-owner';
+const native = new URL('../../../../desktop/native/', import.meta.url);
+if (process.platform === 'win32') {
+  configurePreRunWindowsJobAddon(fileURLToPath(new URL(`windows-process-job/dist/${process.arch}/cindy-windows-process-job.node`, native)));
+} else {
+  configurePreRunPosixLauncher(fileURLToPath(new URL(`posix-scope-launcher/dist/${process.platform}-${process.arch}/cindy-posix-scope-launcher`, native)));
+}
 
 async function fixture(t: TestContext, legacy = false) {
   const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'node-adapters-')));

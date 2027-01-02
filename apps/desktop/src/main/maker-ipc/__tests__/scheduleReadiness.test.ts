@@ -1,5 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../scheduler-host/pre-run-hook-windows.desktop.js', () => ({}));
+
 const h = vi.hoisted(() => {
   const webContentsSend = vi.fn();
   return {

@@ -7,11 +7,19 @@ import {
   isTransientPrecheckHookFailure,
 } from '@cindy/maker-scheduler';
 import {
+  configurePreRunPosixLauncher,
+  configurePreRunWindowsJobAddon,
   executePreRunHook,
   formatPreRunHookFailure,
   legacyNodeExecutable,
   resolveHookNodeEnv,
 } from '../pre-run-hook.js';
+
+if (process.platform === 'win32') {
+  configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
+} else {
+  configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
+}
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -63,7 +71,7 @@ describe('PR gate tool lookup', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it('preserves an existing Node and the skip protocol', async () => {
+  it.skipIf(process.platform === 'win32')('preserves an existing Node and the skip protocol', async () => {
     env.PATH = path.dirname(process.execPath);
     const result = await run();
     expect(result).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });

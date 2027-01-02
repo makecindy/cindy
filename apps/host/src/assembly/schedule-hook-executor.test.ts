@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { realpathSync, renameSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -7,7 +8,12 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { configurePreRunNodeScriptSpawner } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { createScheduleHookExecutor } from './schedule-hook-executor.js';
+
+configurePreRunNodeScriptSpawner((script, cwd, env) => spawn(process.execPath, [script], {
+  cwd, stdio: ['pipe', 'pipe', 'pipe'], env, windowsHide: true, detached: process.platform !== 'win32',
+}));
 
 test('hook test binds the original session, script, directory and lease before launching Node', async () => {
   const profile = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'schedule-hook-scope-')));

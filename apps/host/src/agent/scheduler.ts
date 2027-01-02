@@ -16,11 +16,16 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
-import { BUILTIN_TEMPLATES, isGithubPrTriggerUrl, schedulePrTriggers, type CreateScheduleInput, type Schedule, type Scheduler, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
+import { BUILTIN_TEMPLATES, isGithubPrTriggerUrl, resolveResidentConfig, schedulePrTriggers, type CreateScheduleInput, type Schedule, type Scheduler, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
+import { ResidentSupervisor } from '../../../desktop/src/main/scheduler-host/resident-supervisor.js';
+import { ResidentScriptExecutor } from '../../../desktop/src/main/scheduler-host/resident-script-runner.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { DrizzleResidentLeaseStore } from '../../../desktop/src/main/scheduler-host/resident-lease-store.js';
+import { hostRefusesScriptCapabilities } from './hostScriptCapabilitiesCore.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
-import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+import { assertPreRunHookCommandSyntax, configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
@@ -123,7 +128,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   recoverBoundModelGroup?(sessionId: string, recovery: ScheduledGroupRecovery, options: {
     signal?: AbortSignal; assertCurrent(): void;
   }): Promise<boolean>;
-  scriptBroker: ScriptCapabilityBroker;
+  scriptBroker: ScriptCapabilityBroker | ((leaseStore: DrizzleResidentLeaseStore) => ScriptCapabilityBroker);
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   getManagedWorktreeReadinessForSession: Parameters<typeof createScheduledTargetRestorer>[0]['getManagedWorktreeReadinessForSession'];
   ensureAttachedWorktreeReadyForSession: Parameters<typeof createScheduledTargetRestorer>[0]['ensureAttachedWorktreeReadyForSession'];
@@ -155,8 +160,31 @@ function assertPublicScheduleSource(input: unknown, updating: boolean) {
   }
 }
 
+function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDeviceId' | 'modelAgentDeviceId' |
+  'agentKind' | 'modelAgentKind' | 'targetSessionId' | 'persistentSession' | 'scriptConfig' |
+  'preRunPlugin' | 'primaryHostKey' | 'prTrigger' | 'webhookTrigger' | 'notify'> & Pick<Schedule, 'source'>, supportsAgentLocation: boolean,
+  supportsPrimaryHost: boolean): string | undefined {
+  if ((schedule.agentDeviceId || schedule.modelAgentDeviceId) && (!supportsAgentLocation || (schedule.source ?? 'user') !== 'user'))
+    return formatScheduleUnsupportedMessage('agent-location');
+  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
+  if ((schedule.targetSessionId || schedule.persistentSession) && schedule.modelAgentKind)
+    return formatScheduleUnsupportedMessage('bound-model-selection');
+  if (hostRefusesScriptCapabilities(schedule.scriptConfig?.capabilities))
+    return unsupportedScheduleMessage('Desktop-only script capabilities');
+  if (schedule.preRunPlugin || (schedule.primaryHostKey && (!supportsPrimaryHost || (schedule.source ?? 'user') !== 'user')))
+    return unsupportedScheduleMessage('plugin-owned tasks');
+  if (schedule.prTrigger || (schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin') || schedule.source === 'bot')
+    return unsupportedScheduleMessage('event triggers or teammate routines');
+  if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
+  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
+}
+
+configurePreRunWindowsJobAddon(hostRuntimeLayout().windowsProcessJobAddon ?? undefined);
+configurePreRunPosixLauncher(hostRuntimeLayout().posixScopeLauncher ?? undefined);
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
+  let residentSupervisor: ResidentSupervisor | null = null;
+  let createResidentSupervisor: (() => ResidentSupervisor) | null = null;
   const startedListeners = new Set<() => void>();
   const projects = ports.teammateProjects;
   const importingCompanionAutomation = new AsyncLocalStorage<boolean>();
@@ -240,6 +268,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     if (!projects) return runner;
     const guarded = withTeammateHomeGuard(runner, () => [], ownTeammateProjectState, captureTeammateProjectHome);
     return {
+      ...guarded,
       fire(schedule, ctx) {
         if (schedule.source !== 'project') return runner.fire(schedule, ctx);
         const local = schedule.notify.desktop
@@ -339,6 +368,54 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           if (!ports.boundModel) throw new Error('Scheduled model selection is not available');
           return ports.boundModel().useScheduledModel(sessionId, selection, { signal, check });
         };
+      const leaseStore = new DrizzleResidentLeaseStore(deps.getDb);
+      const broker = typeof ports.scriptBroker === 'function' ? ports.scriptBroker(leaseStore) : ports.scriptBroker;
+      const scriptRunner = new ScriptScheduleRunner({
+        ...deps, isPrWebhookHealthy, broker, residentSupervisor: { deliver: (schedule, ctx) => residentSupervisor!.deliver(schedule, ctx) }, notifier, hookEnv: buildHostScheduleHookEnv,
+        windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
+        posixScopeLauncher: hostRuntimeLayout().posixScopeLauncher ?? undefined,
+      }, { isManagedScheduledTarget, restoreScheduledTarget });
+      createResidentSupervisor = () => new ResidentSupervisor({
+        async admitGeneration(schedule, signal) {
+          assertFireWritable();
+          signal.throwIfAborted();
+          assertActive();
+          assertSupportedSchedule(schedule);
+          const skip = (resultText: string) => ({ sessionId: '', skipped: true, resultText });
+          if (schedule.primaryHostKey) return skip('This automation needs its selected execution computer.');
+          if (schedule.source === 'project') {
+            if (!projects || !schedule.workingDir) return skip('Skipped: this is not an active buddy project');
+            const home = await captureTeammateProjectHome(schedule.workingDir);
+            assertFireWritable();
+            if (home === 'elsewhere') return skip('Skipped: this buddy runs on another computer now');
+            if (home === 'inactive') return skip('Skipped: this is not an active buddy project');
+            if (!home?.canDispatch() || !await home.confirmDispatch()) {
+              return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'buddy-home-unconfirmed' };
+            }
+          }
+          assertFireWritable();
+          signal.throwIfAborted();
+          const blocked = await scriptRunner.admitResidentExecutor(schedule, { signal });
+          assertFireWritable();
+          signal.throwIfAborted();
+          return blocked;
+        },
+        createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
+          posixScopeLauncher: hostRuntimeLayout().posixScopeLauncher ?? undefined }),
+        leaseStore,
+        logger: deps.logger,
+        isPassive: () => stopping || !!ports.profileHold(),
+        callCapability: ({ schedule, generation, runId, method, params }) => {
+          assertFireWritable();
+          return broker.call({ method, params }, new Set(schedule.scriptConfig?.capabilities ?? []), { schedule, generation, runId });
+        },
+        finalizeCapabilityCalls: runId => broker.finalizeActiveCalls?.(runId),
+        expireSchedule: async schedule => {
+          assertFireWritable();
+          await host.getScheduler().update(schedule.id, { expireAt: Date.now() });
+        },
+      });
+      residentSupervisor = createResidentSupervisor();
       return {
         notifier,
         promptRunner: new MakerScheduleRunner({
@@ -528,12 +605,16 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
           },
         }),
-        scriptRunner: new ScriptScheduleRunner({
-          ...deps, isPrWebhookHealthy, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
-        }, { isManagedScheduledTarget, restoreScheduledTarget }),
+        scriptRunner,
       };
     },
     isPassive: () => false,
+    ensureResidentExecutor: input => {
+      assertActive();
+      return residentSupervisor!.ensure(input);
+    },
+    releaseResidentExecutor: input => residentSupervisor!.release(input),
+    refreshResidentSchedule: schedule => residentSupervisor?.refreshSchedule(schedule),
     createBackgroundInterval: createScheduleBackgroundInterval,
     runInBackground: work =>
       runOutsideScheduleCallContext(() =>
@@ -567,6 +648,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         shouldKeepOpen: ports.quietArchive.shouldKeepOpen ?? shouldKeepSilentDispatchOpen,
       });
       return withQuietRunArchive({
+        ...guarded,
         async fire(schedule, ctx) {
           return fireProviders.run({ signal: ctx.signal }, async () => {
             if (ports.maintenance?.closed) return { sessionId: '', deferred: true, deferRetryMs: 15_000, deferReason: 'maintenance' };
@@ -650,12 +732,16 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         try { assertOwner(); } catch { return; }
         if (!stopping) ports.publish(event);
       });
+      void residentSupervisor?.sweepOrphans().catch(error => ports.logger.warn?.('[scheduler-host] resident orphan sweep failed', { error: String(error) }));
       ports.publish({ type: 'ready' });
       for (const listener of [...startedListeners]) {
         try { listener(); } catch { }
       }
     },
-    async beforeReset() { activeNotifier = null; },
+    async beforeReset() {
+      activeNotifier = null;
+      await residentSupervisor?.shutdown(2_000);
+    },
   });
   isRunSilenced = runId => host.getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false;
   isRunQuietFailure = runId => host.getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false;
@@ -924,17 +1010,44 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       assertActive();
       return host.resumeInterruptedScheduleRun(sessionId, enqueuePrompt);
     },
-    start(deps: Omit<SchedulerHostStartDeps, 'logger'>) {
+    async start(deps: Omit<SchedulerHostStartDeps, 'logger'>) {
+      if (stopping && residentSupervisor) await host.resetScheduler({ interrupted: true });
       stopping = false;
-      return host.startScheduler({
-        resolvePluginSkillProjection: ports.resolvePluginSkillProjection,
-        ...(ports.pluginCheck ? {
-          screenControlPoint: createSchedulePluginCheck(ports.pluginCheck, () => fireProviders.getStore()?.signal),
-          resolvePreRunPlugin: ports.pluginCheck.resolve,
-        } : {}),
-        ...deps,
-        logger: ports.logger,
-      });
+      try {
+        return await host.startScheduler({
+          resolvePluginSkillProjection: ports.resolvePluginSkillProjection,
+          ...(ports.pluginCheck ? {
+            screenControlPoint: createSchedulePluginCheck(ports.pluginCheck, () => fireProviders.getStore()?.signal),
+            resolvePreRunPlugin: ports.pluginCheck.resolve,
+          } : {}),
+          ...deps,
+          logger: ports.logger,
+        });
+      } catch (error) {
+        stopping = true;
+        throw error;
+      }
+    },
+    async holdResidents() {
+      await residentSupervisor?.shutdown(2_000);
+    },
+    async resumeResidents() {
+      const scheduler = host.getSchedulerIfInitialized();
+      const previous = residentSupervisor;
+      if (!scheduler || !previous || !createResidentSupervisor || stopping || ports.profileHold()) return;
+      await previous.shutdown(2_000);
+      if (residentSupervisor !== previous || stopping || ports.profileHold()) return;
+      const supervisor = createResidentSupervisor();
+      residentSupervisor = supervisor;
+      const schedules = await scheduler.list();
+      if (residentSupervisor !== supervisor || stopping || ports.profileHold()) return;
+      await Promise.all(schedules.filter(schedule => schedule.status === 'active' && schedule.lifecycle === 'resident' &&
+        (schedule.source !== 'project' || !!projects) && !scheduleUnavailableMessage(schedule, !!ports.agentLocation, !!ports.automationAccount))
+        .map(async schedule => {
+          if (residentSupervisor !== supervisor || stopping || ports.profileHold()) return;
+          await supervisor.ensure({ schedule, config: resolveResidentConfig(schedule.residentConfig), signal: new AbortController().signal })
+            .catch(error => ports.logger.warn?.('[scheduler-host] resident resume failed', { error: String(error) }));
+        }));
     },
     flushPendingNotifications() {
       if (stopping || ports.profileHold() || !activeNotifier) return Promise.resolve();
@@ -954,6 +1067,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     async stop() {
       stopping = true;
       await host.resetScheduler({ interrupted: true });
+      residentSupervisor = null;
+      createResidentSupervisor = null;
     },
     capabilities() {
       const ready = !stopping && host.getSchedulerIfInitialized() !== null;

@@ -55,6 +55,9 @@ test('Orca calls retain creation admission, assignment claims and terminal actio
 });
 
 test('rotation, switch offers, hooks and process termination retain their production checks', async t => {
+  await import('../agent/scheduler.js');
+  const keepAlive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(keepAlive));
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-orca-profile-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   let authorized = false;
