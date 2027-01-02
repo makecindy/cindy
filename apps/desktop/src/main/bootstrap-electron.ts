@@ -12799,7 +12799,12 @@ async function initializeReadyDesktop(): Promise<void> {
   const disableDesktop = () => writeDeviceLinkSetting('remoteDesktopEnabled', false);
   const desktopServiceProfile = () => resolveAttachedServiceProfile(app.getPath('userData'));
   if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {
-    await consumeDesktopStop(desktopServiceProfile(), disableDesktop);
+    await consumeDesktopStop(desktopServiceProfile(), disableDesktop).catch((error) => {
+      const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+        ? (error as { code: string }).code
+        : (error instanceof Error ? error.name : typeof error);
+      createLogger('remote-desktop-service').warn('could not save desktop stop request during startup', { code });
+    });
   }
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
