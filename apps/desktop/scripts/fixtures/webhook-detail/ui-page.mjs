@@ -18,6 +18,7 @@ export default {
     'expired-order': { about: '全部列表的同组已到期项排在近期暂停和活跃项之后', viewport: { width: 960, height: 640 }, data: {} },
     expired: { about: '已到期的一次性自动化显示保留期限与未读失败保护', data: {} },
     'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
+    'notification-failure': { about: '执行成功的运行记录保留成功状态，单独显示飞书通知失败原因', data: {} },
     'single-pr': { about: '特定 PR 的合并触发条件与运行记录', data: {} },
     'pr-polling': { about: '未配置脚本时，连续两次 PR 定时检查只显示跳过状态', data: {} },
     'app-editing': { about: '编辑时背景详情停止账号读取：返回窗口仅一次读取', data: {} },
@@ -64,6 +65,15 @@ export default {
     if (ui.case === 'expired') {
       await page.locator('aside').getByText(await ui.t('scheduler.deadline.expired'), { exact: false }).waitFor();
       await page.getByText(await ui.t('scheduler.deadline.retention'), { exact: true }).waitFor();
+      return;
+    }
+    if (ui.case === 'notification-failure') {
+      const card = page.locator('[data-run-id="run"]');
+      await card.getByText(await ui.t('scheduler.runs.status.success'), { exact: true }).waitFor();
+      if (ui.role !== 'before') {
+        await card.getByText('飞书通知没有发出。机器人未连接。', { exact: true }).waitFor();
+        if ((await card.innerText()).includes('检查完成')) throw new Error('Unexpected task output in the run card');
+      }
       return;
     }
     if (ui.case === 'feishu-delivery') {

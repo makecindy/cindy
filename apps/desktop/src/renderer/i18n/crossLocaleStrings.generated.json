@@ -26,7 +26,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "Der Bot ist nicht verbunden.",
+    "scheduler.runNotification.FAILED": "Beim Senden ist ein Fehler aufgetreten.",
+    "scheduler.runNotification.NO_OWNER": "Der Bot hat noch keinen Empfänger. Schreibe ihm zuerst in Feishu.",
+    "scheduler.runNotification.OFF": "Gruppenbenachrichtigungen sind aus oder die Bot-URL fehlt.",
+    "scheduler.runNotification.code": "Die Anfrage wurde abgelehnt ({{code}}).",
+    "scheduler.runNotification.failed": "Benachrichtigung nicht gesendet ({{channel}}). {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "Zustellung unklar ({{channel}}). Prüfe den Chat.",
+    "scheduler.runNotification.wecom": "WeCom-Gruppe"
   },
   "en": {
     "cindyMake.history.mergeTaskTitle": "Resolve Integration Conflicts",
@@ -55,7 +64,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "The bot is not connected.",
+    "scheduler.runNotification.FAILED": "Sending failed.",
+    "scheduler.runNotification.NO_OWNER": "The bot has no recipient yet. Send it a message in Feishu first.",
+    "scheduler.runNotification.OFF": "Group notifications are off, or the group bot URL is not set.",
+    "scheduler.runNotification.code": "The request was rejected ({{code}}).",
+    "scheduler.runNotification.failed": "{{channel}} notification not sent. {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "{{channel}} notification delivery is unconfirmed. Check {{channel}}.",
+    "scheduler.runNotification.wecom": "WeCom group"
   },
   "es": {
     "cindyMake.history.mergeTaskTitle": "Resolver conflictos de integración",
@@ -84,7 +102,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "El bot no está conectado.",
+    "scheduler.runNotification.FAILED": "Se produjo un error al enviar.",
+    "scheduler.runNotification.NO_OWNER": "El bot aún no tiene destinatario. Escríbele primero en Feishu.",
+    "scheduler.runNotification.OFF": "Las notificaciones del grupo están desactivadas o falta la URL del bot.",
+    "scheduler.runNotification.code": "Se rechazó la solicitud ({{code}}).",
+    "scheduler.runNotification.failed": "Notificación no enviada ({{channel}}). {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "Entrega sin confirmar ({{channel}}). Revisa el chat.",
+    "scheduler.runNotification.wecom": "grupo de WeCom"
   },
   "fr": {
     "cindyMake.history.mergeTaskTitle": "Résoudre les conflits d'intégration",
@@ -113,7 +140,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "Le bot n’est pas connecté.",
+    "scheduler.runNotification.FAILED": "Une erreur est survenue lors de l’envoi.",
+    "scheduler.runNotification.NO_OWNER": "Le bot n’a pas encore de destinataire. Écrivez-lui d’abord dans Feishu.",
+    "scheduler.runNotification.OFF": "Les notifications de groupe sont désactivées ou l’URL du bot manque.",
+    "scheduler.runNotification.code": "La demande a été refusée ({{code}}).",
+    "scheduler.runNotification.failed": "Notification non envoyée ({{channel}}). {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "Livraison incertaine ({{channel}}). Vérifiez la conversation.",
+    "scheduler.runNotification.wecom": "groupe WeCom"
   },
   "id": {
     "cindyMake.history.mergeTaskTitle": "Tangani konflik penggabungan",
@@ -142,7 +178,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "Bot tidak terhubung.",
+    "scheduler.runNotification.FAILED": "Terjadi kesalahan saat mengirim.",
+    "scheduler.runNotification.NO_OWNER": "Bot belum memiliki penerima. Kirim pesan ke bot di Feishu terlebih dahulu.",
+    "scheduler.runNotification.OFF": "Notifikasi grup dimatikan atau URL bot grup belum diatur.",
+    "scheduler.runNotification.code": "Permintaan ditolak ({{code}}).",
+    "scheduler.runNotification.failed": "Notifikasi {{channel}} tidak terkirim. {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "Pengiriman notifikasi {{channel}} belum pasti. Periksa {{channel}}.",
+    "scheduler.runNotification.wecom": "grup WeCom"
   },
   "ja": {
     "cindyMake.history.mergeTaskTitle": "取り込み時の競合を解決",
@@ -171,7 +216,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "ボットが接続されていません。",
+    "scheduler.runNotification.FAILED": "送信中にエラーが発生しました。",
+    "scheduler.runNotification.NO_OWNER": "ボットの送信先がまだありません。先に Feishu でボットにメッセージを送ってください。",
+    "scheduler.runNotification.OFF": "グループ通知がオフか、グループボットの URL が未設定です。",
+    "scheduler.runNotification.code": "リクエストが拒否されました（{{code}}）。",
+    "scheduler.runNotification.failed": "{{channel}}への通知を送信できませんでした。{{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "{{channel}}への通知の送達は未確認です。{{channel}}を確認してください。",
+    "scheduler.runNotification.wecom": "WeCom グループ"
   },
   "ko": {
     "cindyMake.history.mergeTaskTitle": "반영 충돌 해결",
@@ -200,7 +254,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "봇이 연결되어 있지 않습니다.",
+    "scheduler.runNotification.FAILED": "전송 중 오류가 발생했습니다.",
+    "scheduler.runNotification.NO_OWNER": "봇의 수신자가 아직 없습니다. 먼저 Feishu에서 봇에게 메시지를 보내세요.",
+    "scheduler.runNotification.OFF": "그룹 알림이 꺼져 있거나 그룹 봇 URL이 설정되지 않았습니다.",
+    "scheduler.runNotification.code": "요청이 거부되었습니다 ({{code}}).",
+    "scheduler.runNotification.failed": "{{channel}} 알림을 보내지 못했습니다. {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "{{channel}} 알림 도착 여부를 알 수 없습니다. {{channel}}에서 확인하세요.",
+    "scheduler.runNotification.wecom": "WeCom 그룹"
   },
   "pt-BR": {
     "cindyMake.history.mergeTaskTitle": "Resolver conflitos de integração",
@@ -229,7 +292,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "O bot não está conectado.",
+    "scheduler.runNotification.FAILED": "Ocorreu um erro ao enviar.",
+    "scheduler.runNotification.NO_OWNER": "O bot ainda não tem destinatário. Envie uma mensagem a ele no Feishu primeiro.",
+    "scheduler.runNotification.OFF": "As notificações do grupo estão desativadas ou falta a URL do bot.",
+    "scheduler.runNotification.code": "A solicitação foi recusada ({{code}}).",
+    "scheduler.runNotification.failed": "Notificação não enviada ({{channel}}). {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "Entrega não confirmada ({{channel}}). Verifique a conversa.",
+    "scheduler.runNotification.wecom": "grupo do WeCom"
   },
   "pt-PT": {
     "cindyMake.history.mergeTaskTitle": "Resolver conflitos de integração",
@@ -258,7 +330,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "Xiaomi",
-    "modelNames.manufacturers.zai": "Z.ai"
+    "modelNames.manufacturers.zai": "Z.ai",
+    "scheduler.runNotification.CONNECTION": "O bot não está ligado.",
+    "scheduler.runNotification.FAILED": "Ocorreu um erro ao enviar.",
+    "scheduler.runNotification.NO_OWNER": "O bot ainda não tem destinatário. Envie-lhe primeiro uma mensagem no Feishu.",
+    "scheduler.runNotification.OFF": "As notificações do grupo estão desativadas ou falta o URL do bot.",
+    "scheduler.runNotification.code": "O pedido foi recusado ({{code}}).",
+    "scheduler.runNotification.failed": "Notificação não enviada ({{channel}}). {{reason}}",
+    "scheduler.runNotification.feishu": "Feishu",
+    "scheduler.runNotification.unknown": "Entrega não confirmada ({{channel}}). Verifique a conversa.",
+    "scheduler.runNotification.wecom": "grupo do WeCom"
   },
   "zh-CN": {
     "cindyMake.history.mergeTaskTitle": "处理合入冲突",
@@ -287,7 +368,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "小米",
-    "modelNames.manufacturers.zai": "智谱"
+    "modelNames.manufacturers.zai": "智谱",
+    "scheduler.runNotification.CONNECTION": "机器人未连接。",
+    "scheduler.runNotification.FAILED": "发送时出错。",
+    "scheduler.runNotification.NO_OWNER": "机器人还没有绑定接收人，请先在飞书给机器人发一条消息。",
+    "scheduler.runNotification.OFF": "群通知已关闭，或还没有设置群机器人地址。",
+    "scheduler.runNotification.code": "对方拒绝了请求（{{code}}）。",
+    "scheduler.runNotification.failed": "{{channel}}通知没有发出。{{reason}}",
+    "scheduler.runNotification.feishu": "飞书",
+    "scheduler.runNotification.unknown": "{{channel}}通知是否送达未知，请到{{channel}}查看。",
+    "scheduler.runNotification.wecom": "企业微信群"
   },
   "zh-Hans-x-lzh": {
     "cindyMake.history.mergeTaskTitle": "理合入冲突",
@@ -316,7 +406,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "小米",
-    "modelNames.manufacturers.zai": "智谱"
+    "modelNames.manufacturers.zai": "智谱",
+    "scheduler.runNotification.CONNECTION": "机器人未连。",
+    "scheduler.runNotification.FAILED": "遣送有误。",
+    "scheduler.runNotification.NO_OWNER": "机器人未系收者，请先于飞书致机器人一言。",
+    "scheduler.runNotification.OFF": "群讯已闭，或未设群机器人之址。",
+    "scheduler.runNotification.code": "彼方拒之（{{code}}）。",
+    "scheduler.runNotification.failed": "{{channel}}之讯未发。{{reason}}",
+    "scheduler.runNotification.feishu": "飞书",
+    "scheduler.runNotification.unknown": "{{channel}}之讯达否未明，请往{{channel}}察之。",
+    "scheduler.runNotification.wecom": "企业微信群"
   },
   "zh-Hant-x-lzh": {
     "cindyMake.history.mergeTaskTitle": "理合入衝突",
@@ -345,7 +444,16 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "小米",
-    "modelNames.manufacturers.zai": "智譜"
+    "modelNames.manufacturers.zai": "智譜",
+    "scheduler.runNotification.CONNECTION": "機器人未連。",
+    "scheduler.runNotification.FAILED": "遣送有誤。",
+    "scheduler.runNotification.NO_OWNER": "機器人未繫收者，請先於飛書致機器人一言。",
+    "scheduler.runNotification.OFF": "群訊已閉，或未設群機器人之址。",
+    "scheduler.runNotification.code": "彼方拒之（{{code}}）。",
+    "scheduler.runNotification.failed": "{{channel}}之訊未發。{{reason}}",
+    "scheduler.runNotification.feishu": "飛書",
+    "scheduler.runNotification.unknown": "{{channel}}之訊達否未明，請往{{channel}}察之。",
+    "scheduler.runNotification.wecom": "企業微信群"
   },
   "zh-TW": {
     "cindyMake.history.mergeTaskTitle": "處理合入衝突",
@@ -374,6 +482,15 @@
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
     "modelNames.manufacturers.xiaomi": "小米",
-    "modelNames.manufacturers.zai": "智譜"
+    "modelNames.manufacturers.zai": "智譜",
+    "scheduler.runNotification.CONNECTION": "機器人未連線。",
+    "scheduler.runNotification.FAILED": "傳送時發生錯誤。",
+    "scheduler.runNotification.NO_OWNER": "機器人尚未繫結接收者，請先在飛書傳一則訊息給機器人。",
+    "scheduler.runNotification.OFF": "群組通知已關閉，或尚未設定群組機器人網址。",
+    "scheduler.runNotification.code": "對方拒絕了請求（{{code}}）。",
+    "scheduler.runNotification.failed": "{{channel}}通知沒有傳出。{{reason}}",
+    "scheduler.runNotification.feishu": "飛書",
+    "scheduler.runNotification.unknown": "不確定{{channel}}通知是否送達，請到{{channel}}查看。",
+    "scheduler.runNotification.wecom": "企業微信群"
   }
 }

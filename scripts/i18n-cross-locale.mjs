@@ -14,6 +14,7 @@ export const CROSS_LOCALE_KEYS = [
   'cindyMake.history.revertTaskTitle',
   'modelNames',
   'forwardedRequest',
+  'scheduler.runNotification',
 ];
 
 function collect(node, prefix, out) {
