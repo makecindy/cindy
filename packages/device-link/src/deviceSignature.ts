@@ -214,8 +214,7 @@ export class DeviceSignatureOrders {
 
   next(peer: string | undefined, at: number): number {
     const last = peer === undefined ? undefined : this.last.get(peer);
-    if (last === undefined) return at;
-    if (at > last) { this.last.delete(peer!); return at; }
+    if (last === undefined || at > last) return at;
     this.last.set(peer!, last + 1);
     return last + 1;
   }

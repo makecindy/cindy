@@ -5,6 +5,7 @@ import { DeviceLinkClient, type DeviceLinkClientOptions, type WsLike } from '../
 import {
   DEVICE_SIGNATURE_LARGE_BODY_CHARS,
   DEVICE_SIGNATURE_REQUEST_CHANNEL,
+  DeviceSignatureOrders,
   LargeBodyDigests,
   deviceSignatureText,
   withDeviceSignature,
@@ -582,6 +583,56 @@ describe('device signature on requests', () => {
     turn!.leave();
     await vi.advanceTimersByTimeAsync(0);
     expect(digests.enter(signer(), 'desktop', { channel: 'x', args: [] })).toBeUndefined();
+  });
+});
+
+describe('order values after a question named a number', () => {
+  const asking = () => {
+    const orders = new DeviceSignatureOrders();
+    return {
+      orders,
+      ask: (peer: string, after: number) => orders.continueAfter(peer, { v: PROTOCOL_VERSION, kind: 'push', src: peer, payload: { channel: DEVICE_SIGNATURE_REQUEST_CHANNEL, payload: { n: 'nonce', after } } } as Envelope),
+      next: (...times: number[]) => times.map(at => orders.next('desktop', at)),
+    };
+  };
+
+  it('stays above that number when the clock moves back after passing it', () => {
+    const { ask, next } = asking();
+    ask('desktop', 1000);
+    expect(next(1001)).toEqual([1001]);
+    expect(next(999)[0]).toBeGreaterThan(1000);
+  });
+
+  it('counts up one by one while the clock is behind and uses the time again once it has caught up', () => {
+    const { ask, next } = asking();
+    ask('desktop', 1000);
+    expect(next(1500, 990, 991, 991, 1003)).toEqual([1500, 1001, 1002, 1003, 1004]);
+    expect(next(1005, 2000)).toEqual([1005, 2000]);
+    expect(next(995)).toEqual([1005]);
+  });
+
+  it('comes down again when a later question names a lower number', () => {
+    const { ask, next } = asking();
+    ask('desktop', 5000);
+    expect(next(6000, 1000, 1000)).toEqual([6000, 5001, 5002]);
+    ask('desktop', 2000);
+    expect(next(1000, 1000)).toEqual([2001, 2002]);
+    ask('desktop', 10);
+    expect(next(1000, 1000)).toEqual([1000, 1000]);
+  });
+
+  it('uses the time for every message in the same millisecond once it is past that number', () => {
+    const { ask, next } = asking();
+    ask('desktop', 1000);
+    expect(next(1001, 1001, 1001)).toEqual([1001, 1001, 1001]);
+  });
+
+  it('remembers a bounded number of devices, also after the clock has passed their numbers', () => {
+    const { orders, ask } = asking();
+    const peers = Array.from({ length: 300 }, (_, index) => `peer-${index}`);
+    for (const peer of peers) { ask(peer, 1000); expect(orders.next(peer, 2000)).toBe(2000); }
+    const kept = peers.filter(peer => orders.next(peer, 5) !== 5);
+    expect(kept).toEqual(peers.slice(-256));
   });
 });
 

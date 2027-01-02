@@ -39,6 +39,7 @@ interface TestRelay {
   url: string;
   httpBase: string;
   connections: number;
+  openConnections: number;
   authHeaders: string[];
   nextFrame: (predicate: (env: Envelope) => boolean) => Promise<Envelope>;
   send: (env: Envelope) => void;
@@ -96,6 +97,9 @@ async function createTestRelay(): Promise<TestRelay> {
     httpBase: `http://127.0.0.1:${addr.port}`,
     get connections() {
       return connections;
+    },
+    get openConnections() {
+      return wss.clients.size;
     },
     authHeaders,
     nextFrame: (predicate) => {
@@ -335,25 +339,61 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(await announce('absent')).not.toHaveProperty('deviceSignature');
   }, 15000);
 
-  it.each(['revoke', 'standby', 'dispose'] as const)('keeps no signing key after %s', async (ending) => {
+  const signedEdge = async (name: string) => {
     relay = await createTestRelay();
-    daemon = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, `daemon-key-${ending}`), version: '0.1.0', adapter: {
+    daemon = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, name), version: '0.1.0', adapter: {
       platform: 'darwin', listDisplays: async () => [], canControl: async () => false,
     }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] } });
     edgeManager = new RemoteDaemonEdgeManager({ daemon });
-    const signingPrivateKey = String(crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+    const signingPrivateKey = String(privateKey.export({ type: 'pkcs8', format: 'pem' }));
     await edgeManager.applyConfig({ mode: 'delegated-relay', deviceName: 'signed', wsUrl: relay.url, accessToken: 'short-jwt',
       deviceSigningKey: { deviceId: 'host', signingPrivateKey, baseUrl: 'https://agent-net.example' } });
-    await vi.waitFor(() => expect(edgeManager!.edge?.client.getStatus()).toBe('online'));
-    const held = edgeManager as unknown as { signingKeyMemo: unknown };
-    const accepted = relay.nextFrame((e) => e.kind === 'link-accept');
-    relay.send({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'open', src: 'peer', dst: 'host', payload: { controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
-    await accepted;
+    const open = async (id: string) => {
+      await vi.waitFor(() => expect(edgeManager!.edge?.client.getStatus()).toBe('online'));
+      const accepted = relay!.nextFrame((e) => e.kind === 'link-accept' && e.id === id);
+      relay!.send({ v: PROTOCOL_VERSION, kind: 'link-open', id, src: 'peer', dst: 'host', payload: { controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+      const { deviceSignature, ...body } = (await accepted).payload as { deviceSignature: { at: number; o: number; s: string } };
+      const text = deviceSignatureText({ from: 'host', to: 'peer', kind: 'link-accept', channel: '', id,
+        at: deviceSignature.at, order: deviceSignature.o, digest: crypto.createHash('sha256').update(JSON.stringify(body)).digest('base64url') });
+      return crypto.verify(null, Buffer.from(text), publicKey, Buffer.from(deviceSignature.s, 'base64url'));
+    };
+    return { open, signingPrivateKey, held: edgeManager as unknown as {
+      activeConfig: { deviceSigningKey?: { signingPrivateKey: string } } | null; signingKeyMemo: { pem: string } | null; deviceSigner: { key(): unknown };
+    } };
+  };
+
+  it.each(['revoke', 'dispose'] as const)('holds neither the configuration nor a signing key after %s', async (ending) => {
+    const { open, held } = await signedEdge(`daemon-key-${ending}`);
+    expect(await open('first')).toBe(true);
     expect(held.signingKeyMemo).not.toBeNull();
-    if (ending === 'revoke') await edgeManager.revoke('disabled');
-    else if (ending === 'standby') edgeManager.setStandby(true);
-    else edgeManager.dispose();
+    if (ending === 'revoke') await edgeManager!.revoke('disabled');
+    else edgeManager!.dispose();
+    expect(held.activeConfig).toBeNull();
     expect(held.signingKeyMemo).toBeNull();
+    expect(held.deviceSigner.key()).toBeNull();
+  }, 15000);
+
+  it('releases the parsed signing key during standby, signs nothing meanwhile, and signs with the same key afterwards', async () => {
+    const { open, held, signingPrivateKey } = await signedEdge('daemon-key-standby');
+    expect(await open('before')).toBe(true);
+    const { client } = edgeManager!.edge!;
+    const sign = vi.spyOn(held.deviceSigner, 'key');
+    edgeManager!.setStandby(true);
+    expect(edgeManager!.edge).toBeNull();
+    expect(held.signingKeyMemo).toBeNull();
+    expect(held.activeConfig?.deviceSigningKey?.signingPrivateKey).toBe(signingPrivateKey);
+    sign.mockClear();
+    client.sendPush('peer', 'device-link:ssh-access:announce', { enabled: true });
+    await vi.waitFor(() => expect(relay!.openConnections).toBe(0));
+    expect(sign).not.toHaveBeenCalled();
+    expect(held.signingKeyMemo).toBeNull();
+    expect(relay!.connections).toBe(1);
+    edgeManager!.setStandby(false);
+    expect(await open('after')).toBe(true);
+    expect(sign).toHaveBeenCalled();
+    expect(relay!.connections).toBe(2);
+    expect(held.signingKeyMemo?.pem).toBe(signingPrivateKey);
   }, 15000);
 
   it('keeps no signing key once an updated configuration no longer has one', async () => {
