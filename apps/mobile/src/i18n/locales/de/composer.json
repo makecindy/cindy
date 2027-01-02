@@ -138,7 +138,9 @@
     "clearSearch": "Suche löschen",
     "loadingDevices": "Computer werden geladen…",
     "openFailedTitle": "Geteilter Inhalt konnte nicht empfangen werden",
-    "openFailedMessage": "Teile den Inhalt erneut aus der ursprünglichen App."
+    "openFailedMessage": "Teile den Inhalt erneut aus der ursprünglichen App.",
+    "openFailedTooLargeMessage": "Die Datei ist zu groß, um sie in Cindy zu öffnen. Versuche es mit einer kleineren Datei.",
+    "openFailedNoSpaceMessage": "Auf diesem Telefon ist nicht genug Speicherplatz frei, um die Datei zu öffnen. Gib Speicher frei und versuche es erneut."
   },
   "holdToTalk": {
     "releaseToSend": "Loslassen zum Senden",

@@ -15,6 +15,12 @@ import {
   watchIncomingShareAccount,
 } from '@/session/incomingShare';
 
+const OPEN_FAILURE_MESSAGE_KEYS = {
+  file_too_large: 'composer.incomingShare.openFailedTooLargeMessage',
+  no_space: 'composer.incomingShare.openFailedNoSpaceMessage',
+  unknown: 'composer.incomingShare.openFailedMessage',
+} as const;
+
 export function IncomingShareBridge() {
   const auth = useAuth();
   const router = useRouter();
@@ -41,10 +47,11 @@ export function IncomingShareBridge() {
           try {
             while (active && refreshQueued) {
               refreshQueued = false;
-              if (AppState.currentState !== 'background' && sharing.consumeOpenFileFailure()) {
+              const openFailure = AppState.currentState !== 'background' ? sharing.consumeOpenFileFailureReason() : null;
+              if (openFailure) {
                 Alert.alert(
                   i18n.t('composer.incomingShare.openFailedTitle'),
-                  i18n.t('composer.incomingShare.openFailedMessage'),
+                  i18n.t(OPEN_FAILURE_MESSAGE_KEYS[openFailure]),
                 );
               }
               try {
