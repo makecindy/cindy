@@ -20,6 +20,7 @@ import {
   type DraftSyncAdapter,
 } from '@/lib/composerDraftSyncBridge';
 import {
+  COMPOSER_DRAFT_MAX_BYTES,
   writePersistedComposerDraft,
   writePersistedRemoteComposerDraft,
   readPersistedComposerDrafts,
@@ -4414,6 +4415,189 @@ describe('composerDraftSyncBridge', () => {
     } finally {
       quota.mockRestore();
     }
+  });
+
+  it('keeps a newer unsynced remote snapshot saved by another window when a Host draft arrives without local edits', async () => {
+    const sessionKey = 'remote-sess-other-window-host-push';
+    const key = `${ownerPrefix}${sessionKey}`;
+    const newer = plainTextToComposerDocument('newer offline edit from another window');
+    const hostDoc = plainTextToComposerDocument('host draft');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      deviceId: 'mac-mini',
+      sessionKey,
+      text: newer,
+      updatedAt: Date.now() + 100,
+      revision: 0,
+      dirtyText: true,
+    })).toBe(true);
+
+    remotePushCb?.({
+      deviceId: 'mac-mini',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey,
+        op: 'setText',
+        revision: 1,
+        updatedAt: Date.now(),
+        draft: {
+          sessionKey,
+          text: 'host draft',
+          richDoc: hostDoc,
+          richDocText: 'host draft',
+          attachments: [],
+          revision: 1,
+          updatedAt: Date.now(),
+        },
+      },
+    });
+
+    bridge.resetForTest();
+    activeText.clear();
+    await createBridge().hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(newer);
+  });
+
+  it('retries only the removal after a Host push confirms another window’s dirty text', async () => {
+    const sessionKey = 'remote-sess-confirmed-with-removal';
+    const deviceId = 'mac-mini';
+    const updatedAt = Date.now();
+    const text = plainTextToComposerDocument('confirmed');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(writePersistedRemoteComposerDraft(`${ownerPrefix}${sessionKey}`, {
+      v: 1, deviceId, sessionKey, text, updatedAt, revision: 0,
+      dirtyText: true, pendingRemovedAttachmentIds: ['att-a'],
+    })).toBe(true);
+
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey, op: 'setText', revision: 1, updatedAt,
+        draft: {
+          sessionKey, text: 'confirmed', richDoc: text, richDocText: 'confirmed',
+          attachments: [], revision: 1, updatedAt,
+        },
+      },
+    });
+
+    bridge.resetForTest();
+    activeText.clear();
+    const draft = { sessionKey, text: 'newer Host edit', attachments: [], revision: 3, updatedAt: updatedAt + 2 };
+    remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 3, draft })
+      .mockResolvedValue({ sessionKey, revision: 3, draft });
+    const restarted = createBridge();
+    await restarted.hydrateOwner(ownerId, ownerPrefix);
+    await restarted.syncRemoteDraft(deviceId, sessionKey);
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({ op: 'removeAttachment', sessionKey, attachmentId: 'att-a' }),
+      ]],
+    ]);
+    expect(activeText.get(sessionKey)).toEqual(plainTextToComposerDocument('newer Host edit'));
+  });
+
+  it('keeps the previous draft when merging pending removals exceeds the snapshot size limit', () => {
+    const sessionKey = 'remote-sess-removal-size-limit';
+    const key = `${ownerPrefix}${sessionKey}`;
+    const now = Date.now();
+    const previous = {
+      v: 1 as const,
+      deviceId: 'mac-mini',
+      sessionKey,
+      text: plainTextToComposerDocument('stale text'),
+      updatedAt: now - 100,
+      revision: 0,
+      dirtyText: true,
+      pendingRemovedAttachmentIds: ['att-a', 'att-b', 'att-c', 'att-d'],
+    };
+    expect(writePersistedRemoteComposerDraft(key, previous)).toBe(true);
+    const confirmed = {
+      v: 1 as const,
+      deviceId: 'mac-mini',
+      sessionKey,
+      text: plainTextToComposerDocument('x'),
+      updatedAt: now,
+      revision: 1,
+    };
+    const remaining = COMPOSER_DRAFT_MAX_BYTES / 2 - JSON.stringify(confirmed).length;
+    confirmed.text = plainTextToComposerDocument('x'.repeat(remaining + 1));
+    expect(JSON.stringify(confirmed).length * 2).toBe(COMPOSER_DRAFT_MAX_BYTES);
+
+    expect(writePersistedRemoteComposerDraft(key, confirmed, false, {
+      revision: 1, localUpdatedAt: now,
+    })).toBe(false);
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([{ localKey: sessionKey, snapshot: previous }]);
+  });
+
+  it.each([false, true])('keeps another window pending attachment removal when confirming remote text (older dirty text: %s)', async (olderDirty) => {
+    const sessionKey = 'remote-sess-other-window-removal';
+    const key = `${ownerPrefix}${sessionKey}`;
+    const textDoc = plainTextToComposerDocument('hello');
+    const draft: ComposerDraftRecord = {
+      sessionKey,
+      text: 'hello',
+      richDoc: textDoc,
+      richDocText: 'hello',
+      attachments: [],
+      revision: 1,
+      updatedAt: Date.now(),
+    };
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    activeText.set(sessionKey, textDoc);
+    const response = Promise.withResolvers<ComposerDraftMutateResult>();
+    remoteInvoke.mockImplementationOnce(() => response.promise);
+    const pushing = bridge.pushText(sessionKey, textDoc);
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      deviceId: 'mac-mini',
+      sessionKey,
+      text: olderDirty ? plainTextToComposerDocument('stale text') : textDoc,
+      updatedAt: olderDirty ? draft.updatedAt - 100 : Date.now() + 100,
+      revision: 0,
+      ...(olderDirty ? { dirtyText: true } : {}),
+      pendingRemovedAttachmentIds: ['removed-from-other-window'],
+    })).toBe(true);
+
+    response.resolve({ applied: true, revision: 1, draft });
+    await pushing;
+    const snapshots = readPersistedRemoteComposerDrafts(ownerPrefix);
+    expect(snapshots).toEqual([{
+      localKey: sessionKey,
+      snapshot: expect.objectContaining({ pendingRemovedAttachmentIds: ['removed-from-other-window'] }),
+    }]);
+
+    bridge.resetForTest();
+    activeText.clear();
+    remoteInvoke.mockReset();
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      const nextDraft = { ...draft, revision: 2, updatedAt: Date.now() };
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mutation = args[0] as ComposerDraftMutation;
+        if (mutation.op === 'removeAttachment') return { applied: true, revision: 2, draft: nextDraft };
+        return { applied: true, revision: 2, draft: nextDraft };
+      }
+      return { sessionKey, draft: nextDraft, revision: 2 };
+    });
+    const restarted = createBridge();
+    await restarted.hydrateOwner(ownerId, ownerPrefix);
+    await restarted.syncRemoteDraft('mac-mini', sessionKey);
+    expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({
+        op: 'removeAttachment',
+        sessionKey,
+        attachmentId: 'removed-from-other-window',
+      }),
+    ]);
+    expect(remoteInvoke).not.toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({ op: 'setText' }),
+    ]);
+    expect(snapshots[0]?.snapshot).toMatchObject({ text: textDoc, revision: 1 });
+    expect(snapshots[0]?.snapshot.dirtyText).toBeUndefined();
   });
 
   it('preserves unsynced local text when removeAttachment broadcasts draft=null', async () => {

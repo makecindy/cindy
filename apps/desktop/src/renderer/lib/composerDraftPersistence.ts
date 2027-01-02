@@ -323,7 +323,7 @@ export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
   preserveExistingOnFailure = false,
-  confirmation?: { revision: number; localUpdatedAt: number },
+  confirmation?: { revision: number; localUpdatedAt?: number },
 ): boolean {
   const store = storage();
   if (!store) return false;
@@ -340,19 +340,31 @@ export function writePersistedRemoteComposerDraft(
         if (confirmation) {
           const currentRemovedAttachmentIds = [...(current.pendingRemovedAttachmentIds ?? [])].sort();
           const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();
-          const sameSnapshotIntent =
+          const sameTextIntent =
             JSON.stringify(current.text ?? null) === JSON.stringify(snapshot.text ?? null) &&
             current.pendingClear?.reason === snapshot.pendingClear?.reason &&
             current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
-            current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
+            current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt;
+          const sameSnapshotIntent =
+            sameTextIntent &&
             currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
             currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
+          const newerThanConfirmed = (updatedAt: number) =>
+            confirmation.localUpdatedAt === undefined || updatedAt > confirmation.localUpdatedAt;
           if (
             current.revision > confirmation.revision ||
-            ((current.dirtyText && current.updatedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent) ||
-            ((current.pendingClear && current.pendingClear.clearedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent)
+            (current.dirtyText && newerThanConfirmed(current.updatedAt) && !sameTextIntent) ||
+            (current.pendingClear && newerThanConfirmed(current.pendingClear.clearedAt) && !sameSnapshotIntent)
           ) {
             return false;
+          }
+          if (!snapshot.pendingClear && current.pendingRemovedAttachmentIds?.length) {
+            snapshot = {
+              ...snapshot,
+              pendingRemovedAttachmentIds: [
+                ...new Set([...(snapshot.pendingRemovedAttachmentIds ?? []), ...current.pendingRemovedAttachmentIds]),
+              ],
+            };
           }
         }
         previous = current;
@@ -364,6 +376,7 @@ export function writePersistedRemoteComposerDraft(
       store.setItem(key, value);
       return true;
     }
+    if (confirmation && !snapshot.pendingClear && previous?.pendingRemovedAttachmentIds?.length) return false;
   } catch {
   }
   try {

@@ -1026,7 +1026,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     sessionKey: string,
     overrideText?: JSONContent | null,
     overrideUpdatedAt?: number,
-    confirmation?: { revision: number; localUpdatedAt: number },
+    confirmation?: { revision: number; localUpdatedAt?: number },
   ): void {
     const dirty = dirtyRemoteTextByKey.get(key);
     const pendingClear = pendingRemoteClearsByKey.get(key);
@@ -1454,7 +1454,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     ) {
       const localUpdatedAt = confirmedLocalUpdatedAt ?? (retiredRemoteText ? dirtyBefore?.updatedAt : undefined);
       persistRemoteSnapshot(key, localKey, remoteDeviceId, record.sessionKey, update.text, record.updatedAt,
-        localUpdatedAt === undefined ? undefined : { revision: record.revision, localUpdatedAt });
+        { revision: record.revision, ...(localUpdatedAt === undefined ? {} : { localUpdatedAt }) });
       retireRemoteLegacyDraft(key, localKey, remoteDeviceId);
     }
     const pendingRemoved = pendingRemoteRemovedByKey.get(key);
