@@ -54,6 +54,7 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       check();
       const resources = await readSessionWorktreeResources(db.drizzle, id);
       check();
+      let stopped: ReturnType<typeof recycler.assertCanStop> | undefined;
       if (closingParentId !== undefined && sources.busy(id)) {
         const [linked] = await db.drizzle.select({ id: sessions.id }).from(sessions).where(and(
           eq(sessions.id, id), eq(sessions.parentSessionId, closingParentId), eq(sessions.source, 'side-chat'),
@@ -61,12 +62,12 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
         )).limit(1);
         check();
         if (linked) {
-          recycler.assertCanStop(id, resources);
+          stopped = recycler.assertCanStop(id, resources);
           await sources.closeRuntime(id, { stopSideChat: check });
         }
         check();
       }
-      const checkout = recycler.prepare(id, resources, check);
+      const checkout = recycler.prepare(id, resources, check, stopped);
       checkouts.set(id, { resources, checkout });
     }
     function recycleFailed(id: string, check: Check) {

@@ -27,6 +27,16 @@ type Channel = `local-db:sessions:${'patch-meta' | 'project-archive' | 'discard-
 type Caller = RecordCaller & { readonly signal: AbortSignal };
 type ManagedOptions = Parameters<typeof createManagedRecycler>[0];
 type Check = () => void;
+interface InspectedCheckout {
+  meta: WorktreeMeta;
+  repoId: string;
+  parentId: string;
+  originalDirectory: string | null;
+}
+export type CheckoutState =
+  | { kind: 'none'; warning?: string }
+  | { kind: 'deferred'; initial: InspectedCheckout; warning: string }
+  | { kind: 'bound'; initial: InspectedCheckout };
 const log = createLogger('host-record-recycle');
 
 export interface RecordRecycleSources {
@@ -81,7 +91,9 @@ function readRegistry(profileDir: string, sessionId: string) {
     if (!key.trim() || entry?.sessionId !== key || typeof entry.path !== 'string' || !path.isAbsolute(entry.path) ||
       typeof entry.baseRepo !== 'string' || !path.isAbsolute(entry.baseRepo) ||
       typeof entry.name !== 'string' || typeof entry.branch !== 'string' || typeof entry.sourceBranch !== 'string' ||
-      typeof entry.createdAt !== 'string' || (entry.ownerStamp !== undefined && typeof entry.ownerStamp?.dataOwnerId !== 'string') ||
+      typeof entry.createdAt !== 'string' ||
+      (entry.generation !== undefined && (typeof entry.generation !== 'string' || !entry.generation.trim())) ||
+      (entry.ownerStamp !== undefined && typeof entry.ownerStamp?.dataOwnerId !== 'string') ||
       (transfer !== undefined && (typeof transfer?.sessionId !== 'string' || !transfer.sessionId.trim() ||
         typeof transfer.delegationId !== 'string' || typeof transfer.requestingBotId !== 'string'))) {
       if (key === sessionId || entry?.sessionId === sessionId) refused('Worktree registrations are damaged');
@@ -191,14 +203,15 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
   };
   write();
 
-  function inspect(sessionId: string, resources: readonly string[], warn = false) {
+  function inspect(sessionId: string, resources: readonly string[]): CheckoutState {
     const { entries: registry, damaged } = readRegistry(profileDir, sessionId);
     const meta = registry.find(entry => entry.sessionId === sessionId);
     if (!meta) {
-      if (warn && resources.some(value => existsSync(value) &&
-        !registry.some(entry => path.resolve(entry.path) === path.resolve(value))))
-        log.warn('unregistered task worktree left in place', { sessionId });
-      return null;
+      const warning = resources.some(value => existsSync(value) &&
+        !registry.some(entry => path.resolve(entry.path) === path.resolve(value)))
+        ? 'unregistered task worktree left in place'
+        : undefined;
+      return { kind: 'none', warning };
     }
     const { path: directory, generation, baseRepo } = meta;
     if (typeof generation !== 'string' || !generation || meta.ownerStamp?.dataOwnerId !== ownerId)
@@ -211,15 +224,26 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
     if (registry.some(entry => entry !== meta &&
       (path.resolve(entry.path) === directory || (originalDirectory !== null && samePhysicalDirectory(entry.path, directory)))))
       refused('Worktree has another registration');
+    const initial: InspectedCheckout = { meta, repoId, parentId, originalDirectory };
     if (damaged.some(entry => mayShareDirectory(entry, directory)) || registry.some(entry => entry !== meta &&
       entry.quarantinePath !== undefined && mayOverlap(entry.quarantinePath, directory))) {
-      if (warn) log.warn('task worktree left in place beside an overlapping registration', { sessionId });
-      return null;
+      return { kind: 'deferred', initial, warning: 'task worktree left in place beside an overlapping registration' };
     }
-    return { meta, repoId, parentId, originalDirectory };
+    return { kind: 'bound', initial };
   }
 
-  function bind(sessionId: string, initial: NonNullable<ReturnType<typeof inspect>>, guard: Check) {
+  function assertMatchesStopSnapshot(expected: CheckoutState, current: CheckoutState) {
+    if (current.kind !== expected.kind) refused('Worktree registration changed');
+    if (expected.kind === 'none' || current.kind === 'none') return;
+    const { meta: before, repoId, parentId, originalDirectory } = expected.initial;
+    const { meta: after } = current.initial;
+    if (after.generation !== before.generation || after.path !== before.path ||
+      after.baseRepo !== before.baseRepo || current.initial.repoId !== repoId || current.initial.parentId !== parentId)
+      refused('Worktree registration changed');
+    if (current.initial.originalDirectory !== originalDirectory) refused('Worktree directory changed');
+  }
+
+  function bind(sessionId: string, initial: InspectedCheckout, guard: Check) {
     const { meta, repoId, parentId, originalDirectory } = initial;
     const { generation: originalGeneration, path: directory, baseRepo } = meta;
     function check() {
@@ -227,10 +251,12 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
       guard();
       if (sources.busy(sessionId)) refused('Session is busy');
       const current = inspect(sessionId, []);
-      if (!current || current.meta.generation !== originalGeneration || current.meta.path !== directory ||
-        current.meta.baseRepo !== baseRepo || current.repoId !== repoId || current.parentId !== parentId)
+      if (current.kind !== 'bound' || current.initial.meta.generation !== originalGeneration ||
+        current.initial.meta.path !== directory || current.initial.meta.baseRepo !== baseRepo ||
+        current.initial.repoId !== repoId || current.initial.parentId !== parentId)
         refused('Worktree registration changed');
-      if (current.originalDirectory !== null && current.originalDirectory !== originalDirectory) refused('Worktree directory changed');
+      if (current.initial.originalDirectory !== null && current.initial.originalDirectory !== originalDirectory)
+        refused('Worktree directory changed');
     }
     const recycler = createManagedRecycler({
       fs, assertWritable: check, assertDeliveryCurrent: deliver,
@@ -327,17 +353,23 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
     assertCanStop(sessionId: string, resources: readonly string[]) {
       write();
       const initial = inspect(sessionId, resources);
-      if (initial?.originalDirectory) {
-        const { path: directory, baseRepo } = initial.meta;
+      if (initial.kind === 'bound' && initial.initial.originalDirectory) {
+        const { path: directory, baseRepo } = initial.initial.meta;
         if (!isManagedWorktreePath(directory, baseRepo, [directory])) refused('Unmanaged worktree');
       }
+      return initial;
     },
-    prepare(sessionId: string, resources: readonly string[], guard: Check) {
+    prepare(sessionId: string, resources: readonly string[], guard: Check, expected?: CheckoutState) {
       write();
       guard();
       if (sources.busy(sessionId)) refused('Session is busy');
-      const initial = inspect(sessionId, resources, true);
-      return initial && bind(sessionId, initial, guard);
+      const current = inspect(sessionId, resources);
+      if (expected) assertMatchesStopSnapshot(expected, current);
+      if (current.kind !== 'bound') {
+        if (current.warning) log.warn(current.warning, { sessionId });
+        return null;
+      }
+      return bind(sessionId, current.initial, guard);
     },
   };
 }
