@@ -115,6 +115,31 @@
     "label": "分栏宽度",
     "hint": "左右拖动可调整两栏宽度"
   },
+  "backgroundCommands": {
+    "title": "后台命令",
+    "runningCount_one": "{{count}} 条运行中",
+    "runningCount_other": "{{count}} 条运行中",
+    "empty": "没有正在运行的后台命令。",
+    "service": "服务",
+    "ended": "已结束",
+    "untitled": "后台命令",
+    "stopItem": "停止 {{title}}",
+    "stopAll": "全部停止",
+    "stopFailed": "没能停止这条命令，请重试。",
+    "stopUnsupported": "请先在电脑上更新 Cindy，才能从手机停止命令。",
+    "stopPending": "已请求停止，但命令仍在运行。",
+    "noOutput": "暂无输出。",
+    "outputCleaned": "输出已被清理。",
+    "outputEnded": "命令已结束，输出已无法读取。",
+    "outputUnavailable": "暂时读不到输出。",
+    "viewOnly": "共享任务仅供查看，只有房主可以停止命令。",
+    "openHint": "查看正在运行的后台命令，并可停止它们",
+    "failure": {
+      "unsupported": "请先在电脑上更新 Cindy，才能在手机上查看后台命令。",
+      "revoked": "你已无权访问这台电脑。",
+      "unreachable": "连不上电脑，请确认它在线后重试。"
+    }
+  },
   "sideChat": {
     "collapse": "收起追问",
     "resume": "继续追问",

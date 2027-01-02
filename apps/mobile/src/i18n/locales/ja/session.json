@@ -115,6 +115,31 @@
     "label": "列の幅",
     "hint": "左右にドラッグして列の幅を調整します"
   },
+  "backgroundCommands": {
+    "title": "バックグラウンドコマンド",
+    "runningCount_one": "{{count}} 件実行中",
+    "runningCount_other": "{{count}} 件実行中",
+    "empty": "実行中のバックグラウンドコマンドはありません。",
+    "service": "サービス",
+    "ended": "終了",
+    "untitled": "バックグラウンドコマンド",
+    "stopItem": "{{title}} を停止",
+    "stopAll": "すべて停止",
+    "stopFailed": "このコマンドを停止できませんでした。もう一度お試しください。",
+    "stopUnsupported": "スマートフォンからコマンドを停止するには、パソコンの Cindy を更新してください。",
+    "stopPending": "停止を要求しましたが、まだ実行中です。",
+    "noOutput": "まだ出力はありません。",
+    "outputCleaned": "出力は削除されました。",
+    "outputEnded": "コマンドは終了し、出力は読み取れなくなりました。",
+    "outputUnavailable": "今は出力を読み取れません。",
+    "viewOnly": "共有タスクは閲覧専用です。コマンドを停止できるのはホストだけです。",
+    "openHint": "実行中のバックグラウンドコマンドを表示し、停止できます",
+    "failure": {
+      "unsupported": "スマートフォンでバックグラウンドコマンドを見るには、パソコンの Cindy を更新してください。",
+      "revoked": "このパソコンへのアクセス権がなくなりました。",
+      "unreachable": "パソコンに接続できません。オンラインか確認して、もう一度お試しください。"
+    }
+  },
   "sideChat": {
     "collapse": "サイドチャットを折りたたむ",
     "resume": "サイドチャットを続ける",

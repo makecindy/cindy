@@ -118,6 +118,32 @@
     "label": "Largeur des colonnes",
     "hint": "Faites glisser vers la gauche ou la droite pour ajuster la largeur des colonnes"
   },
+  "backgroundCommands": {
+    "title": "Commandes en arrière-plan",
+    "runningCount_one": "{{count}} en cours",
+    "runningCount_many": "{{count}} en cours",
+    "runningCount_other": "{{count}} en cours",
+    "empty": "Aucune commande en arrière-plan en cours.",
+    "service": "Service",
+    "ended": "Terminée",
+    "untitled": "Commande en arrière-plan",
+    "stopItem": "Arrêter {{title}}",
+    "stopAll": "Tout arrêter",
+    "stopFailed": "Impossible d’arrêter cette commande. Réessayez.",
+    "stopUnsupported": "Mettez à jour Cindy sur votre ordinateur pour arrêter des commandes depuis le téléphone.",
+    "stopPending": "Arrêt demandé, mais la commande est toujours en cours.",
+    "noOutput": "Pas encore de sortie.",
+    "outputCleaned": "La sortie a été nettoyée.",
+    "outputEnded": "La commande est terminée et sa sortie n’est plus disponible.",
+    "outputUnavailable": "Impossible de lire la sortie pour le moment.",
+    "viewOnly": "Les tâches partagées sont en lecture seule. Seul l’hôte peut arrêter des commandes.",
+    "openHint": "Affiche les commandes en arrière-plan en cours et permet de les arrêter",
+    "failure": {
+      "unsupported": "Mettez à jour Cindy sur votre ordinateur pour voir les commandes en arrière-plan sur le téléphone.",
+      "revoked": "Vous n’avez plus accès à cet ordinateur.",
+      "unreachable": "Impossible de joindre votre ordinateur. Vérifiez qu’il est en ligne, puis réessayez."
+    }
+  },
   "sideChat": {
     "collapse": "Réduire la conversation annexe",
     "resume": "Reprendre la conversation annexe",

@@ -115,6 +115,31 @@
     "label": "Column width",
     "hint": "Drag left or right to adjust the column widths"
   },
+  "backgroundCommands": {
+    "title": "Background commands",
+    "runningCount_one": "{{count}} running",
+    "runningCount_other": "{{count}} running",
+    "empty": "No background commands are running.",
+    "service": "Service",
+    "ended": "Ended",
+    "untitled": "Background command",
+    "stopItem": "Stop {{title}}",
+    "stopAll": "Stop all",
+    "stopFailed": "Couldn’t stop this command. Try again.",
+    "stopUnsupported": "Update Cindy on your computer to stop commands from your phone.",
+    "stopPending": "Stop requested, but it is still running.",
+    "noOutput": "No output yet.",
+    "outputCleaned": "The output has been cleaned up.",
+    "outputEnded": "The command ended and its output is no longer available.",
+    "outputUnavailable": "Can’t read the output right now.",
+    "viewOnly": "Shared sessions are view-only. Only the host can stop commands.",
+    "openHint": "Shows the running background commands and lets you stop them",
+    "failure": {
+      "unsupported": "Update Cindy on your computer to see background commands on your phone.",
+      "revoked": "You no longer have access to this computer.",
+      "unreachable": "Can’t reach your computer. Check that it is online, then try again."
+    }
+  },
   "sideChat": {
     "collapse": "Collapse side chat",
     "resume": "Continue side chat",

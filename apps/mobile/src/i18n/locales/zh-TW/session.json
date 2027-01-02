@@ -115,6 +115,31 @@
     "label": "分欄寬度",
     "hint": "左右拖動可調整兩欄寬度"
   },
+  "backgroundCommands": {
+    "title": "背景指令",
+    "runningCount_one": "{{count}} 項執行中",
+    "runningCount_other": "{{count}} 項執行中",
+    "empty": "沒有正在執行的背景指令。",
+    "service": "服務",
+    "ended": "已結束",
+    "untitled": "背景指令",
+    "stopItem": "停止 {{title}}",
+    "stopAll": "全部停止",
+    "stopFailed": "無法停止此指令，請重試。",
+    "stopUnsupported": "請先在電腦上更新 Cindy，才能從手機停止指令。",
+    "stopPending": "已要求停止，但指令仍在執行。",
+    "noOutput": "尚無輸出。",
+    "outputCleaned": "輸出已被清除。",
+    "outputEnded": "指令已結束，輸出已無法讀取。",
+    "outputUnavailable": "暫時讀不到輸出。",
+    "viewOnly": "共享任務僅供檢視，只有房主可以停止指令。",
+    "openHint": "檢視正在執行的背景指令，並可停止它們",
+    "failure": {
+      "unsupported": "請先在電腦上更新 Cindy，才能在手機上檢視背景指令。",
+      "revoked": "你已無權存取這台電腦。",
+      "unreachable": "連不上電腦，請確認它在線上後再試一次。"
+    }
+  },
   "sideChat": {
     "collapse": "收起追問",
     "resume": "繼續追問",

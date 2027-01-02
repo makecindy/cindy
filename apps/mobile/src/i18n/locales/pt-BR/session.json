@@ -118,6 +118,32 @@
     "label": "Largura da coluna",
     "hint": "Arraste para a esquerda ou direita para ajustar a largura das colunas"
   },
+  "backgroundCommands": {
+    "title": "Comandos em segundo plano",
+    "runningCount_one": "{{count}} em execução",
+    "runningCount_many": "{{count}} em execução",
+    "runningCount_other": "{{count}} em execução",
+    "empty": "Nenhum comando em segundo plano em execução.",
+    "service": "Serviço",
+    "ended": "Encerrado",
+    "untitled": "Comando em segundo plano",
+    "stopItem": "Parar {{title}}",
+    "stopAll": "Parar tudo",
+    "stopFailed": "Não foi possível parar este comando. Tente novamente.",
+    "stopUnsupported": "Atualize o Cindy no seu computador para parar comandos pelo celular.",
+    "stopPending": "A parada foi solicitada, mas o comando ainda está em execução.",
+    "noOutput": "Ainda não há saída.",
+    "outputCleaned": "A saída foi limpa.",
+    "outputEnded": "O comando terminou e a saída não está mais disponível.",
+    "outputUnavailable": "Não é possível ler a saída agora.",
+    "viewOnly": "Tarefas compartilhadas são somente leitura. Só o anfitrião pode parar comandos.",
+    "openHint": "Mostra os comandos em segundo plano em execução e permite pará-los",
+    "failure": {
+      "unsupported": "Atualize o Cindy no seu computador para ver os comandos em segundo plano no celular.",
+      "revoked": "Você não tem mais acesso a este computador.",
+      "unreachable": "Não foi possível conectar ao seu computador. Verifique se ele está online e tente novamente."
+    }
+  },
   "sideChat": {
     "collapse": "Recolher conversa paralela",
     "resume": "Continuar conversa paralela",
