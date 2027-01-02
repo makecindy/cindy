@@ -21,6 +21,7 @@ import {
   isAcpTransientModelCatalogError,
   isAcpUnreadableMediaError,
   isMalformedToolMarkupReason,
+  isNonRetryableMaxTokensErrorMessage,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -329,7 +330,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
     ['sessionBudgetExceeded', 'contextWindowExceeded'].includes(input.codexErrorInfo ?? '') ||
-    tag === 'context_length_exceeded') return null;
+    tag === 'context_length_exceeded' || tag === 'max_output_tokens') return null;
   if (isSafetyRefusalErrorSignals(input)) return 'safety-refusal';
   if (['invalid_request', 'invalid_request_error'].includes(tag)) return null;
   if (reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
@@ -339,6 +340,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const turnFailure = isMalformedToolMarkupReason(reason) || PROVIDER_TURN_FAILURE_REASONS.has(reason);
   if (reason && !startupFailure && !turnFailure) return null;
   const message = input.message ?? tag;
+  if (isNonRetryableMaxTokensErrorMessage(message)) return null;
   const agentCode = remoteAgentCodeOf(input);
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   if (isLocalModelWindowGateCode(agentCode) || extractLocalModelWindowGateCode(message)) return null;
