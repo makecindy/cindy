@@ -2431,3 +2431,452 @@ it("guards saves and reconnects until the previous socket proves closed", async 
     await im.dispose(true);
   }
 });
+
+describe("WecomIM passive reply ack timeout handling", () => {
+  function inboundTextFrame(reqId: string, userId = "owner-1") {
+    return {
+      cmd: "aibot_msg_callback",
+      headers: { req_id: reqId },
+      body: {
+        msgid: `msg-${reqId}`,
+        aibotid: "bot-1",
+        chattype: "single",
+        from: { userid: userId },
+        msgtype: "text",
+        text: { content: "hello" },
+      },
+    };
+  }
+
+  async function setupConnectedWecom(client: FakeClient) {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const im = new WecomIM(host, {
+      clientFactory: () => client as never,
+      ipc: false,
+    });
+    let onInbound: (() => void) | null = null;
+    im.onMessage(async () => {
+      onInbound?.();
+    });
+    await im.init();
+    const deliverInbound = async (reqId: string, userId = "owner-1") => {
+      const frame = inboundTextFrame(reqId, userId);
+      const arrived = new Promise<void>((resolve) => {
+        onInbound = resolve;
+      });
+      client.emit("message.text", frame);
+      await arrived;
+      onInbound = null;
+      return frame;
+    };
+    return { im, deliverInbound };
+  }
+
+  it("retries once with the same frame and streamId on slow ack without duplicating via active send (streaming and plain)", async () => {
+    const client = new FakeClient();
+    const { im, deliverInbound } = await setupConnectedWecom(client);
+    try {
+      const streamFrame = await deliverInbound("req-stream-slow");
+
+      const handle = await im.startStreamingText("owner-1", "思考中…");
+      client.replyStream.mockClear();
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-stream-slow"))
+        .mockResolvedValueOnce({});
+
+      await im.commitFinal({
+        userId: "owner-1",
+        text: "Final streamed answer",
+        terminal: "done",
+        progressMessageId: handle.messageId,
+      });
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.replyStream.mock.calls[0]).toEqual(client.replyStream.mock.calls[1]);
+      expect(client.replyStream.mock.calls[0]?.[0]).toBe(streamFrame);
+      expect(client.replyStream.mock.calls[0]?.[1]).toBe(handle.messageId);
+      expect(client.replyStream.mock.calls[0]?.[3]).toBe(true);
+      expect(client.sendMessage).not.toHaveBeenCalled();
+
+      client.replyStream.mockReset();
+      const plainFrame = await deliverInbound("req-plain-slow");
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-plain-slow"))
+        .mockResolvedValueOnce({});
+
+      await im.sendMarkdownText("owner-1", "Plain slow ack answer");
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.replyStream.mock.calls[0]).toEqual(client.replyStream.mock.calls[1]);
+      expect(client.replyStream.mock.calls[0]?.[0]).toBe(plainFrame);
+      expect(client.replyStream.mock.calls[0]?.[3]).toBe(true);
+      expect(client.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("settles the retry when a late ack for the first passive attempt arrives on the same req_id (streaming and plain)", async () => {
+    const createAckQueue = () => {
+      const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: unknown) => void }>();
+      const sent: Array<{ reqId: string; streamId: string; content: string; finish: boolean }> = [];
+      const replyStream = vi.fn((frame: { headers?: { req_id?: string } }, streamId: string, content: string, finish: boolean) => {
+        const reqId = frame.headers?.req_id ?? "";
+        sent.push({ reqId, streamId, content, finish });
+        if (!finish) return Promise.resolve({});
+        return new Promise((resolve, reject) => {
+          pending.set(reqId, { resolve, reject });
+        });
+      });
+      const timeoutCurrent = (reqId: string) => {
+        const entry = pending.get(reqId);
+        if (!entry) throw new Error(`no pending ack for ${reqId}`);
+        pending.delete(reqId);
+        entry.reject(new Error(`Reply ack timeout (5000ms) for reqId: ${reqId}`));
+      };
+      const deliverLateAck = (reqId: string) => {
+        const entry = pending.get(reqId);
+        if (!entry) throw new Error(`no pending ack for ${reqId}`);
+        pending.delete(reqId);
+        entry.resolve({ headers: { req_id: reqId }, errcode: 0, errmsg: "ok" });
+      };
+      return { replyStream, sent, pending, timeoutCurrent, deliverLateAck };
+    };
+
+    const client = new FakeClient();
+    const queue = createAckQueue();
+    client.replyStream.mockImplementation(queue.replyStream as never);
+    const { im, deliverInbound } = await setupConnectedWecom(client);
+    try {
+      await deliverInbound("req-late-ack-stream");
+      const handle = await im.startStreamingText("owner-1", "思考中…");
+      queue.sent.length = 0;
+
+      const streamDone = im.commitFinal({
+        userId: "owner-1",
+        text: "Late ack settles stream retry",
+        terminal: "done",
+        progressMessageId: handle.messageId,
+      });
+      await vi.waitFor(() => {
+        expect(queue.sent).toHaveLength(1);
+        expect(queue.pending.has("req-late-ack-stream")).toBe(true);
+      });
+      queue.timeoutCurrent("req-late-ack-stream");
+      await vi.waitFor(() => {
+        expect(queue.sent).toHaveLength(2);
+        expect(queue.pending.has("req-late-ack-stream")).toBe(true);
+      });
+      queue.deliverLateAck("req-late-ack-stream");
+      await streamDone;
+
+      expect(queue.sent[0]).toEqual(queue.sent[1]);
+      expect(queue.sent[0]?.reqId).toBe("req-late-ack-stream");
+      expect(queue.sent[0]?.streamId).toBe(handle.messageId);
+      expect(client.sendMessage).not.toHaveBeenCalled();
+
+      queue.sent.length = 0;
+      await deliverInbound("req-late-ack-plain");
+      const plainDone = im.sendMarkdownText("owner-1", "Late ack settles plain retry");
+      await vi.waitFor(() => {
+        expect(queue.sent).toHaveLength(1);
+        expect(queue.pending.has("req-late-ack-plain")).toBe(true);
+      });
+      queue.timeoutCurrent("req-late-ack-plain");
+      await vi.waitFor(() => {
+        expect(queue.sent).toHaveLength(2);
+        expect(queue.pending.has("req-late-ack-plain")).toBe(true);
+      });
+      queue.deliverLateAck("req-late-ack-plain");
+      await plainDone;
+
+      expect(queue.sent[0]).toEqual(queue.sent[1]);
+      expect(queue.sent[0]?.reqId).toBe("req-late-ack-plain");
+      expect(client.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("falls back to active send when the timeout retry is rejected late or times out again (streaming and plain)", async () => {
+    const client = new FakeClient();
+    const { im, deliverInbound } = await setupConnectedWecom(client);
+    try {
+      await deliverInbound("req-stream-late-reject");
+      const handle = await im.startStreamingText("owner-1", "思考中…");
+      client.replyStream.mockClear();
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-stream-late-reject"))
+        .mockRejectedValueOnce({ headers: { req_id: "req-stream-late-reject" }, errcode: 40008, errmsg: "rejected" });
+
+      await im.commitFinal({
+        userId: "owner-1",
+        text: "Stream late reject fallback",
+        terminal: "done",
+        progressMessageId: handle.messageId,
+      });
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.replyStream.mock.calls[0]?.[1]).toBe(client.replyStream.mock.calls[1]?.[1]);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+        msgtype: "markdown",
+        markdown: { content: "Stream late reject fallback" },
+      });
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-plain-late-reject");
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-plain-late-reject"))
+        .mockRejectedValueOnce(new Error("Reply ack error: reqId=req-plain-late-reject, errcode=40008, errmsg=rejected"));
+
+      await im.sendMarkdownText("owner-1", "Plain late reject fallback");
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+        msgtype: "markdown",
+        markdown: { content: "Plain late reject fallback" },
+      });
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-stream-double-timeout");
+      const handle2 = await im.startStreamingText("owner-1", "思考中…");
+      client.replyStream.mockClear();
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-stream-double-timeout"))
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-stream-double-timeout"));
+
+      await im.commitFinal({
+        userId: "owner-1",
+        text: "Stream double timeout fallback",
+        terminal: "done",
+        progressMessageId: handle2.messageId,
+      });
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+        msgtype: "markdown",
+        markdown: { content: "Stream double timeout fallback" },
+      });
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-plain-double-timeout");
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-plain-double-timeout"))
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-plain-double-timeout"));
+
+      await im.sendMarkdownText("owner-1", "Plain double timeout fallback");
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+        msgtype: "markdown",
+        markdown: { content: "Plain double timeout fallback" },
+      });
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("propagates the error to the caller when passive retry fails and active send also receives no ack (streaming and plain)", async () => {
+    const client = new FakeClient();
+    const { im, deliverInbound } = await setupConnectedWecom(client);
+    try {
+      await deliverInbound("req-stream-no-ack");
+      const handle = await im.startStreamingText("owner-1", "思考中…");
+      client.replyStream.mockClear();
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-stream-no-ack"))
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-stream-no-ack"));
+      client.sendMessage.mockRejectedValueOnce(
+        new Error("Reply ack timeout (5000ms) for reqId: send_msg_stream_no_ack"),
+      );
+
+      await expect(
+        im.commitFinal({
+          userId: "owner-1",
+          text: "Stream no ack anywhere",
+          terminal: "done",
+          progressMessageId: handle.messageId,
+        }),
+      ).rejects.toThrow("Reply ack timeout (5000ms) for reqId: send_msg_stream_no_ack");
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-plain-no-ack");
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-plain-no-ack"))
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-plain-no-ack"));
+      client.sendMessage.mockRejectedValueOnce(
+        new Error("Reply ack timeout (5000ms) for reqId: send_msg_plain_no_ack"),
+      );
+
+      await expect(im.sendMarkdownText("owner-1", "Plain no ack anywhere")).rejects.toThrow(
+        "Reply ack timeout (5000ms) for reqId: send_msg_plain_no_ack",
+      );
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("immediately falls back to active send when the first passive attempt is explicitly rejected by the server", async () => {
+    const client = new FakeClient();
+    const { im, deliverInbound } = await setupConnectedWecom(client);
+    try {
+      await deliverInbound("req-stream-reject");
+      const handle = await im.startStreamingText("owner-1", "思考中…");
+      client.replyStream.mockClear();
+      client.replyStream.mockRejectedValueOnce({
+        headers: { req_id: "req-stream-reject" },
+        errcode: 40001,
+        errmsg: "invalid frame",
+      });
+
+      await im.commitFinal({
+        userId: "owner-1",
+        text: "Stream fallback text",
+        terminal: "done",
+        progressMessageId: handle.messageId,
+      });
+
+      expect(client.replyStream).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+        msgtype: "markdown",
+        markdown: { content: "Stream fallback text" },
+      });
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-plain-reject");
+      client.replyStream.mockRejectedValueOnce(
+        new Error("Reply ack error: reqId=req-plain-reject, errcode=40001, errmsg=expired"),
+      );
+
+      await im.sendMarkdownText("owner-1", "Plain fallback text");
+
+      expect(client.replyStream).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+        msgtype: "markdown",
+        markdown: { content: "Plain fallback text" },
+      });
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("preserves chunk order without duplicating other chunks when chunk 0 falls back to active send or succeeds on retry (streaming and plain)", async () => {
+    const client = new FakeClient();
+    const { im, deliverInbound } = await setupConnectedWecom(client);
+    const longText = [
+      `CHUNK-0-${"a".repeat(5000)}`,
+      `CHUNK-1-${"b".repeat(5000)}`,
+      `CHUNK-2-${"c".repeat(5000)}`,
+      `CHUNK-3-${"d".repeat(5000)}`,
+    ].join("\n\n");
+    const activeTexts = () =>
+      client.sendMessage.mock.calls.map(
+        (call) => ((call as unknown[])[1] as { markdown?: { content?: string } } | undefined)?.markdown?.content ?? "",
+      );
+    try {
+      await deliverInbound("req-multi-stream-fallback");
+      const handleFallback = await im.startStreamingText("owner-1", "思考中…");
+      client.replyStream.mockClear();
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-multi-stream-fallback"))
+        .mockRejectedValueOnce({ headers: { req_id: "req-multi-stream-fallback" }, errcode: 40008, errmsg: "rejected" });
+
+      await im.commitFinal({
+        userId: "owner-1",
+        text: longText,
+        terminal: "done",
+        progressMessageId: handleFallback.messageId,
+      });
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.replyStream.mock.calls[0]?.[2]).toContain("CHUNK-0-");
+      const streamFallbackActive = activeTexts();
+      expect(streamFallbackActive).toHaveLength(4);
+      expect(streamFallbackActive[0]).toContain("CHUNK-0-");
+      expect(streamFallbackActive[1]).toContain("CHUNK-1-");
+      expect(streamFallbackActive[2]).toContain("CHUNK-2-");
+      expect(streamFallbackActive[3]).toContain("CHUNK-3-");
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-multi-plain-fallback");
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-multi-plain-fallback"))
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-multi-plain-fallback"));
+
+      await im.sendMarkdownText("owner-1", longText);
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.replyStream.mock.calls[0]?.[2]).toContain("CHUNK-0-");
+      const plainFallbackActive = activeTexts();
+      expect(plainFallbackActive).toHaveLength(4);
+      expect(plainFallbackActive[0]).toContain("CHUNK-0-");
+      expect(plainFallbackActive[1]).toContain("CHUNK-1-");
+      expect(plainFallbackActive[2]).toContain("CHUNK-2-");
+      expect(plainFallbackActive[3]).toContain("CHUNK-3-");
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-multi-stream-retry-ok");
+      const handleRetryOk = await im.startStreamingText("owner-1", "思考中…");
+      client.replyStream.mockClear();
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-multi-stream-retry-ok"))
+        .mockResolvedValueOnce({});
+
+      await im.commitFinal({
+        userId: "owner-1",
+        text: longText,
+        terminal: "done",
+        progressMessageId: handleRetryOk.messageId,
+      });
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.replyStream.mock.calls[0]?.[2]).toContain("CHUNK-0-");
+      const streamRetryOkActive = activeTexts();
+      expect(streamRetryOkActive).toHaveLength(3);
+      expect(streamRetryOkActive[0]).toContain("CHUNK-1-");
+      expect(streamRetryOkActive[1]).toContain("CHUNK-2-");
+      expect(streamRetryOkActive[2]).toContain("CHUNK-3-");
+      expect(streamRetryOkActive.some((text) => text.includes("CHUNK-0-"))).toBe(false);
+
+      client.replyStream.mockReset();
+      client.sendMessage.mockClear();
+      await deliverInbound("req-multi-plain-retry-ok");
+      client.replyStream
+        .mockRejectedValueOnce(new Error("Reply ack timeout (5000ms) for reqId: req-multi-plain-retry-ok"))
+        .mockResolvedValueOnce({});
+
+      await im.sendMarkdownText("owner-1", longText);
+
+      expect(client.replyStream).toHaveBeenCalledTimes(2);
+      expect(client.replyStream.mock.calls[0]?.[2]).toContain("CHUNK-0-");
+      const plainRetryOkActive = activeTexts();
+      expect(plainRetryOkActive).toHaveLength(3);
+      expect(plainRetryOkActive[0]).toContain("CHUNK-1-");
+      expect(plainRetryOkActive[1]).toContain("CHUNK-2-");
+      expect(plainRetryOkActive[2]).toContain("CHUNK-3-");
+      expect(plainRetryOkActive.some((text) => text.includes("CHUNK-0-"))).toBe(false);
+    } finally {
+      await im.dispose();
+    }
+  });
+});
