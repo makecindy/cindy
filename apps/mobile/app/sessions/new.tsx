@@ -1760,7 +1760,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       activePluginEngine, effectiveModelGroupId],
   );
   const confirmAgentUnauthenticated = useCallback((agentKind: NewSessionAgentKind, deviceId: string) =>
-    confirmNewSessionAgentAuth(deviceId, agentKind, () => maker.listProviders()), [maker]);
+    confirmNewSessionAgentAuth(deviceId, agentKind, () => maker.listProviders(undefined, { background: false })), [maker]);
   const activeSourceIdRef = useRef<string | null>(null);
   activeSourceIdRef.current = modelSections.activeSourceId;
   const activeSourceProvider = useMemo(
@@ -5750,7 +5750,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             deferRefreshToCreation: true,
             cached: () => getCachedDeviceProviders(guardDeviceId),
             gen: () => getDeviceProvidersGen(guardDeviceId),
-            fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders()),
+            fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders(undefined, { background: false })),
             buildRows: (payload) => flattenProviderSections(buildMobileModelSections({
               providers: payload.providers,
               agentKind: effectiveDraft.agentKind,
@@ -6506,7 +6506,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }) : resolveSubmitGuardCatalog({
         cached: () => getCachedDeviceProviders(guardDeviceId),
         gen: () => getDeviceProvidersGen(guardDeviceId),
-        fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders()),
+        fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders(undefined, { background: false })),
         buildRows: (payload) => flattenProviderSections(buildMobileModelSections({
           providers: payload.providers,
           agentKind: effectiveDraft.agentKind,

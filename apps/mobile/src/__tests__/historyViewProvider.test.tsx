@@ -2803,6 +2803,48 @@ describe('pending catalog recovery', () => {
     }
   });
 
+  it('sends foreground listProviders pre-checks immediately during cellular recovery while holding background reads', async () => {
+    vi.useFakeTimers();
+    const release = focusRecoverySession('host', 'visible');
+    const client = transport.clients[0]!;
+    const peer = 'cellular-precheck';
+    client.openLink.mockResolvedValue(accepted(supported));
+    client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+      options?.preSend?.();
+      return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: peer, invoke: context.invoke });
+      await act(async () => {
+        networkEvents.network({ type: 'NONE', isConnected: false });
+        networkEvents.network({ type: 'CELLULAR', isConnected: true, isInternetReachable: true });
+      });
+      let backgroundDone = false;
+      const backgroundRead = maker.listProviders().then(() => { backgroundDone = true; });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(backgroundDone).toBe(false);
+
+      let foregroundDone = false;
+      const foregroundRead = maker.listProviders(undefined, { background: false }).then(() => { foregroundDone = true; });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(foregroundDone).toBe(true);
+      expect(backgroundDone).toBe(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await Promise.all([foregroundRead, backgroundRead]);
+      expect(backgroundDone).toBe(true);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps catalog refresh off a recovering peer and resumes it once after control returns', async () => {
     vi.useFakeTimers();
     try {
