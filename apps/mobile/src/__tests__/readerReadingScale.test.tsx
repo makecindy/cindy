@@ -295,7 +295,6 @@ describe("reader reading scale integration", () => {
     expect(state.renderItemCount).toBe(sampleLines.length);
     expect(rowStyles().code.fontSize).toBe(textStyles.bodySmall.fontSize);
 
-    // Ensure no compounding/double-scaling across repeated live switches on the same open file
     for (const scale of ["xs", "xl", "sm", "lg", "md"] as const) {
       await renderTxt(scale);
       expect(rowStyles().code.fontSize).toBeCloseTo(textStyles.bodySmall.fontSize * READING_SCALE_VALUES[scale], 5);
