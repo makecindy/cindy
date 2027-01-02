@@ -1,4 +1,4 @@
-import type { ScrollViewInstance } from 'react-native';
+import type { ScrollViewInstance, ViewProps } from 'react-native';
 import { useContext, useEffect, useMemo, useState } from 'react';
 import { NativeSheetContext } from './NativeSheetContext';
 import { FloatingSheetContext, usePaneViewport } from '@/platform/AdaptiveWindowContext';
@@ -14,7 +14,7 @@ import type { ContextSheetSnap, ContextSheetSnapHeights } from '@/session/contex
 import { useContextSheetDrag } from '@/session/useContextSheetDrag';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-export interface SheetSurfaceProps {
+export interface SheetSurfaceProps extends Pick<ViewProps, 'importantForAccessibility'> {
   title: string;
   onClose: () => void;
   onBack?: () => void;
@@ -38,6 +38,7 @@ export interface SheetSurfaceProps {
 export type SheetSurfaceVariant = 'default' | 'tasksheet';
 
 export function SheetSurface({
+  importantForAccessibility,
   title,
   onClose,
   onBack,
@@ -76,6 +77,7 @@ export function SheetSurface({
 
   return (
     <Animated.View
+      importantForAccessibility={importantForAccessibility}
       style={[
         styles.sheet,
         variant === 'tasksheet' && styles.sheetTasksheet,
