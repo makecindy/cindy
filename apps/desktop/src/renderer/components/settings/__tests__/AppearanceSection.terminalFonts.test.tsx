@@ -119,7 +119,7 @@ describe('AppearanceSection terminal fonts', () => {
     fireEvent.click(picker);
     const input = screen.getByDisplayValue('Reader');
     act(() => input.focus());
-    expect(screen.getByText(font.previewSamples.ui).style.fontFamily).toContain(family);
+    expect(screen.getByTestId('font-family-preview-live').style.fontFamily).toContain(family);
     const apply = () => screen.getByRole('button', { name: font.applyCustom });
     expect(apply().hasAttribute('disabled')).toBe(true);
     fireEvent.keyDown(input, { key: 'Escape' });
@@ -128,7 +128,7 @@ describe('AppearanceSection terminal fonts', () => {
     expect(setPatch).not.toHaveBeenCalled();
     fireEvent.click(apply());
     expect(picker.textContent).toBe('Local Sans');
-    await waitFor(() => expect(setPatch).toHaveBeenCalledWith({ uiFamily: 'Local Sans' }));
+    await waitFor(() => expect(setPatch).toHaveBeenCalledWith({ uiFamily: '"Local Sans"' }));
     expect(setPatch).toHaveBeenCalledTimes(1);
   });
 
