@@ -154,6 +154,7 @@ async function setupFixture(t: TestContext) {
       readBoundSubscriptionBelowReserve: async () => undefined,
       readBoundPluginEngineBelowReserve: async () => undefined,
       piAgentHome: () => path.join(profile, 'pi-agent-home'),
+      createFastModePolicy: () => ({ isAllowed: () => true }) as never,
       purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
     }),
   } as unknown as Parameters<typeof createHostDeviceLink>[0]);
