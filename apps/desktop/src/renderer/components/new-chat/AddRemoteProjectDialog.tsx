@@ -177,8 +177,10 @@ export function AddRemoteProjectDialog({
   const isComposingRef = useRef(false);
   const blurredDuringCompositionRef = useRef(false);
   const autocompleteSeqRef = useRef(0);
+  const autocompleteSessionSeqRef = useRef(0);
   const autocompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autocompleteCacheRef = useRef<Map<string, BrowseEntry[]>>(new Map());
+  const autocompleteInflightRef = useRef<Map<string, Promise<BrowseEntry[] | null>>>(new Map());
   const listedSymlinksRef = useRef<string[]>([]);
   listedSymlinksRef.current = listedSymlinks;
   const authorizedRootRef = useRef<string | null>(null);
@@ -196,7 +198,9 @@ export function AddRemoteProjectDialog({
     setSuggestionsOpen(false);
     setActiveSuggestionIndex(-1);
     if (options?.clearCache) {
+      autocompleteSessionSeqRef.current += 1;
       autocompleteCacheRef.current.clear();
+      autocompleteInflightRef.current.clear();
     }
   }, []);
 
@@ -335,13 +339,17 @@ export function AddRemoteProjectDialog({
         }
       }
 
-      const isCurrent = () =>
-        mySeq === autocompleteSeqRef.current
-        && !isComposingRef.current
+      const sessionSeq = autocompleteSessionSeqRef.current;
+      const isSessionCurrent = () =>
+        sessionSeq === autocompleteSessionSeqRef.current
         && currentBrowseRef.current.open
         && currentBrowseRef.current.adapter === browseApi
         && modeRef.current === 'browse'
         && (!browseApi.selectProject || authorizedRootRef.current === restrictedRoot);
+      const isCurrent = () =>
+        mySeq === autocompleteSeqRef.current
+        && !isComposingRef.current
+        && isSessionCurrent();
 
       const cachedEntries = autocompleteCacheRef.current.get(query.dirPath);
       if (cachedEntries) {
@@ -361,29 +369,25 @@ export function AddRemoteProjectDialog({
       setSuggestionsOpen(false);
       setActiveSuggestionIndex(-1);
 
-      const run = async () => {
-        if (!isCurrent()) return;
-        let nextEntries = autocompleteCacheRef.current.get(query.dirPath);
-        if (!nextEntries) {
+      const loadEntries = (): Promise<BrowseEntry[] | null> => {
+        const cached = autocompleteCacheRef.current.get(query.dirPath);
+        if (cached) return Promise.resolve(cached);
+        const existing = autocompleteInflightRef.current.get(query.dirPath);
+        if (existing) return existing;
+        const flight = (async (): Promise<BrowseEntry[] | null> => {
           try {
             if (browseApi.selectProject && query.dirPath !== restrictedRoot) {
               const stat = await browseApi.statPath(query.dirPath);
-              if (!isCurrent()) return;
+              if (!isSessionCurrent()) return null;
               if (stat.kind !== 'dir' || stat.resolvedPath !== query.dirPath) {
-                setSuggestions([]);
-                setSuggestionsOpen(false);
-                setActiveSuggestionIndex(-1);
-                return;
+                return null;
               }
             }
             const res = await browseApi.listDir(query.dirPath);
-            if (!isCurrent()) return;
+            if (!isSessionCurrent()) return null;
             if (browseApi.selectProject) {
               if (res.resolvedPath !== query.dirPath || !withinProject(restrictedRoot, res.resolvedPath)) {
-                setSuggestions([]);
-                setSuggestionsOpen(false);
-                setActiveSuggestionIndex(-1);
-                return;
+                return null;
               }
               setListedSymlinks((links) => {
                 const next = replaceListedSymlinks(links, res);
@@ -391,15 +395,30 @@ export function AddRemoteProjectDialog({
                 return next;
               });
             }
-            nextEntries = res.entries;
-            cacheAutocompleteListing(query.dirPath, nextEntries);
+            cacheAutocompleteListing(query.dirPath, res.entries);
+            return res.entries;
           } catch {
-            if (!isCurrent()) return;
-            setSuggestions([]);
-            setSuggestionsOpen(false);
-            setActiveSuggestionIndex(-1);
-            return;
+            return null;
           }
+        })();
+        autocompleteInflightRef.current.set(query.dirPath, flight);
+        void flight.finally(() => {
+          if (autocompleteInflightRef.current.get(query.dirPath) === flight) {
+            autocompleteInflightRef.current.delete(query.dirPath);
+          }
+        });
+        return flight;
+      };
+
+      const run = async () => {
+        if (!isCurrent()) return;
+        const nextEntries = await loadEntries();
+        if (!isCurrent()) return;
+        if (!nextEntries) {
+          setSuggestions([]);
+          setSuggestionsOpen(false);
+          setActiveSuggestionIndex(-1);
+          return;
         }
         const filtered = filterAutocompleteEntries(nextEntries, query.prefix, {
           restrictedRoot,
@@ -412,7 +431,7 @@ export function AddRemoteProjectDialog({
         setActiveSuggestionIndex(-1);
       };
 
-      if (immediate) {
+      if (immediate || autocompleteInflightRef.current.has(query.dirPath)) {
         void run();
       } else {
         autocompleteTimerRef.current = setTimeout(() => {

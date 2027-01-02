@@ -1720,4 +1720,63 @@ describe('remote path input autocomplete', () => {
       vi.useRealTimers();
     }
   });
+
+  it('reuses an in-flight same-directory autocomplete fetch across continued typing and filters with the latest prefix', async () => {
+    vi.useFakeTimers();
+    try {
+      stubReadySshHost();
+      let srvCalls = 0;
+      mocks.listDir.mockImplementation((dirPath = '~'): Promise<BrowseListResult> => {
+        if (dirPath === '/srv') {
+          srvCalls += 1;
+          return new Promise<BrowseListResult>((resolve) => {
+            setTimeout(() => {
+              resolve({
+                resolvedPath: '/srv',
+                parent: '/',
+                entries: [
+                  { name: 'alpha', kind: 'dir', childPath: '/srv/alpha' },
+                  { name: 'api', kind: 'dir', childPath: '/srv/api' },
+                  { name: 'app-web', kind: 'dir', childPath: '/srv/app-web' },
+                ],
+              });
+            }, 500);
+          });
+        }
+        return Promise.resolve({ resolvedPath: '/home/alice', parent: '/home', entries: [] });
+      });
+
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      mocks.listDir.mockClear();
+
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: '/srv/a' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(srvCalls).toBe(1);
+
+      fireEvent.change(input, { target: { value: '/srv/ap' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(srvCalls).toBe(1);
+
+      fireEvent.change(input, { target: { value: '/srv/app' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(350);
+      });
+      expect(srvCalls).toBe(1);
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['app-web']);
+
+      fireEvent.blur(input);
+      expect(screen.queryByRole('listbox')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
