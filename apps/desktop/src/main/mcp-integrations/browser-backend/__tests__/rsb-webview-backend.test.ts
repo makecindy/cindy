@@ -3155,6 +3155,102 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
     }
   });
 
+  it('aborts an invalidated evaluate request instead of executing into a newer session generation window', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rsb-eval-invalidated-'));
+    try {
+      const session = new EventEmitter();
+      const wc = fakeWc({ url: 'https://eval-gen.test' });
+      Object.assign(wc, { id: 309, once: vi.fn(), removeListener: vi.fn(), session });
+      const registry = new TabRegistry({
+        lookupWebContents: (id) => (id === wc.id ? wc : null),
+        logger: logger(),
+      });
+      registry.report({ sessionId: 's1', tabId: 't1', webContentsId: wc.id });
+      const backend = new RsbWebviewBackend({
+        registry,
+        getActiveSessionId: () => 's1',
+        bridge: { getHostWebContents: () => null, logger: logger() },
+        artifactRoot: () => root,
+        logger: logger(),
+      });
+
+      let markOldPaused!: () => void;
+      const oldPaused = new Promise<void>((resolve) => { markOldPaused = resolve; });
+      let releaseOld!: () => void;
+      const oldGate = new Promise<void>((resolve) => { releaseOld = resolve; });
+
+      const internal = backend as unknown as {
+        tryObservePageSignals: () => Promise<void>;
+        automation: { evaluate: ReturnType<typeof vi.fn> };
+      };
+      let firstObserve = true;
+      vi.spyOn(internal, 'tryObservePageSignals').mockImplementation(async () => {
+        if (firstObserve) {
+          firstObserve = false;
+          markOldPaused();
+          await oldGate;
+        }
+      });
+      const evalCalls: string[] = [];
+      internal.automation.evaluate = vi.fn(async (_tabId: string, _wc: unknown, req: { fn?: string }) => {
+        evalCalls.push(req.fn ?? '');
+        if (req.fn === '() => "stale-download"') {
+          const item = {
+            getFilename: () => 'leaked.csv',
+            getURL: () => 'https://eval-gen.test/leaked.csv',
+            getMimeType: () => 'text/csv',
+            getTotalBytes: () => 5,
+            getReceivedBytes: () => 5,
+            setSavePath: vi.fn((p: string) => { void fs.writeFile(p, 'stale'); }),
+            cancel: vi.fn(),
+            on: vi.fn(),
+            once: vi.fn((ev: string, fn: (...args: unknown[]) => void) => {
+              if (ev === 'done') queueMicrotask(() => fn({}, 'completed'));
+            }),
+          };
+          session.emit('will-download', { preventDefault: vi.fn() }, item, wc);
+        }
+        return 'ok';
+      });
+
+      const oldEval = backend.call({
+        action: 'act',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+        request: { kind: 'evaluate', targetId: 't1', fn: '() => "stale-download"' },
+      } as never);
+      await oldPaused;
+
+      backend.clearSessionMarks('s1');
+
+      const freshEval = await backend.call({
+        action: 'act',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+        request: { kind: 'evaluate', targetId: 't1', fn: '() => "fresh-window"' },
+      } as never);
+      expect(freshEval.ok).toBe(true);
+
+      releaseOld();
+      const oldRes = await oldEval;
+      expect(oldRes.ok).toBe(false);
+      expect(oldRes.message).toContain('browser session was cleared');
+      expect(evalCalls).toEqual(['() => "fresh-window"']);
+
+      const afterRes = await backend.call({
+        action: 'console',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+      } as never);
+      expect(afterRes.ok).toBe(true);
+      expect((afterRes.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
+
+      await backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['before', 'after'])('guards tabs registered %s backend startup without a prior capture', async (when) => {
     const session = new EventEmitter();
     const wc = fakeWc();

@@ -1070,9 +1070,12 @@ export class RsbWebviewBackend implements BrowserBackend {
       const opCtx = this.resolveRequestOpContext(req);
       return this.withControlledTabPin(req, tabId, wc, async () => {
         await this.tryObservePageSignals(wc, tabId);
+        if (this.isArtifactSessionInvalidated(opCtx)) {
+          return actionFailed(req.action, 'browser session was cleared');
+        }
         let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
-          captured = this.artifacts && !this.isArtifactSessionInvalidated(opCtx)
+          captured = this.artifacts
             ? await this.artifacts.capture(
               wc,
               {
@@ -1210,19 +1213,28 @@ export class RsbWebviewBackend implements BrowserBackend {
       };
 
       const opCtx = this.resolveRequestOpContext(req);
-      const captured = this.artifacts
-        && mayStartDownload(inner)
-        && !this.isArtifactSessionInvalidated(opCtx)
-        ? await this.artifacts.capture(
-          wc,
-          {
-            sessionId: opCtx.sessionId,
-            timeoutMs: inner.timeoutMs ?? req.timeoutMs,
-            opToken: opCtx.opToken,
-          },
-          runAction,
-        )
-        : { value: await runAction(), downloads: [] };
+      if (mayStartDownload(inner) && this.isArtifactSessionInvalidated(opCtx)) {
+        return actionFailed(req.action, 'browser session was cleared');
+      }
+      let captured: { value: Record<string, unknown>; downloads: BrowserArtifact[] };
+      try {
+        captured = this.artifacts && mayStartDownload(inner)
+          ? await this.artifacts.capture(
+            wc,
+            {
+              sessionId: opCtx.sessionId,
+              timeoutMs: inner.timeoutMs ?? req.timeoutMs,
+              opToken: opCtx.opToken,
+            },
+            runAction,
+          )
+          : { value: await runAction(), downloads: [] };
+      } catch (err) {
+        return actionFailed(
+          req.action,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
       return actionOk(req.action, {
         ...captured.value,
         ...(captured.downloads.length > 0 ? { downloads: captured.downloads } : {}),

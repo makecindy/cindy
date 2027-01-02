@@ -719,7 +719,7 @@ describe('RsbWebviewArtifacts', () => {
     }
   });
 
-  it('blocks capture and background handoff when clearSession runs while mkdtemp is paused', async () => {
+  it('aborts cancelled capture before running action when clearSession runs during mkdtemp and isolates another session window on the same tab', async () => {
     const harness = artifactHarness();
     const artifacts = createArtifacts(1_500);
     const origMkdtemp = fs.promises.mkdtemp.bind(fs.promises);
@@ -731,37 +731,95 @@ describe('RsbWebviewArtifacts', () => {
     const mkdtempGate = new Promise<void>((resolve) => {
       releaseMkdtemp = resolve;
     });
-    const mkdtempSpy = vi.spyOn(fs.promises, 'mkdtemp').mockImplementationOnce(async (prefix, options) => {
-      markMkdtempEntered();
-      await mkdtempGate;
-      return origMkdtemp(prefix, options as never);
-    });
+    let mkdtempSpy: { mockRestore(): void } | undefined;
 
     try {
+      await artifacts.capture(
+        harness.wc,
+        { sessionId: 'session-A', timeoutMs: 1_000, settleMs: 0, backgroundGrace: true },
+        async () => 'session-a-ok',
+      );
+
+      mkdtempSpy = vi.spyOn(fs.promises, 'mkdtemp').mockImplementationOnce(async (prefix, options) => {
+        markMkdtempEntered();
+        await mkdtempGate;
+        return origMkdtemp(prefix, options as never);
+      });
+
+      const sessionBAction = vi.fn(async () => {
+        harness.emitDownload(downloadItem('completed'));
+        return 'should-not-run';
+      });
       const pendingCapture = artifacts.capture(
         harness.wc,
-        { sessionId: 'session-mkdtemp-clear', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
-        async () => {
-          const duringActionEvent = { preventDefault: vi.fn() };
-          harness.emitDownload(downloadItem('completed'), duringActionEvent);
-          expect(duringActionEvent.preventDefault).toHaveBeenCalledTimes(1);
-          return 'ok';
-        },
+        { sessionId: 'session-B', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+        sessionBAction,
       );
 
       await mkdtempEntered;
-      await artifacts.clearSession('session-mkdtemp-clear');
+      await artifacts.clearSession('session-B');
       releaseMkdtemp();
 
-      const res = await pendingCapture;
-      expect(res).toEqual({ value: 'ok', downloads: [] });
+      await expect(pendingCapture).rejects.toThrow('browser session was cleared');
+      expect(sessionBAction).not.toHaveBeenCalled();
+      expect(artifacts.takeLateDownloads(harness.wc, 'session-A')).toEqual([]);
+      expect(artifacts.takeLateDownloads(harness.wc, 'session-B')).toEqual([]);
 
-      const afterActionEvent = { preventDefault: vi.fn() };
-      harness.emitDownload(downloadItem('completed'), afterActionEvent);
-      expect(afterActionEvent.preventDefault).toHaveBeenCalledTimes(1);
-      expect(artifacts.takeLateDownloads(harness.wc, 'session-mkdtemp-clear')).toEqual([]);
+      const sessionALate = downloadItem('completed');
+      harness.emitDownload(sessionALate);
+      sessionALate.finish();
+      await Promise.resolve();
+      expect(artifacts.takeLateDownloads(harness.wc, 'session-A')).toHaveLength(1);
     } finally {
-      mkdtempSpy.mockRestore();
+      mkdtempSpy?.mockRestore();
+      await artifacts.dispose();
+    }
+  });
+
+  it('skips background handoff and releases destroyed listener when webContents is destroyed during settle', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const harness = artifactHarness();
+    let destroyed = false;
+    const destroyedHandlers = new Set<() => void>();
+    Object.assign(harness.wc, {
+      isDestroyed: () => destroyed,
+      once: vi.fn((event: string, fn: () => void) => {
+        if (event === 'destroyed') destroyedHandlers.add(fn);
+      }),
+      removeListener: vi.fn((event: string, fn: () => void) => {
+        if (event === 'destroyed') destroyedHandlers.delete(fn);
+      }),
+    });
+    const artifacts = createArtifacts(1_500);
+    let markActionDone!: () => void;
+    const actionDone = new Promise<void>((resolve) => { markActionDone = resolve; });
+    try {
+      const pending = artifacts.capture(
+        harness.wc,
+        { sessionId: 'session-destroy-settle', timeoutMs: 1_000, settleMs: 50, backgroundGrace: true },
+        async () => {
+          markActionDone();
+          return 'ok';
+        },
+      );
+      await actionDone;
+      await Promise.resolve();
+      expect(destroyedHandlers.size).toBe(1);
+
+      destroyed = true;
+      for (const fn of [...destroyedHandlers]) {
+        destroyedHandlers.delete(fn);
+        fn();
+      }
+      await vi.advanceTimersByTimeAsync(60);
+      expect(await pending).toEqual({ value: 'ok', downloads: [] });
+      expect(destroyedHandlers.size).toBe(0);
+
+      const postDestroyEvent = { preventDefault: vi.fn() };
+      harness.emitDownload(downloadItem('completed'), postDestroyEvent);
+      expect(postDestroyEvent.preventDefault).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
       await artifacts.dispose();
     }
   });

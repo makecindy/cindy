@@ -18,6 +18,7 @@ export interface RecipeRunResult {
   recipe: string;
   steps: Array<{ action: string; ok: boolean }>;
   output?: unknown;
+  lateDownloads?: unknown[];
   failedStep?: number;
   failedAction?: string;
   message?: string;
@@ -284,6 +285,13 @@ export async function runRecipe(
   }
 
   const steps: Array<{ action: string; ok: boolean }> = [];
+  const lateDownloads: unknown[] = [];
+  const collectLateDownloads = (res: BrowserControlResult | undefined) => {
+    const items = (res?.data as { lateDownloads?: unknown } | undefined)?.lateDownloads;
+    if (Array.isArray(items) && items.length > 0) lateDownloads.push(...items);
+  };
+  const withLateDownloads = <T extends RecipeRunResult>(result: T): T =>
+    lateDownloads.length > 0 ? { ...result, lateDownloads } : result;
   for (let i = 0; i < recipe.steps.length; i++) {
     const step = recipe.steps[i];
     let req: BrowserControlRequest;
@@ -308,15 +316,16 @@ export async function runRecipe(
         let matched = false;
         try {
           const result = await deps.call(guard);
+          collectLateDownloads(result);
           matched = result.ok && (result.data as { result?: unknown } | undefined)?.result === true;
         } catch { }
-        if (!matched) return {
+        if (!matched) return withLateDownloads({
           ok: false, recipe: recipe.id, steps, failedStep: i, failedAction: step.action,
           failureKind: 'guard', message: '页面身份或定位条件已变化；该步骤未执行，请重新观察页面。',
-        };
+        });
       }
     } catch (err) {
-      return {
+      return withLateDownloads({
         ok: false,
         recipe: recipe.id,
         steps,
@@ -324,20 +333,21 @@ export async function runRecipe(
         failedAction: step.action,
         failureKind: 'input',
         message: err instanceof Error ? err.message : String(err),
-      };
+      });
     }
     let res: BrowserControlResult;
     try {
       res = await deps.call(req);
+      collectLateDownloads(res);
     } catch (err) {
       res = { ok: false, action: req.action, message: err instanceof Error ? err.message : String(err) };
     }
     if (combinedGuard && res.ok) {
       const checked = (res.data as { result?: { matched?: boolean; value?: unknown } } | undefined)?.result;
-      if (checked?.matched !== true) return {
+      if (checked?.matched !== true) return withLateDownloads({
         ok: false, recipe: recipe.id, steps, failedStep: i, failedAction: step.action,
         failureKind: 'guard', message: '页面身份或定位条件已变化；未读取结果，请重新观察页面。',
-      };
+      });
       res = { ...res, data: { ...(res.data as object), result: checked.value } };
     }
     const innerError = innerEvaluateError(step, res);
@@ -358,7 +368,7 @@ export async function runRecipe(
         });
         continue;
       }
-      return {
+      return withLateDownloads({
         ok: false,
         recipe: recipe.id,
         steps,
@@ -366,7 +376,7 @@ export async function runRecipe(
         failedAction: step.action,
         failureKind: expectError ? 'expect' : 'action',
         message: failMessage,
-      };
+      });
     }
   }
 
@@ -374,12 +384,12 @@ export async function runRecipe(
   try {
     output = recipe.output !== undefined ? resolveOutput(recipe.output, vars) : undefined;
   } catch (err) {
-    return {
+    return withLateDownloads({
       ok: false,
       recipe: recipe.id,
       steps,
       message: err instanceof Error ? err.message : String(err),
-    };
+    });
   }
-  return { ok: true, recipe: recipe.id, steps, output };
+  return withLateDownloads({ ok: true, recipe: recipe.id, steps, output });
 }

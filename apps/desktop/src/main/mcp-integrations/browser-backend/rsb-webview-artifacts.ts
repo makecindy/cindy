@@ -170,6 +170,11 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isWebContentsDestroyed(wc: WebContents): boolean {
+  const candidate = wc as unknown as { isDestroyed?: () => boolean };
+  return typeof candidate.isDestroyed === 'function' && candidate.isDestroyed() === true;
+}
+
 export class RsbWebviewArtifacts {
   private static readonly observers = new WeakMap<SessionLike, {
     owners: Set<RsbWebviewArtifacts>;
@@ -205,10 +210,14 @@ export class RsbWebviewArtifacts {
     action: () => Promise<T>,
   ): Promise<{ value: T; downloads: BrowserArtifact[] }> {
     this.assertActive();
+    if (isWebContentsDestroyed(wc)) {
+      throw new Error('browser tab was destroyed');
+    }
     if (this.captures.has(wc) || [...this.preparingCaptures].some((entry) => entry.webContents === wc)) {
       throw new Error('another download-aware action is already running for this tab');
     }
     this.observeDownloads(wc);
+    this.attachDestroyedListener(wc);
     const prep = { webContents: wc, sessionId: context.sessionId, cancelled: false };
     this.preparingCaptures.add(prep);
     let capture: ArtifactCapture;
@@ -252,16 +261,16 @@ export class RsbWebviewArtifacts {
       this.captures.set(wc, capture);
     } finally {
       this.preparingCaptures.delete(prep);
+      this.detachDestroyedListenerIfUnused(wc);
     }
     if (prep.cancelled) {
       try {
         await this.removeDirectory(directory);
-        const value = await action();
-        this.assertActive();
-        return { value, downloads: [] };
       } finally {
         if (this.captures.get(wc) === capture) this.captures.delete(wc);
+        this.detachDestroyedListenerIfUnused(wc);
       }
+      throw new Error('browser session was cleared');
     }
 
     let value: T;
@@ -277,10 +286,11 @@ export class RsbWebviewArtifacts {
       if (context.backgroundGrace && capture.pending.length === 0) {
         this.captures.delete(wc);
         const remainingMs = this.downloadGraceMs - (Date.now() - actionDoneAt);
-        if (!capture.backgroundBlocked && remainingMs > 0) {
+        if (!capture.backgroundBlocked && remainingMs > 0 && !isWebContentsDestroyed(wc)) {
           this.startBackgroundCapture(wc, capture, remainingMs, boundedTimeout(context.timeoutMs));
         } else {
           capture.accepting = false;
+          this.detachDestroyedListenerIfUnused(wc);
           await this.removeDirectory(directory);
         }
         return { value, downloads: [] };
@@ -288,6 +298,7 @@ export class RsbWebviewArtifacts {
     } catch (err) {
       capture.accepting = false;
       this.captures.delete(wc);
+      this.detachDestroyedListenerIfUnused(wc);
       for (const pending of capture.pending) pending.item.cancel();
       await this.removeDirectory(directory);
       throw err;
@@ -296,19 +307,23 @@ export class RsbWebviewArtifacts {
     if (initialPending.length === 0) {
       capture.accepting = false;
       this.captures.delete(wc);
+      this.detachDestroyedListenerIfUnused(wc);
       await this.removeDirectory(directory);
       return { value, downloads: [] };
     }
 
     const timeoutMs = boundedTimeout(context.timeoutMs);
-    const remainingMs = context.backgroundGrace && !capture.backgroundBlocked
+    const remainingMs = context.backgroundGrace && !capture.backgroundBlocked && !isWebContentsDestroyed(wc)
       ? this.downloadGraceMs - (Date.now() - actionDoneAt)
       : 0;
     this.captures.delete(wc);
     const followUpBg = remainingMs > 0
       ? this.startBackgroundCapture(wc, capture, remainingMs, timeoutMs, new Set(initialPending))
       : undefined;
-    if (!followUpBg) capture.accepting = false;
+    if (!followUpBg) {
+      capture.accepting = false;
+      this.detachDestroyedListenerIfUnused(wc);
+    }
 
     const completion = Promise.all(initialPending.map((entry) => entry.done));
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -364,6 +379,7 @@ export class RsbWebviewArtifacts {
         this.lateDownloads.splice(i, 1);
       } else i += 1;
     }
+    this.detachDestroyedListenerIfUnused(wc);
     return taken;
   }
 
@@ -695,6 +711,35 @@ export class RsbWebviewArtifacts {
     await Promise.all([...this.backgroundCaptures].filter((bg) => predicate(bg.capture)).map((bg) => bg.cancel()));
   }
 
+  private attachDestroyedListener(wc: WebContents): void {
+    if (this.destroyedListeners.has(wc)) return;
+    const emitter = wc as unknown as { once?: (ev: string, fn: () => void) => void };
+    if (typeof emitter.once !== 'function') return;
+    const onDestroyed = () => {
+      this.destroyedListeners.delete(wc);
+      void this.clearTab(wc);
+    };
+    this.destroyedListeners.set(wc, onDestroyed);
+    emitter.once('destroyed', onDestroyed);
+  }
+
+  private hasTabCaptureOrLateDownloads(wc: WebContents): boolean {
+    if (this.captures.has(wc)) return true;
+    for (const prep of this.preparingCaptures) {
+      if (prep.webContents === wc) return true;
+    }
+    for (const bg of this.backgroundCaptures) {
+      if (bg.capture.webContents === wc) return true;
+    }
+    return this.lateDownloads.some((entry) => entry.wc === wc);
+  }
+
+  private detachDestroyedListenerIfUnused(wc: WebContents): void {
+    if (!this.hasTabCaptureOrLateDownloads(wc)) {
+      this.detachDestroyedListener(wc);
+    }
+  }
+
   private detachDestroyedListener(wc: WebContents): void {
     const listener = this.destroyedListeners.get(wc);
     if (!listener) return;
@@ -730,12 +775,7 @@ export class RsbWebviewArtifacts {
     timeoutMs: number,
     initialPending: ReadonlySet<PendingDownload> = new Set(),
   ): BackgroundCapture {
-    const emitter = wc as unknown as { once?: (ev: string, fn: () => void) => void };
-    if (typeof emitter.once === 'function' && !this.destroyedListeners.has(wc)) {
-      const onDestroyed = () => { this.destroyedListeners.delete(wc); void this.clearTab(wc); };
-      this.destroyedListeners.set(wc, onDestroyed);
-      emitter.once('destroyed', onDestroyed);
-    }
+    this.attachDestroyedListener(wc);
     const recordJobs: Promise<void>[] = [];
     let cancelled = false;
     let completedAny = false;
@@ -770,6 +810,7 @@ export class RsbWebviewArtifacts {
         await Promise.allSettled(recordJobs);
         bgDone = true;
         this.backgroundCaptures.delete(bg);
+        this.detachDestroyedListenerIfUnused(wc);
         await cleanupDirIfEmpty();
       })();
     };
@@ -788,6 +829,7 @@ export class RsbWebviewArtifacts {
         if (timeoutTimer) clearTimeout(timeoutTimer);
         capture.accepting = false;
         this.backgroundCaptures.delete(bg);
+        this.detachDestroyedListenerIfUnused(wc);
         for (const p of bgPending()) p.item.cancel();
         await Promise.allSettled(recordJobs);
         bgDone = true;
