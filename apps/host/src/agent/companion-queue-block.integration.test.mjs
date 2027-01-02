@@ -37,7 +37,7 @@ test('Host helper creates a private topic and delivers to its returned ID in the
     });
     const groupTasks = createHostGroupTaskTool({
       activeInput: input.activeGroupInput, provenance: input.acceptedInputProvenance,
-      isTaskCardOpener: () => false, handoff: () => handoff,
+      isTaskCardOpener: () => false, noteTaskReturn: () => {}, handoff: () => handoff,
       authority: createHostGroupToolAuthority(key => key), deviceId: () => 'node-fixture',
       readSource: id => client.queryOne('SELECT title FROM sessions WHERE id = ?', [id]),
       isActiveInputAccountScoped: input.isActiveInputAccountScoped,
@@ -265,6 +265,7 @@ test('two public deliveries to a Codex companion retain their IDs through a pre-
     const sendToSession = createHostGroupTaskTool({
       activeInput: () => undefined, provenance: () => undefined, handoff: () => handoff,
       isTaskCardOpener: (sender, target) => sender === caller && (target === canonical || target === missing),
+      noteTaskReturn: () => {},
       deviceId: () => 'fixture-host', readSource: async () => ({ title: 'Fixture sender' }),
     });
     const taskDigest = createTaskDigestReader({

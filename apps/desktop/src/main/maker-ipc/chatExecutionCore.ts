@@ -2184,6 +2184,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     hasFollowedTaskCards: taskCards.hasFollowedCards,
     hasTaskReturnAuthorization: taskCards.hasTaskReturnAuthorization,
     isTaskCardOpener: taskCards.isTaskCardOpener,
+    noteTaskReturn: taskCards.noteTaskReturn,
     taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {
       renewLeases();

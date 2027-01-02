@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import { t } from '../i18n.desktop.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { ensureBotGroupLaneRoom, joinBotGroupLaneRoom } from '../localDb/ipc/botGroupLaneRoom.js';
-import { readPersistedInputSenderTask, readPersistedReplyText, type BotGroupChatServiceDeps } from './botGroupChatService.js';
+import { readPersistedInputSender, readPersistedReplyText, type BotGroupChatServiceDeps } from './botGroupChatService.js';
 import { GroupToolAuthorizationError, registerGroupToolAuthority } from './botGroupToolAuthorization.js';
 import type { ChatExecutionCorePorts } from './chatExecutionCore.js';
 import { prepareChatReplyFiles } from './chatServerReplyFiles.js';
@@ -34,7 +34,7 @@ export function desktopChatExecutionPorts(
     taskCardStore: () => chatServerTaskCards(baseUrl, selfId(), current),
     assistantSessionStore: () => chatServerAssistantSessions(baseUrl, selfId(), current),
     storedReply: (...args) => readPersistedReplyText(...args),
-    inputSender: (...args) => (deps.readInputSenderTask ?? readPersistedInputSenderTask)(...args),
+    inputSender: (...args) => (deps.readInputSenderTask ?? readPersistedInputSender)(...args),
     registerToolAuthority: (sessionId, authority, clientId) => registerGroupToolAuthority(sessionId, authority, clientId),
     denyTool: () => new GroupToolAuthorizationError(),
     groupBotSettings: createGroupBotSettingsPort(),
