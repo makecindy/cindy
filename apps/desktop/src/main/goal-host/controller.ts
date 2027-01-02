@@ -808,8 +808,6 @@ export class GoalController {
       if (this.turns.get(sessionId) !== boundary) throw new GoalUpdateSupersededError();
       const preserved = shouldPreserveExistingGoal(existing) ? existing : null;
       const { limits } = input;
-      // The form sends null for an untouched turn limit. An omitted limits object
-      // still supports callers that explicitly restart the paused goal.
       const keepPaused = preserved?.status === 'paused' && limits?.maxTurns === null;
       const now = this.now();
       const state: GoalState = preserved
