@@ -598,4 +598,37 @@ describe('RsbWebviewArtifacts', () => {
     expect(late).toHaveLength(8);
     await artifacts.dispose();
   });
+
+  it('shares count and byte quotas seamlessly across foreground and follow-up background downloads', async () => {
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+    const fgItems = [
+      downloadItem('completed', { totalBytes: 32 * 1024 * 1024 }),
+      downloadItem('completed', { totalBytes: 32 * 1024 * 1024 }),
+    ];
+
+    const res = await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-shared-quota', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => {
+        for (const item of fgItems) {
+          harness.emitDownload(item);
+          item.finish();
+        }
+        return 'ok';
+      },
+    );
+    expect(res.downloads.map((d) => d.state)).toEqual(['completed', 'completed']);
+
+    const bgOverflow = downloadItem('completed', { totalBytes: 1024 });
+    harness.emitDownload(bgOverflow);
+    bgOverflow.finish();
+    await Promise.resolve();
+
+    expect(bgOverflow.cancel).toHaveBeenCalledTimes(1);
+    const late = artifacts.takeLateDownloads(harness.wc, 'session-shared-quota');
+    expect(late).toHaveLength(1);
+    expect(late[0]!.state).toBe('cancelled');
+    await artifacts.dispose();
+  });
 });
