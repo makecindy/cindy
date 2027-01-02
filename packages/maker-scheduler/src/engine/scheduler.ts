@@ -51,7 +51,7 @@ import type {
 import type { Clock } from '../interfaces/clock.js';
 import type { Logger } from '../interfaces/logger.js';
 import { nextCronOrMonthlyFire } from './monthlyClamp.js';
-import { isDatedCron, isOnceMissedRun, onceMissedRunId, resolveOnceSlot, scheduleOnceMissedError } from './onceMisfire.js';
+import { isDatedCron, isOnceMissedRun, isOnceTimingPatch, onceMissedRunId, resolveOnceSlot, scheduleOnceMissedError } from './onceMisfire.js';
 import {
   DEFAULT_SCHEDULE_WEBHOOK_PRESET,
   GITHUB_APP_EVENTS,
@@ -1390,7 +1390,10 @@ export class Scheduler extends EventEmitter {
   private async settleMissedOnce(schedule: Schedule, plannedAt: number, now: number): Promise<boolean> {
     const runId = onceMissedRunId(schedule.id, plannedAt);
     try {
-      if (schedule.nextFireAt !== undefined && schedule.nextFireAt > now && await this.editedSinceMissReport(schedule)) {
+      if (
+        schedule.nextFireAt !== undefined && schedule.nextFireAt > now && plannedAt <= schedule.updatedAt &&
+        await this.ranBeforeLastEdit(schedule)
+      ) {
         return false;
       }
       let recorded = await this.findRun(schedule.id, runId);
@@ -1441,16 +1444,20 @@ export class Scheduler extends EventEmitter {
     return true;
   }
 
-  private async editedSinceMissReport(schedule: Schedule): Promise<boolean> {
+  private async ranBeforeLastEdit(schedule: Schedule): Promise<boolean> {
     const runs = await this.storage.listRuns(schedule.id, Number.MAX_SAFE_INTEGER);
-    return runs.some((run) => isOnceMissedRun(run) && (run.finishedAt ?? run.firedAt) < schedule.updatedAt);
+    return runs.some((run) => (run.finishedAt ?? run.firedAt) < schedule.updatedAt);
+  }
+
+  private async unansweredMissedRuns(scheduleId: string): Promise<ScheduleRun[]> {
+    return (await this.storage.listRuns(scheduleId, Number.MAX_SAFE_INTEGER))
+      .filter((run) => run.status === 'failed' && isOnceMissedRun(run));
   }
 
   private async answerMissedOnce(schedule: Schedule): Promise<void> {
     if (schedule.status !== 'expired' || schedule.recurring) return;
     try {
-      const missed = (await this.storage.listRuns(schedule.id, Number.MAX_SAFE_INTEGER))
-        .filter((run) => run.status === 'failed' && isOnceMissedRun(run));
+      const missed = await this.unansweredMissedRuns(schedule.id);
       if (missed.length === 0) return;
       for (const run of missed) await this.storage.updateRun(run.id, { status: 'skipped' });
       this.emitEvent({ type: 'changed', scheduleId: schedule.id });
@@ -3077,13 +3084,15 @@ export class Scheduler extends EventEmitter {
     const timingChanged = candidate.cronExpr !== existing.cronExpr || candidate.timezone !== existing.timezone ||
       (candidate.manual ?? false) !== (existing.manual ?? false) ||
       (candidate.intervalMs ?? undefined) !== (existing.intervalMs ?? undefined);
+    const pickedSameDate = existing.status === 'expired' && !timingChanged && !candidate.recurring &&
+      isOnceTimingPatch(patch) && (await this.unansweredMissedRuns(id)).length > 0;
     const shouldReactivateExpired =
       existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
-      (candidate.recurring || timingChanged ||
+      (candidate.recurring || timingChanged || pickedSameDate ||
         (expiryChanged && existing.expireAt !== undefined && existing.lastFiredAt === undefined));
     if (shouldReactivateExpired) {
       updates.status = 'active';
-      if (!candidate.recurring && timingChanged) updates.lastFiredAt = undefined;
+      if (!candidate.recurring && (timingChanged || pickedSameDate)) updates.lastFiredAt = undefined;
     }
     const intervalKeyPresent = Object.prototype.hasOwnProperty.call(patch, 'intervalMs');
     const needsArm = existing.status === 'active' && !candidate.manual && existing.nextFireAt === undefined &&

@@ -10230,6 +10230,58 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
       await restarted.scheduler.stop();
     });
 
+    it('keeps the same day next year when that is the new time picked', async () => {
+      const { scheduler, storage, clock } = await startAt('2027-01-02T12:00:00');
+      clock.advance(60_000);
+      const saved = await scheduler.update('once', {
+        cronExpr: '5 15 29 12 *', timezone: CST, recurring: false, manual: false, intervalMs: undefined,
+      });
+      expect(saved).toMatchObject({ status: 'active', nextFireAt: nextYear });
+      await scheduler.stop();
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: nextYear });
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['skipped']);
+      await restarted.scheduler.stop();
+    });
+
+    it('keeps a date just short of a year ahead that was picked after the schedule had run', async () => {
+      const { scheduler, storage, clock, fireCalls } = await startAt(planned);
+      expect(fireCalls).toHaveLength(1);
+      clock.setTo(at('2027-01-02T12:00:00'));
+      await scheduler.update('once', { cronExpr: '5 15 30 12 *' });
+      await scheduler.stop();
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: at('2027-12-30T15:05:00') });
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['success']);
+      await restarted.scheduler.stop();
+    });
+
+    it('reports a second miss that an older version moved on after the first was rescheduled', async () => {
+      const { scheduler, storage, clock } = await startAt('2027-01-02T12:00:00');
+      clock.advance(60_000);
+      await scheduler.update('once', { cronExpr: '30 9 4 1 *' });
+      await scheduler.stop();
+      await storage.update('once', { nextFireAt: at('2028-01-04T09:30:00') });
+      clock.setTo(at('2027-01-05T12:00:00'));
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect((await storage.listRuns('once')).map(run => [run.firedAt, run.status])).toEqual([
+        [at('2027-01-04T09:30:00'), 'failed'], [planned, 'skipped'],
+      ]);
+      await restarted.scheduler.stop();
+    });
+
+    it('does not bring a missed date back when only the name is saved with the same timing', async () => {
+      const { scheduler, storage } = await startAt('2027-01-02T12:00:00');
+      const saved = await scheduler.update('once', { name: 'Renamed', cronExpr: '5 15 29 12 *', timezone: CST });
+      expect(saved).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['failed']);
+      await scheduler.stop();
+    });
+
     it('catches up on request without bringing the schedule back', async () => {
       const { scheduler, storage, fireCalls } = await startAt('2027-01-02T12:00:00');
       await scheduler.runNow('once');

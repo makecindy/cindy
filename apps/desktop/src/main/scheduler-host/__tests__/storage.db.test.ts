@@ -5637,7 +5637,7 @@ it('keeps a one-time run that an older version moved to next year waiting in its
     return projectScheduleSidebarIndex(await h.storage.listSidebarIndexRuns()).get(task);
   };
   try {
-    for (const name of ['run', 'move', 'drop', 'future']) {
+    for (const name of ['run', 'move', 'again', 'drop', 'future']) {
       h.sqlite.prepare('INSERT INTO sessions (id, title) VALUES (?, ?)').run(`task-${name}`, name);
       await h.storage.insert(baseSchedule({
         id: name, name, recurring: false, targetSessionId: `task-${name}`,
@@ -5651,7 +5651,7 @@ it('keeps a one-time run that an older version moved to next year waiting in its
     expect(fire).not.toHaveBeenCalled();
     expect(await h.storage.get('future')).toMatchObject({ status: 'active', nextFireAt: cst('2027-01-09T10:00:00') });
     expect(await failureIn('task-future')).toBeUndefined();
-    for (const name of ['run', 'move', 'drop']) {
+    for (const name of ['run', 'move', 'again', 'drop']) {
       expect(await h.storage.get(name)).toMatchObject({ status: 'expired', nextFireAt: undefined });
       const info = await failureIn(`task-${name}`);
       expect(info).toMatchObject({
@@ -5668,15 +5668,18 @@ it('keeps a one-time run that an older version moved to next year waiting in its
     expect(await h.storage.get('move')).toMatchObject({
       status: 'active', nextFireAt: new Date(2027, 0, 4, 9, 30).getTime(),
     });
+    await operations['maker:schedule:update']('again', buildOnceScheduleTiming(new Date(2027, 11, 29, 15, 5), 'Asia/Shanghai'));
+    expect(await h.storage.get('again')).toMatchObject({ status: 'active', nextFireAt: cst('2027-12-29T15:05:00') });
     const [dropped] = await h.storage.listRuns('drop');
     await operations['maker:schedule:delete-run'](dropped!.id);
     expect(await h.storage.get('drop')).toMatchObject({ status: 'expired', nextFireAt: undefined });
-    for (const name of ['run', 'move', 'drop']) {
+    for (const name of ['run', 'move', 'again', 'drop']) {
       expect((await failureIn(`task-${name}`))?.latestFailedRun).toBeUndefined();
     }
 
     await scheduler.stop();
     await scheduler.start();
+    expect(await h.storage.get('again')).toMatchObject({ status: 'active', nextFireAt: cst('2027-12-29T15:05:00') });
     expect(await h.storage.listRuns('drop')).toEqual([]);
     expect((await h.storage.listRuns('run')).map((run) => run.status).sort()).toEqual(['skipped', 'success']);
   } finally {

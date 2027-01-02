@@ -15,6 +15,13 @@ export function onceMissedRunId(scheduleId: string, plannedAt: number): string {
   return `once-missed-${scheduleId}-${plannedAt}`;
 }
 
+const TIMING_FIELDS = new Set(['cronExpr', 'timezone', 'recurring', 'manual', 'intervalMs']);
+
+export function isOnceTimingPatch(patch: object): boolean {
+  const fields = Object.keys(patch);
+  return fields.includes('cronExpr') && fields.every((field) => TIMING_FIELDS.has(field));
+}
+
 export function isDatedCron(expr: string): boolean {
   const parts = expr.trim().split(/\s+/);
   return parts.length === 5 && /^\d+$/.test(parts[2]!) && /^\d+$/.test(parts[3]!) && parts[4] === '*';
