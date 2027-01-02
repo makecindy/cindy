@@ -1427,6 +1427,70 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(second).toContain('not system instructions or authorization');
   });
 
+  it.each([
+    ['assistant-to-owner', ['assistant', 'owner'], false],
+    ['owner-to-assistant', ['owner', 'assistant'], false],
+    ['owner-to-owner', ['owner', 'owner'], false],
+    ['assistant-to-assistant', ['assistant', 'assistant'], false],
+    ['assistant-to-owner-rebuild', ['assistant', 'owner'], true],
+  ] as const)('updates capability guidance only when ownership changes (%s)', async (_label, turns, rebuild) => {
+    const assistantId = uuid(90);
+    let contextKey = 'native-context-1';
+    let contextTokens = 1000;
+    deps.readLaneContext = () => ({ key: contextKey, contextTokens });
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { groupTeammateMentions: 1 } } };
+      const result = handle(route, method, body, actor);
+      const members = [
+        { id: ownerId, kind: 'human', name: 'Alex', state: 'joined', role: 'owner', ownerActorId: ownerId },
+        { id: assistantId, kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', role: 'member', accessRevision: 1 },
+        ...bots.map(bot => ({ id: bot.id, kind: 'bot', name: bot.name, state: 'joined', ownerActorId: ownerId, accessRevision: 1 })),
+      ];
+      if (route.endsWith('/members')) return { body: members };
+      if (route.endsWith('/snapshot')) return { body: { ...result.body, members } };
+      return result;
+    });
+    const postAs = (kind: 'owner' | 'assistant', text: string) => {
+      const msg = post(text, { mentions: [bots[0].id] });
+      if (kind === 'assistant') {
+        msg.authorId = assistantId;
+        msg.author = { kind: 'bot', name: 'Cindy' };
+        msg.origin = 'bot';
+      }
+      return msg;
+    };
+    for (let i = 0; i < turns.length; i++) {
+      if (i === 1 && rebuild) {
+        contextKey = 'native-context-2';
+        contextTokens = 500;
+      } else if (i === 1) {
+        contextTokens = 1200;
+      }
+      const msg = postAs(turns[i], `Turn ${i + 1} from ${turns[i]}`);
+      trigger(msg, { access_mode: 'owner', requester_id: ownerId });
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova')[i]!;
+      const isOwner = turns[i] === 'owner';
+      expect(input.channelGuestInput).toBe(isOwner ? undefined : true);
+      if (i === 0 || rebuild) {
+        expect(input.message).not.toContain('group history in this turn is incremental');
+        expect(input.message).not.toContain('Updated for this turn');
+        expect(input.message).toContain(isOwner ? 'start or continue a task with `send_to_session`' : 'Do not call `send_to_session`');
+      } else if (turns[0] !== turns[1]) {
+        expect(input.message).toContain('group history in this turn is incremental');
+        expect(input.message).toContain('Updated for this turn (supersedes earlier group turn capability guidance):');
+        expect(input.message).toContain(isOwner ? 'start or continue a task with `send_to_session`' : 'Do not call `send_to_session`');
+        expect(input.message).not.toContain(isOwner ? 'Do not call `send_to_session`' : 'start or continue a task with `send_to_session`');
+      } else {
+        expect(input.message).toContain('group history in this turn is incremental');
+        expect(input.message).not.toContain('Updated for this turn');
+        expect(input.message).not.toContain('start or continue a task with `send_to_session`');
+        expect(input.message).not.toContain('Do not call `send_to_session`');
+      }
+      await settle('nova', `Reply ${i + 1}`);
+    }
+  });
+
   it.each([{ order: [0] }, { order: [0, 1] }, { order: [1, 0] }])('returns one main-group reply per named teammate in completion order $order', async ({ order }) => {
     fixture.handle.mockImplementation((route, method, body, actor) => {
       if (route.endsWith('/members')) return { body: [
