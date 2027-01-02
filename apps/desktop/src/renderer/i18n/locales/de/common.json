@@ -19537,6 +19537,7 @@
       "sourceGroupSsh": "Remote-Hosts (SSH)",
       "sourceGroupDevice": "Meine Geräte",
       "path": "Ordnerpfad",
+      "pathSuggestions": "Ordnervorschläge",
       "parent": "Eine Ebene nach oben",
       "refresh": "Aktualisieren",
       "add": "Projekt hinzufügen",

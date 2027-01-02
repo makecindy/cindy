@@ -19748,6 +19748,7 @@
       "sourceGroupSsh": "Hosts remotos (SSH)",
       "sourceGroupDevice": "Meus dispositivos",
       "path": "Caminho da pasta",
+      "pathSuggestions": "Sugestões de pastas",
       "parent": "Subir um nível",
       "refresh": "Atualizar",
       "add": "Adicionar projeto",

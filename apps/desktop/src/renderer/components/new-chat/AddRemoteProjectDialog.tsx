@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, Folder, FolderSymlink, ChevronLeft, RotateCw, RefreshCw } from 'lucide-react';
@@ -31,6 +31,14 @@ import {
   loadDeviceLinkExistingProjects,
   type ExistingRemoteProject,
 } from './remoteExistingProjects';
+import {
+  filterAutocompleteEntries,
+  formatFilledAutocompletePath,
+  parseRemotePathQuery,
+  resolveRemotePathSyntax,
+  stripSingleTrailingSlashForRestrictedPath,
+  type RemotePathSyntax,
+} from './remotePathAutocomplete';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 
 export type RemoteProjectTarget =
@@ -39,7 +47,7 @@ export type RemoteProjectTarget =
 
 type RemoteTarget =
   | { key: string; kind: 'ssh'; hostId: string; label: string }
-  | { key: string; kind: 'device'; deviceId: string; deviceName: string; label: string };
+  | { key: string; kind: 'device'; deviceId: string; deviceName: string; platform: string | null; label: string };
 
 function withinProject(root: string | null, path: string) {
   if (!root || (path !== root && !path.startsWith(root + '/'))) return false;
@@ -123,6 +131,7 @@ export function AddRemoteProjectDialog({
       kind: 'device',
       deviceId: d.deviceId,
       deviceName: d.name,
+      platform: d.platform ?? null,
       label: d.name,
     }));
     return fixedDeviceId
@@ -158,6 +167,51 @@ export function AddRemoteProjectDialog({
   const [loadingList, setLoadingList] = useState(false);
   const [busy, setBusy] = useState(false);
   const requestSeqRef = useRef(0);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const pathInputId = useId();
+  const suggestionsListboxId = useId();
+  const suggestionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [suggestions, setSuggestions] = useState<BrowseEntry[]>([]);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
+  const isComposingRef = useRef(false);
+  const blurredDuringCompositionRef = useRef(false);
+  const autocompleteSeqRef = useRef(0);
+  const autocompleteSessionSeqRef = useRef(0);
+  const autocompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autocompleteCacheRef = useRef<Map<string, BrowseEntry[]>>(new Map());
+  const autocompleteInflightRef = useRef<Map<string, Promise<BrowseEntry[] | null>>>(new Map());
+  const listedSymlinksRef = useRef<string[]>([]);
+  listedSymlinksRef.current = listedSymlinks;
+  const authorizedRootRef = useRef<string | null>(null);
+  authorizedRootRef.current = authorizedRoot;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  const clearAutocomplete = useCallback((options?: { clearCache?: boolean }) => {
+    if (autocompleteTimerRef.current !== null) {
+      clearTimeout(autocompleteTimerRef.current);
+      autocompleteTimerRef.current = null;
+    }
+    autocompleteSeqRef.current += 1;
+    setSuggestions([]);
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(-1);
+    if (options?.clearCache) {
+      autocompleteSessionSeqRef.current += 1;
+      autocompleteCacheRef.current.clear();
+      autocompleteInflightRef.current.clear();
+    }
+  }, []);
+
+  const cacheAutocompleteListing = useCallback((dirPath: string, nextEntries: BrowseEntry[]) => {
+    const cache = autocompleteCacheRef.current;
+    if (cache.size >= 16 && !cache.has(dirPath)) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+    cache.set(dirPath, nextEntries);
+  }, []);
 
   const adapter = useMemo<RemoteBrowseAdapter | null>(() => {
     if (!selectedTarget) return null;
@@ -165,17 +219,31 @@ export function AddRemoteProjectDialog({
       ? sshBrowseAdapter(selectedTarget.hostId)
       : deviceLinkBrowseAdapter(selectedTarget.deviceId, existingOnly);
   }, [selectedTarget?.key, existingOnly]);
+  const pathSyntax = useMemo<RemotePathSyntax>(
+    () => resolveRemotePathSyntax(selectedTarget),
+    [selectedTarget],
+  );
+  const pathSyntaxRef = useRef<RemotePathSyntax>(pathSyntax);
+  pathSyntaxRef.current = pathSyntax;
   const choosingRoot = !!adapter?.selectProject && !authorizedRoot;
   const currentBrowseRef = useRef({ open, adapter });
   currentBrowseRef.current = { open, adapter };
+  const selectedTargetKey = selectedTarget?.key ?? null;
   useEffect(() => {
     currentBrowseRef.current = { open, adapter };
     requestSeqRef.current += 1;
+    clearAutocomplete({ clearCache: true });
     return () => {
       currentBrowseRef.current = { open: false, adapter: null };
       requestSeqRef.current += 1;
+      clearAutocomplete({ clearCache: true });
     };
-  }, [open, adapter]);
+  }, [open, adapter, selectedTargetKey, clearAutocomplete]);
+
+  useEffect(() => {
+    if (!suggestionsOpen || activeSuggestionIndex < 0) return;
+    suggestionOptionRefs.current[activeSuggestionIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [suggestionsOpen, activeSuggestionIndex]);
 
   const sshExisting = useMemo<ExistingRemoteProject[] | null>(() => {
     if (!selectedTarget || selectedTarget.kind !== 'ssh') return null;
@@ -225,13 +293,166 @@ export function AddRemoteProjectDialog({
 
   const resetRoot = useCallback(() => {
     requestSeqRef.current += 1;
+    clearAutocomplete({ clearCache: true });
     setAuthorizedRoot(null);
     selectPath('');
     setEntries([]);
     setListedSymlinks([]);
     setParent(null);
     setLoadingList(false);
-  }, [selectPath]);
+  }, [selectPath, clearAutocomplete]);
+
+  const scheduleAutocomplete = useCallback(
+    (rawInput: string, immediate = false) => {
+      if (autocompleteTimerRef.current !== null) {
+        clearTimeout(autocompleteTimerRef.current);
+        autocompleteTimerRef.current = null;
+      }
+      const mySeq = ++autocompleteSeqRef.current;
+      const browseApi = currentBrowseRef.current.adapter;
+      if (!currentBrowseRef.current.open || !browseApi || modeRef.current !== 'browse') {
+        setSuggestions([]);
+        setSuggestionsOpen(false);
+        setActiveSuggestionIndex(-1);
+        return;
+      }
+      const query = parseRemotePathQuery(rawInput, pathSyntaxRef.current);
+      if (!query) {
+        setSuggestions([]);
+        setSuggestionsOpen(false);
+        setActiveSuggestionIndex(-1);
+        return;
+      }
+      const restrictedRoot = browseApi.selectProject ? authorizedRootRef.current : null;
+      if (browseApi.selectProject) {
+        const normalizedRaw = stripSingleTrailingSlashForRestrictedPath(rawInput.trimStart());
+        if (
+          !restrictedRoot
+          || !withinProject(restrictedRoot, query.dirPath)
+          || traversesListedSymlink(listedSymlinksRef.current, query.dirPath)
+          || traversesListedSymlink(listedSymlinksRef.current, normalizedRaw)
+        ) {
+          setSuggestions([]);
+          setSuggestionsOpen(false);
+          setActiveSuggestionIndex(-1);
+          return;
+        }
+      }
+
+      const sessionSeq = autocompleteSessionSeqRef.current;
+      const isSessionCurrent = () =>
+        sessionSeq === autocompleteSessionSeqRef.current
+        && currentBrowseRef.current.open
+        && currentBrowseRef.current.adapter === browseApi
+        && modeRef.current === 'browse'
+        && (!browseApi.selectProject || authorizedRootRef.current === restrictedRoot);
+      const isCurrent = () =>
+        mySeq === autocompleteSeqRef.current
+        && !isComposingRef.current
+        && isSessionCurrent();
+
+      const cachedEntries = autocompleteCacheRef.current.get(query.dirPath);
+      if (cachedEntries) {
+        const filtered = filterAutocompleteEntries(cachedEntries, query.prefix, {
+          restrictedRoot,
+          listedSymlinks: listedSymlinksRef.current,
+          withinProject,
+          traversesListedSymlink,
+        });
+        setSuggestions(filtered);
+        setSuggestionsOpen(filtered.length > 0);
+        setActiveSuggestionIndex(-1);
+        return;
+      }
+
+      setSuggestions([]);
+      setSuggestionsOpen(false);
+      setActiveSuggestionIndex(-1);
+
+      const loadEntries = (): Promise<BrowseEntry[] | null> => {
+        const cached = autocompleteCacheRef.current.get(query.dirPath);
+        if (cached) return Promise.resolve(cached);
+        const existing = autocompleteInflightRef.current.get(query.dirPath);
+        if (existing) return existing;
+        const flight = (async (): Promise<BrowseEntry[] | null> => {
+          try {
+            if (browseApi.selectProject && query.dirPath !== restrictedRoot) {
+              const stat = await browseApi.statPath(query.dirPath);
+              if (!isSessionCurrent()) return null;
+              if (stat.kind !== 'dir' || stat.resolvedPath !== query.dirPath) {
+                return null;
+              }
+            }
+            const res = await browseApi.listDir(query.dirPath);
+            if (!isSessionCurrent()) return null;
+            if (browseApi.selectProject) {
+              if (res.resolvedPath !== query.dirPath || !withinProject(restrictedRoot, res.resolvedPath)) {
+                return null;
+              }
+              setListedSymlinks((links) => {
+                const next = replaceListedSymlinks(links, res);
+                listedSymlinksRef.current = next;
+                return next;
+              });
+            }
+            cacheAutocompleteListing(query.dirPath, res.entries);
+            return res.entries;
+          } catch {
+            return null;
+          }
+        })();
+        autocompleteInflightRef.current.set(query.dirPath, flight);
+        void flight.finally(() => {
+          if (autocompleteInflightRef.current.get(query.dirPath) === flight) {
+            autocompleteInflightRef.current.delete(query.dirPath);
+          }
+        });
+        return flight;
+      };
+
+      const run = async () => {
+        if (!isCurrent()) return;
+        const nextEntries = await loadEntries();
+        if (!isCurrent()) return;
+        if (!nextEntries) {
+          setSuggestions([]);
+          setSuggestionsOpen(false);
+          setActiveSuggestionIndex(-1);
+          return;
+        }
+        const filtered = filterAutocompleteEntries(nextEntries, query.prefix, {
+          restrictedRoot,
+          listedSymlinks: listedSymlinksRef.current,
+          withinProject,
+          traversesListedSymlink,
+        });
+        setSuggestions(filtered);
+        setSuggestionsOpen(filtered.length > 0);
+        setActiveSuggestionIndex(-1);
+      };
+
+      if (immediate || autocompleteInflightRef.current.has(query.dirPath)) {
+        void run();
+      } else {
+        autocompleteTimerRef.current = setTimeout(() => {
+          autocompleteTimerRef.current = null;
+          void run();
+        }, 180);
+      }
+    },
+    [cacheAutocompleteListing],
+  );
+
+  const applySuggestion = useCallback(
+    (entry: BrowseEntry) => {
+      const nextPath = formatFilledAutocompletePath(entry, pathSyntaxRef.current);
+      selectPath(nextPath);
+      setActiveSuggestionIndex(-1);
+      pathInputRef.current?.focus();
+      scheduleAutocomplete(nextPath, true);
+    },
+    [selectPath, scheduleAutocomplete],
+  );
 
   const refreshList = useCallback(
     async (browseApi: RemoteBrowseAdapter, targetPath: string, {
@@ -356,37 +577,53 @@ export function AddRemoteProjectDialog({
   }, [open, mode, adapter, refreshList, selectPath]);
 
   function refreshFromInput() {
+    clearAutocomplete({ clearCache: true });
     if (!adapter) return;
-    if (adapter.selectProject && traversesListedSymlink(listedSymlinks, path)) {
+    const normalizedInput = adapter.selectProject
+      ? stripSingleTrailingSlashForRestrictedPath(path)
+      : path;
+    if (
+      adapter.selectProject
+      && (traversesListedSymlink(listedSymlinks, path) || traversesListedSymlink(listedSymlinks, normalizedInput))
+    ) {
       toast.error(t('newChat.addRemoteProject.toast.listFailed'));
       return;
     }
-    const targetPath = selectedTarget?.kind === 'device' && pathWasTyped ? path.trim() : path;
-    if (targetPath !== path) setPath({ value: targetPath, typed: true });
+    const targetPath = selectedTarget?.kind === 'device' && pathWasTyped ? normalizedInput.trim() : normalizedInput;
+    if (targetPath !== path) {
+      setPath((current) => ({
+        value: targetPath,
+        typed: normalizedInput !== path && targetPath === normalizedInput ? false : current.typed,
+      }));
+    }
     void refreshList(adapter, targetPath, { fromInput: true });
   }
 
   const handleEntryClick = useCallback((entry: BrowseEntry) => {
+    clearAutocomplete();
     selectPath(entry.childPath);
-  }, [selectPath]);
+  }, [selectPath, clearAutocomplete]);
 
   const handleEntryDouble = useCallback(
     (entry: BrowseEntry) => {
+      clearAutocomplete();
       selectPath(entry.childPath);
       if (adapter) void refreshList(adapter, entry.childPath);
     },
-    [adapter, refreshList, selectPath],
+    [adapter, refreshList, selectPath, clearAutocomplete],
   );
 
   const isEntrySelected = useCallback((entry: BrowseEntry): boolean => path === entry.childPath, [path]);
 
   const handleParent = useCallback(() => {
+    clearAutocomplete();
     if (parent == null || !adapter) return;
     selectPath(parent);
     void refreshList(adapter, parent);
-  }, [parent, adapter, refreshList, selectPath]);
+  }, [parent, adapter, refreshList, selectPath, clearAutocomplete]);
 
   const handleAddProject = useCallback(async (explicitPath?: string) => {
+    clearAutocomplete();
     if (!selectedTarget || !adapter) return;
     const candidatePath = explicitPath ?? path;
     const trimmedPath = candidatePath.trim();
@@ -395,7 +632,10 @@ export function AddRemoteProjectDialog({
       return;
     }
     const preservePath = explicitPath !== undefined || !pathWasTyped;
-    const dir = preservePath ? candidatePath : trimmedPath;
+    const rawDir = preservePath ? candidatePath : trimmedPath;
+    const dir = adapter.selectProject && !choosingRoot && explicitPath === undefined
+      ? stripSingleTrailingSlashForRestrictedPath(rawDir)
+      : rawDir;
     if (choosingRoot && !existingProjects.some(project => project.path === dir)) return;
     if (adapter.selectProject && !choosingRoot &&
         (!withinProject(authorizedRoot, dir) || traversesListedSymlink(listedSymlinks, dir) ||
@@ -475,7 +715,7 @@ export function AddRemoteProjectDialog({
       setBusy(false);
     }
   }, [selectedTarget, adapter, path, pathWasTyped, selectPath, confirm, onProjectAdded, onOpenChange, t, errorText, existingOnly,
-    choosingRoot, existingProjects, authorizedRoot, listedSymlinks, mode, refreshList, resetRoot]);
+    choosingRoot, existingProjects, authorizedRoot, listedSymlinks, mode, refreshList, resetRoot, clearAutocomplete]);
 
   const noTargets = listedTargets.length === 0;
   const emptyIsPiSshFiltered = false;
@@ -493,7 +733,16 @@ export function AddRemoteProjectDialog({
             height: noTargets ? undefined : 660,
             maxHeight: '88vh',
           }}
-          onEscapeKeyDown={busy ? (e) => e.preventDefault() : undefined}
+          onEscapeKeyDown={(e) => {
+            if (busy) {
+              e.preventDefault();
+              return;
+            }
+            if (suggestionsOpen) {
+              e.preventDefault();
+              clearAutocomplete();
+            }
+          }}
           onInteractOutside={busy ? (e) => e.preventDefault() : undefined}
           onOpenAutoFocus={(e) => {
             if (targetSelectRef.current) {
@@ -600,6 +849,7 @@ export function AddRemoteProjectDialog({
                   disabled={busy}
                   fullWidth
                   onValueChange={(next) => {
+                    clearAutocomplete({ clearCache: true });
                     setMode(next);
                     if (next === 'existing') {
                       if (adapter?.selectProject) resetRoot();
@@ -647,7 +897,10 @@ export function AddRemoteProjectDialog({
                                   tone="quiet"
                                   type="button"
                                   disabled={busy}
-                                  onClick={() => setMode('browse')}
+                                  onClick={() => {
+                                    clearAutocomplete({ clearCache: true });
+                                    setMode('browse');
+                                  }}
                                 >
                                   {t('newChat.addRemoteProject.tabBrowse')}
                                 </Button>
@@ -663,7 +916,10 @@ export function AddRemoteProjectDialog({
                         </span>
                         {!choosingRoot && <button
                           type="button"
-                          onClick={() => setMode('browse')}
+                          onClick={() => {
+                            clearAutocomplete({ clearCache: true });
+                            setMode('browse');
+                          }}
                           className="text-12 font-medium underline-offset-2 hover:underline"
                           style={{ color: 'var(--text-secondary)' }}
                         >
@@ -714,13 +970,14 @@ export function AddRemoteProjectDialog({
                   </div>
                 ) : (
                   <>
-                    <label className="flex shrink-0 flex-col gap-1">
-                      <span
+                    <div className="flex shrink-0 flex-col gap-1">
+                      <label
+                        htmlFor={pathInputId}
                         className="text-12 font-medium"
                         style={{ color: 'var(--text-secondary)' }}
                       >
                         {t('newChat.addRemoteProject.path')}
-                      </span>
+                      </label>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -735,22 +992,143 @@ export function AddRemoteProjectDialog({
                         >
                           <ChevronLeft size={14} />
                         </button>
-                        <input
-                          type="text"
-                          value={path}
-                          onChange={(e) => setPath({ value: e.target.value, typed: true })}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) refreshFromInput();
-                          }}
-                          disabled={busy}
-                          placeholder={authorizedRoot ?? '~/projects/my-repo'}
-                          className="flex-1 h-9 rounded-lg border bg-transparent px-2 text-13 outline-none"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            color: 'var(--text-primary)',
-                            fontFamily: 'var(--app-font-code, var(--app-font-code-default))',
-                          }}
-                        />
+                        <div className="relative flex-1">
+                          <input
+                            id={pathInputId}
+                            ref={pathInputRef}
+                            type="text"
+                            value={path}
+                            aria-autocomplete="list"
+                            aria-expanded={suggestionsOpen}
+                            aria-controls={suggestionsOpen ? suggestionsListboxId : undefined}
+                            aria-activedescendant={
+                              suggestionsOpen && activeSuggestionIndex >= 0 && suggestions[activeSuggestionIndex]
+                                ? `${suggestionsListboxId}-option-${activeSuggestionIndex}`
+                                : undefined
+                            }
+                            onChange={(e) => {
+                              const nextValue = e.target.value;
+                              setPath({ value: nextValue, typed: true });
+                              setActiveSuggestionIndex(-1);
+                              if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) {
+                                clearAutocomplete();
+                                return;
+                              }
+                              scheduleAutocomplete(nextValue);
+                            }}
+                            onFocus={() => {
+                              blurredDuringCompositionRef.current = false;
+                            }}
+                            onCompositionStart={() => {
+                              isComposingRef.current = true;
+                              blurredDuringCompositionRef.current = false;
+                              clearAutocomplete();
+                            }}
+                            onCompositionEnd={(e) => {
+                              const blurred = blurredDuringCompositionRef.current;
+                              isComposingRef.current = false;
+                              blurredDuringCompositionRef.current = false;
+                              if (!blurred) scheduleAutocomplete(e.currentTarget.value);
+                            }}
+                            onBlur={() => {
+                              if (isComposingRef.current) blurredDuringCompositionRef.current = true;
+                              clearAutocomplete({ clearCache: true });
+                            }}
+                            onKeyDown={(e) => {
+                              if (isComposingRef.current || e.nativeEvent.isComposing) return;
+                              if (e.key === 'Escape' && suggestionsOpen) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                clearAutocomplete();
+                                return;
+                              }
+                              if (e.key === 'ArrowDown' && suggestionsOpen && suggestions.length > 0) {
+                                e.preventDefault();
+                                setActiveSuggestionIndex((prev) => (prev < 0 ? 0 : (prev + 1) % suggestions.length));
+                                return;
+                              }
+                              if (e.key === 'ArrowUp' && suggestionsOpen && suggestions.length > 0) {
+                                e.preventDefault();
+                                setActiveSuggestionIndex((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+                                return;
+                              }
+                              if (e.key === 'Tab' && !e.shiftKey && suggestionsOpen && suggestions.length > 0) {
+                                e.preventDefault();
+                                const chosen = activeSuggestionIndex >= 0
+                                  ? suggestions[activeSuggestionIndex]
+                                  : suggestions[0];
+                                if (chosen) applySuggestion(chosen);
+                                return;
+                              }
+                              if (e.key === 'Enter') {
+                                if (suggestionsOpen && activeSuggestionIndex >= 0 && suggestions[activeSuggestionIndex]) {
+                                  e.preventDefault();
+                                  applySuggestion(suggestions[activeSuggestionIndex]);
+                                  return;
+                                }
+                                refreshFromInput();
+                              }
+                            }}
+                            disabled={busy}
+                            placeholder={authorizedRoot ?? '~/projects/my-repo'}
+                            className="h-9 w-full rounded-lg border bg-transparent px-2 text-13 outline-none"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              color: 'var(--text-primary)',
+                              fontFamily: 'var(--app-font-code, var(--app-font-code-default))',
+                            }}
+                          />
+                          {suggestionsOpen && suggestions.length > 0 && (
+                            <div
+                              id={suggestionsListboxId}
+                              role="listbox"
+                              aria-label={t('newChat.addRemoteProject.pathSuggestions')}
+                              className="absolute left-0 right-0 top-full z-dropdown mt-1 max-h-[200px] overflow-y-auto rounded-lg border py-1"
+                              style={{
+                                backgroundColor: 'var(--surface-elevated)',
+                                borderColor: 'var(--border-default)',
+                                boxShadow: 'var(--shadow-menu)',
+                              }}
+                            >
+                              {suggestions.map((entry, idx) => {
+                                const isActive = idx === activeSuggestionIndex;
+                                return (
+                                  <button
+                                    key={entry.childPath}
+                                    ref={(el) => {
+                                      suggestionOptionRefs.current[idx] = el;
+                                    }}
+                                    id={`${suggestionsListboxId}-option-${idx}`}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isActive}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onMouseMove={() => {
+                                      if (activeSuggestionIndex !== idx) setActiveSuggestionIndex(idx);
+                                    }}
+                                    onClick={() => applySuggestion(entry)}
+                                    className={cn(
+                                      'flex w-full items-center gap-2 px-3 py-1.5 text-left text-13 transition-colors',
+                                      !isActive && 'hover:bg-[var(--surface-chip)]',
+                                    )}
+                                    style={{
+                                      color: 'var(--text-primary)',
+                                      fontFamily: 'var(--app-font-code, var(--app-font-code-default))',
+                                      ...(isActive ? { backgroundColor: 'var(--settings-menu-bg-selected)' } : {}),
+                                    }}
+                                  >
+                                    {entry.kind === 'symlink' ? (
+                                      <FolderSymlink size={14} className="shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                                    ) : (
+                                      <Folder size={14} className="shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                                    )}
+                                    <span className="truncate">{entry.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={refreshFromInput}
@@ -765,12 +1143,12 @@ export function AddRemoteProjectDialog({
                           {loadingList ? <Spinner size={14} /> : <RotateCw size={14} />}
                         </button>
                       </div>
-                    </label>
+                    </div>
 
                     {drives.length > 1 ? <div className="flex shrink-0 flex-wrap gap-2" role="group" aria-label={t('newChat.addRemoteProject.path')}>
                       {drives.map(drive => <Button key={drive.path} variant="secondary" size="sm"
                         type="button" disabled={busy || loadingList} aria-pressed={drive.current}
-                        onClick={() => { selectPath(drive.path); if (adapter) void refreshList(adapter, drive.path); }}>
+                        onClick={() => { clearAutocomplete(); selectPath(drive.path); if (adapter) void refreshList(adapter, drive.path); }}>
                         {drive.name}
                       </Button>)}
                     </div> : null}

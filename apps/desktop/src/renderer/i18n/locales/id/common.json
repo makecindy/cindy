@@ -19480,6 +19480,7 @@
       "sourceGroupSsh": "Host jarak jauh (SSH)",
       "sourceGroupDevice": "Perangkat milikmu",
       "path": "Path folder",
+      "pathSuggestions": "Saran folder",
       "parent": "Naik satu tingkat",
       "refresh": "Muat ulang",
       "add": "Tambahkan proyek",

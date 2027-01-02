@@ -19410,6 +19410,7 @@
       "sourceGroupSsh": "遠端主機 (SSH)",
       "sourceGroupDevice": "我的裝置",
       "path": "資料夾路徑",
+      "pathSuggestions": "目錄提示",
       "parent": "返回上級",
       "refresh": "重新整理",
       "add": "新增專案",

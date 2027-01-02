@@ -19748,6 +19748,7 @@
       "sourceGroupSsh": "Hosts remotos (SSH)",
       "sourceGroupDevice": "Mis dispositivos",
       "path": "Ruta de la carpeta",
+      "pathSuggestions": "Sugerencias de carpetas",
       "parent": "Subir un nivel",
       "refresh": "Actualizar",
       "add": "Agregar proyecto",

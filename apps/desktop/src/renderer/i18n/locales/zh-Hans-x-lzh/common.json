@@ -19410,6 +19410,7 @@
       "sourceGroupSsh": "远程主机 (SSH)",
       "sourceGroupDevice": "吾之设备",
       "path": "卷匣路径",
+      "pathSuggestions": "目录之荐",
       "parent": "归上级",
       "refresh": "重整",
       "add": "增案",
