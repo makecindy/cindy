@@ -38,7 +38,7 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     return () => h.changed.delete(cb);
   },
 }));
-import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
+import { getMobileAuthOwner, setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import type { MobilePluginEngine } from "@/session/pluginEngines";
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => null }));
 import type { RemoteSession } from '@/session/types';
@@ -46,7 +46,13 @@ import { useSessionMixedBalance } from '@/session/useSessionMixedBalance';
 import { mixedBalanceKeyOfSourceRoute, routeQuotaReadingKey } from '@/session/mobileMixedBalance';
 import { useMixedBalanceSnapshot, useMobileMixedBalances } from '@/session/useMobileMixedBalances';
 import { useMobileModelQuotas } from "@/session/useMobileModelQuotas";
-import { resetMobileModelQuotaCacheForTests } from "@/session/mobileModelQuotaCache";
+import {
+  activateModelQuotaScope,
+  getCachedPluginEngineUsage,
+  installModelQuotaStorage,
+  MODEL_QUOTA_SWR_TTL_MS,
+  resetMobileModelQuotaCacheForTests,
+} from "@/session/mobileModelQuotaCache";
 import {
   mobileWeeklyQuota,
   quotaCountdown,
@@ -75,6 +81,28 @@ const window = (reset: number) => ({
   usedPercent: 20,
   resetsAt: reset,
 });
+const reportingEngine = (key: string): MobilePluginEngine => ({
+  key,
+  providerId: `acp-plugin:${key}`,
+  name: key,
+  reportsUsage: true,
+  availability: { state: "available" },
+  models: [],
+  permissionModes: [],
+  defaultPermissionMode: "ask",
+});
+const pluginUsage = (remainingPercent: number) => ({
+  updatedAt: 1_700_000_000_000,
+  windows: [{ label: "Weekly", remainingPercent }],
+});
+const pluginUsageReads = () =>
+  h.invoke.mock.calls.filter(([, channel]) => channel === "maker:get-plugin-engine-usage").length;
+const setApp = async (state: string) => {
+  await act(async () => {
+    h.app = state;
+    h.listeners.forEach((fn) => fn(h.app));
+  });
+};
 beforeEach(() => {
   resetMobileModelQuotaCacheForTests();
   vi.useFakeTimers();
@@ -96,6 +124,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  installModelQuotaStorage(undefined);
   vi.useRealTimers();
 });
 const mount = async (sources = providers) => {
@@ -105,6 +134,25 @@ const advance = async (ms: number) => {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+};
+type PersistedPluginUsageRow = { usage: { windows: { remainingPercent: number }[] }; expiresAt: number };
+const createQuotaStorage = () => {
+  const entries = new Map<string, string>();
+  const writes: { at: number; rows: PersistedPluginUsageRow[] }[] = [];
+  return {
+    writes,
+    port: {
+      getItem: async (key: string) => entries.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        entries.set(key, value);
+        writes.push({ at: Date.now(), rows: (JSON.parse(value) as { pluginUsage: PersistedPluginUsageRow[] }).pluginUsage });
+      },
+      removeItem: async (key: string) => {
+        entries.delete(key);
+      },
+      getAllKeys: async () => [...entries.keys()],
+    },
+  };
 };
 
 it("keeps the same rendered snapshot while a days-long countdown is unchanged", async () => {
@@ -338,9 +386,10 @@ it("reads created subscriptionPool providers from pool only and never falls thro
 it("reads usage for selectable reporting plugin engines through the shared usage channel", async () => {
   setMobileAuthOwner("plugin-quota-acct");
   const updatedAt = 1_700_000_000_000;
+  let remainingPercent = 75;
   h.invoke.mockImplementation(async (_device, channel, args) => {
     if (channel === "maker:get-plugin-engine-usage" && args?.[0] === "dsh:dsh") {
-      return { updatedAt, windows: [{ label: "Weekly", remainingPercent: 75, resetsAt: updatedAt + 3_600_000 }] };
+      return { updatedAt, windows: [{ label: "Weekly", remainingPercent, resetsAt: updatedAt + 3_600_000 }] };
     }
     return null;
   });
@@ -386,6 +435,200 @@ it("reads usage for selectable reporting plugin engines through the shared usage
   });
   expect(view.pluginEngineQuotas["acp-plugin:off:cli"]).toBeUndefined();
   expect(view.pluginEngineQuotas["acp-plugin:down:cli"]).toBeUndefined();
+
+  remainingPercent = 40;
+  await advance(30_000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(view.pluginEngineQuotas["acp-plugin:dsh:dsh"]).toMatchObject({ windows: [{ remainingPercent: 40 }] });
+
+  await setApp("background");
+  await advance(30_000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  await advance(60_000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  await setApp("active");
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+  expect(h.invoke).toHaveBeenLastCalledWith("host", "maker:get-plugin-engine-usage", ["dsh:dsh"]);
+});
+
+it("reuses a fresh plugin-engine usage entry after a short inactive round trip and keeps polling", async () => {
+  setMobileAuthOwner("plugin-bounce-acct");
+  h.invoke.mockImplementation(async (_device, channel) =>
+    channel === "maker:get-plugin-engine-usage" ? pluginUsage(60) : null);
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [reportingEngine("bounce:dsh")] }));
+  });
+  expect(pluginUsageReads()).toBe(1);
+  expect(vi.getTimerCount()).toBe(1);
+  await advance(10_000);
+  await setApp("inactive");
+  expect(vi.getTimerCount()).toBe(0);
+  await setApp("active");
+  expect(pluginUsageReads()).toBe(1);
+  expect(vi.getTimerCount()).toBe(1);
+  await advance(20_000);
+  expect(pluginUsageReads()).toBe(1);
+  await advance(10_000);
+  expect(pluginUsageReads()).toBe(2);
+});
+
+it("renews the cached plugin-engine usage entry on an identical poll without republishing or rewriting storage", async () => {
+  setMobileAuthOwner("plugin-same-acct");
+  const { writes, port } = createQuotaStorage();
+  installModelQuotaStorage(port);
+  h.invoke.mockImplementation(async (_device, channel) =>
+    channel === "maker:get-plugin-engine-usage" ? pluginUsage(50) : null);
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [reportingEngine("same:dsh")] }));
+  });
+  const count = renders;
+  const snapshot = view;
+  expect(getCachedPluginEngineUsage("host", "same:dsh")?.fetchedAt).toBe(0);
+  await advance(30_000);
+  expect(pluginUsageReads()).toBe(2);
+  expect(renders).toBe(count);
+  expect(view).toBe(snapshot);
+  expect(getCachedPluginEngineUsage("host", "same:dsh")).toMatchObject({
+    fetchedAt: 30_000,
+    expiresAt: 30_000 + MODEL_QUOTA_SWR_TTL_MS,
+  });
+  await advance(400);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.at).toBe(400);
+});
+
+it("keeps a cached plugin-engine usage entry alive while identical polls revalidate it", async () => {
+  setMobileAuthOwner("plugin-renew-acct");
+  h.invoke.mockImplementation(async (_device, channel) =>
+    channel === "maker:get-plugin-engine-usage" ? pluginUsage(50) : null);
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [reportingEngine("renew:dsh")] }));
+  });
+  expect(getCachedPluginEngineUsage("host", "renew:dsh")?.usage).toEqual(pluginUsage(50));
+  await advance(19 * 60_000);
+  expect(pluginUsageReads()).toBe(39);
+  await setApp("background");
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(2 * 60_000);
+  expect(pluginUsageReads()).toBe(39);
+  expect(getCachedPluginEngineUsage("host", "renew:dsh")?.usage).toEqual(pluginUsage(50));
+});
+
+it("rewrites an unchanged plugin-engine usage entry to storage only once its persisted copy nears expiry", async () => {
+  setMobileAuthOwner("plugin-persist-acct");
+  const { writes, port } = createQuotaStorage();
+  installModelQuotaStorage(port);
+  h.invoke.mockImplementation(async (_device, channel) =>
+    channel === "maker:get-plugin-engine-usage" ? pluginUsage(50) : null);
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [reportingEngine("persist:dsh")] }));
+  });
+  const polls = 80;
+  for (let poll = 0; poll < polls; poll++) await advance(30_000);
+  await advance(400);
+  expect(pluginUsageReads()).toBe(polls + 1);
+  const persisted = writes.map(({ at, rows }) => ({ at, expiresAt: rows[0]!.expiresAt }));
+  expect(persisted).toEqual([
+    { at: 400, expiresAt: 1_200_000 },
+    { at: 630_400, expiresAt: 1_830_000 },
+    { at: 1_260_400, expiresAt: 2_460_000 },
+    { at: 1_890_400, expiresAt: 3_090_000 },
+  ]);
+  for (const { at, expiresAt } of persisted) expect(expiresAt).toBeGreaterThan(at);
+  expect(writes).toHaveLength(4);
+  expect(writes.length * 10).toBeLessThan(polls + 1);
+  await act(async () => {
+    resetMobileModelQuotaCacheForTests();
+    await activateModelQuotaScope(getMobileAuthOwner().accountKey, "official");
+  });
+  expect(getCachedPluginEngineUsage("host", "persist:dsh")).toMatchObject({
+    fromDisk: true,
+    expiresAt: 3_090_000,
+    usage: { windows: [{ remainingPercent: 50 }] },
+  });
+});
+
+it("publishes and persists a changed plugin-engine usage value on the poll that returns it", async () => {
+  setMobileAuthOwner("plugin-change-acct");
+  const { writes, port } = createQuotaStorage();
+  installModelQuotaStorage(port);
+  let remainingPercent = 50;
+  h.invoke.mockImplementation(async (_device, channel) =>
+    channel === "maker:get-plugin-engine-usage" ? pluginUsage(remainingPercent) : null);
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [reportingEngine("change:dsh")] }));
+  });
+  const count = renders;
+  const snapshot = view;
+  remainingPercent = 20;
+  await advance(30_000);
+  expect(pluginUsageReads()).toBe(2);
+  expect(renders).toBeGreaterThan(count);
+  expect(view).not.toBe(snapshot);
+  expect(view.pluginEngineQuotas["acp-plugin:change:dsh"]).toMatchObject({ windows: [{ remainingPercent: 20 }] });
+  expect(getCachedPluginEngineUsage("host", "change:dsh")?.fetchedAt).toBe(30_000);
+  await advance(400);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({
+    at: 30_400,
+    rows: [{ expiresAt: 30_000 + MODEL_QUOTA_SWR_TTL_MS, usage: { windows: [{ remainingPercent: 20 }] } }],
+  });
+});
+
+it("does not start a plugin-engine usage read while the previous one is still in flight", async () => {
+  setMobileAuthOwner("plugin-slow-acct");
+  const usageReplies: Array<(value: unknown) => void> = [];
+  h.invoke.mockImplementation((_device, channel) => {
+    if (channel !== "maker:get-plugin-engine-usage") return Promise.resolve(null);
+    return new Promise((resolve) => {
+      usageReplies.push(resolve);
+    });
+  });
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [reportingEngine("slow:dsh")] }));
+  });
+  expect(usageReplies).toHaveLength(1);
+  await act(async () => {
+    usageReplies.pop()!(pluginUsage(80));
+  });
+  expect(view.pluginEngineQuotas["acp-plugin:slow:dsh"]).toMatchObject({ windows: [{ remainingPercent: 80 }] });
+  await advance(30_000);
+  expect(usageReplies).toHaveLength(1);
+  await advance(30_000);
+  expect(usageReplies).toHaveLength(1);
+  await act(async () => {
+    usageReplies.pop()!(pluginUsage(30));
+  });
+  expect(view.pluginEngineQuotas["acp-plugin:slow:dsh"]).toMatchObject({ windows: [{ remainingPercent: 30 }] });
+  await advance(30_000);
+  expect(usageReplies).toHaveLength(1);
+  await act(async () => {
+    for (const reply of usageReplies.splice(0)) reply(pluginUsage(30));
+  });
+});
+
+it("stops the plugin-engine usage poll and removes its app state listener on unmount", async () => {
+  setMobileAuthOwner("plugin-unmount-acct");
+  h.invoke.mockImplementation(async (_device, channel) =>
+    channel === "maker:get-plugin-engine-usage" ? pluginUsage(70) : null);
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [] }));
+  });
+  const listenersWithoutPoll = h.listeners.size;
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: [reportingEngine("unmount:dsh")] }));
+  });
+  expect(pluginUsageReads()).toBe(1);
+  expect(h.listeners.size).toBe(listenersWithoutPoll + 1);
+  expect(vi.getTimerCount()).toBe(1);
+  await act(async () => {
+    root.unmount();
+  });
+  expect(h.listeners.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+  await setApp("active");
+  await advance(90_000);
+  expect(pluginUsageReads()).toBe(1);
 });
 
 it("advances display clock for plugin-only computers and refreshes now on reopen without extra reads", async () => {
@@ -425,7 +668,7 @@ it("advances display clock for plugin-only computers and refreshes now on reopen
       vi.advanceTimersByTime(95_000);
     });
     expect(view.now).toBeGreaterThanOrEqual(baseNow + 90_000);
-    expect(h.invoke).toHaveBeenCalledTimes(1);
+    expect(h.invoke).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       root.render(createElement(Probe, { sources: [], visible: false, pluginEngines: engines }));
