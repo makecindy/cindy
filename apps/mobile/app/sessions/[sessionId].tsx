@@ -9554,10 +9554,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         applyProjectionIfCurrent(result, projectionEpochAtRequestStart);
       }
     } catch (err) {
-      remoteSessionStore.setInputProjectionOptimistically(
-        sessionId,
-        opts.rollback(remoteSessionStore.getInputProjection(sessionId)),
-      );
+      if (remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId) === projectionEpochAtRequestStart) {
+        remoteSessionStore.setInputProjectionOptimistically(
+          sessionId,
+          opts.rollback(remoteSessionStore.getInputProjection(sessionId)),
+        );
+      }
       setError(formatRemoteError(err));
     } finally {
       setQueueBusy(false);

@@ -1394,6 +1394,39 @@ describe('production session recovery callbacks', () => {
     remoteSessionStore.clear();
   });
 
+  it('does not overwrite a newer queue projection from the computer when an optimistic queue action is refused', async () => {
+    const queue = await import('@/session/optimisticInputProjection');
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-stale', queuePaused: true, pendingQueue: [message('a')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-stale', before);
+    const answer = deferred<InputProjection>();
+    const setError = vi.fn();
+    const bindings = {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-stale', setError, setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    };
+    const run = pageCallback('runOptimisticQueueAction', bindings)({
+      ...queue.resumedQueue(before), action: () => answer.promise,
+    });
+    await tick();
+    expect(remoteSessionStore.getInputProjection('s-stale').queuePaused).toBe(false);
+    remoteSessionStore.setInputProjection('s-stale', {
+      ...before, queuePaused: false, pendingQueue: [message('a'), message('b')],
+    });
+    answer.reject(new Error('offline'));
+    await run;
+    expect(setError).toHaveBeenCalledWith('Error: offline');
+    const shown = remoteSessionStore.getInputProjection('s-stale');
+    expect(shown.queuePaused).toBe(false);
+    expect(shown.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
+    remoteSessionStore.clear();
+  });
+
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
     const {
       recoverOptimisticControlPatch,
