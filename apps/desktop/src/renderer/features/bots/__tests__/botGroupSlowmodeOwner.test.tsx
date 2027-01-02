@@ -127,3 +127,44 @@ it('preserves a 429 cooldown when the slowmode interval increases and returns to
   expect(hook.result.current.active).toBe(true);
   expect(hook.result.current.remainingSeconds).toBe(20);
 });
+
+it('accepts a fresh 429 deadline after shortening the slowmode interval', () => {
+  const hook = renderHook(
+    ({ intervalSeconds }: { intervalSeconds: number }) =>
+      useBotGroupSlowmodeCooldown({ groupId: 'room-fresh-429', scope: 'message', intervalSeconds }),
+    { initialProps: { intervalSeconds: 60 } },
+  );
+  act(() => recordBotGroupSlowmodeLimit('room-fresh-429', 'message', Date.now() + 60_000));
+  expect(hook.result.current.remainingSeconds).toBe(60);
+
+  act(() => { vi.advanceTimersByTime(20_000); });
+  hook.rerender({ intervalSeconds: 10 });
+  expect(hook.result.current.active).toBe(false);
+
+  act(() => { vi.advanceTimersByTime(15_000); });
+  act(() => recordBotGroupSlowmodeLimit('room-fresh-429', 'message', Date.now() + 10_000));
+  expect(hook.result.current.active).toBe(true);
+  expect(hook.result.current.remainingSeconds).toBe(10);
+
+  act(() => { vi.advanceTimersByTime(10_000); });
+  expect(hook.result.current.active).toBe(false);
+});
+
+it('counts down monotonically without stalling when a shortened cap clamps an oversized server deadline', () => {
+  const hook = renderHook(
+    ({ intervalSeconds }: { intervalSeconds: number }) =>
+      useBotGroupSlowmodeCooldown({ groupId: 'room-cap-decay', scope: 'message', intervalSeconds }),
+    { initialProps: { intervalSeconds: 60 } },
+  );
+  act(() => recordBotGroupSlowmodeLimit('room-cap-decay', 'message', Date.now() + 90_000));
+  expect(hook.result.current.remainingSeconds).toBe(90);
+
+  hook.rerender({ intervalSeconds: 10 });
+  expect(hook.result.current.remainingSeconds).toBe(10);
+
+  act(() => { vi.advanceTimersByTime(5_000); });
+  expect(hook.result.current.remainingSeconds).toBe(5);
+
+  act(() => { vi.advanceTimersByTime(5_000); });
+  expect(hook.result.current.active).toBe(false);
+});
