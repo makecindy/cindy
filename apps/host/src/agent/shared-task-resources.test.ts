@@ -435,4 +435,18 @@ test('origin-discovery placeholders in sharing-v2 services do not break opening 
   publishSharingVault(profile, f.file(2), { ...docV2, services: [{ ...discovery, resourceId: 'other-task', hostDeviceId: 'other-device' }] },
     credentials, () => f.lease.admission!.assertCurrent());
   await assert.rejects(f.open(), /SharedTask host mismatch/);
+
+  const sameOriginRoutePlaceholder = {
+    v: 2 as const,
+    region: f.selection.service.region,
+    kind: 'shared-task' as const,
+    resourceId: 'origin-discovery',
+    hostDeviceId: 'origin-discovery',
+    server: f.selection.service.server,
+    networkId: f.selection.service.networkId,
+    rootPublicKey: f.selection.service.rootPublicKey,
+  };
+  publishSharingVault(profile, f.file(2), { ...docV2, routes: [...docV2.routes, sameOriginRoutePlaceholder], services: [] },
+    credentials, () => f.lease.admission!.assertCurrent());
+  await assert.rejects(f.open(), /SharedTask host mismatch/);
 });

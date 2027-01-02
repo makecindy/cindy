@@ -125,7 +125,7 @@ export function captureSharedTaskNetwork(ports: SharedTaskNetworkPorts, deviceId
         throw Error('Invalid sharing service');
     }
     for (const r of targets) {
-      if (r.retired || r.guest || r.memberId || (r !== service && isOriginDiscoveryServiceRoute(r))) continue;
+      if (r.retired || r.guest || r.memberId) continue;
       if (r.hostDeviceId !== deviceId) throw Error('SharedTask host mismatch');
       if (members.has(origin(r))) continue;
       check();
