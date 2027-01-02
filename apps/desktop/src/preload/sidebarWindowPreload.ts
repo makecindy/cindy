@@ -374,7 +374,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
   openWithPlugin: (filePath: string, instanceId: string) =>
     ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
-  openPath: (pathOrUrl: string) => invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), pathOrUrl),
+  openPath: (pathOrUrl: string, _editor?: unknown, intent?: 'system') =>
+    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), pathOrUrl, undefined, intent),
   openSystemPreview: (filePath: string): Promise<boolean> =>
     ipcRenderer.invoke('file:system-preview', filePath),
   getFileThumbnail: (params: { path: string; size: number; revalidate?: boolean }): Promise<{

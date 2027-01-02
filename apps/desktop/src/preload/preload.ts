@@ -1642,10 +1642,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       config: Record<string, unknown> | null,
     ): Promise<{ config: Record<string, unknown> }> =>
       ipcRenderer.invoke('ghosts:errand-prefs:set', id, config),
-    fileOpener: (id: string): Promise<{ declared: boolean; enabled: boolean }> =>
-      ipcRenderer.invoke('ghosts:file-opener:get', id),
-    setFileOpener: (id: string, enabled: boolean): Promise<{ declared: boolean; enabled: boolean }> =>
-      ipcRenderer.invoke('ghosts:file-opener:set', id, enabled),
+    fileOpener: (id: string): Promise<{ declared: boolean; enabled: boolean; automatic: boolean }> =>
+      ipcRenderer.invoke('ghosts:file-opener:get:v2', id),
+    setFileOpener: (id: string, enabled: boolean, mode?: 'manual' | 'automatic'): Promise<{ declared: boolean; enabled: boolean; automatic: boolean }> =>
+      ipcRenderer.invoke('ghosts:file-opener:set:v2', id, enabled, mode ?? 'manual'),
     githubRelease: (action: 'check' | 'update' | 'sign-in', instanceId: string, assetId?: number):
       Promise<import('../shared/githubPluginRelease').GithubPluginReleaseResult | boolean> =>
       ipcRenderer.invoke('ghosts:github-release', action, instanceId, assetId),
@@ -4608,8 +4608,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
   openWithPlugin: (filePath: string, instanceId: string) =>
     ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
-  openPath: (filePathOrUrl: string, editor?: import('../shared/openPathResult').TaskEditor) =>
-    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl, editor),
+  openPath: (filePathOrUrl: string, editor?: import('../shared/openPathResult').TaskEditor, intent?: 'system') =>
+    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl, editor, intent),
 
   listOpenWithApps: (params: {
     filePath: string;

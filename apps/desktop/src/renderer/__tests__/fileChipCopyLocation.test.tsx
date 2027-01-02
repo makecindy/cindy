@@ -298,7 +298,7 @@ describe('file chip Copy Location action', () => {
   it('offers the default application directly for ordinary files', async () => {
     await openMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'chat.media.openWithApp' }));
-    await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/repo/src/example.ts'));
+    await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/repo/src/example.ts', undefined, 'system'));
   });
 
   it('offers in-app installation for .cindy packages instead of opening with an external app', async () => {
@@ -339,8 +339,19 @@ describe('file chip Copy Location action', () => {
     expect(mocks.openDefault).toHaveBeenCalledOnce();
     expect(mocks.openPath).not.toHaveBeenCalled();
     fireEvent.click(link, { shiftKey: true });
-    await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/repo/src/example.ts'));
+    await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/repo/src/example.ts', undefined, 'system'));
     expect(mocks.openDefault).toHaveBeenCalledOnce();
+  });
+
+  it('routes a macOS control-primary context event to the system and preserves secondary clicks', async () => {
+    render(<FileReference />);
+    const link = screen.getByRole('button', { name: 'file reference' });
+    fireEvent.contextMenu(link, { ctrlKey: true, button: 0, buttons: 1 });
+    await waitFor(() => expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith('/repo/src/example.ts', undefined, 'system'));
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.contextMenu(link, { ctrlKey: true, button: 2, buttons: 2 });
+    await screen.findByRole('menuitem', { name: 'chat.media.openWithApp' });
+    expect(mocks.openPath).toHaveBeenCalledOnce();
   });
 
   it('opens modified HTML links in the system browser, not the file default application', async () => {

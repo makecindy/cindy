@@ -345,6 +345,7 @@ export interface InstalledGhostTargetFacts {
 }
 
 export interface GhostManagerOptions {
+  snapshotFileOpeners?: (approved: () => string[], assertWritable: () => void) => Promise<void>;
   sourcesForInstance?: (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) =>
     Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement' | 'organizationAdopted'>;
   prepareListingSources?: () => {
@@ -2408,6 +2409,7 @@ export class GhostManager {
         },
         approveTrustedBundledInstall: async (manifest, markerEnabled, options) => {
           assertCapabilityActive();
+          if (manifest.fileOpener) await this.prepareFileOpenerPreferences();
           const relId = this.bundledInstallRelId(manifest.id, options?.installedRelId);
           const pendingNamespace = relId === manifest.id && this.isPendingLegacyNamespace(manifest.id);
           if (pendingNamespace) this.ensureNamespaceMigrationCensus();
@@ -4400,6 +4402,22 @@ export class GhostManager {
     return cloneParsedGhostPackage(parsed);
   }
 
+  async prepareFileOpenerPreferences(): Promise<void> {
+    const owner = this.ownerContextKey;
+    const assertCurrent = () => {
+      if (this.currentOwnerContextKey() !== owner || this.ownerContextKey !== owner) {
+        throw new Error('Plugin owner changed');
+      }
+    };
+    await this.options.snapshotFileOpeners?.(() => {
+      const { ghosts, registryBlocked } = this.scanInstalled(true);
+      if (registryBlocked || !this.isInstallationScanComplete()) throw new Error('Incomplete plugin list');
+      return ghosts.filter(g => g.approval.state === 'approved' && g.approvedFileOpenerExtensions?.length)
+        .map(installedGhostStoragePart);
+    }, assertCurrent);
+    assertCurrent();
+  }
+
   async install(
     lizFilePath: string,
     opts?: {
@@ -4473,6 +4491,7 @@ export class GhostManager {
       beforePackagePlacement?: () => void;
     },
   ): Promise<{ ghost: InstalledGhost } | { rejection: InstallRejection }> {
+    if (opts?.approvedFileOpenerExtensions?.length) await this.prepareFileOpenerPreferences();
     const initiallyEnabled = opts?.initiallyEnabled ?? true;
     const parsed = await this.parse(lizFilePath, opts?.manifestSource);
     if ('rejection' in parsed) return parsed;
@@ -4826,6 +4845,7 @@ export class GhostManager {
       onPackagePlaced?: () => void;
     },
   ): Promise<{ ghost: InstalledGhost } | { rejection: InstallRejection }> {
+    if (opts.approvedFileOpenerExtensions?.length) await this.prepareFileOpenerPreferences();
     const parsed = await this.parse(lizFilePath, opts?.manifestSource);
     if ('rejection' in parsed) return parsed;
     if (

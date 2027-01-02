@@ -593,6 +593,7 @@ import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPat
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
+  openResolvedFile,
   openTaskDirectoryInEditor,
   resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
@@ -10505,6 +10506,7 @@ const registerIpcHandlers = () => {
       event: Electron.IpcMainInvokeEvent,
       filePathOrUrl: string,
       editor?: unknown,
+      intent?: unknown,
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         assertTrustedAppRendererEvent(event);
@@ -10536,15 +10538,9 @@ const registerIpcHandlers = () => {
         const pluginPath = await resolveLocalOriginalForPluginOpen(
           filePathOrUrl, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
         );
-        if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
-        if (pluginPath) {
-          const routed = await openFileWithPluginFileOpener(pluginPath, requestIsCurrent);
-          if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
-          if (routed.handled) return { success: true };
-        }
-        const errMsg = await shell.openPath(filePath);
-        if (errMsg) return { success: false, error: errMsg };
-        return { success: true };
+        return await openResolvedFile(
+          filePath, pluginPath, intent, requestIsCurrent, openFileWithPluginFileOpener, path => shell.openPath(path),
+        );
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
       }

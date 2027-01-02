@@ -3,6 +3,12 @@ import { invokeOpenPath } from '../openPath';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
 
 describe('openPath IPC result boundary', () => {
+  it('forwards system intent separately from the optional editor', async () => {
+    const invoke = vi.fn().mockResolvedValue({ success: true });
+    await invokeOpenPath(invoke, '/file', undefined, 'system');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('shell:open-path', '/file', undefined, 'system');
+  });
+
   it('adds the selected editor only to an explicit task directory request', async () => {
     const invoke = vi.fn().mockResolvedValue({ success: true });
     await expect(invokeOpenPath(invoke, '/project', 'vscode')).resolves.toEqual({ success: true });

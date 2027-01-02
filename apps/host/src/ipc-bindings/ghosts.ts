@@ -118,6 +118,12 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
     'result[]': GHOST_EVENT_SOURCE_CANDIDATE_FIELDS,
     'result[].events[]': GHOST_EVENT_SOURCE_EVENT_FIELDS,
   },
+  'ghosts:file-opener:get:v2': {
+    result: { declared: 'required', enabled: 'required', automatic: 'required' },
+  },
+  'ghosts:file-opener:set:v2': {
+    result: { declared: 'required', enabled: 'required', automatic: 'required' },
+  },
   'ghosts:file-opener:get': {
     result: { declared: 'required', enabled: 'required' },
   },
@@ -205,10 +211,19 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().setErrandPrefs(ghostId as string, config as PluginTaskConfig | null, ctx.owner, ctx.signal),
     'ghosts:event-sources': async (_args, ctx) =>
       service().listEventSources(ctx.uiLocale),
-    'ghosts:file-opener:get': async ([ghostId]) =>
+    'ghosts:file-opener:get:v2': async ([ghostId]) =>
       service().getFileOpener(ghostId as string),
-    'ghosts:file-opener:set': async ([ghostId, enabled], ctx) =>
-      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner, ctx.signal),
+    'ghosts:file-opener:set:v2': async ([ghostId, enabled, mode], ctx) =>
+      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner, ctx.signal,
+        mode as 'manual' | 'automatic' | undefined),
+    'ghosts:file-opener:get': async ([ghostId]) => {
+      const { declared, enabled } = service().getFileOpener(ghostId as string);
+      return { declared, enabled };
+    },
+    'ghosts:file-opener:set': async ([ghostId, value], ctx) => {
+      const { declared, enabled } = await service().setFileOpener(ghostId as string, value as boolean, ctx.owner, ctx.signal);
+      return { declared, enabled };
+    },
     'ghosts:mark-used': async ([id], ctx) =>
       service().markUsed(id as string, ctx.owner),
     'ghosts:models:list': async (_args, ctx) =>

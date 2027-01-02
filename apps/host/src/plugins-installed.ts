@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createTrustedBundledIdMatcher, isTrustedBuiltinSeedSource, readBuiltinSeededIds, recordBuiltinTombstone, clearBuiltinTombstone } from '../../desktop/src/main/cindy-brain/builtinGhostProvisioner.ts';
 
+import { snapshotFileOpeners } from '../../desktop/src/main/cindy-brain/fileOpenerPrefs.ts';
 import { GhostManager, type GhostManagerOptions } from '../../desktop/src/main/cindy-brain/GhostManager.ts';
 import type { PluginInstanceReceiptFact, PluginInstanceRecord } from '../../desktop/src/main/cindy-brain/pluginInstanceRegistry.ts';
 import {
@@ -74,6 +75,7 @@ export function createHostGhostManager(options: HostGhostManagerOptions): GhostM
     }
   };
   const manager: GhostManager = new GhostManager({
+    snapshotFileOpeners,
     sourcesForInstance,
     readUnconfirmedConfirmationEvidence: record => {
       const scope = evidence.getStore();

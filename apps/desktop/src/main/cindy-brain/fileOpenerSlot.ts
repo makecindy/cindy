@@ -10,7 +10,7 @@ export const GHOST_FILE_OPEN_TIMEOUT_MS = 15_000;
 export interface GhostFileOpenerDeps {
   listGhosts(): InstalledGhost[];
   instanceId(ghost: InstalledGhost): string;
-  isEnabledByUser(instanceId: string): boolean;
+  isEnabledByUser(instanceId: string, mode: 'manual' | 'automatic'): boolean;
   isRunning(instanceId: string): boolean;
   isCurrent(ghost: InstalledGhost): boolean;
   wake(ghost: InstalledGhost): Promise<void>;
@@ -35,17 +35,17 @@ export class GhostFileOpenerSlot {
 
   constructor(private readonly deps: GhostFileOpenerDeps) {}
 
-  private matches(ghost: InstalledGhost, filePath: string): boolean {
+  private matches(ghost: InstalledGhost, filePath: string, mode: 'manual' | 'automatic'): boolean {
     return ghost.enabled &&
       ghost.manifest.node !== undefined &&
       ghost.approval.state === 'approved' &&
       ghostFileOpenerMatches({ extensions: ghost.approvedFileOpenerExtensions ?? [] }, filePath) &&
-      this.deps.isEnabledByUser(this.deps.instanceId(ghost));
+      this.deps.isEnabledByUser(this.deps.instanceId(ghost), mode);
   }
 
   list(filePath: string): PluginFileOpener[] {
     return this.deps.listGhosts()
-      .filter((ghost) => this.matches(ghost, filePath))
+      .filter((ghost) => this.matches(ghost, filePath, 'manual'))
       .map((ghost) => ({ instanceId: this.deps.instanceId(ghost), name: ghost.manifest.name }));
   }
 
@@ -55,9 +55,10 @@ export class GhostFileOpenerSlot {
     selectedInstanceId?: string,
   ): Promise<GhostFileOpenOutcome> {
     if (!requestIsCurrent()) return { handled: false, reason: 'unavailable' };
+    const mode = selectedInstanceId === undefined ? 'automatic' : 'manual';
     const ghost = this.deps.listGhosts().find((item) =>
       (selectedInstanceId === undefined || this.deps.instanceId(item) === selectedInstanceId) &&
-      this.matches(item, filePath),
+      this.matches(item, filePath, mode),
     );
     if (!ghost) return { handled: false, reason: 'no-plugin' };
     const instanceId = this.deps.instanceId(ghost);
@@ -84,7 +85,7 @@ export class GhostFileOpenerSlot {
         ]);
         if (!woke) return { handled: false, reason: 'timeout' };
       }
-      if (!requestIsCurrent() || !this.deps.isCurrent(ghost)) {
+      if (!requestIsCurrent() || !this.deps.isCurrent(ghost) || !this.deps.isEnabledByUser(instanceId, mode)) {
         settle(null);
         return { handled: false, reason: 'unavailable' };
       }

@@ -309,6 +309,10 @@ On desktop, right-click a local file link in a message. Choose **Open with** fol
 
 Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
 
+In the plugin’s settings, you can show it in the context menu and choose whether to try it first from previews and the file browser. New approvals enable only the menu option. Existing approvals keep the previous setting for both options. If the first matching plugin cannot open a file automatically, Cindy uses the system default.
+
+In chat, **Open with default app** and modifier clicks always use the system default. A regular click still previews the file.
+
 ## Open a side chat with a buddy
 
 After the first reply finishes in your main one-to-one chat with a buddy, use **+** in the right sidebar and select **New side chat**, select text in a reply and choose **Side chat**, or enter `/side`. Selected text becomes a quote, and text after `/side` becomes a draft question. The side chat uses earlier completed turns as context, and the main chat can keep running.

@@ -1,3 +1,4 @@
+import { snapshotFileOpeners } from '../../../desktop/src/main/cindy-brain/fileOpenerPrefs.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -47,54 +48,75 @@ import { publishedRouteModelsForGhost } from '../../../desktop/src/main/cindy-br
 import { ghostsIpcBindings } from './ghosts.ts';
 import { createOverrideSettingsFile } from '../../../desktop/src/main/maker-host/override-settings-file.ts';
 
+test('file opener v2 snapshots old approvals and persists independent modes across both clients', async (t) => {
+  const fx = createFixture(t);
+  const get = () => fx.invoke('ghosts:file-opener:get:v2', ['helper']);
+  const set = (...args) => fx.invoke('ghosts:file-opener:set:v2', ['helper', ...args]);
+  const both = { declared: true, enabled: true, automatic: true };
+  assert.deepEqual((await get()).body.result, both);
+  assert.deepEqual((await set(false, 'automatic')).body.result, { ...both, automatic: false });
+  assert.deepEqual((await set(false, 'manual')).body.result, { ...both, enabled: false, automatic: false });
+  assert.deepEqual((await set(true)).body.result, { ...both, automatic: false });
+  assert.equal((await set(true, 'unexpected')).body.error.code, 'INVALID_PARAMS');
+  assert.deepEqual((await get()).body.result, { ...both, automatic: false });
+  assert.deepEqual((await fx.invoke('ghosts:file-opener:set', ['helper', false])).body.result,
+    { declared: true, enabled: false });
+  assert.deepEqual((await get()).body.result, { ...both, enabled: false, automatic: false });
+  assert.deepEqual((await set(true, 'automatic')).body.result, { ...both, enabled: false });
+  fx.ghost.approval = { state: 'unapproved' };
+  assert.deepEqual((await get()).body.result, { declared: false, enabled: false, automatic: false });
+  assert.equal((await set(false, 'automatic')).body.error.code, 'NOT_FOUND');
+});
+
 test('file opener save preserves a Desktop disable after Host resumes with a stale cache', async (t) => {
   const fx = createFixture(t);
-  const file = ownerScopedUserDataPath('plugin-file-openers.json');
+  const file = ownerScopedUserDataPath('plugin-file-openers-v2.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ helper: true, other: true }));
+  fs.writeFileSync(file, JSON.stringify({ initialized: true, 'manual:helper': true, 'manual:other': true }));
   assert.equal((await fx.invoke('ghosts:file-opener:get', ['helper'])).body.result.enabled, true);
   fx.setHeld(true);
   const desktop = createOverrideSettingsFile({
     filePath: () => file, defaults: {}, normalize: raw => raw,
     log: { info() {}, warn() {} }, label: 'desktop-file-openers', preserveUnreadableFile: true,
   });
-  await desktop.writePatchAtomic({ other: false });
+  await desktop.writePatchAtomic({ 'manual:other': false });
   fx.setHeld(false);
   const result = await fx.invoke('ghosts:file-opener:set', ['helper', false]);
   assert.equal(result.status, 200);
   assert.deepEqual(result.body.result, { declared: true, enabled: false });
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: false, other: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { initialized: true, 'manual:helper': false, 'manual:other': false });
 });
 
-for (const change of ['hold', 'hold-resume', 'owner', 'approval']) {
+for (const change of ['hold', 'hold-resume', 'owner', 'approval', 'approval-state']) {
   test(`file opener rejects ${change} changes while waiting for its settings lock`, async (t) => {
     const fx = createFixture(t);
-    const file = ownerScopedUserDataPath('plugin-file-openers.json');
+    const file = ownerScopedUserDataPath('plugin-file-openers-v2.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ helper: true, other: false }));
+    fs.writeFileSync(file, JSON.stringify({ initialized: true, 'manual:helper': true, 'manual:other': false }));
     let pending;
     await withCrossProcessLock(`${file}.lock`, { label: 'file-opener-test' }, async (lock) => {
       assert.equal(lock.held, true);
       pending = fx.invoke('ghosts:file-opener:set', ['helper', false]);
       await flushFocus();
-      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { initialized: true, 'manual:helper': true, 'manual:other': false });
       if (change === 'hold') fx.setHeld(true);
       if (change === 'hold-resume') { fx.setHeld(true); fx.setHeld(false); }
       if (change === 'owner') fx.switchOwner('owner-b');
       if (change === 'approval') fx.ghost.approvedFileOpenerExtensions = [];
+      if (change === 'approval-state') fx.ghost.approval = { state: 'unapproved' };
     });
     const result = await pending;
     assert.notEqual(result.status, 200);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { initialized: true, 'manual:helper': true, 'manual:other': false });
   });
 }
 
 test('file opener cancellation while waiting for its lock leaves preferences unchanged', async (t) => {
   const entered = Promise.withResolvers();
   const fx = createFixture(t, { onMutationLease: () => entered.resolve() });
-  const file = ownerScopedUserDataPath('plugin-file-openers.json');
+  const file = ownerScopedUserDataPath('plugin-file-openers-v2.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ helper: true, other: false }));
+  fs.writeFileSync(file, JSON.stringify({ initialized: true, 'manual:helper': true, 'manual:other': false }));
   const abort = new AbortController();
   let pending;
   await withCrossProcessLock(`${file}.lock`, { label: 'file-opener-cancel-test' }, async (lock) => {
@@ -104,9 +126,9 @@ test('file opener cancellation while waiting for its lock leaves preferences unc
     abort.abort();
   });
   assert.equal((await pending).status, 499);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { initialized: true, 'manual:helper': true, 'manual:other': false });
   assert.equal((await fx.invoke('ghosts:file-opener:set', ['helper', false])).status, 200);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: false, other: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { initialized: true, 'manual:helper': false, 'manual:other': false });
 });
 
 function makeGhost(overrides = {}) {
@@ -200,7 +222,11 @@ function createFixture(t, options = {}) {
     profileDir,
     root: (...parts) => ownerScopedUserDataPath(...parts),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en', uiLocale: 'en' } }),
-    manager: { list: () => [ghost], listReadOnly: () => [ghost] },
+    manager: {
+      list: () => [ghost],
+      listReadOnly: () => [ghost],
+      prepareFileOpenerPreferences: () => snapshotFileOpeners(() => ['helper'], assertWritable),
+    },
     availableGhosts: () => (runtimeCurrent ? [ghost] : []),
     availableGhostsReadOnly: () => (runtimeCurrent ? promptRoster : []),
     isAvailableForSession: (id) => runtimeCurrent && id === 'helper',
@@ -665,6 +691,7 @@ test('mirrors and composer-list enforce trustedNativeClient and perform zero dis
     ['ghosts:workdir-prefs:set', ['/tmp/demo', 'helper', true]],
     ['ghosts:errand-prefs:set', ['helper', { permissionMode: 'auto' }]],
     ['ghosts:file-opener:set', ['helper', false]],
+    ['ghosts:file-opener:set:v2', ['helper', true, 'automatic']],
     ['ghosts:activate-browser', ['helper']],
     ['ghosts:reload', ['helper']],
     ['ghosts:session-focused', ['sess-1']],

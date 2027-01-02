@@ -45,6 +45,19 @@ afterEach(() => {
 });
 
 describe('GhostFileOpenerSlot', () => {
+  it('keeps manual and automatic choices independent before wake', async () => {
+    const { slot, deps, sent } = setup([plugin('manual'), plugin('automatic'), plugin('other')], {
+      isEnabledByUser: (id, mode) => id === mode || id === 'other',
+    });
+    expect(slot.list(FILE).map(item => item.instanceId)).toEqual(['manual', 'other']);
+    await expect(slot.open(FILE, () => true, 'automatic')).resolves.toEqual({ handled: false, reason: 'no-plugin' });
+    expect(deps.wake).not.toHaveBeenCalled();
+    const pending = slot.open(FILE, () => true);
+    expect(sent.map(item => item.instanceId)).toEqual(['automatic']);
+    slot.handleResult('automatic', { requestId: 'req-1', ok: true });
+    await expect(pending).resolves.toMatchObject({ handled: true });
+  });
+
   it('lists approved matches without waking plugins and sends only to the chosen instance', async () => {
     const { slot, sent, deps } = setup([
       plugin('first'), plugin('disabled', { enabled: false }), plugin('unapproved', { approved: false }),

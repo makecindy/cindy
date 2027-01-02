@@ -214,6 +214,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     ['ghosts:readme', [instanceKey], 200],
     ['ghosts:setup-status', [instanceKey], 200],
     ['ghosts:file-opener:get', [instanceKey], 200],
+    ['ghosts:file-opener:get:v2', [instanceKey], 200],
     ['ghosts:readme', ['unknown-plugin'], 200],
     ['ghosts:setup-status', ['unknown-plugin'], 404],
     ['ghosts:file-opener:get', ['unknown-plugin'], 200],
@@ -223,6 +224,8 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     if (contents === null) await fs.rm(registryFile);
     else await fs.writeFile(registryFile, contents);
     const bytes = await tree(profile);
+    assert.deepEqual(await proxy.invoke(findHostIpcEntry('ghosts:file-opener:get:v2'), ['unknown-plugin']),
+      { declared: false, enabled: false, automatic: false });
     for (const [channel, args, status] of reads) {
       scan.mock.resetCalls();
       const response = await call(channel, args);
