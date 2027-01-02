@@ -64,7 +64,7 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
         const mutationDeps = {
           applyRuntimeSetModelChange, maker, internalOptions: options, sessionId: 'route-child', model,
           effectiveProviderId: providerId, assertRuntimeOwnerCurrent: vi.fn(), assertSharedTaskCurrent: { admit: vi.fn() },
-          piConfigurationRefresh: false, canTransferThread: false, codexReselection: undefined, deferForAccountHandoff: false,
+          piConfigurationRefresh: false, canTransferThread: false, userSourceSwitch: false, codexReselection: undefined, deferForAccountHandoff: false,
           atomicSelection: { effort: null, fastMode: false },
           rebuildLiveOrcaWorker: false, runtimeAgentKind: 'pi', runtimeRouteChanged: true,
           configuredCredentialSelection: false, deferredSelection: undefined,

@@ -9,6 +9,7 @@ import {
   normalizeSessionProviderId,
   setSessionProvider,
 } from '../maker-host/session-provider-store.js';
+import { recordSourceSwitchBestEffort } from './sourceSwitchStore.js';
 import type { CodexProxyAuthInjection } from '../maker-host/codex-proxy-host.desktop.js';
 import {
   CredentialModeSwitchBusyError,
@@ -95,6 +96,7 @@ export interface ApplyRuntimeSetModelChangeInput {
   codexAuthInjection?: CodexProxyAuthInjection | null;
   requiresCodexThreadRelink?: boolean | (() => Promise<boolean>);
   relinkCodexThread?: () => Promise<void>;
+  handOffCodexThread?: boolean;
   logger?: RuntimeSetModelLogger;
 }
 
@@ -193,8 +195,9 @@ export async function applyRuntimeSetModelChange(
     if (piPreview.modelNotOffered) throwIpcError('MODEL_SELECTION_UNAVAILABLE', piPreview.reason ?? 'Select an available model');
     throw new Error(piPreview.reason ?? 'Pi target model is unavailable; runtime selection was not changed');
   }
-  let requiresCodexThreadRelink = typeof input.requiresCodexThreadRelink === 'function'
-    ? await input.requiresCodexThreadRelink() : input.requiresCodexThreadRelink === true;
+  const handOffCodexThread = input.handOffCodexThread === true;
+  let requiresCodexThreadRelink = !handOffCodexThread && (typeof input.requiresCodexThreadRelink === 'function'
+    ? await input.requiresCodexThreadRelink() : input.requiresCodexThreadRelink === true);
   const modelSwitchRequiresRebuild =
     sess &&
     sess.agentKind !== 'pi' &&
@@ -209,7 +212,7 @@ export async function applyRuntimeSetModelChange(
     credentialModeRequiresRebuild ||
     piPreview?.action === 'rebuild'
   );
-  if (shouldCloseSession && typeof input.requiresCodexThreadRelink === 'function') {
+  if (shouldCloseSession && !handOffCodexThread && typeof input.requiresCodexThreadRelink === 'function') {
     requiresCodexThreadRelink = await input.requiresCodexThreadRelink();
   }
   if (requiresCodexThreadRelink && !input.relinkCodexThread) {
@@ -339,8 +342,8 @@ export async function applyRuntimeSetModelChange(
     }
     let relinkAfterClose = false;
     try {
-      relinkAfterClose = requiresCodexThreadRelink ||
-        (typeof input.requiresCodexThreadRelink === 'function' && await input.requiresCodexThreadRelink());
+      relinkAfterClose = !handOffCodexThread && (requiresCodexThreadRelink ||
+        (typeof input.requiresCodexThreadRelink === 'function' && await input.requiresCodexThreadRelink()));
       if (relinkAfterClose) {
         if (!input.relinkCodexThread) throw new Error(`Codex provider thread relink is required for session ${sessionId}`);
         await input.relinkCodexThread();
@@ -351,7 +354,10 @@ export async function applyRuntimeSetModelChange(
       }
       throw error;
     }
-    if (providerId !== undefined) setSessionProvider(sessionId, nextProviderId);
+    if (providerId !== undefined) {
+      setSessionProvider(sessionId, nextProviderId);
+      if (handOffCodexThread) await recordSourceSwitchBestEffort(sessionId, nextProviderId);
+    }
     input.wakeSessionInputQueue?.(sessionId);
     logger?.info('set-model: closed live session for route rebuild', {
       sessionId,
@@ -377,6 +383,7 @@ export async function applyRuntimeSetModelChange(
   input.admit?.();
   if (providerId !== undefined) {
     setSessionProvider(sessionId, nextProviderId);
+    if (handOffCodexThread) await recordSourceSwitchBestEffort(sessionId, nextProviderId);
     input.clearPendingCredentialSwitch?.(sessionId);
   } else if (pendingTarget !== undefined) {
     input.clearPendingCredentialSwitch?.(sessionId);

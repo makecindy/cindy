@@ -22,10 +22,20 @@ import { readCredentialTaskSettings, readEffectiveCredentialSettings, type Crede
 import { isSupportedRuntimeEffort } from './runtimeSelectionAxes.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import {
-  projectSessionRuntimeControl, recordUserSessionRuntimeMutation, resolveSessionRuntimeAxes,
-  sessionRuntimeControlOwnerEpochMatches,
+  projectSessionRuntimeControl, recordUserSessionRuntimeMutation,
+  resolveSessionRuntimeAxes, sessionRuntimeControlOwnerEpochMatches,
 } from './sessionRuntimeControl.js';
+import { recordSourceSwitchBestEffort } from './sourceSwitchStore.js';
 import type { createHandleSetModel } from './sessionRuntimeSelectionApply.js';
+
+export function committedCodexSourceSwitch(input: {
+  agentKind?: string | null;
+  beforeProviderId: string | null;
+  afterProviderId: string | null;
+}): string | null {
+  if (input.agentKind !== 'codex' || !input.afterProviderId) return null;
+  return input.afterProviderId === input.beforeProviderId ? null : input.afterProviderId;
+}
 
 function matchesTaskRow(row: CredentialTaskRow, expected: CredentialTaskRow): boolean {
   return Object.entries(expected).every(([key, value]) => row[key as keyof CredentialTaskRow] === value);
@@ -273,6 +283,12 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
         throw error;
       }
       if (staged || ports.settlementPermit) setSessionProvider(sessionId, route.providerId);
+      const sourceSwitch = committedCodexSourceSwitch({
+        agentKind: staged?.agentKind,
+        beforeProviderId: desiredRow?.providerId ?? null,
+        afterProviderId: route.providerId ?? null,
+      });
+      if (sourceSwitch) await recordSourceSwitchBestEffort(sessionId, sourceSwitch);
       setSessionEffort(sessionId, finalEffort);
       setSessionFastMode(sessionId, finalFastMode);
       if (staged && finalModel) {

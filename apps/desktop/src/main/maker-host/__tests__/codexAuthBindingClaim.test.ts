@@ -172,6 +172,10 @@ describe('codex OAuth binding auto-claim on reconcile', () => {
     });
     await expect(adapter.getAccessToken()).resolves.toBeNull();
     expect(readBindingFile(bindingFile)).toMatchObject({ openai: 'owner-a' });
+    await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toEqual({
+      authenticated: false,
+      errorReason: 'oauth_not_bound',
+    });
   });
 
   it('does not claim while a durable user disconnect suppresses the local credential', async () => {
