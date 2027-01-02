@@ -63,6 +63,23 @@ describe('native core memory heading', () => {
     expect(await fs.readFile(path.join(dir, filename), 'utf8')).toBe(updated + '\n');
   });
 
+  it('keeps a new core heading typed in MEMORY.md across autosaves without a title field edit', async () => {
+    await storage.writeRaw(filename, '- buy milk');
+    let opened = await storage.read(filename);
+    expect(opened.frontmatter.title).toBe('MEMORY');
+    for (const heading of ['Project planning', 'Project planning notes']) {
+      const body = `- buy milk\n\n# ${heading}`;
+      const saved = await storage.update(filename, opened.frontmatter.updatedAt, {
+        title: opened.frontmatter.title, description: 'buy milk', body,
+      });
+      expect(saved.body).toBe(body);
+      expect(saved.frontmatter.title).toBe(heading);
+      expect(await fs.readFile(path.join(dir, filename), 'utf8')).toBe(`${body}\n`);
+      opened = await storage.read(filename);
+      expect(opened).toEqual(saved);
+    }
+  });
+
   it('retains fenced examples and unrelated frontmatter when changing a metadata title', async () => {
     const body = ['```markdown', '# Example heading', '```'].join('\n');
     await storage.writeRaw(filename, '---\ntitle: Existing title\ncustom: Keep me\n---\n' + body + '\n');

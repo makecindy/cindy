@@ -399,7 +399,9 @@ export class MemoryStorage {
           const title = changes.title.replace(/\s+/g, ' ').trim();
           const headingTitle = heading?.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
           const updated = heading
-            ? headingTitle === title ? body : body.slice(0, heading.start) + `${heading.indent}# ${title}` + body.slice(heading.end)
+            ? title === current.frontmatter.title || headingTitle === title
+              ? body
+              : body.slice(0, heading.start) + `${heading.indent}# ${title}` + body.slice(heading.end)
             : title === INDEX_FILENAME.slice(0, -3) ? body : `# ${title}\n\n${body}`;
           if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
             throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
