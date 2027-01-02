@@ -33,7 +33,7 @@ export const HOST_PROVIDER_INFO_NOTES = {
   sources: '线路判断与桌面共用 providerInfoReadCore，这里只接 Host 已有的只读记录：供应商列表、订阅池视图、保存的用量、分组设置和组织额度。',
   notReady: '供应商配置还没就绪时不提供端口，插件得到 HOST_NOT_READY，不会把未就绪误报成找不到供应商。',
   connected: '是否已连接以 Host 自己的供应商列表为准，但有账号状态未知时除外：账号还没读过时，列表会退回去看本机的默认登录，可能把没确认过的账号说成已连接，也可能说成未连接。这时看保存的登录记录，仍不能确定就回答未知。',
-  accounts: '订阅账号只看已经读过的状态，不启动 Claude 或 Codex，不请求用量，也不等待。刷新由账号界面和任务负责。还没读过、也没有登录记录的账号，正在登录、重新登录后还没确认的账号，以及上次检查失败的账号仍算候选，不把额度归到另一个账号上。',
+  accounts: '订阅账号只看已经读过的状态，不启动 Claude 或 Codex，不请求用量，也不等待。刷新由账号界面和任务负责。还没读过、也没有登录记录的账号，正在登录、重新登录后还没确认的账号，以及上次检查失败的账号仍算候选，不把额度归到另一个账号上；它们自己保存的额度也先不报。',
   account: '只回答默认登录的额度，其他账号的额度还没有接上。选中的是其他账号时额度不可用。',
   login: '保存的用量带有账号标识。只有与当前登录一致才使用，换过登录后不会报出上一个账号的额度。没有标识的记录无法核对，也不用。Codex 的标识来自供应商列表已在读的同一份登录状态，这里只取标识。',
   engines: '插件引擎只看已有状态。过期时不触发检查。',
@@ -147,7 +147,9 @@ function hostPorts(sources: HostProviderInfoSources): ProviderInfoPorts {
     },
     async poolUsage(providerId, accountId) {
       const kind = accountId === 'default' && resolveSubscriptionPoolProvider(providerId)?.kind;
-      return kind && ownsDefaultLogin(kind, providerId) ? readLoginUsage(kind) : null;
+      if (!kind || !ownsDefaultLogin(kind, providerId)) return null;
+      const login = (await readAccounts(providerId))?.find(account => account.id === accountId);
+      return login?.signedIn === null ? null : readLoginUsage(kind);
     },
     codexUsage: async () => null,
     claudeUsage: async () => null,

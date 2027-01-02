@@ -543,3 +543,21 @@ for (const state of ['unread', 'failed', 'signing in'] as const) test(`one accou
   await refreshed();
   assert.equal((await ask()).quota?.windows[0]?.usedPercent, 27);
 });
+
+for (const state of ['failed', 'signing in'] as const) test(`the quota saved for the default login is held back while that login is ${state}, even when the other account is paused`, async t => {
+  const { ask, failing, signingIn, clock, accounts, refreshed } = await accountService(t, 'openai', ['default', 'second']);
+  signInCodex(PRIVATE_IDENTITY);
+  await saveUsage('default', 27);
+  await updatePool('openai', pool => ({ ...pool, accounts: pool!.accounts.map(account => ({ ...account, paused: account.id !== 'default' })) }));
+  await accounts.read('openai', accountId('second'));
+  if (state === 'failed') { failing.add('default'); await accounts.read('openai', 'default'); }
+  if (state === 'signing in') signingIn.add('default');
+  const undecided = await ask();
+  assert.deepEqual([undecided.connected, undecided.quota?.status, undecided.quota?.windows], [true, 'unavailable', []]);
+  failing.clear();
+  signingIn.clear();
+  clock.now += 5_000;
+  await accounts.read('openai', 'default');
+  await refreshed();
+  assert.equal((await ask()).quota?.windows[0]?.usedPercent, 27);
+});
