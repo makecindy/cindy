@@ -773,4 +773,301 @@ describe('Cindy message inbox', () => {
     expect(peerInboxResultCode(new PeerInboxError('RATE_LIMITED', 429))).toBe('RATE_LIMITED');
     expect(peerInboxResultCode(new Error('socket'))).toBe('OFFLINE');
   });
+
+  it('schedules bounded retries after transient claim failure without waiting for an unrelated event', async () => {
+    let failClaims = 1;
+    const h = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim') && failClaims > 0) {
+          failClaims -= 1;
+          throw new Error('temporary network failure');
+        }
+      },
+    });
+    h.add(LIN, 'please check');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+    expect(h.deliveries).toHaveLength(0);
+
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries).toHaveLength(1));
+    expect(h.deliveries[0]?.text).toBe('please check');
+    h.inbox.dispose();
+  });
+
+  it('bounds transient claim retries after repeated failures', async () => {
+    const h = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim')) throw new Error('still failing');
+      },
+    });
+    h.add(LIN, 'bounded');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+
+    let expected = 1;
+    for (const delay of [60_000, 120_000, 240_000, 480_000]) {
+      expected += 1;
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(expected));
+    }
+    h.advance(480_000);
+    h.tick(60_000);
+    await Promise.resolve();
+    expect(h.posted('/claim')).toHaveLength(5);
+    h.inbox.dispose();
+  });
+
+  it('refreshes authoritative settings snapshot when enableHere fails while saving deviceName preference', async () => {
+    const h = harness({ enabled: false, deviceId: null });
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().handlesHere).toBe(false);
+
+    let failPref = true;
+    const failing = createPeerInbox({
+      request: async (path, init) => {
+        if (path === '/inbox/settings' && init.method === 'GET') {
+          return { enabled: !failPref, deviceId: failPref ? null : 'studio', thisDevice: 'studio', revision: failPref ? 1 : 2, seenAt: null, unseen: 0 };
+        }
+        if (path === '/inbox/settings' && init.method === 'POST') {
+          failPref = false;
+          return {};
+        }
+        if (path.startsWith('/inbox/messages')) return { messages: [], people: {} };
+        if (path === '/inbox/contacts') return [];
+        throw new PeerInboxError('NOT_FOUND', 404);
+      },
+      readPreference: async () => null,
+      updatePreference: async () => { throw new Error('pref write failed'); },
+      deliver: async () => ({ ok: true, sessionId: 's1' }),
+      isSessionUsable: async () => true,
+      hasPendingInput: async () => false,
+      readLocal: async () => normalizePeerInboxLocalState(null),
+      writeLocal: async () => undefined,
+      deviceName: () => 'Studio',
+      now: () => 1_700_000_000_000,
+      createId: () => 'op-1',
+      setTimer: () => () => undefined,
+      notifyChanged: () => undefined,
+      warn: () => undefined,
+    });
+
+    await failing.sync();
+    expect(failing.snapshot().handlesHere).toBe(false);
+    await expect(failing.act({ kind: 'enableHere' })).rejects.toThrow('pref write failed');
+    expect(failing.snapshot().handlesHere).toBe(true);
+    expect(failing.snapshot().settings?.enabled).toBe(true);
+    failing.dispose();
+  });
+
+  it('retries a scheduled message within the same schedule round after a transient claim failure', async () => {
+    let failFirstClaim = true;
+    const h = harness({
+      preferences: { arrival: 'scheduled', scheduleMinutes: 60 },
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim') && failFirstClaim) {
+          failFirstClaim = false;
+          throw new Error('temporary network error');
+        }
+      },
+    });
+    const scheduled = h.add(LIN, 'scheduled report');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+    expect(h.deliveries).toEqual([]);
+
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries).toHaveLength(1));
+    expect(h.deliveries[0]).toMatchObject({ messageId: scheduled.id });
+    h.inbox.dispose();
+  });
+
+  it('keeps immediate claim retries bounded across 15-minute schedule windows while allowing scheduled messages to retry in the next window', async () => {
+    let failImmediate = true;
+    let failScheduled = true;
+    const h = harness({
+      preferences: { arrival: 'now', scheduleMinutes: 15, people: { [KAI]: { arrival: 'scheduled' } } },
+      beforeRequest: async (path) => {
+        if (!path.endsWith('/claim')) return;
+        if (path.includes(immediate.id) && failImmediate) throw new Error('persistent immediate claim failure');
+        if (path.includes(scheduled.id) && failScheduled) throw new Error('persistent scheduled claim failure');
+      },
+    });
+    const immediate = h.add(LIN, 'immediate bounded');
+    const scheduled = h.add(KAI, 'scheduled next window');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(1));
+    await vi.waitFor(() => expect(h.posted(`/${scheduled.id}/claim`)).toHaveLength(1));
+
+    await h.inbox.act({ kind: 'refresh' });
+    await h.inbox.act({ kind: 'refresh' });
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(1);
+    expect(h.posted(`/${scheduled.id}/claim`)).toHaveLength(1);
+
+    for (let step = 0; step < 4; step += 1) {
+      const delay = [60_000, 120_000, 240_000, 480_000][step]!;
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(step + 2));
+    }
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(5);
+
+    for (let window = 0; window < 3; window += 1) {
+      h.advance(15 * 60_000);
+      h.tick(60_000);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    await h.inbox.sync();
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(5);
+    expect(h.posted(`/${scheduled.id}/claim`).length).toBeGreaterThan(5);
+
+    failScheduled = false;
+    h.advance(15 * 60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: scheduled.id })));
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(5);
+
+    failImmediate = false;
+    await h.inbox.act({ kind: 'handle', messageId: immediate.id });
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(6);
+    expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: immediate.id }));
+    h.inbox.dispose();
+  });
+
+  it('keeps in-flight immediate retry counting when another message is manually handled', async () => {
+    let aClaimCount = 0;
+    let markFifthAInFlight!: () => void;
+    const fifthAInFlight = new Promise<void>(resolve => { markFifthAInFlight = resolve; });
+    let rejectFifthA: ((error: Error) => void) | null = null;
+    const h = harness({
+      preferences: { arrival: 'now', people: { [KAI]: { arrival: 'ask' } } },
+      beforeRequest: async (path) => {
+        if (path !== `/inbox/messages/${msgA.id}/claim`) return;
+        aClaimCount += 1;
+        if (aClaimCount < 5) throw new PeerInboxError('UPSTREAM', 503);
+        if (aClaimCount === 5) {
+          markFifthAInFlight();
+          await new Promise<void>((_resolve, reject) => { rejectFifthA = reject; });
+        }
+      },
+    });
+    const msgA = h.add(LIN, 'retry capped');
+    const msgB = h.add(KAI, 'manual target');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(1));
+
+    for (let step = 0; step < 3; step += 1) {
+      const delay = [60_000, 120_000, 240_000][step]!;
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(step + 2));
+    }
+
+    h.advance(480_000);
+    h.tick(60_000);
+    await fifthAInFlight;
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+
+    const handleB = h.inbox.act({ kind: 'handle', messageId: msgB.id });
+    await vi.waitFor(() => expect(h.posted(`/${msgB.id}/request`)).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    rejectFifthA!(new PeerInboxError('UPSTREAM', 503));
+    await handleB;
+
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+    expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(1);
+    expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: msgB.id }));
+
+    h.advance(480_000);
+    h.tick(60_000);
+    await h.inbox.sync();
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+    h.inbox.dispose();
+  });
+
+  it('does not retry claim after unavailable errors while retrying retryable status codes', async () => {
+    for (const failure of [
+      new PeerInboxError('INBOX_UNAVAILABLE', 403),
+      new PeerInboxError('ORGANIZATION_REQUIRED', 403),
+    ]) {
+      const h = harness({
+        preferences: now,
+        beforeRequest: async (path) => {
+          if (path.endsWith('/claim')) throw failure;
+        },
+      });
+      h.add(LIN, `unavailable ${failure.code}`);
+      h.inbox.start();
+      await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+
+      for (const delay of [60_000, 120_000, 240_000, 480_000]) {
+        h.advance(delay);
+        h.tick(60_000);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(h.posted('/claim')).toHaveLength(1);
+      expect(h.deliveries).toEqual([]);
+      h.inbox.dispose();
+    }
+
+    let rateLimitedOnce = true;
+    const retryable = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim') && rateLimitedOnce) {
+          rateLimitedOnce = false;
+          throw new PeerInboxError('RATE_LIMITED', 429);
+        }
+      },
+    });
+    const msg = retryable.add(LIN, 'retryable 429');
+    retryable.inbox.start();
+    await vi.waitFor(() => expect(retryable.posted('/claim')).toHaveLength(1));
+
+    retryable.advance(60_000);
+    retryable.tick(60_000);
+    await vi.waitFor(() => expect(retryable.deliveries).toContainEqual(expect.objectContaining({ messageId: msg.id })));
+    expect(retryable.posted('/claim')).toHaveLength(2);
+    retryable.inbox.dispose();
+  });
+
+  it('does not re-claim a non-retryable immediate message while another immediate message retries', async () => {
+    let allowB = false;
+    const h = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path === `/inbox/messages/${msgA.id}/claim`) throw new PeerInboxError('UPSTREAM', 503);
+        if (path === `/inbox/messages/${msgB.id}/claim` && !allowB) throw new PeerInboxError('INBOX_UNAVAILABLE', 403);
+      },
+    });
+    const msgA = h.add(LIN, 'transient 503');
+    const msgB = h.add(LIN, 'non-retryable 403');
+    h.inbox.start();
+    await vi.waitFor(() => {
+      expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(1);
+      expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(1);
+    });
+
+    for (const [index, delay] of [60_000, 120_000, 240_000, 480_000].entries()) {
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(index + 2));
+      await h.inbox.sync();
+    }
+
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+    expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(1);
+
+    allowB = true;
+    await h.inbox.act({ kind: 'handle', messageId: msgB.id });
+    expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(2);
+    expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: msgB.id }));
+    h.inbox.dispose();
+  });
 });
