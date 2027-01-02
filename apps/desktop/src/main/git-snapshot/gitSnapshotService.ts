@@ -811,6 +811,58 @@ export async function listShadowSavepoints(
 
 type InspectTree<T> = (tree: string, diff: (args: string[]) => Promise<string>) => Promise<T>;
 
+async function countCaseMismatches(
+  repoPath: string,
+  abs: string,
+  diskNames: Map<string, Set<string>>,
+): Promise<number> {
+  const repoRoot = path.resolve(repoPath);
+  let current = repoRoot;
+  let mismatches = 0;
+  for (const segment of path.relative(repoRoot, abs).split(path.sep)) {
+    let names = diskNames.get(current);
+    if (!names) {
+      try {
+        names = new Set((await fs.readdir(current)).map((name) => name.normalize('NFC')));
+      } catch (err) {
+        if (isBudgetOrAbortError(err)) throw err;
+        throw new Error(`无法读取目录以确认路径大小写: ${path.relative(repoRoot, current) || '.'}`, { cause: err });
+      }
+      diskNames.set(current, names);
+    }
+    if (!names.has(segment.normalize('NFC'))) mismatches += 1;
+    current = path.join(current, segment);
+  }
+  return mismatches;
+}
+
+async function findStaleCaseAliases(
+  repoPath: string,
+  existing: ReadonlyMap<string, { abs: string; key: string }>,
+): Promise<Set<string>> {
+  const groups = new Map<string, string[]>();
+  for (const [rawPath, { key }] of existing) {
+    const group = groups.get(key);
+    if (group) group.push(rawPath);
+    else groups.set(key, [rawPath]);
+  }
+  const stale = new Set<string>();
+  const diskNames = new Map<string, Set<string>>();
+  for (const aliases of groups.values()) {
+    if (aliases.length < 2) continue;
+    const counts: number[] = [];
+    for (const rawPath of aliases) {
+      counts.push(await countCaseMismatches(repoPath, existing.get(rawPath)!.abs, diskNames));
+    }
+    const closest = Math.min(...counts);
+    const ambiguous = closest > 0 && counts.filter((count) => count === closest).length > 1;
+    aliases.forEach((rawPath, index) => {
+      if (ambiguous || counts[index] > closest) stale.add(rawPath);
+    });
+  }
+  return stale;
+}
+
 export function writeWorktreeTreeForPaths(repoPath: string, paths: readonly string[]): Promise<string>;
 export function writeWorktreeTreeForPaths<T>(repoPath: string, paths: readonly string[], inspect: InspectTree<T>): Promise<T>;
 export async function writeWorktreeTreeForPaths<T>(
@@ -820,12 +872,12 @@ export async function writeWorktreeTreeForPaths<T>(
 ): Promise<string | T> {
   return withTemporaryIndex(repoPath, async (extraEnv) => {
     const repoReal = await fs.realpath(repoPath);
-    const present: string[] = [];
+    const existing = new Map<string, { abs: string; key: string }>();
     const absent: string[] = [];
     for (const rawPath of uniqueRawPaths(paths)) {
       const abs = resolveSnapshotGitPath(repoPath, rawPath);
       if (!abs) continue;
-      const stats = await fs.lstat(abs).catch(() => null);
+      const stats = await fs.lstat(abs, { bigint: true }).catch(() => null);
       if (!stats || stats.isDirectory()) {
         absent.push(rawPath);
         continue;
@@ -835,8 +887,14 @@ export async function writeWorktreeTreeForPaths<T>(
         absent.push(rawPath);
         continue;
       }
-      present.push(rawPath);
+      const key = stats.nlink === 1n && stats.ino && stats.dev != null
+        ? `file:${stats.dev}:${stats.ino}`
+        : `name:${rawPath.normalize('NFC').toLowerCase()}`;
+      existing.set(rawPath, { abs, key });
     }
+    const stale = await findStaleCaseAliases(repoPath, existing);
+    absent.push(...stale);
+    const present = [...existing.keys()].filter((rawPath) => !stale.has(rawPath));
     for (const chunk of chunkRawPaths(absent)) {
       await isolatedGitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv });
     }
