@@ -58,6 +58,10 @@ function isGeminiImageModel(modelId: string): boolean {
   return /^(?:gemini-|nano-banana(?:-|$))/.test(modelId.slice(modelId.lastIndexOf('/') + 1));
 }
 
+function isGeminiVideoModel(modelId: string): boolean {
+  return /^(?:gemini-|veo-)/.test(modelId.slice(modelId.lastIndexOf('/') + 1));
+}
+
 export function customMediaGuideProtocol(provider: Provider | undefined, modelId: string, agent: AgentKind): string | undefined {
   const route = provider?.routing[agent];
   const model = provider?.models[agent]?.find(candidate => candidate.id === modelId);
@@ -67,7 +71,12 @@ export function customMediaGuideProtocol(provider: Provider | undefined, modelId
         mediaBaseUrl(model.route?.baseUrl ?? route.upstream, true) === GEMINI_IMAGE_API_BASE) return 'gemini';
     return route?.imageApi === 'openai-images' ? 'openai' : undefined;
   }
-  return model?.mode === 'video_generation' ? route?.videoApi : undefined;
+  if (model?.mode === 'video_generation') {
+    if (provider?.auth.method === 'apiKey' && route && isGeminiVideoModel(modelId) &&
+        mediaBaseUrl(model.route?.baseUrl ?? route.upstream, true) === GEMINI_IMAGE_API_BASE) return 'gemini';
+    return route?.videoApi;
+  }
+  return undefined;
 }
 
 function mediaBaseUrl(raw: string, preservePath = false): string | null {
@@ -131,7 +140,8 @@ export function resolveCustomMediaConnection(
   const baseUrl = mediaProtocol || (!guideDriven && kind === 'video' && route.videoApi === 'minimax-videos') ? v1BaseUrl?.replace(/\/v1$/, '') : v1BaseUrl;
   if (!baseUrl || !mediaBaseUrl(route.upstream)) return null;
   if (new URL(upstream).origin !== new URL(route.upstream).origin) return null;
-  const nativeGeminiImage = guideDriven && kind === 'image' && baseUrl === GEMINI_IMAGE_API_BASE;
+  const nativeGemini = guideDriven && (kind === 'image' || kind === 'video') && baseUrl === GEMINI_IMAGE_API_BASE;
+  const nativeGeminiImage = nativeGemini && kind === 'image';
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(withProviderAppAttribution(baseUrl, route.headerOverride, {}, route.headerDelete))) {
     const lower = name.toLowerCase();
@@ -162,12 +172,12 @@ export function resolveCustomMediaConnection(
     if (route.authStrategy !== 'api-key-header') return null;
     const key = opts.readApiKey(agent)?.trim();
     if (!key) return null;
-    if (nativeGeminiImage) {
+    if (nativeGemini) {
       headers['x-goog-api-key'] = key;
     } else {
       headers.authorization = `Bearer ${key}`;
     }
-    if (guideDriven && !nativeGeminiImage) {
+    if (guideDriven && !nativeGemini) {
       const configured = new Headers(route.headerOverride);
       const protocol = model.route?.wireProtocol ?? route.wireProtocol;
       if (configured.has('api-key')) headers['api-key'] = configured.get('api-key')!;
