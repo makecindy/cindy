@@ -88,6 +88,7 @@ import {
   type SidebarVisibilityRequest,
   type SidebarVisibilityRequestOptions,
 } from '../lib/sidebarCommands';
+import * as rightSidebarStore from '../store';
 import { _resetStore, addTab, closeTab, getBucket, setActiveTab } from '../store';
 import {
   __resetSidebarTabWindowsStateForTest,
@@ -2848,44 +2849,50 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     tabsIpc.upsert.mockImplementationOnce(() => new Promise((resolve) => {
       finishUpsert = () => resolve({ ok: true });
     }));
-    let resolveSetActiveDone!: () => void;
-    const setActiveDone = new Promise<void>((resolve) => { resolveSetActiveDone = resolve; });
-    tabsIpc.setActive.mockImplementationOnce(async () => {
-      resolveSetActiveDone();
-      return { ok: true };
+    let actionPromise: Promise<unknown> | undefined;
+    const origAddTab = rightSidebarStore.addTab;
+    const addTabSpy = vi.spyOn(rightSidebarStore, 'addTab').mockImplementation((...args) => {
+      const promise = origAddTab(...args);
+      actionPromise = promise;
+      return promise;
     });
 
-    setActiveSidebarSessionId(sessionId, { restoreSelection: true });
-    setActiveGlobalTabId(alpha.id);
-    let shown: string | null = null;
-    render(createElement(RightSidebarShell, {
-      sessionId,
-      workdir: '/tmp/repo',
-      remoteHostId: null,
-      deviceLinkDeviceId: null,
-      isMac: false,
-      subagentsAvailable: true,
-      onActiveTabChange: (id: string | null) => { shown = id; },
-    }));
-    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
-    expect(shown).toBe(alpha.id);
+    try {
+      setActiveSidebarSessionId(sessionId, { restoreSelection: true });
+      setActiveGlobalTabId(alpha.id);
+      let shown: string | null = null;
+      render(createElement(RightSidebarShell, {
+        sessionId,
+        workdir: '/tmp/repo',
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        isMac: false,
+        subagentsAvailable: true,
+        onActiveTabChange: (id: string | null) => { shown = id; },
+      }));
+      await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+      expect(shown).toBe(alpha.id);
 
-    const addButton = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
-    vi.spyOn(addButton.parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue({
-      x: 20, y: 20, top: 20, right: 44, bottom: 44, left: 20, width: 24, height: 24, toJSON: () => ({}),
-    });
-    fireEvent.pointerDown(addButton, { button: 0, ctrlKey: false });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'terminal' }));
-    await waitFor(() => expect(tabsIpc.upsert).toHaveBeenCalledTimes(1));
+      const addButton = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
+      vi.spyOn(addButton.parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+        x: 20, y: 20, top: 20, right: 44, bottom: 44, left: 20, width: 24, height: 24, toJSON: () => ({}),
+      });
+      fireEvent.pointerDown(addButton, { button: 0, ctrlKey: false });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'terminal' }));
+      await waitFor(() => expect(tabsIpc.upsert).toHaveBeenCalledTimes(1));
+      expect(actionPromise).toBeDefined();
 
-    act(() => { setActiveGlobalTabId(beta.id); });
-    expect(shown).toBe(beta.id);
+      act(() => { setActiveGlobalTabId(beta.id); });
+      expect(shown).toBe(beta.id);
 
-    await act(async () => {
-      finishUpsert();
-      await setActiveDone;
-    });
-    expect(getActiveGlobalTabId()).toBe(beta.id);
-    expect(shown).toBe(beta.id);
+      await act(async () => {
+        finishUpsert();
+        await actionPromise!.then(() => undefined);
+      });
+      expect(getActiveGlobalTabId()).toBe(beta.id);
+      expect(shown).toBe(beta.id);
+    } finally {
+      addTabSpy.mockRestore();
+    }
   });
 });
