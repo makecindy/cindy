@@ -342,32 +342,24 @@ export async function installPlatformService(
             const sha256 =
               options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
             if (authorized()) {
-              const currentActive = await store.readActiveVersion();
-              if (currentActive) {
-                installedVersion = currentActive;
-              } else {
-                await store.stageVersion({
-                  version: options.release.version,
-                  sourceDir: options.release.sourceDir,
-                  expectedSha256: sha256,
-                  runningVersion: '0.0.0',
-                  requireNoActivePointer: true,
-                });
-                const activeAfterStage = await store.readActiveVersion();
-                if (activeAfterStage) {
-                  installedVersion = activeAfterStage;
-                } else if (authorized()) {
-                  try {
-                    await store.activateStagedVersion('0.0.0', authorized, {
-                      requireNoActivePointer: true,
-                    });
-                    installedVersion = options.release.version;
-                  } catch (error) {
-                    if (error instanceof Error && error.message === 'ACTIVE_POINTER_ALREADY_SET') {
-                      installedVersion = await store.readActiveVersion();
-                    } else if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
-                      throw error;
-                    }
+              await store.stageVersion({
+                version: options.release.version,
+                sourceDir: options.release.sourceDir,
+                expectedSha256: sha256,
+                runningVersion: '0.0.0',
+                requireNoActivePointer: true,
+              });
+              if (authorized()) {
+                try {
+                  await store.activateStagedVersion('0.0.0', authorized, {
+                    requireNoActivePointer: true,
+                  });
+                  installedVersion = options.release.version;
+                } catch (error) {
+                  if (error instanceof Error && error.message === 'ACTIVE_POINTER_ALREADY_SET') {
+                    installedVersion = await store.readActiveVersion();
+                  } else if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
+                    throw error;
                   }
                 }
               }

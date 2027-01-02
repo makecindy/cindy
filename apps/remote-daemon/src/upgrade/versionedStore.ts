@@ -312,6 +312,28 @@ export class VersionedDaemonStore {
     await writeAtomicJson(this.paths.upgradeStateFile, record, 0o600);
   }
 
+  private async clearStaleDowngradeStageLocked(
+    record: PersistedUpgradeRecord,
+    activeVersion: string,
+  ): Promise<PersistedUpgradeRecord> {
+    if (
+      record.stagedVersion &&
+      record.stagedVersion !== record.pendingCommitVersion &&
+      isStaleDowngradeStage(record.stagedVersion, activeVersion)
+    ) {
+      const next: PersistedUpgradeRecord = {
+        ...record,
+        stagedVersion: null,
+        stagedSha256: null,
+        stagedAt: null,
+        applyAttempts: record.pendingCommitVersion ? record.applyAttempts : 0,
+      };
+      await this.writeUpgradeRecord(next);
+      return next;
+    }
+    return record;
+  }
+
   private async commitRestoredPointerLocked(
     version: string,
     record: PersistedUpgradeRecord,
@@ -363,6 +385,7 @@ export class VersionedDaemonStore {
     return this.withUpgradeRecordLock(async () => {
       const currentActive = await this.readActiveVersion();
       if (currentActive !== null) {
+        await this.clearStaleDowngradeStageLocked(await this.readUpgradeRecord(), currentActive);
         return { status: 'already-active', version: currentActive };
       }
       const record = await this.readUpgradeRecord();
@@ -461,9 +484,12 @@ export class VersionedDaemonStore {
       }
       return await this.withUpgradeRecordLock(async () => {
         const latest = await this.readUpgradeRecord();
-        if (params.requireNoActivePointer && (await this.readActiveVersion()) !== null) {
-          await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-          return latest;
+        if (params.requireNoActivePointer) {
+          const activePointer = await this.readActiveVersion();
+          if (activePointer !== null) {
+            await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+            return await this.clearStaleDowngradeStageLocked(latest, activePointer);
+          }
         }
         const latestFailed = latest.rolledBackRelease;
         if (latestFailed?.version === version && latestFailed.sha256 === expectedSha) {
@@ -535,19 +561,7 @@ export class VersionedDaemonStore {
       if (options?.requireNoActivePointer) {
         const currentActive = await this.readActiveVersion();
         if (currentActive !== null) {
-          if (
-            record.stagedVersion &&
-            record.stagedVersion !== record.pendingCommitVersion &&
-            isStaleDowngradeStage(record.stagedVersion, currentActive)
-          ) {
-            await this.writeUpgradeRecord({
-              ...record,
-              stagedVersion: null,
-              stagedSha256: null,
-              stagedAt: null,
-              applyAttempts: record.pendingCommitVersion ? record.applyAttempts : 0,
-            });
-          }
+          await this.clearStaleDowngradeStageLocked(record, currentActive);
           throw new Error('ACTIVE_POINTER_ALREADY_SET');
         }
       }
