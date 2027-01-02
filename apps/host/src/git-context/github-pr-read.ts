@@ -191,16 +191,19 @@ export function createHostPullRequestReader(deps: {
     if (scopeGenerationAtStart !== scopeGeneration || (github && credentialGenerationAtStart !== credentialGeneration))
       throw new HostIpcOwnerScopeChangedError();
     if (github) {
-      const currentToken = token.ok ? token.token : null;
-      if (defaultGithubToken !== undefined && defaultGithubToken !== currentToken) {
-        credentialGeneration += 1;
-        credentialGenerationAtStart = credentialGeneration;
-        for (const { service, needsGithub } of statusServices.values()) if (needsGithub) service.invalidate();
-        statusServices.clear();
-        repoAccounts.reset();
-        transport.invalidate();
+      const transientTokenFailure = !token.ok && (token.reason === 'gh-timeout' || token.reason === 'gh-exec-failed');
+      if (!transientTokenFailure) {
+        const currentToken = token.ok ? token.token : null;
+        if (defaultGithubToken !== undefined && defaultGithubToken !== currentToken) {
+          credentialGeneration += 1;
+          credentialGenerationAtStart = credentialGeneration;
+          for (const { service, needsGithub } of statusServices.values()) if (needsGithub) service.invalidate();
+          statusServices.clear();
+          repoAccounts.reset();
+          transport.invalidate();
+        }
+        defaultGithubToken = currentToken;
       }
-      defaultGithubToken = currentToken;
     }
     const cacheKey = digest([scope.key, scope.held, scope.holdGeneration, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
