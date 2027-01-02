@@ -1,5 +1,5 @@
 export type RealtimeEndpoint = {
-  protocol: 'openai.realtime' | 'dashscope.realtime';
+  protocol: 'openai.realtime' | 'dashscope.realtime' | 'openai.live';
   path: string;
   operation: 'realtime.session';
 };
@@ -22,7 +22,7 @@ export function parseRealtimeEndpoints(value: unknown): RealtimeEndpoint[] {
     if (entry === null || typeof entry !== 'object') continue;
     const { protocol, path, operation } = entry as Record<string, unknown>;
     if (
-      (protocol !== 'openai.realtime' && protocol !== 'dashscope.realtime') ||
+      (protocol !== 'openai.realtime' && protocol !== 'dashscope.realtime' && protocol !== 'openai.live') ||
       !isRealtimeGatewayPath(path) ||
       operation !== 'realtime.session' ||
       endpoints.has(protocol)

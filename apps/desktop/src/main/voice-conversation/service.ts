@@ -3,6 +3,7 @@ import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
+import { isOpenAILiveFailureReason } from './openaiLive.js';
 import {
   RealtimeVoiceSession,
   appendReconnectAudioChunk,
@@ -429,8 +430,8 @@ export class VoiceConversationService {
           if (session.isStopped()) {
             const stoppedInfo = session.getLastDisconnect();
             throw new Error(
-              stoppedInfo?.reason === 'realtime_guide_outdated'
-                ? 'realtime_guide_outdated'
+              stoppedInfo?.reason === 'realtime_guide_outdated' || isOpenAILiveFailureReason(stoppedInfo?.reason)
+                ? stoppedInfo.reason
                 : stoppedInfo?.quotaExceeded
                   ? 'quota_exceeded'
                   : 'realtime_unavailable',
@@ -473,8 +474,8 @@ export class VoiceConversationService {
           if (!canRetry) {
             if (this.call === call && this.deps.owner() === call.owner) {
               const errorText =
-                failure?.reason === 'realtime_guide_outdated'
-                  ? 'realtime_guide_outdated'
+                failure?.reason === 'realtime_guide_outdated' || isOpenAILiveFailureReason(failure?.reason)
+                  ? failure.reason
                   : failure?.quotaExceeded
                     ? 'quota'
                     : '';
@@ -1180,6 +1181,7 @@ export class VoiceConversationService {
     if (
       this.call !== call ||
       !call.realtime ||
+      call.realtimeProtocol === 'openai-live' ||
       (call.realtimeProtocol !== 'openai-realtime' && !call.connectionIsGatewayNative) ||
       call.realtimeMuted ||
       call.suspendedForDictation ||

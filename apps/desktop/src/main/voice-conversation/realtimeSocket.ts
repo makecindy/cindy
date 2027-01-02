@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
 import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
+import { OPENAI_LIVE_MAX_FRAME_BYTES, OPENAI_LIVE_TIMEOUT_MS } from './openaiLive.js';
 import type { RealtimeConnection } from './realtimeModels.js';
 
 export async function connectRealtimeSocket(
@@ -12,7 +13,7 @@ export async function connectRealtimeSocket(
     agent,
     headers: binding.headers,
     followRedirects: false,
-    maxPayload: 2 * 1024 * 1024,
-    handshakeTimeout: 15_000,
+    maxPayload: binding.protocol === 'openai-live' ? OPENAI_LIVE_MAX_FRAME_BYTES : 2 * 1024 * 1024,
+    handshakeTimeout: binding.protocol === 'openai-live' ? OPENAI_LIVE_TIMEOUT_MS : 15_000,
   });
 }

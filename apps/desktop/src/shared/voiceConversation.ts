@@ -101,6 +101,9 @@ export type VoiceCallSnapshot = {
     | 'speech'
     | 'speechTimeout'
     | 'guideOutdated'
+    | 'liveRequestRejected'
+    | 'liveEndpointUnreachable'
+    | 'liveFrameTooLarge'
     | 'companionSpeechUnsupported'
     | 'modelUnavailable'
     | 'unsupportedHost'
@@ -402,6 +405,7 @@ const COMPANION_REALTIME_PROTOCOLS: readonly RealtimeProtocol[] = [
   'qwen-audio-realtime',
   'glm-realtime',
   'gemini-live',
+  'openai-live',
 ];
 
 export function normalizeVoiceCallMode(value: unknown): VoiceCallMode | undefined {

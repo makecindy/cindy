@@ -84,7 +84,7 @@ export function normalizeRealtimeTierVoicePreferences(
   return result;
 }
 export const COMPATIBLE_REALTIME_PROTOCOLS = ['openai-realtime', 'qwen-audio-realtime'] as const;
-const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime', 'gemini-live'] as const;
+const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime', 'gemini-live', 'openai-live'] as const;
 export type RealtimeProtocol = (typeof REALTIME_PROTOCOLS)[number];
 export type GeminiLiveThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
 export const OPENAI_REALTIME_SPEED_RANGE = { min: 0.25, max: 1.5 } as const;
@@ -193,8 +193,8 @@ export function normalizeRealtimeVoiceSelection(
     voice === undefined ||
     !REALTIME_PROTOCOLS.includes(v.protocol!) ||
     (gateway
-      ? v.agent !== undefined || v.protocol !== 'openai-realtime'
-      : !['codex', 'claude-code', 'pi'].includes(v.agent ?? ''))
+      ? v.agent !== undefined || (v.protocol !== 'openai-realtime' && v.protocol !== 'openai-live')
+      : v.protocol === 'openai-live' || !['codex', 'claude-code', 'pi'].includes(v.agent ?? ''))
   )
     return;
   return {
@@ -253,8 +253,8 @@ export function resolveDefaultRealtimeModel(
     if (standard) return standard;
   }
   return (
-    models.find((m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined) ??
-    models.find((m) => m.pickerVisible !== false && m.protocol !== undefined)
+    models.find((m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined && m.protocol !== 'openai-live') ??
+    models.find((m) => m.pickerVisible !== false && m.protocol !== undefined && m.protocol !== 'openai-live')
   );
 }
 

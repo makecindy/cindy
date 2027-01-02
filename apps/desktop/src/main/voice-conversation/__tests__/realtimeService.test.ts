@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 async function fixture(
-  protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'glm-realtime' = 'qwen-audio-realtime',
+  protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'openai-live' | 'glm-realtime' = 'qwen-audio-realtime',
   rejectStatus?: number,
   onSessionUpdateOrExtraDeps?:
     | ((socket: WebSocket, update: { event_id?: string; session: object }) => void)
@@ -1256,6 +1256,23 @@ it('emits dictation-suspended=false when dictation ends while the initial realti
     expect(f.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBeGreaterThan(0),
   );
   await f.service.end(1);
+});
+
+it.each([404, 502])('ends a Live call after an HTTP %s upgrade refusal', async (status) => {
+  const f = await fixture('openai-live', status, { realtimeDialRetryDelaysMs: [0] });
+  await expect(f.service.start(1, {
+    ...f.selection,
+    providerId: 'xd',
+    agent: undefined,
+    protocol: 'openai-live',
+    modelId: 'openai/gpt-live-1.2',
+    voice: '',
+  })).rejects.toThrow('live_endpoint_unreachable');
+  expect(f.handshakeLocales).toHaveLength(1);
+  expect(f.deps.emit).toHaveBeenCalledWith(1, expect.objectContaining({
+    event: { type: 'error', text: 'live_endpoint_unreachable' },
+  }));
+  expect(f.dialogue.end).toHaveBeenCalledOnce();
 });
 
 it('stops retrying on gateway 429 quota or x-should-retry=false refusals and retries transient dial failures once', async () => {

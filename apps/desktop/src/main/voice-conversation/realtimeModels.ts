@@ -37,6 +37,7 @@ export type RealtimeConnection = {
 
 const OFFICIAL_REALTIME_PROVIDERS = {
   'openai-realtime': 'openai',
+  'openai-live': 'openai',
   'qwen-audio-realtime': 'dashscope',
   'glm-realtime': 'zhipu',
   'gemini-live': 'google',
@@ -48,6 +49,9 @@ const PUBLIC_REALTIME_MODEL_IDS = new Set([
     .filter((model) => model.defaults.mode === 'realtime')
     .flatMap((model) => [model.id, ...model.aliases]),
 ]);
+
+const OPENAI_LIVE_MODELS = new Set(['gpt-live-1', 'gpt-live-1.1', 'gpt-live-1.2']);
+const OPENAI_LIVE_PATH = '/openai/v1/live/sessions';
 
 function publicRealtimeModelId(id: string): string {
   return PUBLIC_REALTIME_MODEL_IDS.has(id) ? id : 'custom';
@@ -102,7 +106,14 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           (selection && (selection.agent !== undefined || selection.modelId !== id))
         ) continue;
         if (entry.realtimePurpose === 'transcription') continue;
-        const native = entry.realtimeEndpoints?.find((endpoint) =>
+        const liveModel = OPENAI_LIVE_MODELS.has(id.replace(/^openai\//, ''));
+        const live = liveModel && entry.realtimeEndpoints?.find((endpoint) =>
+          endpoint.protocol === 'openai.live' &&
+          endpoint.operation === 'realtime.session' &&
+          endpoint.path === OPENAI_LIVE_PATH,
+        );
+        if (liveModel && !live) continue;
+        const native = live || entry.realtimeEndpoints?.find((endpoint) =>
           endpoint.protocol === 'dashscope.realtime' &&
           endpoint.operation === 'realtime.session' &&
           isRealtimeGatewayPath(endpoint.path),
@@ -120,13 +131,13 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
         if (nativeUrl && native) {
           nativeUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
           nativeUrl.pathname = native.path;
-          nativeUrl.searchParams.set('model', id);
+          if (!live) nativeUrl.searchParams.set('model', id);
         }
         const estimatedPerMinute = estimateRealtimePerMinuteFromModelPricing(
           entry,
         ) ?? undefined;
         const realtimeVoice = deps.realtimeGuide?.(id);
-        const recommendedTier: RealtimeVoiceTier | undefined = deps.realtimeVoiceDefaults
+        const recommendedTier: RealtimeVoiceTier | undefined = live ? undefined : deps.realtimeVoiceDefaults
           ? id === deps.realtimeVoiceDefaults.standard
             ? 'standard'
             : id === deps.realtimeVoiceDefaults.pro
@@ -143,7 +154,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
             name: entry.name ?? id,
             providerId: 'xd',
             providerName: provider.name,
-            protocol: 'openai-realtime',
+            protocol: live ? 'openai-live' : 'openai-realtime',
             protocolLocked: true,
             ...(recommendedTier ? { recommendedTier } : {}),
             ...(realtimeVoice ? { realtimeVoice, systemVoices: realtimeVoice.voices } : {}),
@@ -153,7 +164,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           connection: {
             url: nativeUrl?.href ?? realtimeSocketUrl(base, id, 'openai-realtime'),
             headers: realtimeHeaders(apiKey),
-            protocol: native ? 'qwen-audio-realtime' : 'openai-realtime',
+            protocol: live ? 'openai-live' : native ? 'qwen-audio-realtime' : 'openai-realtime',
             ...(native ? { gatewayNative: true } : {}),
             diagnostics: {
               provider: 'xd',
@@ -223,6 +234,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           base.hostname.endsWith('.aliyuncs.com');
         if (official && !fixed) continue;
         const protocol = fixed ?? selection?.protocol;
+        if (protocol === 'openai-live') continue;
         if ((protocol === 'glm-realtime' || protocol === 'gemini-live') && !fixed) continue;
         const key = deps.readKey(provider.id, agent)?.trim();
         if (!key) continue;
