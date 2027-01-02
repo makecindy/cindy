@@ -4,18 +4,21 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { newSessionAttachment } from './fixtures/newSession';
 import { useAutoResumeNewSessionDraft, useNewSessionDurableEdit } from '@/session/useNewSessionDraftRecovery';
 
 const outbox = vi.hoisted(() => ({
   records: [] as DurableOutboxRecord[], listeners: new Set<() => void>(),
   ready: vi.fn(), claim: vi.fn(), release: vi.fn(), find: vi.fn(), merge: vi.fn(),
-  saveEdit: vi.fn(), findFailed: vi.fn(), returnToEdit: vi.fn(), recoverComposer: vi.fn(async () => {}),
+  removeFiles: vi.fn(async (_record: DurableOutboxRecord) => {}),
+  commitEdit: vi.fn(), saveEdit: vi.fn(), findFailed: vi.fn(), returnToEdit: vi.fn(), recoverComposer: vi.fn(async () => {}),
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
   mobileDurableOutbox: {
     ready: outbox.ready,
+    editCreationDraft: outbox.commitEdit,
     subscribe: (listener: () => void) => {
       outbox.listeners.add(listener);
       return () => outbox.listeners.delete(listener);
@@ -35,6 +38,8 @@ vi.mock('@/session/newSessionCreation', () => ({
 vi.mock('@/session/returnNewSessionToEdit', () => ({ returnNewSessionToEdit: outbox.returnToEdit }));
 vi.mock('@/session/mergeNewSessionEditFollowUps', () => ({ mergeNewSessionEditFollowUps: outbox.merge }));
 vi.mock('@/session/persistNewSessionCreationDraft', () => ({ persistNewSessionDraftEdit: outbox.saveEdit }));
+vi.mock('@/session/durableOutboxFiles', () => ({ removeRetainedOutboxFiles: outbox.removeFiles }));
+vi.mock('@/session/mobileAttachmentUpload', () => ({}));
 type EditProps = Omit<Parameters<typeof useNewSessionDurableEdit>[0], 'onRestore'>;
 type ResumeProps = Omit<Parameters<typeof useAutoResumeNewSessionDraft>[0], 'onResume'>;
 let editorActions: ReturnType<typeof useNewSessionDurableEdit>;
@@ -138,6 +143,51 @@ it('restores text and the saved failure once, preserving edits across renders an
   await act(async () => root.render(null));
   expect(outbox.release).toHaveBeenCalledOnce();
   expect(outbox.listeners.size).toBe(0);
+});
+
+it.each(['photo', 'text'] as const)('keeps every unsaved change after a transient %s write failure', async failed => {
+  const { persistNewSessionDraftEdit } = await vi.importActual<typeof import('@/session/persistNewSessionCreationDraft')>(
+    '@/session/persistNewSessionCreationDraft',
+  );
+  const disk = new Map<string, string>();
+  const save = vi.fn(async (key: string, value: string) => { disk.set(key, value); });
+  const store = createDurableOutbox({
+    getAllKeys: async () => [...disk.keys()],
+    getItem: async key => disk.get(key) ?? null,
+    setItem: save,
+    removeItem: async key => { disk.delete(key); },
+  });
+  const record = outbox.records[0];
+  const ids = ['a', 'b', 'c'];
+  record.item.attachmentSlots = ids.map(id => newSessionAttachment({ id, path: 'oss://' + id }));
+  record.uploads = ids.map((id, slot) => ({ slot, fileName: id + '.png', name: 'photo.png', kind: 'image', size: 3 }));
+  record.item.slotMeta = record.item.attachmentSlots.map(() => ({ kind: 'image', previewUri: null }));
+  await store.activate(record.accountId);
+  await store.add(record);
+  outbox.removeFiles.mockClear();
+  outbox.commitEdit.mockImplementation(store.editCreationDraft);
+  outbox.saveEdit.mockImplementation(persistNewSessionDraftEdit);
+  await renderEdit();
+  await act(async () => ready());
+
+  save.mockRejectedValueOnce(new Error('disk unavailable'));
+  const text = { firstMessage: 'New text' };
+  const photo = { removeAttachmentId: 'a' };
+  editorActions.edit(failed === 'photo' ? photo : text);
+  editorActions.edit(failed === 'photo' ? text : photo);
+  editorActions.edit({ removeAttachmentId: 'b' });
+  await editorActions.flush();
+
+  await store.activate('');
+  await store.activate(record.accountId);
+  const [restored] = store.getSnapshot();
+  expect(restored.creation?.draft.firstMessage).toBe('New text');
+  expect(restored.item.text).toBe('New text');
+  expect(restored.item.attachmentSlots.map(file => file?.id)).toEqual(['c']);
+  expect(restored.item.slotMeta).toHaveLength(1);
+  expect(restored.uploads).toEqual([{ ...record.uploads[2], slot: 0 }]);
+  const removed = outbox.removeFiles.mock.calls.flatMap(([entry]) => entry.uploads.map(upload => upload.fileName));
+  expect(removed.sort()).toEqual(['a.png', 'b.png']);
 });
 
 it('waits for deletion to be saved, then releases the recovery record without resaving later input', async () => {
