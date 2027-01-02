@@ -77,6 +77,7 @@ export interface LocalProfileDataMigrationDeps {
     isHeld(): boolean;
     release(): Promise<void>;
   }>;
+  lockJournal?: LocalProfileMigrationLockJournal;
 }
 
 export type LocalProfileDataMigrationResult =
@@ -242,6 +243,8 @@ export function readLocalProfileDataOwner(
   return claim ? { status: 'claimed', ownerId: claim.ownerId } : { status: 'unreadable' };
 }
 
+export type LocalProfileMigrationLockJournal = 'file' | 'memory';
+
 type LocalProfileMigrationLockDb = ReturnType<typeof createBetterSqliteDatabase>;
 
 type PendingDatabaseCopyMarker = {
@@ -259,13 +262,17 @@ function migrationLockPath(marker: string): string {
   return `${marker}${LOCAL_PROFILE_MIGRATION_LOCK_DB_SUFFIX}`;
 }
 
-function tryAcquireLocalProfileMigrationLock(marker: string): LocalProfileMigrationLockAttempt {
+function tryAcquireLocalProfileMigrationLock(
+  marker: string,
+  journal: LocalProfileMigrationLockJournal = 'file',
+): LocalProfileMigrationLockAttempt {
   const lockDbPath = migrationLockPath(marker);
   let db: LocalProfileMigrationLockDb | null = null;
   try {
     fs.mkdirSync(path.dirname(lockDbPath), { recursive: true });
     db = createBetterSqliteDatabase(lockDbPath);
     db.pragma('busy_timeout = 0');
+    if (journal === 'memory') db.pragma('journal_mode = MEMORY');
     db.exec('BEGIN IMMEDIATE');
     return { status: 'acquired', db };
   } catch (error) {
@@ -288,8 +295,13 @@ function releaseLocalProfileMigrationLock(db: LocalProfileMigrationLockDb): void
   db.close();
 }
 
-function withLocalProfileMigrationLock<T>(marker: string, fallback: T, operation: () => T): T {
-  const attempt = tryAcquireLocalProfileMigrationLock(marker);
+function withLocalProfileMigrationLock<T>(
+  marker: string,
+  fallback: T,
+  operation: () => T,
+  journal?: LocalProfileMigrationLockJournal,
+): T {
+  const attempt = tryAcquireLocalProfileMigrationLock(marker, journal);
   if (attempt.status !== 'acquired') return fallback;
   try {
     return operation();
@@ -300,10 +312,11 @@ function withLocalProfileMigrationLock<T>(marker: string, fallback: T, operation
 
 async function acquireLocalProfileMigrationLock(
   marker: string,
+  journal?: LocalProfileMigrationLockJournal,
 ): Promise<LocalProfileMigrationLockDb> {
   const deadline = performance.now() + LOCAL_PROFILE_MIGRATION_LOCK_TIMEOUT_MS;
   for (;;) {
-    const attempt = tryAcquireLocalProfileMigrationLock(marker);
+    const attempt = tryAcquireLocalProfileMigrationLock(marker, journal);
     if (attempt.status === 'acquired') return attempt.db;
     if (attempt.status === 'failed') {
       throw new Error(
@@ -319,6 +332,18 @@ async function acquireLocalProfileMigrationLock(
       setTimeout(resolve, LOCAL_PROFILE_MIGRATION_LOCK_RETRY_MS),
     );
   }
+}
+
+export function settleLocalProfileMigrationLock(
+  userDataDir: string,
+  dbFilePrefix: string,
+): LocalProfileMigrationLockAttempt['status'] {
+  const attempt = tryAcquireLocalProfileMigrationLock(
+    migrationMarkerPath({ userDataDir, dbFilePrefix }),
+    'memory',
+  );
+  if (attempt.status === 'acquired') releaseLocalProfileMigrationLock(attempt.db);
+  return attempt.status;
 }
 
 export async function withLocalProfileMigrationStartupBarrier<T>(
@@ -695,6 +720,7 @@ export function reserveLocalProfileDataOwnerDetailed(
   userDataDir: string,
   dbFilePrefix: string,
   adoptProviderKeys = false,
+  lockJournal?: LocalProfileMigrationLockJournal,
 ): LocalProfileMigrationReservationDetails {
   const normalizedOwnerId = ownerId.trim();
   if (!normalizedOwnerId || normalizedOwnerId === LOCAL_PROFILE_DATA_OWNER_ID) {
@@ -704,8 +730,11 @@ export function reserveLocalProfileDataOwnerDetailed(
     userDataDir,
     `${dbFilePrefix}-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`,
   );
-  return withLocalProfileMigrationLock(marker, { status: 'failed' }, () =>
-    reserveLocalProfileDataOwnerWhileLocked(normalizedOwnerId, marker, true, adoptProviderKeys),
+  return withLocalProfileMigrationLock(
+    marker,
+    { status: 'failed' },
+    () => reserveLocalProfileDataOwnerWhileLocked(normalizedOwnerId, marker, true, adoptProviderKeys),
+    lockJournal,
   );
 }
 
@@ -924,7 +953,7 @@ export async function recoverLocalProfileDatabasePublication(
   ownerId: string,
   deps: LocalProfileDataMigrationDeps,
 ): Promise<boolean> {
-  const lockDb = await acquireLocalProfileMigrationLock(migrationMarkerPath(deps));
+  const lockDb = await acquireLocalProfileMigrationLock(migrationMarkerPath(deps), deps.lockJournal);
   try {
     return (await recoverIncompleteDatabasePublication(deps, dbPath(deps, ownerId.trim()))) === 'clean';
   } finally {
@@ -1175,7 +1204,7 @@ export async function adoptLocalProfileDatabase(
     ReturnType<NonNullable<LocalProfileDataMigrationDeps['acquireSourcePublicationBarrier']>>
   > | null = null;
   try {
-    lockDb = await acquireLocalProfileMigrationLock(marker);
+    lockDb = await acquireLocalProfileMigrationLock(marker, deps.lockJournal);
     const reserve = () => reserveLocalProfileDataOwnerWhileLocked(
       normalizedOwnerId, marker, false, options.grantProviderKeysOnClaim,
     );

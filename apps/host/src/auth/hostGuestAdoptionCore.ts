@@ -164,6 +164,7 @@ export function createHostGuestAdoptionDeps(options: HostGuestAdoptionDepsOption
     ...baseDeps,
     fs: wrapMigrationFs(options.migrationFs ?? baseDeps.fs, assertWritable),
     hasExclusiveSourceAccess: () => isWritable(assertWritable),
+    lockJournal: 'memory',
   };
   const recordPath = (ownerId: string) => ownerScopedPath(userDataDir, ownerId, GUEST_ADOPTION_RECORD_FILE);
   return {
@@ -215,7 +216,7 @@ export function createHostGuestAdoptionDeps(options: HostGuestAdoptionDepsOption
       const sourceDb = localProfileDatabasePath(migrationDeps, LOCAL_PROFILE_DATA_OWNER_ID);
       const claim = readLocalProfileDataOwner(migrationDeps);
       if (fs.existsSync(sourceDb) && claim.status === 'unclaimed' && adoptOptions.selection?.customProviders !== false) {
-        const reservation = reserveLocalProfileDataOwnerDetailed(ownerId, userDataDir, dbFilePrefix, true);
+        const reservation = reserveLocalProfileDataOwnerDetailed(ownerId, userDataDir, dbFilePrefix, true, 'memory');
         if (reservation.status === 'owned-by-other') return { status: 'claimed-by-other-owner' };
         if (reservation.status === 'failed') return { status: 'failed', error: 'failed to reserve local profile owner' };
       }

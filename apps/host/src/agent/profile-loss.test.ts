@@ -11,6 +11,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { settleLocalProfileMigrationLock, withLocalProfileMigrationStartupBarrier } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { admitHostProfile } from './handover-admission.js';
 import { settleHostStop } from './hostStopCore.js';
 import { acquireDesktopStartupBarrier } from './platform-startup-barrier.js';
@@ -86,7 +87,7 @@ function registration(t: TestContext, recovery = quick) {
   const service = watchService(t);
   const monitor = monitorOriginalRegistration(profile, recovery);
   t.after(() => monitor.close());
-  const emit = (name: string | null) => { [...service.open][name ? 1 : 0].emit('change', 'change', name); };
+  const emit = (name: string | null) => { [...service.open][name === registrationName ? 1 : 0].emit('change', 'change', name); };
   return { file, service, monitor, emit, ...losing(monitor.signal) };
 }
 
@@ -137,7 +138,52 @@ test('registration watches are rebuilt after the watch service returns and notic
   assert.equal(service.opened, opened, 'a recovered watch is not opened again');
   assert.equal(losses.length, 0);
   emit(registrationName);
-  assert.deepEqual(losses, [{ place: 'registration-change', detail: registrationName }]);
+  monitor.assertCurrent();
+  emit(registrationName + '-journal');
+  assert.deepEqual(losses, [{ place: 'registration-change', detail: registrationName + '-journal' }]);
+});
+
+for (const lock of ['missing', 'left by a desktop'] as const) {
+  test(`the Host takes the local data lock without losing the profile, and a desktop taking it still does (lock file ${lock})`, { timeout: 15_000 }, async t => {
+    const profile = profileDirectory(t);
+    const desktopTakesTheLock = () => withLocalProfileMigrationStartupBarrier(profile, 'cindy', () => {});
+    if (lock !== 'missing') {
+      await desktopTakesTheLock();
+      // real-wait: the system can still report this desktop to a watch that starts right after it.
+      await delay(1_500);
+    }
+    const monitor = monitorOriginalRegistration(profile);
+    t.after(() => monitor.close());
+    const { losses, lost } = losing(monitor.signal);
+    const before = monitor.initial;
+    monitor.settleLock();
+    assert.equal(before.startsWith('-|'), lock === 'missing');
+    assert.match(monitor.initial, /^\d/);
+    for (let take = 0; take < 3; take++) {
+      assert.equal(settleLocalProfileMigrationLock(profile, 'cindy'), 'acquired');
+      // real-wait: the system can report a change in the folder several hundred milliseconds late.
+      await delay(400);
+      monitor.assertCurrent();
+    }
+    assert.equal(losses.length, 0);
+    await desktopTakesTheLock();
+    await lost();
+    assert.deepEqual(losses.map(loss => loss.place), ['registration-change']);
+    assert.throws(monitor.assertCurrent, { code: 'WRITER_STILL_RUNNING' });
+  });
+}
+
+test('a desktop holding the local data lock stops the Host from taking it', { timeout: 15_000 }, async t => {
+  const profile = profileDirectory(t);
+  const db = new DatabaseSync(join(profile, registrationName));
+  t.after(() => db.close());
+  const monitor = monitorOriginalRegistration(profile);
+  t.after(() => monitor.close());
+  const { lost } = losing(monitor.signal);
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(monitor.settleLock, { code: 'WRITER_STILL_RUNNING' });
+  await lost();
+  db.exec('ROLLBACK');
 });
 
 test('a registration changed while the watches are down loses the profile', { timeout: 15_000 }, async t => {

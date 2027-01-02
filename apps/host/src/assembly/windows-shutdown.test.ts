@@ -268,6 +268,7 @@ function createWindowsCutoverEnv(t: TestContext) {
     const cutover = await openWindowsCutover(profile, snap, () => ({
       signal: regAc.signal,
       assertCurrent() { if (regAc.signal.aborted) throw new AdmissionError('HANDOVER_UNVERIFIED'); },
+      settleLock() {},
       close() { regAc.abort(); },
     }));
     const occupancy = await admitHostProfile(profile, drizzle, cutover.cutover, () => false).catch(async err => {

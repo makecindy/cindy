@@ -820,7 +820,8 @@ for (const scenario of fenceScenarios) {
     assert.equal(invalidDatabaseRejected, scenario === 'replaced database');
     if (scenario === 'wal') {
       checks = 0;
-      await attempt({ ...reboot, revision: String(lstatSync(profile, { bigint: true }).ctimeNs) });
+      const { registered, revision } = (await captureCutoverStartup(profile, true)) as typeof original;
+      await attempt({ ...reboot, registered, revision });
       assert.equal(checks, 2);
       assert.equal(observed?.(canonical), undefined);
     }

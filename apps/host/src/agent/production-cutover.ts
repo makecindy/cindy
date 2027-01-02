@@ -26,6 +26,7 @@ import {
   type CutoverEndpoint,
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { cutoverProofV2, parseCutoverReleaseIdentity } from '../../../desktop/src/main/hostReleaseIdentityCore.js';
+import { settleLocalProfileMigrationLock } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { buildRemoteDaemonPaths } from '../../../remote-daemon/src/paths.js';
 import { inspectJob, macSupervisorExecutable } from '../../../remote-daemon/src/service/macStandby.js';
 import { buildPlatformServiceSpec } from '../../../remote-daemon/src/service/platformService.js';
@@ -55,28 +56,38 @@ function registrationStamp(profile: string) {
   }).join('|');
 }
 
+function sameLock(before: string, after: string) {
+  const content = (row: string) => { const [dev, ino, size, , mtime] = row.split('/'); return [dev, ino, size, mtime].join('/'); };
+  return before === '-' || content(before) === content(after);
+}
+
 export function monitorOriginalRegistration(profile: string, recovery?: WatchRecovery) {
   const names = registrationNames;
   const scope = cutoverScope(profile);
   const lifetime = new AbortController();
   const lose = (place: ProfileLossPlace, detail?: unknown) => lifetime.abort(profileLoss('WRITER_STILL_RUNNING', place, detail));
   const stamp = () => registrationStamp(profile);
-  const initial = stamp();
+  let initial = stamp();
   const intact = () => {
     try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose('registration-stamp'); }
     catch (error) { lose('registration-stamp', error); }
     return !lifetime.signal.aborted;
   };
+  const changed = (name: string) => {
+    if (name === registrationLock) intact();
+    else if (names.includes(name)) lose('registration-change', name);
+  };
   const watches = keepWatching({
     open(track) {
       track(watch(profile, { persistent: false }, (_, name) => {
-        if (name == null && watches.recovering()) intact();
-        else if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose('registration-change', name ?? 'unnamed');
+        if (name != null) changed(name.split(/[\\/]/, 1)[0]);
+        else if (watches.recovering()) intact();
+        else lose('registration-change', 'unnamed');
       }));
       for (const name of names) {
         const file = join(profile, name);
         if (lstatSync(file, { bigint: true, throwIfNoEntry: false }))
-          track(watch(file, { persistent: false }, () => lose('registration-change', name)));
+          track(watch(file, { persistent: false }, () => changed(name)));
       }
     },
     intact,
@@ -86,9 +97,22 @@ export function monitorOriginalRegistration(profile: string, recovery?: WatchRec
     if (initial !== stamp()) throw new AdmissionError('WRITER_STILL_RUNNING');
     return {
       signal: lifetime.signal,
-      initial,
+      get initial() { return initial; },
       assertCurrent() {
         intact();
+        lifetime.signal.throwIfAborted();
+      },
+      settleLock() {
+        intact();
+        lifetime.signal.throwIfAborted();
+        const [lock, journal, ...others] = initial.split('|');
+        if (journal !== '-') return;
+        if (settleLocalProfileMigrationLock(profile, BRAND_IDENTITY.dbFilePrefix) === 'busy')
+          throw new AdmissionError('WRITER_STILL_RUNNING');
+        const settled = stamp();
+        const [settledLock, ...settledOthers] = settled.split('|');
+        if (sameLock(lock, settledLock) && settledOthers.join('|') === [journal, ...others].join('|')) initial = settled;
+        else lose('registration-stamp');
         lifetime.signal.throwIfAborted();
       },
       close: watches.close,
@@ -558,6 +582,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         },
         sealRetirement() {
           verifyReceipt();
+          guard.settleLock();
           runCutoverSqlite(() => db.exec('DELETE FROM clean_exit'));
           proof.sealRetirement?.();
           admitted = true;

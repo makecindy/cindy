@@ -512,13 +512,17 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   t.mock.timers.setTime(new Date(2026, 11, 13, 12).getTime());
   rmSync(clientLock);
   symlinkSync('desktop-relaunched', clientLock);
-  const overnight = await open({ ...reboot, revision: String(lstatSync(root, { bigint: true }).ctimeNs) });
+  const startedAgain = async () => {
+    const { registered, revision } = (await captureCutoverStartup(root)) as typeof initial;
+    return { ...reboot, registered, revision };
+  };
+  const overnight = await open(await startedAgain());
   try {
     const occupancy = await admitHostProfile(root, root, overnight.cutover);
     try { occupancy.admission!.assertCurrent(); await overnight.checkpoint(); }
     finally { occupancy.release(); }
   } finally { await overnight.release(); }
-  const next = await open({ ...reboot, boot: { ...reboot.boot, boot: bootNamed('third') }, revision: String(lstatSync(root, { bigint: true }).ctimeNs) });
+  const next = await open({ ...await startedAgain(), boot: { ...reboot.boot, boot: bootNamed('third') } });
   try {
     const occupancy = await admitHostProfile(root, root, next.cutover);
     const lease = occupancy.admission!;
@@ -636,7 +640,10 @@ test('T1 Mac interruption after pending blocks downgrade and retries a single De
   try { await assert.rejects(admitHostProfile(profile, drizzle, prior.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
   finally { await prior.release(); }
   const boot = { ...snapshot.boot, boot: 'darwin:' + randomUUID() };
-  const resume = () => open({ ...snapshot, boot, quietSinceBoot: true, revision: String(lstatSync(profile, { bigint: true }).ctimeNs) });
+  const resume = async () => {
+    const { registered, revision } = (await captureCutoverStartup(profile, true)) as typeof snapshot;
+    return open({ ...snapshot, boot, quietSinceBoot: true, registered, revision });
+  };
   const interrupted = await resume();
   try {
     await assert.rejects(admitHostProfile(profile, drizzle, interrupted.cutover, () => true), { code: 'WRITER_STILL_RUNNING' });

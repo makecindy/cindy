@@ -195,7 +195,7 @@ export async function captureWindowsStartup(profile: string, ports = native) {
   } finally { pin.close(); }
 }
 
-type Registration = Pick<StartupBarrier, 'signal' | 'assertCurrent'> & { close(): void };
+type Registration = Pick<StartupBarrier, 'signal' | 'assertCurrent'> & { close(): void; settleLock(): void };
 
 export async function openWindowsCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureWindowsStartup>>,
   monitor: (root: string) => Registration) {
@@ -345,6 +345,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
         sealRetirement() {
           verify();
           if (verifications !== 2 || files(canonical) !== accounts) refuse();
+          guard.settleLock();
           proof.sealRetirement?.();
           sealed = true;
         },
