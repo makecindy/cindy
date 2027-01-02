@@ -15,6 +15,7 @@ import { encodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js
 import { coordinateDualDelivery, resetDualDeliveryForTest } from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp } from './restHttp.js';
+import { FeishuHandshakeAgent } from './handshakeAgent.js';
 import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
@@ -24,6 +25,7 @@ class DirectTopicUnavailableError extends Error {}
 function createWsState() {
   return {
     client: null as Lark.WSClient | null,
+    handshakeAgent: null as FeishuHandshakeAgent | null,
     detector: null as ConflictDetector | null,
     currentBotAppId: null as string | null,
     currentService: null as BotCredentials['service'] | null,
@@ -104,6 +106,7 @@ export function resetInboundDedupeForTest(): void {
 const DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 1500;
 export const QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 4500;
 
+const FEISHU_WS_HANDSHAKE_TIMEOUT_MS = 15_000;
 const FEISHU_WS_PING_TIMEOUT_SECONDS = 15;
 const FEISHU_WS_MIN_PING_INTERVAL_MS = 20_000;
 const FEISHU_WS_MAX_PING_INTERVAL_MS = 30_000;
@@ -176,6 +179,10 @@ function bindBoundedWsTimings(client: Lark.WSClient): void {
       reconnectNonce: current?.reconnectNonce,
     }),
   );
+}
+
+function stopSdkReconnect(client: Lark.WSClient): void {
+  (client as unknown as { wsConfig?: SdkWsConfigHandle }).wsConfig?.updateWs?.({ autoReconnect: false });
 }
 
 export function emitRendererStatus(): void {
@@ -495,6 +502,7 @@ export async function start(
         { redactRestErrors: scope.redactRestErrors, requestGuard: scope.requestGuard },
       )
     : undefined;
+  const handshakeAgent = new FeishuHandshakeAgent(FEISHU_WS_HANDSHAKE_TIMEOUT_MS);
   const client = new sdk.WSClient({
     appId: creds.appId,
     appSecret: creds.appSecret,
@@ -502,6 +510,8 @@ export async function start(
     ...(httpInstance && { httpInstance }),
     loggerLevel: sdk.LoggerLevel.info,
     autoReconnect: true,
+    agent: handshakeAgent,
+    handshakeTimeoutMs: FEISHU_WS_HANDSHAKE_TIMEOUT_MS,
     wsConfig: {
       pingTimeout: FEISHU_WS_PING_TIMEOUT_SECONDS,
     },
@@ -527,6 +537,7 @@ export async function start(
   });
   bindBoundedWsTimings(client);
   S().client = client;
+  S().handshakeAgent = handshakeAgent;
 
   outbound.bindClient(creds);
 
@@ -722,6 +733,9 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   }
   const closingClient = S().client;
   if (closingClient) {
+    stopSdkReconnect(closingClient);
+    S().handshakeAgent?.close();
+    S().handshakeAgent = null;
     try {
       log.info('[feishu/wsClient] closing WS client');
       if (opts.requireClosed) {
