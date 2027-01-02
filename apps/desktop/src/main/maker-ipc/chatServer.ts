@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
 import { createSingleFlightMap } from './botGroupRemoteResourceCore.js';
 import type { RoomAuthority } from './chatRoomOperationsCore.js';
 import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
@@ -30,7 +31,9 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { onQuit } from '../lifecycle.js';
 import { signalBotProfilesChanged, subscribeBotProfilesChanged } from './botProfilesChangedSignal.js';
 import { t } from '../i18n.desktop.js';
-import { readFile as readMedia } from '../cindy-media/blobStore.desktop.js';
+import { parseBlobUrl, readFile as readMedia, resolveSafe as resolveMediaSafe } from '../cindy-media/blobStore.desktop.js';
+import { prepareChatReplyFiles } from './chatServerReplyFiles.js';
+import { prepareChatReplyImages } from './chatServerReplyImages.js';
 import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { createGroupListReads } from './chatGroupListReads.js';
@@ -1778,7 +1781,7 @@ function createChatServer(
       ws.send(JSON.stringify({ type: 'auth', token: getAccessToken() }));
     }));
     let frames = Promise.resolve();
-    let listRetry: ReturnType<typeof setTimeout> | undefined;
+    let listRetry: (() => void) | undefined;
     let readyAt: number | undefined;
     let listSynced = false;
     interface RoomReset { timer?: ReturnType<typeof setTimeout> }
@@ -1819,7 +1822,8 @@ function createChatServer(
       });
     }
     const syncReadyList = () => {
-      clearTimeout(listRetry);
+      listRetry?.();
+      listRetry = undefined;
       if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
       void syncPersonalList(true, backgroundApi).then(async () => {
         if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
@@ -1837,8 +1841,7 @@ function createChatServer(
         if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
         if (workError(error).status !== 429 && !(error instanceof WorkRequestDeferred)) { ws.close(); return; }
         backgroundGate.observe(error);
-        listRetry = setTimeout(syncReadyList, Math.max(1, backgroundGate.until - Date.now()));
-        listRetry.unref?.();
+        listRetry = scheduleUnrefDeadline(syncReadyList, backgroundGate.until);
       });
     };
     ws.on('message', raw => roomOperation.exit(() => { frames = frames.then(async () => {
@@ -1968,6 +1971,7 @@ function createChatServer(
           else {
             const readChanges = new Map<string, unknown[]>();
             const roomUpdates = new Map<string, { dissolved: boolean; archived?: boolean }>();
+            const ownDepartures = new Map<string, boolean>();
             for (const change of event.changes ?? []) {
               if (change.type === 'work.available' && Array.isArray(change.data?.work)) {
                 const targets: string[] = [];
@@ -2009,6 +2013,9 @@ function createChatServer(
                     if (changeState !== 'left') kickedAt.set(change.entityId, next);
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
+                } else if (typeof change.entityId === 'string' && changeActorId === undefined && event.scope === `actor:${selfId}`) {
+                  if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) ownDepartures.set(change.entityId, true);
+                  else if (changeState === 'joined') ownDepartures.set(change.entityId, false);
                 }
                 membershipChanged(change.entityId);
               }
@@ -2017,6 +2024,10 @@ function createChatServer(
                 const reads = readChanges.get(change.entityId) ?? [];
                 reads.push(change.data); readChanges.set(change.entityId, reads);
               }
+            }
+            for (const [roomId, departed] of ownDepartures) if (!departed) noteRoomTouched(roomId);
+            if ([...ownDepartures].some(([roomId, departed]) => departed && personalList.hidden(roomId))) {
+              void (reconcileInFlight ?? Promise.resolve()).then(() => reconcileRoomsOnSync());
             }
             for (const [roomId, state] of roomUpdates) {
               if (state.dissolved) void cleanupDetachedRoom(roomId, 'dissolved');
@@ -2097,7 +2108,8 @@ function createChatServer(
     ws.on('close', (code?: number) => roomOperation.exit(() => {
       liveness?.dispose();
       if (socketLiveness === liveness) socketLiveness = undefined;
-      clearTimeout(listRetry);
+      listRetry?.();
+      listRetry = undefined;
       for (const reset of resetRetries.values()) clearTimeout(reset.timer);
       resetRetries.clear();
       if (!current() || socket !== ws) return;
@@ -4289,6 +4301,17 @@ function createChatServer(
     },
     assistantSessions: () => executionPorts.assistantSessionStore().read(),
     taskCards: () => executionPorts.taskCardStore().read(),
+    uploadMedia: (...args) => media.upload(...args),
+    attachments: {
+      blobStore: {
+        parseBlobUrl: url => parseBlobUrl(url),
+        readFile: url => readMedia(url),
+        resolveSafe: url => resolveMediaSafe(url),
+      },
+      prepareReplyFiles: (...args) => prepareChatReplyFiles(...args),
+      prepareReplyImages: (...args) => prepareChatReplyImages(...args),
+      translate: key => t(key),
+    },
   });
   type SendAttempt = ReturnType<BotGroupChatService['sendMessage']>;
   const pendingSends = new Map<string, { card: string | undefined; result: SendAttempt }>();

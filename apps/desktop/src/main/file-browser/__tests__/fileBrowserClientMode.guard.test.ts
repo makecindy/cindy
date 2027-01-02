@@ -5,6 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import {
+  clearManualTeammateWriteActivityForTests,
+  hasManualTeammateWriteOverlap,
+} from '../../maker-ipc/memoryTidyWriteActivityCore.js';
 import type { fetchRemoteFileToCache } from '../remote-file-cache.js';
 import ts from 'typescript';
 import type { IpcMainInvokeEvent } from 'electron';
@@ -621,6 +625,49 @@ describe('device file outside the workdir', () => {
       spies.fetchRemoteFileToCache.mockResolvedValue('/cache/device-copy');
       versionCopies.files.clear();
       await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('file browser manual tidy write tracking', () => {
+  it('records write, create, rename, and delete under buddy workspace without matching sibling workspaces', async () => {
+    clearManualTeammateWriteActivityForTests();
+    const base = await mkdtemp(path.join(os.tmpdir(), 'fb-tidy-track-'));
+    const wsA = path.join(base, 'bot-a', 'workspace');
+    const wsB = path.join(base, 'bot-b', 'workspace');
+    const memA = path.join(wsA, '.cindy', 'memory');
+    await mkdir(memA, { recursive: true });
+    await mkdir(path.join(wsB, '.cindy', 'memory'), { recursive: true });
+    await fsWriteFile(path.join(memA, 'note.md'), 'initial\n', 'utf8');
+    registerFileBrowserTreeIpc({ hostClientMode: false });
+
+    try {
+      const t0 = Date.now();
+      await expect(
+        invoke(FILE_BROWSER_INVOKE.WRITE_FILE, { workdir: wsA, relPath: '.cindy/memory/note.md', content: 'edited\n' }),
+      ).resolves.toMatchObject({ ok: true });
+      const t1 = Date.now();
+      expect(hasManualTeammateWriteOverlap('bot-a', wsA, t0, t1)).toBe(true);
+      expect(hasManualTeammateWriteOverlap('bot-b', wsB, t0, t1)).toBe(false);
+      expect(hasManualTeammateWriteOverlap('bot-a', wsA, t1 + 10, t1 + 100)).toBe(false);
+
+      clearManualTeammateWriteActivityForTests();
+      const t2 = Date.now();
+      await expect(
+        invoke(FILE_BROWSER_INVOKE.CREATE_FILE, { workdir: wsA, relPath: '.cindy/memory/added.md' }),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        invoke(FILE_BROWSER_INVOKE.RENAME_ENTRY, { workdir: wsA, fromRel: '.cindy/memory/added.md', toRel: '.cindy/memory/renamed.md' }),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        invoke(FILE_BROWSER_INVOKE.DELETE_ENTRY, { workdir: wsA, relPath: '.cindy/memory/renamed.md' }),
+      ).resolves.toEqual({ ok: true });
+      const t3 = Date.now();
+      expect(hasManualTeammateWriteOverlap('bot-a', wsA, t2, t3)).toBe(true);
+      expect(hasManualTeammateWriteOverlap('bot-b', wsB, t2, t3)).toBe(false);
+    } finally {
+      clearManualTeammateWriteActivityForTests();
+      await rm(base, { recursive: true, force: true });
     }
   });
 });

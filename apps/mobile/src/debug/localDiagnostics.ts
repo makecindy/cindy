@@ -6,6 +6,7 @@ import { getEffectiveAppState, subscribeAppForegroundState } from "../platform/a
 import { mobileDebugLog, setMobileDebugSink } from "./mobileDebugLog";
 import { startHoldToTalkDiagnostics } from "./holdToTalkDiagnostics";
 import { serializeMobileDebugRecord } from "./mobileDebugRecord";
+import { startLocalStallWork } from "./stallWork";
 import {
   appendMobileDebugFile,
   clearMobileDebugFiles,
@@ -457,6 +458,7 @@ export function startLocalDiagnostics(): () => void {
   let lastRenderAt = -Infinity;
   let lastLoopSample = lastTick;
   let loopTimer: ReturnType<typeof setInterval> | undefined;
+  let localStallWork: ReturnType<typeof startLocalStallWork> | undefined;
   let stopHoldDiagnostics: (() => void) | undefined;
   let uiProbe: ReturnType<typeof createUiThreadProbe> | null = null;
   void hydrateDiagnostics().then(() => {
@@ -517,6 +519,8 @@ export function startLocalDiagnostics(): () => void {
   const stopLoopSampler = () => {
     if (loopTimer !== undefined) clearInterval(loopTimer);
     loopTimer = undefined;
+    localStallWork?.stop();
+    localStallWork = undefined;
   };
   const syncLoopSampler = () => {
     if (state !== "active" || timer === undefined) {
@@ -524,14 +528,18 @@ export function startLocalDiagnostics(): () => void {
       return;
     }
     lastLoopSample = performance.now();
+    localStallWork?.stop();
+    localStallWork = startLocalStallWork(() => performance.now());
     if (loopTimer !== undefined) return;
     loopTimer = setInterval(() => {
       const sampledAt = performance.now();
       const lagMs = Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS);
       recordLoopLag(lagMs);
       const work = takeLoopWork(readGcTotals(), getMobileMarkdownRenderMetrics().renderItemRebuildCount);
-      if (lagMs >= LOOP_STALL_MS) {
-        mobileDebugLog("warn", "performance", "loop stall", { lagMs: Math.round(lagMs), ...work });
+      const stalled = lagMs >= LOOP_STALL_MS;
+      const phase = localStallWork?.takePhase(stalled);
+      if (stalled) {
+        mobileDebugLog("warn", "performance", "loop stall", { lagMs: Math.round(lagMs), ...work, ...phase });
       }
       lastLoopSample = sampledAt;
     }, LOOP_LAG_SAMPLE_MS);

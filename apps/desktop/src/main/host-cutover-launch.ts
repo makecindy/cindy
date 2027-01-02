@@ -1,4 +1,5 @@
 import { desktopTaskWriter, pluginTaskRetirementSql } from './maker-ipc/pluginTaskWriterCore.js';
+import { publishPinnedSiblingSync } from './utils/pinnedDirectory.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 import {
   cutoverProofV2,
@@ -10,7 +11,7 @@ import { type Surrender, transportCloseSql, withSharedRetirement } from './share
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { recoveryFailure, unavailableHost } from './profileHandoverRecovery.js';
 import { restartStableIdentity, restartStableScope } from './restartStableIdentityCore.js';
@@ -28,6 +29,7 @@ export interface CutoverEndpoint {
   version?: string;
   commit?: string;
   region?: string;
+  loginSession?: string;
 }
 
 export interface AuthenticatedHostAttachment {
@@ -305,11 +307,7 @@ function publishWindowsReceipt(rawProfile: string, boot: string, owner: string, 
     if (identity !== retirementFileIdentity(stage, 1n, true))
       throw recoveryFailure('DIRECTORY');
     if (retiringPluginWriter) assertCurrent();
-    if (process.platform === 'win32') {
-      execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; [IO.File]::Move($env:CINDY_STAGE,$env:CINDY_RECEIPT)"],
-        { windowsHide: true, timeout: 3000, stdio: 'ignore', env: { ...process.env, CINDY_STAGE: stage, CINDY_RECEIPT: file } });
-    } else linkSync(stage, file);
+    publishPinnedSiblingSync(stage, file, retirementFile(stage, 1n, true).ino);
   } finally {
     const entry = lstatSync(stage, { bigint: true, throwIfNoEntry: false });
     if (entry && scope === cutoverScope(profile) && retirementFileIdentity(stage, entry.nlink, true) === identity)

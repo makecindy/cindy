@@ -223,6 +223,26 @@ it('shortens the notification body before dropping sender.avatar when sealing hi
   expect(accepted.sender?.avatar).toEqual({ kind: 'jpeg', value: 'A'.repeat(900) });
   expect(accepted.body.length).toBeGreaterThan(0);
   expect(accepted.body.length).toBeLessThan(240);
+
+  const avatarKey = 'f'.repeat(32);
+  await sendMobileAgentNetNotification(identity, recipient, {
+    category: 'session-done', title: 'Cindy', body: '完'.repeat(240), deepLink: '/sessions/s1?deviceId=host',
+    collapseId: 'd'.repeat(32),
+    sender: { id: 's'.repeat(64), avatarKey, avatar: { kind: 'jpeg', value: 'B'.repeat(1800) } },
+  }, new AbortController().signal, guard);
+  expect(JSON.parse(sealedTexts.at(-1)!)[8]).toMatchObject({ body: '完'.repeat(240) });
+  expect(JSON.parse(sealedTexts.at(-1)!)[8].sender).toEqual({ id: 's'.repeat(64), avatarKey });
+
+  const avatar = { kind: 'jpeg' as const, value: 'C'.repeat(860) };
+  await sendMobileAgentNetNotification(identity, recipient, {
+    category: 'session-done', title: 'Cindy', body: '🍎'.repeat(120), deepLink: '/sessions/' + 'x'.repeat(404),
+    collapseId: 'e'.repeat(32), sender: { id: 's'.repeat(64), avatarKey, avatar },
+  }, new AbortController().signal, guard);
+  const compact = sealedTexts.at(-1)!;
+  expect(JSON.parse(compact)[8].sender).toEqual({ id: 's'.repeat(64), avatar });
+  expect(JSON.parse(compact)[8].body).toMatch(/^(?:🍎){1,79}$/u);
+  expect(Buffer.byteLength(compact) + 64).toBeGreaterThan(1_889 - 4);
+  expect(Buffer.byteLength(compact) + 64).toBeLessThanOrEqual(1_889);
 });
 
 it('keeps rejecting registration with the cached 401 auth failure instead of resolving as success until the certificate changes', async () => {

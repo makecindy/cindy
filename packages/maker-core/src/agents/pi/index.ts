@@ -28,7 +28,7 @@ import {
   diffMcpFingerprints,
 } from '../../mcp-hot-mount.js';
 
-type PiErrorLayer = { name: string; code?: string };
+type PiErrorLayer = { name: string; code?: string; errno?: number };
 
 function controlledPiErrorField(value: unknown, fallback: string): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 64 || !/^[A-Za-z0-9_.:-]+$/.test(value)) return fallback;
@@ -40,10 +40,11 @@ function summarizePiError(error: unknown): Record<string, unknown> {
   const aggregateErrors: PiErrorLayer[] = [];
   const seen = new Set<unknown>();
   const readLayer = (value: unknown): PiErrorLayer => {
-    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown } : undefined;
+    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown; errno?: unknown } : undefined;
     return {
       name: controlledPiErrorField(record?.name, value instanceof Error ? 'Error' : 'UnknownError'),
       ...(record?.code !== undefined ? { code: controlledPiErrorField(record.code, 'UNKNOWN') } : {}),
+      ...(typeof record?.errno === 'number' && Number.isSafeInteger(record.errno) ? { errno: record.errno } : {}),
     };
   };
   const visit = (value: unknown, target: PiErrorLayer[]): void => {
@@ -64,6 +65,7 @@ function summarizePiError(error: unknown): Record<string, unknown> {
   return {
     errorName: first.name,
     ...(first.code ? { errorCode: first.code } : {}),
+    ...(first.errno !== undefined ? { errno: first.errno } : {}),
     ...(layers.length > 1 ? { causeChain: layers.slice(1) } : {}),
     ...(aggregateErrors.length ? { aggregateErrors } : {}),
   };
@@ -269,6 +271,7 @@ import { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from '../shar
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   DEVICE_HOSTED_PI_ENV,
+  deviceHostedEnvironmentNote,
   deviceHostedGhostRoster,
   deviceHostedGuestSessionRoot,
   deviceHostedPiEnvValue,
@@ -359,6 +362,8 @@ function isExplicitPiGatewayProviderId(providerId: string | null | undefined): b
 const PI_API_KEY_ENV = 'CINDY_PI_API_KEY';
 const PI_SESSION_ID_ENV = 'CINDY_PI_SESSION_ID';
 const PI_SESSION_TOKEN_ENV = 'CINDY_PI_SESSION_TOKEN';
+const PI_MODEL_REQUEST_RETENTION_SECRET_ENV = 'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET';
+const PI_MODEL_REQUEST_RETENTION_SECRET_HEX_RE = /^[0-9a-f]{64}$/;
 const PI_MCP_BRIDGE_ENV = 'CINDY_PI_MCP_BRIDGE';
 const PI_SECRET_ENV_NAMES_ENV = 'CINDY_PI_SECRET_ENV_NAMES';
 const PI_MANAGED_RG_PATH_ENV = 'CINDY_PI_MANAGED_RG_PATH';
@@ -420,7 +425,10 @@ async function resolvePiControl(title: string, raw: unknown, context: PiInternal
     }
     if (expired()) throw new Error('Internal request expired');
     return JSON.stringify(result);
-  } catch {
+  } catch (error) {
+    if (!hook && !expired() && error instanceof Error && 'action' in error && error.action === 'block') {
+      return JSON.stringify({ blocked: true, error: 'Model request blocked by task plugin' });
+    }
     return JSON.stringify({ error: hook ? 'Tool hook failed' : 'Model request control failed' });
   }
 }
@@ -1752,6 +1760,7 @@ export class PiAgent extends BaseAgent {
   private readonly inFlightStartups = new Set<Promise<AgentSessionHandle>>();
   private readonly subagentRunners = new Map<string, PiSubagentRunnerProcess>();
   private readonly subagentRunnerExitErrors = new Map<string, string>();
+  private readonly subagentRunnerFailureWrites = new Set<Promise<void>>();
   private readonly inheritedNativeContextWindows = new Map<string, number>();
   private disposeStarted = false;
 
@@ -1777,12 +1786,13 @@ export class PiAgent extends BaseAgent {
       if (this.subagentRunners.get(request.runId) === runner) {
         this.subagentRunners.delete(request.runId);
       }
-      void recordPiSubagentRunnerFailure(request.runDir, message).catch((error) => {
+      const write = recordPiSubagentRunnerFailure(request.runDir, message).catch((error) => {
         this.deps.logger.warn('pi Subagent runner failure status could not be persisted', {
           runId: request.runId,
           message: error instanceof Error ? error.message : String(error),
         });
-      });
+      }).finally(() => { this.subagentRunnerFailureWrites.delete(write); });
+      this.subagentRunnerFailureWrites.add(write);
     };
     runner.once('error', (error) => {
       recordFailure(`Durable runner failed: ${error.message}`);
@@ -1905,6 +1915,7 @@ export class PiAgent extends BaseAgent {
     const runnerResults = await Promise.allSettled(
       runnerSnapshot.map(([runId, runner]) => this.requestSubagentRunnerExit(runner, runId)),
     );
+    await Promise.all(this.subagentRunnerFailureWrites);
     const startupSnapshot = Array.from(this.inFlightStartups);
     await Promise.allSettled(startupSnapshot);
 
@@ -3351,6 +3362,7 @@ export class PiAgent extends BaseAgent {
     };
     let activeToolsDisabled = false;
     let activeModelRequestControl: ModelRequestControl | undefined;
+    let latestModelControlSeq = 0;
     let textOnlyPolicyReady = false;
     let providerRequestSequence = 0;
     let providerRequestObservedAt: number | undefined;
@@ -3769,6 +3781,7 @@ export class PiAgent extends BaseAgent {
       ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
       ['user', reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt?.trim()],
       ['directories', PI_PROTECTED_RUNTIME_PROMPT],
+      ['directories', hosted?.projectContext ? deviceHostedEnvironmentNote(hosted, opts.workingDir) : undefined],
       ['directories', directorySnapshot.declaration
         ? 'Initial file access. Later permission and directory updates supersede this section.\n' + directorySnapshot.declaration
         : undefined],
@@ -4140,9 +4153,9 @@ export class PiAgent extends BaseAgent {
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext> | null;
     const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
-    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
-      if (newUserInput) autoReviewAgentText.beginUserInput();
+    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput?: boolean): void => {
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority), newUserInput === true);
+      if (newUserInput ?? true) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
       currentAutoReviewAuthority = source.authority && { ...source.authority };
@@ -4211,7 +4224,7 @@ export class PiAgent extends BaseAgent {
     };
     const autoReviewUnavailableNotice = createAutoReviewUnavailableNotice(emitAutoReviewRuntimeNotice);
     const autoReviewConfirmUndeliveredNotice = createAutoReviewConfirmUndeliveredNotice(emitAutoReviewRuntimeNotice);
-    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false): Promise<AutoReviewDecision> => {
+    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false, confirmEachCall = false): Promise<AutoReviewDecision> => {
       if (directoryPermissionsPendingPersistence()) {
         return Promise.resolve({
           verdict: 'block',
@@ -4230,6 +4243,7 @@ export class PiAgent extends BaseAgent {
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
         ...(subagentCall ? { subagentCall: true as const } : {}),
+        ...(confirmEachCall ? { confirmEachCall: true as const } : {}),
         ...((agentContext) => agentContext ? { agentContext } : {})(autoReviewAgentText.snapshot(undefined, !subagentCall)),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
@@ -4250,7 +4264,7 @@ export class PiAgent extends BaseAgent {
           autoReviewDecisionCache.set(cacheKey, pending);
         }
         return pending;
-      }, (decision) => {
+      }, (decision, prepared) => {
         if (!pending || !cacheKey) return decision;
         if (request.userIntent !== currentAutoReviewIntent || request.authorizationContext !== (currentAutoReviewAuthority ?? undefined)
             || autoReviewDecisionCache.get(cacheKey) !== pending) {
@@ -4259,8 +4273,7 @@ export class PiAgent extends BaseAgent {
         if (directoryGeneration !== autoReviewDirectoryGeneration || directoryPermissionsPendingPersistence()) {
           return { verdict: 'block', reason: 'Directory permissions changed; retry with the current scope.' };
         }
-        autoReviewActionContext.record(action, decision);
-        return decision;
+        return autoReviewActionContext.settle(prepared, decision, hostAutoApprove);
       });
     };
     let closed = false;
@@ -4601,17 +4614,33 @@ export class PiAgent extends BaseAgent {
       controlModelRequest: async input => {
         const control = activeModelRequestControl;
         if (!control || internalExpired(subagent)) throw new Error('Model request control is unavailable');
+        const controlSeq = !subagent ? ++latestModelControlSeq : 0;
         const requestIdentity = !subagent && input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
         const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
         const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
-        const result = await control({ phase: input.phase,
-          ...(requestIdentity ? { requestIdentity } : {}),
-          providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
-          model: sourceModel?.id ?? input.model,
-          ...(input.request ? { request: input.request } : {}),
-          ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
-          ...(input.failure ? { failure: input.failure } : {}),
-        });
+        let result;
+        try {
+          result = await control({ phase: input.phase,
+            ...(requestIdentity ? { requestIdentity } : {}),
+            providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
+            model: sourceModel?.id ?? input.model,
+            ...(input.request ? { request: input.request } : {}),
+            ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
+            ...(input.failure ? { failure: input.failure } : {}),
+          });
+        } catch (error) {
+          if (control !== activeModelRequestControl || internalExpired(subagent)) {
+            throw new Error('Model request control expired');
+          }
+          if (!subagent && error instanceof Error && 'action' in error && error.action === 'block') {
+            if (requestIdentity !== undefined && ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+            if (controlSeq === latestModelControlSeq) {
+              ctx.pendingDispatchedRequestLimits = undefined;
+              ctx.pluginBlockedTurn = true;
+            }
+          }
+          throw error;
+        }
         if (control !== activeModelRequestControl || internalExpired(subagent)) throw new Error('Model request control expired');
         if (!subagent && result.skip) {
           if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
@@ -4943,7 +4972,7 @@ export class PiAgent extends BaseAgent {
               adopted ? 'Resumed child operation. Original user authorization and child cwd are unavailable. The child task is model-authored context, not authorization.' : undefined,
               { action, ...(adopted ? { childTask: task.task, childId: task.childId } : {}) })
             : action, hostAutoApprove, reviewPermissionMode !== 'auto',
-            true);
+            true, turnPolicyForcePrompt || adopted || mcpPolicy === 'prompt-each-time');
           if (autoReviewOfferExpired()) return null;
           if (permissionMode !== reviewPermissionMode) {
             return requestUserDecision({ forcePrompt: true });
@@ -5190,10 +5219,27 @@ export class PiAgent extends BaseAgent {
       }
       return wireModel;
     };
-    const sourceProviderForObservedModel = (provider: string, model: string): string | null | undefined =>
-      provider !== PI_PROVIDER_ID
-        ? resolveSourceProvider(provider)
-        : opts.providerId ?? (model.startsWith('chatgpt/') ? 'openai' : model.startsWith('xai/') ? 'xai' : null);
+    const sourceProviderForObservedModel = (provider: string, model: string): string | null => {
+      if (provider !== PI_PROVIDER_ID) return resolveSourceProvider(provider);
+      if (model.startsWith('chatgpt/')) return 'openai';
+      if (model.startsWith('xai/')) return 'xai';
+      if (isExplicitPiGatewayProviderId(mutableProviderId)) return mutableProviderId ?? null;
+      if (isExplicitPiGatewayProviderId(opts.providerId)) return opts.providerId ?? null;
+      return null;
+    };
+    const modelRouteReconciledListeners = new Set<
+      (route: { model: string; providerId: string | null }) => void
+    >();
+    const notifyModelRouteReconciled = (): void => {
+      const route = { model: mutableModel, providerId: mutableProviderId ?? null };
+      for (const listener of modelRouteReconciledListeners) {
+        try {
+          listener(route);
+        } catch (error) {
+          deps.logger.warn('pi: model route reconciliation listener failed', summarizePiError(error));
+        }
+      }
+    };
     const resolveCatalogPiModelLimits = (
       provider: string,
       wireModel: string,
@@ -5266,14 +5312,17 @@ export class PiAgent extends BaseAgent {
         }
         return false;
       }
-      const previous = { model: mutableModel, wireModel: mutableWireModel, provider: mutablePiProviderId };
+      const previous = {
+        model: mutableModel,
+        wireModel: mutableWireModel,
+        provider: mutablePiProviderId,
+        providerId: mutableProviderId ?? null,
+      };
       const model = catalogModelForObservedWire(observed.provider, observed.wireModel);
       mutableModel = model;
       mutableWireModel = observed.wireModel;
       mutablePiProviderId = observed.provider;
-      if (observed.provider !== previous.provider) {
-        mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
-      }
+      mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
       activeEffortSnapshot = resolveAppliedEffortSnapshot(observed.provider, model);
       setPiTranslateModel(ctx, observed.wireModel);
       const catalogLimits = resolveCatalogPiModelLimits(observed.provider, observed.wireModel);
@@ -5302,10 +5351,41 @@ export class PiAgent extends BaseAgent {
             }
           });
       }
+      notifyModelRouteReconciled();
       deps.logger.warn('pi: reconciled model shadow state with the live runtime model', {
-        previous, model, wireModel: observed.wireModel, provider: observed.provider,
+        previous, model, wireModel: observed.wireModel, provider: observed.provider, providerId: mutableProviderId ?? null,
       });
       return true;
+    };
+    const ensureActivePiRouteAfterBranch = async (): Promise<void> => {
+      const observed = await readObservedLiveModel();
+      if (!observed || (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel)) {
+        return;
+      }
+      const reapplied = await proc.request({
+        type: 'set_model',
+        provider: mutablePiProviderId,
+        modelId: mutableWireModel,
+      });
+      if (!reapplied.success) {
+        throw new Error(
+          `pi failed to reapply the active model after branch navigation: ${reapplied.error ?? 'unknown'}`,
+        );
+      }
+      const level = thinkingExplicitlyOff
+        ? 'off'
+        : mutableEffort && activeEffortSnapshot?.includes(mutableEffort)
+          ? effortToPiThinkingLevel(mutableEffort)
+          : undefined;
+      if (level) {
+        const resp = await proc.request({ type: 'set_thinking_level', level });
+        if (!resp.success) {
+          deps.logger.warn('pi set_thinking_level after branch navigation rejected', {
+            level,
+            error: resp.error,
+          });
+        }
+      }
     };
     const readObservedLiveModel = async (): Promise<ObservedPiModel | undefined> => {
       try {
@@ -5669,6 +5749,7 @@ export class PiAgent extends BaseAgent {
         PI_API_KEY_ENV,
         PI_SESSION_ID_ENV,
         PI_SESSION_TOKEN_ENV,
+        PI_MODEL_REQUEST_RETENTION_SECRET_ENV,
         ...(piPackageManagementToken ? [PI_PACKAGE_MANAGEMENT_ENV] : []),
         PI_BASH_PACKAGE_HOME_ENV,
         ...Object.keys(authEnv),
@@ -5737,6 +5818,7 @@ export class PiAgent extends BaseAgent {
           || normalizedKey === PI_TASK_SYSTEM_PROMPT_FILE_ENV.toLowerCase()
           || normalizedKey === PI_LEGACY_SUBAGENT_NODE_ENV.toLowerCase()
           || normalizedKey === PI_ELECTRON_RUN_AS_NODE_ENV.toLowerCase()
+          || normalizedKey === PI_MODEL_REQUEST_RETENTION_SECRET_ENV.toLowerCase()
         ) {
           delete spawnEnv[key];
         }
@@ -5770,6 +5852,12 @@ export class PiAgent extends BaseAgent {
         applyMacOsPkillGuardEnv(spawnEnv, { mode: 'path-only' });
       }
       durableSpawnEnv = spawnEnv;
+      const derivedRetentionSecret = !remote && !hosted && opts.sessionId
+        ? this.deps.derivePiModelRequestRetentionSecret?.(opts.sessionId)
+        : undefined;
+      const transportEnv = derivedRetentionSecret && PI_MODEL_REQUEST_RETENTION_SECRET_HEX_RE.test(derivedRetentionSecret)
+        ? { ...spawnEnv, [PI_MODEL_REQUEST_RETENTION_SECRET_ENV]: derivedRetentionSecret }
+        : spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
       startupNativeAuth?.assertCurrent();
@@ -5779,7 +5867,7 @@ export class PiAgent extends BaseAgent {
         {
           args,
           cwd: opts.workingDir,
-          env: spawnEnv,
+          env: transportEnv,
           sessionId: opts.sessionId,
           hostProxyForwards: initialHostProxyForward ? [initialHostProxyForward] : [],
         },
@@ -5886,6 +5974,11 @@ export class PiAgent extends BaseAgent {
                 nativeRecovery.publish('pi', event.type, {});
                 break;
               case 'compaction_end':
+                nativeRecovery.publish('pi', event.type, {
+                  aborted: event.aborted === true,
+                  success: !isFailedOrAbortedPiCompaction(event),
+                });
+                break;
               case 'agent_settled':
                 nativeRecovery.publish('pi', event.type, { aborted: event.aborted === true });
                 break;
@@ -6237,6 +6330,7 @@ export class PiAgent extends BaseAgent {
           runtimeCapabilityGeneration++;
           publishRuntimeCapabilities(undefined);
           runtimeCapabilityListeners.clear();
+          modelRouteReconciledListeners.clear();
           if (!closed) {
             if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
@@ -6857,8 +6951,8 @@ export class PiAgent extends BaseAgent {
           : undefined;
         if (
           restored.success &&
-          restoredModel &&
-          (restoredModel.provider !== initialProvider || restoredModel.id !== initialWireModel)
+          restoredModel !== undefined &&
+          (restoredModel === null || restoredModel.provider !== initialProvider || restoredModel.id !== initialWireModel)
         ) {
           const reapplied = await proc.request({
             type: 'set_model',
@@ -7720,6 +7814,7 @@ export class PiAgent extends BaseAgent {
         }
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
+      let reconciledBeforeSetModel = false;
       if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
         const observed = await readObservedLiveModel();
         if (!observed || (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel)) {
@@ -7735,7 +7830,7 @@ export class PiAgent extends BaseAgent {
           }
           return;
         }
-        reconcileObservedPiModel(observed);
+        reconciledBeforeSetModel = reconcileObservedPiModel(observed);
       }
       const previousSnapshot = {
         model: mutableWireModel,
@@ -7834,6 +7929,9 @@ export class PiAgent extends BaseAgent {
       mutablePiProviderId = provider;
       activeEffortSnapshot = nextEffortSnapshot;
       mutableProviderId = effectiveProviderId;
+      if (reconciledBeforeSetModel) {
+        notifyModelRouteReconciled();
+      }
       const explicitThinking = requiresThinking ? true : setOpts?.thinkingEnabled;
       const keepThinkingOff = explicitThinking === false
         || (explicitThinking === undefined && thinkingExplicitlyOff);
@@ -7969,7 +8067,7 @@ export class PiAgent extends BaseAgent {
       && piToolMarkupProjection(ctx).hasDeliveredReply(ctx.finalAssistantText);
     const handle: AgentSessionHandle = {
       reviewAutoPermissionAction: async (action) => {
-        const decision = await reviewAutoAction(action);
+        const decision = await reviewAutoAction(action, false, false, false, true);
         if (decision.unavailable) autoReviewUnavailableNotice.notify(decision);
         return decision;
       },
@@ -7979,6 +8077,15 @@ export class PiAgent extends BaseAgent {
       agentKind,
       get model() {
         return mutableModel;
+      },
+      getProviderId() {
+        return mutableProviderId ?? null;
+      },
+      onModelRouteReconciled(listener: (route: { model: string; providerId: string | null }) => void) {
+        modelRouteReconciledListeners.add(listener);
+        return () => {
+          modelRouteReconciledListeners.delete(listener);
+        };
       },
       retryFailedRuntimeCapabilityCapture: () => {
         const manifest = runtimeCapabilityManifest;
@@ -8320,7 +8427,10 @@ export class PiAgent extends BaseAgent {
                 return;
               }
               rejectIfCancelled(sendOpts, 'send');
-              const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
+              const payload = encodeURIComponent(JSON.stringify({
+                entryId: sendOpts.retryTranscriptUserEntryId,
+                preserveModel: false,
+              }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
               if (switched.success) {
                 invalidateDirectoryContext();
@@ -8330,6 +8440,7 @@ export class PiAgent extends BaseAgent {
               if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
               }
+              await ensureActivePiRouteAfterBranch();
               rejectIfCancelled(sendOpts, 'send');
               if (branch.requestTooLarge) {
                 try {
@@ -8854,6 +8965,7 @@ export class PiAgent extends BaseAgent {
         runtimeCapabilityGeneration++;
         publishRuntimeCapabilities(undefined);
         runtimeCapabilityListeners.clear();
+        modelRouteReconciledListeners.clear();
         clearActiveTurnPermissionPolicy('session_closed', { dismissPending: true, surfaceLost: true });
         if (accountBoundary) accountBoundaryTeardown = true;
         await piSubagentResumeTail;
@@ -9175,12 +9287,16 @@ export class PiAgent extends BaseAgent {
             ...(label ? { label } : {}),
           }),
         );
-        const switched = await runExclusivePiRpc(() => {
+        const switched = await runExclusivePiRpc(async () => {
           beforeDispatch?.();
-          return proc.request(
+          const result = await proc.request(
             { type: 'prompt', message: `/cindy-branch-switch ${payload}` },
             { timeoutMs: PI_BRANCH_NAVIGATION_TIMEOUT_MS },
           );
+          if (result.success) {
+            await ensureActivePiRouteAfterBranch();
+          }
+          return result;
         });
         if (!switched.success) {
           throw new Error(`pi branch navigation failed: ${switched.error ?? 'unknown'}`);
@@ -9528,7 +9644,7 @@ export class PiAgent extends BaseAgent {
       workspaceRoots: string[];
       readRoots: string[];
       writableRoots: string[];
-      reviewAutoAction: (action: ReviewableAction, hostAutoApprove?: boolean, hostShortcutOnly?: boolean) => Promise<AutoReviewDecision>;
+      reviewAutoAction: (action: ReviewableAction, hostAutoApprove?: boolean, hostShortcutOnly?: boolean, subagentCall?: boolean, confirmEachCall?: boolean) => Promise<AutoReviewDecision>;
       recordUserClarification: (question: string, answer: string) => void;
       notifyAutoReviewUnavailable: (decision: AutoReviewDecision) => void;
       notifyAutoReviewConfirmUndelivered: () => void;
@@ -10127,7 +10243,8 @@ export class PiAgent extends BaseAgent {
           }
           const decision = await reviewAutoAction(turnPolicyForcePrompt
             ? toolAutoReviewAction(toolName, input, undefined, action)
-            : action, hostAutoApprove, permissionMode !== 'auto');
+            : action, hostAutoApprove, permissionMode !== 'auto', false,
+            turnPolicyForcePrompt || mcpPolicy === 'prompt-each-time');
           const modeAfterReview = getPermissionCtx().permissionMode;
           if (modeAfterReview === 'bypassPermissions') {
             sendPermissionResolution('allow');

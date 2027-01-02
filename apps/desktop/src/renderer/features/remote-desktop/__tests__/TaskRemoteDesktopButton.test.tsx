@@ -96,6 +96,21 @@ function unavailable() {
   return button;
 }
 
+it.each(['win32', 'darwin'])('only prepares a reachable Windows viewer on intent from %s', async (platform) => {
+  const prepare = vi.fn(async () => {});
+  Object.assign(window.electronAPI, { platform, prepareRemoteDesktop: prepare });
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  const button = screen.getByRole('button', { name: 'Checking remote desktop…' });
+  fireEvent.mouseEnter(button);
+  expect(prepare).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(prepare).not.toHaveBeenCalled();
+  fireEvent.mouseEnter(button);
+  expect(prepare).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0);
+  expect(open).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledOnce();
+});
+
 it('checks the computer, then opens its remote desktop', async () => {
   render(<TaskRemoteDesktopButton deviceId="remote" />);
   const action = screen.getByRole('button', { name: 'Checking remote desktop…' });

@@ -25,6 +25,7 @@ export type CaptureWindowMode = 'direct' | 'files';
 
 export interface AuthenticatedCaptureReporter extends CaptureReporter {
   readonly windowMode: CaptureWindowMode;
+  readonly windowKey?: string;
   readonly retiring?: boolean;
   readonly connectionGeneration?: number;
   readonly wasStreamDisconnectOnly?: () => boolean;
@@ -55,6 +56,7 @@ interface ActiveReporterSlot {
   readonly key: string;
   readonly transport: CaptureTransport;
   readonly windowMode: CaptureWindowMode;
+  readonly windowKey: string;
   readonly documentId: string;
   readonly documentSignal: AbortSignal;
   readonly owner: string;
@@ -78,6 +80,7 @@ interface ActiveReporterSlot {
 
 interface DetachedReporterRecord {
   readonly key: string;
+  readonly windowKey: string;
   readonly owner: string;
   readonly ownerGeneration: number;
   readonly generation: number;
@@ -157,8 +160,21 @@ function finalReceiptSignature(frame: (CaptureSample & { source: string }) | nul
   return frame ? JSON.stringify([frame.time, frame.sequence, frame.sent, frame.received]) : 'empty';
 }
 
-function ownerTransportKey(owner: string, ownerGeneration: number, transport: CaptureTransport): string {
+function reporterWindowKey(reporter: Pick<AuthenticatedCaptureReporter, 'windowKey'>): string {
+  return reporter.windowKey ?? '';
+}
+
+function scopeTransportKey(owner: string, ownerGeneration: number, transport: CaptureTransport): string {
   return JSON.stringify([owner, ownerGeneration, transport]);
+}
+
+function ownerTransportKey(
+  owner: string,
+  ownerGeneration: number,
+  windowKey: string,
+  transport: CaptureTransport,
+): string {
+  return JSON.stringify([owner, ownerGeneration, windowKey, transport]);
 }
 
 function denied(message: string): never {
@@ -183,15 +199,24 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
   const detachedByStream = new Map<CaptureTransport, DetachedReporterRecord>();
   const retiredKeys = new Set<string>();
   const highWaterGenerations = new Map<string, number>();
+  const activeWindowKeys = new Map<string, string>();
+  const retiredWindowKeys = new Map<string, Set<string>>();
   const confirmedFinalReceipts = new Map<string, {
     readonly documentId: string;
     readonly connectionGeneration: number;
+    readonly windowKey: string;
     readonly owner: string;
     readonly ownerGeneration: number;
     readonly transport: CaptureTransport;
     readonly signature: string;
   }>();
   let closed = false;
+
+  function assertWindowKeyCurrent(scopeKey: string, windowKey: string): void {
+    if (windowKey && retiredWindowKeys.get(scopeKey)?.has(windowKey)) {
+      denied('Stale capture traffic window key');
+    }
+  }
 
   interface ActiveCallContext {
     readonly request: HostIpcHandlerContext;
@@ -319,6 +344,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       ) {
         detachedByStream.set(slot.transport, {
           key: slot.key,
+          windowKey: slot.windowKey,
           owner: slot.owner,
           ownerGeneration: slot.ownerGeneration,
           generation: slot.generation,
@@ -361,9 +387,14 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
   ): void {
     const detached = detachedByStream.get(transport);
     if (!detached) return;
+    const windowKey = reporterWindowKey(reporter);
     const sameOwner = detached.owner === scope.dataOwnerId && detached.ownerGeneration === scope.ownerGeneration;
+    const sameWindowKey = detached.windowKey === windowKey;
     if (detached.key === key) {
       const nextConnectionGeneration = reporter.connectionGeneration ?? 0;
+      if (!sameWindowKey) {
+        denied('Capture traffic reporter cannot rebind across connection');
+      }
       if (!sameOwner || detached.lease !== scope.lease) {
         retiredKeys.add(detached.key);
         detachedByStream.delete(transport);
@@ -378,7 +409,13 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       detachedByStream.delete(transport);
       return;
     }
-    if (sameOwner && detached.lease === scope.lease && !leaseExpired(detached.lease) && reporter.generation <= detached.generation) {
+    if (
+      sameOwner
+      && sameWindowKey
+      && detached.lease === scope.lease
+      && !leaseExpired(detached.lease)
+      && reporter.generation <= detached.generation
+    ) {
       denied('Stale capture traffic generation');
     }
     retiredKeys.add(detached.key);
@@ -398,6 +435,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
   ): ActiveReporterSlot {
     const documentSignal = grant.registration.signal;
     if (documentSignal.aborted) denied('Capture traffic document revoked');
+    const windowKey = reporterWindowKey(reporter);
     const identitySnapshot: CaptureReporter = Object.freeze({
       owner: reporter.owner,
       ownerGeneration: reporter.ownerGeneration,
@@ -430,6 +468,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       const live = ports.captureReporter(call.request, transport);
       if (!live || live.windowMode !== expectedMode || live.transport !== transport) return null;
       if (live.owner !== scope.dataOwnerId || live.ownerGeneration !== scope.ownerGeneration) return null;
+      if (reporterWindowKey(live) !== windowKey) return null;
       if (captureReporterKey(live) !== key) return null;
       if ((call.mode === 'final' || call.mode === 'retiring-drain') && live.retiring !== true) return null;
       try {
@@ -471,6 +510,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       key,
       transport,
       windowMode: expectedMode,
+      windowKey,
       documentId,
       documentSignal,
       owner: scope.dataOwnerId,
@@ -496,7 +536,21 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
     slotRef = slot;
     documentSignal.addEventListener('abort', onDocumentAbort, { once: true });
     active.set(transport, slot);
-    const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
+    const scopeKey = scopeTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
+    if (windowKey) {
+      const priorWindowKey = activeWindowKeys.get(scopeKey);
+      if (priorWindowKey && priorWindowKey !== windowKey) {
+        let retired = retiredWindowKeys.get(scopeKey);
+        if (!retired) {
+          retired = new Set<string>();
+          retiredWindowKeys.set(scopeKey, retired);
+        }
+        retired.add(priorWindowKey);
+        highWaterGenerations.delete(ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, priorWindowKey, transport));
+      }
+      activeWindowKeys.set(scopeKey, windowKey);
+    }
+    const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, windowKey, transport);
     const priorHigh = highWaterGenerations.get(highKey) ?? 0;
     if (reporter.generation > priorHigh) highWaterGenerations.set(highKey, reporter.generation);
     if (documentSignal.aborted) {
@@ -530,7 +584,10 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
     );
     if (parsed.frame.source !== key) denied('Capture traffic source mismatch');
     if (retiredKeys.has(key) || confirmedFinalReceipts.has(key)) denied('Capture traffic reporter already retired');
-    const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
+    const windowKey = reporterWindowKey(reporter);
+    const scopeKey = scopeTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
+    assertWindowKeyCurrent(scopeKey, windowKey);
+    const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, windowKey, transport);
     const highWater = highWaterGenerations.get(highKey) ?? 0;
     if (reporter.generation < highWater) denied('Stale capture traffic generation');
 
@@ -615,6 +672,9 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
     );
     if (source !== key) denied('Capture traffic retirement source mismatch');
     if (finalFrame && finalFrame.source !== key) denied('Capture traffic final sample source mismatch');
+    const windowKey = reporterWindowKey(reporter);
+    const scopeKey = scopeTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
+    assertWindowKeyCurrent(scopeKey, windowKey);
     const signature = finalReceiptSignature(finalFrame);
 
     const receipt = confirmedFinalReceipts.get(key);
@@ -624,6 +684,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       const reconnectedStream = receipt.connectionGeneration > 0 && nextConnectionGeneration > receipt.connectionGeneration;
       if (
         (sameDocument || reconnectedStream)
+        && receipt.windowKey === windowKey
         && receipt.owner === scope.dataOwnerId
         && receipt.ownerGeneration === scope.ownerGeneration
         && receipt.transport === transport
@@ -687,7 +748,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
     }
     if (!slot) {
       if (retiredKeys.has(key)) denied('Capture traffic reporter already retired');
-      const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
+      const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, windowKey, transport);
       if (reporter.generation < (highWaterGenerations.get(highKey) ?? 0)) {
         denied('Stale capture traffic generation');
       }
@@ -704,6 +765,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       if (
         !confirmed
         || confirmed.documentId !== documentId
+        || confirmed.windowKey !== windowKey
         || confirmed.owner !== scope.dataOwnerId
         || confirmed.ownerGeneration !== scope.ownerGeneration
         || confirmed.transport !== transport
@@ -760,6 +822,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       confirmedFinalReceipts.set(boundSlot.key, {
         documentId,
         connectionGeneration: boundSlot.connectionGeneration,
+        windowKey: boundSlot.windowKey,
         owner: scope.dataOwnerId,
         ownerGeneration: scope.ownerGeneration,
         transport,

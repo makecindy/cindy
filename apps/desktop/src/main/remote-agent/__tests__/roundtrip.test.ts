@@ -1,3 +1,4 @@
+import { createDeviceShareTunnel } from '../host/deviceShareTunnelCore.js';
 import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
@@ -48,7 +49,7 @@ import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy
 import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RemoteConnectionPool } from '../controller/connectionPool';
+import { isRemoteCapacityRejection, RemoteConnectionPool } from '../controller/connectionPool';
 import * as registry from '../../process-monitor/codex-process-registry';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
@@ -90,6 +91,8 @@ import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator';
 import { IpcHarness } from '../../maker-ipc/__tests__/helpers/ipcHarness';
 import { MAKER_INVOKE } from '../../maker-ipc/channels';
+import { registerMakerSessionCreateHandler } from '../../maker-ipc/sessionCreateHandler';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../../maker-ipc/orcaSessionStartOptions';
 import { createGroupFastPolicyStore } from '../../provider-group/fastPolicyStore';
 import { sharedTurnReceipt } from '../sharedTurnValue.js';
@@ -399,6 +402,67 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it.each([
+    ['pi', true], ['claude-code', true], ['pi', false], ['claude-code', false],
+  ] as const)('routes same-account %s model calls with shared workspace support %s', async (kind, supported) => {
+    const host = createHost();
+    const invoke = vi.fn(async () => ({ text: 'shared-only' }));
+    const controller = new AbortController();
+    const shared = await createDeviceShareTunnel({
+      agentKind: kind, signal: controller.signal, modelDeviceId: 'mine', invoke, authorize: async () => false,
+      binding: { workspaceId: 'w', shareId: 's', permissionMode: 'plan', localDir: project,
+        platform: 'linux', projectRoot: '/shared', workingDir: '/shared/repo', projectContext: '{"documents":[]}' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const deps = makeDeps(host);
+      const invokeHost = deps.invoke;
+      const sent: unknown[] = [];
+      deps.invoke = async args => {
+        const request = args[0] as { op: string; payload?: { json?: { workspace?: unknown } } };
+        if (request.op === 'open') sent.push(request.payload?.json?.workspace);
+        const reply = await invokeHost(args);
+        if (request.op === 'caps' && !supported) delete (reply as { deviceShareWorkspace?: true }).deviceShareWorkspace;
+        return reply;
+      };
+      const prepareMcp = vi.fn(deps.prepareMcp);
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'device-share', workingDir: project, deviceHosted: shared.deviceHosted, model: 'm',
+      }, { ...deps, runtimeSelectionDeviceId: 'mine', prepareMcp });
+      expect(prepareMcp).not.toHaveBeenCalled();
+      const { tunnel, shadowDir, workspace } = hostInputs[0];
+      expect(sent).toStrictEqual([{
+        workingDir: '/shared/repo', extraDirs: [], writableDirs: [], platform: 'linux', shell: '/bin/sh', isGitRepo: false,
+        ...(supported ? { projectContext: '{"documents":[]}' } : {}),
+        ...(supported && kind === 'pi' ? { piReadRanges: true } : {}),
+      }]);
+      expect(workspace.piReadRanges).toBe(supported && kind === 'pi' ? true : undefined);
+      expect(shared.deviceHosted.tunnelUrl).toBe('');
+      expect(workspace.projectContext).toBe(supported ? '{"documents":[]}' : undefined);
+      const range = workspace.piReadRanges ? { offset: 2, limit: 3 } : {};
+      const read = (file: string) => fetch(tunnel.url + (kind === 'pi' ? '/exec/fs.read' : '/mcp/cindy_exec'), {
+        method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
+        body: JSON.stringify(kind === 'pi' ? { path: file, ...range } : {
+          jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { file_path: file } },
+        }),
+      });
+      const response = await read(path.join(shadowDir, 'hello.txt'));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
+      expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt', ...range } }));
+      const parent = await read(path.resolve(shadowDir, '../package.json'));
+      expect(await parent.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
+      expect(invoke).toHaveBeenLastCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/package.json', ...range } }));
+      const outside = await read(path.resolve(shadowDir, '../../secret'));
+      await outside.text();
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      shared.close();
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it('reports Google AI Ultra as unsupported remotely when Pi filters the resolved local sign-in', async () => {
     const native = buildPiGoogleAiUltraProvider({ file: path.join(root, 'auth.json'), assertCurrent: vi.fn() });
     const agent = new PiAgent({
@@ -760,6 +824,7 @@ describe('remote agent round trip', () => {
   it.each([
     ['controller enabled', true, undefined, true],
     ['fresh project', true, undefined, true],
+    ['direct DeviceLink creation', true, undefined, true],
     ['task disabled', true, false, false],
     ['controller disabled', false, undefined, false],
     ['missing companion profile', true, undefined, false],
@@ -785,20 +850,45 @@ describe('remote agent round trip', () => {
       rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
       isSharedProviderDevice: () => name === 'external provider',
       canInheritProjectMemory: async () => name !== 'missing companion profile'
-        && (name !== 'fresh project' || hostInputs.length > 0),
+        && ((name !== 'fresh project' && name !== 'direct DeviceLink creation') || hostInputs.length > 0),
       captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
     });
     let handle: AgentSessionHandle | undefined;
     try {
-      handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+      const options = {
         sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
-        workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        workspaceKind: name === 'dialogue' ? 'dialogue' as const : 'project' as const,
         projectDir: name === 'different project' ? path.join(root, 'victim') : project,
-        ...(name === 'review' ? { reviewMode: true } : {}),
-        ...(name === 'read only' ? { readOnlyTools: true } : {}),
+        ...(name === 'review' ? { reviewMode: true as const } : {}),
+        ...(name === 'read only' ? { readOnlyTools: true as const } : {}),
         ...(name === 'companion' ? { botRuntimeProfile: teammateProfile(false) } : {}),
         ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
-      } });
+      };
+      if (name === 'direct DeviceLink creation') {
+        const ipc = new IpcHarness();
+        const owner = {};
+        registerMakerSessionCreateHandler(ipc, {
+          creationOwner: () => owner,
+          isUnpersistedTask: async () => hostInputs.length === 0,
+          withSessionLock: withSendToSessionLock,
+          bootstrapSession: async (opts) => {
+            handle = await start({ agentKind: opts.agentKind, deviceId: opts.agentDeviceId!, options: { ...opts, sessionId: opts.id } });
+            return { session: { id: opts.id!, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} },
+              didCreateSessionRow: true, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+          },
+          markOrcaRoleIfNeeded: async () => {}, markKnownNonOrcaIfApplicable: () => {},
+          sendWorkerReadyMessage: () => {}, notifyPluginSessionCreated: () => {}, broadcastSessionCreated: () => {},
+          logCreateSession: () => {}, warnStderr: () => {},
+        });
+        await runDeviceLinkInvokeContext({ controllerDeviceId: CONTROLLER, channel: MAKER_INVOKE.CREATE_SESSION }, () =>
+          ipc.invoke(MAKER_INVOKE.CREATE_SESSION, {
+            id: options.sessionId, agentKind: 'claude-code', agentDeviceId: 'agent-computer', model: options.model,
+            workingDir: project, workspaceKind: 'project', projectDir: project,
+          }));
+      } else {
+        handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options });
+      }
+      if (!handle) throw new Error('Session creation did not produce an agent handle');
       expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
         memoryEnabled: expected, ...(expected ? { memoryScopeKey: project } : {}),
       }));
@@ -818,7 +908,7 @@ describe('remote agent round trip', () => {
           handle = undefined;
         }
         expect(hostSends).toHaveLength(0);
-      } else if (expected && name === 'controller enabled') {
+      } else if (expected && (name === 'controller enabled' || name === 'direct DeviceLink creation')) {
         const { url, token } = hostInputs[0].tunnel;
         const client = new Client({ name: 'project-memory-test', version: '1' });
         try {
@@ -1745,6 +1835,38 @@ describe('remote agent round trip', () => {
       await session.close();
       host.dispose();
       forgetCredentialGrants(`cancel-${end}`);
+    }
+  });
+
+  it('preserves a confirmed Worker open rejection through the device starter before a second runtime starts', async () => {
+    const host = createHost(() => ({ perDevice: 1, total: 1, idleMinutes: 0 }));
+    const transport = makeDeps(host);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_, _channel, args) => {
+        try {
+          return { ok: true, result: await transport.invoke(args) };
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+          return { ok: false, error: { code: 'IPC_ERROR', message: error.message } };
+        }
+      },
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    const first = await startRemoteAgentSession('claude-code', {
+      sessionId: randomUUID(), workingDir: project, model: 'm',
+    }, transport);
+    try {
+      const pending = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: randomUUID(), workingDir: project, model: 'm', vendorOptions: { orcaRole: 'worker' },
+      } });
+      await expect(pending).rejects.toMatchObject({ name: 'AgentStartupResourcesReleasedError' });
+      await expect(pending.catch((error: Error) => isRemoteCapacityRejection(error.cause))).resolves.toBe(true);
+      expect(hostInputs).toHaveLength(1);
+      expect(host.limitUsage().total).toBe(1);
+    } finally {
+      await first.close({ reason: 'navigation' });
+      await host.dispose();
     }
   });
 
@@ -3358,6 +3480,7 @@ describe('a plugin engine of another computer', () => {
       if (guest) {
         expect(caps).toMatchObject({ pluginEngines: true });
         expect(caps).not.toHaveProperty('pluginEngineGroupAssigned');
+        expect(caps).not.toHaveProperty('deviceShareWorkspace');
       }
       await expect(host.handle(controller, {
         op: 'open', runId: randomUUID(), agentKind: 'acp',

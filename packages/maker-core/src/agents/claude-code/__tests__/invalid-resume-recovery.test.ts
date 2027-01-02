@@ -180,7 +180,11 @@ async function startHarness(args: {
     return queries[index];
   });
 
-  const deps = createDeps();
+  const openRequestSessions: string[] = [];
+  const deps = createDeps({ trackClaudeRequestSession: sid => {
+    openRequestSessions.push(sid);
+    return () => { openRequestSessions.splice(openRequestSessions.indexOf(sid), 1); };
+  } });
   const debug = vi.spyOn(deps.logger!, 'debug');
   const agent = new ClaudeCodeAgent(deps);
   const handle = await agent.startSession({
@@ -209,6 +213,7 @@ async function startHarness(args: {
     collected,
     debug,
     initializationResult,
+    openRequestSessions,
   };
 }
 
@@ -279,6 +284,56 @@ describe('Claude invalid-resume recovery', () => {
     h.streams[0].end();
     await h.collected;
     expect(h.events.filter((event) => event.type === 'session_id')).toHaveLength(1);
+  });
+
+  it('gives up the request ids of a task as soon as it closes, including one Claude switched to by itself', async () => {
+    const h = await startHarness({ transcriptExists: false, onInvalidResumeSession: undefined });
+    const assigned = h.queryOptions[0].sessionId;
+    expect(h.openRequestSessions).toEqual([assigned]);
+    h.streams[0].emit({ type: 'system', subtype: 'init', session_id: 'sdk-after-clear' });
+    await vi.waitFor(() => expect(h.openRequestSessions).toEqual([assigned, 'sdk-after-clear']));
+    const closing = h.handle.close();
+    expect(h.openRequestSessions).toEqual([]);
+    await closing;
+    h.streams[0].end();
+    await h.collected;
+  });
+
+  it('gives up the old request id once a rewound task continues in a new Claude process', async () => {
+    const h = await startHarness({ resumeSessionId: 'sdk-source', transcriptExists: true, onInvalidResumeSession: undefined });
+    expect(h.openRequestSessions).toEqual(['sdk-source']);
+    await h.handle.commitRewindFiles?.('user-anchor', 'assistant-anchor');
+    expect(h.openRequestSessions).toEqual(['sdk-source']);
+    await h.handle.send({ type: 'user', content: 'continue from here' });
+    expect(h.openRequestSessions).toEqual([h.queryOptions[1].sessionId]);
+    await h.handle.close();
+    expect(h.openRequestSessions).toEqual([]);
+    for (const stream of h.streams) stream.end();
+    await h.collected;
+  });
+
+  it('gives up the request id of a rewound process when its message is cancelled before Claude accepts it', async () => {
+    const h = await startHarness({ resumeSessionId: 'sdk-source', transcriptExists: true, onInvalidResumeSession: undefined });
+    await h.handle.commitRewindFiles?.('user-anchor', 'assistant-anchor');
+    let releaseConversion!: (value: string) => void;
+    imageResizerMock.process.mockImplementationOnce(() => new Promise<string>(resolve => { releaseConversion = resolve; }));
+    const cancel = new AbortController();
+    const image = path.join(os.tmpdir(), 'fixture-cancelled-rewind.png');
+    const sending = h.handle.send({ type: 'user', content: [{ type: 'image', path: image }] }, { signal: cancel.signal });
+    const rejected = expect(sending).rejects.toThrow(/cancelled|aborted/i);
+    await vi.waitFor(() => expect(releaseConversion).toEqual(expect.any(Function)));
+    expect(h.openRequestSessions).toEqual([h.queryOptions[1].sessionId]);
+    cancel.abort();
+    releaseConversion(image);
+    await rejected;
+    expect(h.handle.requestSessionId).toBe('sdk-source');
+    expect(h.openRequestSessions).toEqual([]);
+    await h.handle.send({ type: 'user', content: 'retry with original context' });
+    expect(h.openRequestSessions).toEqual([h.queryOptions[2].sessionId]);
+    await h.handle.close();
+    expect(h.openRequestSessions).toEqual([]);
+    for (const stream of h.streams) stream.end();
+    await h.collected;
   });
 
   it('keeps the durable source while prebinding an initial fork request', async () => {

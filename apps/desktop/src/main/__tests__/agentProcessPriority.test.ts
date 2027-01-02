@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   app: {
@@ -27,17 +27,23 @@ vi.mock('../maker-host/logger-adapter.js', () => ({
 
 const osMock = vi.hoisted(() => ({
   setPriority: vi.fn(),
+  getPriority: vi.fn(() => 0),
 }));
 vi.mock('node:os', () => {
   const constants = { priority: { PRIORITY_BELOW_NORMAL: 10, PRIORITY_LOW: 19, PRIORITY_NORMAL: 0 } };
   return {
-    default: { setPriority: osMock.setPriority, constants },
+    default: { setPriority: osMock.setPriority, getPriority: osMock.getPriority, availableParallelism: () => 8, constants },
     setPriority: osMock.setPriority,
+    getPriority: osMock.getPriority,
     constants,
   };
 });
 
-const cpMock = vi.hoisted(() => ({ stdout: '', lastArgs: [] as unknown[] }));
+const cpMock = vi.hoisted(() => ({
+  stdout: '',
+  lastArgs: [] as unknown[],
+  failing: false,
+}));
 vi.mock('node:child_process', () => ({
   execFile: Object.assign(
     (
@@ -51,11 +57,23 @@ vi.mock('node:child_process', () => ({
     {
       [Symbol.for('nodejs.util.promisify.custom')]: (...callArgs: unknown[]) => {
         cpMock.lastArgs = callArgs;
+        if (cpMock.failing) return Promise.reject(new Error('command failed'));
         return Promise.resolve({ stdout: cpMock.stdout, stderr: '' });
       },
     },
   ),
 }));
+
+const win32ProbeMock = vi.hoisted(() => ({
+  listWin32ProcessesNative: vi.fn<() => Array<{ pid: number; ppid: number; executableName: string; creationTimeTicks: string | null }> | null>(() => null),
+}));
+vi.mock('../utils/win32NativeProbe.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/win32NativeProbe.js')>();
+  return {
+    ...actual,
+    listWin32ProcessesNative: win32ProbeMock.listWin32ProcessesNative,
+  };
+});
 
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 
@@ -63,23 +81,46 @@ import {
   __testing,
   classifyAgentCommandLine,
   createAgentProcessPriorityWatcher,
-  parsePosixAgentProcesses,
+  findPosixAgentRoots,
   registerUserDataMarkers,
   WINDOWS_AGENT_PROCESS_NAMES,
-  type AgentProcessRow,
   type ApplyPriorityResult,
 } from '../agent-process-priority';
+import type { AgentProcessRow } from '../process-monitor/agent-process-tree';
+import { parsePosixProcessTable } from '../process-monitor/agent-scan';
 import type { AgentProcessPriority } from '../maker-host/agent-resource-settings-store';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 
 const fakeLog = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+
+function engine(pid: number, kind: AgentProcessRow['kind'] = 'claude'): AgentProcessRow {
+  return { pid, kind, rootPid: pid, startIdentity: `start:${pid}` };
+}
+
+function command(pid: number, rootPid: number, startIdentity = `start:${pid}`): AgentProcessRow {
+  return { pid, kind: 'claude', rootPid, startIdentity };
+}
+
+function usePlatform(platform: NodeJS.Platform): void {
+  const original = process.platform;
+  onTestFinished(() => {
+    Object.defineProperty(process, 'platform', { value: original, configurable: true });
+  });
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+}
+
+function processTable(rows: ReadonlyArray<readonly [number, number, string]>): string {
+  return rows
+    .map(([pid, ppid, cmd]) => `${pid} ${ppid} S 0.0 1024 Thu Dec 31 13:27:48 2026 ${cmd}`)
+    .join('\n');
+}
 
 function makeWatcher(opts: {
   priority: () => AgentProcessPriority;
   rows: () => AgentProcessRow[];
   applyResult?: (pid: number) => ApplyPriorityResult;
 }) {
-  const scan = vi.fn(async () => opts.rows());
+  const scan = vi.fn(async (_tracked: readonly AgentProcessRow[]) => opts.rows());
   const apply = vi.fn(
     async (
       pid: number,
@@ -97,10 +138,27 @@ function makeWatcher(opts: {
 }
 
 describe('agent process priority watcher', () => {
+  it('reports how many processes it manages at each tier', async () => {
+    let tier: AgentProcessPriority = 'lowest';
+    const onManaged = vi.fn();
+    const watcher = createAgentProcessPriorityWatcher({
+      readPriority: () => tier,
+      scanAgentProcesses: async () => [engine(1), command(2, 1)],
+      applyPriority: async () => 'applied',
+      onManaged,
+      log: fakeLog,
+    });
+    await watcher.tickOnce();
+    expect(onManaged).toHaveBeenLastCalledWith('lowest', 2);
+    tier = 'normal';
+    await watcher.tickOnce();
+    expect(onManaged).toHaveBeenLastCalledWith('normal', 2);
+  });
+
   it('does not even scan when priority is normal and nothing was touched', async () => {
     const { watcher, scan, apply } = makeWatcher({
       priority: () => 'normal',
-      rows: () => [{ pid: 1, kind: 'claude' }],
+      rows: () => [engine(1)],
     });
     await watcher.tickOnce();
     expect(scan).not.toHaveBeenCalled();
@@ -111,8 +169,8 @@ describe('agent process priority watcher', () => {
     const { watcher, apply } = makeWatcher({
       priority: () => 'low',
       rows: () => [
-        { pid: 11, kind: 'claude' },
-        { pid: 22, kind: 'codex' },
+        engine(11),
+        engine(22, 'codex'),
       ],
     });
     await watcher.tickOnce();
@@ -128,7 +186,7 @@ describe('agent process priority watcher', () => {
     let tier: AgentProcessPriority = 'lowest';
     const { watcher, apply } = makeWatcher({
       priority: () => tier,
-      rows: () => [{ pid: 11, kind: 'claude' }],
+      rows: () => [engine(11)],
     });
     await watcher.tickOnce();
     expect(apply).toHaveBeenLastCalledWith(11, 'lowest', undefined);
@@ -140,28 +198,127 @@ describe('agent process priority watcher', () => {
 
   it('restores only processes it previously touched when switching back to normal', async () => {
     let tier: AgentProcessPriority = 'low';
-    let rows: AgentProcessRow[] = [{ pid: 11, kind: 'claude' }];
+    let rows: AgentProcessRow[] = [engine(11)];
     const { watcher, apply, scan } = makeWatcher({ priority: () => tier, rows: () => rows });
     await watcher.tickOnce();
 
     tier = 'normal';
     rows = [
-      { pid: 11, kind: 'claude' },
-      { pid: 33, kind: 'claude' },
+      engine(11),
+      engine(33),
     ];
     await watcher.tickOnce();
     expect(apply).toHaveBeenCalledTimes(2);
     expect(apply).toHaveBeenLastCalledWith(11, 'normal', 'low');
 
+    await watcher.tickOnce();
+    expect(apply).toHaveBeenCalledTimes(2);
     const scanCallsSoFar = scan.mock.calls.length;
     await watcher.tickOnce();
     expect(scan.mock.calls.length).toBe(scanCallsSoFar);
   });
 
+  it('lowers commands that were already running under an engine', async () => {
+    const { watcher, apply } = makeWatcher({
+      priority: () => 'lowest',
+      rows: () => [engine(11), command(12, 11), command(13, 11)],
+    });
+    await watcher.tickOnce();
+    expect(apply.mock.calls).toEqual([
+      [11, 'lowest', undefined],
+      [12, 'lowest', undefined],
+      [13, 'lowest', undefined],
+    ]);
+  });
+
+  it('restores commands that inherited the lowered tier between sweeps', async () => {
+    let tier: AgentProcessPriority = 'lowest';
+    let rows = [engine(11), command(12, 11)];
+    const { watcher, apply, scan } = makeWatcher({ priority: () => tier, rows: () => rows });
+    await watcher.tickOnce();
+
+    tier = 'normal';
+    rows = [engine(11), command(12, 11), command(14, 11), engine(50), command(51, 50)];
+    await watcher.tickOnce();
+    rows = [...rows, command(15, 11)];
+    await watcher.tickOnce();
+    expect(apply.mock.calls.slice(2)).toEqual([
+      [11, 'normal', 'lowest'],
+      [12, 'normal', 'lowest'],
+      [14, 'normal', 'lowest'],
+      [15, 'normal', 'lowest'],
+    ]);
+
+    await watcher.tickOnce();
+    const scansWhenSettled = scan.mock.calls.length;
+    await watcher.tickOnce();
+    expect(scan.mock.calls.length).toBe(scansWhenSettled);
+  });
+
+  it('stops confirming the restore after a bounded number of sweeps under constant churn', async () => {
+    let tier: AgentProcessPriority = 'lowest';
+    let nextPid = 100;
+    const { watcher, scan } = makeWatcher({
+      priority: () => tier,
+      rows: () => [engine(11), command((nextPid += 1), 11)],
+    });
+    await watcher.tickOnce();
+    tier = 'normal';
+    for (let sweep = 0; sweep < 10; sweep += 1) await watcher.tickOnce();
+    expect(scan).toHaveBeenCalledTimes(4);
+  });
+
+  it('remembers that new commands may still be in the background tier after two quick changes', async () => {
+    let tier: AgentProcessPriority = 'lowest';
+    let rows = [engine(11)];
+    const { watcher, apply } = makeWatcher({ priority: () => tier, rows: () => rows });
+    await watcher.tickOnce();
+    tier = 'low';
+    await watcher.tickOnce();
+    tier = 'normal';
+    rows = [engine(11), command(12, 11)];
+    await watcher.tickOnce();
+    expect(apply).toHaveBeenLastCalledWith(12, 'normal', 'lowest');
+  });
+
+  it('treats a reused pid as a new process', async () => {
+    let rows = [engine(11), command(12, 11, 'first')];
+    const { watcher, apply } = makeWatcher({ priority: () => 'low', rows: () => rows });
+    await watcher.tickOnce();
+    rows = [engine(11), command(12, 11, 'second')];
+    await watcher.tickOnce();
+    expect(apply).toHaveBeenCalledTimes(3);
+    expect(apply).toHaveBeenLastCalledWith(12, 'low', undefined);
+  });
+
+  it('retries a process whose policy change failed', async () => {
+    let result: ApplyPriorityResult = 'failed';
+    const { watcher, apply } = makeWatcher({
+      priority: () => 'lowest',
+      rows: () => [engine(11)],
+      applyResult: () => result,
+    });
+    await watcher.tickOnce();
+    result = 'applied';
+    await watcher.tickOnce();
+    await watcher.tickOnce();
+    expect(apply).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands tracked processes to the scanner so orphaned commands can be restored', async () => {
+    const { watcher, scan } = makeWatcher({
+      priority: () => 'low',
+      rows: () => [engine(11), command(12, 11)],
+    });
+    await watcher.tickOnce();
+    await watcher.tickOnce();
+    expect(scan).toHaveBeenLastCalledWith([engine(11), command(12, 11)]);
+  });
+
   it('drops processes that disappeared and ones apply reports as gone', async () => {
     let rows: AgentProcessRow[] = [
-      { pid: 11, kind: 'claude' },
-      { pid: 22, kind: 'codex' },
+      engine(11),
+      engine(22, 'codex'),
     ];
     const { watcher, apply } = makeWatcher({
       priority: () => 'low',
@@ -177,7 +334,7 @@ describe('agent process priority watcher', () => {
 
     rows = [];
     await watcher.tickOnce();
-    rows = [{ pid: 11, kind: 'claude' }];
+    rows = [engine(11)];
     await watcher.tickOnce();
     expect(apply).toHaveBeenLastCalledWith(11, 'low', undefined);
   });
@@ -186,7 +343,7 @@ describe('agent process priority watcher', () => {
     let tier: AgentProcessPriority = 'lowest';
     const { watcher, apply } = makeWatcher({
       priority: () => tier,
-      rows: () => [{ pid: 11, kind: 'claude' }],
+      rows: () => [engine(11)],
       applyResult: () => (tier === 'low' ? 'nice-raise-refused' : 'applied'),
     });
     await watcher.tickOnce();
@@ -219,7 +376,7 @@ describe('agent process priority watcher', () => {
       readPriority: () => 'low',
       scanAgentProcesses: async () => {
         if (shouldThrow) throw new Error('ps blew up');
-        return [{ pid: 11, kind: 'claude' as const }];
+        return [engine(11)];
       },
       applyPriority: apply,
       log: fakeLog,
@@ -310,7 +467,58 @@ describe('agent process discovery', () => {
     ).toBeNull();
   });
 
+  it('uses only the reversible background policy for the lowest tier on macOS', async () => {
+    usePlatform('darwin');
+    osMock.setPriority.mockClear();
+    const applyPriority = __testing.makeDefaultApplyPriority(fakeLog);
+
+    await expect(applyPriority(11, 'lowest', undefined)).resolves.toBe('applied');
+    expect(cpMock.lastArgs[1]).toEqual(['-b', '-p', '11']);
+    await expect(applyPriority(11, 'normal', 'lowest')).resolves.toBe('applied');
+    expect(cpMock.lastArgs[1]).toEqual(['-B', '-p', '11']);
+    expect(osMock.setPriority).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed macOS policy change so the watcher can retry it', async () => {
+    usePlatform('darwin');
+    cpMock.failing = true;
+    onTestFinished(() => {
+      cpMock.failing = false;
+    });
+    const applyPriority = __testing.makeDefaultApplyPriority(fakeLog);
+    await expect(applyPriority(11, 'lowest', undefined)).resolves.toBe('failed');
+    await expect(applyPriority(11, 'normal', 'lowest')).resolves.toBe('failed');
+  });
+
+  it('never raises a process that chose a lower priority itself', async () => {
+    usePlatform('linux');
+    osMock.setPriority.mockClear();
+    const applyPriority = __testing.makeDefaultApplyPriority(fakeLog);
+
+    osMock.getPriority.mockReturnValueOnce(19);
+    await applyPriority(11, 'low', undefined);
+    osMock.getPriority.mockReturnValueOnce(5);
+    await applyPriority(11, 'normal', 'low');
+    expect(osMock.setPriority).not.toHaveBeenCalled();
+
+    osMock.getPriority.mockReturnValueOnce(19);
+    await applyPriority(11, 'low', 'lowest');
+    osMock.getPriority.mockReturnValueOnce(10);
+    await applyPriority(11, 'normal', 'low');
+    expect(osMock.setPriority.mock.calls).toEqual([[11, 10], [11, 0]]);
+  });
+
+  it('leaves the irreversible nice value alone on macOS', async () => {
+    usePlatform('darwin');
+    osMock.setPriority.mockClear();
+    const applyPriority = __testing.makeDefaultApplyPriority(fakeLog);
+    await expect(applyPriority(11, 'low', undefined)).resolves.toBe('applied');
+    await expect(applyPriority(11, 'normal', 'low')).resolves.toBe('applied');
+    expect(osMock.setPriority).not.toHaveBeenCalled();
+  });
+
   it('maps setPriority errno to apply results (default implementation)', async () => {
+    usePlatform('linux');
     const applyPriority = __testing.makeDefaultApplyPriority(fakeLog);
     const errWith = (code: string) => Object.assign(new Error(code), { code });
     const systemErrWith = (code: string) =>
@@ -340,21 +548,53 @@ describe('agent process discovery', () => {
     await expect(applyPriority(11, 'low', undefined)).resolves.toBe('applied');
   });
 
-  it('parses ps output and keeps only direct children of this process', () => {
+  it('keeps only direct children of this process as engine roots', () => {
     const selfPid = 4242;
-    const psOutput = [
-      `  100  ${selfPid} ${claudeCmd}`,
-      `  101  ${selfPid} ${codexCmd}`,
-      `  105  ${selfPid} ${piCmd}`,
-      `  102  9999 ${claudeCmd}`,
-      `  103  ${selfPid} ${externalClaudeCmd}`,
-      `  104  ${selfPid} /applications/cindy.app/contents/macos/cindy helper`,
-      'garbage line',
-    ].join('\n');
-    expect(parsePosixAgentProcesses(psOutput, selfPid)).toEqual([
+    const rows = parsePosixProcessTable(
+      `${processTable([
+        [100, selfPid, claudeCmd],
+        [101, selfPid, codexCmd],
+        [105, selfPid, piCmd],
+        [102, 9999, claudeCmd],
+        [103, selfPid, externalClaudeCmd],
+        [104, selfPid, '/applications/cindy.app/contents/macos/cindy helper'],
+      ])}\ngarbage line`,
+    );
+    expect(findPosixAgentRoots(rows, selfPid)).toEqual([
       { pid: 100, kind: 'claude' },
       { pid: 101, kind: 'codex' },
       { pid: 105, kind: 'pi' },
+    ]);
+  });
+
+  it('scans engines, their running commands and directly started task commands together', async () => {
+    usePlatform('darwin');
+    const selfPid = process.pid;
+    const [engineChild, grandchild, task, taskChild, recycledTask, stranger] = [1, 2, 3, 4, 5, 6]
+      .map((offset) => selfPid + offset);
+    cpMock.stdout = processTable([
+      [selfPid, 1, '/applications/cindy.app/contents/macos/cindy'],
+      [engineChild, selfPid, `${codexCmd} app-server`],
+      [grandchild, engineChild, 'node render.mjs'],
+      [task, selfPid, 'zsh script.sh'],
+      [taskChild, task, 'node ./tools/levels.mjs'],
+      [recycledTask, 1, 'some unrelated process'],
+      [stranger, selfPid, '/applications/cindy.app/contents/frameworks/cindy helper'],
+    ]);
+    const rows = await __testing.scanAgentProcessTree(
+      {
+        listTaskExecutorProcesses: () => [
+          { pid: task, kind: 'claude' },
+          { pid: recycledTask, kind: 'claude' },
+        ],
+      },
+      [],
+    );
+    expect(rows.map(({ pid, rootPid, kind }) => ({ pid, rootPid, kind }))).toEqual([
+      { pid: engineChild, rootPid: engineChild, kind: 'codex' },
+      { pid: grandchild, rootPid: engineChild, kind: 'codex' },
+      { pid: task, rootPid: task, kind: 'claude' },
+      { pid: taskChild, rootPid: task, kind: 'claude' },
     ]);
   });
 
@@ -376,33 +616,32 @@ describe('agent process discovery', () => {
     expect(script).not.toContain('ParentProcessId=');
   });
 
-  it('discovers POSIX ACP harness child processes and wrapper grandchildren while isolating shared workers and recycled PIDs', () => {
+  it('discovers POSIX ACP engines under verified harnesses while isolating shared workers and recycled PIDs', () => {
     const selfPid = 4242;
     const harnessPid = 5100;
     const wrapperHarnessPid = 5200;
     const sharedWorkerPid = 5300;
     const recycledHarnessPid = 5400;
-    const psOutput = [
-      `  ${harnessPid} ${selfPid} /applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice`,
-      `  6100 ${harnessPid} /users/me/.local/bin/agy --settings {} acp`,
-      `  6101 6100 /bin/zsh -c pnpm test`,
-      `  ${wrapperHarnessPid} ${selfPid} /applications/cindy.app/contents/frameworks/electron helper --type=utility`,
-      `  6200 ${wrapperHarnessPid} /bin/sh -c /users/me/.local/bin/dsh --profile acp`,
-      `  6201 6200 /users/me/.local/bin/dsh --profile acp`,
-      `  6202 6201 /usr/bin/make -j8`,
-      `  ${sharedWorkerPid} ${selfPid} /applications/cindy.app/contents/frameworks/electron helper --type=utility`,
-      `  6300 ${sharedWorkerPid} /usr/bin/node shared-plugin-helper.js`,
-      `  ${recycledHarnessPid} 9999 /usr/bin/something-else`,
-      `  6400 ${recycledHarnessPid} /users/me/.local/bin/agy acp`,
-      `  6500 8888 /users/me/.local/bin/agy acp`,
-    ].join('\n');
-
+    const helper = '/applications/cindy.app/contents/frameworks/electron helper --type=utility';
+    const rows = parsePosixProcessTable(
+      processTable([
+        [harnessPid, selfPid, helper],
+        [6100, harnessPid, '/users/me/.local/bin/agy --settings {} acp'],
+        [wrapperHarnessPid, selfPid, helper],
+        [6200, wrapperHarnessPid, 'sh -c /users/me/.local/bin/dsh --profile acp'],
+        [6201, 6200, '/users/me/.local/bin/dsh --profile acp'],
+        [sharedWorkerPid, selfPid, helper],
+        [6300, sharedWorkerPid, 'node shared-plugin-helper.js'],
+        [recycledHarnessPid, 9999, 'something-else'],
+        [6400, recycledHarnessPid, '/users/me/.local/bin/agy acp'],
+        [6500, 8888, '/users/me/.local/bin/agy acp'],
+      ]),
+    );
     expect(
-      parsePosixAgentProcesses(psOutput, selfPid, [harnessPid, wrapperHarnessPid, recycledHarnessPid]),
+      findPosixAgentRoots(rows, selfPid, [harnessPid, wrapperHarnessPid, recycledHarnessPid]),
     ).toEqual([
       { pid: 6100, kind: 'acp' },
       { pid: 6200, kind: 'acp' },
-      { pid: 6201, kind: 'acp' },
     ]);
   });
 
@@ -471,5 +710,78 @@ describe('agent process discovery', () => {
     expect(script).toContain(`ProcessId=${codexPid} OR ProcessId=${claudePid} OR ProcessId=${recycledPid}`);
     expect(script).not.toContain(codexExe);
     expect(script).not.toContain(claudeExe);
+  });
+
+  it('falls back to PowerShell process tree on Windows when native snapshot is unavailable', async () => {
+    usePlatform('win32');
+    win32ProbeMock.listWin32ProcessesNative.mockReturnValueOnce(null);
+    const selfPid = process.pid;
+    const enginePid = selfPid + 10;
+    const childPid = selfPid + 11;
+    const conhostPid = selfPid + 12;
+    const recycledPid = selfPid + 13;
+    cpMock.stdout = [
+      `TREE|${selfPid}|1|node.exe|1000`,
+      `TREE|${enginePid}|${selfPid}|codex.exe|2000`,
+      `TREE|${childPid}|${enginePid}|node.exe|2500`,
+      `TREE|${conhostPid}|${enginePid}|conhost.exe|2600`,
+      `TREE|${recycledPid}|999999|other.exe|3000`,
+    ].join('\r\n');
+
+    const rows = await __testing.scanAgentProcessTree(
+      {
+        listTaskExecutorProcesses: () => [
+          { pid: enginePid, kind: 'codex' },
+          { pid: recycledPid, kind: 'claude' },
+        ],
+      },
+      [],
+    );
+    expect(rows).toEqual([
+      { pid: enginePid, kind: 'codex', rootPid: enginePid, startIdentity: '2000' },
+      { pid: childPid, kind: 'codex', rootPid: enginePid, startIdentity: '2500' },
+    ]);
+
+    const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
+    const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
+    expect(script).toContain('Get-Process');
+    expect(script).toContain('$p.StartTime.ToUniversalTime().Ticks.ToString()');
+    expect(script).not.toContain('CreationDate');
+    expect(script).toContain('TREE|{0}|{1}|{2}|{3}');
+
+    win32ProbeMock.listWin32ProcessesNative.mockReturnValueOnce([
+      { pid: selfPid, ppid: 1, executableName: 'node.exe', creationTimeTicks: '1000' },
+      { pid: enginePid, ppid: selfPid, executableName: 'codex.exe', creationTimeTicks: '2000' },
+      { pid: childPid, ppid: enginePid, executableName: 'node.exe', creationTimeTicks: '2500' },
+    ]);
+    cpMock.stdout = '';
+    const nativeRows = await __testing.scanAgentProcessTree(
+      {
+        listTaskExecutorProcesses: () => [{ pid: enginePid, kind: 'codex' }],
+      },
+      [],
+    );
+    expect(nativeRows).toEqual([
+      { pid: enginePid, kind: 'codex', rootPid: enginePid, startIdentity: '2000' },
+      { pid: childPid, kind: 'codex', rootPid: enginePid, startIdentity: '2500' },
+    ]);
+    const nativeArgv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
+    const nativeScript = String(nativeArgv[nativeArgv.indexOf('-Command') + 1] ?? '');
+    expect(nativeScript).not.toContain('TREE|');
+  });
+
+  it('fails the Windows sweep instead of dropping Host roots when both native and fallback tree snapshots are unavailable', async () => {
+    usePlatform('win32');
+    win32ProbeMock.listWin32ProcessesNative.mockReturnValueOnce(null);
+    cpMock.stdout = '';
+
+    await expect(
+      __testing.scanAgentProcessTree(
+        {
+          listTaskExecutorProcesses: () => [{ pid: process.pid + 10, kind: 'codex' }],
+        },
+        [],
+      ),
+    ).rejects.toThrow('Windows process tree snapshot unavailable');
   });
 });

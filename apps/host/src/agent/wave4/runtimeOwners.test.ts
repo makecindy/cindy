@@ -1199,7 +1199,7 @@ const wave4Keys = {
     'botImConnection:list-groups', 'botImConnection:set-group-activation', 'botImConnection:update-imessage-config', 'botImConnection:wecom-registration-begin',
     'botImConnection:wecom-registration-cancel', 'discordBot:check-session-auth', 'feishuBot:registration-begin',
     'feishuBot:registration-cancel', 'maker:hook-control:cancel-pending-bind', 'maker:hook-control:provider-bind-cancel',
-    'maker:hook-control:provider-bind-select', 'maker:hook-control:provider-bind-start', 'maker:hook-control:provider-open-action',
+    'maker:hook-control:provider-bind-confirm', 'maker:hook-control:provider-bind-select', 'maker:hook-control:provider-bind-start', 'maker:hook-control:provider-open-action',
     'maker:hook-control:telegram-groups-list', 'telegramBot:check-session-auth', 'telegramBot:list-groups',
   ],
   credentials: [
@@ -1272,7 +1272,7 @@ async function secondFixture(t: TestContext) {
   return { ...f, second, channel, trace, hold };
 }
 
-test('batch two binds only the 73 named operations and preserves the original batch', async t => {
+test('batch two binds only the 74 named operations and preserves the original batch', async t => {
   const f = await secondFixture(t);
   const window = f.page('bindings');
   const access = window.captureWave4();
@@ -1284,7 +1284,7 @@ test('batch two binds only the 73 named operations and preserves the original ba
       keys.add(name);
     }
   }
-  assert.equal(keys.size, 73);
+  assert.equal(keys.size, 74);
   assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
   for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
     assert.ok(!access.operation('im', key));
@@ -1866,6 +1866,7 @@ async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: Ro
     const endpoint = () => 'http://127.0.0.1:' + address.port;
     const send = createHostGroupChatRequest({ endpoint, serverApi });
     f.roomPorts.entry = createHostGroupEntry({
+      translate: key => key,
       endpoint, token: () => tokenFor(issuer, 'fixture'), openSocket: async url => ws = new WebSocket(url),
       changed: id => changes.push(id), profileHeld: () => f.state.held, profileHoldGeneration: () => f.state.generation,
       captureAccess: deny, request: (...args) => send(endpoint(), ...args),

@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   spawnStderrResumes: 0,
   owner: 'a:1',
   debug: vi.fn(),
+  warn: vi.fn(),
   loadIce: vi.fn(async (_peerDeviceId?: string) => ({ kind: 'stun' as const })),
   canUseDeviceLink: true,
   persistedMode: 'cloud',
@@ -28,7 +29,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: vi.fn(), handle: (name: string, fn: Function) => fixture.handlers.set(name, fn) },
 }));
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: fixture.debug }),
+  createLogger: () => ({ warn: fixture.warn, error: vi.fn(), info: vi.fn(), debug: fixture.debug }),
 }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => fixture.owner,
@@ -170,7 +171,7 @@ vi.mock('../../resource-usage-window/window', () => ({
 }));
 import { RemoteDesktopViewerWindows } from '../windows';
 import { RemoteViewerConnection } from '../connection';
-import { REMOTE_VIEWER } from '../../../shared/remoteDesktopViewer';
+import { REMOTE_VIEWER, unwrapViewerOutcome } from '../../../shared/remoteDesktopViewer';
 import { PluginLiveScreenViews } from '../pluginViews';
 import { LIVE_SCREEN_RELAY } from '../../../shared/liveScreenView';
 import { remoteInvoke } from '../../device-link/index';
@@ -186,12 +187,22 @@ afterEach(() => {
   fixture.lockOnExit = false;
   fixture.persistedMode = 'cloud';
   fixture.debug.mockClear();
+  fixture.warn.mockClear();
   fixture.loadIce.mockClear();
   vi.restoreAllMocks();
 });
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
-const call = (channel: string, win: any, ...args: unknown[]) =>
+const handle = (channel: string, win: any, ...args: unknown[]) =>
   fixture.handlers.get(channel)!(event(win), ...args);
+const OUTCOME_CHANNELS: string[] = [
+  REMOTE_VIEWER.REQUEST,
+  REMOTE_VIEWER.SAFETY,
+  REMOTE_VIEWER.CLIPBOARD_SYNC,
+];
+const call = (channel: string, win: any, ...args: unknown[]) => {
+  const value = handle(channel, win, ...args);
+  return OUTCOME_CHANNELS.includes(channel) ? value.then(unwrapViewerOutcome) : value;
+};
 it('distinguishes an unconfirmed copy from a transfer failure without exposing local errors', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows(value => value === sender);
@@ -298,13 +309,70 @@ it.each([
   expect(JSON.stringify(fixture.debug.mock.calls)).not.toContain('private-text');
 });
 
+it('reports a request pending at close as ended while a live timeout still fails', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: { channelRequests: true, signalingContinuity: true },
+  });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+  const heartbeat = () =>
+    handle(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: 'lease-a' });
+  vi.useFakeTimers();
+  try {
+    const timedOut = expect(heartbeat()).rejects.toThrow('INVOKE_TIMEOUT');
+    await vi.advanceTimersByTimeAsync(5000);
+    await timedOut;
+    expect(
+      call(REMOTE_VIEWER.CHANNEL_REPLY, win, generation, `${generation}-1`, { kind: 'relay' }),
+    ).toBe(false);
+    const pending = heartbeat();
+    await call(REMOTE_VIEWER.CLOSE, win, generation);
+    const ended = await pending;
+    expect(ended).toEqual({ ended: 'INVOKE_TIMEOUT' });
+    expect(() => unwrapViewerOutcome(ended)).toThrow('[PRECONDITION_FAILED] INVOKE_TIMEOUT');
+    await expect(handle(REMOTE_VIEWER.SAFETY, win, generation)).resolves.toEqual({
+      ended: 'DESKTOP_STOPPED',
+    });
+    expect(
+      call(REMOTE_VIEWER.CHANNEL_REPLY, win, generation, `${generation}-2`, { kind: 'relay' }),
+    ).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('never lets a remote result pass itself off as an ended request', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+  const result = { controlling: false, ended: 'INVOKE_TIMEOUT' };
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result });
+  await expect(
+    call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: 'lease-a' }),
+  ).resolves.toEqual(result);
+});
+
 it.each([-3600000, 3600000])(
   'measures request duration independently of a %s ms clock correction',
   async (jump) => {
     const sender: any = { id: 100 };
     manager = new RemoteDesktopViewerWindows((value) => value === sender);
     manager.register();
-    manager.open(sender, { deviceId: 'a', name: 'A' });
+    manager.open(sender, { deviceId: `clock${jump}`, name: 'A' });
     const win = fixture.windows[0];
     call(REMOTE_VIEWER.READY, win);
     call(REMOTE_VIEWER.PRESENTED, win);
@@ -318,16 +386,25 @@ it.each([-3600000, 3600000])(
       throw new Error('INVOKE_TIMEOUT');
     });
     await expect(
-      call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: 'lease-a' }),
+      call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: `lease-clock${jump}` }),
     ).rejects.toThrow('INVOKE_TIMEOUT');
-    expect(fixture.debug).toHaveBeenCalledWith(
+    expect(fixture.warn).toHaveBeenCalledWith(
       'desktop request failed',
       expect.objectContaining({
+        operation: 'heartbeat',
+        path: 'relay',
+        code: 'INVOKE_TIMEOUT',
         startedAt: 10000000,
         at: 10000000 + jump,
         elapsedMs: 250,
+        skipped: 0,
       }),
     );
+    vi.mocked(remoteInvoke).mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'));
+    await expect(
+      call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: `lease-clock${jump}` }),
+    ).rejects.toThrow('INVOKE_TIMEOUT');
+    expect(fixture.warn).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -460,6 +537,41 @@ it.each([
   );
   expect(preventDefault).toHaveBeenCalledOnce();
 });
+it.each([true, false])('bounds first-use Windows prewarming and preserves an opened window (open=%s)', async (open) => {
+  vi.useFakeTimers();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const sender: any = { id: 100 };
+    manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+    manager.register();
+    const prepare = fixture.handlers.get(REMOTE_VIEWER.PREPARE)!;
+    prepare({ sender: { id: 101 } });
+    fixture.canUseDeviceLink = false;
+    prepare({ sender });
+    fixture.canUseDeviceLink = true;
+    expect(fixture.windows).toHaveLength(0);
+    prepare({ sender });
+    prepare({ sender });
+    expect(fixture.windows).toHaveLength(1);
+    const spare = fixture.windows[0];
+    call(REMOTE_VIEWER.READY, spare);
+    call(REMOTE_VIEWER.PRESENTED, spare);
+    expect(spare.isVisible()).toBe(false);
+    expect(spare.focus).not.toHaveBeenCalled();
+    expect(fixture.calls).toHaveLength(0);
+    if (open) manager.open(sender, { deviceId: 'a', name: 'A' });
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(spare.isDestroyed()).toBe(!open);
+    prepare({ sender });
+    expect(fixture.windows).toHaveLength(1);
+    expect(fixture.calls).toHaveLength(0);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    vi.useRealTimers();
+  }
+});
+
 it('prewarms without network or focus, reuses the target window and cleans only its lease', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);

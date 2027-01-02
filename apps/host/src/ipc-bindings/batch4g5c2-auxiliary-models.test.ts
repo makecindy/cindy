@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import util from 'node:util';
 
 import type { ProviderView } from '@cindy/model-providers';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
@@ -39,6 +40,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { encodeAuxiliaryRouteRef } from '../../../desktop/src/shared/auxiliaryModelChain.ts';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { clearRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
@@ -142,7 +144,7 @@ async function createHarness(t: TestContext, options: {
     { id: 'fixture/first', name: 'Fixture First', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
     { id: 'fixture/second', name: 'Fixture Second', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
   ]);
-  cleanups.push(() => setXdGatewayModels([]));
+  cleanups.push(() => { setXdGatewayModels([]); });
   const gateway = await mockGateway(cleanup => { cleanups.push(cleanup); });
   getModelAccessCredentialsStore().setServerCredentials(gateway.url);
 
@@ -1684,4 +1686,34 @@ test('Host scheduled recovery offers the active scheduled route when a permanent
   assert.equal(offer.candidate.providerId, 'xd', JSON.stringify(offer));
   assert.equal(offer.candidate.model, second.model);
   assert.equal('scheduledModelSwitch' in offer && offer.scheduledModelSwitch, true);
+});
+
+test('Host recovery reports the first classification beside the cooldown it writes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const first = { agentKind: 'codex' as const, providerId: 'openai', model: 'fixture/shared' };
+  const second = { agentKind: 'codex' as const, providerId: 'xd', model: 'fixture/shared' };
+  const h = await createHarness(t, { realRoutes: true, providers: subscriptionThenManaged(second.model, 'Fixture shared') });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  h.groups.handlers.set({ routes: [{ id: 'qa-diagnostic', name: 'QA diagnostic', strategy: 'order', candidates: [first, second] }] });
+  const id = 'qa-diagnostic-bait-session';
+  await getDbClient().drizzle.insert(sessions).values({ id, createdAt: Date.now(), updatedAt: Date.now(), ...first }).run();
+  assert.equal(bindModelGroupSession(id, { type: 'route', id: 'qa-diagnostic' }, modelGroupCandidateKey(first)), true);
+  const logged: unknown[][] = [];
+  const format = util.format;
+  t.mock.method(util, 'format', (...args: [unknown, ...unknown[]]) => {
+    if (String(args[0]).startsWith('model group cooldown')) logged.push(args);
+    return format(...args);
+  });
+  t.after(() => clearRouteSourceFailure(activeOwnerScopeKey(), first));
+  await h.groups.readFallbackCandidate(id, { ...first, effort: null, fastMode: false }, [],
+    { accountUnavailable: true, hasImages: false, cooldownTrigger: 'auth' }, 1);
+  assert.equal(logged.length, 1);
+  const [message, meta] = logged[0] as [string, Record<string, unknown>];
+  assert.equal(message, 'model group cooldown written');
+  const { untilMs, ...fixed } = meta;
+  assert.deepEqual(fixed, {
+    origin: 'recovery', trigger: 'auth', kind: 'connection', scope: 'provider', strikes: 1, durationMs: 120_000,
+  });
+  assert.equal(typeof untilMs, 'number');
 });

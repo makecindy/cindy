@@ -104,19 +104,25 @@ function localPathToFileUrl(s: string): string | null {
   return null;
 }
 
+function hasHostPort(target: string): boolean {
+  const colonIdx = target.lastIndexOf(':');
+  if (colonIdx <= 0) return false;
+  const host = target.slice(0, colonIdx);
+  const port = target.slice(colonIdx + 1);
+  return (
+    (!host.includes(':') || (host.startsWith('[') && host.endsWith(']'))) &&
+    /^\d{1,5}$/.test(port)
+  );
+}
+
 function looksLikeHost(s: string): boolean {
   if (s.includes('\\') || hasControlChar(s)) return false;
   if (s.includes('.')) {
     if (s.replace(/\./g, '') === '') return false;
     return true;
   }
-  const colonIdx = s.indexOf(':');
-  if (colonIdx > 0) {
-    const host = s.slice(0, colonIdx);
-    const port = s.slice(colonIdx + 1);
-    if (host && /^\d{1,5}$/.test(port)) return true;
-  }
-  return false;
+  const authEnd = s.search(/[/?#]/);
+  return hasHostPort(s) || (authEnd > 0 && hasHostPort(s.slice(0, authEnd)));
 }
 
 function looksLikeBareSingleLabel(s: string): boolean {

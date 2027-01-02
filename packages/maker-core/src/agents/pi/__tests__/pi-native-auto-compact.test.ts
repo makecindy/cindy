@@ -15,6 +15,7 @@ const knobs = vi.hoisted(() => ({
   compactClearsUsage: false,
   outputLimited: undefined as boolean | undefined,
   rpcCalls: [] as Array<Record<string, unknown>>,
+  sentMessages: [] as Array<Record<string, unknown>>,
   switchSessionSuccess: true,
   bridgeAckSuccess: true,
   runtimeVersion: '1.0.0',
@@ -168,7 +169,9 @@ vi.mock("../rpc-client.js", () => ({
       }
       return { success: true, data: { entries: [] } };
     }
-    send(): void {}
+    send(msg: Record<string, unknown>): void {
+      knobs.sentMessages.push(msg);
+    }
     async close(): Promise<void> {
       knobs.closeCalls += 1;
       this.isClosed = true;
@@ -248,6 +251,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.compactClearsUsage = false;
     knobs.outputLimited = undefined;
     knobs.rpcCalls = [];
+    knobs.sentMessages = [];
     knobs.switchSessionSuccess = true;
     knobs.bridgeAckSuccess = true;
     knobs.runtimeVersion = '1.0.0';
@@ -506,8 +510,8 @@ describe("PiAgent native auto-compaction ownership", () => {
     };
   }
 
-  async function start(): Promise<AgentSessionHandle> {
-    return new PiAgent(buildDeps()).startSession({
+  async function start(deps = buildDeps()): Promise<AgentSessionHandle> {
+    return new PiAgent(deps).startSession({
       sessionId: "s1",
       workingDir: cwd,
       model: "m",
@@ -937,6 +941,103 @@ describe("PiAgent native auto-compaction ownership", () => {
       await handle.setModel!("p");
       knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
       expect(handle.model).toBe("m");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reports a route listener failure without exposing messages or skipping later listeners", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      const warn = vi.spyOn(noopLogger, "warn");
+      const next = vi.fn();
+      handle.onModelRouteReconciled!(() => {
+        const cause = Object.assign(new Error("private cause"), { code: "EIO", errno: -5 });
+        const branch = Object.assign(new Error("private branch"), { code: "invalid code" });
+        throw new AggregateError([branch], "private message", { cause });
+      });
+      handle.onModelRouteReconciled!(next);
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ model: "m" }));
+      expect(warn.mock.calls.filter(([message]) => message === "pi: model route reconciliation listener failed"))
+        .toEqual([["pi: model route reconciliation listener failed", {
+          errorName: "AggregateError",
+          causeChain: [{ name: "Error", code: "EIO", errno: -5 }],
+          aggregateErrors: [{ name: "Error", code: "UNKNOWN" }],
+        }]]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("atomically reconciles model and providerId across providers without leaking stale BYOM providerId", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [
+        {
+          id: "pi-native-a",
+          sourceProviderId: "account-a",
+          name: "Native A",
+          baseUrl: "http://a.test",
+          api: "openai-responses",
+          models: [{ id: "model-a", wireId: "wire-a", contextWindow: 200_000, api: "openai-responses" }],
+        },
+        {
+          id: "pi-native-b",
+          sourceProviderId: "account-b",
+          name: "Native B",
+          baseUrl: "http://b.test",
+          api: "openai-responses",
+          models: [{ id: "model-b", wireId: "wire-b", contextWindow: 200_000, api: "openai-responses" }],
+        },
+      ],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native-b";
+    knobs.runtimeModel = "wire-b";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "cross-provider-reconcile",
+      workingDir: cwd,
+      model: "model-b",
+      providerId: "account-b",
+    });
+    try {
+      const updates: Array<{ model: string; providerId: string | null }> = [];
+      const dispose = handle.onModelRouteReconciled?.((route) => {
+        updates.push(route);
+      });
+      expect(dispose).toBeTypeOf("function");
+      expect(handle.getProviderId?.()).toBe("account-b");
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "pi-native-a", model: "wire-a" },
+      });
+      expect(handle.model).toBe("model-a");
+      expect(handle.getProviderId?.()).toBe("account-a");
+      expect(updates).toEqual([{ model: "model-a", providerId: "account-a" }]);
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "cindy", model: "m" },
+      });
+      expect(handle.model).toBe("m");
+      expect(handle.getProviderId?.()).toBeNull();
+      expect(updates.at(-1)).toEqual({ model: "m", providerId: null });
+
+      knobs.runtimeProvider = "pi-native-b";
+      knobs.runtimeModel = "wire-b";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      knobs.runtimeProvider = "pi-native-a";
+      knobs.runtimeModel = "wire-a";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      expect(handle.model).toBe("model-b");
+      expect(handle.getProviderId?.()).toBe("account-b");
+      expect(updates.at(-1)).toEqual({ model: "model-b", providerId: "account-b" });
+      dispose?.();
     } finally {
       await handle.close();
     }
@@ -1666,6 +1767,284 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.setModel!("p");
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     await handle.close();
+  });
+
+  it.each([
+    { aborted: false, result: null, errorMessage: 'compaction failed', expectedSuccess: false },
+    { aborted: true, result: null, errorMessage: undefined, expectedSuccess: false },
+    { aborted: false, result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 }, errorMessage: undefined, expectedSuccess: true },
+  ])('publishes compaction_end success=$expectedSuccess to nativeRecoveryObserver (aborted=$aborted)', async ({ aborted, result, errorMessage, expectedSuccess }) => {
+    const published: Array<{ engine: string; type: string; data: Record<string, unknown> }> = [];
+    const deps = buildDeps();
+    deps.nativeRecoveryObserver = () => ({
+      publish(engine, type, data) {
+        published.push({ engine, type, data });
+      },
+    });
+    const handle = await start(deps);
+    try {
+      knobs.onEvent?.({ type: 'compaction_end', aborted, result, ...(errorMessage ? { errorMessage } : {}) });
+      expect(published).toContainEqual({
+        engine: 'pi',
+        type: 'compaction_end',
+        data: { aborted, success: expectedSuccess },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each(['block', 'error'] as const)('reports %s rejections from model request control over the bridge', async (kind) => {
+    const handle = await start();
+    try {
+      await handle.send(
+        { type: 'user', content: 'Hello' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            if (kind === 'block') {
+              throw Object.assign(new Error('private block reason'), { action: 'block' });
+            }
+            throw new Error('private failure');
+          },
+        },
+      );
+      knobs.sentMessages = [];
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-1',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm' }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-1')).toBe(true);
+      });
+      const response = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-1');
+      expect(JSON.parse(String(response?.value))).toEqual(
+        kind === 'block'
+          ? { blocked: true, error: 'Model request blocked by task plugin' }
+          : { error: 'Model request control failed' },
+      );
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('settles a fresh blocked payload as failed with the generic control error', async () => {
+    const handle = await start();
+    try {
+      const done = (async () => { for await (const event of handle.events()) {
+        if (event.type === 'done') return event as { type: string; data?: { status?: string } };
+      } })();
+      await handle.send(
+        { type: 'user', content: 'Turn' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            throw Object.assign(new Error('private block reason'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-blocked',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-blocked')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-blocked');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const settled = await done;
+      expect(settled?.data).toMatchObject({ status: 'failed' });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('private block reason');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps a concurrent host stop classified as cancelled even when the payload control blocks', async () => {
+    const handle = await start();
+    try {
+      const done = (async () => { for await (const event of handle.events()) {
+        if (event.type === 'done') return event as { type: string; data?: { status?: string } };
+      } })();
+      await handle.send(
+        { type: 'user', content: 'Concurrent stop' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            await handle.abort();
+            throw Object.assign(new Error('blocked after stop'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-stop-blocked',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stop-blocked')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stop-blocked');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const settled = await done;
+      expect(settled?.data).toMatchObject({ status: 'cancelled' });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('blocked after stop');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('classifies a payload block as failed when a cache-recovery resend made the pending identity ambiguous', async () => {
+    const handle = await start();
+    const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    const draining = (async () => {
+      for await (const event of handle.events()) {
+        events.push(event as { type: string; data?: Record<string, unknown> });
+        if (event.type === 'done') break;
+      }
+    })();
+    try {
+      let payloadControls = 0;
+      await handle.send(
+        { type: 'user', content: 'Resend' },
+        {
+          [MODEL_REQUEST_CONTROL]: async ({ phase, request }) => {
+            if (phase === 'select') return {};
+            payloadControls += 1;
+            if (payloadControls === 1) return { request };
+            throw Object.assign(new Error('blocked after resend'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      const payloadControl = (id: string) => ({
+        type: 'extension_ui_request',
+        method: 'input',
+        id,
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      knobs.onEvent?.(payloadControl('mrc-resent-first'));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-first')).toBe(true);
+      });
+      knobs.onEvent?.(payloadControl('mrc-resent-second'));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-second')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-second');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      await draining;
+      expect(events.find((event) => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
+      expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+        message: 'Model request blocked by task plugin',
+      });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('blocked after resend');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('ignores stale blocked control rejections after a newer turn installs its own control and payload limits', async () => {
+    const handle = await start();
+    try {
+      let rejectStale!: (reason: Error) => void;
+      await handle.send(
+        { type: 'user', content: 'Turn 1' },
+        {
+          [MODEL_REQUEST_CONTROL]: () => new Promise((_, reject) => {
+            rejectStale = reject;
+          }),
+        },
+      );
+      knobs.sentMessages = [];
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-stale',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'select', provider: 'cindy', model: 'm' }),
+      });
+      await vi.waitFor(() => expect(rejectStale).toBeTypeOf('function'));
+
+      await handle.send(
+        { type: 'user', content: 'Turn 2' },
+        {
+          [MODEL_REQUEST_CONTROL]: async ({ request }) => ({ request }),
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-fresh',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({
+          phase: 'payload',
+          provider: 'cindy',
+          model: 'm',
+          request: { max_tokens: 1_000 },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-fresh')).toBe(true);
+      });
+
+      rejectStale(Object.assign(new Error('stale block'), { action: 'block' }));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stale')).toBe(true);
+      });
+      const staleResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stale');
+      expect(JSON.parse(String(staleResponse?.value))).toEqual({ error: 'Model request control failed' });
+
+      knobs.onEvent?.({
+        type: 'message_start',
+        message: { role: 'assistant', provider: 'cindy', model: 'm', api: 'openai-completions' },
+      });
+      knobs.onEvent?.({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          provider: 'cindy',
+          model: 'm',
+          api: 'openai-completions',
+          stopReason: 'length',
+          content: [],
+          usage: { input: 199_000, output: 1_000, reasoning: 0 },
+        },
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+      for await (const event of handle.events()) {
+        events.push(event as { type: string; data?: Record<string, unknown> });
+        if (event.type === 'done') break;
+      }
+      expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+        reason: 'output-limit',
+        outputLimit: { outputTokens: 1_000, reasoningTokens: 0 },
+      });
+    } finally {
+      await handle.close();
+    }
   });
 });
 

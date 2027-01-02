@@ -15,7 +15,11 @@ const state = vi.hoisted(() => ({
   hold: false,
   child: null as any,
   childEnv: undefined as NodeJS.ProcessEnv | undefined,
+  bridge: vi.fn<() => Promise<string>>(),
+  resolveProxy: vi.fn<() => Promise<string | null>>(),
 }));
+vi.mock('../outbound-proxy-resolver.js', () => ({ resolveDesktopOutboundProxy: state.resolveProxy }));
+vi.mock('../cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: state.bridge }));
 vi.mock('electron', () => ({
   app: { getPath: () => state.root },
   shell: { openExternal: vi.fn(async () => {}) },
@@ -78,6 +82,7 @@ import {
   prepareCodexAccountHome,
   setCodexAccountRetirement,
 } from '../codex-account-auth.desktop';
+import { createCodexAccountAuth } from '../codex-account-auth.js';
 import { broadcastCodexAccountAuthReady, broadcastCodexAccountAuthStarted } from '../../usageBroadcaster.js';
 
 function credential(subject: string, account = 'workspace') {
@@ -92,6 +97,7 @@ function credential(subject: string, account = 'workspace') {
     },
   });
 }
+const bridgeUrl = 'http://127.0.0.1:5555';
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(broadcastCodexAccountAuthStarted).mockReset();
@@ -103,12 +109,74 @@ beforeEach(() => {
   state.hold = false;
   state.child = null;
   state.childEnv = undefined;
+  state.bridge.mockReset().mockResolvedValue(bridgeUrl);
+  state.resolveProxy.mockReset().mockResolvedValue('http://system-proxy.test:8080');
+  for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'BROWSER'])
+    vi.stubEnv(key, undefined);
   setCodexAccountRetirement(async () => {});
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   fs.rmSync(state.root, { recursive: true, force: true });
+});
+
+describe('Codex account login proxy', () => {
+  beforeEach(() => { vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin'); });
+  it('routes login through the desktop bridge and keeps the local callback direct', async () => {
+    expect((await loginCodexAccount('account-a', () => true)).ok).toBe(true);
+    expect(state.childEnv).toMatchObject({
+      HTTPS_PROXY: bridgeUrl, https_proxy: bridgeUrl, CINDY_CLI_PROXY_BRIDGE_URL: bridgeUrl,
+      NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1',
+    });
+  });
+  it.each(['environment', '.env', 'bridge failure', 'no usable system proxy'])('leaves the login network unchanged for %s', async source => {
+    if (source === 'environment') vi.stubEnv('ALL_PROXY', 'socks5://127.0.0.1:1080');
+    if (source === '.env') {
+      fs.mkdirSync(codexAccountHome('account-a'), { recursive: true });
+      fs.writeFileSync(path.join(codexAccountHome('account-a'), '.env'), 'ALL_PROXY=socks5://127.0.0.1:1080\n');
+    }
+    if (source === 'bridge failure') state.bridge.mockRejectedValue(new Error('bridge down'));
+    if (source === 'no usable system proxy') state.resolveProxy.mockResolvedValue(null);
+    expect((await loginCodexAccount('account-a', () => true)).ok).toBe(true);
+    expect(state.childEnv?.HTTPS_PROXY).toBeUndefined();
+    expect(state.childEnv?.ALL_PROXY).toBe(source === 'environment' ? 'socks5://127.0.0.1:1080' : undefined);
+  });
+  it.each([false, true])('keeps the bridge out of the Linux browser and lets cloud management suppress it: %s', async remote => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    fs.writeFileSync(path.join(state.root, 'xdg-open'), '', { mode: 0o755 });
+    vi.stubEnv('PATH', state.root);
+    const login = () => loginCodexAccount('account-a', () => true);
+    const result = remote
+      ? await runCloudManagementExecution({
+          signal: new AbortController().signal, assertCurrent() {}, prompt: vi.fn(), onCancel() {},
+        }, login)
+      : await login();
+    expect(result.ok).toBe(true);
+    expect(state.childEnv?.HTTPS_PROXY).toBe(bridgeUrl);
+    expect(state.childEnv?.BROWSER).toEqual(remote ? '/bin/true' : expect.stringMatching(/^env -u HTTPS_PROXY .* xdg-open$/));
+  });
+  it('starts nothing when cancelled while waiting for the bridge, rejects a second click and can retry', async () => {
+    let ready!: (url: string) => void;
+    state.bridge.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+    const first = loginCodexAccount('account-a', () => true);
+    await expect(loginCodexAccount('account-a', () => true)).resolves.toEqual({ ok: false, reason: 'login_in_progress' });
+    await vi.waitFor(() => expect(state.bridge).toHaveBeenCalledOnce());
+    cancelCodexAccountLogin('account-a');
+    ready(bridgeUrl);
+    await expect(first).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+    expect(state.child).toBeNull();
+    expect((await loginCodexAccount('account-a', () => true)).ok).toBe(true);
+  });
+  it('keeps the inherited environment when the shared login has no proxy port', async () => {
+    const shared = createCodexAccountAuth({
+      getUserDataDir: () => state.root, getCodexBinary: () => '/fake/codex',
+      broadcastCodexAccountAuthReady: vi.fn(), broadcastCodexAccountAuthStarted: vi.fn(),
+    });
+    expect((await shared.loginCodexAccount('account-a', () => true)).ok).toBe(true);
+    expect(state.bridge).not.toHaveBeenCalled();
+    expect(state.childEnv?.HTTPS_PROXY).toBeUndefined();
+  });
 });
 
 describe('native Codex account credentials', () => {
@@ -671,5 +739,21 @@ describe('native Codex account credentials', () => {
     cancelCodexAccountLogin('account-a');
     expect(await pending).toMatchObject({ ok: false, reason: 'login_cancelled' });
     expect(codexAccountState('account-a').authenticated).toBe(false);
+  });
+  it('stops its own login program on abort even after Cindy switched accounts', async () => {
+    state.hold = true;
+    const stop = new AbortController();
+    const pending = loginCodexAccount('account-a', () => true, undefined, { signal: stop.signal });
+    await vi.waitFor(() => expect(state.child).not.toBeNull());
+    state.owner = { dataOwnerId: 'owner-b', generation: 2 };
+    stop.abort();
+    expect(await pending).toMatchObject({ ok: false, reason: 'login_cancelled' });
+    state.owner = { dataOwnerId: 'owner-a', generation: 1 };
+    expect(codexAccountState('account-a').authenticated).toBe(false);
+  });
+  it('never starts the login program when it was aborted beforehand', async () => {
+    const result = await loginCodexAccount('account-a', () => true, undefined, { signal: AbortSignal.abort() });
+    expect(result).toMatchObject({ ok: false, reason: 'login_cancelled' });
+    expect(state.child).toBeNull();
   });
 });

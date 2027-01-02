@@ -89,6 +89,7 @@ vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi
 import { VOICE_INPUT_DICTIONARY_LEARNING_TRACK_TIMEOUT_MS } from '../../../shared/voiceInputDictionaryLearning';
 import { FieldVoiceInputNotice } from '../FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '../useFieldVoiceInput';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { VoiceInputButton } from '../VoiceInputButton';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
@@ -298,6 +299,16 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       expect(onSubmitted).not.toHaveBeenCalled();
     },
   );
+
+  it('counts dictation as unsent only until its text is in the field', async () => {
+    render(<Tooltip.Provider><FieldHarness id="dictated" /></Tooltip.Provider>);
+    expect(await collectUnsentWork()).toEqual([]);
+    await act(async () => { fireEvent.click(screen.getByTestId('dictated-voice')); });
+    expect(await collectUnsentWork()).toEqual(['dictation']);
+    await act(async () => { fireEvent.click(screen.getByText('submit-dictated')); });
+    expect((screen.getByRole('textbox', { name: 'dictated' }) as HTMLTextAreaElement).value).toBe('Hello world.');
+    expect(await collectUnsentWork()).toEqual([]);
+  });
 
   it('arbitrates single active voice owner across mounted fields and returns finalized text on stop()', async () => {
     const onSubmittedA = vi.fn();

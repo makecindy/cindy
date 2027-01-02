@@ -8,6 +8,7 @@ import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main
 import { windowsProfileWindow } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHeldProfileSingleton, observeProfileSingleton } from './profile-coexistence.js';
+import { profileLoss, type ProfileLossPlace } from './profile-loss.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
 function singletonLockIdentity(profile: string, pid: number) {
@@ -47,7 +48,7 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
   if (process.platform !== 'darwin' && process.platform !== 'win32') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const scope = cutoverScope(profile);
   const windowsScope = { userDataDir: realpathSync.native(profile), programName: BRAND_IDENTITY.executableName };
-  const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier(windowsScope) : undefined;
+  const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier({ ...windowsScope, startBy: 50_000 }) : undefined;
   let child: ChildProcess;
   try {
     child = launch(profile);
@@ -56,16 +57,19 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
     throw error;
   }
   const lifetime = new AbortController();
-  const lost = () => lifetime.abort(new AdmissionError('HANDOVER_UNVERIFIED'));
-  child.once('disconnect', lost);
-  child.once('exit', lost);
-  child.on('error', lost);
+  let releasing = false;
+  const lost = (place: ProfileLossPlace, detail?: unknown) =>
+    lifetime.abort(profileLoss('HANDOVER_UNVERIFIED', releasing ? 'released' : place, detail));
+  child.once('disconnect', () => lost('singleton-disconnect'));
+  child.once('exit', (code, signal) => lost('singleton-exit', signal ?? code));
+  child.on('error', error => lost('singleton-error', error));
   const exited = new Promise<void>(resolve => child.once(child.pid ? 'exit' : 'close', () => resolve()));
   const exitsWithin = (ms: number) => new Promise<boolean>(resolve => {
     const timer = setTimeout(() => resolve(false), ms);
     void exited.then(() => { clearTimeout(timer); resolve(true); });
   });
   const release = async (patience = 10_000) => {
+    releasing = true;
     if (child.pid && child.connected) child.disconnect();
     if (await exitsWithin(patience)) return;
     child.kill('SIGKILL');
@@ -88,6 +92,7 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
       let verified = false;
       const probe = await acquireWindowsPackagedInstanceBarrier({
         ...windowsScope,
+        startBy: 65_000,
         verifyClientOwner: async pid => (verified = pid === child.pid && child.connected),
       });
       try {
@@ -98,13 +103,13 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
     lifetime.signal.throwIfAborted();
     observeProfileSingleton(profile, child, lifetime.signal, captureSingletonLock(profile, child.pid));
     const recheck = () => {
-      if (!isHeldProfileSingleton(child.pid!, profile)) lost();
+      if (!isHeldProfileSingleton(child.pid!, profile)) lost('singleton-lock');
     };
     if (process.platform === 'darwin') {
       const monitor = watch(profile, { persistent: false, signal: lifetime.signal }, (event, name) => {
         if (name === null || name === 'SingletonLock' || event === 'rename') recheck();
       });
-      monitor.on('error', lost);
+      monitor.on('error', recheck);
     }
     const physicalCheck = setInterval(recheck, 250).unref();
     lifetime.signal.addEventListener('abort', () => clearInterval(physicalCheck), { once: true });

@@ -22,7 +22,7 @@
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | 修改凭证存储、safeStorage、OAuth/CLI 登录、userData 落盘或临时目录之前 | 路径 |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | 修改 `apps/desktop/src/main/localDb/`、schema 或 Drizzle migration 之前 | 路径 |
 | [Desktop 开发与验证](desktop-development.md) | 启动/重启/调试 Desktop 或修改 `ui:check` 工具之前 | 路径 |
-| [开发工作流与文档治理](development-workflow.md) | 评估改动必要性与范围、调查代码现状或提改动建议、新建 worktree（含对照检出）、worktree 会话开发、准备提交 PR 或修改规则文档之前 | 路径 |
+| [开发工作流与文档治理](development-workflow.md) | 评估改动必要性与范围、修 bug 或优化性能、调查代码现状或提改动建议、新建 worktree（含对照检出）、worktree 会话开发、准备提交 PR 或修改规则文档之前 | 路径 |
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | 修改 Renderer、preload、BrowserWindow、WebView、IPC 授权、外链或新增独立辅助窗口之前 | 路径 |
 | [通用工程规范（不可约简判断）](engineering-conventions.md) | 新增测试、设计 IPC 风格、优化读取/缓存/轮询性能或落地 i18n 术语之前 | 主题 |
 | [开发环境与依赖准备](environment-setup.md) | 首次克隆、新 worktree 安装依赖、配置隔离测试环境或修改依赖配置之前 | 路径 |
@@ -41,6 +41,7 @@
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | 修改 device-link 重试/超时/断链恢复或跨设备执行路径之前 | 路径 |
 | [仓库结构与核心入口速查](repo-map.md) | 首次定位模块归属、跨端入口或不确定改动影响面之前 | 主题 |
 | [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
+| [共享设备执行边界](shared-execution.md) | 调整共享设备的工程根、执行位置、授权或工具投影之前 | 主题 |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | 修改伙伴的 MCP 挂载、工具权限、Codex 能力路由或 IM 连接之前 | 路径 |
 | [Cindy 记忆（普通任务的长期记忆）](../product-rules/cindy-memory.md) | 改动 Cindy 记忆的作用域、索引、写入与读取工具、记忆页或保存回执前。 | 路径 |
 | [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增或调整产品功能、判断能力应进入 Core / Skill / 插件、设计人机交互或多端体验之前 | 主题 |

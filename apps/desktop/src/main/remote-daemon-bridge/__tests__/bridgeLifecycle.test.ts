@@ -242,7 +242,8 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
 
   it.runIf(process.platform === 'darwin')('logs the standby launchd state code without paths or launch details', async () => {
     const { startDesktopStandby } = await import('../standby.js');
-    const bridge = await import('../index.desktop.js');
+    await import('../index.desktop.js');
+    const bridge = await import('../bridgeCore.js');
     const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
       '../../../../../remote-daemon/src/service/serviceManager.js',
     );
@@ -574,6 +575,45 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     expect(await mod.restoreViewerResumeAfterUpgrade('other-owner')).toBeNull();
     expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
+  });
+
+  it('leaves the service its credentials when Cindy closes while attaching, and takes them when access was withdrawn', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'closing-attach');
+    daemon = new RemoteDaemonServer({
+      rootDir, version: '0.2.0',
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+    await daemon.start();
+    const before = mod.getActiveRemoteDaemonBridge();
+    let stopped = false;
+    let authorized = true;
+    const connected = vi.fn();
+    const originalConnect = RemoteDaemonBridgeClient.prototype.connect;
+    const connect = vi.spyOn(RemoteDaemonBridgeClient.prototype, 'connect').mockImplementation(async function (this: RemoteDaemonBridgeClient) {
+      const info = await originalConnect.call(this);
+      connected();
+      return info;
+    });
+    const revoke = vi.spyOn(RemoteDaemonBridgeClient.prototype, 'revokeEdgeAndWait').mockResolvedValue(undefined as never);
+    const attach = () => mod.attachToIndependentRemoteDaemon({
+      rootDir, desktopStandby: true, authorized: () => authorized, stopped: () => stopped, onInvoke: async () => null,
+    });
+    try {
+      connected.mockImplementationOnce(() => { stopped = true; authorized = false; });
+      expect(await attach()).toBe(false);
+      expect(revoke).not.toHaveBeenCalled();
+      expect(mod.getActiveRemoteDaemonBridge()).toBe(before);
+      expect(await attach()).toBe(false);
+      expect(connect).toHaveBeenCalledOnce();
+
+      stopped = false;
+      expect(await attach()).toBe(false);
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('disabled');
+    } finally {
+      connect.mockRestore();
+      revoke.mockRestore();
+    }
   });
 
   it.runIf(process.platform === 'win32')('updates the task after attaching to an existing standby without launching a second supervisor', async () => {

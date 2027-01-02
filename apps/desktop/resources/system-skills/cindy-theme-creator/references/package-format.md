@@ -182,7 +182,7 @@ application path, plugin installers or a replacement app as a workaround.
 Selection contributes defaults through the same Host AppearanceService used by
 settings and approved plugin fixed writes. Explicit overrides win over the theme.
 Selecting/importing never silently erases existing custom fonts or wallpaper.
-The owner persists only explicit overrides. Selection stays in Cindy's original
+That service persists only explicit overrides. Selection stays in Cindy's original
 renderer localStorage; it is not migrated to the Host. The package defaults are
 an in-memory projection, rebuilt only after that selection requests preparation.
 Colors and the user's original fonts/wallpaper display synchronously; package

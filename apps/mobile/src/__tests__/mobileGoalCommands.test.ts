@@ -27,6 +27,7 @@ import { mobileSourceRouteForModel, type HostModelGroupsPayload } from '@/sessio
 import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, isExpandedModelGroupId } from '@/session/newSession';
 import { nextHostModelGroupSyncKey } from '@/session/useNewSessionHostDefaults';
 import { newSessionDraft } from './fixtures/newSession';
+import { createSessionStopRequests } from '@/session/sessionStopRequest';
 import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
 
 const newSessionPath = 'app/sessions/new.tsx';
@@ -150,6 +151,7 @@ function existingHarness(args = 'target') {
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
+    sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(),
     beginSendHandoff: () => () => false,
     invalidateHistoryRecoveryNavigation: vi.fn(),
     outboxConnectionBlockedNow: () => false, getPendingUploadCount: () => 0,

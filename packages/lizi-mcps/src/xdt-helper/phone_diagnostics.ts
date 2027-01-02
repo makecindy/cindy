@@ -13,7 +13,7 @@ export function registerPhoneDiagnosticsTool(registry: XdtHelperToolRegistry, ge
   registry.register({
     name: 'request_phone_diagnostic_logs',
     category: 'control',
-    description: 'Ask the same-account phone that sent the current task message and is viewing this task to share its redacted diagnostic logs. Returns immediately; the phone asks its owner to enable recording or confirm upload. If recording was off, only records after enabling will be available: ask the owner to reproduce the issue and then tap Upload on the card; do not immediately request again. The owner may decline. Logs arrive as a user message attachment in a later turn, not in the tool result. If unavailable, ask the owner to export manually from Settings → Developer → Debug logs.',
+    description: 'Ask the same-account phone that sent the current task message and is viewing this task to share its redacted diagnostic logs. Returns immediately; the phone asks the user to enable recording or confirm upload. If recording was off, only records after enabling will be available: ask the user to reproduce the issue and then tap Upload on the card; do not immediately request again. The user may decline. Logs arrive as a user message attachment in a later turn, not in the tool result. If unavailable, ask the user to export manually from Settings → Developer → Debug logs.',
     inputShape: { purpose: z.string().trim().min(1).max(400).describe('One short sentence explaining why the diagnostic logs are needed; shown on the phone.') },
     handler: async ({ purpose }) => {
       const context = getContext();
