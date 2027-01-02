@@ -4,13 +4,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { after, before, test, type TestContext } from 'node:test';
-import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
+import { REPORT_UNKNOWN_TURN_OUTCOME, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
+import { DeviceLinkError } from '@cindy/device-link';
+import { TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineProviderId } from '../../../desktop/src/shared/pluginEngineProviderId.js';
 import { isPluginGroupProviderId } from '../../../desktop/src/shared/pluginGroupIdentity.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { ProviderGroupBinding } from '../../../desktop/src/main/provider-group/bindings.js';
 import { createGroupFastPolicyStore } from '../../../desktop/src/main/provider-group/fastPolicyStore.js';
 import { createGroupFastPolicySync } from '../../../desktop/src/main/provider-group/fastPolicySyncCore.js';
+import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
 import { createRemoteAgentHost, type HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
@@ -71,8 +74,9 @@ function hostedAgent(input: HostedStartInput): AgentSessionHandle {
 function fixture(t: TestContext) {
   const workDir = fs.mkdtempSync(path.join(dir, 'work-'));
   const peerStore = createGroupFastPolicyStore({ filePath: () => path.join(workDir, 'peer-fast-policy.json'), scopeKey: () => 'peer' });
-  const state = { dropPolicy: false, starting: null as null | (() => Promise<void>) };
+  const state = { dropPolicy: false, loseReplyTo: '', starting: null as null | (() => Promise<void>) };
   const opens: Record<string, unknown>[] = [];
+  const writtenSends: unknown[] = [];
   const starts: { required: boolean; fastAllowed: boolean }[] = [];
   const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
@@ -105,8 +109,14 @@ function fixture(t: TestContext) {
   }
   const link = {
     captureRemoteAgentAccess: () => Object.assign(() => {}, { assertDeliveryCurrent: () => {} }),
-    invokeRemoteAgent: async (_peer: string, _channel: string, args: unknown[], options?: { beforeDispatch?: () => void }) => {
+    invokeRemoteAgent: async (_peer: string, _channel: string, args: unknown[], options?: { beforeDispatch?: () => void; onRequestWritten?: () => void }) => {
       options?.beforeDispatch?.();
+      const { method } = args[0] as { method?: string };
+      if (options?.onRequestWritten) writtenSends.push(method);
+      if (method && method === state.loseReplyTo) {
+        options?.onRequestWritten?.();
+        throw Object.assign(new DeviceLinkError('NOT_CONNECTED', 'relay connection lost'), { inFlight: true });
+      }
       return handle(args[0] as Record<string, unknown>);
     },
   };
@@ -142,7 +152,43 @@ function fixture(t: TestContext) {
   const bind = (sessionId: string, allowFast: boolean) => sync.send(PEER, {
     group: GROUP, revision: ++revision, allowFast, binding: { sessionId, controllerDeviceId: CONTROLLER },
   }, () => {}, true);
-  return { opens, starts, state, bindings, run, bind, unwired };
+  return { starter, workDir, opens, starts, writtenSends, state, bindings, run, bind, unwired };
+}
+
+test('a message the user sent from the Host is reported as possibly run when its reply is lost', async t => {
+  const { starter, workDir, state, writtenSends } = fixture(t);
+  const session = await starter({ deviceId: PEER, agentKind: 'claude-code', options: {
+    sessionId: 'reply-lost', workingDir: workDir, model: 'claude-fable-5-2', providerId: 'anthropic-lab',
+  } });
+  try {
+    state.loseReplyTo = 'send';
+    await session.send({ type: 'user', content: 'hello' }, { [REPORT_UNKNOWN_TURN_OUTCOME]: true });
+    for await (const event of session.events()) {
+      if (event.type !== 'error') continue;
+      assert.equal((event.data as { reason?: string }).reason, TURN_OUTCOME_UNKNOWN_REASON);
+      break;
+    }
+    assert.deepEqual(writtenSends, ['send']);
+  } finally {
+    await session.close({ reason: 'navigation' });
+  }
+});
+
+for (const method of ['send', 'steer'] as const) {
+  test(`scheduled and team messages keep their delivery check when the reply is lost: ${method}`, async t => {
+    const { starter, workDir, state, writtenSends } = fixture(t);
+    const session = await starter({ deviceId: PEER, agentKind: 'claude-code', options: {
+      sessionId: `untracked-${method}`, workingDir: workDir, model: 'claude-fable-5-2', providerId: 'anthropic-lab',
+    } });
+    try {
+      state.loseReplyTo = method;
+      const error = await session[method]!({ type: 'user', content: 'hello' }).then(() => null, (failure: unknown) => failure);
+      assert.equal(isUndispatchedRemoteInput(error), true);
+      assert.deepEqual(writtenSends, []);
+    } finally {
+      await session.close({ reason: 'navigation' });
+    }
+  });
 }
 
 test('the Host group rule matches the desktop one: a group binding counts, a plugin group or no binding does not', () => {

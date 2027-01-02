@@ -148,6 +148,24 @@ function isUnwrittenBackpressure(error: unknown): boolean {
 }
 
 const unwrittenRemoteInputs = new WeakSet<Error>();
+const refusedRemoteRequests = new WeakSet<Error>();
+const lostRemoteSends = new WeakSet<Error>();
+
+export interface RemoteSendReceipt {
+  written?: boolean;
+  mayBeWritten?: boolean;
+  answered?: boolean;
+  finished?: boolean;
+}
+
+export function remoteSendErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z_]{0,63}$/.test(code) ? code : 'unknown';
+}
+
+export function isLostRemoteSend(error: unknown): boolean {
+  return error instanceof Error && lostRemoteSends.has(error);
+}
 
 export function isUndispatchedRemoteInput(error: unknown): boolean {
   return error instanceof RemoteAgentRemoteError ? error.info.code === 'TURN_DISPATCH_REJECTED'
@@ -191,6 +209,7 @@ export class RemoteAgentRunClient implements PolledRun {
   private readonly pendingCalls = new Map<string, {
     resolve(value: unknown): void;
     reject(error: Error): void;
+    onResult(): void;
     observeResult?(ok: boolean): void;
   }>();
   private started: {
@@ -412,7 +431,7 @@ export class RemoteAgentRunClient implements PolledRun {
 
   async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal,
     onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false,
-    onRequestWritten?: () => void, authorizeDispatch?: () => Promise<void>): Promise<unknown> {
+    onRequestWritten?: () => void, authorizeDispatch?: () => Promise<void>, tracked?: RemoteSendReceipt): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -433,8 +452,10 @@ export class RemoteAgentRunClient implements PolledRun {
     const sendMethod = method === 'send' || method === 'steer' ? method : undefined;
     const hop = sendMethod ? this.sendDiagnosticHop : undefined;
     const startedAt = hop ? sendDiagnosticTime() : undefined;
+    const receipt = tracked ?? {};
     let requestWritten = false;
     let receiptMissing = false;
+    let resultArrived = false;
     let receivedResult: boolean | undefined;
     const recordResult = (ok: boolean) => {
       if (!hop) return;
@@ -444,7 +465,10 @@ export class RemoteAgentRunClient implements PolledRun {
       }));
     };
     const result = new Promise<unknown>((resolve, reject) => {
-      this.pendingCalls.set(callId, { resolve, reject, ...(hop && {
+      this.pendingCalls.set(callId, { resolve, reject, onResult: () => {
+        resultArrived = true;
+        receipt.answered = true;
+      }, ...(hop && {
         observeResult: (ok: boolean) => {
           receivedResult = ok;
           if (receiptMissing) recordResult(ok);
@@ -467,8 +491,10 @@ export class RemoteAgentRunClient implements PolledRun {
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
         ...(sendMethod || onRequestWritten ? { onRequestWritten: () => {
           requestWritten = true;
+          receipt.written = true;
           onRequestWritten?.();
         } } : {}),
+        ...(tracked && { onWriteUncertain: (uncertain: boolean) => { receipt.mayBeWritten = uncertain; } }),
         ...(compactPreSend && { preSend: compactPreSend }),
         ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
@@ -522,7 +548,13 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await delivered;
       } catch (error) {
-        if (!isInvokeResultTimeout(error)) throw error;
+        if (!isInvokeResultTimeout(error)) {
+          if (!tracked || !resultArrived || signal?.aborted) throw error;
+          this.log?.warn('remote agent: request failed after its result arrived', {
+            runRef: this.runId.slice(0, 8), code: remoteSendErrorCode(error),
+          });
+          return await result;
+        }
         receiptMissing = true;
         const outcome = waitForStreamResult(result, error, signal);
         if (hop) {
@@ -534,11 +566,14 @@ export class RemoteAgentRunClient implements PolledRun {
         return await outcome;
       }
       requestWritten = true;
+      receipt.written = true;
       return await result;
     } catch (error) {
       if (sendMethod && error instanceof Error) {
         if (requestWritten || receiptMissing) unwrittenRemoteInputs.delete(error);
         else unwrittenRemoteInputs.add(error);
+        if (refusedRemoteRequests.has(error)) receipt.answered = true;
+        if (method === 'send' && (receipt.written || receipt.mayBeWritten) && !receipt.answered) lostRemoteSends.add(error);
       }
       throw error;
     } finally {
@@ -704,6 +739,7 @@ export class RemoteAgentRunClient implements PolledRun {
         const pending = this.pendingCalls.get(item.callId);
         if (!pending) return;
         this.pendingCalls.delete(item.callId);
+        pending.onResult();
         if (item.ok) pending.resolve(item.value);
         else {
           const error = new RemoteAgentRemoteError(item.error);
@@ -817,10 +853,12 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
       ? (error as { message: string }).message
       : 'remote agent request failed';
   if (code === 'CHANNEL_NOT_ALLOWED' && isLegacyRemoteChannelDenial(code, message)) {
-    return Object.assign(
+    const tooOld = Object.assign(
       new Error("[REMOTE_AGENT_PEER_TOO_OLD] Cindy on the other computer is too old to run agents for this computer."),
       { code: 'REMOTE_AGENT_PEER_TOO_OLD' },
     );
+    refusedRemoteRequests.add(tooOld);
+    return tooOld;
   }
   const envelopeCode = /^\[([A-Z_]+)\]/.exec(message)?.[1];
   const causeCode = typeof code === 'string' && code !== 'IPC_ERROR' ? code : envelopeCode;
@@ -835,6 +873,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
     keepRemoteError ? message : `[${displayCode ?? 'REMOTE_AGENT_UNAVAILABLE'}] ${diagnostic}${context}`,
     error instanceof DeviceLinkError && error.inFlight === false ? { cause: error } : undefined,
   );
+  if (!(error instanceof Error) || code === 'PAYLOAD_TOO_LARGE') refusedRemoteRequests.add(wrapped);
   const failure = remoteSendFailureOf(error);
   if (failure) noteRemoteSendFailure(wrapped, failure);
   const preservedCode = typeof code === 'string'

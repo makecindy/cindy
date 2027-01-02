@@ -609,7 +609,7 @@ export function invokeOutboundViaRemoteDaemon(
   targetDeviceId: string,
   payload: InvokePayload,
   timeoutMs?: number,
-  options?: { preSend?: () => void; onRequestWritten?: () => void },
+  options?: { preSend?: () => void; onRequestWritten?: () => void; onWriteUncertain?: (uncertain: boolean) => void },
 ): Promise<InvokeResultPayload> {
   if (!activeClient || !activeClient.isConnected) {
     return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));

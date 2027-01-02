@@ -1336,6 +1336,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(local.ok, true, JSON.stringify(local));
       assert.equal((await get()).modelAgentDeviceId, '');
       assert.equal((await scheduleCall(clients[2], 'delete', id)).ok, true);
+      let written = 0;
+      await host.invokeRemoteAgent(peerId, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }], { onRequestWritten: () => { written += 1; } });
+      assert.equal(written, 1, 'the caller learns that the request was written');
       const poll = host.invokeRemoteAgent(peerId, REMOTE_AGENT_CHANNEL, [{ op: 'poll', runs: [], waitMs: 0 }]);
       const deniedPoll = assert.rejects(poll, { code: 'PRECONDITION_FAILED' });
       await pollEntered.promise;

@@ -1,11 +1,12 @@
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
-import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
+import { DeviceLinkError, REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
+import { AgentNotAuthenticatedError, REPORT_UNKNOWN_TURN_OUTCOME, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
+import { TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { createRemoteAgentHandle, scopeRemoteCodexUsageEvent, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
-import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
+import { isUndispatchedRemoteInput, remoteAgentInvoker, RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
@@ -810,6 +811,102 @@ describe('remote stream close settles the product turn', () => {
       expect(f.seen.filter(e => e.type === 'error')).toEqual([
         expect.objectContaining({ data: expect.objectContaining({ reason: 'remote_agent_closed' }) }),
       ]);
+    } finally { await f.session.close(); }
+  });
+});
+
+describe('a written message whose reply was lost', () => {
+  const accountError = { type: 'error', source: 'claude-code', data: { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected', isTerminal: true } };
+  const reasons = (f: ReturnType<typeof fixture>) => f.seen.filter(event => event.type === 'error')
+    .map(event => (event.data as { reason?: string }).reason);
+
+  it.each([
+    ['nothing else arrived', [], 'resolved', [TURN_OUTCOME_UNKNOWN_REASON]],
+    ['the other computer had refused the account', [accountError], 'rejected', [undefined]],
+    ['the turn had already finished', [{ type: 'text', source: 'claude-code', data: { text: 'reply' } },
+      { type: 'done', source: 'claude-code', data: {} }], 'resolved', []],
+  ] as const)('reports what is known when %s', async (_name, events, settled, expected) => {
+    const f = fixture('claude-code', undefined, () => ({ handedToTransport: false, captureLiveQuota: 'initial' }));
+    try {
+      f.invoke.mockImplementationOnce(async (_args, options) => {
+        options?.beforeDispatch?.();
+        (options as { onRequestWritten?: () => void }).onRequestWritten?.();
+        for (const event of events) f.deliver({ t: 'event', event });
+        throw Object.assign(new DeviceLinkError('NOT_CONNECTED', 'relay connection lost'), { inFlight: true });
+      });
+      await expect(f.controller.handle.send({ type: 'user', content: 'once' }, { [REPORT_UNKNOWN_TURN_OUTCOME]: true })
+        .then(() => 'resolved', () => 'rejected')).resolves.toBe(settled);
+      await vi.waitFor(() => expect(f.seen.some(event => event.type === 'done' || event.type === 'error')).toBe(true));
+      expect(reasons(f)).toEqual(expected);
+    } finally { await f.session.close(); }
+  });
+});
+
+describe('a send whose evidence and ending race', () => {
+  type WriteOptions = { onRequestWritten?: () => void; onWriteUncertain?: (uncertain: boolean) => void };
+  const offline = () => Object.assign(new DeviceLinkError('DEVICE_OFFLINE', 'device offline'), { inFlight: true });
+  const begin = (f: ReturnType<typeof fixture>, run: (callId: string, options: WriteOptions) => Promise<unknown>) => {
+    f.invoke.mockImplementationOnce(async (args, options) => {
+      options?.beforeDispatch?.();
+      return await run((args[0] as { callId: string }).callId, options as WriteOptions) as never;
+    });
+    return f.controller.handle.send({ type: 'user', content: 'once' }, { [REPORT_UNKNOWN_TURN_OUTCOME]: true })
+      .then(() => 'sent', (error: Error) => error.message);
+  };
+  const errors = (f: ReturnType<typeof fixture>) => f.seen.filter(event => event.type === 'error')
+    .map(event => (event.data as { reason?: string }).reason);
+
+  it.each([
+    ['an older service accepted the request without saying it was written', async () => ({}), true],
+    ['the write was approved but never confirmed', async (_id: string, options: WriteOptions) => {
+      options.onWriteUncertain?.(true);
+      await new Promise(() => {});
+    }, true],
+    ['the service then said it was not written', async (_id: string, options: WriteOptions) => {
+      options.onWriteUncertain?.(true);
+      options.onWriteUncertain?.(false);
+      await new Promise(() => {});
+    }, false],
+  ])('closes with the right reason when %s', async (_name, run, unknown) => {
+    for (const close of ['revoked', 'lost'] as const) {
+      const f = fixture('codex');
+      try {
+        void begin(f, run);
+        await vi.waitFor(() => expect(f.invoke).toHaveBeenCalledOnce());
+        await new Promise(resolve => setImmediate(resolve));
+        if (close === 'revoked') {
+          await f.controller.handle.close({ reason: 'account-boundary', sharedAccessEnd: 'shared-permission-changed' } as never);
+        } else f.client.onLost('unreachable', { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'lost' });
+        await vi.waitFor(() => expect(errors(f)).toHaveLength(1));
+        expect(errors(f)[0] === TURN_OUTCOME_UNKNOWN_REASON).toBe(unknown);
+      } finally { await f.session.close(); }
+    }
+  });
+
+  it.each([
+    ['accepted', { ok: true }, 'sent'],
+    ['refused', { ok: false, error: { code: 'IPC_ERROR', message: 'invalid request: fixture' } }, 'invalid request: fixture'],
+  ] as const)('uses an answer that arrived before the request failed: %s', async (_name, answer, outcome) => {
+    const f = fixture('codex');
+    try {
+      await expect(begin(f, async (callId, options) => {
+        options.onRequestWritten?.();
+        f.deliver({ t: 'result', callId, ...answer });
+        throw offline();
+      })).resolves.toBe(outcome);
+      expect(errors(f)).toEqual([]);
+    } finally { await f.session.close(); }
+  });
+
+  it('keeps the upgrade notice when an older computer refuses the request', async () => {
+    const f = fixture('codex');
+    try {
+      await expect(begin(f, async (_callId, options) => remoteAgentInvoker('peer', async (_peer, _channel, _args, forwarded) => {
+        forwarded?.onRequestWritten?.();
+        return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'channel not allowed: maker:remote-agent:v1' } };
+      })([], options))).resolves.toContain('[REMOTE_AGENT_PEER_TOO_OLD]');
+      expect(errors(f)).toEqual([]);
     } finally { await f.session.close(); }
   });
 });

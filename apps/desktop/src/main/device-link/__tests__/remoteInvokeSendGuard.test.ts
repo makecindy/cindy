@@ -280,6 +280,20 @@ it.each(['direct', 'daemon'] as const)('forwards handoff write receipts through 
   expect(reopen).not.toHaveBeenCalled();
 });
 
+it('passes the possible-write signal from the background service back to the caller', async () => {
+  const uncertain = vi.fn();
+  const invoke = vi.fn(async (_peer: string, _payload: unknown, _timeout: unknown, options?: { onWriteUncertain?: (value: boolean) => void }) => {
+    options?.onWriteUncertain?.(true);
+    throw new DeviceLinkError('NOT_CONNECTED', 'bridge closed');
+  });
+  const remoteBackgroundInvoke = loadBackgroundInvoke({
+    invokeOutboundViaRemoteDaemon: invoke, isDelegatedToLiveDaemon: () => true, daemonOutboundLinks: new Set(['peer']),
+  });
+  await expect(remoteBackgroundInvoke('peer', 'maker:remote-agent:v1', [{ op: 'call' }], { onWriteUncertain: uncertain }))
+    .rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+  expect(uncertain.mock.calls).toEqual([[true]]);
+});
+
 it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s at the dispatch boundary', async cancel => {
   for (const phase of ['queued', 'sent'] as const) {
     const callId = randomUUID();

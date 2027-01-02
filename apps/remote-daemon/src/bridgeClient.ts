@@ -171,6 +171,7 @@ export class RemoteDaemonBridgeClient {
       timer: ReturnType<typeof setTimeout>;
       preSend?: () => void;
       onRequestWritten?: () => void;
+      onWriteUncertain?: (uncertain: boolean) => void;
     } & OutboundDeliveryState
   >();
   private intentionalDisconnect = false;
@@ -395,6 +396,7 @@ export class RemoteDaemonBridgeClient {
           try {
             waiter.preSend();
             waiter.preSendApproved = true;
+            waiter.onWriteUncertain?.(true);
             this.send({
               type: 'outbound-pre-send-check-result',
               checkId: msg.checkId,
@@ -418,6 +420,7 @@ export class RemoteDaemonBridgeClient {
           this.pendingOutbound.delete(msg.id);
           clearTimeout(waiter.timer);
           if (msg.type === 'outbound-invoke-result' && msg.requestWritten === true) waiter.onRequestWritten?.();
+          if (msg.type === 'outbound-invoke-result' && msg.requestWritten === false) waiter.onWriteUncertain?.(false);
           const inFlight = msg.type !== 'outbound-invoke-result' || outboundRequestInFlight(waiter, msg.requestWritten);
           if (msg.ok) {
             waiter.resolve(msg.result);
@@ -538,6 +541,7 @@ export class RemoteDaemonBridgeClient {
     timeoutMs: number,
     preSend?: () => void,
     onRequestWritten?: () => void,
+    onWriteUncertain?: (uncertain: boolean) => void,
   ): Promise<T> {
     if (preSend) {
       try {
@@ -573,6 +577,7 @@ export class RemoteDaemonBridgeClient {
         reject,
         timer,
         ...(preSend ? { preSend } : {}),
+        ...(onWriteUncertain ? { onWriteUncertain } : {}),
         ...(onRequestWritten ? { onRequestWritten: (() => {
           let notified = false;
           return () => {
@@ -629,7 +634,7 @@ export class RemoteDaemonBridgeClient {
     targetDeviceId: string,
     payload: InvokePayload,
     timeoutMs = 30_000,
-    options?: { preSend?: () => void; onRequestWritten?: () => void },
+    options?: { preSend?: () => void; onRequestWritten?: () => void; onWriteUncertain?: (uncertain: boolean) => void },
   ): Promise<InvokeResultPayload> {
     return this.sendOutboundRequest<InvokeResultPayload>(
       {
@@ -643,6 +648,7 @@ export class RemoteDaemonBridgeClient {
       timeoutMs,
       options?.preSend,
       options?.onRequestWritten,
+      options?.onWriteUncertain,
     );
   }
 

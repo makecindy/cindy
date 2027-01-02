@@ -12,7 +12,7 @@ import {
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
 export type RemoteAgentInvoke = (args: unknown[], options?: {
-  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void;
+  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; onWriteUncertain?: (uncertain: boolean) => void;
   onRequestTiming?: (timing: InvokeRequestTiming) => void;
   assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal;
 }) => Promise<unknown>;

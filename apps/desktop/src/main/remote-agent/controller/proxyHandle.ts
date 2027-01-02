@@ -7,8 +7,10 @@ import {
   markSessionSendTerminal,
   readSessionSendTerminalStatus,
   MAIN_OWNED_SEND_CONTEXT,
+  REPORT_UNKNOWN_TURN_OUTCOME,
   TurnDispatchRejectedError,
 } from '@cindy/maker-core';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 
 import { DeviceLinkError, type RemoteAgentMethod, type RemoteAgentReply, type RemoteAgentReverseRequest, type RemoteAgentTeardownReason } from '@cindy/device-link';
 import type {
@@ -47,7 +49,7 @@ import {
 import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
 import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
 import { clearRemoteSendRejection, rememberRemoteSendRejection, type RemoteSendHop } from '../sendDiagnostics';
-import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
+import { isLostRemoteSend, isRetryableLinkError, RemoteAgentRemoteError, remoteSendErrorCode, type RemoteAgentRunClient, type RemoteSendReceipt } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
 
@@ -430,6 +432,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let terminalOwnership = new RemoteTurnTerminalOwnership(state.turnRunning === true);
   let sendOwnerOptions: SendOptions | undefined;
   let terminalEventDelivered = false;
+  let sendReceipt: RemoteSendReceipt | undefined;
   let liveQuotaProgress: { callId: string; observed: boolean; cancelled?: true; deferredAccountError?: AgentEvent } | undefined;
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
@@ -438,6 +441,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
 
   const hasActiveProductTurn = () => !abortRequested
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
+
+  const unknownOutcome = (receipt: RemoteSendReceipt | undefined) =>
+    (receipt?.written || receipt?.mayBeWritten) && !receipt.answered && !receipt.finished
+    ? { message: TURN_OUTCOME_UNKNOWN_MESSAGE, reason: TURN_OUTCOME_UNKNOWN_REASON } : undefined;
 
   const claude = started.agentKind === 'claude-code';
   const accountErrorMessage = (event?: AgentEvent): string | undefined => {
@@ -475,7 +482,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       && (typed.data as { kind?: unknown } | null)?.kind === 'generation') {
       typed = { ...typed, data: { ...(typed.data as object), pathOrigin: 'remote-agent' } };
     }
-    if (currentTerminal) activeTurn = false;
+    if (currentTerminal) {
+      activeTurn = false;
+      if (sendReceipt) sendReceipt.finished = true;
+    }
     if (currentTerminal && typed.type === 'done') rewindPending = false;
     for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) queue.push(projected);
   };
@@ -498,6 +508,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   const endSharedTurn = (reason: SharedAccessTeardown['sharedAccessEnd']) => {
     if (disposed || !hasActiveProductTurn()) return;
     const owner = sendOwnerOptions;
+    const receipt = sendReceipt;
     const wasTerminal = terminalEventDelivered;
     interruption += 1;
     lastCloseDiagnostic = { reason, recoveryReason: REMOTE_RUN_MANUAL_RECOVERY_REASON };
@@ -509,7 +520,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         message: reason === 'shared-grant-expired'
           ? '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task authorization expired. Check existing results before continuing.'
           : '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing.',
-        reason: REMOTE_RUN_MANUAL_RECOVERY_REASON, isTerminal: true, remoteCloseReason: reason,
+        reason: REMOTE_RUN_MANUAL_RECOVERY_REASON, ...unknownOutcome(receipt), isTerminal: true, remoteCloseReason: reason,
         sdkError: `Shared task interrupted (${reason})`,
       } });
     };
@@ -572,6 +583,14 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   const clientsWithUnconfirmedExtraDirs = new WeakSet<RemoteAgentRunClient>();
   let extraDirsSequence = 0;
   let pendingExtraDirs = 0;
+
+  function reportUnknownOutcome(owner: SendOptions | undefined): void {
+    terminalOwnership.interrupt();
+    activeTurn = false;
+    terminalEventDelivered = true;
+    queue.push(markSessionSendTerminal(owner, { type: 'error', source: eventSource, data: { ...unknownOutcome(sendReceipt), isTerminal: true } }));
+    queue.push({ type: 'done', source: eventSource, data: { reason: TURN_OUTCOME_UNKNOWN_REASON } });
+  }
 
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
     if (method === 'send') clearRemoteSendRejection();
@@ -641,7 +660,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
     const beforeInterruption = interruption;
     const previousOwnerOptions = sendOwnerOptions;
+    const receipt: RemoteSendReceipt | undefined = method === 'send' && opts?.[REPORT_UNKNOWN_TURN_OUTCOME] ? {} : undefined;
     if (method === 'send') {
+      sendReceipt = receipt;
       const previousActive = hasActiveProductTurn();
       terminalOwnership.beginSend(previousActive || abortRequested, callId, previousActive, abortRequested);
       sendOwnerOptions = opts;
@@ -659,12 +680,26 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           evidence.handedToTransport = true;
           if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
         }, undefined, evidence?.captureLiveQuota === 'replacement',
-        method === 'send' ? evidence?.onRequestWritten : undefined);
+        method === 'send' ? evidence?.onRequestWritten : undefined, undefined, receipt);
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();
       }
     } catch (error) {
+      if (receipt && isLostRemoteSend(error) && !abortRequested && !opts?.signal?.aborted) {
+        deps.log?.warn('remote agent: send outcome unknown', {
+          evidence: receipt.written ? 'written' : 'may-be-written', code: remoteSendErrorCode(error),
+        });
+        if (beforeInterruption !== interruption) {
+          terminalOwnership.failSend(callId);
+          return;
+        }
+        if (!disposed && !teardownRequested && sendOwnerOptions === opts) {
+          terminalOwnership.acceptSend(callId);
+          if (!receipt.finished) reportUnknownOutcome(opts);
+          return;
+        }
+      }
       if (method === 'send') terminalOwnership.failSend(callId);
       const linkError = error instanceof Error ? error.cause : undefined;
       const notWritten = linkError instanceof DeviceLinkError && linkError.inFlight === false;
@@ -1123,6 +1158,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         const deferred = liveQuotaProgress.deferredAccountError;
         if (!deferred) {
           liveQuotaProgress.deferredAccountError = typed;
+          if (sendReceipt) sendReceipt.answered = true;
           return;
         }
         if (claude && accountErrorMessage(deferred) === accountErrorMessage(typed)) return;
@@ -1138,7 +1174,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (disposed) return;
       const previousCapabilities = state.negotiatedCapabilities;
       state = { ...state, ...next };
-      if (next.turnRunning === true && !terminalEventDelivered && !abortRequested) {
+      if (next.turnRunning === true && (!terminalEventDelivered || unknownOutcome(sendReceipt)) && !abortRequested) {
         activeTurn = true;
         terminalOwnership.markRunning();
       }
@@ -1260,6 +1296,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onInterrupted({ reason, runId, endedRun }, onUnsettled) {
       if (disposed) return;
+      const receipt = sendReceipt;
       const ownerOptions = sendOwnerOptions;
       const wasActive = activeTurn;
       const wasTerminal = terminalEventDelivered;
@@ -1284,7 +1321,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           message: endedRun === 'manual' || endedRun === 'unclaimed'
             ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
             : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
-          reason: interruptionReason, isTerminal: true,
+          reason: interruptionReason, ...(endedRun === 'manual' ? unknownOutcome(receipt) : {}), isTerminal: true,
           remoteCloseReason: reason, remoteRunId: runId,
           sdkError: `Remote agent stream closed (${reason}); runId: ${runId}`,
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
@@ -1299,6 +1336,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         ? accountErrorMessage(liveQuotaProgress?.deferredAccountError) : undefined;
       for (const projected of projection.flush()) queue.push(projected);
       if (!teardownRequested && hasActiveProductTurn()) interruption += 1;
+      const receipt = sendReceipt;
       const ownerOptions = sendOwnerOptions;
       const wasActive = activeTurn;
       const wasTerminal = terminalEventDelivered;
@@ -1323,6 +1361,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
               sdkError: `Remote agent stream closed (${reason})${runId ? `; runId: ${runId}` : ''}`,
               reason: recoveryReason ?? (reason === 'controller-disconnected' ? 'user-revoked'
                 : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed'),
+              ...unknownOutcome(receipt),
             },
             source: eventSource,
           });

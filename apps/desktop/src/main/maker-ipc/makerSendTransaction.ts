@@ -2703,7 +2703,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           messageUuid: so.messageUuid,
           userName: so.userName,
           throwOnStartFailure: so.throwOnStartFailure,
-          ...(so[REPORT_UNKNOWN_TURN_OUTCOME] && sess.agentKind === 'codex' && !sess.agentDeviceId && !sess.remoteHostId
+          ...(so[REPORT_UNKNOWN_TURN_OUTCOME] && (sess.agentKind === 'codex' || sess.agentDeviceId) && !sess.remoteHostId
             ? { [REPORT_UNKNOWN_TURN_OUTCOME]: true as const } : {}),
           ...(so.toolsDisabled === true ? { toolsDisabled: true } : {}),
           turnAttemptToken: so.turnAttemptToken,

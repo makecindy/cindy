@@ -4603,8 +4603,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     createShareGuestOutboundLink: () => createShareLinks(shareLinkPorts()).ownerConversation,
     createShareExecutorLink: () => createShareLinks(shareLinkPorts()).executor,
-    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
-      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite);
+    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: {
+      beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal; onRequestWritten?: () => void;
+    }) {
+      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite,
+        undefined, options?.onRequestWritten);
     },
     async invokeOrcaWorkerBridge(peer: string, args: unknown[]) {
       deps.maintenance?.assertAccepting();

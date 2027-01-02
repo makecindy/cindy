@@ -3962,7 +3962,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true; requestTimeoutMs?: number },
+  options?: { onRequestWritten?: () => void; onWriteUncertain?: (uncertain: boolean) => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   assertRemoteControlTargetEnabled(deviceId);
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
@@ -3977,7 +3977,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; requestTimeoutMs?: number },
+  options?: { onRequestWritten?: () => void; onWriteUncertain?: (uncertain: boolean) => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -4006,6 +4006,7 @@ async function remoteInvokeLive(
   const daemonOptions = (check = preSend) => ({
     ...(options?.preSend || getActiveRemoteDaemonBridge()?.supportsOutboundPreSendCheck ? { preSend: check } : {}),
     ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}),
+    ...(options?.onWriteUncertain ? { onWriteUncertain: options.onWriteUncertain } : {}),
   });
   if (isBestEffortTeardownInvoke(channel, args)) {
     preSend();
@@ -4171,7 +4172,7 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
 
 type BackgroundInvokeOptions = ProviderMetadataReadOptions & {
   emptyPluginListOnShareRefusal?: true;
-  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
+  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; onWriteUncertain?: (uncertain: boolean) => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
 };
 
 export async function remoteBackgroundInvoke(

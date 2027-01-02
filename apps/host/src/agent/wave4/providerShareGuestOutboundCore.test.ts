@@ -5,6 +5,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { providerShareGuestPeer, providerShareHostPeer } from '@cindy/device-link';
 import type { AgentEvent } from '@cindy/maker-core';
 import { shareOutboundOwner, waitFor as until } from '../../test-support/share-guest-outbound-owner.js';
+import { isLostRemoteSend, RemoteAgentRemoteError } from '../../../../desktop/src/main/remote-agent/controller/runClient.js';
 import { createProviderShareGuestOutboundCore, type ShareOutboundPorts } from './providerShareGuestOutboundCore.js';
 
 const SHARE = 'share-a';
@@ -134,6 +135,31 @@ test('a reply that returns after the share changed is treated as stale', async t
   assert.equal(h.count('call', 'send'), 1);
   assert.equal(h.outbound.running('guest-session'), false);
   assert.deepEqual(h.seen.closed, ['share-access-changed']);
+});
+
+test('a shared message that was written but never answered is known to be lost, a refused or unwritten one is not', async t => {
+  const failure = async (h: ReturnType<typeof harness>) => h.outbound.send('guest-session', [{ type: 'user', content: 'raced' }])
+    .then(() => assert.fail('the send should fail'), (error: unknown) => error);
+  for (const change of ['revoke', 'connection', 'link-lost', 'refused', 'unwritten'] as const) {
+    await t.test(change, async t => {
+      const h = harness(t);
+      await h.outbound.start(h.input());
+      const act = async (request: { method?: string }) => {
+        if (request.method !== 'send') return;
+        if (change === 'revoke') { h.state.epoch++; h.notify(); }
+        if (change === 'connection') h.state.stamp = 'link-2';
+        if (change === 'link-lost') throw new Error('relay connection lost');
+        if (change === 'unwritten') throw new Error('relay connection lost');
+      };
+      if (change === 'unwritten') h.state.beforeWrite = act;
+      else h.state.beforeReply = act;
+      if (change === 'refused') h.state.grant = false;
+      const error = await failure(h);
+      assert.equal(error instanceof RemoteAgentRemoteError, false);
+      assert.equal(isLostRemoteSend(error), change !== 'refused' && change !== 'unwritten');
+      assert.equal(h.count('call', 'send'), change === 'unwritten' ? 0 : 1);
+    });
+  }
 });
 
 test('a stale open reply never becomes a running conversation', async t => {

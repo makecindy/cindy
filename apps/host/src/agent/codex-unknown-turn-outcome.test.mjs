@@ -23,6 +23,7 @@ import {
   readPersistedInputReceiptStates,
   saveAgentInputQueueSnapshot,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { createDisconnectingRemote } from '../../../desktop/src/main/remote-agent/__tests__/remoteDisconnect.fixture.ts';
 import { createHostMessageStore } from '../message-store.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
@@ -30,6 +31,7 @@ import { createInputQueue } from './input-queue.mjs';
 
 const SESSION_ID = 'unknown-outcome-task';
 const ORIGINAL = 'ORIGINAL_REQUEST';
+const PEER = 'executor-device';
 const cleanups = [];
 const request = AppServerClient.prototype.request;
 AppServerClient.prototype.request = function (method, params, opts) {
@@ -104,7 +106,7 @@ async function waitUntil(check, label, timeoutMs = 10_000) {
 // real-wait: 真实子进程和队列要有机会做出多余的重发，才能证明没有发生
 const settle = () => new Promise(resolve => setTimeout(resolve, 150));
 
-async function createHost(mode, { first, failedErrorWrites = 0 } = {}) {
+async function createHost(mode, { first, failedErrorWrites = 0, remote: remoteOptions } = {}) {
   const profileDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-unknown-outcome-'));
   cleanups.push(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const ownerId = `unknown-outcome-${randomUUID().slice(0, 8)}`;
@@ -133,7 +135,15 @@ async function createHost(mode, { first, failedErrorWrites = 0 } = {}) {
     auth: { getState: authenticated, triggerLogin: authenticated, async logout() {}, async getAuthEnv() { return fakeCodexEnv; } },
     runtimeConfig: {}, binaryPath: process.execPath, logger: silentLogger,
   });
-  const maker = new Maker({ agents: { codex: agent }, storage: memoryStorage(), logger: silentLogger });
+  const remote = remoteOptions && createDisconnectingRemote({ root: profileDir, peer: PEER, ...remoteOptions });
+  if (remote) {
+    cleanups.push(() => remote.dispose());
+    opened.db.prepare('UPDATE sessions SET agent_device_id = ? WHERE id = ?').run(PEER, SESSION_ID);
+  }
+  const maker = new Maker({
+    agents: { codex: agent }, storage: memoryStorage(), logger: silentLogger,
+    ...(remote ? { startDeviceAgentSession: remote.startDeviceAgentSession } : {}),
+  });
   cleanups.push(() => agent.dispose());
   let errorWrites = 0;
   const errorAttempted = async () => {
@@ -167,7 +177,9 @@ async function createHost(mode, { first, failedErrorWrites = 0 } = {}) {
       readSession: async id => ({
         id, status: 'active', agentKind: 'codex', model: 'gpt-5.4', workingDir: profileDir,
         providerId: null, permissionMode: 'default', planModeEnabled: false,
+        ...(remote ? { source: 'desktop', agentDeviceId: PEER } : {}),
       }),
+      ...(remote ? { supportsDeviceAgent: true } : {}),
       readAuthorizationHistory: async () => [],
       markStarted: markSessionTurnStartedDurable,
       markEnded: (id, endedAt) => markSessionTurnEndedDurable(id, endedAt),
@@ -190,6 +202,7 @@ async function createHost(mode, { first, failedErrorWrites = 0 } = {}) {
   const ledgerPath = path.join(profileDir, 'ledger.jsonl');
   return {
     createQueue,
+    remote,
     db: opened.db,
     requests: () => existsSync(ledgerPath)
       ? readFileSync(ledgerPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [],
@@ -358,3 +371,47 @@ for (const first of ['event', 'rejection']) {
     });
   }
 }
+
+async function sendRemote(answer, cut = 'after-write') {
+  const sent = await sendOriginal('ok', { remote: { cut, lossCode: 'NOT_CONNECTED', answer, route: 'host' } }, {
+    createOpts: {
+      id: SESSION_ID, agentKind: 'codex', agentDeviceId: PEER, workingDir: os.tmpdir(), model: 'gpt-5.4', permissionMode: 'default',
+    },
+  });
+  const { remote } = sent.host;
+  await waitUntil(() => remote.received() === 1, 'message reached the other computer');
+  return { ...sent, remote, originals: () => remote.executed.filter(text => text.includes(ORIGINAL)).length };
+}
+
+for (const action of ['none', 'retry', 'continue']) {
+  test(`Host keeps an unanswered message to another computer at one execution: ${action}`, async () => {
+    const { host, queue, coordinator, projection, remote, originals } = await sendRemote('silent');
+    remote.restart();
+    remote.reconnect();
+    await waitUntil(() => projection().error, 'unknown outcome shown', 20_000);
+    await settle();
+    assert.equal(projection().error, TURN_OUTCOME_UNKNOWN_MESSAGE);
+    assert.equal(projection().errorReason, TURN_OUTCOME_UNKNOWN_REASON);
+    assert.equal(projection().errorRetryText, null);
+    if (action === 'retry') await queue.retryLastError(SESSION_ID);
+    if (action === 'continue') coordinator.enqueue(SESSION_ID, input(CONTINUE_AFTER_ERROR_PROMPT));
+    await settle();
+    assert.equal(remote.received(), 1);
+    assert.equal(originals(), 1);
+    assert.deepEqual(host.errorRows().map(row => [row.message, row.reason]), [
+      [TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON],
+    ]);
+    const marker = host.turnMarker();
+    assert.ok(marker.startedAt > 0 && marker.startedAt <= marker.endedAt, JSON.stringify(marker));
+  });
+}
+
+test('Host closes the running mark when an older computer refuses the message', async () => {
+  const { host, projection, originals } = await sendRemote('too-old', 'manual');
+  await waitUntil(() => projection().error, 'refusal shown', 20_000);
+  await settle();
+  assert.match(projection().error, /REMOTE_AGENT_PEER_TOO_OLD/);
+  assert.equal(originals(), 0);
+  const marker = host.turnMarker();
+  assert.ok(marker.startedAt > 0 && marker.startedAt <= marker.endedAt, JSON.stringify(marker));
+});

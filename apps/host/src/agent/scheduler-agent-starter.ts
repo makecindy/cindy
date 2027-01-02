@@ -51,7 +51,11 @@ export function createHostScheduleAgentStarter(deps: {
         assertAccess();
         options?.beforeDispatch?.();
       };
-      return link.invokeRemoteAgent(peer, channel, args, { beforeDispatch, cancelBeforeWrite: options?.cancelBeforeWrite });
+      const noteWritten = options?.onWriteUncertain;
+      return link.invokeRemoteAgent(peer, channel, args, {
+        beforeDispatch, cancelBeforeWrite: options?.cancelBeforeWrite,
+        ...(noteWritten ? { onRequestWritten: () => noteWritten(true) } : {}),
+      });
     });
     const poller = new RemoteAgentPoller(invoke, log);
     const pool = new RemoteConnectionPool({ log, readCaps: () => RemoteAgentRunClient.caps(invoke) });
