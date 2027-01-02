@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -284,6 +285,11 @@ const Keycap = memo(function Keycap({
   );
 });
 
+export type RemoteKeySurfaceInput = {
+  reset(): void;
+  resync(): void;
+};
+
 export function RemoteKeySurface({
   platform,
   enabled,
@@ -305,7 +311,7 @@ export function RemoteKeySurface({
   keyGap,
   renderOverlay,
   testID = "remoteDesktop.keys",
-  resyncRef,
+  inputRef,
   onKeyDown,
 }: {
   onKeyDown?: (code: string) => void;
@@ -329,7 +335,7 @@ export function RemoteKeySurface({
   keyGap?: number;
   renderOverlay?: (rects: KeyRect[]) => ReactNode;
   testID?: string;
-  resyncRef?: MutableRefObject<(() => void) | null>;
+  inputRef?: MutableRefObject<RemoteKeySurfaceInput | null>;
 }) {
   const { t } = useTranslation();
   const { colors: themeColors } = useTheme();
@@ -445,13 +451,25 @@ export function RemoteKeySurface({
     () => allRects.filter((rect) => !rect.id.startsWith(STRIP_END)),
     [allRects],
   );
-  if (resyncRef) resyncRef.current = () => emit(input.resync());
   const rectsRef = useRef(rects);
   rectsRef.current = rects;
 
-  const emit = (events: RemoteKeyEvent[]) => {
+  const emit = useCallback((events: RemoteKeyEvent[]) => {
     if (events.length) send({ type: "events", events });
-  };
+  }, [send]);
+  const resetInput = useCallback(() => {
+    input.reset();
+    touches.current.clear();
+    setPressed(new Set());
+  }, [input]);
+  useLayoutEffect(() => {
+    if (!inputRef) return;
+    const surface = { reset: resetInput, resync: () => emit(input.resync()) };
+    inputRef.current = surface;
+    return () => {
+      if (inputRef.current === surface) inputRef.current = null;
+    };
+  }, [emit, input, inputRef, resetInput]);
   const showPressed = () => {
     setPressed(new Set([...touches.current.values()].map((rect) => rect.id)));
     refresh((value) => value + 1);
@@ -485,11 +503,9 @@ export function RemoteKeySurface({
 
   useEffect(() => {
     if (enabled) return;
-    input.reset();
-    touches.current.clear();
-    setPressed(new Set());
+    resetInput();
     send({ type: "releaseInput" });
-  }, [enabled, input, send]);
+  }, [enabled, resetInput, send]);
   useEffect(
     () => () => {
       input.reset();
