@@ -30,6 +30,7 @@ interface CleanupPlan {
   removeBlockIndexes: Map<number, Set<number>>;
   removeToolUseResult: Set<number>;
   removedUuidToParent: Map<string, string | undefined>;
+  consumedCalls: Set<ToolUseCall>;
   removedToolUseCount: number;
   removedToolResultCount: number;
   removedBlobCount: number;
@@ -127,28 +128,30 @@ function collectToolUseCalls(
   }
 }
 
-function matchesUnparsedCall(
+function resolveToolUseCall(
   calls: ToolUseCall[] | undefined,
   sourceAssistantUuid: string | undefined,
   parentUuid: string | undefined,
   parentToolUseId: string | undefined,
   lineIndex: number,
-): boolean {
-  if (!calls || calls.length === 0) return false;
+  consumedCalls: ReadonlySet<ToolUseCall>,
+): ToolUseCall | undefined {
+  if (!calls || calls.length === 0) return undefined;
   if (sourceAssistantUuid !== undefined) {
-    return calls.some((call) => call.assistantUuid === sourceAssistantUuid && call.unparsed);
+    const matched = calls.filter((call) => call.assistantUuid === sourceAssistantUuid);
+    return matched.find((call) => !consumedCalls.has(call)) ?? matched[matched.length - 1];
   }
   const preceding = calls.filter((call) => call.lineIndex < lineIndex);
-  if (preceding.length === 0) return false;
+  if (preceding.length === 0) return undefined;
   if (parentUuid !== undefined) {
     const directParent = preceding.filter((call) => call.assistantUuid === parentUuid);
     if (directParent.length > 0) {
-      return directParent.some((call) => call.unparsed);
+      return directParent.find((call) => !consumedCalls.has(call)) ?? directParent[directParent.length - 1];
     }
   }
   const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
-  if (scoped.length === 0) return false;
-  return scoped[scoped.length - 1]!.unparsed;
+  if (scoped.length === 0) return undefined;
+  return scoped.find((call) => !consumedCalls.has(call)) ?? scoped[scoped.length - 1];
 }
 
 function recordRemovedUuid(plan: CleanupPlan, entry: JsonObject): void {
@@ -163,6 +166,7 @@ function createCleanupPlan(): CleanupPlan {
     removeBlockIndexes: new Map(),
     removeToolUseResult: new Set(),
     removedUuidToParent: new Map(),
+    consumedCalls: new Set(),
     removedToolUseCount: 0,
     removedToolResultCount: 0,
     removedBlobCount: 0,
@@ -210,11 +214,19 @@ function planEntryCleanup(
     const parentUuid = nonEmptyString(entry.parentUuid);
     const parentToolUseId = nonEmptyString(entry.parent_tool_use_id);
     blocks.forEach((block, blockIndex) => {
+      if (!isToolResultBlock(block)) return;
+      const toolUseId = block.tool_use_id;
+      const matched = resolveToolUseCall(
+        callsById.get(toolUseId),
+        sourceAssistantUuid,
+        parentUuid,
+        parentToolUseId,
+        lineIndex,
+        plan.consumedCalls,
+      );
+      if (matched) plan.consumedCalls.add(matched);
       if (!isUnparsedValidationResultBlock(block, unparsedIds)) return;
-      const toolUseId = (block as JsonObject & { tool_use_id: string }).tool_use_id;
-      if (!matchesUnparsedCall(callsById.get(toolUseId), sourceAssistantUuid, parentUuid, parentToolUseId, lineIndex)) {
-        return;
-      }
+      if (!matched?.unparsed) return;
       remove.add(blockIndex);
     });
     if (remove.size === 0) return;

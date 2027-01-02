@@ -125,6 +125,23 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(contentOf(kept[1]!)).toEqual([laterError]);
   });
 
+  it('removes an earlier unparsed result and keeps a later valid reused result when both calls precede their results', () => {
+    const laterError = parseFailureResult('a');
+    const text = [
+      assistantLine('broken', [unparsedToolUse('a')]),
+      assistantLine('retry_valid', [validToolUse('a', 'Bash', { command: 'cat validation.log' })]),
+      userLine('error_broken', [parseFailureResult('a')]),
+      userLine('error_valid', [laterError]),
+    ].join('\n');
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const kept = parseLines(result.text);
+    expect(kept.map((line) => line.uuid)).toEqual(['retry_valid', 'error_valid']);
+    expect(contentOf(kept[1]!)).toEqual([laterError]);
+  });
+
   it('does not delete a subagent error result when only a main-agent call with the same ID was unparsed', () => {
     const childError = parseFailureResult('a');
     const text = [
