@@ -184,6 +184,36 @@ describe('materializeLocalMarkdownImages', () => {
     expect(realpath).toHaveBeenCalledWith(alias);
     expect(deps.stat).not.toHaveBeenCalled();
   });
+
+  it('does not spend image quota or report unsent for already-delivered images skipped by caller', async () => {
+    const workingDir = await makeTempRoot();
+    const delivered = path.join(workingDir, 'delivered.png');
+    const fresh = path.join(workingDir, 'fresh.png');
+    await fs.writeFile(delivered, PNG_BYTES);
+    await fs.writeFile(fresh, PNG_BYTES);
+    const deps = makeDeps(fresh);
+    deps.resolveMediaUrl.mockImplementation((url?: string) => ({
+      absPath: url?.includes('delivered') ? delivered : fresh,
+    }));
+
+    const result = await materializeLocalMarkdownImages(
+      {
+        text: '![sent](cindy-media://blobs/delivered.png)\n![new](cindy-media://blobs/fresh.png)',
+        workingDir,
+        sessionId: 's',
+        maxImages: 1,
+        separateUnsentCount: true,
+        skipAbsPath: (absPath) => absPath === delivered || absPath === path.resolve(delivered),
+      },
+      deps,
+    );
+
+    expect(result).toEqual({
+      absPaths: [await fs.realpath(fresh)],
+      text: 'sent\nnew',
+      unsentImages: 0,
+    });
+  });
 });
 
 describe('materializeLocalMarkdownImageRefs', () => {

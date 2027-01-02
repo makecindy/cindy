@@ -4248,6 +4248,10 @@ export function createTurnRunner(
     return path.isAbsolute(marker) ? marker : null;
   }
 
+  function hasDeliveredArtifacts(target: MediaCollection): boolean {
+    return target.deliveredArtifacts.markers.size > 0 || target.deliveredArtifacts.absPaths.size > 0;
+  }
+
   function isDeliveredArtifact(target: MediaCollection, absPath: string, sourceUrl?: string): boolean {
     const marks = target.deliveredArtifacts;
     if (sourceUrl && marks.markers.has(sourceUrl)) return true;
@@ -4783,6 +4787,7 @@ export function createTurnRunner(
         const materialized = await materializeLocalMarkdownImages({
           text: projectedBody, workingDir: state.workingDir, sessionId: state.makerSession.id,
           maxImages: 4, existingAbsPaths: t.mediaAbsPaths, separateUnsentCount: true,
+          ...(hasDeliveredArtifacts(t) ? { skipAbsPath: (absPath: string, sourceUrl: string) => isDeliveredArtifact(t, absPath, sourceUrl) } : {}),
         });
         t.buffer = materialized.text;
         for (const absPath of materialized.absPaths) {
@@ -6639,6 +6644,7 @@ export function createTurnRunner(
         maxImages: 4,
         existingAbsPaths: [...turn.mediaAbsPaths],
         ...(output.maxReplyImages !== undefined ? { separateUnsentCount: true } : {}),
+        ...(hasDeliveredArtifacts(turn) ? { skipAbsPath: (absPath: string, sourceUrl: string) => isDeliveredArtifact(turn, absPath, sourceUrl) } : {}),
       });
       for (const absPath of materialized.absPaths) {
         if (isDeliveredArtifact(turn, absPath)) continue;

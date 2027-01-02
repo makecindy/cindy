@@ -56,6 +56,7 @@ export async function materializeLocalMarkdownImages(
     maxImageBytes?: number;
     existingAbsPaths?: string[];
     separateUnsentCount?: boolean;
+    skipAbsPath?: (absPath: string, sourceUrl: string) => boolean;
   },
   deps: LocalMarkdownImageDeps = defaultDeps,
 ): Promise<MaterializedLocalMarkdownImages> {
@@ -95,8 +96,16 @@ export async function materializeLocalMarkdownImages(
 
     try {
       const { absPath } = deps.resolveMediaUrl(rawTarget);
+      if (params.skipAbsPath?.(absPath, rawTarget)) {
+        failedImages.delete(rawTarget);
+        continue;
+      }
       failedImages.set(rawTarget, imageKey(absPath));
       const sourceReal = await deps.realpath(absPath);
+      if (params.skipAbsPath?.(sourceReal, rawTarget)) {
+        failedImages.delete(rawTarget);
+        continue;
+      }
       const dedupeKey = pathKey(sourceReal);
       failedImages.set(rawTarget, dedupeKey);
       const existing = materializedByRealPath.get(dedupeKey);
