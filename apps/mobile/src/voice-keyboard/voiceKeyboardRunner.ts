@@ -153,6 +153,11 @@ export class VoiceKeyboardRunner {
     this.inFlightArm = null;
     this.lastTerminalState = null;
     this.undeliveredTerminalState = null;
+    const cancelledCommandId = this.lifecycle.kind === 'idle'
+      ? ''
+      : this.lifecycle.kind === 'starting'
+        ? this.lifecycle.commandId
+        : this.lifecycle.capture.commandId;
     const session = this.sessionFromLifecycle(this.lifecycle);
     const disarmCaptureGeneration = ++this.captureGeneration;
     this.lifecycle = { kind: 'idle' };
@@ -173,6 +178,7 @@ export class VoiceKeyboardRunner {
       this.publish(createVoiceKeyboardState({
         armedUntilMs: 0,
         phase: 'idle',
+        commandId: cancelledCommandId,
         updatedAtMs: this.now(),
       }));
     }

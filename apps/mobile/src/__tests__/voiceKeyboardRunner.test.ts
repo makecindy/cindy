@@ -1150,6 +1150,7 @@ describe('VoiceKeyboardRunner', () => {
 
     expect(captureEvents).toEqual([true, false]);
     expect(states.at(-1)?.phase).toBe('idle');
+    expect(states.at(-1)?.commandId).toBe('utt-disarm-active');
     expect(states.at(-1)?.armedUntilMs).toBe(0);
   });
 });
