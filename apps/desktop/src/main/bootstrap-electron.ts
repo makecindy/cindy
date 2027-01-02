@@ -487,6 +487,7 @@ import {
   cleanupOwnedUnpersistedStagedChatAttachments,
   getChatAttachmentCacheRoot,
   getChatAttachmentOwnerCacheRoot,
+  getChatFileRevealCacheRoots,
   getRemoteFileCacheRoot,
   stageLocalFileToCache,
 } from './file-browser/remote-file-cache';
@@ -11049,7 +11050,7 @@ const registerIpcHandlers = () => {
     const generation = getActiveAppSession().generation;
     if (isAppSessionBoundaryPending()) return null;
     const target = await resolveChatFileForReveal(
-      filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
+      filePath, getChatFileRevealCacheRoots(getActiveAttachedClientData()?.profileDir), isPathAllowed,
     );
     return !isAppSessionBoundaryPending() && generation === getActiveAppSession().generation ? target : null;
   }
