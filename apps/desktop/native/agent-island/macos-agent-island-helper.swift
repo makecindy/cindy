@@ -1294,6 +1294,7 @@ struct AgentIslandSession: Codable, Equatable, Identifiable {
   let messagePreview: AgentIslandActivityLine?
   let phase: String
   let agentKind: String
+  var vendorIcon: String? = nil
   let interactionKind: String?
   let permissionAction: AgentIslandPermissionAction?
   let attention: Bool
@@ -1656,6 +1657,16 @@ private let agentIslandPiMarkSVG = """
     <path d="M8.4 6.6v11.8"/>
     <path d="M15.6 6.6v9.6c0 1.5.9 2.2 2.4 2.2"/>
   </g>
+</svg>
+"""
+private let agentIslandAntigravityMarkSVG = """
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path fill="black" d="M12 3.2c2.8 0 4 3.1 5 6.1 1.4 4.2 2.5 7.6 5.4 10.4h-1.5c-2.9 0-4.6-3.1-6.2-5.8-.9-1.4-1.7-2.1-2.7-2.1s-1.8.7-2.7 2.1c-1.6 2.7-3.3 5.8-6.2 5.8H1.6C4.5 16.9 5.6 13.5 7 9.3c1-3 2.2-6.1 5-6.1Z"/>
+</svg>
+"""
+private let agentIslandPluginMarkSVG = """
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/>
 </svg>
 """
 
@@ -4412,12 +4423,19 @@ enum AgentIslandSessionVendor {
   case cc
   case codex
   case pi
+  case antigravity
+  case acp
 }
 
 func agentIslandSessionVendor(for session: AgentIslandSession) -> AgentIslandSessionVendor {
-  let kind = session.agentKind.lowercased()
+  let kind = session.agentKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   if kind.contains("codex") { return .codex }
   if kind == "pi" { return .pi }
+  if kind == "acp" {
+    return session.vendorIcon?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity"
+      ? .antigravity
+      : .acp
+  }
   return .cc
 }
 
@@ -4436,6 +4454,10 @@ final class AgentIslandVendorMarkImageStore {
       svg = agentIslandCodexMarkSVG
     case .pi:
       svg = agentIslandPiMarkSVG
+    case .antigravity:
+      svg = agentIslandAntigravityMarkSVG
+    case .acp:
+      svg = agentIslandPluginMarkSVG
     }
     guard let data = svg.data(using: .utf8), let image = NSImage(data: data) else {
       return nil

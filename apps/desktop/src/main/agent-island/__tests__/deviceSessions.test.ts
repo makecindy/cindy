@@ -355,4 +355,42 @@ describe('parseAgentIslandRemoteSessions', () => {
       parseAgentIslandRemoteSessions(Array.from({ length: 501 }, () => remote('running'))),
     ).toBeNull();
   });
+
+  it('preserves bounded providerId and updates remote Antigravity vendorIcon across ACP switches', () => {
+    const parsed = parseAgentIslandRemoteSessions([
+      remote('running', {
+        sessionId: 'remote-agy',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      }),
+      remote('running', {
+        sessionId: 'remote-other-acp',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:other:harness',
+      }),
+    ]);
+    expect(parsed?.find((item) => item.sessionId === 'remote-agy')?.providerId)
+      .toBe('acp-plugin:_root__cindy-antigravity-acp:agy');
+
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, parsed!, 1_000);
+    let sessions = buildAgentIslandDisplayState(state, 1_000).sessions;
+    expect(sessions.find((s) => s.sessionId === 'remote-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+    expect(sessions.find((s) => s.sessionId === 'remote-other-acp')?.vendorIcon).toBeUndefined();
+
+    const switched = syncAgentIslandDeviceSessions(state, [
+      remote('running', {
+        sessionId: 'remote-agy',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:other:harness',
+      }),
+    ], 2_000);
+    expect(switched.changed).toBe(true);
+    sessions = buildAgentIslandDisplayState(state, 2_000).sessions;
+    expect(sessions.find((s) => s.sessionId === 'remote-agy')?.agentKind).toBe('acp');
+    expect(sessions.find((s) => s.sessionId === 'remote-agy')?.vendorIcon).toBeUndefined();
+  });
 });

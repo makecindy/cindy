@@ -7832,17 +7832,29 @@ export function releaseQueuedSchedulerPrompt(sessionId: string, clientId: string
 function sessionMetaForIsland(session: {
   id: string;
   agentKind?: unknown;
+  providerId?: unknown;
   workDir?: unknown;
   workspaceKind?: unknown;
 }): {
   sessionId: string;
   agentKind?: string;
+  providerId?: string | null;
   workingDir?: string | null;
   workspaceKind?: string | null;
 } {
+  const agentKind = typeof session.agentKind === 'string' ? session.agentKind : undefined;
+  const override = agentKind ? getSessionRuntimeControlSnapshot(session.id).effectiveOverride : null;
+  const providerId = override && override.agentKind === agentKind
+    ? (override.providerId ?? null)
+    : typeof session.providerId === 'string' || session.providerId === null
+      ? session.providerId
+      : hasSessionProvider(session.id)
+        ? getSessionProvider(session.id)
+        : undefined;
   return {
     sessionId: session.id,
-    agentKind: typeof session.agentKind === 'string' ? session.agentKind : undefined,
+    agentKind,
+    ...(providerId !== undefined ? { providerId } : {}),
     workingDir: typeof session.workDir === 'string' ? session.workDir : null,
     workspaceKind: typeof session.workspaceKind === 'string' ? session.workspaceKind : null,
   };
@@ -8056,7 +8068,7 @@ function shouldNotifyAgentIslandForSession(sessionId: string): boolean {
 }
 
 function notifyAgentIslandUserPrompt(
-  session: { id: string; agentKind?: unknown; workDir?: unknown; workspaceKind?: unknown },
+  session: { id: string; agentKind?: unknown; providerId?: unknown; workDir?: unknown; workspaceKind?: unknown },
   content: unknown,
   options: { source: string; clientId?: string; replacesCurrentTurn?: boolean; origin?: SendOrigin } = {
     source: 'unknown',

@@ -558,6 +558,20 @@ export function broadcastSessionPatched(
       notifyAgentIslandInboxFactsChanged(sessionId);
     }
   }
+  if (('agentKind' in patch || 'providerId' in patch) && !isProvisionalSession(sessionId)) {
+    const routePatch: { agentKind?: unknown; providerId?: unknown } = {};
+    if (Object.prototype.hasOwnProperty.call(patch, 'agentKind')) {
+      routePatch.agentKind = patch.agentKind;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'providerId')) {
+      routePatch.providerId = patch.providerId;
+    }
+    notifyAgentIslandSessionPatch(
+      sessionId,
+      routePatch,
+      ownerScope === undefined ? undefined : () => isOwnerScopeCurrent(ownerScope),
+    );
+  }
   let windows: ReturnType<typeof BrowserWindow.getAllWindows> = [];
   try {
     windows = BrowserWindow.getAllWindows();

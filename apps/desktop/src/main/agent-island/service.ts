@@ -197,6 +197,7 @@ import {
   setAgentIslandLayoutDragActive,
   setAgentIslandMeasuredContentHeight,
   setAgentIslandPointerZones,
+  setAgentIslandPluginEngineBrandLookup,
   setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
   setAgentIslandSessionScopeDescriber,
@@ -206,6 +207,7 @@ import {
   setAgentIslandVisibleSession,
   syncAgentIslandDeviceSessions,
   type AgentIslandDeviceSessionEvent,
+  type AgentIslandPluginEngineBrandLookup,
   type AgentIslandUserPromptRollbackToken,
 } from './state.js';
 import { createLocalizedToolRowWording } from './toolWording.js';
@@ -260,6 +262,7 @@ import {
   writeManualUnreadStore,
   type PersistedManualUnreadEntry,
 } from './manualUnreadStore.js';
+import { readPublishedPluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import { listPendingAsyncQuestions, registerCompletedUnreadHandoff, takeUnreadHandoff, writeCompletedUnreadHandoff, type AwaitingQuestionCard } from './completedUnreadHandoff.js';
 import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion.js';
 import type { MarkSessionUnreadResult } from '../../shared/sessionAttention.js';
@@ -279,6 +282,7 @@ const MAX_ISLAND_ENTRY_ID_LENGTH = 32;
 interface AgentIslandSessionMeta {
   sessionId: string;
   agentKind?: string;
+  providerId?: string | null;
   workingDir?: string | null;
   projectDir?: string | null;
   workspaceKind?: string | null;
@@ -286,7 +290,8 @@ interface AgentIslandSessionMeta {
 
 interface AgentIslandCachedMetadata {
   title: string | null;
-  agentKind?: string;
+  agentKind?: string | null;
+  providerId?: string | null;
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: string | null;
@@ -317,6 +322,7 @@ export interface AgentIslandServiceDeps {
   playSoundWithoutHelper?: (sound: AgentIslandSoundChoice, volume: number) => void;
   readSessionSidebarFacts?: (sessionId: string) => Promise<AgentIslandSessionSidebarFacts | null>;
   getManualUnreadStorageScope?: () => { userDataDir: string; ownerId: string } | null;
+  lookupPluginEngine?: AgentIslandPluginEngineBrandLookup;
 }
 
 interface AgentIslandNativeRenderer {
@@ -456,6 +462,7 @@ export class AgentIslandService {
   private publishTimer: (() => void) | null = null;
   private readonly metadataCache = new Map<string, AgentIslandCachedMetadata>();
   private readonly metadataLoading = new Set<string>();
+  private readonly routePatchEpoch = new Map<string, number>();
   private readonly inboxFacts = new InboxFactsCache({
     read: readSessionInboxFactsBatch,
     databaseEpoch: () => getCurrentDbClientSnapshot()?.clientEpoch,
@@ -578,6 +585,10 @@ export class AgentIslandService {
       this.publish();
     });
     setAgentIslandToolWording(this.state, createLocalizedToolRowWording());
+    setAgentIslandPluginEngineBrandLookup(
+      this.state,
+      deps.lookupPluginEngine ?? ((key) => readPublishedPluginHarness(key)),
+    );
     setAgentIslandSessionScopeDescriber(this.state, (suggestions) => describeSessionPermissionScope(suggestions, {
       editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder').replace('{{path}}', () => path),
       accessFolder: (path) => t('newChat.permissionPrompt.scopeAccessFolder').replace('{{path}}', () => path),
@@ -1196,6 +1207,7 @@ export class AgentIslandService {
     this.emitSessionActivityTransitions([], Date.now());
     this.metadataCache.clear();
     this.metadataLoading.clear();
+    this.routePatchEpoch.clear();
     this.inboxFacts.reset();
     clearTimeout(this.inboxWakeTimer);
     this.inboxWakeTimer = undefined;
@@ -2383,21 +2395,52 @@ export class AgentIslandService {
 
   handleSessionMetadataPatch(
     sessionId: string,
-    patch: { title?: string | null; workingDir?: string | null; projectDir?: string | null; workspaceKind?: string | null },
+    patch: {
+      title?: string | null;
+      workingDir?: string | null;
+      projectDir?: string | null;
+      workspaceKind?: string | null;
+      agentKind?: string;
+      providerId?: string | null;
+    },
   ): void {
     const current: AgentIslandCachedMetadata = this.metadataCache.get(sessionId) ?? {
       title: null,
       workingDir: null,
       workspaceKind: null,
     };
-    const next = {
+    const hasRoutePatch = patch.agentKind !== undefined || patch.providerId !== undefined;
+    if (hasRoutePatch) {
+      this.routePatchEpoch.set(sessionId, (this.routePatchEpoch.get(sessionId) ?? 0) + 1);
+    }
+    const nextAgentKind = patch.agentKind !== undefined ? patch.agentKind : current.agentKind;
+    const nextProviderId = patch.providerId !== undefined
+      ? patch.providerId
+      : patch.agentKind !== undefined && current.agentKind && patch.agentKind !== current.agentKind
+        ? undefined
+        : current.providerId;
+    const next: AgentIslandCachedMetadata = {
       ...current,
       title: patch.title !== undefined ? patch.title : current.title,
       workingDir: patch.workingDir !== undefined ? patch.workingDir : current.workingDir,
       projectDir: patch.projectDir !== undefined ? patch.projectDir : current.projectDir,
       workspaceKind: patch.workspaceKind !== undefined ? patch.workspaceKind : current.workspaceKind,
+      ...(nextAgentKind !== undefined ? { agentKind: nextAgentKind } : {}),
+      ...(nextProviderId !== undefined ? { providerId: nextProviderId } : {}),
     };
-    this.commitMetadata(sessionId, next);
+    if (nextProviderId === undefined) delete next.providerId;
+    this.commitMetadata(
+      sessionId,
+      next,
+      hasRoutePatch
+        ? {
+            authoritativeRoute: {
+              ...(patch.agentKind !== undefined ? { agentKind: patch.agentKind } : {}),
+              ...(patch.providerId !== undefined ? { providerId: patch.providerId } : {}),
+            },
+          }
+        : undefined,
+    );
   }
 
   handleCompanionProfileChanged(botId: string): void {
@@ -2449,15 +2492,60 @@ export class AgentIslandService {
     );
   }
 
-  private commitMetadata(sessionId: string, meta: AgentIslandCachedMetadata): void {
-    this.metadataCache.set(sessionId, meta);
+  private commitMetadata(
+    sessionId: string,
+    meta: AgentIslandCachedMetadata,
+    options?: { authoritativeRoute?: { agentKind?: string; providerId?: string | null } },
+  ): void {
+    const existing = this.state.sessions.get(sessionId);
+    const authoritative = options?.authoritativeRoute;
+    const cachedAgentKind = authoritative?.agentKind !== undefined
+      ? authoritative.agentKind
+      : existing && existing.agentKind !== 'agent'
+        ? existing.agentKind
+        : meta.agentKind;
+    const cachedProviderId = authoritative
+      ? (authoritative.providerId !== undefined
+        ? authoritative.providerId
+        : authoritative.agentKind !== undefined && existing && existing.agentKind !== 'agent' && existing.agentKind !== authoritative.agentKind
+          ? undefined
+          : existing?.providerId !== undefined
+            ? existing.providerId
+            : meta.providerId)
+      : existing?.providerId !== undefined
+        ? existing.providerId
+        : (!cachedAgentKind || cachedAgentKind === 'agent' || !meta.agentKind || cachedAgentKind === meta.agentKind)
+          ? meta.providerId
+          : undefined;
+    const { agentKind: _ignoredAgentKind, providerId: _ignoredProviderId, ...restMeta } = meta;
+    this.metadataCache.set(sessionId, {
+      ...restMeta,
+      ...(cachedAgentKind !== undefined ? { agentKind: cachedAgentKind } : {}),
+      ...(cachedProviderId !== undefined ? { providerId: cachedProviderId } : {}),
+    });
     const { companion } = meta;
+    const canBackfillAgentKind = !authoritative && existing?.agentKind === 'agent' && Boolean(meta.agentKind);
+    const effectiveAgentKind = authoritative?.agentKind ?? (canBackfillAgentKind ? meta.agentKind : existing?.agentKind);
+    const canBackfillProvider = !authoritative
+      && existing?.providerId === undefined
+      && meta.providerId !== undefined
+      && (!effectiveAgentKind || effectiveAgentKind === 'agent' || !meta.agentKind || effectiveAgentKind === meta.agentKind);
     const patched = patchAgentIslandMetadata(this.state, {
       sessionId,
       title: meta.title,
       workingDir: meta.workingDir,
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
+      ...(authoritative?.agentKind !== undefined
+        ? { agentKind: authoritative.agentKind }
+        : canBackfillAgentKind && meta.agentKind
+          ? { agentKind: meta.agentKind }
+          : {}),
+      ...(authoritative?.providerId !== undefined
+        ? { providerId: authoritative.providerId }
+        : canBackfillProvider
+          ? { providerId: meta.providerId }
+          : {}),
       ...(companion !== undefined ? { companion: companion?.companion ?? null } : {}),
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
@@ -2477,8 +2565,33 @@ export class AgentIslandService {
     meta: AgentIslandSessionMeta,
   ): AgentIslandSessionMeta & { title?: string | null; companion?: AgentIslandCompanionSnapshot | null } {
     const cached = this.metadataCache.get(meta.sessionId);
+    const existing = this.state.sessions.get(meta.sessionId);
+    const agentKind = meta.agentKind
+      ?? ((!existing || existing.agentKind === 'agent') && cached?.agentKind ? cached.agentKind : undefined);
+    const effectiveAgentKind = agentKind ?? existing?.agentKind;
+    const existingProviderMatches = existing?.providerId !== undefined
+      && (!effectiveAgentKind || effectiveAgentKind === 'agent' || existing.agentKind === 'agent' || existing.agentKind === effectiveAgentKind);
+    const providerId = meta.providerId !== undefined
+      ? meta.providerId
+      : existingProviderMatches
+        ? undefined
+        : cached?.providerId !== undefined
+          && (!effectiveAgentKind || effectiveAgentKind === 'agent' || !cached.agentKind || effectiveAgentKind === cached.agentKind)
+          ? cached.providerId
+          : undefined;
+    if (cached && (meta.agentKind !== undefined || meta.providerId !== undefined)) {
+      const previousCachedKind = cached.agentKind;
+      if (meta.agentKind) cached.agentKind = meta.agentKind;
+      if (meta.providerId !== undefined) {
+        cached.providerId = meta.providerId;
+      } else if (meta.agentKind && previousCachedKind && previousCachedKind !== meta.agentKind) {
+        delete cached.providerId;
+      }
+    }
     return {
       ...meta,
+      ...(agentKind !== undefined ? { agentKind } : {}),
+      ...(providerId !== undefined ? { providerId } : {}),
       title: cached?.title ?? null,
       workingDir: cached?.workingDir ?? meta.workingDir,
       projectDir: cached?.projectDir !== undefined ? cached.projectDir : meta.projectDir,
@@ -2544,6 +2657,7 @@ export class AgentIslandService {
       || (cached && cached.companion !== undefined && !isPlaceholderSessionTitle(cached.title))
     ) return;
     this.metadataLoading.add(sessionId);
+    const startedRouteEpoch = this.routePatchEpoch.get(sessionId) ?? 0;
     void getSessionRowSnapshot(sessionId)
       .then(async (row) => {
         if (!row && this.state.remoteUnreadTerminals.has(sessionId) && !this.state.sessions.has(sessionId)) return;
@@ -2557,13 +2671,25 @@ export class AgentIslandService {
           })
           : null;
         if (companion === undefined) return;
+        const routeChangedDuringLoad = (this.routePatchEpoch.get(sessionId) ?? 0) !== startedRouteEpoch;
+        const latestCached = routeChangedDuringLoad ? this.metadataCache.get(sessionId) : undefined;
         this.commitMetadata(sessionId, {
           title: row?.title ?? null,
           workingDir: row?.workingDir ?? null,
           projectDir: row?.projectDir ?? null,
           workspaceKind: row?.workspaceKind ?? null,
           source: row?.source ?? null,
-          ...(isDbEngineKind(row?.agentKind) ? { agentKind: dbToMakerEngineKind(row.agentKind) } : {}),
+          ...(routeChangedDuringLoad
+            ? {
+                ...(latestCached?.agentKind !== undefined ? { agentKind: latestCached.agentKind } : {}),
+                ...(latestCached?.providerId !== undefined ? { providerId: latestCached.providerId } : {}),
+              }
+            : row
+              ? {
+                  ...(isDbEngineKind(row.agentKind) ? { agentKind: dbToMakerEngineKind(row.agentKind) } : {}),
+                  providerId: row.providerId ?? null,
+                }
+              : {}),
           companion,
         });
       })

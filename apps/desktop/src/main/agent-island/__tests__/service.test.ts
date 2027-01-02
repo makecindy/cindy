@@ -113,6 +113,8 @@ const mocks = vi.hoisted(() => ({
     projectDir?: string | null;
     workspaceKind: string | null;
     source?: string | null;
+    agentKind?: string | null;
+    providerId?: string | null;
   } | null>>(() => Promise.resolve(null)),
   readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
   verifyRestoredAsyncQuestions: vi.fn<(sessionId: string, cards: { clientId: string; requestId: string; until: number }[]) => Promise<{ clientId: string; requestId: string; until: number }[]>>(),
@@ -12339,5 +12341,130 @@ describe('same-account issue confirmation', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('AgentIslandService ACP vendor icon lifecycle', () => {
+  it('tracks direct AGY, landed smart-route switches, ACP provider switches, and ignores stale DB races', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: {
+        failed: false,
+        headless: true,
+        publish: (displayState) => {
+          published.push(displayState);
+          return true;
+        },
+        suspend: () => undefined,
+      },
+      lookupPluginEngine: (key) =>
+        key === 'custom-agy:gemini'
+          ? { ghostId: '_root__cindy-antigravity-acp', name: 'Antigravity', harnessBrand: 'antigravity' }
+          : undefined,
+    });
+    service.setEnabled(true);
+
+    const latestSession = (sessionId: string) =>
+      published.at(-1)?.sessions.find((session) => session.sessionId === sessionId);
+
+    service.handleUserPrompt(
+      { sessionId: 'direct-agy', agentKind: 'acp', providerId: 'acp-plugin:custom-agy:gemini' },
+      'Direct AGY run',
+    );
+    expect(latestSession('direct-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    service.handleUserPrompt(
+      { sessionId: 'smart-route', agentKind: 'claude-code', providerId: 'anthropic' },
+      'Start on CC',
+    );
+    expect(latestSession('smart-route')?.agentKind).toBe('claude-code');
+    expect(latestSession('smart-route')?.vendorIcon).toBeUndefined();
+
+    service.handleSessionMetadataPatch('smart-route', { title: 'Title while switch pending' });
+    expect(latestSession('smart-route')?.agentKind).toBe('claude-code');
+    expect(latestSession('smart-route')?.vendorIcon).toBeUndefined();
+
+    service.handleSessionMetadataPatch('smart-route', {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    expect(latestSession('smart-route')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    service.handleSessionMetadataPatch('smart-route', {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:other:harness',
+    });
+    expect(latestSession('smart-route')?.agentKind).toBe('acp');
+    expect(latestSession('smart-route')?.vendorIcon).toBeUndefined();
+
+    service.handleSessionMetadataPatch('smart-route', {
+      agentKind: 'pi',
+      providerId: null,
+    });
+    expect(latestSession('smart-route')?.agentKind).toBe('pi');
+    expect(latestSession('smart-route')?.vendorIcon).toBeUndefined();
+
+    let resolveStaleDb: ((row: {
+      status: string;
+      title: string | null;
+      userSendAt: number | null;
+      workingDir: string | null;
+      workspaceKind: string | null;
+      agentKind?: string | null;
+      providerId?: string | null;
+    } | null) => void) | undefined;
+    mocks.getSessionRowSnapshot.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveStaleDb = resolve; }),
+    );
+    service.handleUserPrompt({ sessionId: 'race-session', agentKind: 'claude-code' }, 'Run');
+    service.handleSessionMetadataPatch('race-session', {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    resolveStaleDb?.({
+      status: 'active',
+      title: 'Race task',
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'cc',
+      providerId: 'anthropic',
+    });
+    await settleAsyncReads();
+    expect(latestSession('race-session')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Cold AGY',
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    service.handleUserPrompt({ sessionId: 'cold-agy', agentKind: 'acp' }, 'Cold prompt');
+    await settleAsyncReads();
+    expect(latestSession('cold-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    service.handleSessionClosed('cold-agy');
+    service.handlePluginSetupInteraction('cold-agy', 'req-warm', 'Authorize Antigravity');
+    expect(latestSession('cold-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
   });
 });

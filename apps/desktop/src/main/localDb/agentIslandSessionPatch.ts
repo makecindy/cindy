@@ -1,9 +1,13 @@
+import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion.js';
+
 export interface AgentIslandSessionPatch {
   status?: unknown;
   title?: unknown;
   workingDir?: unknown;
   projectDir?: unknown;
   workspaceKind?: unknown;
+  agentKind?: unknown;
+  providerId?: unknown;
   hiddenAt?: unknown;
   notificationsMuted?: unknown;
   clearedAt?: unknown;
@@ -32,20 +36,37 @@ export function notifyAgentIslandSessionPatch(
         service.handleSessionClosed(sessionId);
         return;
       }
+      const hasAgentKind = Object.prototype.hasOwnProperty.call(patch, 'agentKind');
+      const hasProviderId = Object.prototype.hasOwnProperty.call(patch, 'providerId');
+      const normalizedAgentKind = hasAgentKind ? toMakerEngineKind(patch.agentKind) : undefined;
+      const normalizedProviderId = hasProviderId ? toNullableString(patch.providerId) : undefined;
       const hasMetadataPatch =
         Object.prototype.hasOwnProperty.call(patch, 'title') ||
         Object.prototype.hasOwnProperty.call(patch, 'workingDir') ||
         Object.prototype.hasOwnProperty.call(patch, 'projectDir') ||
-        Object.prototype.hasOwnProperty.call(patch, 'workspaceKind');
+        Object.prototype.hasOwnProperty.call(patch, 'workspaceKind') ||
+        normalizedAgentKind !== undefined ||
+        normalizedProviderId !== undefined;
       if (!hasMetadataPatch) return;
       service.handleSessionMetadataPatch(sessionId, {
         title: toNullableString(patch.title),
         workingDir: toNullableString(patch.workingDir),
         projectDir: toNullableString(patch.projectDir),
         workspaceKind: toNullableString(patch.workspaceKind),
+        ...(normalizedAgentKind !== undefined ? { agentKind: normalizedAgentKind } : {}),
+        ...(normalizedProviderId !== undefined ? { providerId: normalizedProviderId } : {}),
       });
     })
     .catch(() => undefined);
+}
+
+function toMakerEngineKind(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (isDbEngineKind(trimmed)) return dbToMakerEngineKind(trimmed);
+  if (trimmed === 'claude-code') return trimmed;
+  return undefined;
 }
 
 function toNullableString(value: unknown): string | null | undefined {

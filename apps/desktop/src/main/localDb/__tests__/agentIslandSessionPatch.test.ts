@@ -71,4 +71,35 @@ describe('notifyAgentIslandSessionPatch', () => {
       workspaceKind: undefined,
     });
   });
+
+  it('forwards landed route patches and normalizes db agentKind values', async () => {
+    await notify({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    expect(h.handleSessionMetadataPatch).toHaveBeenCalledWith('session-1', {
+      title: undefined,
+      workingDir: undefined,
+      projectDir: undefined,
+      workspaceKind: undefined,
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+
+    h.handleSessionMetadataPatch.mockClear();
+    await notify({ agentKind: 'cc', providerId: null });
+    expect(h.handleSessionMetadataPatch).toHaveBeenCalledWith('session-1', {
+      title: undefined,
+      workingDir: undefined,
+      projectDir: undefined,
+      workspaceKind: undefined,
+      agentKind: 'claude-code',
+      providerId: null,
+    });
+  });
+
+  it('ignores patches without landed metadata or route fields', async () => {
+    await notify({ agentSwitchIntent: { toAgentKind: 'acp' } });
+    expect(h.handleSessionMetadataPatch).not.toHaveBeenCalled();
+  });
 });

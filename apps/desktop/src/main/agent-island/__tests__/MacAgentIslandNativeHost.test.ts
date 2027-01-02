@@ -1059,3 +1059,43 @@ it('delivers the latest island state when the previous helper exits while re-ena
   host.stop();
   expect(children[1]!.killed).toBe(true);
 });
+
+it('flushes native update when ACP vendorIcon changes and deduplicates identical updates', async () => {
+  const child = createFakeChild();
+  h.spawn.mockReturnValue(child);
+  const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+  const host = new MacAgentIslandNativeHost(createOptions());
+  const baseState = createAgentIslandState();
+  applyAgentIslandUserPrompt(
+    baseState,
+    { sessionId: 'acp-dedup', agentKind: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+    'Run AGY',
+    1_000,
+  );
+  const agyDisplay = buildAgentIslandDisplayState(baseState, 1_000);
+  host.publish(agyDisplay, createFrame());
+  await vi.advanceTimersByTimeAsync(0);
+  (child.stdout as PassThrough).write('{"type":"ready"}\n');
+  await vi.advanceTimersByTimeAsync(0);
+
+  const firstPayload = String((child.stdin as PassThrough).read());
+  expect(firstPayload).toContain('"vendorIcon":"antigravity"');
+
+  host.publish({ ...agyDisplay, updatedAt: 1_500 }, createFrame());
+  await vi.advanceTimersByTimeAsync(100);
+  expect((child.stdin as PassThrough).read()).toBeNull();
+
+  applyAgentIslandEvent(
+    baseState,
+    { sessionId: 'acp-dedup', agentKind: 'acp', providerId: 'acp-plugin:other:harness' },
+    { type: 'status', data: { isRunning: true, status: 'Running' } },
+    2_000,
+  );
+  host.publish(buildAgentIslandDisplayState(baseState, 2_000), createFrame());
+  await vi.advanceTimersByTimeAsync(100);
+  const secondPayload = String((child.stdin as PassThrough).read());
+  expect(secondPayload).toContain('"agentKind":"acp"');
+  expect(secondPayload).not.toContain('"vendorIcon":"antigravity"');
+
+  host.stop();
+});
