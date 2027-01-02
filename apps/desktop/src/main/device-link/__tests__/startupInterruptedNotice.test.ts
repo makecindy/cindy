@@ -381,3 +381,17 @@ it('keeps the boot window open when the persisted notice file is temporarily unr
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+it('closes the boot window when the dedupe file is unreadable and the ready batch has no eligible tasks', () => {
+  const send = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
+  let stored: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = null;
+  const notice = createStartupInterruptedNotice(send, vi.fn(), () => stored, vi.fn(), vi.fn());
+  const current = activity([task('suppressed', 'suppressed:1')]);
+  notice.online();
+  notice.update(current, () => false);
+  expect(send).not.toHaveBeenCalled();
+
+  stored = [];
+  notice.update(current, allowed);
+  expect(send).not.toHaveBeenCalled();
+});

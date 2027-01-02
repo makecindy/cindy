@@ -59,7 +59,9 @@ export function createStartupInterruptedNotice(
     const now = Date.now();
     const unresolved = activity.unresolved && new Set(activity.unresolved);
     const stored = read();
-    if (stored === null) return false;
+    if (stored === null) {
+      return Boolean(eligible && !activity.tasks.some(task => eligible(task) && task.interruptions.length > 0));
+    }
     const storedIds = new Set(stored.map(item => item.id));
     const pending = (pendingNotices.get(account) ?? []).filter(item => !storedIds.has(item.id));
     const pendingIds = new Set(pending.map(item => item.id));
