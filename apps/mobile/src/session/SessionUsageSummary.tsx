@@ -53,6 +53,10 @@ export function sessionUsageModelLabel(
   return formatModelShortLabel(withoutRoutePrefix) || raw;
 }
 
+function isPositiveContextWindow(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
 export function SessionUsageSummary({
   session,
   usage,
@@ -92,8 +96,12 @@ export function SessionUsageSummary({
     contextUsage && typeof contextUsage === "object"
       ? (contextUsage as Record<string, unknown>)
       : {};
+  const sessionContextTokens =
+    session.contextTokens === 0 && !isPositiveContextWindow(session.contextWindow)
+      ? undefined
+      : session.contextTokens;
   const contextTokens = [
-    session.contextTokens,
+    sessionContextTokens,
     rawContext.totalTokens,
     rawContext.contextTokens,
   ].find(
@@ -106,10 +114,7 @@ export function SessionUsageSummary({
     rawContext.maxTokens,
     rawContext.maxContextTokens,
     rawContext.contextWindow,
-  ].find(
-    (value): value is number =>
-      typeof value === "number" && Number.isFinite(value) && value > 0,
-  );
+  ].find(isPositiveContextWindow);
   const context =
     typeof contextTokens === "number" && typeof contextWindow === "number"
       ? `${Math.round(Math.min(100, Math.max(0, (contextTokens / contextWindow) * 100)))}%`
