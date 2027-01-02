@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 const STORAGE_KEY = 'cindy.mobile.live-activity.v1';
 const DEFAULT_ENABLED = true;
@@ -53,6 +53,22 @@ export function saveLiveActivityPreference(enabled: boolean): Promise<void> {
 export function useLiveActivityPreference(): LiveActivityPreference {
   useEffect(() => { void loadLiveActivityPreference(); }, []);
   return useSyncExternalStore(subscribeLiveActivityPreference, getLiveActivityPreference, getLiveActivityPreference);
+}
+
+export function useLiveActivityPreferenceSave() {
+  const [saveFailed, setSaveFailed] = useState(false);
+  const attempt = useRef(0);
+  useEffect(() => () => { ++attempt.current; }, []);
+
+  function save(enabled: boolean): void {
+    const current = ++attempt.current;
+    setSaveFailed(false);
+    void saveLiveActivityPreference(enabled).catch(() => {
+      if (attempt.current === current) setSaveFailed(true);
+    });
+  }
+
+  return { saveFailed, save };
 }
 
 export function resetLiveActivityPreferenceForTests(): void {
